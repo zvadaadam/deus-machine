@@ -45,6 +45,7 @@ import {
   formatBrowserDomain,
   isHttpUrl,
   parseBrowserPageText,
+  readBrowserShow,
 } from "@/features/session/lib/browserShow";
 import { openAddressFromChat } from "@/features/session/lib/openFromChat";
 import { extractImage, extractText, ICON_CLS, renderTextResult, renderToolImage } from "./shared";
@@ -73,26 +74,20 @@ function BrowserOpenButton({ url }: { url: string | undefined }) {
 // ---------------------------------------------------------------------------
 
 export function BrowserShowToolRenderer(props: ToolRendererProps) {
-  const inputUrl =
-    typeof props.toolUse.input?.url === "string" ? props.toolUse.input.url : undefined;
-  const inputTitle =
-    typeof props.toolUse.input?.title === "string" ? props.toolUse.input.title : undefined;
   const text = extractText(props.toolResult?.content);
-  const meta = parseBrowserPageText(text);
-  const resolvedUrl = meta.url ?? (isHttpUrl(inputUrl) ? inputUrl : undefined);
-  const label =
-    meta.title || inputTitle || (resolvedUrl ? formatBrowserDomain(resolvedUrl) : inputUrl);
+  const page = props.toolResult && !props.toolResult.is_error ? readBrowserShow(text) : undefined;
+  const label = page && (page.title || formatBrowserDomain(page.url));
 
   return (
     <BaseToolRenderer
-      toolName="Shown in Browser"
+      toolName={page ? "Shown in Browser" : "BrowserShow"}
       icon={<Globe className={ICON_CLS} />}
       {...props}
       renderSummary={() =>
         label ? <span className="text-muted-foreground truncate font-mono">{label}</span> : null
       }
-      renderTrailing={() => <BrowserOpenButton url={resolvedUrl} />}
-      renderContent={() => (text ? <OutputBlock>{text}</OutputBlock> : null)}
+      renderTrailing={() => <BrowserOpenButton url={page?.url} />}
+      renderContent={() => (text ? <OutputBlock>{page?.url ?? text}</OutputBlock> : null)}
     />
   );
 }

@@ -70,6 +70,28 @@ export function parseBrowserPageText(text: string): { url?: string; title?: stri
   };
 }
 
+/** The host-tool wire carries text blocks. Only a successful BrowserShow
+ * payload or its exact historical success receipt can supply a handoff. */
+export function readBrowserShow(text: string): { url: string; title?: string } | undefined {
+  if (text.startsWith("{")) {
+    try {
+      const page = JSON.parse(text)?.browserShow;
+      if (typeof page?.url === "string" && isHttpUrl(page.url)) {
+        return { url: page.url, ...(typeof page.title === "string" && { title: page.title }) };
+      }
+    } catch {
+      // Incomplete or unrelated result.
+    }
+    return undefined;
+  }
+  const receipt =
+    /^Sent to the Browser tab in Deus(?: \(it appears there when Deus is open on this workspace\))?: (\S+)\n- Page URL: \1(?:\n- Page Title: ([\s\S]+))?$/.exec(
+      text
+    );
+  if (receipt && isHttpUrl(receipt[1])) return { url: receipt[1], title: receipt[2] };
+  return undefined;
+}
+
 function safeToolCardName(part: ToolPart): string {
   if (typeof part.toolName !== "string") return part.mcp?.tool ?? "";
   return toolCardName(part);
@@ -97,21 +119,15 @@ export function browserPageOf(part: Part | UnknownPart): BrowserPageMeta | null 
   const tool = safeToolCardName(part);
   if (!BROWSER_TOOLS_WITH_PAGE_URL.has(tool)) return null;
 
-  const meta = parseBrowserPageText(completedText(part));
+  const text = completedText(part);
+  const meta = tool === "BrowserShow" ? readBrowserShow(text) : parseBrowserPageText(text);
   const input = part.state.input;
   const inputUrl =
-    tool === "BrowserShow" || tool === "BrowserNavigate"
-      ? typeof input?.url === "string"
-        ? input.url.trim()
-        : undefined
-      : undefined;
-  const inputTitle =
-    tool === "BrowserShow" && typeof input?.title === "string" ? input.title.trim() : undefined;
-
-  const url = meta.url ?? (isHttpUrl(inputUrl) ? inputUrl : undefined);
+    tool === "BrowserNavigate" && typeof input?.url === "string" ? input.url.trim() : undefined;
+  const url = meta?.url ?? (isHttpUrl(inputUrl) ? inputUrl : undefined);
   if (!url) return null;
 
-  const title = meta.title ?? (inputTitle || undefined);
+  const title = meta?.title;
   return {
     tool,
     url,

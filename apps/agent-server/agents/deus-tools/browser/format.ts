@@ -18,6 +18,10 @@ export function textResult(text: string): { content: [{ type: "text"; text: stri
   return { content: [{ type: "text", text }] };
 }
 
+export function browserError(text: string) {
+  return { ...textResult(text), isError: true };
+}
+
 /** Wrap a tool handler with ref normalization and error catch for browser unavailability. */
 export function withBrowserTool<TArgs>(
   fn: (args: TArgs, signal?: AbortSignal) => Promise<ToolContent>
@@ -31,7 +35,7 @@ export function withBrowserTool<TArgs>(
     try {
       return await fn(args, signal);
     } catch (err: unknown) {
-      return textResult(`Browser not available: ${getErrorMessage(err)}`);
+      return browserError(`Browser not available: ${getErrorMessage(err)}`);
     }
   };
 }

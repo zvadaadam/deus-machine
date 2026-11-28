@@ -125,6 +125,27 @@ describe("browserShow canonical reader", () => {
 
     const bad = toolPart("p2", "BrowserShow", { url: "javascript:alert(1)" }, "Cannot show");
     expect(browserPageOf(bad)).toBeNull();
+    expect(
+      browserPageOf(
+        toolPart(
+          "p3",
+          "BrowserShow",
+          { url: "http://localhost" },
+          "Cannot show this URL\n- Page URL: http://localhost"
+        )
+      )
+    ).toBeNull();
+  });
+
+  it("requires a successful part even when the output is a valid handoff receipt", () => {
+    const part = toolPart("failed", "BrowserShow", {}, "");
+    part.state = {
+      status: "failed",
+      input: {},
+      error: JSON.stringify({ browserShow: { url: "http://localhost" } }),
+      time: { start: 1, end: 2 },
+    };
+    expect(browserPageOf(part)).toBeNull();
   });
 
   it("derives the latest active agent browser page from turn parts", () => {
@@ -151,7 +172,7 @@ describe("browserShow canonical reader", () => {
       "p-show",
       "BrowserShow",
       { url: "http://localhost:3000/" },
-      "- Page URL: http://localhost:3000/"
+      JSON.stringify({ browserShow: { url: "http://localhost:3000/" } })
     );
     const nav = toolPart(
       "p-nav",
@@ -180,7 +201,7 @@ describe("browserShow canonical reader", () => {
       "p-show",
       "BrowserShow",
       { url: "https://example.com/demo", title: "Demo Page" },
-      "- Page URL: https://example.com/demo\n- Page Title: Demo Page"
+      JSON.stringify({ browserShow: { url: "https://example.com/demo", title: "Demo Page" } })
     );
     const fromShow = extractChatResources({ parts: [show], isComplete: true });
     expect(fromShow).toHaveLength(1);
@@ -576,7 +597,7 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
       "show-1",
       "BrowserShow",
       { url: "http://localhost:3000/preview" },
-      "- Page URL: http://localhost:3000/preview\n- Page Title: Preview"
+      JSON.stringify({ browserShow: { url: "http://localhost:3000/preview", title: "Preview" } })
     );
     const fold = { state: emptyConversation(), dirtyMessages: new Set<string>() };
 
@@ -605,7 +626,9 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
       "show-live-fast-end",
       "BrowserShow",
       { url: "http://localhost:3000/fast-finish" },
-      "- Page URL: http://localhost:3000/fast-finish\n- Page Title: Fast Finish"
+      JSON.stringify({
+        browserShow: { url: "http://localhost:3000/fast-finish", title: "Fast Finish" },
+      })
     );
     const state = emptyConversation();
     state.turns.push({
@@ -667,7 +690,7 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
       "show-claude-mid-turn",
       "BrowserShow",
       { url: "http://localhost:3000/claude-live" },
-      "- Page URL: http://localhost:3000/claude-live\n- Page Title: Live"
+      JSON.stringify({ browserShow: { url: "http://localhost:3000/claude-live", title: "Live" } })
     );
     const state = emptyConversation();
     state.turns.push({
@@ -707,7 +730,7 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
       "show-replay-ended",
       "BrowserShow",
       { url: "http://localhost:3000/stale-replay" },
-      "- Page URL: http://localhost:3000/stale-replay"
+      JSON.stringify({ browserShow: { url: "http://localhost:3000/stale-replay" } })
     );
     const state = emptyConversation();
     state.turns.push({
@@ -765,7 +788,9 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
       "show-replay-running",
       "BrowserShow",
       { url: "http://localhost:3000/still-running" },
-      "- Page URL: http://localhost:3000/still-running\n- Page Title: Running"
+      JSON.stringify({
+        browserShow: { url: "http://localhost:3000/still-running", title: "Running" },
+      })
     );
     const state = emptyConversation();
     state.turns.push({
@@ -812,7 +837,7 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
       "show-ext",
       "BrowserShow",
       { url: "https://mail.google.com/mail/u/0/" },
-      "- Page URL: https://mail.google.com/mail/u/0/"
+      JSON.stringify({ browserShow: { url: "https://mail.google.com/mail/u/0/" } })
     );
     const fold = { state: emptyConversation(), dirtyMessages: new Set<string>() };
 
@@ -825,7 +850,7 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
       "show-ended",
       "BrowserShow",
       { url: "http://localhost:3000/old" },
-      "- Page URL: http://localhost:3000/old"
+      JSON.stringify({ browserShow: { url: "http://localhost:3000/old" } })
     );
     const state = emptyConversation();
     state.turns.push({

@@ -1,9 +1,4 @@
-/**
- * Single source of truth for agent-browser's per-platform native CLI packages.
- * Used by both runtime staging (`scripts/runtime/agent-clis.ts`) and dev
- * binary resolution (`apps/agent-server/agents/deus-tools/agent-browser-client.ts`).
- */
-
+/** Native agent-browser artifacts staged into the desktop runtime. */
 export interface AgentBrowserPlatformPackage {
   pkg:
     | "@agent-browser/cli-darwin-arm64"
@@ -21,5 +16,3 @@ export const AGENT_BROWSER_PLATFORM_PACKAGES = {
   "linux-arm64": { pkg: "@agent-browser/cli-linux-arm64-gnu", entry: "bin/agent-browser" },
   "win32-x64": { pkg: "@agent-browser/cli-win32-x64-msvc", entry: "bin/agent-browser.exe" },
 } as const satisfies Record<string, AgentBrowserPlatformPackage>;
-
-export type AgentBrowserPlatformKey = keyof typeof AGENT_BROWSER_PLATFORM_PACKAGES;

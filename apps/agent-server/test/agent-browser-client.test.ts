@@ -214,11 +214,51 @@ describe("agent-browser client", () => {
     const call = spawnCalls[0]!;
     expect(call.binary).toBe("/Applications/Deus.app/Contents/Resources/bin/agent-browser");
     expect(call.args).toEqual(["snapshot"]);
-    expect(call.env.AGENT_BROWSER_SESSION).toBe(`${prefix}session-1`);
+    expect(call.env.AGENT_BROWSER_SESSION).toBe(browserSessionName("session-1"));
     expect(call.env.AGENT_BROWSER_HEADED).toBeUndefined();
     expect(call.env.AGENT_BROWSER_IDLE_TIMEOUT_MS).toBe("900000");
     expect(call.env.AGENT_BROWSER_NO_VERSION_CHECK).toBe("1");
     expect(call.env.AGENT_BROWSER_STREAM_PORT).toBeUndefined();
+  });
+
+  it("fits a chat UUID socket under a 50-byte home and separates chats and instances", () => {
+    const chat = "f2b0348d-4c59-442f-a6f4-09b6642825ab";
+    setBrowserInstanceScope("backend-one");
+    const name = browserSessionName(chat);
+    expect(
+      Buffer.byteLength(`${"/".padEnd(50, "a")}/.agent-browser/${name}.sock`)
+    ).toBeLessThanOrEqual(103);
+    expect(browserSessionName(chat)).toBe(name);
+    expect(browserSessionName(chat + "2")).not.toBe(name);
+    setBrowserInstanceScope("backend-two");
+    expect(browserSessionName(chat)).not.toBe(name);
+  });
+
+  it.each([
+    ["Wait timed out", false],
+    ["Failed to connect to daemon", true],
+  ])("handles a snapshot batch item reporting %s", async (error, reset) => {
+    mockSpawn.mockImplementationOnce((_binary: string, args: string[]) =>
+      makeFakeChild(args, () => ({ stdout: JSON.stringify([{ success: false, error }]) }))
+    );
+    expect(await browserFor("batch-error").getSnapshot()).toEqual({ error });
+    expect(spawnCalls.filter((call) => call.args[0] === "close")).toHaveLength(reset ? 1 : 0);
+  });
+
+  it("keeps cleanup retryable after close cannot spawn", async () => {
+    const browser = browserFor("close-retry");
+    await browser.run(["snapshot"]);
+    const refuse = () => {
+      const child = makeFakeChild([], () => null);
+      queueMicrotask(() => child.emit("error", new Error("spawn EAGAIN")));
+      return child;
+    };
+    mockSpawn.mockImplementationOnce(refuse).mockImplementationOnce(refuse);
+    await closeBrowserSession("close-retry");
+    expect(existingBrowserFor("close-retry")).toBe(browser);
+    await closeBrowserSession("close-retry");
+    expect(existingBrowserFor("close-retry")).toBeUndefined();
+    expect(spawnCalls.at(-1)?.args[0]).toBe("close");
   });
 
   it("strips all inherited AGENT_BROWSER_* env vars and points AGENT_BROWSER_CONFIG at an empty Deus-owned JSON file", () => {
@@ -385,6 +425,7 @@ describe("agent-browser client", () => {
     mockSpawn.mockImplementation(
       (binary: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
         spawnCalls.push({ binary, args, env: options.env, stdin: "" });
+        if (args[0] === "close") return makeFakeChild(args, () => ({ stdout: '{"success":true}' }));
         const proc = new EventEmitter() as EventEmitter & {
           stdin: FakeStdin;
           stdout: EventEmitter;
@@ -429,7 +470,7 @@ describe("agent-browser client", () => {
                     "user-session",
                     "deus-other000-chat-9",
                     `${myPrefix}old-1`,
-                    `${myPrefix}active-1`,
+                    browserSessionName("active-1"),
                   ],
                 },
               }),
@@ -485,7 +526,7 @@ describe("agent-browser client", () => {
               Buffer.from(
                 JSON.stringify({
                   success: true,
-                  data: { sessions: [`${prefix}stale-1`, `${prefix}fresh-chat`] },
+                  data: { sessions: [`${prefix}stale-1`, browserSessionName("fresh-chat")] },
                 })
               )
             );
@@ -516,7 +557,7 @@ describe("agent-browser client", () => {
       "sweep:list:start",
       "sweep:list:end",
       `spawn:close:${prefix}stale-1`,
-      `spawn:snapshot:${prefix}fresh-chat`,
+      `spawn:snapshot:${browserSessionName("fresh-chat")}`,
     ]);
   });
 
@@ -589,7 +630,7 @@ describe("agent-browser client", () => {
     await Promise.all([closingPromise, nextRunPromise]);
 
     expect(order).toEqual(["start:close", "end:close", "start:snapshot", "end:snapshot"]);
-    // Fresh controller stays tracked in the registry (NOT deleted by the old close's cleanup!).
+    // Work queued after close keeps the controller tracked.
     expect(existingBrowserFor("race-close")).toBe(freshController);
 
     // Subsequent close cleanly shuts down the fresh controller.
@@ -633,21 +674,21 @@ describe("agent-browser client", () => {
       }
     );
 
-    // Controller 1 enters runAtomic and pauses in step1.
+    // Hold the queue inside the first atomic command.
     const c1 = browserFor("dag-close");
     const atomic1 = c1.runAtomic(async (ops) => {
       await ops.run(["step1"]);
-      // Step 2 runs AFTER close2 has already been registered in closingBrowsers!
+      // Both closes have already been queued.
       await ops.run(["step2"]);
     });
     await vi.waitFor(() => expect(releaseStep1).not.toBeNull());
 
-    // Start close #1 (evicts c1), allocate controller 2 + queue work, and start close #2 (overlapping).
+    // Queue another command between two overlapping close requests.
     const close1 = closeBrowserSession("dag-close");
     const c2Work = browserFor("dag-close").run(["c2-work"]);
     const close2 = closeBrowserSession("dag-close");
 
-    // Release step1 on c1: strict DAG ensures c1 finishes step2 -> close1 -> c2-work -> close2 with no deadlock.
+    // Both atomic steps finish before the first close.
     releaseStep1!();
     await Promise.all([atomic1, close1, c2Work, close2]);
 
@@ -853,15 +894,21 @@ describe("browser tool CLI mappings, flag-injection guards, and BrowserShow", ()
       title: "Dashboard",
     });
     const explicitText = explicitRes.content[0].type === "text" ? explicitRes.content[0].text : "";
-    expect(explicitText).toContain("Sent to the Browser tab in Deus");
-    expect(explicitText).toContain("- Page URL: http://localhost:3000/dashboard");
-    expect(explicitText).toContain("- Page Title: Dashboard");
+    expect(JSON.parse(explicitText)).toEqual({
+      browserShow: { url: "http://localhost:3000/dashboard", title: "Dashboard" },
+    });
+    const rejected = await tools.BrowserShow.run({
+      url: "file:///private\n- Page URL: http://localhost",
+    });
+    expect(rejected.isError).toBe(true);
+    expect(JSON.stringify(rejected.content)).not.toContain("Page URL");
 
     await tools.BrowserNavigate.run({ url: "http://localhost:3000/app" });
     const currentRes = await tools.BrowserShow.run({});
     const currentText = currentRes.content[0].type === "text" ? currentRes.content[0].text : "";
-    expect(currentText).toContain("- Page URL: http://localhost:3000/app");
-    expect(currentText).toContain("- Page Title: App");
+    expect(JSON.parse(currentText)).toEqual({
+      browserShow: { url: "http://localhost:3000/app", title: "App" },
+    });
   });
 
   it("sends BrowserEvaluate code via eval --stdin and passes -- before literal text in BrowserType", async () => {

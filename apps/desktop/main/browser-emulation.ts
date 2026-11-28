@@ -54,17 +54,17 @@ export function attachAutoHandoffGuard(guestContents: WebContents): void {
     }
   });
 
-  guestContents.on("will-redirect", (event, url) => {
-    if (loopbackLockedGuests.has(id) && !isLoopbackHttpUrl(url)) {
+  function guardNavigation(event: { url: string; preventDefault(): void }): void {
+    if (
+      loopbackLockedGuests.has(id) &&
+      event.url !== "about:blank" &&
+      !isLoopbackHttpUrl(event.url)
+    ) {
       event.preventDefault();
     }
-  });
-
-  guestContents.on("will-navigate", (event, url) => {
-    if (loopbackLockedGuests.has(id) && url !== "about:blank" && !isLoopbackHttpUrl(url)) {
-      event.preventDefault();
-    }
-  });
+  }
+  guestContents.on("will-frame-navigate", guardNavigation);
+  guestContents.on("will-redirect", guardNavigation);
 
   guestContents.on("destroyed", () => {
     loopbackLockedGuests.delete(id);

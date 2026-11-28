@@ -1,7 +1,7 @@
 // Per-chat client for the agent-browser CLI.
 //
 // Each chat gets one AgentBrowser with a serial queue, an isolated headless
-// browser session scoped to this Deus instance (`deus-<8hex>-<chatId>`), an
+// browser session scoped to this Deus instance (`deus-<instance hash>-<chat hash>`), an
 // idle timeout, abort cancellation, and single-process batch metadata fetching.
 // It never attaches to the Deus app or the person's Chrome: the agent's browser
 // is its private workbench, and BrowserShow hands a page to the Browser tab.
@@ -9,12 +9,9 @@
 import { spawn } from "child_process";
 import { createHash } from "crypto";
 import { existsSync, mkdtempSync, writeFileSync } from "fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
-import {
-  AGENT_BROWSER_PLATFORM_PACKAGES,
-  type AgentBrowserPlatformKey,
-} from "@shared/lib/agent-browser-platform";
 import { createBackendChildEnv } from "@shared/lib/child-env";
 import { resolveBundledCliPath, resolveCliExecutable } from "@shared/lib/cli-path";
 
@@ -74,36 +71,23 @@ const KILL_GRACE_MS = 2_000;
 const DAEMON_DEAD_PATTERN =
   /daemon may be busy|os error 35|resource temporarily unavailable|failed to connect to daemon|connection reset|broken pipe/i;
 
-function resolveNativePlatformBinary(): string | null {
-  const key = `${process.platform}-${process.arch}` as AgentBrowserPlatformKey;
-  const entry = AGENT_BROWSER_PLATFORM_PACKAGES[key];
-  if (!entry) return null;
-  try {
-    const pkgDir = dirname(require.resolve(`${entry.pkg}/package.json`));
-    const candidate = join(pkgDir, entry.entry);
-    if (existsSync(candidate)) return candidate;
-  } catch {
-    // Fall through to wrapper resolution.
-  }
-  return null;
-}
-
-// Resolve once at module load: bundled binary -> direct native platform binary
-// (skips Node wrapper startup) -> npm JS wrapper -> PATH.
 const BINARY = (() => {
   const bundled = resolveBundledCliPath("agent-browser");
   if (bundled) return bundled;
   if (process.env.DEUS_PACKAGED === "1") return resolveCliExecutable("agent-browser");
 
-  const nativeBin = resolveNativePlatformBinary();
-  if (nativeBin) return nativeBin;
-
   try {
-    const pkgDir = dirname(require.resolve("agent-browser/package.json"));
-    return join(pkgDir, "bin", "agent-browser.js");
+    const require = createRequire(import.meta.url);
+    const manifest = require.resolve("agent-browser/package.json");
+    // Use the pinned launcher's own lookup for nested optional dependencies,
+    // package-local builds and musl. Stop then signals the native CLI directly.
+    const { findNativeBinary, nativeTarget } = createRequire(manifest)("./scripts/native.js");
+    const target = nativeTarget();
+    if (target) return findNativeBinary(dirname(manifest), target) ?? "agent-browser";
   } catch {
-    return "agent-browser";
+    // A standalone CLI may still be installed on PATH.
   }
+  return "agent-browser";
 })();
 
 let instancePrefix = "deus-";
@@ -144,11 +128,9 @@ export function browserInstancePrefix(): string {
   return instancePrefix;
 }
 
-/** Instance-scoped session name; stays well under macOS's 104-byte Unix socket path limit. */
+/** Bound the socket filename independently of the chat ID length and encoding. */
 export function browserSessionName(sessionId: string): string {
-  const cleaned = sessionId.replace(/[^\p{L}\p{N}_-]/gu, "-").replace(/^-+|-+$/g, "");
-  const base = cleaned || "session";
-  return base.startsWith(instancePrefix) ? base : `${instancePrefix}${base}`;
+  return instancePrefix + createHash("sha256").update(sessionId).digest("hex").slice(0, 16);
 }
 
 /**
@@ -182,6 +164,14 @@ function parseJsonFromOutput(output: string): AgentBrowserResult | null {
       try {
         const parsed = JSON.parse(line);
         if (Array.isArray(parsed)) {
+          const transportFailure = parsed.find(
+            (item) =>
+              item?.success === false &&
+              typeof item.error === "string" &&
+              DAEMON_DEAD_PATTERN.test(item.error)
+          );
+          if (transportFailure)
+            return { success: false, data: null, error: transportFailure.error };
           return { success: true, data: { results: parsed }, error: null };
         }
         const error =
@@ -351,7 +341,7 @@ export interface AtomicBrowserOps {
   getElementBox: (ref: string, signal?: AbortSignal) => Promise<ElementBox | null>;
 }
 
-/** Wait for a barrier promise (active sweep or in-flight close) while honoring AbortSignal. */
+/** Wait for the startup sweep while honoring AbortSignal. */
 async function waitForBarrier(barrier: Promise<void>, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) throw new Error("Command cancelled");
   if (!signal) {
@@ -386,16 +376,13 @@ export class AgentBrowser {
   private inFlight = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly onEvict?: () => void;
-  private predecessorClose: Promise<void> | null;
 
   constructor(
     readonly sessionId: string,
-    onEvict?: () => void,
-    predecessorClose: Promise<void> | null = null
+    onEvict?: () => void
   ) {
     this.sessionName = browserSessionName(sessionId);
     this.onEvict = onEvict;
-    this.predecessorClose = predecessorClose;
   }
 
   private clearIdleTimer(): void {
@@ -424,15 +411,16 @@ export class AgentBrowser {
       return Promise.reject(new Error("Command cancelled"));
     }
 
+    this.clearIdleTimer();
+    this.inFlight++;
     const execute = async (): Promise<T> => {
-      if (signal?.aborted) throw new Error("Command cancelled");
-      this.clearIdleTimer();
-      this.inFlight++;
       try {
+        if (signal?.aborted) throw new Error("Command cancelled");
         return await fn();
       } finally {
         this.inFlight--;
-        this.scheduleIdleEviction();
+        if (this.inFlight === 0 && !this.started) this.onEvict?.();
+        else this.scheduleIdleEviction();
       }
     };
 
@@ -446,15 +434,8 @@ export class AgentBrowser {
 
   private async runQueued(args: string[], options?: ExecOptions): Promise<AgentBrowserResult> {
     const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    // Wait for any startup sweep or strictly older controller's in-flight close
-    // (captured at construction as a strict DAG edge, so overlapping closes can
-    // never create a cycle with an older controller mid-runAtomic).
     if (activeSweep) {
       await waitForBarrier(activeSweep, options?.signal);
-    }
-    if (this.predecessorClose) {
-      await waitForBarrier(this.predecessorClose, options?.signal);
-      this.predecessorClose = null;
     }
     if (options?.signal?.aborted) {
       return { success: false, data: null, error: "Command cancelled" };
@@ -702,25 +683,20 @@ export class AgentBrowser {
   /** Close this chat's browser daemon, serialized through its queue. */
   async close(): Promise<void> {
     await this.enqueue(async () => {
-      this.clearIdleTimer();
-      if (!this.started) {
-        this.onEvict?.();
-        return;
-      }
-      this.started = false;
-      try {
-        await runChild(this.sessionName, ["close", "--json"], {
-          timeoutMs: CLOSE_TIMEOUT_MS,
-        }).catch(() => null);
-      } finally {
-        this.onEvict?.();
-      }
+      if (!this.started) return;
+      const stop = () =>
+        runChild(this.sessionName, ["close", "--json"], { timeoutMs: CLOSE_TIMEOUT_MS });
+      // A transient spawn failure never reached the daemon. Retry inside the
+      // same queue slot before admitting the next command for this session.
+      const outcome = await stop()
+        .catch(stop)
+        .catch(() => null);
+      if (outcome?.result.success) this.started = false;
     });
   }
 }
 
 const browsers = new Map<string, AgentBrowser>();
-const closingBrowsers = new Map<string, Promise<void>>();
 
 /** Return an existing per-chat AgentBrowser without allocating one. */
 export function existingBrowserFor(sessionId: string): AgentBrowser | undefined {
@@ -731,50 +707,22 @@ export function existingBrowserFor(sessionId: string): AgentBrowser | undefined 
 export function browserFor(sessionId: string): AgentBrowser {
   let browser = browsers.get(sessionId);
   if (!browser) {
-    const predecessorClose = closingBrowsers.get(sessionId) ?? null;
-    const created = new AgentBrowser(
-      sessionId,
-      () => {
-        if (browsers.get(sessionId) === created) browsers.delete(sessionId);
-      },
-      predecessorClose
-    );
+    const created = new AgentBrowser(sessionId, () => {
+      if (browsers.get(sessionId) === created) browsers.delete(sessionId);
+    });
     browser = created;
     browsers.set(sessionId, browser);
   }
   return browser;
 }
 
-/**
- * Close one chat's browser session (serialized through its queue).
- * Evicts the controller synchronously BEFORE yielding to `close` and records
- * the in-flight close promise in `closingBrowsers`, so any newer controller
- * captures it as a strict DAG `predecessorClose` — never deadlocking an older
- * controller mid-`runAtomic` and never leaving an untracked daemon.
- */
+/** Cleanup shares the command queue so a retry always precedes later work. */
 export async function closeBrowserSession(sessionId: string): Promise<void> {
-  const browser = browsers.get(sessionId);
-  if (!browser) {
-    await closingBrowsers.get(sessionId);
-    return;
-  }
-  browsers.delete(sessionId);
-  const previousClose = closingBrowsers.get(sessionId);
-  const closing = (async () => {
-    if (previousClose) await previousClose.catch(() => {});
-    await browser.close();
-  })().finally(() => {
-    if (closingBrowsers.get(sessionId) === closing) closingBrowsers.delete(sessionId);
-  });
-  closingBrowsers.set(sessionId, closing);
-  await closing;
+  await browsers.get(sessionId)?.close();
 }
 
-/** Close every browser session opened in this engine lifetime (called on shutdown). */
 export async function closeAllBrowserSessions(): Promise<void> {
-  const ids = [...browsers.keys()];
-  const pending = [...closingBrowsers.values()];
-  await Promise.allSettled([...pending, ...ids.map((id) => closeBrowserSession(id))]);
+  await Promise.allSettled([...browsers.values()].map((browser) => browser.close()));
 }
 
 /**

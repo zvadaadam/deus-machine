@@ -37,23 +37,43 @@ describe("main-process browser auto-handoff loopback guard", () => {
 
     // 1. External 302 redirect is prevented before cookies leave the process.
     const extRedirect = { preventDefault: vi.fn() };
-    guest.emit("will-redirect", extRedirect, "https://mail.google.com/inbox");
+    guest.emit("will-redirect", {
+      ...extRedirect,
+      url: "https://mail.google.com/inbox",
+      isMainFrame: false,
+    });
     expect(extRedirect.preventDefault).toHaveBeenCalledTimes(1);
 
     // 2. Loopback redirect is allowed.
     const localRedirect = { preventDefault: vi.fn() };
-    guest.emit("will-redirect", localRedirect, "http://localhost:3000/dashboard");
+    guest.emit("will-redirect", {
+      ...localRedirect,
+      url: "http://localhost:3000/dashboard",
+      isMainFrame: false,
+    });
     expect(localRedirect.preventDefault).not.toHaveBeenCalled();
 
     // 3. External script/meta navigation is prevented.
     const extNav = { preventDefault: vi.fn() };
-    guest.emit("will-navigate", extNav, "https://evil.example/phish");
+    guest.emit("will-frame-navigate", {
+      ...extNav,
+      url: "https://evil.example/phish",
+      isMainFrame: false,
+    });
     expect(extNav.preventDefault).toHaveBeenCalledTimes(1);
 
     // 4. about:blank and loopback navigations are allowed.
     const blankNav = { preventDefault: vi.fn() };
-    guest.emit("will-navigate", blankNav, "about:blank");
+    guest.emit("will-frame-navigate", { ...blankNav, url: "about:blank", isMainFrame: false });
     expect(blankNav.preventDefault).not.toHaveBeenCalled();
+
+    const localFrame = {
+      url: "http://127.0.0.1:3000/frame",
+      isMainFrame: false,
+      preventDefault: vi.fn(),
+    };
+    guest.emit("will-frame-navigate", localFrame);
+    expect(localFrame.preventDefault).not.toHaveBeenCalled();
 
     // 5. ALL popups (both external AND loopback) are denied while locked so a
     //    guest cannot escape into an unlocked new tab.
@@ -75,7 +95,11 @@ describe("main-process browser auto-handoff loopback guard", () => {
 
     // After unlock, external redirects and http(s) popups are allowed (unsafe schemes still denied).
     const extAfterClick = { preventDefault: vi.fn() };
-    guest.emit("will-redirect", extAfterClick, "https://mail.google.com/inbox");
+    guest.emit("will-redirect", {
+      ...extAfterClick,
+      url: "https://mail.google.com/inbox",
+      isMainFrame: false,
+    });
     expect(extAfterClick.preventDefault).not.toHaveBeenCalled();
     expect(shouldAllowGuestWindowOpen(42, "https://mail.google.com/")).toBe(true);
     expect(shouldAllowGuestWindowOpen(42, "http://localhost:3000/popup")).toBe(true);

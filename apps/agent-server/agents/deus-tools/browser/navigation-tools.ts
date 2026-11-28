@@ -5,6 +5,7 @@ import { type DeusTool, tool } from "@shared/host-tool";
 import type { AgentBrowser } from "../agent-browser-client";
 import {
   formatSnapshotResponse,
+  browserError,
   SNAPSHOT_SIZE_THRESHOLD_LARGE,
   textResult,
   withBrowserTool,
@@ -38,32 +39,27 @@ Use this whenever the person asks to open, preview, or look at a page — your o
         if (args.url !== undefined) {
           resolvedUrl = normalizeShowUrl(args.url);
           if (!resolvedUrl) {
-            return textResult(
-              `Cannot show "${args.url}" in the Browser tab: only http:// and https:// URLs are supported.`
-            );
+            return browserError("Only HTTP and HTTPS URLs can be shown in the Browser tab.");
           }
         } else {
           const current = await getExistingBrowser()?.getCurrentPage(signal);
           if (!current?.url) {
-            return textResult(
+            return browserError(
               "Your private browser has no page open yet. Pass a 'url' to BrowserShow or navigate with BrowserNavigate first."
             );
           }
           resolvedUrl = normalizeShowUrl(current.url);
           if (!resolvedUrl) {
-            return textResult(
-              `Your private browser is on "${current.url}", which cannot be opened in the Browser tab. Pass an http:// or https:// 'url' instead.`
+            return browserError(
+              "The current page cannot be shown in the Browser tab. Pass an HTTP or HTTPS URL."
             );
           }
           if (!resolvedTitle && current.title) resolvedTitle = current.title;
         }
 
-        const lines = [
-          `Sent to the Browser tab in Deus (it appears there when Deus is open on this workspace): ${resolvedUrl}`,
-          `- Page URL: ${resolvedUrl}`,
-        ];
-        if (resolvedTitle) lines.push(`- Page Title: ${resolvedTitle}`);
-        return textResult(lines.join("\n"));
+        return textResult(
+          JSON.stringify({ browserShow: { url: resolvedUrl, title: resolvedTitle } })
+        );
       }),
       { readOnly: true }
     ),
