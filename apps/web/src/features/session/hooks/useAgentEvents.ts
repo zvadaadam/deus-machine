@@ -26,7 +26,7 @@ import type { SessionEvent } from "@shared/api/sessions";
 import { getRuntimeClient } from "@/platform/ws";
 import { runtimeForQueryClient } from "@/platform/ws/runtime-client";
 import { queryKeys } from "@/shared/api/queryKeys";
-import { handleLiveBrowserShow } from "@/features/browser/liveShow";
+import { clearPendingBrowserShows, handleLiveBrowserShow } from "@/features/browser/liveShow";
 import { isCloudDirectEnabled } from "../cloud/cloudDirectFlag";
 import { isDirectSessionCached } from "../cloud/useIsDirectSession";
 import { notifyCloudAutosaveFailure } from "../cloud/notifyCloudAutosaveFailure";
@@ -108,17 +108,19 @@ export function subscribeToAgentEvents(queryClient: QueryClient): () => void {
       .find({ queryKey: messagesKey(sessionId), exact: true });
     ctx.activeSessionId = page?.getObserversCount() ? sessionId : null;
     if (update.type === "snapshot") {
+      clearPendingBrowserShows(sessionId);
       clearTimeout(refetchTimers.get(sessionId));
       refetchTimers.delete(sessionId);
       hydrateConversation(ctx, update.snapshot);
       return;
     }
     routeEnvelope(ctx, update.envelope);
-    handleLiveBrowserShow(queryClient, sessionId, update, folds.get(sessionId));
+    handleLiveBrowserShow(queryClient, sessionId, update, () => folds.get(sessionId));
   }
 
   /** Events were missed and the host cannot say which: what was folded may be behind. */
   function startOver(sessionId: string): void {
+    clearPendingBrowserShows(sessionId);
     folds.delete(sessionId);
     ctx.requestRefetch(sessionId);
   }
@@ -153,6 +155,7 @@ export function subscribeToAgentEvents(queryClient: QueryClient): () => void {
       if (fold && usesBackend(sessionId)) projectOpenParts(queryClient, sessionId, fold);
     }
     if (event.type === "removed") {
+      clearPendingBrowserShows(sessionId);
       folds.delete(sessionId);
       following.get(sessionId)?.();
       following.delete(sessionId);
@@ -166,6 +169,7 @@ export function subscribeToAgentEvents(queryClient: QueryClient): () => void {
   // fold when the stream resumes. Only a disposed runtime (another host,
   // account or grant) drops them.
   const unsubDispose = runtime.onDispose(() => {
+    clearPendingBrowserShows();
     folds.clear();
     if (frame !== null) cancelAnimationFrame(frame);
     frame = null;
@@ -174,6 +178,7 @@ export function subscribeToAgentEvents(queryClient: QueryClient): () => void {
   });
 
   return () => {
+    clearPendingBrowserShows();
     following.forEach((stop) => stop());
     unsubSaves();
     unsubCache();

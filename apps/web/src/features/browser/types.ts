@@ -64,6 +64,8 @@ export interface BrowserTabState {
   isMobileView: boolean;
   /** True while locked to loopback origins after an unclicked BrowserShow handoff. */
   loopbackLocked?: boolean;
+  /** True while this tab is still owned by BrowserShow (cleared on explicit user navigation). */
+  agentShown?: boolean;
 }
 
 /** Data emitted when user selects an element in inspect mode */
@@ -155,6 +157,46 @@ export function deriveTitleFromUrl(url: string): string {
   } catch {
     return "New Tab";
   }
+}
+
+/**
+ * Compute the tab state update for a committed `<webview>` navigation.
+ * Deduplicates against the last recorded history entry (`history[historyIndex]`)
+ * rather than `currentUrl`, so reusing a mounted tab via `BrowserShow` (which
+ * updates the persisted store URL before `did-navigate` fires) still appends the
+ * new page to runtime history and keeps Back/Forward accurate.
+ */
+export function computeNavigatedTabUpdate(
+  current: Pick<
+    BrowserTabState,
+    "currentUrl" | "history" | "historyIndex" | "agentShown" | "loopbackLocked"
+  >,
+  url: string
+): Partial<BrowserTabState> {
+  const relinquishOwnership =
+    current.agentShown === true &&
+    !current.loopbackLocked &&
+    !isBlankUrl(current.currentUrl) &&
+    current.currentUrl !== url;
+  const recordedUrl = current.history[current.historyIndex];
+  if (recordedUrl === url) {
+    return {
+      url,
+      currentUrl: url,
+      title: deriveTitleFromUrl(url),
+      ...(relinquishOwnership ? { agentShown: false } : {}),
+    };
+  }
+  const newHistory = current.history.slice(0, current.historyIndex + 1);
+  newHistory.push(url);
+  return {
+    url,
+    currentUrl: url,
+    title: deriveTitleFromUrl(url),
+    history: newHistory,
+    historyIndex: newHistory.length - 1,
+    ...(relinquishOwnership ? { agentShown: false } : {}),
+  };
 }
 
 /** Create a fresh browser tab with default state. Tab IDs are scoped to a

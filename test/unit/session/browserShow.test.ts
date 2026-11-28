@@ -10,7 +10,9 @@ import {
   browserPageOf,
   formatBrowserChipLabel,
   isLoopbackHttpUrl,
+  selectActiveAgentBrowserPage,
 } from "@/features/session/lib/browserShow";
+import { computeNavigatedTabUpdate } from "@/features/browser/types";
 import { extractChatResources } from "@/features/session/lib/chatResources";
 import { staysAtEnd } from "@/features/session/lib/assistantTurnContent";
 import {
@@ -26,7 +28,11 @@ import {
 } from "@/features/workspace/store/workspaceLayoutStore";
 import { webviewManager } from "@/features/browser/webview-manager";
 import * as browserViews from "@/platform/native/browser-views";
-import { handleLiveBrowserShow, resetLiveBrowserShowState } from "@/features/browser/liveShow";
+import {
+  flushPendingLiveBrowserShows,
+  handleLiveBrowserShow,
+  resetLiveBrowserShowState,
+} from "@/features/browser/liveShow";
 import * as openFromChat from "@/features/session/lib/openFromChat";
 
 function toolPart(
@@ -197,6 +203,89 @@ describe("browserShow canonical reader", () => {
       url: "http://localhost:5173/preview",
     });
   });
+
+  it("selectActiveAgentBrowserPage scans earlier assistant messages in the same turn and stops at user/prior turn", () => {
+    const navPart = toolPart(
+      "p-nav-1",
+      "BrowserNavigate",
+      { url: "http://localhost:3000/dashboard" },
+      "- Page URL: http://localhost:3000/dashboard"
+    );
+    const oldNavPart = toolPart(
+      "p-nav-old",
+      "BrowserNavigate",
+      { url: "http://localhost:3000/old" },
+      "- Page URL: http://localhost:3000/old"
+    );
+    const textPart = {
+      id: "t-follow",
+      sessionId: "sess-1",
+      messageId: "msg-2",
+      type: "text" as const,
+      text: "Checking the logs next...",
+      state: "complete" as const,
+    };
+
+    // Follow-up assistant message in the SAME turn without browser tools preserves the chip.
+    expect(
+      selectActiveAgentBrowserPage({
+        messages: [
+          { id: "u1", session_id: "sess-1", seq: 1, role: "user", parts: [] },
+          {
+            id: "m1",
+            session_id: "sess-1",
+            seq: 2,
+            role: "assistant",
+            turn_id: "t2",
+            parts: [navPart],
+          },
+          {
+            id: "m2",
+            session_id: "sess-1",
+            seq: 3,
+            role: "assistant",
+            turn_id: "t2",
+            parts: [textPart],
+          },
+        ],
+        turns: [],
+        compactions: [],
+        has_older: false,
+        has_newer: false,
+      })
+    ).toEqual({
+      url: "http://localhost:3000/dashboard",
+      label: "localhost:3000/dashboard",
+    });
+
+    // Does NOT bleed across a user message or an earlier turn_id.
+    expect(
+      selectActiveAgentBrowserPage({
+        messages: [
+          {
+            id: "m0",
+            session_id: "sess-1",
+            seq: 1,
+            role: "assistant",
+            turn_id: "t1",
+            parts: [oldNavPart],
+          },
+          {
+            id: "m2",
+            session_id: "sess-1",
+            seq: 2,
+            role: "assistant",
+            turn_id: "t2",
+            parts: [textPart],
+          },
+        ],
+        turns: [],
+        compactions: [],
+        has_older: false,
+        has_newer: false,
+      })
+    ).toBeNull();
+  });
 });
 
 describe("showUrlInBrowserTabState & store unseen clearing", () => {
@@ -354,6 +443,107 @@ describe("showUrlInBrowserTabState & store unseen clearing", () => {
 
     navSpy.mockRestore();
   });
+
+  it("excludes tabs relinquished by explicit user navigation from active different-origin and fallback reuse", () => {
+    const shown = showUrlInBrowserTabState(
+      { tabs: [{ id: "c1", kind: "changes" }], activeTabId: "c1" },
+      "ws-own",
+      "http://localhost:3000/app",
+      { panelVisible: true }
+    );
+    const shownId = shown.tabId;
+    expect(shown.tabs[1]).toMatchObject({ id: shownId, agentShown: true, loopbackLocked: true });
+
+    // User manually navigates that tab to https://docs.example.com -> clears agentShown & loopbackLocked.
+    const userOwned: TabListState = {
+      tabs: shown.tabs.map((t) =>
+        t.id === shownId && t.kind === "browser"
+          ? {
+              ...t,
+              url: "https://docs.example.com/guide",
+              agentShown: undefined,
+              loopbackLocked: undefined,
+            }
+          : t
+      ),
+      activeTabId: shownId,
+    };
+
+    // Subsequent BrowserShow must NOT overwrite the user's visible external page AND must NOT reuse it via fallback.
+    const nextWhileActive = showUrlInBrowserTabState(
+      userOwned,
+      "ws-own",
+      "http://localhost:3000/next",
+      { panelVisible: true }
+    );
+    expect(nextWhileActive.reusedExisting).toBe(false);
+    expect(nextWhileActive.activeTabId).toBe(shownId);
+    expect(nextWhileActive.tabs.find((t) => t.id === shownId)).toMatchObject({
+      url: "https://docs.example.com/guide",
+    });
+
+    const nextWhileHidden = showUrlInBrowserTabState(
+      { ...userOwned, activeTabId: "c1" },
+      "ws-own",
+      "http://localhost:3000/next",
+      { panelVisible: false }
+    );
+    expect(nextWhileHidden.reusedExisting).toBe(false);
+    expect(nextWhileHidden.tabId).not.toBe(shownId);
+  });
+
+  it("computeNavigatedTabUpdate appends history even when BrowserShow updated store currentUrl before did-navigate", () => {
+    // Tab was on /a (recorded in runtime history), then BrowserShow updated persisted currentUrl to /b
+    // before the webview emitted did-navigate for /b.
+    const update = computeNavigatedTabUpdate(
+      {
+        currentUrl: "http://localhost:3000/b",
+        history: ["http://localhost:3000/a"],
+        historyIndex: 0,
+        agentShown: true,
+        loopbackLocked: true,
+      },
+      "http://localhost:3000/b"
+    );
+    expect(update).toMatchObject({
+      url: "http://localhost:3000/b",
+      currentUrl: "http://localhost:3000/b",
+      history: ["http://localhost:3000/a", "http://localhost:3000/b"],
+      historyIndex: 1,
+    });
+    expect(update.agentShown).toBeUndefined();
+
+    // Reloading the exact recorded entry does not duplicate history.
+    const reload = computeNavigatedTabUpdate(
+      {
+        currentUrl: "http://localhost:3000/b",
+        history: ["http://localhost:3000/a", "http://localhost:3000/b"],
+        historyIndex: 1,
+        agentShown: true,
+        loopbackLocked: true,
+      },
+      "http://localhost:3000/b"
+    );
+    expect(reload.history).toBeUndefined();
+
+    // Navigating after user unlocked the tab relinquishes agentShown ownership.
+    const afterUnlock = computeNavigatedTabUpdate(
+      {
+        currentUrl: "http://localhost:3000/b",
+        history: ["http://localhost:3000/a", "http://localhost:3000/b"],
+        historyIndex: 1,
+        agentShown: true,
+        loopbackLocked: false,
+      },
+      "https://example.com/docs"
+    );
+    expect(afterUnlock.agentShown).toBe(false);
+    expect(afterUnlock.history).toEqual([
+      "http://localhost:3000/a",
+      "http://localhost:3000/b",
+      "https://example.com/docs",
+    ]);
+  });
 });
 
 describe("handleLiveBrowserShow (liveShow.ts)", () => {
@@ -377,6 +567,7 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
   });
 
   afterEach(() => {
+    resetLiveBrowserShowState();
     vi.restoreAllMocks();
   });
 
@@ -389,7 +580,8 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
     );
     const fold = { state: emptyConversation(), dirtyMessages: new Set<string>() };
 
-    handleLiveBrowserShow(qc, "sess-1", livePartEvent(part), fold);
+    handleLiveBrowserShow(qc, "sess-1", livePartEvent(part), () => fold);
+    flushPendingLiveBrowserShows();
     const layout = useWorkspaceLayoutStore.getState().getLayout("ws-live");
     const resolved = resolveWorkspaceTabs(layout);
     expect(resolved.activeTab.kind).toBe("new-tab");
@@ -405,7 +597,8 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
 
     // Replay of the exact same part id is ignored.
     const spy = vi.spyOn(workspaceLayoutActions, "showUrlInBrowserTab");
-    handleLiveBrowserShow(qc, "sess-1", livePartEvent(part), fold);
+    handleLiveBrowserShow(qc, "sess-1", livePartEvent(part), () => fold);
+    flushPendingLiveBrowserShows();
     expect(spy).not.toHaveBeenCalled();
   });
 
@@ -434,10 +627,11 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
       parts: [part],
     });
 
-    handleLiveBrowserShow(qc, "sess-1", livePartEvent(part), {
+    handleLiveBrowserShow(qc, "sess-1", livePartEvent(part), () => ({
       state,
       dirtyMessages: new Set(),
-    });
+    }));
+    flushPendingLiveBrowserShows();
     const browserTabs = useWorkspaceLayoutStore
       .getState()
       .getLayout("ws-live")
@@ -449,6 +643,63 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
     });
   });
 
+  it("cancels deferred handoff when reconnect replay delivers turn.ended right after BrowserShow", () => {
+    const part = toolPart(
+      "show-replay-ended",
+      "BrowserShow",
+      { url: "http://localhost:3000/stale-replay" },
+      "- Page URL: http://localhost:3000/stale-replay"
+    );
+    const state = emptyConversation();
+    state.turns.push({
+      turnId: "turn-replay",
+      status: "running",
+      startedAt: 1,
+      messageIds: ["msg-1"],
+    });
+    const fold = { state, dirtyMessages: new Set<string>() };
+
+    // 1. Replayed BrowserShow arrives while fold still thinks turn-replay is running.
+    const partEvent: SessionEvent = {
+      type: "event",
+      envelope: {
+        seq: 10,
+        sessionId: "sess-1",
+        event: {
+          type: "message.part",
+          sessionId: "sess-1",
+          turnId: "turn-replay",
+          messageId: "msg-1",
+          timestamp: Date.now(),
+          part,
+        },
+      },
+    };
+    handleLiveBrowserShow(qc, "sess-1", partEvent, () => fold);
+
+    // 2. Replayed turn.ended arrives immediately behind it in the replay stream.
+    state.turns[0] = { ...state.turns[0], status: "ended", endedAt: 2, stopReason: "end_turn" };
+    const endEvent: SessionEvent = {
+      type: "event",
+      envelope: {
+        seq: 11,
+        sessionId: "sess-1",
+        event: {
+          type: "turn.ended",
+          sessionId: "sess-1",
+          turnId: "turn-replay",
+          timestamp: Date.now(),
+          stopReason: "end_turn",
+        },
+      },
+    };
+    handleLiveBrowserShow(qc, "sess-1", endEvent, () => fold);
+
+    // 3. Even after flush, no Browser tab was opened for the already-ended turn.
+    flushPendingLiveBrowserShows();
+    expect(useWorkspaceLayoutStore.getState().getLayout("ws-live").workspaceTabs).toHaveLength(0);
+  });
+
   it("NEVER auto-opens external origins (security boundary for cookie-bearing Browser tab)", () => {
     const part = toolPart(
       "show-ext",
@@ -458,7 +709,8 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
     );
     const fold = { state: emptyConversation(), dirtyMessages: new Set<string>() };
 
-    handleLiveBrowserShow(qc, "sess-1", livePartEvent(part), fold);
+    handleLiveBrowserShow(qc, "sess-1", livePartEvent(part), () => fold);
+    flushPendingLiveBrowserShows();
     expect(useWorkspaceLayoutStore.getState().getLayout("ws-live").workspaceTabs).toHaveLength(0);
   });
 
@@ -489,10 +741,11 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
       parts: [part],
     });
 
-    handleLiveBrowserShow(qc, "sess-1", livePartEvent(part), {
+    handleLiveBrowserShow(qc, "sess-1", livePartEvent(part), () => ({
       state,
       dirtyMessages: new Set(),
-    });
+    }));
+    flushPendingLiveBrowserShows();
     expect(useWorkspaceLayoutStore.getState().getLayout("ws-live").workspaceTabs).toHaveLength(0);
   });
 });

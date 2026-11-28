@@ -33,6 +33,7 @@ import type { BrowserTabHandle, BrowserTabState, ConsoleLog, ElementSelectedEven
 import { BrowserEmptyState } from "./BrowserEmptyState";
 import {
   BLANK_URL,
+  computeNavigatedTabUpdate,
   deriveTitleFromUrl,
   isBlankUrl,
   FOCUS_URL_BAR_EVENT,
@@ -322,19 +323,7 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
         return;
       }
       const current = tabRef.current;
-      if (current.currentUrl === url) {
-        onUpdateTab(tabId, { title: deriveTitleFromUrl(url) });
-        return;
-      }
-      const newHistory = current.history.slice(0, current.historyIndex + 1);
-      newHistory.push(url);
-      onUpdateTab(tabId, {
-        url,
-        currentUrl: url,
-        title: deriveTitleFromUrl(url),
-        history: newHistory,
-        historyIndex: newHistory.length - 1,
-      });
+      onUpdateTab(tabId, computeNavigatedTabUpdate(current, url));
     };
 
     const onTitleUpdated = (event: Event) => {
@@ -451,34 +440,39 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
     (url: string) => {
       const wv = getWebview();
       if (!wv) return;
+      // Explicit user navigation relinquishes agent ownership so future BrowserShow
+      // calls will not overwrite the page the person navigated to manually.
+      onUpdateTab(tabId, { loopbackLocked: false, agentShown: false });
       void webviewManager.clearAutoHandoffLock(tabId).then(() => {
         wv.loadURL(url).catch((err: unknown) => {
           onAddLog(tabId, "error", `Navigation failed: ${String(err)}`);
         });
       });
     },
-    [getWebview, tabId, onAddLog]
+    [getWebview, tabId, onAddLog, onUpdateTab]
   );
 
   const goBack = useCallback(() => {
     const wv = getWebview();
     if (!wv || !wv.canGoBack()) return;
+    onUpdateTab(tabId, { loopbackLocked: false, agentShown: false });
     void webviewManager.clearAutoHandoffLock(tabId).then(() => {
       suppressHistoryPushRef.current = true;
       historyNavDeltaRef.current = -1;
       wv.goBack();
     });
-  }, [getWebview, tabId]);
+  }, [getWebview, tabId, onUpdateTab]);
 
   const goForward = useCallback(() => {
     const wv = getWebview();
     if (!wv || !wv.canGoForward()) return;
+    onUpdateTab(tabId, { loopbackLocked: false, agentShown: false });
     void webviewManager.clearAutoHandoffLock(tabId).then(() => {
       suppressHistoryPushRef.current = true;
       historyNavDeltaRef.current = 1;
       wv.goForward();
     });
-  }, [getWebview, tabId]);
+  }, [getWebview, tabId, onUpdateTab]);
 
   const reload = useCallback(() => {
     const wv = getWebview();

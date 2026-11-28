@@ -132,17 +132,30 @@ export function agentBrowserPage(parts: readonly (Part | UnknownPart)[]): AgentB
   return null;
 }
 
-/** Selector for TanStack Query `useMessages`: picks the latest assistant turn's browser page. */
+/**
+ * Selector for TanStack Query `useMessages`: picks the latest browser page across
+ * ALL assistant messages belonging to the current turn (stopping at the preceding
+ * user message or an earlier turn), so emitting a follow-up text/non-browser
+ * assistant message in the same turn does not hide the Agent browser chip.
+ */
 export function selectActiveAgentBrowserPage(
   data: PaginatedMessages | undefined
 ): AgentBrowserPage | null {
   const messages = data?.messages;
   if (!messages?.length) return null;
+  let currentTurnId: string | null | undefined;
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === "assistant") {
-      return agentBrowserPage(messages[i].parts ?? []);
+    const msg = messages[i];
+    if (msg.role === "user") break;
+    if (msg.role === "assistant") {
+      if (currentTurnId === undefined) {
+        currentTurnId = msg.turn_id ?? null;
+      } else if (currentTurnId && msg.turn_id && msg.turn_id !== currentTurnId) {
+        break;
+      }
+      const page = agentBrowserPage(msg.parts ?? []);
+      if (page) return page;
     }
-    if (messages[i].role === "user") break;
   }
   return null;
 }
