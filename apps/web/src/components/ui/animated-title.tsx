@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef } from "react";
 import { createTitleTyper, type TitleTyper, type TitleTyperFrame } from "@/shared/lib/titleTyper";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -36,7 +36,7 @@ export function AnimatedTitle({ text, entityId }: { text: string; entityId: stri
     getReducedMotionSnapshot,
     getReducedMotionServerSnapshot
   );
-  const [frame, setFrame] = useState<TitleTyperFrame>(() => ({
+  const [frame, setFrame] = React.useState<TitleTyperFrame>(() => ({
     entityId,
     target: text,
     solid: text,
@@ -64,31 +64,23 @@ export function AnimatedTitle({ text, entityId }: { text: string; entityId: stri
   }
 
   return (
-    <>
-      <span aria-hidden="true">
-        {frame.solid.length === 0 && frame.tail.length === 0 ? (
-          "\u200B"
-        ) : (
-          <>
-            {frame.solid}
-            {frame.tail.map((item, index) => (
-              <span key={index} style={{ opacity: item.opacity }}>
-                {item.char}
-              </span>
-            ))}
-          </>
-        )}
-      </span>
-      <span className="sr-only">{text}</span>
-      {frame.reserve.map((ghost, index) => (
-        <span
-          key={index}
-          aria-hidden="true"
-          className="invisible block h-0 overflow-hidden select-none"
-        >
-          {ghost}
-        </span>
-      ))}
-    </>
+    <span
+      className="block truncate"
+      data-title-reserve-from={frame.reserve[0]}
+      data-title-reserve-to={frame.reserve[1]}
+    >
+      {frame.solid.length === 0 && frame.tail.length === 0 ? (
+        "\u200B"
+      ) : (
+        <>
+          {frame.solid}
+          {frame.tail.map((item, index) => (
+            <span key={index} style={{ opacity: item.opacity }}>
+              {item.char}
+            </span>
+          ))}
+        </>
+      )}
+    </span>
   );
 }

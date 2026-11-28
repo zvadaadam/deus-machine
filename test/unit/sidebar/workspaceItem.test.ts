@@ -89,4 +89,6 @@ it("shows a background question's dot beside the working grid without sidebar se
   expect(html).toMatch(/<canvas[^>]*aria-hidden="true"/);
   expect(html).toContain("bg-accent-gold");
   expect(html).not.toContain('title="Setup failed"');
+  // At rest, AnimatedTitle renders a single plain text node with no duplicate hidden copies.
+  expect(html.replace(/<[^>]+>/g, "").match(/Orbit/g)).toHaveLength(1);
 });

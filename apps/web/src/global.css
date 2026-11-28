@@ -29,6 +29,17 @@
   @apply invisible block h-0 overflow-hidden font-medium;
 }
 
+/* Reserve max(old, new) width during live title renames without adding DOM text nodes. */
+[data-title-reserve-from]::before {
+  content: attr(data-title-reserve-from);
+  @apply invisible block h-0 overflow-hidden select-none;
+}
+
+[data-title-reserve-to]::after {
+  content: attr(data-title-reserve-to);
+  @apply invisible block h-0 overflow-hidden select-none;
+}
+
 /* Tailwind v4 Theme Configuration */
 @theme {
   /* Semantic colors - exposed to Tailwind utilities */

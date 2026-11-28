@@ -360,6 +360,49 @@ describe("AnimatedTitle", () => {
     }
   });
 
+  it("never duplicates title text nodes in DOM while animating (uses CSS data-reserve instead)", () => {
+    const midFrames: TitleTyperFrame[] = [
+      {
+        entityId: "w1",
+        target: "Starting follow-up",
+        solid: "Starting follow",
+        tail: [{ char: "-", opacity: 0.7 }],
+        reserve: ["Old title", "Starting follow-up"],
+      },
+      {
+        entityId: "w1",
+        target: "Starting follow-up",
+        solid: "Starting follow-u",
+        tail: [{ char: "p", opacity: 0.9 }],
+        reserve: ["Old title", "Starting follow-up"],
+      },
+    ];
+
+    for (const activeFrame of midFrames) {
+      const stateSpy = vi
+        .spyOn(React, "useState")
+        .mockImplementationOnce(() => [activeFrame, vi.fn()]);
+      try {
+        const html = renderToStaticMarkup(
+          createElement(AnimatedTitle, { text: "Starting follow-up", entityId: "w1" })
+        );
+        const textContent = html.replace(/<[^>]+>/g, "");
+        const expectedVisible =
+          activeFrame.solid + activeFrame.tail.map((item) => item.char).join("");
+
+        expect(textContent).toBe(expectedVisible);
+        expect(html).not.toContain("sr-only");
+        expect(html).toContain('data-title-reserve-from="Old title"');
+        expect(html).toContain('data-title-reserve-to="Starting follow-up"');
+        // Text content never doubles the target or leaks the old title as a DOM text node.
+        expect(textContent).not.toContain("Old title");
+        expect(textContent.split("Starting follow-up").length - 1).toBeLessThanOrEqual(1);
+      } finally {
+        stateSpy.mockRestore();
+      }
+    }
+  });
+
   it("subscribes to live prefers-reduced-motion changes on mounted titles", () => {
     let matches = false;
     const listeners = new Set<() => void>();
