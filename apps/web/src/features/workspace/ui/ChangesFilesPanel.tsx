@@ -144,7 +144,7 @@ function FolderGroupView({
       {/* Files — smoothly animated height collapse */}
       <AnimatePresence initial={false}>
         {!collapsed && (
-          <Collapse tier="fast" className="flex flex-col">
+          <Collapse tier="moderate" className="flex flex-col">
             {group.files.map((change) => {
               const name = change.file.slice(change.file.lastIndexOf("/") + 1);
               const label = fileChangeLabel(change);
