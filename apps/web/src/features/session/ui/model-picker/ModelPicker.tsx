@@ -11,6 +11,7 @@ import { PickerMark, PickerTabs } from "./PickerTabs";
 import { Thinking } from "./Thinking";
 
 interface ModelPickerProps extends picker.PickerChat {
+  cloud?: boolean;
   onModelChange?: (option: picker.PickerOption, level?: ThinkingLevel) => void;
   onThinkingLevelChange: (level: ThinkingLevel) => void;
   onOpenNewTab?: picker.OpenChatWithModel;
@@ -102,6 +103,7 @@ export function ModelPicker(props: ModelPickerProps) {
             page={page}
             onAgent={(agent) => setBrowse({ source, agent })}
             locked={newChat && !onOpenNewTab}
+            cloud={props.cloud}
             onPick={choose}
             onClose={close}
           >

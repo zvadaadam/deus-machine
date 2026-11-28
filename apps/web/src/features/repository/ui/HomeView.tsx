@@ -498,6 +498,7 @@ export function HomeView({
             <div className="flex items-center justify-between px-1.5 pt-0.5 pb-2">
               <div className="flex min-w-0 items-center">
                 <ModelPicker
+                  cloud={location === "cloud"}
                   model={selection.model}
                   agentHarness={selection.agentHarness}
                   lists={selection.lists}

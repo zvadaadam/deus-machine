@@ -134,7 +134,10 @@ export function CloudSection() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => uiActions.setActiveSettingsSection(link.section)}
+              onClick={() => {
+                if (link.section === "ai") uiActions.showAISettings("cloud");
+                else uiActions.setActiveSettingsSection(link.section);
+              }}
             >
               Manage
             </Button>

@@ -559,6 +559,7 @@ export function MessageInput({
           >
             <div className="flex items-center gap-0.5">
               <ModelPicker
+                cloud={location === "cloud"}
                 model={model}
                 agentHarness={agentHarness}
                 lists={modelLists}

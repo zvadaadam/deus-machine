@@ -78,6 +78,131 @@ describe("provider account proxy", () => {
     }
   );
 
+  it("returns 409 and cancels the orphaned login with account A's token when account switches mid-POST /logins", async () => {
+    let finishStart!: (response: Response) => void;
+    fetchMock
+      .mockReturnValueOnce(
+        new Promise<Response>((resolve) => {
+          finishStart = resolve;
+        })
+      )
+      .mockResolvedValueOnce(new Response('{"ok":true}', { status: 200 }));
+
+    const pending = app.request("/api/settings/provider-accounts/logins", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ provider: "codex" }),
+    });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+
+    // Switch from account A ("private-workos-bearer") to account B while POST /logins is held.
+    setCloudRuntimeCredentials({ deusCloudSessionToken: "account-b-bearer" });
+
+    const response = await pending;
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "Your Deus account changed. Try again." });
+
+    // Upstream POST /logins later resolves with account A's newly created login_id.
+    finishStart(
+      new Response(
+        JSON.stringify({
+          login_id: "login-orphan-a",
+          type: "device_code",
+          user_code: "SECRET-CODE",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    );
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    const [deleteUrl, deleteInit] = fetchMock.mock.calls[1];
+    expect(deleteUrl).toBe("https://cloud.test/me/provider-accounts/logins/login-orphan-a");
+    expect(deleteInit.method).toBe("DELETE");
+    expect(deleteInit.headers.authorization).toBe("Bearer private-workos-bearer");
+  });
+
+  it("returns 409 and cancels the orphaned login if account switches after headers arrive while body is streaming", async () => {
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    const bodyStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+      },
+    });
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(bodyStream, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(new Response('{"ok":true}', { status: 200 }));
+
+    const pending = app.request("/api/settings/provider-accounts/logins", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ provider: "codex" }),
+    });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    // Let fetch() resolve with headers while the body stream stays open and pending.
+    await Promise.resolve();
+    setCloudRuntimeCredentials({ deusCloudSessionToken: "account-b-bearer" });
+
+    const response = await pending;
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "Your Deus account changed. Try again." });
+
+    // Body finishes streaming account A's login_id after the 409 was already returned.
+    streamController.enqueue(
+      new TextEncoder().encode(
+        JSON.stringify({ login_id: "login-streamed-a", user_code: "SECRET-STREAMED" })
+      )
+    );
+    streamController.close();
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    const [deleteUrl, deleteInit] = fetchMock.mock.calls[1];
+    expect(deleteUrl).toBe("https://cloud.test/me/provider-accounts/logins/login-streamed-a");
+    expect(deleteInit.method).toBe("DELETE");
+    expect(deleteInit.headers.authorization).toBe("Bearer private-workos-bearer");
+  });
+
+  it("cancels the orphaned login with the originating token if the caller aborts mid-POST /logins", async () => {
+    let finishStart!: (response: Response) => void;
+    fetchMock
+      .mockReturnValueOnce(
+        new Promise<Response>((resolve) => {
+          finishStart = resolve;
+        })
+      )
+      .mockResolvedValueOnce(new Response('{"ok":true}', { status: 200 }));
+
+    const controller = new AbortController();
+    const pending = app.request(
+      new Request("http://localhost/api/settings/provider-accounts/logins", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ provider: "codex" }),
+        signal: controller.signal,
+      })
+    );
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    controller.abort();
+    await pending;
+
+    finishStart(
+      new Response(JSON.stringify({ login_id: "login-aborted-a" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    );
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    const [deleteUrl, deleteInit] = fetchMock.mock.calls[1];
+    expect(deleteUrl).toBe("https://cloud.test/me/provider-accounts/logins/login-aborted-a");
+    expect(deleteInit.method).toBe("DELETE");
+    expect(deleteInit.headers.authorization).toBe("Bearer private-workos-bearer");
+  });
+
   it("closes a live upstream event stream on account change", async () => {
     const server = createServer((_request, response) => {
       response.writeHead(200, { "content-type": "text/event-stream" });

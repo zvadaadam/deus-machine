@@ -12,7 +12,7 @@ import { api } from "@shared/api";
 import { getErrorMessage } from "@shared/lib/errors";
 import { Button } from "@/components/ui/button";
 import { call } from "@/platform/ws";
-import { uiActions } from "@/shared/stores/uiStore";
+import { uiActions, type AISettingsScope } from "@/shared/stores/uiStore";
 import { PROVIDER_ACCOUNT_CATEGORY } from "@shared/lib/send-refusal";
 
 import type { AgentHarness } from "@shared/enums";
@@ -75,9 +75,9 @@ function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "session
   );
 }
 
-function AIProvidersButton() {
+function AIProvidersButton({ scope }: { scope: AISettingsScope }) {
   return (
-    <Button variant="outline" size="xs" onClick={uiActions.openAISettings}>
+    <Button variant="outline" size="xs" onClick={() => uiActions.showAISettings(scope)}>
       Open AI Providers
     </Button>
   );
@@ -113,19 +113,22 @@ export function SessionErrorCard({
     .with(PROVIDER_ACCOUNT_CATEGORY, () => "AI account needed")
     .otherwise(() => (agentHarness ? `${getAgentLabel(agentHarness)} Error` : "Error"));
 
+  const aiSettingsScope: AISettingsScope =
+    cloud || category === PROVIDER_ACCOUNT_CATEGORY ? "cloud" : "local";
+
   let action;
   let description: ReactNode = message;
   if (category === "usage_limit") {
     if (!cloud) description = <UsageLimit sessionId={sessionId} message={message} />;
   } else if (category === "auth" && !cloud) {
     const harness = knownHarness(agentHarness);
-    action = harness ? <LoginAction harness={harness} /> : <AIProvidersButton />;
+    action = harness ? <LoginAction harness={harness} /> : <AIProvidersButton scope="local" />;
   } else if (
     category === "_gateway" ||
     category === "auth" ||
     category === PROVIDER_ACCOUNT_CATEGORY
   ) {
-    action = <AIProvidersButton />;
+    action = <AIProvidersButton scope={aiSettingsScope} />;
   } else if (category === "context_limit" && onNewChat) {
     action = (
       <Button variant="outline" size="xs" onClick={() => onNewChat()}>
@@ -156,7 +159,7 @@ function LoginAction({ harness }: { harness: AgentHarness }) {
   const auth = useAgentAuth();
   const [busy, setBusy] = useState(false);
   const signIn = localSignIn(readLocalAgent(auth, harness));
-  if (!signIn) return <AIProvidersButton />;
+  if (!signIn) return <AIProvidersButton scope="local" />;
   if (signIn.kind === "code") return <LoginCodeForm loginId={signIn.loginId} />;
   return (
     <Button

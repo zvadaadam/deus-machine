@@ -12,6 +12,8 @@ export type NewWorkspaceRequest = { repoId?: string } & (
   | { returnedMessage: string; draft?: never }
 );
 
+export type AISettingsScope = "local" | "cloud";
+
 export interface EnvironmentSetupRequest {
   repoId: string;
   location: "local" | "cloud";
@@ -34,6 +36,7 @@ interface UIState {
   // Settings view (full-page, not a modal)
   settingsOpen: boolean;
   activeSettingsSection: SettingsSection;
+  aiSettingsScope: AISettingsScope;
   environmentSettingsTarget: { repoId: string; location: "local" | "cloud" } | null;
 
   // Automations view (full-page, keeps the app sidebar)
@@ -61,6 +64,8 @@ interface UIState {
   openEnvironmentSettings: (repoId: string, location: "local" | "cloud") => void;
   closeSettings: () => void;
   setActiveSettingsSection: (section: SettingsSection) => void;
+  setAISettingsScope: (scope: AISettingsScope) => void;
+  showAISettings: (scope: AISettingsScope) => void;
   requestEnvSetup: (request: EnvironmentSetupRequest) => void;
   clearEnvSetupRequest: () => void;
 
@@ -84,6 +89,7 @@ export const useUIStore = create<UIState>()(
       commandPaletteOpen: false,
       settingsOpen: false,
       activeSettingsSection: "general" as SettingsSection,
+      aiSettingsScope: "local" as AISettingsScope,
       environmentSettingsTarget: null,
       automationsOpen: false,
       automationsFocusId: null,
@@ -175,6 +181,22 @@ export const useUIStore = create<UIState>()(
       setActiveSettingsSection: (section) =>
         set({ activeSettingsSection: section }, false, "ui/setActiveSettingsSection"),
 
+      setAISettingsScope: (scope) =>
+        set({ aiSettingsScope: scope }, false, "ui/setAISettingsScope"),
+
+      showAISettings: (scope) =>
+        set(
+          {
+            settingsOpen: true,
+            automationsOpen: false,
+            customizeOpen: false,
+            activeSettingsSection: "ai",
+            aiSettingsScope: scope,
+          },
+          false,
+          "ui/showAISettings"
+        ),
+
       requestEnvSetup: (request) =>
         set(
           { pendingEnvSetup: request, settingsOpen: false, environmentSettingsTarget: null },
@@ -218,11 +240,7 @@ export const uiActions = {
     useUIStore.getState().requestNewWorkspace(request),
   clearNewWorkspaceRequest: () => useUIStore.getState().clearNewWorkspaceRequest(),
   openSettings: () => useUIStore.getState().openSettings(),
-  openAISettings: () => {
-    const state = useUIStore.getState();
-    state.setActiveSettingsSection("ai");
-    state.openSettings();
-  },
+  showAISettings: (scope: AISettingsScope) => useUIStore.getState().showAISettings(scope),
   openEnvironmentSettings: (repoId: string, location: "local" | "cloud") =>
     useUIStore.getState().openEnvironmentSettings(repoId, location),
   closeSettings: () => useUIStore.getState().closeSettings(),

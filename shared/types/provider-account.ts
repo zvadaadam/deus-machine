@@ -57,3 +57,12 @@ export function defaultProviderAccount(
       account.provider === provider && account.id === accounts.defaultAccountIds[provider]
   );
 }
+
+/** True when a provider has a chosen default account that is missing or needs reconnection. */
+export function providerNeedsAttention(
+  accounts: ProviderAccounts | undefined,
+  provider: ProviderId
+): boolean {
+  if (!accounts?.defaultAccountIds[provider]) return false;
+  return defaultProviderAccount(accounts, provider)?.status !== "connected";
+}
