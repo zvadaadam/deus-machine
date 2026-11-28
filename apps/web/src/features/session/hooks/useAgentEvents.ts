@@ -26,7 +26,11 @@ import type { SessionEvent } from "@shared/api/sessions";
 import { getRuntimeClient } from "@/platform/ws";
 import { runtimeForQueryClient } from "@/platform/ws/runtime-client";
 import { queryKeys } from "@/shared/api/queryKeys";
-import { clearPendingBrowserShows, handleLiveBrowserShow } from "@/features/browser/liveShow";
+import {
+  clearPendingBrowserShows,
+  flushReplayedBrowserShows,
+  handleLiveBrowserShow,
+} from "@/features/browser/liveShow";
 import { isCloudDirectEnabled } from "../cloud/cloudDirectFlag";
 import { isDirectSessionCached } from "../cloud/useIsDirectSession";
 import { notifyCloudAutosaveFailure } from "../cloud/notifyCloudAutosaveFailure";
@@ -99,7 +103,7 @@ export function subscribeToAgentEvents(queryClient: QueryClient): () => void {
     },
   };
 
-  function receive(sessionId: string, update: SessionEvent): void {
+  function receive(sessionId: string, update: SessionEvent, replay = false): void {
     // Disabled observers also exist for direct/unknown sessions. Only the
     // confirmed backend lane may write, including deferred work above.
     if (!usesBackend(sessionId)) return;
@@ -115,7 +119,7 @@ export function subscribeToAgentEvents(queryClient: QueryClient): () => void {
       return;
     }
     routeEnvelope(ctx, update.envelope);
-    handleLiveBrowserShow(queryClient, sessionId, update, () => folds.get(sessionId));
+    handleLiveBrowserShow(queryClient, sessionId, update, () => folds.get(sessionId), { replay });
   }
 
   /** Events were missed and the host cannot say which: what was folded may be behind. */
@@ -133,6 +137,8 @@ export function subscribeToAgentEvents(queryClient: QueryClient): () => void {
     following.set(
       sessionId,
       runtime.follow(api.sessionEvents, { sessionId }, (update) => receive(sessionId, update), {
+        onReplay: (update) => receive(sessionId, update, true),
+        onSubscribed: () => flushReplayedBrowserShows(sessionId),
         onReset: () => startOver(sessionId),
       })
     );

@@ -19,24 +19,21 @@ import { chatPlaceNow } from "@/features/session/lib/openFromChat";
 const MAX_HANDLED_PART_IDS = 500;
 const handledPartIds = new Set<string>();
 
-/**
- * Defer live BrowserShow handoff briefly so a reconnect replay burst
- * (`message.part` followed immediately by `turn.ended`) folds completely
- * before deciding whether the turn is still live.
- */
-const LIVE_SHOW_DEFER_MS = 50;
-
-interface PendingLiveShow {
+interface ReplayedShow {
   queryClient: QueryClient;
   sessionId: string;
   turnId: string | undefined;
   url: string;
   title?: string;
   getFold: () => SessionFold | undefined;
-  timer: ReturnType<typeof setTimeout>;
 }
 
-const pendingShows = new Map<string, PendingLiveShow>();
+/**
+ * Replayed `BrowserShow` events held only until the stream's `q:subscribed`
+ * boundary confirms replay is complete. Live events (`replay: false`) bypass
+ * this map and open immediately so a prompt `turn.ended` never cancels them.
+ */
+const replayedShows = new Map<string, ReplayedShow>();
 
 function rememberPartId(partId: string): void {
   if (handledPartIds.size >= MAX_HANDLED_PART_IDS) {
@@ -46,27 +43,29 @@ function rememberPartId(partId: string): void {
   handledPartIds.add(partId);
 }
 
-/** Cancel queued deferred handoffs (for one session, one turn, or all sessions). */
+/** Cancel buffered replay handoffs (for one session, one turn, or all sessions). */
 export function clearPendingBrowserShows(sessionId?: string, turnId?: string): void {
-  for (const [partId, entry] of pendingShows.entries()) {
+  for (const [partId, entry] of replayedShows.entries()) {
     if (sessionId !== undefined && entry.sessionId !== sessionId) continue;
     if (turnId !== undefined && entry.turnId !== turnId) continue;
-    clearTimeout(entry.timer);
-    pendingShows.delete(partId);
+    replayedShows.delete(partId);
   }
 }
 
-/** Flush any deferred handoffs immediately (for deterministic unit tests). */
-export function flushPendingLiveBrowserShows(): void {
-  const entries = [...pendingShows.entries()];
+/**
+ * Flush buffered replay handoffs once `q:subscribed` marks the end of a
+ * reconnect replay backlog: delivers any show whose turn is still running.
+ */
+export function flushReplayedBrowserShows(sessionId?: string): void {
+  const entries = [...replayedShows.entries()];
   for (const [partId, entry] of entries) {
-    clearTimeout(entry.timer);
-    pendingShows.delete(partId);
-    deliverPendingShow(entry);
+    if (sessionId !== undefined && entry.sessionId !== sessionId) continue;
+    replayedShows.delete(partId);
+    deliverShow(entry);
   }
 }
 
-/** Reset the bounded dedupe set and cancel pending timers (for unit tests). */
+/** Reset the bounded dedupe set and buffered replay map (for unit tests). */
 export function resetLiveBrowserShowState(): void {
   clearPendingBrowserShows();
   handledPartIds.clear();
@@ -82,7 +81,7 @@ function isTurnAlreadyEnded(fold: SessionFold | undefined, turnId: string | unde
   return turn !== undefined && (turn.status === "ended" || turn.endedAt !== undefined);
 }
 
-function deliverPendingShow(entry: PendingLiveShow): void {
+function deliverShow(entry: ReplayedShow): void {
   if (isTurnAlreadyEnded(entry.getFold(), entry.turnId)) return;
 
   const session = entry.queryClient.getQueryData<Session>(
@@ -100,17 +99,18 @@ function deliverPendingShow(entry: PendingLiveShow): void {
 
 /**
  * Inspect a `sessionEvents` update after it has been folded.
- * - On `turn.ended`, cancel any deferred shows for that turn so reconnect
- *   replays of `message.part` + `turn.ended` never auto-open a finished turn.
- * - On a completed loopback `BrowserShow` for a still-running local turn,
- *   defer briefly until any replay backlog finishes folding, then hand the URL
- *   to the workspace's Browser tab without stealing layout or focus.
+ * - Live events (`options.replay !== true`): open loopback `BrowserShow`
+ *   immediately so a live `turn.ended` right afterward never cancels it.
+ * - Replayed events (`options.replay === true`, before `q:subscribed`): buffer
+ *   the show until `flushReplayedBrowserShows` runs on `q:subscribed`, and
+ *   cancel it if a replayed `turn.ended` finishes that turn inside the backlog.
  */
 export function handleLiveBrowserShow(
   queryClient: QueryClient,
   sessionId: string,
   update: SessionEvent,
-  foldOrGetter: SessionFold | undefined | (() => SessionFold | undefined)
+  foldOrGetter: SessionFold | undefined | (() => SessionFold | undefined),
+  options?: { replay?: boolean }
 ): void {
   if (update.type !== "event") return;
   const { event } = update.envelope;
@@ -134,23 +134,25 @@ export function handleLiveBrowserShow(
 
   const getFold = typeof foldOrGetter === "function" ? foldOrGetter : () => foldOrGetter;
 
-  // Never auto-open replayed shows from an already-ended turn.
+  // Never auto-open shows from an already-ended turn.
   if (isTurnAlreadyEnded(getFold(), event.turnId)) return;
 
   // Security: only auto-open loopback origins in the cookie-bearing Browser tab.
   if (!page.isLoopback) return;
 
-  const entry: PendingLiveShow = {
+  const entry: ReplayedShow = {
     queryClient,
     sessionId,
     turnId: event.turnId,
     url: page.url,
     title: page.title,
     getFold,
-    timer: setTimeout(() => {
-      pendingShows.delete(part.id);
-      deliverPendingShow(entry);
-    }, LIVE_SHOW_DEFER_MS),
   };
-  pendingShows.set(part.id, entry);
+
+  if (options?.replay) {
+    replayedShows.set(part.id, entry);
+    return;
+  }
+
+  deliverShow(entry);
 }

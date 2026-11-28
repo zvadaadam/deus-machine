@@ -29,7 +29,7 @@ import {
 import { webviewManager } from "@/features/browser/webview-manager";
 import * as browserViews from "@/platform/native/browser-views";
 import {
-  flushPendingLiveBrowserShows,
+  flushReplayedBrowserShows,
   handleLiveBrowserShow,
   resetLiveBrowserShowState,
 } from "@/features/browser/liveShow";
@@ -571,7 +571,7 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
     vi.restoreAllMocks();
   });
 
-  it("auto-opens loopback URLs on a running turn and deduplicates by part id", () => {
+  it("auto-opens loopback URLs immediately on a live turn and deduplicates by part id", () => {
     const part = toolPart(
       "show-1",
       "BrowserShow",
@@ -581,7 +581,6 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
     const fold = { state: emptyConversation(), dirtyMessages: new Set<string>() };
 
     handleLiveBrowserShow(qc, "sess-1", livePartEvent(part), () => fold);
-    flushPendingLiveBrowserShows();
     const layout = useWorkspaceLayoutStore.getState().getLayout("ws-live");
     const resolved = resolveWorkspaceTabs(layout);
     expect(resolved.activeTab.kind).toBe("new-tab");
@@ -598,8 +597,69 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
     // Replay of the exact same part id is ignored.
     const spy = vi.spyOn(workspaceLayoutActions, "showUrlInBrowserTab");
     handleLiveBrowserShow(qc, "sess-1", livePartEvent(part), () => fold);
-    flushPendingLiveBrowserShows();
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("preserves a live BrowserShow handoff even when turn.ended arrives immediately afterward", () => {
+    const part = toolPart(
+      "show-live-fast-end",
+      "BrowserShow",
+      { url: "http://localhost:3000/fast-finish" },
+      "- Page URL: http://localhost:3000/fast-finish\n- Page Title: Fast Finish"
+    );
+    const state = emptyConversation();
+    state.turns.push({
+      turnId: "turn-fast",
+      status: "running",
+      startedAt: 1,
+      messageIds: ["msg-1"],
+    });
+    const fold = { state, dirtyMessages: new Set<string>() };
+
+    const partEvent: SessionEvent = {
+      type: "event",
+      envelope: {
+        seq: 1,
+        sessionId: "sess-1",
+        event: {
+          type: "message.part",
+          sessionId: "sess-1",
+          turnId: "turn-fast",
+          messageId: "msg-1",
+          timestamp: Date.now(),
+          part,
+        },
+      },
+    };
+    handleLiveBrowserShow(qc, "sess-1", partEvent, () => fold);
+
+    // Turn finishes immediately after BrowserShow on the live stream.
+    state.turns[0] = { ...state.turns[0], status: "ended", endedAt: 2, stopReason: "end_turn" };
+    const endEvent: SessionEvent = {
+      type: "event",
+      envelope: {
+        seq: 2,
+        sessionId: "sess-1",
+        event: {
+          type: "turn.ended",
+          sessionId: "sess-1",
+          turnId: "turn-fast",
+          timestamp: Date.now(),
+          stopReason: "end_turn",
+        },
+      },
+    };
+    handleLiveBrowserShow(qc, "sess-1", endEvent, () => fold);
+
+    const browserTabs = useWorkspaceLayoutStore
+      .getState()
+      .getLayout("ws-live")
+      .workspaceTabs.filter((t) => t.kind === "browser");
+    expect(browserTabs).toHaveLength(1);
+    expect(browserTabs[0]).toMatchObject({
+      url: "http://localhost:3000/fast-finish",
+      title: "Fast Finish",
+    });
   });
 
   it("still auto-opens when Claude marks message.endedAt before tool result arrives while turn is open", () => {
@@ -631,7 +691,6 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
       state,
       dirtyMessages: new Set(),
     }));
-    flushPendingLiveBrowserShows();
     const browserTabs = useWorkspaceLayoutStore
       .getState()
       .getLayout("ws-live")
@@ -643,7 +702,7 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
     });
   });
 
-  it("cancels deferred handoff when reconnect replay delivers turn.ended right after BrowserShow", () => {
+  it("suppresses replayed BrowserShow when replayed turn.ended arrives before q:subscribed", () => {
     const part = toolPart(
       "show-replay-ended",
       "BrowserShow",
@@ -659,7 +718,7 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
     });
     const fold = { state, dirtyMessages: new Set<string>() };
 
-    // 1. Replayed BrowserShow arrives while fold still thinks turn-replay is running.
+    // 1. Replayed BrowserShow arrives before q:subscribed while fold still thinks turn-replay is running.
     const partEvent: SessionEvent = {
       type: "event",
       envelope: {
@@ -675,9 +734,10 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
         },
       },
     };
-    handleLiveBrowserShow(qc, "sess-1", partEvent, () => fold);
+    handleLiveBrowserShow(qc, "sess-1", partEvent, () => fold, { replay: true });
+    expect(useWorkspaceLayoutStore.getState().getLayout("ws-live").workspaceTabs).toHaveLength(0);
 
-    // 2. Replayed turn.ended arrives immediately behind it in the replay stream.
+    // 2. Replayed turn.ended arrives immediately behind it before q:subscribed.
     state.turns[0] = { ...state.turns[0], status: "ended", endedAt: 2, stopReason: "end_turn" };
     const endEvent: SessionEvent = {
       type: "event",
@@ -693,11 +753,58 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
         },
       },
     };
-    handleLiveBrowserShow(qc, "sess-1", endEvent, () => fold);
+    handleLiveBrowserShow(qc, "sess-1", endEvent, () => fold, { replay: true });
 
-    // 3. Even after flush, no Browser tab was opened for the already-ended turn.
-    flushPendingLiveBrowserShows();
+    // 3. q:subscribed flushes replay backlog — nothing opens because the turn ended inside replay.
+    flushReplayedBrowserShows("sess-1");
     expect(useWorkspaceLayoutStore.getState().getLayout("ws-live").workspaceTabs).toHaveLength(0);
+  });
+
+  it("delivers replayed BrowserShow on q:subscribed when the turn is still running", () => {
+    const part = toolPart(
+      "show-replay-running",
+      "BrowserShow",
+      { url: "http://localhost:3000/still-running" },
+      "- Page URL: http://localhost:3000/still-running\n- Page Title: Running"
+    );
+    const state = emptyConversation();
+    state.turns.push({
+      turnId: "turn-running",
+      status: "running",
+      startedAt: 1,
+      messageIds: ["msg-1"],
+    });
+    const fold = { state, dirtyMessages: new Set<string>() };
+
+    const partEvent: SessionEvent = {
+      type: "event",
+      envelope: {
+        seq: 20,
+        sessionId: "sess-1",
+        event: {
+          type: "message.part",
+          sessionId: "sess-1",
+          turnId: "turn-running",
+          messageId: "msg-1",
+          timestamp: Date.now(),
+          part,
+        },
+      },
+    };
+    handleLiveBrowserShow(qc, "sess-1", partEvent, () => fold, { replay: true });
+    // Buffered until q:subscribed confirms the turn did not already end in the replay backlog.
+    expect(useWorkspaceLayoutStore.getState().getLayout("ws-live").workspaceTabs).toHaveLength(0);
+
+    flushReplayedBrowserShows("sess-1");
+    const browserTabs = useWorkspaceLayoutStore
+      .getState()
+      .getLayout("ws-live")
+      .workspaceTabs.filter((t) => t.kind === "browser");
+    expect(browserTabs).toHaveLength(1);
+    expect(browserTabs[0]).toMatchObject({
+      url: "http://localhost:3000/still-running",
+      title: "Running",
+    });
   });
 
   it("NEVER auto-opens external origins (security boundary for cookie-bearing Browser tab)", () => {
@@ -710,7 +817,6 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
     const fold = { state: emptyConversation(), dirtyMessages: new Set<string>() };
 
     handleLiveBrowserShow(qc, "sess-1", livePartEvent(part), () => fold);
-    flushPendingLiveBrowserShows();
     expect(useWorkspaceLayoutStore.getState().getLayout("ws-live").workspaceTabs).toHaveLength(0);
   });
 
@@ -745,7 +851,6 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
       state,
       dirtyMessages: new Set(),
     }));
-    flushPendingLiveBrowserShows();
     expect(useWorkspaceLayoutStore.getState().getLayout("ws-live").workspaceTabs).toHaveLength(0);
   });
 });

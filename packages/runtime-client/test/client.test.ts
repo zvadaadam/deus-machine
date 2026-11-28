@@ -406,4 +406,67 @@ describe("streams", () => {
     client.publishLocal("toolRequests", { sessionId: "a" }, "ask");
     expect(events).toHaveBeenCalledExactlyOnceWith("ask");
   });
+
+  it("distinguishes pre-q:subscribed replay from live events across initial subscribe and reconnect", async () => {
+    const f = fixture();
+    const order: string[] = [];
+    const live = vi.fn((data: unknown) => order.push(`live:${String(data)}`));
+    const replay = vi.fn((data: unknown) => order.push(`replay:${String(data)}`));
+    const subscribed = vi.fn(() => order.push("subscribed"));
+
+    f.client.listen("sessionEvents", { sessionId: "a" }, live, {
+      onReplay: replay,
+      onSubscribed: subscribed,
+    });
+    await online(f);
+    const first = f.socket.frames("q:subscribe")[0];
+
+    // Opening/replayed events before q:subscribed go to onReplay, then onSubscribed runs,
+    // then subsequent events go to the live callback.
+    f.socket.message({
+      type: "q:event",
+      id: first.id,
+      event: "sessionEvents",
+      data: "open-1",
+      seq: 1,
+    });
+    f.socket.message({ type: "q:subscribed", id: first.id, seq: 1 });
+    f.socket.message({
+      type: "q:event",
+      id: first.id,
+      event: "sessionEvents",
+      data: "live-2",
+      seq: 2,
+    });
+
+    // After reconnect, events before the new q:subscribed route to onReplay again.
+    await reconnect(f);
+    f.socket.message({
+      type: "q:event",
+      id: first.id,
+      event: "sessionEvents",
+      data: "replay-3",
+      seq: 3,
+    });
+    f.socket.message({ type: "q:subscribed", id: first.id, seq: 3 });
+    f.socket.message({
+      type: "q:event",
+      id: first.id,
+      event: "sessionEvents",
+      data: "live-4",
+      seq: 4,
+    });
+
+    expect(order).toEqual([
+      "replay:open-1",
+      "subscribed",
+      "live:live-2",
+      "replay:replay-3",
+      "subscribed",
+      "live:live-4",
+    ]);
+    expect(replay).toHaveBeenCalledTimes(2);
+    expect(live).toHaveBeenCalledTimes(2);
+    expect(subscribed).toHaveBeenCalledTimes(2);
+  });
 });

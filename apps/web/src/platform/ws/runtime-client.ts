@@ -83,13 +83,13 @@ export class RuntimeClient extends QueryRuntimeClient<LiveName> {
     stream: S,
     filter: FilterOf<S>,
     onEvent: (event: EventOf<S>) => void,
-    options?: ListenOptions
+    options?: ListenOptions<EventOf<S>>
   ): (() => void) =>
     this.listen(
       stream.name,
       filter as Record<string, unknown>,
       onEvent as (data: unknown) => void,
-      options
+      options as ListenOptions | undefined
     );
 
   /** Deliver an event produced in this client to whoever follows that stream here. */

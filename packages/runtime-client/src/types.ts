@@ -44,7 +44,7 @@ export type SnapshotCallback = (data: unknown) => void;
 export type DeltaCallback = (upserted?: unknown[], removed?: string[]) => void;
 /** One event of a stream. */
 export type StreamCallback = (data: unknown) => void;
-export interface ListenOptions {
+export interface ListenOptions<T = unknown> {
   /**
    * Events may have been missed: the connection was lost and the host cannot
    * send what followed the last one received. Read the state again.
@@ -52,6 +52,16 @@ export interface ListenOptions {
   onReset?: () => void;
   /** The host refused the subscription. It is not retried. */
   onRefused?: (error: RuntimeError) => void;
+  /**
+   * Opening or replayed events delivered before `q:subscribed`. When omitted,
+   * those events go to `onEvent` as usual.
+   */
+  onReplay?: (data: T) => void;
+  /**
+   * The host finished delivering any opening/replayed events and confirmed the
+   * subscription (`q:subscribed`); subsequent events go to `onEvent`.
+   */
+  onSubscribed?: () => void;
 }
 /** The q:mutate_result payload, including delegated route error metadata. */
 export interface MutateResult<T = unknown> {
