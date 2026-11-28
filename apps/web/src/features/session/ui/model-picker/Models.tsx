@@ -10,6 +10,7 @@ interface ModelsProps {
   page: picker.PickerPage;
   onAgent: (agent: string) => void;
   locked: boolean;
+  cloud?: boolean;
   onPick: (option: picker.PickerOption) => void;
   onClose: () => void;
   children: ReactNode;
@@ -25,13 +26,21 @@ function textKeys(e: KeyboardEvent<HTMLInputElement>) {
     e.stopPropagation();
 }
 
-export function Models({ page, onAgent, locked, onPick, onClose, children }: ModelsProps) {
+export function Models({
+  page,
+  onAgent,
+  locked,
+  cloud = false,
+  onPick,
+  onClose,
+  children,
+}: ModelsProps) {
   const { source, agents, agent, options, selected, initialModel, empty, newChat } = page;
   const sections = picker.providerGroups(options);
   const notice = locked ? "This chat keeps its agent" : newChat ? "Opens a new chat" : undefined;
   function openSettings() {
     onClose();
-    uiActions.openAISettings();
+    uiActions.showAISettings(cloud ? "cloud" : "local");
   }
   return (
     <PickerTabs value={agent} items={agents} onChange={onAgent}>

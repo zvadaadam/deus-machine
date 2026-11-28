@@ -407,11 +407,7 @@ function CompanyAccountCard({ accountId, orgId }: { accountId: string; orgId: st
           onRefresh={() => void refresh()}
           action={
             !ready || sharedAccount ? null : needsClaudeAccount ? (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => uiActions.setActiveSettingsSection("ai")}
-              >
+              <Button size="sm" variant="outline" onClick={() => uiActions.showAISettings("cloud")}>
                 Open AI settings
               </Button>
             ) : (

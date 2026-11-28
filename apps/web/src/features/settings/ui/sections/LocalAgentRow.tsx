@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { createElement, useState } from "react";
 import { ChevronDown, Ellipsis, Cpu } from "lucide-react";
 import { getAgentLogo } from "@/assets/agents";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ import { openExternal } from "@/platform/native/window";
 import type { AgentHarness } from "@shared/enums";
 import { HARNESSES } from "@shared/harnesses";
 import {
+  accountPresentation,
   cancelLocalSignIn,
   installLabel,
   installLocalAgent,
@@ -21,7 +22,8 @@ import {
   type LocalAgentState,
 } from "../../lib/local-agent-login";
 import { LoginCodeForm } from "./LoginCodeForm";
-import { ProviderRow, StatusDot } from "./ProviderRow";
+import { MetaPill, ProviderRow, StatusDot, type ProviderTone } from "./ProviderRow";
+
 function statusLabel(state: LocalAgentState) {
   switch (state.status) {
     case "signed-in":
@@ -44,6 +46,21 @@ function statusLabel(state: LocalAgentState) {
       return state.login ? "Waiting for sign-in…" : "Not signed in";
   }
 }
+
+function statusTone(state: LocalAgentState): ProviderTone {
+  switch (state.status) {
+    case "signed-in":
+      return "ready";
+    case "failed":
+    case "install-failed":
+      return "error";
+    case "signed-out":
+      return state.login ? "warn" : "neutral";
+    default:
+      return "neutral";
+  }
+}
+
 export function LocalAgentRow({
   harness,
   state,
@@ -52,15 +69,15 @@ export function LocalAgentRow({
   state: LocalAgentState;
 }) {
   const [busy, setBusy] = useState(false);
-  const Logo = getAgentLogo(harness) ?? Cpu;
   const run = (action: () => Promise<void>) => {
     setBusy(true);
     void action().finally(() => setBusy(false));
   };
   const connected = state.status === "signed-in";
+  const presentation = connected ? accountPresentation(state.auth) : undefined;
   const login = state.status === "signed-out" ? state.login : undefined;
   const detail = connected
-    ? state.account
+    ? presentation?.detail
     : "detail" in state && state.status !== "installing"
       ? state.detail
       : HARNESSES[harness].vendor;
@@ -69,28 +86,48 @@ export function LocalAgentRow({
   const install = installLabel(state);
   const url = login?.url ?? login?.codeUrl;
   const menu = (connected && state.auth.source === "login") || !!login;
+
+  const badges = presentation?.badge ? (
+    <MetaPill tone={presentation.badgeTone === "api_key" ? "accent" : "neutral"}>
+      {presentation.badge}
+    </MetaPill>
+  ) : undefined;
+
+  const detailNode =
+    state.status === "installing" ? (
+      <span className="mt-1.5 block max-w-44">
+        <span className="bg-bg-muted block h-1 overflow-hidden rounded-full">
+          <span
+            className="bg-foreground tempo-moderate ease-move block h-full origin-left rounded-full transition-transform"
+            style={{
+              transform: `scaleX(${Math.min(100, Math.max(8, state.percent ?? 15)) / 100})`,
+            }}
+          />
+        </span>
+      </span>
+    ) : (state.status === "failed" || state.status === "install-failed") &&
+      "detail" in state &&
+      state.detail ? (
+      <details className="group">
+        <summary className="focus-visible:ring-ring flex cursor-pointer items-center gap-1 rounded-sm focus-visible:ring-2">
+          <span className="truncate group-open:hidden">{state.detail}</span>
+          <span className="hidden group-open:inline">Recovery details</span>
+          <ChevronDown className="size-3 shrink-0 group-open:rotate-180" aria-hidden="true" />
+        </summary>
+        <p className="mt-1">{state.detail}</p>
+      </details>
+    ) : (
+      detail
+    );
+
   return (
     <div>
       <ProviderRow
-        icon={<Logo className="size-5" />}
+        icon={createElement(getAgentLogo(harness) ?? Cpu, { className: "size-[18px]" })}
         name={HARNESSES[harness].label}
-        detail={
-          (state.status === "failed" || state.status === "install-failed") &&
-          "detail" in state &&
-          state.detail ? (
-            <details className="group">
-              <summary className="focus-visible:ring-ring flex cursor-pointer items-center gap-1 rounded-sm focus-visible:ring-2">
-                <span className="truncate group-open:hidden">{state.detail}</span>
-                <span className="hidden group-open:inline">Recovery details</span>
-                <ChevronDown className="size-3 shrink-0 group-open:rotate-180" aria-hidden="true" />
-              </summary>
-              <p className="mt-1">{state.detail}</p>
-            </details>
-          ) : (
-            detail
-          )
-        }
-        status={<StatusDot tone={connected ? "ready" : "neutral"}>{status}</StatusDot>}
+        badges={badges}
+        detail={detailNode}
+        status={<StatusDot tone={statusTone(state)}>{status}</StatusDot>}
         action={
           install ? (
             <Button
@@ -145,7 +182,11 @@ export function LocalAgentRow({
           ) : undefined
         }
       />
-      {auth?.kind === "code" && <LoginCodeForm loginId={auth.loginId} />}
+      {auth?.kind === "code" && (
+        <div className="bg-bg-muted/40 border-border-subtle border-t py-2.5 pr-4 pl-13">
+          <LoginCodeForm loginId={auth.loginId} />
+        </div>
+      )}
     </div>
   );
 }

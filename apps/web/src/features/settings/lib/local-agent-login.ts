@@ -11,23 +11,48 @@ import { requestAgentInstall } from "./local-agent-installs";
 
 export type LocalAgentState = ReturnType<typeof readLocalAgent>;
 
+/**
+ * Personal accounts often carry an auto-generated `<email>'s Organization` label.
+ * Hide that echo so team orgs stay distinct and the row stays scannable.
+ */
+function meaningfulOrganization(auth: HarnessAuth): string | undefined {
+  const org = auth.organization?.trim();
+  if (!org) return undefined;
+  const email = auth.email?.trim().toLowerCase();
+  if (email && org.toLowerCase() === `${email}'s organization`) return undefined;
+  return org;
+}
+
+export interface LocalAccountPresentation {
+  /** Plan or credential pill (e.g. "Claude Max", "ChatGPT Pro", "API key · environment"). */
+  badge?: string;
+  badgeTone: "subscription" | "api_key";
+  /** Compact subtitle line joining email and team organization (or vendor fallback). */
+  detail?: string;
+}
+
+export function accountPresentation(auth: HarnessAuth): LocalAccountPresentation {
+  const isApiKey = auth.credential === "api_key";
+  const source =
+    isApiKey && ["environment", "settings"].includes(auth.source ?? "") ? auth.source : undefined;
+  const baseLabel = auth.label ?? (isApiKey ? "API key" : undefined);
+  const badge = [baseLabel, source].filter(Boolean).join(" · ") || undefined;
+  const organization = meaningfulOrganization(auth);
+  const identity = [auth.email, organization].filter(Boolean).join(" · ") || undefined;
+  const detail =
+    identity ?? (!badge ? harnessInfo(auth.harness)?.vendor || auth.harness : undefined);
+  return {
+    badge,
+    badgeTone: isApiKey ? "api_key" : "subscription",
+    detail,
+  };
+}
+
 /** "Claude Max · you@example.com". */
 export function accountLine(auth: HarnessAuth): string {
-  const source =
-    auth.credential === "api_key" && ["environment", "settings"].includes(auth.source ?? "")
-      ? auth.source
-      : undefined;
+  const { badge, detail } = accountPresentation(auth);
   return (
-    [
-      auth.label ?? (auth.credential === "api_key" ? "API key" : undefined),
-      auth.email,
-      auth.organization,
-      source,
-    ]
-      .filter(Boolean)
-      .join(" · ") ||
-    harnessInfo(auth.harness)?.vendor ||
-    auth.harness
+    [badge, detail].filter(Boolean).join(" · ") || harnessInfo(auth.harness)?.vendor || auth.harness
   );
 }
 

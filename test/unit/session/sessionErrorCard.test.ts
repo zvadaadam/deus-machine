@@ -1,7 +1,8 @@
-import { createElement } from "react";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionErrorCard } from "@/features/session/ui/SessionErrorCard";
+import { useUIStore } from "@/shared/stores/uiStore";
 import { isGenericTurnFailure, readSendRefusal } from "@shared/lib/send-refusal";
 import type { QueuedMessages } from "@shared/api/sessions";
 
@@ -72,6 +73,56 @@ describe("a send the cloud refused", () => {
     const html = render("MESSAGE_SEND_FAILED", REFUSED);
     expect(html).toContain("flex-wrap");
     expect(html).toMatch(/min-w-\[min\(100%,16rem\)\]/);
+  });
+
+  it("opens AI Providers on the cloud tab for cloud/account errors and the local tab for local errors", () => {
+    const findActionButton = (node: ReactNode): ReactElement<{ onClick?: () => void }> | null => {
+      if (!node) return null;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const found = findActionButton(item);
+          if (found) return found;
+        }
+        return null;
+      }
+      if (!isValidElement(node)) return null;
+      const props = node.props as { children?: ReactNode; onClick?: () => void };
+      if (props.children === "Open AI Providers" && typeof props.onClick === "function") {
+        return node as ReactElement<{ onClick?: () => void }>;
+      }
+      if (typeof node.type === "function") {
+        return findActionButton((node.type as (p: unknown) => ReactNode)(props));
+      }
+      return findActionButton(props.children);
+    };
+
+    const cases = [
+      { category: "_provider_account", cloud: undefined, expectedScope: "cloud" },
+      { category: "auth", cloud: true, expectedScope: "cloud" },
+      { category: "_gateway", cloud: false, expectedScope: "local" },
+      { category: "auth", cloud: false, expectedScope: "local" },
+    ] as const;
+
+    for (const { category, cloud, expectedScope } of cases) {
+      useUIStore.setState({
+        settingsOpen: false,
+        activeSettingsSection: "general",
+        aiSettingsScope: expectedScope === "cloud" ? "local" : "cloud",
+      });
+      const tree = SessionErrorCard({
+        sessionId: "chat",
+        message: "Account issue",
+        category,
+        agentHarness: null,
+        cloud,
+      });
+      const button = findActionButton(tree);
+      expect(button).not.toBeNull();
+      button!.props.onClick?.();
+      expect(useUIStore.getState().settingsOpen).toBe(true);
+      expect(useUIStore.getState().activeSettingsSection).toBe("ai");
+      expect(useUIStore.getState().aiSettingsScope).toBe(expectedScope);
+    }
   });
 });
 
