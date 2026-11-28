@@ -1487,6 +1487,7 @@ button:not(:disabled),
   position: relative;
   top: 50%;
   transform: translateY(-50%);
+  z-index: 4;
   display: inline-flex;
   align-items: center;
   justify-content: center;
