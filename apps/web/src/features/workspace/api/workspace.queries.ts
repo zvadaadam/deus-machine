@@ -271,13 +271,20 @@ export function usePRStatus(
 }
 
 /**
- * Fetch specific file diff
+ * Fetch specific file diff.
+ * Accepts `options.enabled` so callers can pause fetching while keeping the
+ * query key stable (preserving cached diff data during collapse transitions).
  */
-export function useFileDiff(workspaceId: string | null, filePath: string | null) {
+export function useFileDiff(
+  workspaceId: string | null,
+  filePath: string | null,
+  options?: { enabled?: boolean }
+) {
+  const enabled = (options?.enabled ?? true) && !!workspaceId && !!filePath;
   return useQuery({
     queryKey: queryKeys.workspaces.diffFile(workspaceId || "", filePath || ""),
     queryFn: () => call(api.diffFile, { workspaceId: workspaceId!, file: filePath! }),
-    enabled: !!workspaceId && !!filePath,
+    enabled,
     staleTime: 10000, // Cache for 10s since diffs are expensive
   });
 }

@@ -1,12 +1,6 @@
 import { Check, Copy, type LucideIcon } from "lucide-react";
 import { cn } from "@/shared/lib/utils";
-
-function glyph(visible: boolean) {
-  return cn(
-    "col-start-1 row-start-1 size-full transition-[opacity,scale,filter]",
-    !visible && "tempo-fast-exit opacity-0 motion-safe:scale-60 motion-safe:blur-[4px]"
-  );
-}
+import { IconSwap } from "./icon-swap";
 
 export function CopyIcon({
   copied,
@@ -18,9 +12,13 @@ export function CopyIcon({
   className: string;
 }) {
   return (
-    <span data-slot="copy-icon" className={cn("grid shrink-0", className)}>
-      <Icon aria-hidden="true" className={glyph(!copied)} />
-      <Check aria-hidden="true" className={glyph(copied)} />
+    <span data-slot="copy-icon" className={cn("inline-grid shrink-0", className)}>
+      <IconSwap
+        a={<Icon className="size-full" />}
+        b={<Check className="size-full" />}
+        showB={copied}
+        className="size-full"
+      />
       <span role="status" className="sr-only">
         {copied && "Copied"}
       </span>

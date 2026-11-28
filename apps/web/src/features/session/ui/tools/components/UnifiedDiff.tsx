@@ -55,7 +55,7 @@ export function UnifiedDiff({
   return (
     <div
       className={cn(
-        "border-border/40 w-full max-w-none min-w-0 overflow-hidden rounded-lg border",
+        "diffs-theme border-border/40 w-full max-w-none min-w-0 overflow-hidden rounded-lg border",
         className
       )}
     >
@@ -63,7 +63,6 @@ export function UnifiedDiff({
         oldFile={oldFile}
         newFile={newFile}
         options={diffOptions}
-        className="diffs-theme block w-full max-w-none min-w-0"
         style={{
           display: "block",
           width: "100%",
