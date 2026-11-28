@@ -729,7 +729,7 @@
   --diff-deletion-word: #ef9a9a;
   --diff-deletion-text: #c62828;
 
-  --diff-line-number: #8e8e93;
+  --diff-line-number: #68686c;
   --diff-line-number-bg: #fafaf9;
 }
 
@@ -913,7 +913,7 @@
   --diff-deletion-word: #5a3d3d;
   --diff-deletion-text: #f97583;
 
-  --diff-line-number: #404040;
+  --diff-line-number: #828282;
   --diff-line-number-bg: #141414;
 }
 
@@ -1414,31 +1414,21 @@ button:not(:disabled),
   --content-bg: color-mix(in oklch, var(--background) var(--content-tint-opacity), transparent);
 }
 
-/* Diffs (Pierre) theme bridge — v1.1.7
-   All theming goes here on the host element. CSS custom properties inherit
-   into Shadow DOM, so the library picks these up without unsafeCSS hacks.
-
-   Use --diffs-*-override variables for colors the library explicitly exposes.
-   Use --diffs-fg/--diffs-bg for base foreground/background (v1.1.7+).
-   Never use !important — the override variables are the intended cascade path. */
-diffs-container.diffs-theme {
+/* Diffs (Pierre) theme bridge — v1.7.x
+   Applied on the wrapper around <diffs-container> (React 18 ignores className on
+   custom elements); CSS custom properties inherit across the Shadow DOM boundary.
+   Base --diffs-bg/--diffs-fg live in diffOptions.ts unsafeCSS (@layer unsafe) so
+   they win over @pierre/diffs's @layer rendered. */
+.diffs-theme {
   padding: 0;
   margin: 0;
   letter-spacing: 0em;
-
-  /* Base colors — controls pre/code background + default text color */
-  --diffs-fg: var(--foreground);
-  --diffs-bg: var(--background);
-  --diffs-light-bg: var(--background);
-  --diffs-dark-bg: var(--background);
-  --diffs-light: var(--foreground);
-  --diffs-dark: var(--foreground);
 
   /* Layout */
   --diffs-gap-block: 0;
   --diffs-font-family: var(--font-mono);
   --diffs-font-size: 12px;
-  --diffs-line-height: 18px;
+  --diffs-line-height: 19px;
   --diffs-min-number-column-width: 4ch;
 
   /* Line numbers */
@@ -1447,6 +1437,7 @@ diffs-container.diffs-theme {
   /* Context (unchanged) lines — match app background */
   --diffs-bg-context-override: var(--background);
   --diffs-bg-context-number-override: var(--background);
+  --diffs-bg-context-gutter-override: var(--background);
 
   /* Additions */
   --diffs-addition-color-override: var(--diff-addition-text);
@@ -1487,7 +1478,7 @@ diffs-container.diffs-theme {
   --diffs-bg-buffer-override: transparent;
 }
 
-diffs-container.diffs-theme-compact {
+.diffs-theme-compact {
   --diffs-font-size: 11px;
   --diffs-line-height: 16px;
 }
@@ -1513,85 +1504,6 @@ diffs-container.diffs-theme-compact {
   color: var(--foreground);
   border-color: color-mix(in oklch, var(--foreground) 22%, var(--border));
   background: color-mix(in oklch, var(--background) 80%, var(--foreground));
-}
-
-.diff-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  font-family: var(--font-sans);
-}
-
-.diff-viewer-header {
-  position: sticky;
-  top: 0;
-  z-index: var(--z-dropdown);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  height: 36px;
-  padding-inline: 12px;
-  flex-shrink: 0;
-  background: var(--bg-elevated);
-  border-bottom: none;
-  box-shadow: 0 1px 0 color-mix(in oklch, var(--foreground) 6%, transparent);
-}
-
-.diff-viewer-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--foreground);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.diff-viewer-title-muted {
-  color: var(--muted-foreground);
-}
-
-.diff-header-btn {
-  border: none;
-  background: transparent;
-  color: var(--muted-foreground);
-  border-radius: var(--radius-full);
-  padding: 2px 8px;
-  font-size: 11px;
-  @apply transition-colors;
-}
-
-.diff-header-btn[aria-pressed="true"] {
-  color: var(--foreground);
-  background: color-mix(in oklch, var(--foreground) 6%, transparent);
-}
-
-.diff-header-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.diff-header-icon {
-  height: 22px;
-  width: 22px;
-  border-radius: var(--radius-sm);
-  border: none;
-  background: transparent;
-  color: var(--muted-foreground);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  @apply transition-colors;
-}
-
-.diff-header-icon:hover,
-.diff-header-btn:hover {
-  color: var(--foreground);
-  background: color-mix(in oklch, var(--foreground) 8%, transparent);
 }
 
 .diff-comment-card {

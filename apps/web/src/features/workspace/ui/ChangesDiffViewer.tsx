@@ -1,22 +1,16 @@
 /**
  * ChangesDiffViewer — Scrollable container for all changed files' diffs.
  *
- * Renders each changed file as a ChangesDiffSection with lazy loading.
- * Exposes `scrollToFile(path)` via ref for bidirectional sync with the file tree.
- * Tracks which file is currently visible and reports it via `onActiveFileChange`.
- *
- * Scroll-spy: centralized scroll listener finds the topmost visible section
- * and syncs active file state to the sidebar tree.
- *
- * Performance: IntersectionObserver lazy loading per section, React.memo,
- * rAF-throttled scroll spy.
+ * Files start collapsed by default for a clean scannable overview.
+ * Reads expanded file state directly from `workspaceLayoutStore` via
+ * `useExpandedDiffFiles`, preserving open diffs across tab switches.
  */
 
 import { forwardRef, useImperativeHandle, useRef, useCallback, useState, useEffect } from "react";
-import { ChevronsUpDown } from "lucide-react";
 import { cn } from "@/shared/lib/utils";
-import { ChangesDiffSection } from "./ChangesDiffSection";
+import { useExpandedDiffFiles } from "../hooks/useWorkspaceLayout";
 import { workspaceLayoutActions } from "../store";
+import { ChangesDiffSection } from "./ChangesDiffSection";
 import type { FileChange } from "@/shared/types";
 
 export interface ChangesDiffViewerRef {
@@ -26,42 +20,39 @@ export interface ChangesDiffViewerRef {
 interface ChangesDiffViewerProps {
   workspaceId: string;
   fileChanges: FileChange[];
-  /** Hide the header bar (file count, collapse/expand). Used when
-   *  the viewer is embedded inside ChangesView which has its own chrome. */
-  hideHeader?: boolean;
-  onActiveFileChange?: (filePath: string | null) => void;
-  /** File to scroll to on mount (one-shot) */
-  initialScrollTarget?: string;
   /** Additional class names for the root container */
   className?: string;
 }
 
 export const ChangesDiffViewer = forwardRef<ChangesDiffViewerRef, ChangesDiffViewerProps>(
-  function ChangesDiffViewer(
-    { workspaceId, fileChanges, hideHeader, onActiveFileChange, initialScrollTarget, className },
-    ref
-  ) {
+  function ChangesDiffViewer({ workspaceId, fileChanges, className }, ref) {
+    const { expandedFiles, toggleFile, expandFile } = useExpandedDiffFiles(workspaceId);
     const sectionRefsMap = useRef(new Map<string, HTMLDivElement>());
-    const scrollContainerRef = useRef<HTMLDivElement>(null);
+    const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+    const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null);
     const [activeFile, setActiveFile] = useState<string | null>(null);
-    // Key counter for collapse-all/expand-all — incrementing remounts all sections expanded
-    const [expandStateKey, setExpandStateKey] = useState(0);
 
-    // Ref-based stable wrappers for props that change identity on refetch.
+    const setScrollContainer = useCallback((el: HTMLDivElement | null) => {
+      scrollContainerRef.current = el;
+      setScrollRoot(el);
+    }, []);
+
+    // Ref-based stable wrappers for values read inside scroll handlers
     const workspaceIdRef = useRef(workspaceId);
     const fileChangesRef = useRef(fileChanges);
-    const onActiveFileChangeRef = useRef(onActiveFileChange);
+    const expandedFilesRef = useRef(expandedFiles);
 
     useEffect(() => {
       workspaceIdRef.current = workspaceId;
       fileChangesRef.current = fileChanges;
-      onActiveFileChangeRef.current = onActiveFileChange;
+      expandedFilesRef.current = expandedFiles;
     });
 
     // Clear ref maps on unmount to prevent stale entries
     useEffect(() => {
+      const refs = sectionRefsMap.current;
       return () => {
-        sectionRefsMap.current.clear();
+        refs.clear();
       };
     }, []);
 
@@ -80,16 +71,22 @@ export const ChangesDiffViewer = forwardRef<ChangesDiffViewerRef, ChangesDiffVie
       path: null,
     });
 
-    // Shared helper — updates all active-file state + store in one place.
     const setActiveFilePath = useCallback((path: string | null) => {
       const currentWorkspaceId = workspaceIdRef.current;
       const prev = activeFileRef.current;
       if (prev.workspaceId === currentWorkspaceId && prev.path === path) return;
       activeFileRef.current = { workspaceId: currentWorkspaceId, path };
       setActiveFile(path);
-      onActiveFileChangeRef.current?.(path);
       workspaceLayoutActions.setSelectedFilePath(currentWorkspaceId, path);
     }, []);
+
+    const handleToggleFile = useCallback(
+      (filePath: string) => {
+        setActiveFilePath(filePath);
+        toggleFile(filePath);
+      },
+      [setActiveFilePath, toggleFile]
+    );
 
     useEffect(() => {
       const container = scrollContainerRef.current;
@@ -102,11 +99,18 @@ export const ChangesDiffViewer = forwardRef<ChangesDiffViewerRef, ChangesDiffVie
         const changes = fileChangesRef.current;
         if (changes.length === 0) return;
 
+        // When scrolled to the very top with no files expanded, avoid spuriously
+        // marking an arbitrary mid-viewport collapsed row as active.
+        const expanded = expandedFilesRef.current;
+        if (container.scrollTop <= 4 && expanded.size === 0) {
+          return;
+        }
+
         const containerRect = container.getBoundingClientRect();
-        // Threshold: a section is "active" if its top is within the top third
-        // of the scroll container. This feels natural — the file you're reading
-        // is the one near the top, not the one partially entering at the bottom.
-        const threshold = containerRect.top + containerRect.height * 0.33;
+        const threshold =
+          expanded.size > 0
+            ? containerRect.top + containerRect.height * 0.33
+            : containerRect.top + 48;
 
         let best: string | null = null;
 
@@ -115,15 +119,11 @@ export const ChangesDiffViewer = forwardRef<ChangesDiffViewerRef, ChangesDiffVie
           if (!el) continue;
 
           const rect = el.getBoundingClientRect();
-          // Section is visible if its bottom is below container top AND its top
-          // is above the threshold line.
           if (rect.bottom > containerRect.top && rect.top <= threshold) {
             best = path;
           }
         }
 
-        // Fallback: if nothing passes the threshold (scrolled to very bottom),
-        // pick the last section that's at least partially visible.
         if (best === null) {
           for (let i = changes.length - 1; i >= 0; i--) {
             const path = changes[i].file;
@@ -148,47 +148,31 @@ export const ChangesDiffViewer = forwardRef<ChangesDiffViewerRef, ChangesDiffVie
 
       container.addEventListener("scroll", onScroll, { passive: true });
 
-      // Fire once on mount to set the initial active file
-      requestAnimationFrame(updateActiveFile);
-
       return () => {
         container.removeEventListener("scroll", onScroll);
         if (rafId !== 0) cancelAnimationFrame(rafId);
       };
-    }, []); // Stable — reads fileChanges via ref; section registration uses callback refs
+    }, [setActiveFilePath]);
 
-    // One-shot scroll to initial target after sections mount and register refs
-    useEffect(() => {
-      if (!initialScrollTarget) return;
-      const raf = requestAnimationFrame(() => {
-        const target = resolveSection(initialScrollTarget);
-        if (!target) return;
-        setActiveFilePath(initialScrollTarget);
-        target.scrollIntoView({
-          behavior: "auto",
-          block: "start",
-        });
-      });
-      return () => cancelAnimationFrame(raf);
-    }, [initialScrollTarget, workspaceId, resolveSection, setActiveFilePath]);
-
-    // Expose scrollToFile to parent — immediately updates active file
-    // so the tree highlight changes without waiting for the scroll event.
+    // Expose scrollToFile to parent — expands the target file if collapsed and
+    // smoothly scrolls it into view.
     useImperativeHandle(
       ref,
       () => ({
         scrollToFile(path: string) {
+          expandFile(path);
           setActiveFilePath(path);
-          const el = resolveSection(path);
-          if (el) {
-            el.scrollIntoView({ behavior: "smooth", block: "start" });
-          }
+          requestAnimationFrame(() => {
+            const el = resolveSection(path);
+            if (el) {
+              el.scrollIntoView({ behavior: "smooth", block: "start" });
+            }
+          });
         },
       }),
-      [workspaceId, resolveSection]
+      [expandFile, resolveSection, setActiveFilePath]
     );
 
-    // Section ref callback — populates the ref map
     const sectionRefCallback = useCallback((filePath: string, el: HTMLDivElement | null) => {
       if (el) {
         sectionRefsMap.current.set(filePath, el);
@@ -197,44 +181,23 @@ export const ChangesDiffViewer = forwardRef<ChangesDiffViewerRef, ChangesDiffVie
       }
     }, []);
 
-    const handleCollapseExpandAll = useCallback(() => {
-      setExpandStateKey((prev) => prev + 1);
-    }, []);
-
     return (
       <div className={cn("flex h-full flex-col overflow-hidden", className)}>
-        {/* Header bar — hidden when embedded in ChangesView */}
-        {!hideHeader && (
-          <div className="bg-muted/20 border-border/40 flex h-8 flex-shrink-0 items-center justify-between border-b px-3">
-            <span className="text-muted-foreground/70 text-xs tabular-nums">
-              {fileChanges.length} {fileChanges.length === 1 ? "file" : "files"} changed
-            </span>
-            <button
-              type="button"
-              onClick={handleCollapseExpandAll}
-              className="control-interaction text-muted-foreground hover:text-foreground hover:bg-control-hover active:bg-control-pressed flex h-5 w-5 items-center justify-center rounded-lg"
-              title="Reset expand/collapse"
-            >
-              <ChevronsUpDown className="h-3.5 w-3.5" />
-            </button>
+        <div ref={setScrollContainer} className="flex-1 overflow-y-auto pb-4">
+          <div className="flex flex-col gap-px px-1.5 py-1.5">
+            {fileChanges.map((change) => (
+              <ChangesDiffSection
+                key={change.file}
+                workspaceId={workspaceId}
+                fileChange={change}
+                collapsed={!expandedFiles.has(change.file)}
+                isActive={activeFile === change.file}
+                scrollRoot={scrollRoot}
+                onToggle={handleToggleFile}
+                sectionRef={sectionRefCallback}
+              />
+            ))}
           </div>
-        )}
-
-        {/* Scrollable file sections */}
-        <div
-          ref={scrollContainerRef}
-          className="divide-border/40 flex flex-1 flex-col divide-y overflow-y-auto pb-3"
-        >
-          {fileChanges.map((change) => (
-            <ChangesDiffSection
-              key={change.file}
-              workspaceId={workspaceId}
-              fileChange={change}
-              isActive={activeFile === change.file}
-              sectionRef={sectionRefCallback}
-              expandStateKey={expandStateKey}
-            />
-          ))}
         </div>
       </div>
     );

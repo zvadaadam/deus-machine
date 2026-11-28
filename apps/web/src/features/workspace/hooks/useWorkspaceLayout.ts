@@ -9,6 +9,7 @@ import {
 import type { WorkspaceTab } from "@/features/workspace-tabs/types";
 
 const EMPTY_TABS: WorkspaceTab[] = [];
+const EMPTY_PATHS: string[] = [];
 
 /** Narrow subscription for just the panel mode (avoids re-rendering MainContent on tab/title churn). */
 export function useWorkspacePanelMode(workspaceId: string | null) {
@@ -108,4 +109,33 @@ export function useWorkspaceLayout(workspaceId: string | null) {
     setSelectedFilePath,
     setFileTreePinned,
   };
+}
+
+/** Narrow subscription for expanded file paths in ChangesView (ephemeral per workspace). */
+export function useExpandedDiffFiles(workspaceId: string | null) {
+  const paths = useWorkspaceLayoutStore((state) =>
+    workspaceId ? (state.layouts[workspaceId]?.expandedDiffFiles ?? EMPTY_PATHS) : EMPTY_PATHS
+  );
+  const expandedFiles = useMemo(() => new Set(paths), [paths]);
+
+  const toggleFile = useCallback(
+    (path: string) => {
+      if (workspaceId) workspaceLayoutActions.toggleDiffFile(workspaceId, path);
+    },
+    [workspaceId]
+  );
+  const expandFile = useCallback(
+    (path: string) => {
+      if (workspaceId) workspaceLayoutActions.expandDiffFile(workspaceId, path);
+    },
+    [workspaceId]
+  );
+  const setExpandedFiles = useCallback(
+    (nextPaths: string[]) => {
+      if (workspaceId) workspaceLayoutActions.setExpandedDiffFiles(workspaceId, nextPaths);
+    },
+    [workspaceId]
+  );
+
+  return { expandedFiles, toggleFile, expandFile, setExpandedFiles };
 }

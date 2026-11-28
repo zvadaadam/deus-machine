@@ -25,13 +25,105 @@ describe("workspaceLayoutStore", () => {
     vi.unstubAllGlobals();
   });
 
-  it("defaults a fresh workspace to a single New Tab", () => {
+  it("defaults a fresh workspace to a single New Tab and hidden Changes sidebar", () => {
     const layout = workspaceLayoutActions.getLayout("ws-fresh");
     const resolved = resolveWorkspaceTabs(layout);
 
     expect(resolved.tabs).toHaveLength(1);
     expect(resolved.activeTabId).toBe(DEFAULT_NEW_TAB_ID);
     expect(resolved.activeTab).toEqual({ id: DEFAULT_NEW_TAB_ID, kind: "new-tab" });
+    expect(layout.fileTreePinned).toBe(false);
+  });
+
+  it("migrates v14 layouts to hidden Changes sidebar without dropping workspace tabs", async () => {
+    storage.setItem.mockClear();
+    storage.getItem.mockReturnValueOnce(
+      JSON.stringify({
+        version: 14,
+        state: {
+          layouts: {
+            a: {
+              workspaceTabs: [{ id: "tab-1", kind: "changes" }],
+              activeWorkspaceTabId: "tab-1",
+              fileTreePinned: true,
+            },
+          },
+        },
+      })
+    );
+    await useWorkspaceLayoutStore.persist.rehydrate();
+    const layout = workspaceLayoutActions.getLayout("a");
+    expect(layout.fileTreePinned).toBe(false);
+    expect(layout.workspaceTabs).toEqual([{ id: "tab-1", kind: "changes" }]);
+  });
+
+  it("tracks expanded diff files per workspace without persisting them across reloads", async () => {
+    workspaceLayoutActions.toggleDiffFile("ws-a", "src/a.ts");
+    workspaceLayoutActions.expandDiffFile("ws-a", "src/b.ts");
+    workspaceLayoutActions.expandDiffFile("ws-a", "src/b.ts"); // idempotent
+    expect(workspaceLayoutActions.getLayout("ws-a").expandedDiffFiles).toEqual([
+      "src/a.ts",
+      "src/b.ts",
+    ]);
+    expect(workspaceLayoutActions.getLayout("ws-b").expandedDiffFiles).toEqual([]);
+
+    const saved = storage.setItem.mock.lastCall![1];
+    expect(JSON.parse(saved).state.layouts["ws-a"].expandedDiffFiles).toEqual([]);
+
+    workspaceLayoutActions.toggleDiffFile("ws-a", "src/a.ts");
+    expect(workspaceLayoutActions.getLayout("ws-a").expandedDiffFiles).toEqual(["src/b.ts"]);
+    workspaceLayoutActions.setExpandedDiffFiles("ws-a", []);
+    expect(workspaceLayoutActions.getLayout("ws-a").expandedDiffFiles).toEqual([]);
+  });
+
+  it("preserves diff comments and drafts per workspace/file across collapse without persisting them", () => {
+    const comment = {
+      id: "c1",
+      lineNumber: 12,
+      side: "additions" as const,
+      text: "Check null handling",
+      createdAt: "2026-11-28T00:00:00.000Z",
+    };
+    const draft = { lineNumber: 20, side: "deletions" as const, text: "Work in progress" };
+
+    workspaceLayoutActions.expandDiffFile("ws-a", "src/a.ts");
+    workspaceLayoutActions.addDiffComment("ws-a", "src/a.ts", comment);
+    workspaceLayoutActions.setDiffCommentDraft("ws-a", "src/a.ts", draft);
+
+    // Collapse all files — comments and active drafts stay intact
+    workspaceLayoutActions.setExpandedDiffFiles("ws-a", []);
+    expect(workspaceLayoutActions.getLayout("ws-a").diffComments["src/a.ts"]).toEqual([comment]);
+    expect(workspaceLayoutActions.getLayout("ws-a").diffCommentDrafts["src/a.ts"]).toEqual(draft);
+    expect(workspaceLayoutActions.getLayout("ws-b").diffComments).toEqual({});
+
+    // Ephemeral: stripped from persisted localStorage payload
+    const saved = JSON.parse(storage.setItem.mock.lastCall![1]);
+    expect(saved.state.layouts["ws-a"].diffComments).toEqual({});
+    expect(saved.state.layouts["ws-a"].diffCommentDrafts).toEqual({});
+
+    // Removing comment and clearing draft cleans up keys
+    workspaceLayoutActions.removeDiffComment("ws-a", "src/a.ts", "c1");
+    workspaceLayoutActions.setDiffCommentDraft("ws-a", "src/a.ts", null);
+    expect(workspaceLayoutActions.getLayout("ws-a").diffComments).toEqual({});
+    expect(workspaceLayoutActions.getLayout("ws-a").diffCommentDrafts).toEqual({});
+
+    // Object.prototype property names (e.g. root-level file named "constructor") use own-property lookups
+    workspaceLayoutActions.removeDiffComment("ws-a", "constructor", "missing");
+    workspaceLayoutActions.setDiffCommentDraft("ws-a", "constructor", null);
+    workspaceLayoutActions.addDiffComment("ws-a", "constructor", comment);
+    workspaceLayoutActions.setDiffCommentDraft("ws-a", "constructor", draft);
+    expect(workspaceLayoutActions.getLayout("ws-a").diffComments["constructor"]).toEqual([comment]);
+    expect(workspaceLayoutActions.getLayout("ws-a").diffCommentDrafts["constructor"]).toEqual(
+      draft
+    );
+    workspaceLayoutActions.removeDiffComment("ws-a", "constructor", "c1");
+    workspaceLayoutActions.setDiffCommentDraft("ws-a", "constructor", null);
+    expect(
+      Object.hasOwn(workspaceLayoutActions.getLayout("ws-a").diffComments, "constructor")
+    ).toBe(false);
+    expect(
+      Object.hasOwn(workspaceLayoutActions.getLayout("ws-a").diffCommentDrafts, "constructor")
+    ).toBe(false);
   });
 
   it("remembers the chosen device with its workspace across a reload", async () => {
@@ -64,13 +156,13 @@ describe("workspaceLayoutStore", () => {
     );
     await useWorkspaceLayoutStore.persist.rehydrate();
     expect(storage.setItem.mock.calls.map(([name, value]) => [name, JSON.parse(value)])).toEqual([
-      ["workspace-layout-store", { state: { layouts: {} }, version: 14 }],
+      ["workspace-layout-store", { state: { layouts: {} }, version: 15 }],
     ]);
     expect(useWorkspaceLayoutStore.getState().layouts).toEqual({});
     workspaceLayoutActions.openFileTab("a", "README.md");
     workspaceLayoutActions.openToolTab("a", "device");
     const saved = JSON.parse(storage.setItem.mock.lastCall![1]);
-    expect(saved.version).toBe(14);
+    expect(saved.version).toBe(15);
     expect(saved.state.layouts.a.workspaceTabs).toEqual([
       { id: expect.any(String), kind: "file", path: "README.md" },
       { id: expect.any(String), kind: "device" },

@@ -38,6 +38,22 @@ export interface PendingFileNavigation {
   target: FileNavigationTarget;
 }
 
+export type DiffCommentSide = "additions" | "deletions";
+
+export interface DiffComment {
+  id: string;
+  lineNumber: number;
+  side: DiffCommentSide;
+  text: string;
+  createdAt: string;
+}
+
+export interface DiffCommentDraft {
+  lineNumber: number;
+  side: DiffCommentSide;
+  text: string;
+}
+
 export interface WorkspaceLayoutState {
   workspaceTabs: WorkspaceTab[];
   activeWorkspaceTabId: string | null;
@@ -45,6 +61,12 @@ export interface WorkspaceLayoutState {
   nextTerminalNum: number; // Counter for "Terminal N" naming
   selectedFilePath: string | null;
   pendingFileNavigation: PendingFileNavigation | null;
+  /** Expanded file paths in ChangesView (ephemeral — not persisted across reloads). */
+  expandedDiffFiles: string[];
+  /** Saved inline review comments keyed by file path (ephemeral — survives collapse/tab switches). */
+  diffComments: Record<string, DiffComment[]>;
+  /** Open inline review comment drafts keyed by file path (ephemeral — survives collapse/tab switches). */
+  diffCommentDrafts: Record<string, DiffCommentDraft>;
   panelMode: WorkspacePanelMode;
   fileTreePinned: boolean; // true = expanded file tree panel, false = minimap strip + hover
   chatTabSessionIds: string[]; // Ordered session IDs for open chat tabs
@@ -59,8 +81,11 @@ export const defaultLayout: WorkspaceLayoutState = {
   nextTerminalNum: 1,
   selectedFilePath: null,
   pendingFileNavigation: null,
+  expandedDiffFiles: [],
+  diffComments: {},
+  diffCommentDrafts: {},
   panelMode: "split",
-  fileTreePinned: true,
+  fileTreePinned: false,
   chatTabSessionIds: [],
   activeChatTabSessionId: null,
   knownChatSessionIds: [],
@@ -84,6 +109,9 @@ function stripEphemeralLayouts(
             ? layout.activeWorkspaceTabId
             : (persistedTabs[0]?.id ?? null),
           pendingFileNavigation: null,
+          expandedDiffFiles: [],
+          diffComments: {},
+          diffCommentDrafts: {},
           nextTerminalNum: 1,
         },
       ];
@@ -210,10 +238,26 @@ export const useWorkspaceLayoutStore = create<WorkspaceLayoutStore>()(
       }),
       {
         name: "workspace-layout-store",
-        version: 14,
+        version: 15,
         partialize: (state) => ({ layouts: stripEphemeralLayouts(state.layouts) }),
-        // Pre-launch: obsolete layout preferences fall back to defaults; history lives in the DB.
-        migrate: () => ({ layouts: {} }),
+        // v14 -> v15 switches the Changes right sidebar default to hidden (minimap mode)
+        // while keeping existing workspace tabs intact. Earlier pre-launch versions reset.
+        migrate: (persisted, version) => {
+          if (version === 14 && persisted && typeof persisted === "object") {
+            const prevLayouts = (persisted as { layouts?: Record<string, WorkspaceLayoutState> })
+              .layouts;
+            if (prevLayouts && typeof prevLayouts === "object") {
+              const layouts = Object.fromEntries(
+                Object.entries(prevLayouts).map(([id, layout]) => [
+                  id,
+                  { ...layout, fileTreePinned: false },
+                ])
+              );
+              return { layouts };
+            }
+          }
+          return { layouts: {} };
+        },
       }
     ),
     {
@@ -238,6 +282,52 @@ export const workspaceLayoutActions = {
     useWorkspaceLayoutStore.getState().setSelectedFilePath(workspaceId, path),
   setPendingFileNavigation: (workspaceId: string, navigation: PendingFileNavigation | null) =>
     useWorkspaceLayoutStore.getState().setPendingFileNavigation(workspaceId, navigation),
+  toggleDiffFile: (workspaceId: string, path: string) => {
+    const store = useWorkspaceLayoutStore.getState();
+    const current = store.getLayout(workspaceId).expandedDiffFiles;
+    const next = current.includes(path) ? current.filter((p) => p !== path) : [...current, path];
+    store.setLayout(workspaceId, { expandedDiffFiles: next });
+  },
+  expandDiffFile: (workspaceId: string, path: string) => {
+    const store = useWorkspaceLayoutStore.getState();
+    const current = store.getLayout(workspaceId).expandedDiffFiles;
+    if (current.includes(path)) return;
+    store.setLayout(workspaceId, { expandedDiffFiles: [...current, path] });
+  },
+  setExpandedDiffFiles: (workspaceId: string, paths: string[]) => {
+    useWorkspaceLayoutStore.getState().setLayout(workspaceId, { expandedDiffFiles: paths });
+  },
+  addDiffComment: (workspaceId: string, filePath: string, comment: DiffComment) => {
+    const store = useWorkspaceLayoutStore.getState();
+    const byFile = store.getLayout(workspaceId).diffComments;
+    const current = Object.hasOwn(byFile, filePath) ? byFile[filePath] : [];
+    store.setLayout(workspaceId, {
+      diffComments: { ...byFile, [filePath]: [...current, comment] },
+    });
+  },
+  removeDiffComment: (workspaceId: string, filePath: string, commentId: string) => {
+    const store = useWorkspaceLayoutStore.getState();
+    const byFile = store.getLayout(workspaceId).diffComments;
+    if (!Object.hasOwn(byFile, filePath)) return;
+    const nextList = byFile[filePath].filter((c) => c.id !== commentId);
+    if (nextList.length === 0) {
+      const { [filePath]: _removed, ...rest } = byFile;
+      store.setLayout(workspaceId, { diffComments: rest });
+    } else {
+      store.setLayout(workspaceId, { diffComments: { ...byFile, [filePath]: nextList } });
+    }
+  },
+  setDiffCommentDraft: (workspaceId: string, filePath: string, draft: DiffCommentDraft | null) => {
+    const store = useWorkspaceLayoutStore.getState();
+    const byFile = store.getLayout(workspaceId).diffCommentDrafts;
+    if (draft === null) {
+      if (!Object.hasOwn(byFile, filePath)) return;
+      const { [filePath]: _removed, ...rest } = byFile;
+      store.setLayout(workspaceId, { diffCommentDrafts: rest });
+    } else {
+      store.setLayout(workspaceId, { diffCommentDrafts: { ...byFile, [filePath]: draft } });
+    }
+  },
   setPanelMode: (workspaceId: string, mode: WorkspacePanelMode) =>
     useWorkspaceLayoutStore.getState().setPanelMode(workspaceId, mode),
   setChatTabState: (
