@@ -35,7 +35,11 @@ import { registerNativeHandlers } from "./native-handlers";
 import { limitPermissions } from "./permissions";
 import { registerWorkspaceLinks } from "./workspace-links";
 import { WEBVIEW_PARTITION } from "../../../shared/browser";
-import { registerBrowserEmulationHandlers } from "./browser-emulation";
+import {
+  attachAutoHandoffGuard,
+  registerBrowserEmulationHandlers,
+  shouldAllowGuestWindowOpen,
+} from "./browser-emulation";
 import { registerBrowserCookieHandlers } from "./browser-cookies";
 import { registerUpdateHandlers, setupAutoUpdater } from "./auto-updater";
 import { syncShellEnvironment } from "./shell-env";
@@ -206,14 +210,9 @@ async function createWindow(): Promise<void> {
   // inherits cookies from every legitimate site. Any non-http(s) scheme is
   // silently dropped; the renderer never sees it, no new tab is spawned.
   mainWindow.webContents.on("did-attach-webview", (_event, guestContents) => {
+    attachAutoHandoffGuard(guestContents);
     guestContents.setWindowOpenHandler(({ url, disposition }) => {
-      try {
-        const parsed = new URL(url);
-        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-          return { action: "deny" };
-        }
-      } catch {
-        // Unparseable URL — deny silently.
+      if (!shouldAllowGuestWindowOpen(guestContents.id, url)) {
         return { action: "deny" };
       }
       mainWindow?.webContents.send("browser:new-tab-requested", {

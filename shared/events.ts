@@ -23,6 +23,10 @@ import { z } from "zod";
  *  flow (OAuth redirects, etc.) stays in-app. */
 export const BROWSER_NEW_TAB_REQUESTED = "browser:new-tab-requested" as const;
 
+/** Fired when a real user click/key inside a loopback-locked <webview> guest
+ *  lifts the auto-handoff lock in the main process so renderer + store stay in sync. */
+export const BROWSER_LOOPBACK_LOCK_CLEARED = "browser:loopback-lock-cleared" as const;
+
 /** Backend lifecycle — main process → frontend */
 export const BACKEND_PORT_CHANGED = "backend:port-changed" as const;
 
@@ -175,6 +179,12 @@ const BrowserNewTabRequestedSchema = z.object({
 });
 type BrowserNewTabRequestedEvent = z.infer<typeof BrowserNewTabRequestedSchema>;
 
+const BrowserLoopbackLockClearedSchema = z.object({
+  webContentsId: z.number(),
+  generation: z.number(),
+});
+type BrowserLoopbackLockClearedEvent = z.infer<typeof BrowserLoopbackLockClearedSchema>;
+
 const BackendPortChangedSchema = z.object({
   port: z.number(),
 });
@@ -193,6 +203,7 @@ export const AppEventSchemaMap = {
   [BACKEND_PORT_CHANGED]: BackendPortChangedSchema,
   [WORKSPACE_LINK_AVAILABLE]: z.undefined(),
   [BROWSER_NEW_TAB_REQUESTED]: BrowserNewTabRequestedSchema,
+  [BROWSER_LOOPBACK_LOCK_CLEARED]: BrowserLoopbackLockClearedSchema,
 } as const satisfies Record<AppEventName, z.ZodTypeAny>;
 
 // ============================================================================
@@ -211,6 +222,7 @@ export interface AppEventMap {
 
   // Browser
   [BROWSER_NEW_TAB_REQUESTED]: BrowserNewTabRequestedEvent;
+  [BROWSER_LOOPBACK_LOCK_CLEARED]: BrowserLoopbackLockClearedEvent;
 }
 
 /** Union of all known app event names */

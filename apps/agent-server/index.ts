@@ -17,8 +17,20 @@ import { applyShellEnvironment } from "./agents/environment";
 import { setHost, type DeusHost } from "./host-link";
 import { observeLifecycleEvent, observeTurnStart, trackedSessions } from "./session-tracker";
 import { maybeFetchTitle } from "./title-watch";
+import {
+  closeAllBrowserSessions,
+  closeBrowserSession,
+  setBrowserInstanceScope,
+  sweepStaleBrowserSessions,
+} from "./agents/deus-tools/agent-browser-client";
 
 export type { DeusHost, SessionTitle } from "./host-link";
+export {
+  closeAllBrowserSessions,
+  closeBrowserSession,
+  setBrowserInstanceScope,
+  sweepStaleBrowserSessions,
+};
 
 let server: AgentServer | null = null;
 
@@ -72,12 +84,16 @@ export function startEngine(
   return channel.client;
 }
 
-/** Cancel the turns under way and stop the CLIs the engine started. */
+/** Cancel the turns under way and stop the CLIs and browser daemons the engine started. */
 export async function stopEngine(): Promise<void> {
   const running = server;
   server = null;
   setHost(null);
-  await running?.shutdown();
+  try {
+    await running?.shutdown();
+  } finally {
+    await closeAllBrowserSessions();
+  }
 }
 
 /**

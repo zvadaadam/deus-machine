@@ -14,7 +14,7 @@ import { createWorkspaceTools } from "./workspace";
 import { createBrowserTools } from "./browser";
 import { createAutomationTools } from "./automations";
 import { createRecordingTools } from "./recording";
-import { tool } from "@shared/host-tool";
+import { type DeusTool, tool } from "@shared/host-tool";
 
 const tellUser = tool(
   TELL_USER,
@@ -35,7 +35,7 @@ const tellUser = tool(
 
 /** The Deus tools of one chat. */
 export function deusTools(sessionId: string): HostToolSource {
-  const tools = [
+  const tools: DeusTool<[signal?: AbortSignal]>[] = [
     ...createWorkspaceTools(sessionId),
     ...createBrowserTools(sessionId),
     ...createAutomationTools(sessionId),
@@ -45,10 +45,10 @@ export function deusTools(sessionId: string): HostToolSource {
   return {
     name: DEUS_TOOLS_SERVER,
     tools,
-    call: async (name, args) => {
+    call: async (name, args, _caller, signal) => {
       const found = tools.find((each) => each.name === name);
       if (!found) throw new Error(`No Deus tool ${name}`);
-      return found.run(args);
+      return found.run(args, signal);
     },
   };
 }

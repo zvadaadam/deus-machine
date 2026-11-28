@@ -26,6 +26,7 @@ import type { SessionEvent } from "@shared/api/sessions";
 import { getRuntimeClient } from "@/platform/ws";
 import { runtimeForQueryClient } from "@/platform/ws/runtime-client";
 import { queryKeys } from "@/shared/api/queryKeys";
+import { handleLiveBrowserShow } from "@/features/browser/liveShow";
 import { isCloudDirectEnabled } from "../cloud/cloudDirectFlag";
 import { isDirectSessionCached } from "../cloud/useIsDirectSession";
 import { notifyCloudAutosaveFailure } from "../cloud/notifyCloudAutosaveFailure";
@@ -113,6 +114,7 @@ export function subscribeToAgentEvents(queryClient: QueryClient): () => void {
       return;
     }
     routeEnvelope(ctx, update.envelope);
+    handleLiveBrowserShow(queryClient, sessionId, update, folds.get(sessionId));
   }
 
   /** Events were missed and the host cannot say which: what was folded may be behind. */

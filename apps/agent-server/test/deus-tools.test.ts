@@ -86,7 +86,7 @@ describe("deusTools", () => {
   it("registers all workspace + browser + recording tools", () => {
     const tools = getRegisteredTools(server);
     const toolNames = Object.keys(tools);
-    expect(toolNames).toHaveLength(28);
+    expect(toolNames).toHaveLength(29);
     expect(toolNames).not.toContain(TELL_USER);
     // Workspace tools (questions are Claude's own AskUserQuestion, through the engine)
     expect(toolNames).not.toContain("AskUserQuestion");
@@ -96,6 +96,7 @@ describe("deusTools", () => {
     // Automations
     expect(toolNames).toContain("automation_update");
     // Browser tools
+    expect(toolNames).toContain("BrowserShow");
     expect(toolNames).toContain("BrowserSnapshot");
     expect(toolNames).toContain("BrowserClick");
     expect(toolNames).toContain("BrowserType");
@@ -111,6 +112,19 @@ describe("deusTools", () => {
     expect(toolNames).toContain("BrowserScreenshot");
     expect(toolNames).toContain("BrowserNetworkRequests");
     expect(toolNames).toContain("BrowserScroll");
+    expect(toolNames).toContain("BrowserSetViewport");
+    expect(toolNames).toContain("BrowserSetDevice");
+    expect(toolNames).toContain("BrowserSetMedia");
+    // Read-only annotations for plan mode and Gemini
+    for (const readOnlyName of [
+      "BrowserShow",
+      "BrowserSnapshot",
+      "BrowserScreenshot",
+      "BrowserConsoleMessages",
+      "BrowserNetworkRequests",
+    ]) {
+      expect(tools[readOnlyName].annotations).toMatchObject({ readOnly: true });
+    }
     // Recording tools
     expect(toolNames).toContain("recording_start");
     expect(toolNames).toContain("recording_stop");

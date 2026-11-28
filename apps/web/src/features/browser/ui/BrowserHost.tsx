@@ -206,6 +206,7 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
           devtoolsOpen: rt.devtoolsOpen,
           consoleLogs: rt.consoleLogs,
           isMobileView: item.isMobileView ?? false,
+          loopbackLocked: item.loopbackLocked,
         };
       }),
     [browserItems, runtimeByTabId]
@@ -328,12 +329,13 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
         });
       }
 
-      // Persisted store fields (url, title, isMobileView)
+      // Persisted store fields (url, title, isMobileView, loopbackLocked)
       if (
         workspaceId &&
         (updates.currentUrl !== undefined ||
           updates.title !== undefined ||
           updates.isMobileView !== undefined ||
+          updates.loopbackLocked !== undefined ||
           (updates.loading === false && !updates.error))
       ) {
         workspaceLayoutActions.updateWorkspaceTab(workspaceId, tabId, "browser", (tab) => {
@@ -349,7 +351,14 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
           }
           const nextMobile =
             updates.isMobileView !== undefined ? updates.isMobileView : tab.isMobileView;
-          if (tab.url === nextUrl && tab.title === nextTitle && tab.isMobileView === nextMobile) {
+          const nextLocked =
+            updates.loopbackLocked !== undefined ? updates.loopbackLocked : tab.loopbackLocked;
+          if (
+            tab.url === nextUrl &&
+            tab.title === nextTitle &&
+            tab.isMobileView === nextMobile &&
+            Boolean(tab.loopbackLocked) === Boolean(nextLocked)
+          ) {
             return tab;
           }
           return {
@@ -357,6 +366,7 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
             url: nextUrl,
             title: nextTitle,
             ...(nextMobile ? { isMobileView: true } : { isMobileView: undefined }),
+            ...(nextLocked ? { loopbackLocked: true } : { loopbackLocked: undefined }),
           };
         });
       }

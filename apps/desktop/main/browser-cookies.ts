@@ -3,9 +3,10 @@
  *
  * The backend reads + decrypts cookies from the user's real Chromium profiles
  * (see browser-import.service.ts) and forwards them here. We write them into
- * the `persist:browser` session — the same partition the browser <webview>
- * uses (see apps/web/.../webview-manager.ts) and that agent-browser drives over
- * CDP — so both the visible browser and the agent become logged in.
+ * the `persist:browser` session — the partition the in-app Browser tab
+ * `<webview>` uses (see apps/web/.../webview-manager.ts) — so pages opened in
+ * Deus's Browser tab stay signed in. The agent's own headless browser uses a
+ * separate, isolated profile and never shares these cookies.
  *
  * This is the one step that needs a native Electron API (`session.cookies`),
  * so it lives in main rather than the backend.

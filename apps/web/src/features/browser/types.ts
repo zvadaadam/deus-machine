@@ -62,6 +62,8 @@ export interface BrowserTabState {
    *  touch, DPR). When false, the webview fills the panel and no emulation
    *  is applied — the page sees the panel's actual pixel dimensions. */
   isMobileView: boolean;
+  /** True while locked to loopback origins after an unclicked BrowserShow handoff. */
+  loopbackLocked?: boolean;
 }
 
 /** Data emitted when user selects an element in inspect mode */
@@ -105,7 +107,7 @@ export interface BrowserTabHandle {
   /** Native session history forward — preserves scroll/form state */
   goForward: () => void;
   reload: () => void;
-  /** Inject inspect-mode + visual-effects scripts. Returns true on success. */
+  /** Inject inspect-mode scripts. Returns true on success. */
   injectAutomation: () => Promise<boolean>;
   toggleElementSelector: () => void;
   setElementSelectorActive: (active: boolean) => Promise<void>;

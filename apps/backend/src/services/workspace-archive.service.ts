@@ -1,7 +1,8 @@
 import type { Origin } from "@zvada/agent-server/protocol";
-import { encodeOrigin, getWorkspaceRaw } from "../db";
+import { encodeOrigin, getSessionsByWorkspaceId, getWorkspaceRaw } from "../db";
 import { getDatabase } from "../lib/database";
 import { NotFoundError, ValidationError } from "../lib/errors";
+import { closeBrowserSession } from "./agent";
 import {
   pauseCloudWorkspace,
   wakeCloudWorkspaceWithFeedback,
@@ -46,10 +47,19 @@ export function archiveWorkspace(
     check?.();
     if (!markArchived(workspace, encodeOrigin(by))) return;
     const done = retireWorkspaceAttempt(workspaceId);
+    const closedBrowsers =
+      workspace.kind !== "cloud"
+        ? Promise.allSettled(
+            getSessionsByWorkspaceId(getDatabase(), workspaceId).map((session) =>
+              closeBrowserSession(session.id)
+            )
+          )
+        : Promise.resolve();
     try {
       const stopped = stopWorkspaceSetup(workspaceId);
       autoProgressStatus(workspaceId, "done", { force: true });
       await stopped;
+      await closedBrowsers;
     } finally {
       if (workspace.kind !== "cloud") await done;
       invalidate(["workspaces"]);

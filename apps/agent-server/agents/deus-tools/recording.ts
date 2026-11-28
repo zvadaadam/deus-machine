@@ -14,7 +14,7 @@ import { randomBytes } from "crypto";
 import { tmpdir } from "os";
 import { join } from "path";
 import { createAgentTools } from "../../../../packages/screen-studio/src/index";
-import { getElementBox, getRecordingTarget } from "./agent-browser-client";
+import { browserFor } from "./agent-browser-client";
 import { HostRpc } from "../../host-link";
 import { type DeusTool, tool } from "@shared/host-tool";
 
@@ -39,7 +39,7 @@ function toolsFor(sessionId: string): AgentTools {
             session: device.session,
           };
         }
-        const page = await getRecordingTarget(sessionId);
+        const page = await browserFor(sessionId).getRecordingTarget();
         if (!page) {
           throw new Error(
             "No browser page to record. Open one with BrowserNavigate, then call recording_start."
@@ -52,7 +52,7 @@ function toolsFor(sessionId: string): AgentTools {
         };
       },
       bundleDir: () => join(RECORDINGS_DIR, `rec_${Date.now()}_${randomBytes(3).toString("hex")}`),
-      resolveRef: (ref) => getElementBox(sessionId, ref),
+      resolveRef: (ref) => browserFor(sessionId).getElementBox(ref),
     });
     sessions.set(sessionId, agentTools);
   }

@@ -48,7 +48,6 @@ import {
   INSPECT_MODE_SHOW_OVERLAYS,
   buildInspectModeClearSelection,
 } from "../automation/inspect-mode";
-import { VISUAL_EFFECTS_SETUP } from "../automation/visual-effects";
 import { getErrorMessage } from "@shared/lib/errors";
 
 const INSPECT_DRAIN_INTERVAL_MS = 200;
@@ -155,12 +154,18 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
   // API that calls Electron's setIgnoreMouseEvents on webContents — worth
   // adding if this trick recurs (overlays, modals, etc.). For one caller it
   // would be over-engineering.
+  const handleAutoHandoffUnlock = useCallback(() => {
+    onUpdateTab(tabId, { loopbackLocked: false });
+  }, [onUpdateTab, tabId]);
+
   const isOnEmptyState = isBlankUrl(tab.currentUrl) && !tab.loading && !tab.error;
   const { getWebview } = useWebview({
     id: tabId,
     initialUrl,
     bounds,
     isVisible: visible && !isOnEmptyState,
+    autoHandoffLocked: !!tab.loopbackLocked,
+    onAutoHandoffUnlock: handleAutoHandoffUnlock,
   });
 
   // Latest page bounds, read imperatively by consumers (InspectPromptOverlay
@@ -446,8 +451,10 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
     (url: string) => {
       const wv = getWebview();
       if (!wv) return;
-      wv.loadURL(url).catch((err: unknown) => {
-        onAddLog(tabId, "error", `Navigation failed: ${String(err)}`);
+      void webviewManager.clearAutoHandoffLock(tabId).then(() => {
+        wv.loadURL(url).catch((err: unknown) => {
+          onAddLog(tabId, "error", `Navigation failed: ${String(err)}`);
+        });
       });
     },
     [getWebview, tabId, onAddLog]
@@ -456,18 +463,22 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
   const goBack = useCallback(() => {
     const wv = getWebview();
     if (!wv || !wv.canGoBack()) return;
-    suppressHistoryPushRef.current = true;
-    historyNavDeltaRef.current = -1;
-    wv.goBack();
-  }, [getWebview]);
+    void webviewManager.clearAutoHandoffLock(tabId).then(() => {
+      suppressHistoryPushRef.current = true;
+      historyNavDeltaRef.current = -1;
+      wv.goBack();
+    });
+  }, [getWebview, tabId]);
 
   const goForward = useCallback(() => {
     const wv = getWebview();
     if (!wv || !wv.canGoForward()) return;
-    suppressHistoryPushRef.current = true;
-    historyNavDeltaRef.current = 1;
-    wv.goForward();
-  }, [getWebview]);
+    void webviewManager.clearAutoHandoffLock(tabId).then(() => {
+      suppressHistoryPushRef.current = true;
+      historyNavDeltaRef.current = 1;
+      wv.goForward();
+    });
+  }, [getWebview, tabId]);
 
   const reload = useCallback(() => {
     const wv = getWebview();
@@ -480,7 +491,6 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
     if (automationInjectedRef.current) return true;
     try {
       await wv.executeJavaScript(INSPECT_MODE_SETUP);
-      await wv.executeJavaScript(VISUAL_EFFECTS_SETUP);
       const rawStatus = await wv.executeJavaScript(INSPECT_MODE_VERIFY);
       const status =
         typeof rawStatus === "string" ? (JSON.parse(rawStatus) as Record<string, boolean>) : null;

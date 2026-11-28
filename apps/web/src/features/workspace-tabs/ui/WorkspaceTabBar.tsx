@@ -87,12 +87,21 @@ function getWrappedIndex(currentIndex: number, nextIndex: number, count: number)
   return nextIndex;
 }
 
-function TabIcon({ tab, deviceLive }: { tab: WorkspaceTab; deviceLive: boolean }) {
+function TabIcon({
+  tab,
+  deviceLive,
+  isActive,
+}: {
+  tab: WorkspaceTab;
+  deviceLive: boolean;
+  isActive: boolean;
+}) {
   if (tab.kind === "file") {
     const fileName = getWorkspaceTabTitle(tab);
     return <PierreFileIcon fileName={fileName} size={14} className="shrink-0" />;
   }
   const Icon = TAB_KIND_ICONS[tab.kind];
+  const showUnseenDot = tab.kind === "browser" && tab.unseen && !isActive;
   return (
     <span className="relative flex shrink-0 items-center justify-center">
       <Icon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -100,6 +109,13 @@ function TabIcon({ tab, deviceLive }: { tab: WorkspaceTab; deviceLive: boolean }
         <span
           aria-hidden="true"
           className="bg-success absolute -top-0.5 -right-0.5 size-1.5 rounded-full"
+        />
+      )}
+      {showUnseenDot && (
+        <span
+          data-slot="browser-tab-unseen"
+          aria-hidden="true"
+          className="bg-primary absolute -top-0.5 -right-0.5 size-1.5 rounded-full"
         />
       )}
     </span>
@@ -198,7 +214,7 @@ function WorkspaceTabPill({
             onKeyDown={onKeyDown}
             className="control-interaction flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-lg border-none bg-transparent pr-1 pl-2 text-left text-inherit"
           >
-            <TabIcon tab={tab} deviceLive={deviceLive} />
+            <TabIcon tab={tab} deviceLive={deviceLive} isActive={isActive} />
             <span
               className={cn("min-w-0 flex-1 truncate", isActive ? "font-medium" : "font-normal")}
               data-medium-label={title}

@@ -10,6 +10,7 @@ import type { PaginatedMessages } from "@shared/types/session";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { useQuerySubscription } from "@/shared/hooks/useQuerySubscription";
 import { createOptimisticUserMessage, dropOptimisticMessage } from "../lib/optimisticMessage";
+import { selectActiveAgentBrowserPage, type AgentBrowserPage } from "../lib/browserShow";
 import { willQueueMessage } from "../lib/queuedMessages";
 import { returnContentToComposer } from "../lib/returnToComposer";
 import { composerStore } from "../store/sessionComposerStore";
@@ -129,6 +130,28 @@ export function useMessages(sessionId: string | null) {
   });
 
   return query;
+}
+
+/**
+ * Subscribe to the active agent's latest browser page for a working session
+ * using TanStack Query `select` so callers only re-render when the page changes.
+ */
+export function useActiveAgentBrowserPage(sessionId: string): AgentBrowserPage | null {
+  const { data: session } = useSession(sessionId);
+  const isWorking = session?.status === "working";
+  const direct = useIsDirectSession(sessionId);
+  const enabled = isWorking && direct === false;
+
+  const { data } = useQuery({
+    queryKey: queryKeys.sessions.messages(sessionId),
+    queryFn: () => call(api.messages, { sessionId }),
+    enabled,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    select: selectActiveAgentBrowserPage,
+  });
+
+  return isWorking ? (data ?? null) : null;
 }
 
 /**

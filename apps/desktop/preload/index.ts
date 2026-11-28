@@ -40,6 +40,7 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   "browser_webview_emulation_clear",
   "browser_webview_devtools_open",
   "browser_webview_devtools_close",
+  "browser_webview_loopback_lock",
 
   // Connect browser — inject decrypted cookies from a real profile into the
   // persist:browser session. Read/decrypt happens in the backend; only the
@@ -66,6 +67,7 @@ const ALLOWED_EVENT_CHANNELS = new Set([
   // title, url, console, keyboard) is received directly as DOM events on
   // the element in the renderer, with no main-process round-trip.
   "browser:new-tab-requested",
+  "browser:loopback-lock-cleared",
 ]);
 
 const electronAPI = {

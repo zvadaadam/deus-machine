@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInstall } from "@zvada/agent-server/server";
+import { AGENT_BROWSER_PLATFORM_PACKAGES } from "../../shared/lib/agent-browser-platform";
 import { resolveRuntimeStagePaths } from "../../shared/runtime";
 import { readLockedPackage, verifyIntegrity } from "./lib/locked-package.cjs";
 
@@ -24,12 +25,12 @@ type LockedPackage = ReturnType<typeof readLockedPackage>;
 const runtimeDir = path.dirname(fileURLToPath(import.meta.url));
 const defaultProjectRoot = path.resolve(runtimeDir, "../..");
 
+type BundledRuntimeKey = "darwin-arm64" | "darwin-x64" | "linux-x64";
+
 interface AgentCliTarget {
-  runtimeKey: "darwin-arm64" | "darwin-x64" | "linux-x64";
-  agentBrowserEntry:
-    | "bin/agent-browser-darwin-arm64"
-    | "bin/agent-browser-darwin-x64"
-    | "bin/agent-browser-linux-x64";
+  runtimeKey: BundledRuntimeKey;
+  agentBrowserPackage: (typeof AGENT_BROWSER_PLATFORM_PACKAGES)[BundledRuntimeKey]["pkg"];
+  agentBrowserEntry: (typeof AGENT_BROWSER_PLATFORM_PACKAGES)[BundledRuntimeKey]["entry"];
 }
 
 export interface PrepareAgentCliOptions {
@@ -38,11 +39,13 @@ export interface PrepareAgentCliOptions {
   runtimeKeys?: readonly AgentCliTarget["runtimeKey"][];
 }
 
-export const AGENT_CLI_TARGETS: readonly AgentCliTarget[] = [
-  { runtimeKey: "darwin-arm64", agentBrowserEntry: "bin/agent-browser-darwin-arm64" },
-  { runtimeKey: "darwin-x64", agentBrowserEntry: "bin/agent-browser-darwin-x64" },
-  { runtimeKey: "linux-x64", agentBrowserEntry: "bin/agent-browser-linux-x64" },
-] as const;
+export const AGENT_CLI_TARGETS: readonly AgentCliTarget[] = (
+  ["darwin-arm64", "darwin-x64", "linux-x64"] as const
+).map((runtimeKey) => ({
+  runtimeKey,
+  agentBrowserPackage: AGENT_BROWSER_PLATFORM_PACKAGES[runtimeKey].pkg,
+  agentBrowserEntry: AGENT_BROWSER_PLATFORM_PACKAGES[runtimeKey].entry,
+}));
 
 function relativeFromProjectRoot(projectRoot: string, targetPath: string): string {
   return path.relative(projectRoot, targetPath).split(path.sep).join("/");
@@ -251,7 +254,7 @@ export async function prepareAgentClis(options: PrepareAgentCliOptions = {}): Pr
     );
     log(`✓ ${target.runtimeKey}/claude ${engine.claude.version} staged`);
 
-    const lockedAgentBrowser = readLockedPackage(projectRoot, "agent-browser");
+    const lockedAgentBrowser = readLockedPackage(projectRoot, target.agentBrowserPackage);
     const agentBrowserPackage = await resolvePackageRoot(
       projectRoot,
       lockedAgentBrowser,
