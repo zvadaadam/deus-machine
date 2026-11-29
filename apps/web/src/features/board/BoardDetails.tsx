@@ -57,7 +57,7 @@ export function BoardDetails({ board }: { board: BoardDetail }) {
           <div className="relative isolate -mx-2">
             <Glide rows="button:enabled" className="bg-control-hover rounded-lg" />
             {workspaces.map(([id, workspace]) => (
-              <BoardWorkspaceRow key={id} id={id} {...workspace} />
+              <BoardWorkspaceRow key={id} workspaceId={id} {...workspace} />
             ))}
           </div>
         </div>

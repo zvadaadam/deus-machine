@@ -60,7 +60,7 @@ interface UseFileMentionReturn {
  * - The `@` is either at position 0 or preceded by whitespace
  * - No whitespace between `@` and cursor (the query is a single "word")
  */
-function findMentionTrigger(value: string, cursorPos: number): number {
+export function findMentionTrigger(value: string, cursorPos: number): number {
   // Search backwards from cursor for @
   const beforeCursor = value.slice(0, cursorPos);
 

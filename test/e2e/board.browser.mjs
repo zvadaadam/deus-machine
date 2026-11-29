@@ -706,9 +706,60 @@ async function run() {
     assert.equal(outcome, "read-in-plan");
     await card.click();
     const channel = page.getByRole("textbox", { name: "Message #release-desk" });
-    await channel.fill(handoff);
+    // @ completes a board workspace's name into the sentence: typing filters, Escape closes,
+    // Shift+Enter and Shift+Tab pass through, and a name that does not fit is not inserted.
+    const tags = page.getByRole("listbox", { name: "Workspaces on this board" });
+    const option = tags.getByRole("option", { name: /^Mobile verification/ });
+    await channel.focus();
+    await page.keyboard.type("@zz");
+    await page.getByRole("status").filter({ hasText: "No workspace matches" }).waitFor();
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Backspace");
+    await option.waitFor();
+    await page.keyboard.press("Escape");
+    await tags.waitFor({ state: "detached" });
+    assert.equal(await channel.inputValue(), "@");
+    // The next edit reopens it, and a later one does not close it again.
+    await page.keyboard.type("M");
+    await option.waitFor();
+    await page.keyboard.press("Backspace");
+    await option.waitFor();
+    await channel.fill("@Mob");
+    await option.waitFor();
+    await page.keyboard.press("Shift+Enter");
+    assert.equal(await channel.inputValue(), "@Mob\n");
+    await page.keyboard.press("Backspace");
+    await option.waitFor();
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await channel.evaluate((el) => el === document.activeElement), false);
+    const full = "x".repeat(7990) + " @Mob";
+    await channel.fill(full);
+    await option.waitFor();
+    await page.keyboard.press("Enter");
+    assert.equal(await channel.inputValue(), full);
+    await option.waitFor();
+    await page.keyboard.press("Tab");
+    assert.equal(await channel.evaluate((el) => el === document.activeElement), false);
+    assert.equal(await channel.inputValue(), full);
+    await channel.fill("");
+    const mentionButton = page.getByRole("button", { name: "Mention a workspace" });
+    await mentionButton.click();
+    await option.waitFor();
+    // With the list open, the @ button closes it rather than starting a second mention.
+    await mentionButton.click();
+    await tags.waitFor({ state: "detached" });
+    assert.equal(await channel.inputValue(), "@");
+    await channel.fill("");
+    await mentionButton.click();
+    await page.keyboard.type("mob");
+    await tags.getByRole("option", { name: /^Mobile verification/, selected: true }).waitFor();
+    await page.keyboard.press("Enter");
+    await tags.waitFor({ state: "detached" });
+    assert.equal(await channel.inputValue(), "@Mobile verification ");
+    await page.keyboard.type(handoff);
     await channel.press("Enter");
     const refused = feed.locator("article[data-seq]").filter({ hasText: handoff });
+    await refused.locator("span.rounded-full", { hasText: "@Mobile verification" }).waitFor();
     await refused.getByText(/Turn Plan off there with \/plan.*then choose Send again/).waitFor();
     assert.equal((await host.read("queuedMessages", { sessionId: sid })).items.length, 0);
     child.send("finish-plan");
@@ -997,7 +1048,18 @@ async function run() {
     assert.ok(await title.evaluate((el) => el === document.activeElement));
     await decision.hover();
     await decision.getByRole("button", { name: "Reply in thread" }).click();
-    const beforeAnswer = await nameBox();
+    // The Boards section re-expands after the coordinator's restore above; measure once it has settled.
+    let beforeAnswer;
+    await until(
+      async () => {
+        const box = await nameBox();
+        const still = JSON.stringify(box) === JSON.stringify(beforeAnswer);
+        beforeAnswer = box;
+        return still;
+      },
+      5000,
+      "the sidebar to settle"
+    );
     await thread.getByRole("button", { name: /1 Ask the release captain/ }).click();
     await count.waitFor({ state: "detached" });
     await decision.getByRole("list").waitFor();

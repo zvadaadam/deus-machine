@@ -1,5 +1,6 @@
 import { toast } from "sonner";
-import { ImagePlus } from "lucide-react";
+import { AnimatePresence } from "framer-motion";
+import { AtSign, ImagePlus } from "lucide-react";
 import { ImageDropTarget } from "@/features/session/ui/ImageDropTarget";
 import { PastedImageCard } from "@/features/session/ui/PastedImageCard";
 import { MissingAttachments } from "@/features/session/ui/MissingAttachments";
@@ -9,7 +10,7 @@ import {
   SUPPORTED_IMAGE_TYPES,
 } from "@/features/session/lib/imageAttachments";
 import type { InputOf } from "@shared/api/op";
-import { useRef, useEffect, useState } from "react";
+import { useRef, useEffect, useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "@shared/api";
 import {
@@ -17,7 +18,7 @@ import {
   boardImageIssue,
   boardReadOnlyReason,
   channelName,
-  type Board,
+  type BoardDetail,
   type BoardPost,
 } from "@shared/boards";
 import { getErrorMessage } from "@shared/lib/errors";
@@ -29,6 +30,11 @@ import {
 } from "@/components/ui/input-group";
 import { useComposerDraft } from "@/features/session/hooks/useSessionComposer";
 import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
+import { ComposerTray } from "@/features/session/ui/ComposerTray";
+import { cn } from "@/shared/lib/utils";
+import { useWorkspaceMention, WorkspaceMentionList } from "./WorkspaceMention";
+
+const MAX_LENGTH = 8000;
 
 export function BoardComposer({
   board,
@@ -36,7 +42,7 @@ export function BoardComposer({
   posts,
   onPosted,
 }: {
-  board: Board;
+  board: BoardDetail;
   thread?: number;
   posts: readonly BoardPost[];
   onPosted: () => void;
@@ -72,6 +78,15 @@ export function BoardComposer({
     )
       onPosted();
   }, [pendingSubmission, posts, finishSubmission, onPosted]);
+  // `@` completes the name of a workspace the board reports on into the sentence.
+  const choices = useMemo(
+    () =>
+      Object.entries(board.workspaces).flatMap(([id, { name, archived }]) =>
+        archived ? [] : [{ id, name }]
+      ),
+    [board.workspaces]
+  );
+  const mention = useWorkspaceMention(draft, setDraft, choices, MAX_LENGTH);
   if (board.read_only)
     return (
       <p className="text-text-muted px-4 py-3 text-sm">{boardReadOnlyReason[board.read_only]}</p>
@@ -120,7 +135,18 @@ export function BoardComposer({
         submit();
       }}
     >
-      <ImageDropTarget composerId={composerId} onFiles={attach}>
+      <ImageDropTarget
+        composerId={composerId}
+        onFiles={attach}
+        className="isolate grid grid-cols-1 [--tray-cap:min(320px,40dvh)] [&>[data-slot=input-group]]:z-10 [&>[data-slot=input-group]]:row-start-2"
+      >
+        <AnimatePresence initial={false}>
+          {mention.open && (
+            <ComposerTray>
+              <WorkspaceMentionList mention={mention} />
+            </ComposerTray>
+          )}
+        </AnimatePresence>
         <ComposerInputGroup>
           <MissingAttachments
             pictures={missingPictures}
@@ -141,10 +167,11 @@ export function BoardComposer({
             </div>
           )}
           <InputGroupTextarea
+            {...mention.textareaProps}
             aria-label={label}
             placeholder={label}
             rows={2}
-            maxLength={8000}
+            maxLength={MAX_LENGTH}
             value={draft}
             onPaste={(event) => {
               const files = extractImagesFromClipboard(event);
@@ -153,9 +180,13 @@ export function BoardComposer({
                 void attach(files);
               }
             }}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              mention.track(event.target);
+            }}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (mention.onKeyDown(event)) event.preventDefault();
+              else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 submit();
               }
@@ -174,15 +205,30 @@ export function BoardComposer({
                 event.target.value = "";
               }}
             />
-            <button
-              type="button"
-              aria-label="Attach images"
-              title="Attach images"
-              className="control-interaction text-text-muted hover:bg-control-hover grid size-8 place-items-center rounded-md"
-              onClick={() => picker.current?.click()}
-            >
-              <ImagePlus size={16} />
-            </button>
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                aria-label="Attach images"
+                title="Attach images"
+                className="control-interaction text-text-muted hover:bg-control-hover grid size-8 place-items-center rounded-md"
+                onClick={() => picker.current?.click()}
+              >
+                <ImagePlus size={16} />
+              </button>
+              <button
+                type="button"
+                aria-label="Mention a workspace"
+                title="Mention a workspace (@)"
+                className={cn(
+                  "control-interaction text-text-muted hover:bg-control-hover grid size-8 place-items-center rounded-md",
+                  mention.open && "bg-control-hover"
+                )}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={mention.toggle}
+              >
+                <AtSign size={16} />
+              </button>
+            </div>
             <ComposerSendButton
               hasContent={hasContent}
               type="submit"

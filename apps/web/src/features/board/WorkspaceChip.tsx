@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, type ComponentProps, type ReactNode } from "react";
 import { useWorkspacesByRepo } from "@/features/workspace/api/workspace.queries";
 import { BoardWorkspaces, useBoardWorkspace } from "./workspaces";
 import { useUnreadStore } from "@/features/session/store/unreadStore";
@@ -12,6 +12,7 @@ import { GitBranch } from "lucide-react";
 import { LabelPill } from "@/components/ui/label-pill";
 import { linkToWorkspace } from "@/features/workspace/lib/workspaceAddress";
 import { showWorkspace } from "@/features/workspace/lib/openWorkspace";
+import { cn } from "@/shared/lib/utils";
 
 export function BoardWorkspaceProvider({ children }: { children: ReactNode }) {
   const { data } = useWorkspacesByRepo();
@@ -43,22 +44,29 @@ function useWorkspaceMark(id: string | null) {
   return { icon, label };
 }
 
+/** A workspace with its live state. It opens the workspace unless the caller gives it another action. */
 export function BoardWorkspaceRow({
-  id,
+  workspaceId,
   name,
   archived,
+  className,
+  ...props
 }: {
-  id: string;
+  workspaceId: string;
   name: string;
   archived: boolean;
-}) {
-  const { icon, label } = useWorkspaceMark(archived ? null : id);
+} & ComponentProps<"button">) {
+  const { icon, label } = useWorkspaceMark(archived ? null : workspaceId);
   return (
     <button
       type="button"
       disabled={archived}
-      onClick={() => showWorkspace(id)}
-      className="control-interaction flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm pointer-coarse:min-h-11 [&>svg]:size-3.5 [&>svg]:shrink-0"
+      onClick={() => showWorkspace(workspaceId)}
+      {...props}
+      className={cn(
+        "control-interaction flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm pointer-coarse:min-h-11 [&>svg]:size-3.5 [&>svg]:shrink-0",
+        className
+      )}
     >
       {icon}
       <span className="min-w-0 truncate">{name}</span>

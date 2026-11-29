@@ -13,7 +13,7 @@ import { openBoard } from "./address";
 import { BoardAvatar } from "./BoardAvatar";
 import { BoardReceipt } from "./BoardReceipt";
 import { WorkspaceChip } from "./WorkspaceChip";
-import { boardMentions } from "./mentions";
+import { boardMentions, workspaceMentions } from "./mentions";
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 function localDate(stamp: string) {
@@ -99,7 +99,14 @@ function BoardMessage({
   const coordinator = post.author_kind === "bot";
   // Signed out, the board calls the person "You", as the phone does.
   const person = profileName(profile, "You");
-  const transform = useMemo(() => boardMentions(person), [person]);
+  // The coordinator's `@you` and a person's `@name` of a board workspace are drawn alike.
+  const transform = useMemo(
+    () =>
+      coordinator
+        ? boardMentions(person)
+        : workspaceMentions(Object.values(board.workspaces).map((w) => w.name)),
+    [coordinator, person, board.workspaces]
+  );
   const subject = post.about_workspace_id && board.workspaces[post.about_workspace_id];
   const choices = useMemo(
     () => (post.awaiting && !board.read_only ? boardOptions(post.body) : null),
@@ -114,7 +121,7 @@ function BoardMessage({
         workspaceId={workspaceId}
         files={files}
         openMedia={setActiveIndex}
-        transformText={coordinator ? transform : undefined}
+        transformText={transform}
         className="text-foreground wrap-anywhere"
       >
         {(choices?.references ?? "") + text}
