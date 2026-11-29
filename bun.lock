@@ -16,7 +16,7 @@
         "@modelcontextprotocol/sdk": "1.29.0",
         "@napi-rs/canvas": "^0.1.97",
         "@sentry/node": "^10.40.0",
-        "@zvada/agent-server": "0.3.34",
+        "@zvada/agent-server": "0.3.35",
         "agent-browser": "0.45.0",
         "agent-device": "0.21.39",
         "better-sqlite3": "^13.2.0",
@@ -1162,7 +1162,7 @@
 
     "@xterm/xterm": ["@xterm/xterm@5.5.0", "", {}, "sha512-hqJHYaQb5OptNunnyAnkHyM8aCjZ1MEIDTQu1iIbbTD/xops91NB5yq1ZK/dC2JDbVWtF23zUtl9JE2NqwT87A=="],
 
-    "@zvada/agent-server": ["@zvada/agent-server@0.3.34", "", { "peerDependencies": { "@agentclientprotocol/sdk": ">=1.3.0", "@anthropic-ai/claude-agent-sdk": ">=0.3.277", "@modelcontextprotocol/sdk": ">=1.31.0", "zod": "^4.0.0" }, "optionalPeers": ["@agentclientprotocol/sdk", "@anthropic-ai/claude-agent-sdk", "@modelcontextprotocol/sdk"], "bin": { "agent-server": "src/server/bin.ts" } }, "sha512-Qwq5f8t2sPdl2hBoZH+ToQlBSsN8yCW2I6uRHMvF65wUp4ZcG7+t0cPpqrXhFvdjbtXJ44sS9flWYbDkxcSbgw=="],
+    "@zvada/agent-server": ["@zvada/agent-server@0.3.35", "", { "peerDependencies": { "@agentclientprotocol/sdk": ">=1.3.0", "@anthropic-ai/claude-agent-sdk": ">=0.3.277", "@modelcontextprotocol/sdk": ">=1.31.0", "zod": "^4.0.0" }, "optionalPeers": ["@agentclientprotocol/sdk", "@anthropic-ai/claude-agent-sdk", "@modelcontextprotocol/sdk"], "bin": { "agent-server": "src/server/bin.ts" } }, "sha512-hF6kWmI84PuQDFr3ft6mn/kV9Ahh4xTqPUQ/vfoF79D4HhIaC5xzjRlgmDo1Mtq1fOuNtEQqFJIge5vEsXwzpA=="],
 
     "abbrev": ["abbrev@3.0.1", "", {}, "sha512-AO2ac6pjRB3SJmGJo+v5/aK6Omggp6fsLrs6wN9bd35ulu4cCwaAU9+7ZhXjeqHVkaHThLuzH0nZr0YpCDhygg=="],
 

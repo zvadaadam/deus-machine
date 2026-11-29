@@ -53,7 +53,11 @@ function mediaType(data: Buffer) {
   if (tag(0, 3) === "\xff\xd8\xff") return "image/jpeg";
   if (/^GIF8[79]a$/.test(tag(0, 6))) return "image/gif";
   if (tag(0, 4) === "RIFF" && tag(8, 12) === "WEBP") return "image/webp";
-  if (tag(4, 8) === "ftyp") return /^(avif|avis)$/.test(tag(8, 12)) ? "image/avif" : "video/mp4";
+  if (tag(4, 8) === "ftyp") {
+    const brand = tag(8, 12);
+    if (brand === "avif" || brand === "avis") return "image/avif";
+    if (/^(iso[m2-9a-d]|mp4[12]|avc1|M4V |dash|MSNV|msnv)$/.test(brand)) return "video/mp4";
+  }
   if (data.readUInt32BE(0) === 0x1a45dfa3) return "video/webm";
   throw new ValidationError("Attach a PNG, JPEG, GIF, WebP, AVIF, MP4 or WebM file.");
 }

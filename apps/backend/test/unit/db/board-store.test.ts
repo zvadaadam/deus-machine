@@ -6,6 +6,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SCHEMA_SQL } from "@shared/schema";
 import { createChat } from "../../../src/db";
+import { ValidationError } from "../../../src/lib/errors";
 import { boardSource } from "../../../src/services/boards/tools";
 import * as store from "../../../src/services/boards/store";
 
@@ -323,6 +324,34 @@ it("counts exactly the marked posts until a person replies after them in the sam
   check([]);
   const latest = post("And &#64;you?", root);
   check([latest]);
+});
+
+it("recognizes workspace AVIF and MP4 attachments by their major brand", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "board-brands-"));
+  dbFile = path.join(dir, "deus.db");
+  const checkout = path.join(dir, ".deus", "lead");
+  try {
+    await mkdir(checkout, { recursive: true });
+    db.prepare("UPDATE repositories SET root_path = ? WHERE id = 'r'").run(dir);
+    const attach = async (brand: string) => {
+      const box = Buffer.alloc(20);
+      box.writeUInt32BE(box.length);
+      box.write("ftyp" + brand, 4);
+      box.write("isom", 16); // A compatible brand must not override the major brand.
+      await writeFile(path.join(checkout, "media.mp4"), box);
+      return withAttachments({ workspaceId: "w", paths: ["media.mp4"] }, ([file]) => ({
+        created: false,
+        mimeType: file!.mimeType,
+      }));
+    };
+    for (const brand of ["isom", "iso6", "mp41", "mp42", "M4V ", "MSNV"])
+      expect((await attach(brand)).mimeType).toBe("video/mp4");
+    for (const brand of ["avif", "avis"]) expect((await attach(brand)).mimeType).toBe("image/avif");
+    for (const brand of ["heic", "mif1", "qt  ", "M4A ", "mp71", "zzzz"])
+      await expect(attach(brand)).rejects.toThrow(ValidationError);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 it("keeps one durable copy across retries and removes uncommitted or deleted attachments", async () => {
