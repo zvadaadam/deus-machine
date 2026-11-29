@@ -32,6 +32,17 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
       async ({ name }) => result(store.createBoard(sessionId, name))
     ),
     tool(
+      "rename_board",
+      "Rename a board in the person's sidebar. Omit board when this workspace has one board.",
+      { board: boardArg, name: TitleSchema },
+      async ({ board, name }, caller: SessionCaller) => {
+        const source = store.deliverySource(sessionId, caller.turnId);
+        const id = store.boardForChat(sessionId, board ?? source?.board);
+        const updated = store.renameBoard(id, name);
+        return result({ board: updated.id, name: updated.name });
+      }
+    ),
+    tool(
       "post_to_board",
       "Post a channel message, or reply to a root by number.",
       {

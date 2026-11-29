@@ -25,15 +25,19 @@ function openFromKeyboard(event: KeyboardEvent<HTMLElement>) {
 export function ContextMenu({
   trigger,
   children,
+  onCloseAutoFocus,
   ...props
-}: ComponentProps<typeof Menu.Root> & { trigger: ReactElement }) {
+}: ComponentProps<typeof Menu.Root> & {
+  trigger: ReactElement;
+  onCloseAutoFocus?: ComponentProps<typeof Menu.Content>["onCloseAutoFocus"];
+}) {
   return (
     <Menu.Root {...props}>
       <Menu.Trigger asChild onKeyDown={openFromKeyboard}>
         {trigger}
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Content className={contentClass}>
+        <Menu.Content className={contentClass} onCloseAutoFocus={onCloseAutoFocus}>
           <DropdownMenuGlide />
           {children}
         </Menu.Content>

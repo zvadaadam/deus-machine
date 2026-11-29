@@ -86,7 +86,9 @@ export interface RepositoryItemProps {
   place: Place;
   organizations: Organizations;
   onArchive?: (workspaceId: string) => void;
+  onRename?: (workspace: Workspace, trigger?: HTMLElement | null) => void;
   onStatusChange?: (workspaceId: string, status: WorkspaceStatus) => void;
+  hidePreview?: boolean;
   // Avoid mounting workspace list when sidebar is offcanvas-collapsed.
   sidebarExpanded: boolean;
 }
@@ -100,7 +102,9 @@ export interface WorkspaceItemProps {
   diffStats?: DiffStats;
   onClick: (workspace: Workspace) => void;
   onArchive?: (workspaceId: string) => void;
+  onRename?: (workspace: Workspace, trigger?: HTMLElement | null) => void;
   onStatusChange?: (workspaceId: string, status: WorkspaceStatus) => void;
+  hidePreview?: boolean;
 }
 
 /**

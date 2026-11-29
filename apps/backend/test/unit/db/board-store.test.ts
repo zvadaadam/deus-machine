@@ -4,11 +4,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { renameBoard as renameBoardOp } from "@shared/api/boards";
 import { SCHEMA_SQL } from "@shared/schema";
+import boardsApi from "../../../src/api/boards";
 import { createChat } from "../../../src/db";
 import { ValidationError } from "../../../src/lib/errors";
 import { boardSource } from "../../../src/services/boards/tools";
 import * as store from "../../../src/services/boards/store";
+import { operations } from "../../helpers";
 
 import { withAttachments, pruneBoardAttachments } from "../../../src/services/boards/attachments";
 import { resolveBrowserFile } from "../../../src/services/browser-files";
@@ -443,4 +446,79 @@ it("keeps one durable copy across retries and removes uncommitted or deleted att
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it("renames writable boards through the store, API and coordinator tool while refusing read-only or ambiguous targets", async () => {
+  const runBoardOp = operations(boardsApi);
+  const first = store.createBoard("s", "Release");
+  store.savePost(first.id, { body: "@you ship it?" }, { kind: "bot" });
+
+  // Store rename updates name and preserves waiting count
+  expect(store.renameBoard(first.id, "Release desk")).toMatchObject({
+    id: first.id,
+    name: "Release desk",
+    waiting: 1,
+  });
+  expect(() => store.renameBoard("missing", "Nope")).toThrow(/does not exist/);
+
+  // API operation validates with TitleSchema and trims
+  await expect(runBoardOp(renameBoardOp, { boardId: first.id, name: "   " })).rejects.toMatchObject(
+    { statusCode: 400 }
+  );
+  await expect(
+    runBoardOp(renameBoardOp, { boardId: first.id, name: "Two\nlines" })
+  ).rejects.toMatchObject({ statusCode: 400 });
+  await expect(
+    runBoardOp(renameBoardOp, { boardId: first.id, name: "  Shipping lane  " })
+  ).resolves.toMatchObject({ id: first.id, name: "Shipping lane", waiting: 1 });
+
+  // Coordinator tool omits board when workspace has a single board
+  const renamedSingle = await call("s", "rename_board", { name: "  Launch desk  " });
+  expect(renamedSingle.content).toEqual([
+    { type: "text", text: JSON.stringify({ board: first.id, name: "Launch desk" }) },
+  ]);
+  expect(store.getBoard(first.id).name).toBe("Launch desk");
+
+  // Multi-board disambiguation: omitting board fails outside a delivery, succeeds with explicit ID or delivery turn
+  const second = store.createBoard("s", "QA queue");
+  await expect(call("s", "rename_board", { name: "Ambiguous" })).rejects.toThrow(
+    /This workspace has several boards/
+  );
+  const renamedExplicit = await call("s", "rename_board", {
+    board: second.id,
+    name: "QA triage",
+  });
+  expect(renamedExplicit.content).toEqual([
+    { type: "text", text: JSON.stringify({ board: second.id, name: "QA triage" }) },
+  ]);
+
+  // On a board delivery turn, omitting board defaults to the delivered board even with multiple boards
+  store.savePost(second.id, { body: "Rename this board" }, { kind: "person", postId: "turn" });
+  const renamedFromDelivery = await call("s", "rename_board", { name: "QA sign-off" });
+  expect(renamedFromDelivery.content).toEqual([
+    { type: "text", text: JSON.stringify({ board: second.id, name: "QA sign-off" }) },
+  ]);
+
+  // Invalid tool input rejected
+  await expect(call("s", "rename_board", { board: first.id, name: "" })).rejects.toThrow(
+    /Give the chat or workspace a name/
+  );
+
+  // Another coordinator cannot rename this workspace's board
+  db.exec(
+    "INSERT INTO workspaces (id,repository_id,slug,role,state) VALUES ('other','r','other','coordinator','ready')"
+  );
+  const otherChat = createChat(db, "other", {});
+  await expect(
+    call(otherChat, "rename_board", { board: first.id, name: "Hijack" })
+  ).rejects.toThrow(/does not coordinate/);
+
+  // Archived workspace refuses both API and store renames
+  db.exec("UPDATE workspaces SET state = 'archived' WHERE id = 'w'");
+  expect(() => store.renameBoard(first.id, "After archive")).toThrow(
+    "The coordinator workspace is archived."
+  );
+  await expect(
+    runBoardOp(renameBoardOp, { boardId: first.id, name: "After archive" })
+  ).rejects.toMatchObject({ statusCode: 409 });
 });

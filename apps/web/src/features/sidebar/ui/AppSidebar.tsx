@@ -17,8 +17,11 @@ import { cn } from "@/shared/lib/utils";
 import { useReorderSensors } from "@/shared/hooks/useReorderSensors";
 import { Glide } from "@/components/ui/glide";
 import { Sidebar, SidebarContent, SidebarMenu, useSidebar } from "@/components/ui/sidebar";
+import { RenameDialog } from "@/shared/components/RenameDialog";
 import { useUIStore } from "@/shared/stores/uiStore";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
+import type { Workspace } from "@/shared/types";
+import { getWorkspaceDisplayName } from "../lib/utils";
 import { useSidebarStore } from "../store/sidebarStore";
 import type { AppSidebarProps, SidebarCloneStatus } from "../model/types";
 import { DraggableRepository } from "./DraggableRepository";
@@ -59,6 +62,13 @@ export function AppSidebar({
 }: AppSidebarProps) {
   const { state, hoverOpen, toggleSidebar, isMobile, setOpenMobile } = useSidebar();
   const [dragging, setDragging] = React.useState(false);
+  const [renaming, setRenaming] = React.useState<{
+    workspaceId: string;
+    initialValue: string;
+    currentTitle: string | null;
+    triggerEl: HTMLElement | null;
+  } | null>(null);
+  const [renameOpen, setRenameOpen] = React.useState(false);
   const openSettings = useUIStore((s) => s.openSettings);
   const collapsedRepos = useSidebarStore((s) => s.collapsedRepos);
   const toggleRepoCollapse = useSidebarStore((s) => s.toggleRepoCollapse);
@@ -88,6 +98,19 @@ export function AppSidebar({
           onArchive(id);
         }
       : onArchive;
+
+  const handleRenameWorkspace = React.useCallback(
+    (workspace: Workspace, triggerEl?: HTMLElement | null) => {
+      setRenaming({
+        workspaceId: workspace.id,
+        initialValue: getWorkspaceDisplayName(workspace),
+        currentTitle: workspace.title,
+        triggerEl: triggerEl ?? null,
+      });
+      setRenameOpen(true);
+    },
+    []
+  );
 
   // User's drag-drop order is the final word.
   // Status is shown visually (badges, colors) — not by re-sorting after drag.
@@ -234,7 +257,9 @@ export function AppSidebar({
                       place={place}
                       organizations={organizations}
                       onArchive={archiveFromSidebar}
+                      onRename={webDirect ? undefined : handleRenameWorkspace}
                       onStatusChange={onStatusChange}
+                      hidePreview={renameOpen}
                       diffStatsMap={diffStatsMap}
                       sidebarExpanded={isExpanded}
                       dragDisabled={!isExpanded}
@@ -260,6 +285,15 @@ export function AppSidebar({
         onStartNewProject={onStartNewProject}
         onAddFromGitHub={onAddFromGitHub}
         addActions={addActions}
+      />
+
+      <RenameDialog
+        open={renameOpen}
+        onOpenChange={setRenameOpen}
+        target={renaming ? { kind: "workspace", id: renaming.workspaceId } : null}
+        initialValue={renaming?.initialValue ?? ""}
+        currentTitle={renaming?.currentTitle}
+        getReturnFocusElement={() => renaming?.triggerEl}
       />
     </Sidebar>
   );

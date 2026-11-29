@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
+import { Pencil } from "lucide-react";
 import { boardReadOnlyReason, channelName, type BoardDetail } from "@shared/boards";
+import { Button } from "@/components/ui/button";
 import { Glide } from "@/components/ui/glide";
 import { BoardAvatar } from "./BoardAvatar";
 import { BoardChatLink } from "./BoardChatLink";
@@ -17,14 +19,28 @@ function Fact({ term, children }: { term: string; children: ReactNode }) {
 }
 
 /** The board's details: one content for hovering its name and for opening it. */
-export function BoardDetails({ board }: { board: BoardDetail }) {
+export function BoardDetails({ board, onRename }: { board: BoardDetail; onRename?: () => void }) {
   const workspaces = Object.entries(board.workspaces);
   return (
     <>
-      <h2 className="mb-2 flex items-center gap-2 text-base font-semibold">
-        <BoardAvatar kind="bot" board={board} className="size-7" />
-        <span className="wrap-anywhere"># {channelName(board.name)}</span>
-      </h2>
+      <div className="mb-2 flex items-center gap-2">
+        <h2 className="flex min-w-0 flex-1 items-center gap-2 text-base font-semibold">
+          <BoardAvatar kind="bot" board={board} className="size-7" />
+          <span className="wrap-anywhere"># {channelName(board.name)}</span>
+        </h2>
+        {!board.read_only && onRename && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={onRename}
+            className="text-text-muted hover:text-text-primary shrink-0 pointer-coarse:h-9"
+          >
+            <Pencil className="size-3" aria-hidden />
+            Rename
+          </Button>
+        )}
+      </div>
       <dl className="text-sm">
         <Fact term="Coordinator">
           <WorkspaceChip

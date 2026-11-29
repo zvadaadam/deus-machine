@@ -10,6 +10,7 @@ import {
   type BoardThreadPage,
 } from "../boards";
 import { live, out, write } from "./op";
+import { TitleSchema } from "../title";
 
 const board = z.object({ boardId: z.string().min(1) });
 const sequence = z.number().int().positive();
@@ -57,4 +58,9 @@ export const retryBoardMessage = write({
   name: "retryBoardMessage",
   input: board.extend({ seq: sequence }),
   output: out<{ seq: number }>(),
+});
+export const renameBoard = write({
+  name: "renameBoard",
+  input: board.extend({ name: TitleSchema }),
+  output: out<Board>(),
 });
