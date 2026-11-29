@@ -30,13 +30,14 @@ afterEach(() => db.close());
 
 const src = path.resolve(import.meta.dirname, "../../../src");
 
-it("keeps a single writer for both board tables", () => {
+it("keeps a single writer for the board tables", () => {
   const writes =
-    /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into|update(?:\s+or\s+\w+)?|delete\s+from)\s+(?:(?:\w+|"[^"]+"|`[^`]+`|\[[^\]]+\])\s*\.\s*)?["`\[]?(?:boards|board_messages)\b/i;
+    /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into|update(?:\s+or\s+\w+)?|delete\s+from)\s+(?:(?:\w+|"[^"]+"|`[^`]+`|\[[^\]]+\])\s*\.\s*)?["`\[]?(?:boards|board_messages|board_message_reactions)\b/i;
   for (const sql of [
     'INSERT INTO main."boards"',
     "UPDATE OR IGNORE [main].[board_messages]",
     "DELETE FROM `boards`",
+    "DELETE FROM board_message_reactions",
   ])
     expect(writes.test(sql)).toBe(true);
   const writers = globSync("**/*.{ts,tsx,js,mjs,cjs,sql}", { cwd: src }).filter((file) =>
@@ -152,19 +153,20 @@ it("gives a fresh coordinator chat the names and IDs of all its workspace’s bo
   for (const { id } of choices) expect(store.boardForChat(fresh, id)).toBe(id);
 });
 
+const call = (id: string, name: string, args: Record<string, unknown>) =>
+  boardSource(id)!.call(
+    name,
+    args,
+    {
+      sessionId: id,
+      turnId: "turn",
+      harness: "claude-code",
+      permissionMode: "bypass_permissions",
+    },
+    new AbortController().signal
+  );
+
 it("shares tools across coordinator chats and checks ownership and archive at call time", async () => {
-  const call = (id: string, name: string, args: Record<string, unknown>) =>
-    boardSource(id)!.call(
-      name,
-      args,
-      {
-        sessionId: id,
-        turnId: "turn",
-        harness: "claude-code",
-        permissionMode: "bypass_permissions",
-      },
-      new AbortController().signal
-    );
   expect(boardSource("s")).toBeDefined();
   const first = createChat(db, "w", {}),
     sibling = createChat(db, "w", {});
@@ -198,6 +200,38 @@ it("shares tools across coordinator chats and checks ownership and archive at ca
     )
   ).rejects.toThrow("The coordinator workspace is archived.");
   expect(boardSource(sibling)).toBeUndefined();
+});
+
+it("reacts to the delivered reply without posting, and keeps each participant’s reaction independent", async () => {
+  const first = "s",
+    sibling = createChat(db, "w", {});
+  const board = store.createBoard(first, "Release").id;
+  store.createBoard(sibling, "Second board");
+  store.savePost(board, { body: "Ready" }, { kind: "bot" });
+  store.savePost(board, { body: "Thanks", thread: 1 }, { kind: "person", postId: "turn" });
+  const humanHeart = { emoji: "❤️", author_kind: "person" } as const;
+  const coordinatorHeart = { ...humanHeart, author_kind: "bot" } as const;
+  store.setReaction(board, 2, humanHeart, true);
+  await call(first, "react_to_board", { emoji: "❤️" });
+  await call(sibling, "react_to_board", { board, seq: 2, emoji: "❤️" });
+  const reactions = store.threadPage(board, 1).replies[0]?.reactions;
+  expect(reactions).toHaveLength(2);
+  expect(reactions).toEqual(expect.arrayContaining([humanHeart, coordinatorHeart]));
+  await call(first, "react_to_board", { emoji: "❤️", action: "remove" });
+  expect(store.getBoard(board).last_seq).toBe(2);
+  expect(store.getPost(board, 2).reactions).toEqual([humanHeart]);
+  expect(() => store.setReaction(board, 99, humanHeart, true)).toThrow(/does not exist/);
+  const another = store.listBoards().find((b) => b.id !== board)!;
+  await expect(call(first, "react_to_board", { board: another.id, emoji: "👍" })).rejects.toThrow(
+    /seq/
+  );
+  const read = await call(first, "read_board", { thread: 1 });
+  const content = read.content[0];
+  expect(content?.type === "text" && JSON.parse(content.text).messages[1].reactions).toEqual([
+    humanHeart,
+  ]);
+  db.exec("UPDATE workspaces SET state = 'archived' WHERE id = 'w'");
+  expect(() => store.setReaction(board, 2, humanHeart, false)).toThrow(/archived/);
 });
 
 it("resolves the same workspace and chat references as rename and refuses unfamiliar ones before posting", async () => {
@@ -349,7 +383,15 @@ it("keeps one durable copy across retries and removes uncommitted or deleted att
       );
     const { post } = await publish([image]);
     const id = post.attachments![0]!.id;
-    expect((await publish([image])).created).toBe(false);
+    const reaction = { emoji: "👀", author_kind: "bot" } as const;
+    store.setReaction(board, post.seq, reaction, true);
+    const expected = {
+      reactions: [reaction],
+      attachments: [{ id, name: image.name, mimeType: image.mimeType }],
+    };
+    expect(store.channelPage(board)?.posts[0]).toMatchObject(expected);
+    expect(store.threadPage(board, post.seq).root).toMatchObject(expected);
+    expect(await publish([image])).toMatchObject({ created: false, post: expected });
     await expect(publish([{ ...image, name: "different.png" }])).rejects.toThrow(
       /different message/
     );

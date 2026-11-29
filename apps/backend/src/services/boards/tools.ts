@@ -2,7 +2,12 @@ import { z } from "zod";
 import type { HostToolSource } from "@zvada/agent-server/core";
 import { OperatorError, refuse, type SessionCaller } from "@zvada/agent-server/operator";
 import { withAttachments } from "./attachments";
-import { BOARD_ATTACHMENT_LIMIT, boardPostFields, boardReadOnlyReason } from "@shared/boards";
+import {
+  BOARD_ATTACHMENT_LIMIT,
+  boardEmoji,
+  boardPostFields,
+  boardReadOnlyReason,
+} from "@shared/boards";
 import { tool } from "@shared/host-tool";
 import { TitleSchema } from "@shared/title";
 import { AppError } from "../../lib/errors";
@@ -57,6 +62,25 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
       }
     ),
     tool(
+      "react_to_board",
+      "Add or remove a reaction. On a board delivery, omit board and seq to react to the delivered message.",
+      {
+        board: boardArg,
+        seq: z.number().int().positive().optional(),
+        emoji: boardEmoji,
+        action: z.enum(["add", "remove"]).default("add"),
+      },
+      async ({ board, seq, emoji, action }, caller: SessionCaller) => {
+        const source = store.deliverySource(sessionId, caller.turnId);
+        const id = store.boardForChat(sessionId, board ?? source?.board);
+        const target = seq ?? (id === source?.board ? source.seq : undefined);
+        if (target === undefined) throw refuse.unsupported("Pass the message sequence as seq.");
+        return result(
+          store.setReaction(id, target, { emoji, author_kind: "bot" }, action === "add")
+        );
+      }
+    ),
+    tool(
       "read_board",
       "Read threads by latest activity or messages in one thread. For the next page pass the returned cursor as after.",
       {
@@ -72,10 +96,11 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
           return result({
             board: id,
             name,
-            messages: posts.map(({ seq, body, author_kind }) => ({
+            messages: posts.map(({ seq, body, author_kind, reactions }) => ({
               seq,
               body,
               author: author_kind,
+              reactions,
             })),
             cursor: posts.at(-1)?.seq,
           });
@@ -84,11 +109,12 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
         return result({
           board: id,
           name,
-          threads: roots.map(({ seq, body, reply_count, last_line }) => ({
+          threads: roots.map(({ seq, body, reply_count, last_line, reactions }) => ({
             thread: seq,
             body: body.slice(0, 200),
             replies: reply_count,
             last_line,
+            reactions,
           })),
           cursor: roots.at(-1)?.last_seq,
         });
@@ -112,7 +138,9 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
       if (!selected) throw refuse.unsupported("Unknown board tool.");
       try {
         const from: SessionCaller = { kind: "session", ...caller, signal };
-        const source = name !== "create_board" && store.deliverySource(sessionId, caller.turnId);
+        const source =
+          (name === "read_board" || name === "post_to_board") &&
+          store.deliverySource(sessionId, caller.turnId);
         if (source && name === "read_board")
           return await selected.run({ board: source.board, ...args }, from);
         if (source && name === "post_to_board") {

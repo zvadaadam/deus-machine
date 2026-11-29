@@ -458,12 +458,13 @@ A coordinator directs work in other local workspaces and reports to the person o
 Only the person can make one, with Home’s Coordinator flag or the workspace menu’s one-way “Make coordinator”.
 Settings → Experimental → Coordinator workspaces (`coordinator_workspaces`, off by default) shows both controls.
 Each chat pins its tools in `sessions.board_tools` before its agent conversation starts.
-A fresh chat in a coordinator workspace gets `create_board`, `read_board` and `post_to_board`
+A fresh chat in a coordinator workspace gets `create_board`, `read_board`, `post_to_board` and `react_to_board`
 from `services/boards/tools.ts`. The workspace owns its boards across chats.
 
 A person’s post ID is the turn ID that delivers it. `preserveTurnId` keeps it through the queue.
 The receipt is waiting while queued or sending, delivered after the initial user echo, or not delivered with “Send again”.
 The channel and open thread follow the live `boardChannel` and `boardThread` reads.
+The person and the coordinator can react to any message on a writable board. Reactions update these reads without advancing the board sequence or delivering a turn.
 The host counts coordinator posts that mention `@you` in prose until the person replies later in the same thread.
 On a writable board, the first consecutive run of numbered options on a waiting post lets the person answer in one tap.
 Workspace chips carry the sidebar’s live status marks.
@@ -960,7 +961,7 @@ The backend adds the loopback names to both `NO_PROXY` and `no_proxy` for itself
 
 ## Database
 
-Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 16 tables in `shared/schema.ts` are `repositories`, `workspaces`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards`, `board_messages` and `board_attachments`.
+Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 17 tables in `shared/schema.ts` are `repositories`, `workspaces`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards`, `board_messages`, `board_attachments` and `board_message_reactions`.
 
 - The backend source and a checkout's `deus start` default to `.deus-dev/deus.db`. The dev desktop and `dev:web` pass a nonempty `DATABASE_PATH` through as written. Relative paths start in the backend's working directory. When that path matches the installed default in a legacy `DEUS_PACKAGED=1` shell, the dev launcher or source backend drops the override and logs why. The packaged runtime sets its installed default before loading the backend. The dev desktop keeps its Electron profile in `.deus-dev`, so each new worktree starts signed out.
 - Before it uses the database, each backend takes a SQLite write lock on the `.owner` sidecar. It waits up to twenty seconds so the previous backend can drain a stuck turn and stop its agent processes after a force-quit. The OS releases the lock on exit, including a crash.

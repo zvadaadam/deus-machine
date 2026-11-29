@@ -56,8 +56,16 @@ export const boardImageUpload = z.object({
     .pipe(z.base64()),
 });
 
+export const boardEmoji = z.enum(["❤️", "👍", "👀", "✅", "🔥", "🎉"]);
+export type BoardEmoji = z.infer<typeof boardEmoji>;
+export interface BoardReaction {
+  emoji: BoardEmoji;
+  author_kind: "person" | "bot";
+}
+
 export interface BoardPost {
   attachments?: BoardAttachment[];
+  reactions: BoardReaction[];
   id: string;
   seq: number;
   thread_seq: number | null;

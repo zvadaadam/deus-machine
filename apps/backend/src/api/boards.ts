@@ -24,5 +24,8 @@ export default [
       ? postBoardImages(boardId, postId, post, images)
       : postBoardMessage(boardId, postId, post)
   ),
+  handle(api.setBoardReaction, ({ boardId, seq, emoji, active }) =>
+    store.setReaction(boardId, seq, { emoji, author_kind: "person" }, active)
+  ),
   handle(api.retryBoardMessage, ({ boardId, seq }) => retryBoardMessage(boardId, seq)),
 ];

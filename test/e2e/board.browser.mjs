@@ -82,6 +82,7 @@ async function backendProcess() {
         attachments: ["setup-guide.png", "walkthrough.webm"],
         body: "Release checklist\n\nThe build is ready for review. See the [release checklist](.context/release.md) and [desktop preview](desktop.jpg).\n\n![Desktop and mobile](desktop.jpg)",
       });
+      yield call("react_to_board", { seq: 1, emoji: "👍" });
       await release.promise;
       yield { say: "The release checklist is ready.\n\n" + reportReply };
     } else if (
@@ -93,6 +94,7 @@ async function backendProcess() {
         await readFile(screenshotFile, "base64")
       );
       const { workspace, previewUrl } = await startPosts.promise;
+      yield call("react_to_board", { emoji: "👀" });
       const sessions = yield call("list_sessions", {});
       assert.ok(sessions.output.includes(workspace));
       yield call("post_to_board", {
@@ -547,6 +549,32 @@ async function run() {
     await thread.getByRole("link", { name: "Sent to Coordinator · Release room" }).waitFor();
     await thread.getByText(/The release captain can review it today/).waitFor();
     await thread.locator("span.rounded-full").filter({ hasText: /^@/ }).waitFor();
+    const delivered = thread.locator("article[data-seq='2']");
+    await delivered.getByRole("button", { name: "Eyes · Coordinator" }).waitFor();
+    const trigger = rootRow.getByRole("button", { name: "Add reaction" });
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    const picker = page.getByRole("dialog", { name: "Choose a reaction" });
+    await picker.getByRole("button", { name: "Thumbs up" }).focus();
+    await page.keyboard.press("Enter");
+    const combined = { name: "Thumbs up · You, Coordinator", pressed: true };
+    const pill = thread.getByRole("button", combined);
+    await pill.hover();
+    await page.getByRole("tooltip", { name: "You, Coordinator" }).waitFor();
+    assert.equal(await pill.textContent(), "👍2");
+    if (process.env.DEUS_BOARD_SCREENSHOTS) {
+      await trigger.click();
+      for (const theme of ["dark", "light"]) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.locator("html." + theme).waitFor();
+        await page.screenshot({
+          path: path.join(process.env.DEUS_BOARD_SCREENSHOTS, "reactions-" + theme + ".png"),
+          animations: "disabled",
+        });
+      }
+      await page.keyboard.press("Escape");
+      await page.emulateMedia({ colorScheme: "dark" });
+    }
     const subjectChip = thread
       .locator("article[data-seq='3']")
       .getByRole("link", { name: "Open workspace, Mobile verification" });
@@ -732,6 +760,24 @@ async function run() {
       .getByRole("complementary", { name: "Thread" })
       .getByText(/release captain/)
       .waitFor();
+    const phoneThread = phone.getByRole("complementary", { name: "Thread" });
+    await phoneThread.getByRole("button", combined).tap();
+    await rootRow
+      .getByRole("button", { name: "Thumbs up · Coordinator", pressed: false })
+      .waitFor();
+    const phoneReply = phoneThread.locator("article[data-seq='2']");
+    await phoneReply.getByRole("button", { name: "Add reaction" }).tap();
+    if (process.env.DEUS_BOARD_SCREENSHOTS) {
+      await phone.screenshot({
+        path: path.join(process.env.DEUS_BOARD_SCREENSHOTS, "reactions-mobile.png"),
+        animations: "disabled",
+      });
+    }
+    await phone
+      .getByRole("dialog", { name: "Choose a reaction" })
+      .getByRole("button", { name: "Heart" })
+      .tap();
+    await phoneReply.getByRole("button", { name: "Heart · You", pressed: true }).waitFor();
     if (process.env.DEUS_BOARD_SCREENSHOTS) {
       const posted = phone
         .getByRole("complementary", { name: "Thread" })
@@ -882,6 +928,13 @@ async function run() {
     await idle();
     const sendResults = feed.getByRole("button", { name: "1 The release desk" });
     await sendResults.waitFor();
+    const latestSeq = (await host.read("boards"))[0].last_seq;
+    await host.write("setBoardReaction", {
+      boardId: board.id,
+      seq: latestSeq,
+      emoji: "✅",
+      active: true,
+    });
     await host.write("archiveWorkspace", { workspaceId: board.workspace_id });
     await boardRow.waitFor({ state: "hidden" });
     await page.reload();
@@ -889,6 +942,8 @@ async function run() {
     await feed.getByText("Final checklist update", { exact: true }).waitFor();
     assert.equal(await page.getByRole("form", { name: "Channel message" }).count(), 0);
     assert.equal(await sendResults.count(), 0);
+    assert.ok(await feed.getByRole("button", { name: "Check mark · You" }).isDisabled());
+    assert.equal(await feed.getByRole("button", { name: "Add reaction" }).count(), 0);
     await host.write("updateWorkspace", { workspaceId: board.workspace_id, state: "ready" });
     await boardRow.waitFor();
     // The agent may archive a chat it started. Its board then delivers to the newest open chat.
