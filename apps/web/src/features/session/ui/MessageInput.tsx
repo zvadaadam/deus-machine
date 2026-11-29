@@ -48,6 +48,7 @@ import {
   InputGroupTextarea,
 } from "@/components/ui/input-group";
 import { Button } from "@/components/ui/button";
+import { isImeComposing } from "@/shared/lib/keyboard";
 import { cn } from "@/shared/lib/utils";
 import { PastedTextCard } from "./PastedTextCard";
 import { MissingAttachments } from "./MissingAttachments";
@@ -370,12 +371,13 @@ export function MessageInput({
     : fileMention.results[fileMention.selectedIndex]?.path;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isImeComposing(e)) return;
     // Popovers get first pass at arrow/enter/escape.
     if (listId && activeList.handleKeyDown(e)) {
       e.preventDefault();
       return;
     }
-    if (e.key !== "Enter" || isMobile || e.shiftKey || e.nativeEvent.isComposing) return;
+    if (e.key !== "Enter" || isMobile || e.shiftKey) return;
     const modified = e.metaKey || e.ctrlKey;
     if (modified && (!localChat || e.altKey || (isMac ? e.ctrlKey : e.metaKey))) return;
     e.preventDefault();

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Plus } from "lucide-react";
 import { DndContext, closestCenter, type DragEndEvent } from "@dnd-kit/core";
-import { SortableContext, arrayMove, horizontalListSortingStrategy } from "@dnd-kit/sortable";
+import { SortableContext, horizontalListSortingStrategy } from "@dnd-kit/sortable";
 import { Tooltip, TooltipContent, TooltipKbd, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/shared/lib/utils";
 import { useReorderSensors } from "@/shared/hooks/useReorderSensors";
@@ -25,7 +25,7 @@ interface SessionTabBarProps {
   onTabChange: (tabId: string) => void;
   onTabClose?: (tabId: string) => void;
   onTabAdd?: () => void;
-  onTabReorder?: (reorderedTabs: ChatTab[]) => void;
+  onTabReorder?: (activeId: string, overId: string) => void;
   closedTabs?: ClosedSessionTab[];
   onTabRestore?: (closedTab: ClosedSessionTab) => void;
 }
@@ -124,11 +124,7 @@ export function SessionTabBar({
     const { active, over } = event;
     if (!over || active.id === over.id || !onTabReorder) return;
 
-    const oldIndex = tabs.findIndex((tab) => tab.id === active.id);
-    const newIndex = tabs.findIndex((tab) => tab.id === over.id);
-    if (oldIndex === -1 || newIndex === -1) return;
-
-    onTabReorder(arrayMove(tabs, oldIndex, newIndex));
+    onTabReorder(String(active.id), String(over.id));
   }
 
   return (

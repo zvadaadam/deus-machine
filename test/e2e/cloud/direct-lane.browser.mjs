@@ -349,7 +349,7 @@ try {
   });
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("link", { name: "Read the report" }).click();
+  await page.getByRole("button", { name: "Read the report" }).click();
   const file = page.getByRole("dialog");
   await file
     .getByText("This file is on the cloud computer and can't be shown here", { exact: true })

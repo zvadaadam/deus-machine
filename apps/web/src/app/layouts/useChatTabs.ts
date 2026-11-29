@@ -254,7 +254,11 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
     });
     return shallow(named, mainTabs) ? mainTabs : named;
   }, [mainTabs, sessionMap]);
-  const activeTab = tabs.find((tab) => tab.id === activeMainTabId);
+  const resolvedActiveTabId =
+    hydrated && !tabs.some((tab) => tab.id === activeMainTabId)
+      ? (tabs[0]?.id ?? activeMainTabId)
+      : activeMainTabId;
+  const activeTab = tabs.find((tab) => tab.id === resolvedActiveTabId);
   const activeTabSessionId = getChatTabSessionId(activeTab);
   useEffect(() => {
     if (!requested || !hydrated || !workspaceSessions) return;
@@ -342,14 +346,18 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
     (tabId: string) => {
       if (mainTabs.length <= 1) return;
 
-      const closingTab = mainTabs.find((tab) => tab.id === tabId);
       const currentIndex = mainTabs.findIndex((tab) => tab.id === tabId);
-      if (!closingTab || currentIndex === -1) return;
+      const closingTab = currentIndex === -1 ? undefined : mainTabs[currentIndex];
+      if (!closingTab) return;
 
-      const newTabs = mainTabs.filter((tab) => tab.id !== tabId);
-      const openSessionIds = getOpenSessionIds(newTabs);
+      const remainingTabs = mainTabs.filter((tab) => tab.id !== tabId);
+      const openSessionIds = getOpenSessionIds(remainingTabs);
 
-      setMainTabs(newTabs);
+      setMainTabs((prev) => {
+        if (prev.length <= 1) return prev;
+        const next = prev.filter((tab) => tab.id !== tabId);
+        return next.length === prev.length ? prev : next;
+      });
 
       if (isSessionChatTab(closingTab)) {
         const entry: ClosedSessionTab = {
@@ -367,13 +375,14 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
         ]);
       }
 
-      if (tabId === activeMainTabId && newTabs.length > 0) {
+      if (remainingTabs.length > 0) {
         const targetIndex = currentIndex > 0 ? currentIndex - 1 : 0;
-        setActiveMainTabId(newTabs[targetIndex].id);
+        const nextActiveId = remainingTabs[targetIndex].id;
+        setActiveMainTabId((prevActive) => (prevActive === tabId ? nextActiveId : prevActive));
       }
       setFocusActiveTabKey((prevKey) => prevKey + 1);
     },
-    [activeMainTabId, mainTabs]
+    [mainTabs]
   );
 
   const handleTabAdd = useCallback(
@@ -490,8 +499,17 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
     });
   }, []);
 
-  const handleTabReorder = useCallback((reorderedTabs: ChatTab[]) => {
-    setMainTabs(reorderedTabs.map(({ title: _title, ...tab }) => tab));
+  const handleTabReorder = useCallback((activeId: string, overId: string) => {
+    if (activeId === overId) return;
+    setMainTabs((prev) => {
+      const oldIndex = prev.findIndex((tab) => tab.id === activeId);
+      const newIndex = prev.findIndex((tab) => tab.id === overId);
+      if (oldIndex === -1 || newIndex === -1) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(oldIndex, 1);
+      next.splice(newIndex, 0, moved);
+      return next;
+    });
   }, []);
 
   // --- Derived state ---
@@ -543,18 +561,18 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
 
       // Cmd+W — close active chat tab when multiple tabs are open
       if (isModKey && !e.shiftKey && key === "w") {
-        if (mainTabs.length <= 1 || !activeMainTabId) return;
+        if (mainTabs.length <= 1 || !resolvedActiveTabId) return;
         if (isTextFieldFocused()) return;
         // Do not close a chat tab while focus is inside the workspace tabs/content pane.
         if (document.activeElement?.closest('[data-slot="workspace-content-pane"]')) return;
         e.preventDefault();
-        handleTabClose(activeMainTabId);
+        handleTabClose(resolvedActiveTabId);
       }
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
-    activeMainTabId,
+    resolvedActiveTabId,
     handleTabAdd,
     handleTabClose,
     handleTabRestore,
@@ -564,7 +582,7 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
 
   return {
     tabs,
-    activeTabId: activeMainTabId,
+    activeTabId: resolvedActiveTabId,
     activeTab,
     shownSessionId,
     closedTabs: restorableClosedTabs,

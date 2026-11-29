@@ -670,7 +670,7 @@ async function run() {
       .first()
       .evaluate((el) => [getComputedStyle(el).fontSize, getComputedStyle(el).lineHeight]);
     assert.deepEqual(boardType, chatType);
-    await page.getByRole("log").getByRole("link", { name: "Read the release report" }).click();
+    await page.getByRole("log").getByRole("button", { name: "Read the release report" }).click();
     await page.getByRole("heading", { name: "Release verification", exact: true }).waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator("#mobile-panel-chat").waitFor();
@@ -795,7 +795,7 @@ async function run() {
       layout.openFileTab(id, "prior.md");
     }, workspace.id);
     await checkPhoneChatFile(phone);
-    await phone.getByRole("link", { name: "Read the release report" }).tap();
+    await phone.getByRole("button", { name: "Read the release report" }).tap();
     const chatFile = phone.getByRole("dialog");
     await chatFile.getByRole("heading", { name: "Release verification" }).waitFor();
     await phone.setViewportSize({ width: 1440, height: 900 });

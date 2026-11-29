@@ -31,6 +31,7 @@ import {
 import { useComposerDraft } from "@/features/session/hooks/useSessionComposer";
 import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
 import { ComposerTray } from "@/features/session/ui/ComposerTray";
+import { isImeComposing } from "@/shared/lib/keyboard";
 import { cn } from "@/shared/lib/utils";
 import { useWorkspaceMention, WorkspaceMentionList } from "./WorkspaceMention";
 
@@ -186,7 +187,7 @@ export function BoardComposer({
             }}
             onKeyDown={(event) => {
               if (mention.onKeyDown(event)) event.preventDefault();
-              else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              else if (event.key === "Enter" && !event.shiftKey && !isImeComposing(event)) {
                 event.preventDefault();
                 submit();
               }
