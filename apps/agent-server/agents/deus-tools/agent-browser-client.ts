@@ -562,42 +562,28 @@ export class AgentBrowser {
     }
   }
 
-  /** Run one action + snapshot + url + title (+ optional pre-action box) in one process. */
+  /** Keep the action and its snapshot in the same queue slot, with independent deadlines. */
   async execWithSnapshot(
     actionArgs: string[],
     options?: { timeoutMs?: number; interactedRef?: string; signal?: AbortSignal }
   ): Promise<SnapshotResponse> {
     try {
-      const commands: string[][] = [];
-      const boxIndex = options?.interactedRef ? 0 : -1;
-      if (options?.interactedRef) commands.push(["get", "box", options.interactedRef]);
-      const actionIndex = commands.length;
-      commands.push(actionArgs, ["snapshot"], ["get", "url"], ["get", "title"]);
+      return await this.enqueue(async () => {
+        const commands = options?.interactedRef
+          ? [["get", "box", options.interactedRef], actionArgs]
+          : [actionArgs];
+        const batch = await this.batchQueued(commands, options);
+        if (!batch.success) return { error: batch.error };
 
-      const batch = await this.batch(commands, {
-        timeoutMs: options?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        signal: options?.signal,
-      });
-      if (!batch.success) return { error: batch.error };
+        const action = batch.items[commands.length - 1];
+        if (!action?.success) return { error: action?.error || "Unknown error" };
 
-      const actionItem = batch.items[actionIndex];
-      if (!actionItem?.success) return { error: actionItem?.error || "Unknown error" };
-
-      const snapItem = batch.items[actionIndex + 1];
-      if (!snapItem?.success) {
-        return { error: `Action succeeded but snapshot failed: ${snapItem?.error || "unknown"}` };
-      }
-
-      return {
-        snapshot:
-          (snapItem.result?.snapshot as string | undefined) ||
-          (snapItem.result?.text as string | undefined),
-        ...parsePageMeta(batch.items[actionIndex + 2], batch.items[actionIndex + 3]),
-        elementBox:
-          boxIndex >= 0 && batch.items[boxIndex]?.success
-            ? parseBox(batch.items[boxIndex].result)
-            : null,
-      };
+        const snapshot = await this.getSnapshotQueued(undefined, { signal: options?.signal });
+        if (snapshot.error)
+          return { error: `Action succeeded but snapshot failed: ${snapshot.error}` };
+        const box = options?.interactedRef ? batch.items[0] : undefined;
+        return { ...snapshot, elementBox: box?.success ? parseBox(box.result) : null };
+      }, options?.signal);
     } catch (err: unknown) {
       return { error: err instanceof Error ? err.message : String(err) };
     }

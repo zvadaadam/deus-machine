@@ -245,12 +245,54 @@ describe("agent-browser client", () => {
     expect(spawnCalls.filter((call) => call.args[0] === "close")).toHaveLength(reset ? 1 : 0);
   });
 
+  it("gives the follow-up reads a fresh deadline without releasing the action's queue slot", async () => {
+    vi.useFakeTimers();
+    try {
+      const browser = browserFor("slow-navigation");
+      const stages: string[] = [];
+      const delayedBatch = (delayMs: number) => (_binary: string, args: string[]) => {
+        const child = makeFakeChild(args, () => null);
+        child.stdin!.onEnd = (input) => {
+          const commands: string[][] = JSON.parse(input);
+          stages.push(commands[0][0]);
+          setTimeout(() => {
+            child.stdout.emit("data", Buffer.from(JSON.stringify(defaultBatchResponder(commands))));
+            child.emit("close", 0);
+          }, delayMs);
+        };
+        return child;
+      };
+      mockSpawn
+        .mockImplementationOnce(delayedBatch(24_000))
+        .mockImplementationOnce(delayedBatch(7_000));
+      const navigation = browser.execWithSnapshot(["open", "about:blank"], { timeoutMs: 30_000 });
+      const next = browser.run(["back"]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(stages).toEqual(["open", "snapshot"]);
+      expect(spawnCalls).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(navigation).resolves.toMatchObject({
+        snapshot: expect.any(String),
+        url: "http://localhost:3000/app",
+        title: "App",
+      });
+      await next;
+      expect(spawnCalls.map((call) => call.args[0])).toEqual(["back"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("preserves the action outcome when its follow-up snapshot loses the daemon", async () => {
-    mockSpawn.mockImplementationOnce((_binary: string, args: string[]) =>
-      makeFakeChild(args, () => ({
-        stdout: JSON.stringify([{ success: true }, { success: false, error: "Connection reset" }]),
-      }))
-    );
+    mockSpawn
+      .mockImplementationOnce((_binary: string, args: string[]) =>
+        makeFakeChild(args, () => ({ stdout: JSON.stringify([{ success: true }]) }))
+      )
+      .mockImplementationOnce((_binary: string, args: string[]) =>
+        makeFakeChild(args, () => ({
+          stdout: JSON.stringify([{ success: false, error: "Connection reset" }]),
+        }))
+      );
     expect(await browserFor("partial").execWithSnapshot(["open", "about:blank"])).toEqual({
       error: "Action succeeded but snapshot failed: Connection reset",
     });
@@ -740,16 +782,14 @@ describe("browser tool CLI mappings, flag-injection guards, and BrowserShow", ()
     return Object.fromEntries(createBrowserTools(sessionId).map((t) => [t.name, t]));
   }
 
-  it("maps BrowserClick doubleClick to dblclick with -- separator in one batch", async () => {
+  it("maps BrowserClick doubleClick to dblclick with -- separator before taking its snapshot", async () => {
     const tools = toolsMap();
     const res = await tools.BrowserClick.run({ ref: "@e1", doubleClick: true });
     expect(capturedBatches[0]).toEqual([
       ["get", "box", "@e1"],
       ["dblclick", "--", "@e1"],
-      ["snapshot"],
-      ["get", "url"],
-      ["get", "title"],
     ]);
+    expect(capturedBatches[1]).toEqual([["snapshot"], ["get", "url"], ["get", "title"]]);
     expect(res.content[0].type === "text" && res.content[0].text).toContain("double-click");
   });
 
@@ -759,10 +799,8 @@ describe("browser tool CLI mappings, flag-injection guards, and BrowserShow", ()
     expect(capturedBatches[0]).toEqual([
       ["get", "box", "@e5"],
       ["scrollintoview", "--", "@e5"],
-      ["snapshot"],
-      ["get", "url"],
-      ["get", "title"],
     ]);
+    expect(capturedBatches[1]).toEqual([["snapshot"], ["get", "url"], ["get", "title"]]);
   });
 
   it("maps BrowserScreenshot ref to screenshot -- <ref> <path>", async () => {
@@ -781,7 +819,7 @@ describe("browser tool CLI mappings, flag-injection guards, and BrowserShow", ()
     expect(capturedBatches[0][0]).toEqual(["wait", "1500"]);
 
     await tools.BrowserWaitFor.run({ textGone: "Loading...", timeout: 5 });
-    expect(capturedBatches[1][0]).toEqual([
+    expect(capturedBatches[2][0]).toEqual([
       "wait",
       "--fn",
       '!((document.body?.innerText ?? "").includes("Loading..."))',
@@ -952,10 +990,8 @@ describe("browser tool CLI mappings, flag-injection guards, and BrowserShow", ()
     expect(capturedBatches[0]).toEqual([
       ["get", "box", "@e2"],
       ["fill", "@e2", "--", "--clear"],
-      ["snapshot"],
-      ["get", "url"],
-      ["get", "title"],
     ]);
+    expect(capturedBatches[1]).toEqual([["snapshot"], ["get", "url"], ["get", "title"]]);
 
     await tools.BrowserType.run({ ref: "@e2", text: "--flag", slowly: true, submit: true });
     const submitBatchCall = spawnCalls.filter((c) => c.args[0] === "batch").at(-1)!;
