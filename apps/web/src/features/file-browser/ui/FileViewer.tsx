@@ -22,7 +22,11 @@ function isMarkdownFile(filePath: string): boolean {
 interface FileViewerProps {
   workspaceId: string;
   workspaceName?: string;
-  header?: (hasCheckout: boolean, recheckCheckout: () => Promise<boolean>) => ReactNode;
+  header?: (
+    hasCheckout: boolean,
+    recheckCheckout: () => Promise<boolean>,
+    tools?: ReactNode
+  ) => ReactNode;
   onPreviewBinary?: () => void;
   /** Relative path within the workspace */
   filePath: string;
@@ -130,100 +134,108 @@ export function FileViewer({
     );
   };
 
+  const tools = (
+    <div className="flex items-center gap-1">
+      {/* Markdown preview/raw toggle */}
+      {isMarkdown && !isLoading && !error && content && (
+        <button
+          type="button"
+          onClick={() => setShowRawMarkdown((v) => !v)}
+          className="control-interaction text-muted-foreground hover:text-foreground flex h-5 w-5 items-center justify-center rounded-lg"
+          title={showRawMarkdown ? "Show preview" : "Show raw markdown"}
+          aria-label={showRawMarkdown ? "Show preview" : "Show raw markdown"}
+        >
+          {showRawMarkdown ? <BookOpen className="h-3 w-3" /> : <Code className="h-3 w-3" />}
+        </button>
+      )}
+
+      {/* Reveal in Files explorer */}
+      {onRevealInFiles && (
+        <button
+          type="button"
+          onClick={onRevealInFiles}
+          className="control-interaction text-muted-foreground hover:text-foreground flex h-5 w-5 items-center justify-center rounded-lg"
+          title="Show in Files"
+          aria-label="Show in Files"
+        >
+          <FolderOpen className="h-3 w-3" />
+        </button>
+      )}
+
+      {/* Open in dedicated tab */}
+      {onOpenInNewTab && (
+        <button
+          type="button"
+          onClick={onOpenInNewTab}
+          className="control-interaction text-muted-foreground hover:text-foreground flex h-5 w-5 items-center justify-center rounded-lg"
+          title="Open in new tab"
+          aria-label="Open in new tab"
+        >
+          <ArrowUpRight className="h-3 w-3" />
+        </button>
+      )}
+
+      {/* Copy button */}
+      {!isLoading && !error && content && (
+        <button
+          type="button"
+          onClick={() => void copy(content)}
+          className="control-interaction text-muted-foreground hover:text-foreground flex h-5 w-5 items-center justify-center rounded-lg"
+          title={copied ? "Copied" : "Copy file content"}
+          aria-label={copied ? "Copied" : "Copy file content"}
+        >
+          <CopyIcon copied={copied} className="size-3" />
+        </button>
+      )}
+
+      {/* Close button */}
+      {onClose && (
+        <button
+          type="button"
+          onClick={onClose}
+          className="control-interaction text-muted-foreground hover:text-foreground flex h-5 w-5 items-center justify-center rounded-lg"
+          title="Close file preview"
+          aria-label="Close file preview"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      )}
+    </div>
+  );
   return (
     <div className="bg-background flex h-full flex-col overflow-hidden">
-      {header?.(!isFetching && !filesGone, async () => {
-        const result = await refetch();
-        return getErrorMessage(result.error) !== WORKSPACE_FILES_GONE;
-      })}
-      {/* Header - Fixed at top, h-10 matches DiffViewer */}
-      <div className="border-border-subtle flex-shrink-0 border-b">
-        <div className="flex h-10 items-center justify-between gap-4 px-4">
-          {/* Left: File path hierarchy */}
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs">
-            <PierreFileIcon
-              fileName={filename || "file"}
-              size={13}
-              className="text-muted-foreground/70 flex-shrink-0"
-            />
-            {pathContext && (
-              <span className="text-muted-foreground/50 min-w-0 truncate font-normal">
-                {pathContext}
-              </span>
-            )}
-            <span className="text-foreground shrink-0 font-medium">{filename || "Untitled"}</span>
-          </div>
+      {header ? (
+        header(
+          !isFetching && !filesGone,
+          async () => {
+            const result = await refetch();
+            return getErrorMessage(result.error) !== WORKSPACE_FILES_GONE;
+          },
+          tools
+        )
+      ) : (
+        <div className="border-border-subtle flex-shrink-0 border-b">
+          <div className="flex h-10 items-center justify-between gap-4 px-4">
+            {/* Left: File path hierarchy */}
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs">
+              <PierreFileIcon
+                fileName={filename || "file"}
+                size={13}
+                className="text-muted-foreground/70 flex-shrink-0"
+              />
+              {pathContext && (
+                <span className="text-muted-foreground/50 min-w-0 truncate font-normal">
+                  {pathContext}
+                </span>
+              )}
+              <span className="text-foreground shrink-0 font-medium">{filename || "Untitled"}</span>
+            </div>
 
-          {/* Right: Toggle + Copy + Tab/Tree + Close buttons */}
-          <div className="flex items-center gap-1">
-            {/* Markdown preview/raw toggle */}
-            {isMarkdown && !isLoading && !error && content && (
-              <button
-                type="button"
-                onClick={() => setShowRawMarkdown((v) => !v)}
-                className="control-interaction text-muted-foreground hover:text-foreground flex h-5 w-5 items-center justify-center rounded-lg"
-                title={showRawMarkdown ? "Show preview" : "Show raw markdown"}
-                aria-label={showRawMarkdown ? "Show preview" : "Show raw markdown"}
-              >
-                {showRawMarkdown ? <BookOpen className="h-3 w-3" /> : <Code className="h-3 w-3" />}
-              </button>
-            )}
-
-            {/* Reveal in Files explorer */}
-            {onRevealInFiles && (
-              <button
-                type="button"
-                onClick={onRevealInFiles}
-                className="control-interaction text-muted-foreground hover:text-foreground flex h-5 w-5 items-center justify-center rounded-lg"
-                title="Show in Files"
-                aria-label="Show in Files"
-              >
-                <FolderOpen className="h-3 w-3" />
-              </button>
-            )}
-
-            {/* Open in dedicated tab */}
-            {onOpenInNewTab && (
-              <button
-                type="button"
-                onClick={onOpenInNewTab}
-                className="control-interaction text-muted-foreground hover:text-foreground flex h-5 w-5 items-center justify-center rounded-lg"
-                title="Open in new tab"
-                aria-label="Open in new tab"
-              >
-                <ArrowUpRight className="h-3 w-3" />
-              </button>
-            )}
-
-            {/* Copy button */}
-            {!isLoading && !error && content && (
-              <button
-                type="button"
-                onClick={() => void copy(content)}
-                className="control-interaction text-muted-foreground hover:text-foreground flex h-5 w-5 items-center justify-center rounded-lg"
-                title={copied ? "Copied" : "Copy file content"}
-                aria-label={copied ? "Copied" : "Copy file content"}
-              >
-                <CopyIcon copied={copied} className="size-3" />
-              </button>
-            )}
-
-            {/* Close button */}
-            {onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                className="control-interaction text-muted-foreground hover:text-foreground flex h-5 w-5 items-center justify-center rounded-lg"
-                title="Close file preview"
-                aria-label="Close file preview"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            )}
+            {/* Right: Toggle + Copy + Tab/Tree + Close buttons */}
+            {tools}
           </div>
         </div>
-      </div>
-
+      )}
       {/* File content - Scrollable */}
       <div className="relative min-h-0 flex-1 overflow-auto scroll-smooth motion-reduce:scroll-auto">
         {isLoading ? (

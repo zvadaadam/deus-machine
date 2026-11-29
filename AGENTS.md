@@ -469,6 +469,8 @@ On a writable board, the first consecutive run of numbered options on a waiting 
 Workspace chips carry the sidebar’s live status marks.
 Hovering the board’s name shows its coordinator, the chat your messages go to, the questions waiting on you and each workspace with its state; clicking the name or the workspace count keeps that card open.
 A file chip opens the working file in the post’s subject workspace, or in the board’s workspace when the post has no subject.
+A pasted image or a coordinator's `post_to_board.attachments` file gets a snapshot in `<database>.board-media/`.
+The post holds its ID in `board_attachments`. Include the directory when copying the database. Board delivery reads the saved image into the coordinator's turn, including on retry.
 The board viewer stays over the channel or thread. An archived workspace’s files remain readable while its checkout exists.
 Archiving the workspace hides its boards from the sidebar and leaves their links readable. Restore brings them back.
 Removing the project deletes its boards. Posts elsewhere about a removed workspace keep their words and lose the workspace link.
@@ -803,8 +805,8 @@ addresses typed in New Tab. In the cloud an internet address opens in the person
 A localhost address opens at its port in the cloud preview, which waits for the computer's
 address. An external link can be retried once the address arrives. A desktop chat file opens in its
 own File tab, or in Changes when requested. On a phone or a board, a file link opens the
-full-screen file viewer for a Files request. Back closes it and returns to the same place.
-Every board chip requests Files. Chat’s explicit browser previews still open in the browser on a phone.
+file viewer for a Files request, centered on desktop and full-screen on a phone. Back closes it and returns to the same place.
+Board media links open the post’s gallery. Other file chips request Files. Chat’s explicit browser previews still open in the browser on a phone.
 If the cloud computer cannot show the file, the chat says so.
 `session/lib/openFromChat.ts` carries out the rule. For a local file preview, the desktop opens
 its Browser tab. On desktop web the click opens a tab while Deus asks the host for the
@@ -958,7 +960,7 @@ The backend adds the loopback names to both `NO_PROXY` and `no_proxy` for itself
 
 ## Database
 
-Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 15 tables in `shared/schema.ts` are `repositories`, `workspaces`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards` and `board_messages`.
+Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 16 tables in `shared/schema.ts` are `repositories`, `workspaces`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards`, `board_messages` and `board_attachments`.
 
 - The backend source and a checkout's `deus start` default to `.deus-dev/deus.db`. The dev desktop and `dev:web` pass a nonempty `DATABASE_PATH` through as written. Relative paths start in the backend's working directory. When that path matches the installed default in a legacy `DEUS_PACKAGED=1` shell, the dev launcher or source backend drops the override and logs why. The packaged runtime sets its installed default before loading the backend. The dev desktop keeps its Electron profile in `.deus-dev`, so each new worktree starts signed out.
 - Before it uses the database, each backend takes a SQLite write lock on the `.owner` sidecar. It waits up to twenty seconds so the previous backend can drain a stuck turn and stop its agent processes after a force-quit. The OS releases the lock on exit, including a crash.

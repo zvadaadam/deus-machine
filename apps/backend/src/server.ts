@@ -1,3 +1,4 @@
+import { pruneBoardAttachments } from "./services/boards/attachments";
 import { initDatabase, closeDatabase, DB_PATH } from "./lib/database";
 import * as Sentry from "@sentry/node";
 import { serve } from "@hono/node-server";
@@ -56,6 +57,7 @@ void deviceHub.initializeSetup();
 // Assistants unused for a month are forgotten (also whenever the list is read).
 forgetUnusedAssistants();
 deleteEmptyUnnamedProjects();
+pruneBoardAttachments();
 void excludeExistingWorkspaceContext();
 
 // Workspaces the previous process was still starting when it stopped.

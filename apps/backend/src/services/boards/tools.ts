@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { HostToolSource } from "@zvada/agent-server/core";
 import { OperatorError, refuse, type SessionCaller } from "@zvada/agent-server/operator";
-import { boardPostFields, boardReadOnlyReason } from "@shared/boards";
+import { withAttachments } from "./attachments";
+import { BOARD_ATTACHMENT_LIMIT, boardPostFields, boardReadOnlyReason } from "@shared/boards";
 import { tool } from "@shared/host-tool";
 import { TitleSchema } from "@shared/title";
 import { AppError } from "../../lib/errors";
@@ -31,14 +32,27 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
       {
         board: boardArg,
         ...boardPostFields.shape,
+        attachments: z
+          .array(z.string().min(1))
+          .max(BOARD_ATTACHMENT_LIMIT)
+          .optional()
+          .describe(
+            "Image or video paths relative to the named workspace, or this workspace if omitted."
+          ),
         workspace: workspaceArg.describe(
           "The workspace this post reports on. Set it when the post is about one workspace: the person opens that workspace from the post."
         ),
       },
-      async ({ board, workspace, ...input }, caller: SessionCaller) => {
+      async ({ board, workspace, attachments, ...input }, caller: SessionCaller) => {
         const about = workspace && (await theOperator().find(caller, workspace)).workspace.id;
         const id = store.boardForChat(sessionId, board);
-        const { post } = store.savePost(id, input, { kind: "bot", aboutWorkspaceId: about });
+        const author = { kind: "bot" as const, aboutWorkspaceId: about };
+        const { post } = attachments?.length
+          ? await withAttachments(
+              { workspaceId: about || store.getBoard(id).workspace_id, paths: attachments },
+              (files) => store.savePost(id, input, author, files)
+            )
+          : store.savePost(id, input, author);
         return result({ board: id, thread: post.thread_seq ?? post.seq, seq: post.seq });
       }
     ),

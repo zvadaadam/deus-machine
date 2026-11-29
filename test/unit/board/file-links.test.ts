@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { postFileWorkspace } from "@shared/boards";
+import { usePostFiles } from "@/features/board/postFiles";
 import { BoardMarkdown } from "@/features/board/BoardMarkdown";
 import { SessionProvider } from "@/features/session/context";
 import { TextBlock } from "@/features/session/ui/blocks/TextBlock";
@@ -15,7 +16,16 @@ it("board: opens a post's file in its subject workspace or the board's workspace
 });
 
 function renderPost(children: string) {
-  return renderToStaticMarkup(createElement(BoardMarkdown, { workspaceId: "worker", children }));
+  function Post() {
+    const files = usePostFiles({ body: children }, "worker");
+    return createElement(BoardMarkdown, {
+      workspaceId: "worker",
+      files,
+      openMedia: vi.fn(),
+      children,
+    });
+  }
+  return renderToStaticMarkup(createElement(Post));
 }
 
 it("chat: an extensionless link keeps its existing anchor", () => {
@@ -55,7 +65,7 @@ it.each([
   expect(chip).toMatch(/<button\b[^>]*type="button"/);
   expect(chip).not.toMatch(/<a\b|\shref\s*=/i);
   expect(chip.includes(' disabled=""')).toBe(path === null);
-  if (path) expect(chip).toContain(`title="Open ${path}"`);
+  if (path) expect(chip).toContain(`title="${path}"`);
 });
 
 it("board: an image source still uses the default Markdown URL filter", () => {

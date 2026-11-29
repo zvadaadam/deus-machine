@@ -54,6 +54,7 @@ interface MarkdownRendererProps {
   transformText?: NonNullable<React.ComponentProps<typeof ReactMarkdown>["remarkPlugins"]>[number];
   resolveFileLink?: (href: string, label: string) => MarkdownFileLinkResolution;
   /** Owns every link, including which raw destinations may become an href. */
+  renderImage?: (src: string, alt: string) => ReactNode;
   renderLink?: (href: string, children: ReactNode) => ReactNode;
   onFileLinkOpen?: (path: string) => void | Promise<void>;
   onLinkOpen?: (href: string) => void | Promise<void>;
@@ -176,6 +177,7 @@ export function MarkdownRenderer({
   resolveFileLink,
   onFileLinkOpen,
   renderLink,
+  renderImage,
   onLinkOpen,
 }: MarkdownRendererProps) {
   const plugins = useMemo(
@@ -183,10 +185,14 @@ export function MarkdownRenderer({
     [transformText]
   );
   const components = useMemo(() => {
-    if (!renderLink && !resolveFileLink && !onLinkOpen) return markdownComponents;
+    if (!renderImage && !renderLink && !resolveFileLink && !onLinkOpen) return markdownComponents;
 
     return {
       ...markdownComponents,
+      ...(renderImage && {
+        img: ({ src, alt }: { src?: string | Blob; alt?: string }) =>
+          renderImage(typeof src === "string" ? src : "", alt ?? ""),
+      }),
       a({ href, children, ...props }: any) {
         if (renderLink) return renderLink(href ?? "", children);
         const label = getLinkLabel(children);
@@ -259,7 +265,7 @@ export function MarkdownRenderer({
         );
       },
     };
-  }, [renderLink, onFileLinkOpen, onLinkOpen, resolveFileLink]);
+  }, [renderImage, renderLink, onFileLinkOpen, onLinkOpen, resolveFileLink]);
 
   return (
     <article className={cn(proseClassName, className)}>

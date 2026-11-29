@@ -6,11 +6,13 @@ import { attachImageFiles } from "../store/sessionComposerStore";
 
 export function ImageDropTarget({
   composerId,
+  onFiles = (files) => attachImageFiles(composerId, files),
   disabled,
   className,
   children,
 }: {
   composerId: string;
+  onFiles?: (files: File[]) => Promise<unknown>;
   disabled?: boolean;
   className?: string;
   children: ReactNode;
@@ -38,7 +40,7 @@ export function ImageDropTarget({
         if (!isUnclaimedFileDrag(event)) return;
         event.preventDefault();
         if (disabled) return;
-        await attachImageFiles(composerId, Array.from(event.dataTransfer.files));
+        await onFiles(Array.from(event.dataTransfer.files));
       }}
     >
       {children}

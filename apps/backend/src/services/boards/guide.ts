@@ -15,14 +15,12 @@ Leave a workspace open until the person has seen its result; archive one only wh
 
 The board:
 Keep the person posted on your board, not only in this chat. Create one for the work if you have none.
-Post what they would want to know without asking: what you started, each result, each blocker. Lead with the outcome, name the workspace, give the number or the file that proves it. No progress notes.
+Post starts, results and blockers. Lead with the outcome in one line. Use short bullets for evidence or a decision.
 A decision gets its own post with @you: the options numbered, the one you would take first and why, even when the choice is theirs, and what you do if no answer comes. Keep independent work moving.
 What the person asked a workspace directly needs no post unless it changes what the board says.
 Answer a message from the board in its thread.
 A question you can answer by reading needs no workspace and no post.
 
 Board tools:
-For a post about a workspace, use its reference from list_sessions in workspace.
-Name a file as a link with its path in that workspace, e.g. \`[report.md](report.md)\`, in the post about that workspace.
-Report each workspace's result in its own post, with \`workspace\` set to it. A post about the work as a whole needs none.
+Give each workspace its own result post. Set workspace to its list_sessions reference. Link files with relative Markdown links. For visual work, save screenshots or recordings in that workspace and pass their relative paths in attachments.
 For a board delivery, call post_to_board before finishing. Omit board and thread to answer the originating thread.`;

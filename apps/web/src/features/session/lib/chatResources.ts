@@ -151,12 +151,18 @@ function singleLocalUrl(prose: string): string | null {
   return urls.size === 1 ? (urls.values().next().value ?? null) : null;
 }
 
-export function extractMarkdownLinkDestinations(markdown: string | null | undefined): string[] {
-  return markdown ? readMarkdownResources(markdown).destinations : [];
+export function extractMarkdownLinkDestinations(
+  markdown: string | null | undefined,
+  images = false
+): string[] {
+  return markdown ? readMarkdownResources(markdown, images).destinations : [];
 }
 
 /** Use the same CommonMark parser as the chat renderer, not a second set of fence rules. */
-function readMarkdownResources(markdown: string): { prose: string; destinations: string[] } {
+function readMarkdownResources(
+  markdown: string,
+  images = false
+): { prose: string; destinations: string[] } {
   const prose: string[] = [];
   const destinations: string[] = [];
   const references: string[] = [];
@@ -164,11 +170,12 @@ function readMarkdownResources(markdown: string): { prose: string; destinations:
   function visit(node: Root | RootContent): void {
     if (node.type === "code" || node.type === "inlineCode") return;
     if (node.type === "text") prose.push(node.value);
-    if (node.type === "link") {
+    if (node.type === "link" || (images && node.type === "image")) {
       destinations.push(node.url);
       prose.push(node.url);
     }
-    if (node.type === "linkReference") references.push(node.identifier);
+    if (node.type === "linkReference" || (images && node.type === "imageReference"))
+      references.push(node.identifier);
     if (node.type === "definition" && !definitions.has(node.identifier))
       definitions.set(node.identifier, node.url);
     if ("children" in node) node.children.forEach(visit);

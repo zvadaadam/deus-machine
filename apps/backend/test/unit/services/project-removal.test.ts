@@ -22,7 +22,10 @@ let db: Database.Database;
 const invalidate = vi.hoisted(() => vi.fn());
 let events: ReturnType<typeof createAgentEventHandler>;
 const frames: { type: string; id: string; seq: number }[] = [];
-vi.mock("../../../src/lib/database", () => ({ getDatabase: () => db }));
+vi.mock("../../../src/lib/database", () => ({
+  getDatabase: () => db,
+  canonicalDatabaseFile: () => ":memory:",
+}));
 vi.mock("../../../src/services/query-engine", () => ({ invalidate }));
 vi.mock("../../../src/services/pr-snapshot.service", () => ({
   refreshPrSnapshotForSession: vi.fn(),

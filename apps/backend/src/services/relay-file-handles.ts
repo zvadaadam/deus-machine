@@ -27,8 +27,8 @@ export class FileHandles {
       if (entry.expires <= now) this.entries.delete(handle);
       else if (
         entry.deviceId === deviceId &&
-        (file.source.kind === "recording"
-          ? entry.source.kind === "recording"
+        (file.source.kind !== "preview"
+          ? entry.source.kind === file.source.kind
           : entry.source.kind === "preview" &&
             entry.source.workspaceId === file.source.workspaceId) &&
         entry.realPath === file.realPath &&

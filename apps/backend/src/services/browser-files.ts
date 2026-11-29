@@ -5,6 +5,7 @@ import type { fileUrl } from "@shared/api/files";
 import type { InputOf } from "@shared/api/op";
 import { AppError, ValidationError } from "../lib/errors";
 import { loadWorkspace } from "../middleware/workspace-loader";
+import { resolveBoardAttachment } from "./boards/attachments";
 import { resolveWorkspaceFile } from "./files.service";
 
 export type BrowserFileRequest = InputOf<typeof fileUrl>;
@@ -18,6 +19,8 @@ const recordings: Record<string, string> = {
 };
 
 const previews: Record<string, string> = {
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
   ".avif": "image/avif",
   ".gif": "image/gif",
   ".htm": "text/html; charset=utf-8",
@@ -53,7 +56,10 @@ async function resolvePreview(id: string, file: string) {
   if (!file) throw new ValidationError("path parameter is required");
   if (workspace.kind === "cloud" || !workspacePath)
     throw new ValidationError("This workspace's files are not on this computer");
-  const { realPath, realRelative } = await resolveWorkspaceFile(workspacePath, file);
+  const { realPath, realRelative } = await resolveWorkspaceFile(
+    workspacePath,
+    path.isAbsolute(file) ? path.relative(workspacePath, file) : file
+  );
   const stat = await fileStat(realPath);
   if (!stat.isFile()) throw new ValidationError("Not a file");
   const type = previews[path.extname(realPath).toLowerCase()];
@@ -68,6 +74,7 @@ async function resolvePreview(id: string, file: string) {
 
 /** The direct routes and the tunnel resolve the same real paths and allow the same files. */
 export function resolveBrowserFile(input: BrowserFileRequest) {
+  if (input.kind === "boardAttachment") return resolveBoardAttachment(input.path);
   return input.kind === "recording"
     ? resolveRecording(input.path)
     : resolvePreview(input.workspaceId, input.path);

@@ -12,6 +12,7 @@ export const fileUrl = read({
   name: "fileUrl",
   input: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("recording"), path: z.string().min(1) }),
+    z.object({ kind: z.literal("boardAttachment"), path: z.uuid() }),
     workspaceId.extend({ kind: z.literal("preview"), path: z.string().min(1) }),
   ]),
   output: out<{ url: string }>(),

@@ -85,6 +85,21 @@ describe("draft storage", () => {
     expect(actions.beginSubmission(target, "Status?")).not.toBe(id);
   });
 
+  it("reconciles only the pictures from the acknowledged board post after a reload", async () => {
+    const key = "board:desk";
+    let target = composerTarget(key, await reopen());
+    await attachImageFiles(target, [screenshot.file]);
+    const id = actions.beginSubmission(target, "");
+    expect(actions.beginSubmission(target, "")).toBe(id);
+    await attachImageFiles(target, [screenshot.file]);
+    target = composerTarget(key, await reopen());
+    expect(target.store.getState().pendingContent[key].missingPictures).toBe(2);
+    await attachImageFiles(target, [screenshot.file]);
+    expect(actions.finishSubmission(target, id)).toBe(true);
+    expect(target.store.getState().pendingContent[key].missingPictures).toBe(1);
+    expect(target.store.getState().pendingContent[key].imageAttachments).toHaveLength(1);
+  });
+
   it("scopes drafts only by the runtime's host and account", () => {
     const cache = (host: string, account: string, grant: string) =>
       new RuntimeClient({ host, account, grant }, { open: vi.fn() }).queryClient;

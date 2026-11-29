@@ -1,7 +1,9 @@
+import type { StagedAttachment } from "./attachments";
 import {
   BOARD_PAGE_SIZE,
   boardReadOnlyReason,
   type Board,
+  type BoardAttachment,
   type BoardDetail,
   type BoardPost,
   type BoardPostInput,
@@ -85,7 +87,7 @@ export function channelPage(id: string, before?: number) {
     waiting: awaiting.size,
     workspaces: JSON.parse(workspaces),
   };
-  const posts = readChannel(id, before).reverse();
+  const posts = withAttachments(readChannel(id, before).reverse());
   markAwaiting(posts, awaiting);
   return { board, posts };
 }
@@ -156,6 +158,20 @@ const postFields = `m.id, m.seq, m.thread_seq, m.author_kind, m.about_workspace_
   ${deliveryChatFields}, s.is_hidden AS delivery_hidden`;
 const posts = "board_messages m LEFT JOIN sessions s ON s.id = m.delivery_session_id";
 
+function withAttachments<T extends BoardPost>(posts: T[]) {
+  if (!posts.length) return posts;
+  const byId = new Map(posts.map((post) => [post.id, post]));
+  const rows = getDatabase()
+    .prepare<[string], BoardAttachment & { post_id: string }>(
+      `SELECT post_id, id, name, mime_type AS mimeType FROM board_attachments
+     WHERE post_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`
+    )
+    .all(JSON.stringify([...byId.keys()]));
+  for (const { post_id, ...attachment } of rows)
+    (byId.get(post_id)!.attachments ??= []).push(attachment);
+  return posts;
+}
+
 export function getPost(board: string, seq: number): BoardPost {
   const post = getDatabase()
     .prepare<
@@ -164,6 +180,7 @@ export function getPost(board: string, seq: number): BoardPost {
     >(`SELECT ${postFields} FROM ${posts} WHERE m.board_id = ? AND m.seq = ?`)
     .get(board, seq);
   if (!post) throw new NotFoundError(`Post #${seq} does not exist on this board.`);
+  withAttachments([post]);
   return post;
 }
 
@@ -174,11 +191,27 @@ function rootPost(board: string, seq: number) {
   return root;
 }
 
+function sameAttachments(post: BoardPost, files: StagedAttachment[]) {
+  if (files.length !== (post.attachments?.length ?? 0)) return false;
+  if (!files.length) return true;
+  const stored = getDatabase()
+    .prepare<
+      [string],
+      { name: string; mimeType: string; digest: string }
+    >("SELECT name, mime_type AS mimeType, digest FROM board_attachments WHERE post_id = ? ORDER BY rowid")
+    .all(post.id);
+  return stored.every((row, index) => {
+    const file = files[index]!;
+    return row.name === file.name && row.mimeType === file.mimeType && row.digest === file.digest;
+  });
+}
+
 /** The post, its root summary and the board sequence commit together. */
 export function savePost(
   boardId: string,
   input: BoardPostInput,
-  by: { kind: "bot"; aboutWorkspaceId?: string } | { kind: "person"; postId: string }
+  by: { kind: "bot"; aboutWorkspaceId?: string } | { kind: "person"; postId: string },
+  files: StagedAttachment[] = []
 ) {
   const db = getDatabase();
   const { body, thread } = input;
@@ -196,6 +229,7 @@ export function savePost(
           existing.board_id !== boardId ||
           post.author_kind !== "person" ||
           post.body !== body ||
+          !sameAttachments(post, files) ||
           post.thread_seq !== (thread ?? null)
         )
           throw new ConflictError("This post ID belongs to a different message.");
@@ -207,12 +241,13 @@ export function savePost(
     if (thread) rootPost(boardId, thread);
     const seq = board.last_seq + 1;
     db.prepare("UPDATE boards SET last_seq = ? WHERE id = ?").run(seq, boardId);
+    const postId = by.kind === "person" ? by.postId : uuidv7();
     db.prepare(
       `INSERT INTO board_messages (id, board_id, seq, thread_seq, author_kind,
       about_workspace_id, body, last_seq, delivery_session_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      by.kind === "person" ? by.postId : uuidv7(),
+      postId,
       boardId,
       seq,
       thread ?? null,
@@ -222,6 +257,10 @@ export function savePost(
       thread ? null : seq,
       recipient
     );
+    for (const file of files)
+      db.prepare(
+        "INSERT INTO board_attachments (id,post_id,name,mime_type,digest) VALUES (?,?,?,?,?)"
+      ).run(file.id, postId, file.name, file.mimeType, file.digest);
     if (thread)
       db.prepare(
         `UPDATE board_messages SET reply_count = reply_count + 1, last_seq = ?
@@ -261,7 +300,7 @@ export function threadPage(board: string, thread: number, before?: number) {
     )
     .get(board, thread, thread)!;
   markAwaiting([root, ...replies], awaitingQuestions(candidates));
-  return { root, replies: replies.reverse(), hasEarlier };
+  return { root, replies: withAttachments(replies.reverse()), hasEarlier };
 }
 
 function roots(board: string, activity: boolean, cursor: number) {
