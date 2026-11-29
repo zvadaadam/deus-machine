@@ -420,6 +420,26 @@ export function MainLayout() {
     return copyWorkspaceLink(target === "chat" ? currentChatLink(workspaceId) : { workspaceId });
   }
 
+  const backgroundClone = repoActions.showCloneModal
+    ? null
+    : repoActions.cloning
+      ? {
+          kind: "cloning" as const,
+          repoName: repoActions.cloneRepoName || "repository",
+          phase: repoActions.cloneProgress.phase,
+          percent: repoActions.cloneProgress.percent,
+          onOpen: () => repoActions.setShowCloneModal(true),
+        }
+      : repoActions.cloneError
+        ? {
+            kind: "error" as const,
+            repoName: repoActions.cloneRepoName,
+            message: repoActions.cloneError,
+            onOpen: () => repoActions.setShowCloneModal(true),
+            onDismiss: repoActions.dismissCloneError,
+          }
+        : null;
+
   return (
     <SidebarProvider
       className="h-full"
@@ -450,6 +470,7 @@ export function MainLayout() {
           onStartNewProject={() => repoActions.setShowStartNewModal(true)}
           onAddFromGitHub={() => handleAddFromGitHub()}
           addActions={addActions}
+          backgroundClone={backgroundClone}
           // The connected computer handles archive and workflow changes.
           onArchive={webDirect ? undefined : archiveWorkspace}
           onStatusChange={webDirect ? undefined : handleStatusChange}
@@ -503,7 +524,11 @@ export function MainLayout() {
         show={repoActions.showCloneModal}
         cloning={repoActions.cloning}
         error={repoActions.cloneError}
-        statusMessage={repoActions.cloneStatus}
+        githubUrl={repoActions.cloneGithubUrl}
+        targetPath={repoActions.cloneTargetPath}
+        progress={repoActions.cloneProgress}
+        onGithubUrlChange={repoActions.setCloneGithubUrl}
+        onTargetPathChange={repoActions.setCloneTargetPath}
         onClose={repoActions.closeCloneModal}
         onClone={repoActions.handleCloneRepository}
         onClearError={repoActions.clearCloneError}

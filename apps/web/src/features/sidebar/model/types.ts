@@ -20,6 +20,26 @@ export interface SidebarProfile {
 }
 
 /**
+ * Background repository clone status shown above the sidebar footer when the
+ * Clone Repository modal is hidden while a clone is active or failed.
+ */
+export type SidebarCloneStatus =
+  | {
+      kind: "cloning";
+      repoName: string;
+      phase: string;
+      percent: number | null;
+      onOpen: () => void;
+    }
+  | {
+      kind: "error";
+      repoName: string | null;
+      message: string;
+      onOpen: () => void;
+      onDismiss: () => void;
+    };
+
+/**
  * Main AppSidebar component props
  */
 export interface AppSidebarProps {
@@ -38,6 +58,8 @@ export interface AppSidebarProps {
   onAddFromGitHub?: () => void;
   /** The ways "Add project" offers, by the window's place. */
   addActions?: AddProjectAction[];
+  /** Active or failed background clone indicator shown above the footer. */
+  backgroundClone?: SidebarCloneStatus | null;
   onArchive?: (workspaceId: string) => void;
   onStatusChange?: (workspaceId: string, status: WorkspaceStatus) => void;
   onOpenAutomations?: () => void;
