@@ -1426,10 +1426,10 @@ button:not(:disabled),
   --scroll-fade-size: 44px;
   --scroll-mask: linear-gradient(
     to bottom,
-    rgb(0 0 0 / var(--sf-start, 1)),
-    black min(var(--scroll-fade-start-size, var(--scroll-fade-size)), 50%),
-    black max(calc(100% - var(--scroll-fade-size)), 50%),
-    rgb(0 0 0 / var(--sf-end, 1))
+    color-mix(in srgb, var(--mask-solid) calc(100% * var(--sf-start, 1)), var(--mask-transparent)),
+    var(--mask-solid) min(var(--scroll-fade-start-size, var(--scroll-fade-size)), 50%),
+    var(--mask-solid) max(calc(100% - var(--scroll-fade-size)), 50%),
+    color-mix(in srgb, var(--mask-solid) calc(100% * var(--sf-end, 1)), var(--mask-transparent))
   );
   -webkit-mask-image: var(--scroll-mask);
   mask-image: var(--scroll-mask);
