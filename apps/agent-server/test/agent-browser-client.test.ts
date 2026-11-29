@@ -245,6 +245,33 @@ describe("agent-browser client", () => {
     expect(spawnCalls.filter((call) => call.args[0] === "close")).toHaveLength(reset ? 1 : 0);
   });
 
+  it("preserves the action outcome when its follow-up snapshot loses the daemon", async () => {
+    mockSpawn.mockImplementationOnce((_binary: string, args: string[]) =>
+      makeFakeChild(args, () => ({
+        stdout: JSON.stringify([{ success: true }, { success: false, error: "Connection reset" }]),
+      }))
+    );
+    expect(await browserFor("partial").execWithSnapshot(["open", "about:blank"])).toEqual({
+      error: "Action succeeded but snapshot failed: Connection reset",
+    });
+    expect(spawnCalls.filter((call) => call.args[0] === "close")).toHaveLength(1);
+  });
+
+  it("retries an unconfirmed close before a queued page lookup", async () => {
+    const browser = browserFor("lookup");
+    await browser.run(["snapshot"]);
+    mockSpawn.mockImplementationOnce((_binary: string, args: string[]) =>
+      makeFakeChild(args, () => ({
+        stdout: JSON.stringify({ success: false, error: "failed to close" }),
+      }))
+    );
+    const closing = closeBrowserSession("lookup");
+    expect(await browser.getCurrentPage()).toBeNull();
+    await closing;
+    expect(spawnCalls.map((call) => call.args[0])).toEqual(["snapshot", "close"]);
+    expect(existingBrowserFor("lookup")).toBeUndefined();
+  });
+
   it("keeps cleanup retryable after close cannot spawn", async () => {
     const browser = browserFor("close-retry");
     await browser.run(["snapshot"]);

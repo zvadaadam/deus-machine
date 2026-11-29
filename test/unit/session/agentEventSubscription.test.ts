@@ -522,6 +522,24 @@ describe("shell agent stream subscription", () => {
       expect(text()).toBe("Live");
     });
 
+    it("retains the live fold when the first observed history read fails", async () => {
+      let fail!: (reason: Error) => void;
+      observe(
+        () =>
+          new Promise<PaginatedMessages>((_resolve, reject) => {
+            fail = reject;
+          })
+      );
+      typing("Still typing");
+      fail(new Error("offline"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cached()).toBeUndefined();
+      observerCleanups.pop()!();
+      observe(async () => page([message("answer", "")]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(text()).toBe("Still typing");
+    });
+
     it("makes no page for a chat whose read failed, so opening it reads its history", async () => {
       // Pointing at the chat reads ahead, and the read fails.
       await queryClient.prefetchQuery({

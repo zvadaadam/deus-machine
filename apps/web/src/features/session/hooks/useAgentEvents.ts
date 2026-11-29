@@ -119,8 +119,10 @@ export function subscribeToAgentEvents(queryClient: QueryClient): () => void {
     const page = queryClient
       .getQueryCache()
       .find({ queryKey: messagesKey(sessionId), exact: true });
-    if (!page?.state.data) return;
-    ctx.activeSessionId = page.isActive() ? sessionId : null;
+    if (!page) return;
+    // An unsuccessful read still releases live handoffs. Keep the transcript
+    // fold off-cache until history is available.
+    ctx.activeSessionId = page.state.data && page.isActive() ? sessionId : null;
     if (update.type === "snapshot") {
       clearPendingBrowserShows(sessionId);
       clearTimeout(refetchTimers.get(sessionId));
@@ -180,20 +182,17 @@ export function subscribeToAgentEvents(queryClient: QueryClient): () => void {
     if (event.type === "added" && event.query.state.data !== undefined) follow(sessionId);
     if (event.type === "updated") {
       if (event.action.type === "fetch" && !event.query.state.data) firstRead.set(sessionId, []);
-      if (
-        event.action.type === "error" ||
-        (event.action.type === "setState" && event.query.state.fetchStatus === "idle")
-      )
-        firstRead.delete(sessionId);
       if (event.query.state.data !== undefined || event.action.type === "fetch") follow(sessionId);
-    }
-    // A page was read (not written here): the fold is ahead of it wherever a part is open.
-    if (event.type === "updated" && event.action.type === "success" && !event.action.manual) {
-      const pending = firstRead.get(sessionId);
-      firstRead.delete(sessionId);
-      pending?.forEach((apply) => apply());
-      const fold = folds.get(sessionId);
-      if (fold && usesBackend(sessionId)) projectOpenParts(queryClient, sessionId, fold);
+      if (event.query.state.fetchStatus === "idle") {
+        const pending = firstRead.get(sessionId);
+        firstRead.delete(sessionId);
+        pending?.forEach((apply) => apply());
+      }
+      // A page was read (not written here): the fold is ahead wherever a part is open.
+      if (event.action.type === "success" && !event.action.manual) {
+        const fold = folds.get(sessionId);
+        if (fold && usesBackend(sessionId)) projectOpenParts(queryClient, sessionId, fold);
+      }
     }
     if (event.type === "removed") {
       firstRead.delete(sessionId);

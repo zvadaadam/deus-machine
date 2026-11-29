@@ -164,14 +164,6 @@ function parseJsonFromOutput(output: string): AgentBrowserResult | null {
       try {
         const parsed = JSON.parse(line);
         if (Array.isArray(parsed)) {
-          const transportFailure = parsed.find(
-            (item) =>
-              item?.success === false &&
-              typeof item.error === "string" &&
-              DAEMON_DEAD_PATTERN.test(item.error)
-          );
-          if (transportFailure)
-            return { success: false, data: null, error: transportFailure.error };
           return { success: true, data: { results: parsed }, error: null };
         }
         const error =
@@ -291,8 +283,17 @@ function runChild(
       const output = stdout.trim();
       const parsed = parseJsonFromOutput(output);
       if (parsed) {
+        const items = parsed.data?.results;
         const daemonDead =
-          !parsed.success && !!parsed.error && DAEMON_DEAD_PATTERN.test(parsed.error);
+          (!parsed.success && !!parsed.error && DAEMON_DEAD_PATTERN.test(parsed.error)) ||
+          (args[0] === "batch" &&
+            Array.isArray(items) &&
+            items.some(
+              (item) =>
+                item?.success === false &&
+                typeof item.error === "string" &&
+                DAEMON_DEAD_PATTERN.test(item.error)
+            ));
         resolve({ result: parsed, needsDaemonReset: daemonDead });
         return;
       }
@@ -624,21 +625,20 @@ export class AgentBrowser {
 
   /** Return the active page URL and title (or null if no browser session is active). */
   async getCurrentPage(signal?: AbortSignal): Promise<{ url: string; title?: string } | null> {
-    if (!this.started) return null;
     try {
-      const batch = await this.batch(
-        [
-          ["get", "url"],
-          ["get", "title"],
-        ],
-        {
-          timeoutMs: 10_000,
-          signal,
-        }
-      );
-      if (!batch.success) return null;
-      const meta = parsePageMeta(batch.items[0], batch.items[1]);
-      return meta.url ? { url: meta.url, ...(meta.title ? { title: meta.title } : {}) } : null;
+      return await this.enqueue(async () => {
+        if (!this.started) return null;
+        const batch = await this.batchQueued(
+          [
+            ["get", "url"],
+            ["get", "title"],
+          ],
+          { timeoutMs: 10_000, signal }
+        );
+        if (!batch.success) return null;
+        const { url, title } = parsePageMeta(batch.items[0], batch.items[1]);
+        return url ? { url, ...(title && { title }) } : null;
+      }, signal);
     } catch {
       return null;
     }
@@ -684,14 +684,17 @@ export class AgentBrowser {
   async close(): Promise<void> {
     await this.enqueue(async () => {
       if (!this.started) return;
-      const stop = () =>
-        runChild(this.sessionName, ["close", "--json"], { timeoutMs: CLOSE_TIMEOUT_MS });
-      // A transient spawn failure never reached the daemon. Retry inside the
-      // same queue slot before admitting the next command for this session.
-      const outcome = await stop()
-        .catch(stop)
-        .catch(() => null);
-      if (outcome?.result.success) this.started = false;
+      // Retry an unconfirmed close before admitting any subsequent command.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const closed = await runChild(this.sessionName, ["close", "--json"], {
+          timeoutMs: CLOSE_TIMEOUT_MS,
+        }).catch(() => null);
+        if (closed?.result.success) {
+          this.started = false;
+          return;
+        }
+      }
+      console.warn("Browser close was not confirmed for session", this.sessionName);
     });
   }
 }
