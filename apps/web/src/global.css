@@ -1749,12 +1749,6 @@ button:not(:disabled),
   margin-bottom: 0;
 }
 
-/* Prevent double-spacing from markdown line breaks.
-   Scoped to paragraphs to avoid affecting <br> in code blocks or pre. */
-.markdown-content p br {
-  display: none;
-}
-
 /* Paragraphs - Tight spacing (4px) */
 .markdown-content p {
   margin-top: 0.25rem;

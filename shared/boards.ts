@@ -107,12 +107,18 @@ export function postFileWorkspace(
   return post.about_workspace_id ?? board.workspace_id;
 }
 
+/** A board's name as a channel: its words (letters with their marks, digits, underscores, any script) joined by hyphens. */
 export function channelName(name: string) {
-  return (
-    name
-      .trim()
-      .replace(/^#+\s*/, "")
-      .replace(/\s+/gu, "-")
-      .toLowerCase() || name
-  );
+  // A mark counts only after a letter or digit, so an emoji's variation selector is not a word.
+  const words = name.match(/(?:[\p{L}\p{N}_]\p{M}*)+/gu);
+  return words ? words.join("-").toLowerCase() : name.trim();
 }
+
+/** What a board post delivered into a chat says: its channel and thread, a blank line, then the post. */
+export function boardDeliveryText(channel: string, thread: string, body: string) {
+  return `From #${channel} · ${thread}\n\n${body}`;
+}
+
+/** Whether a chat message is a board post delivered by `boardDeliveryText`. */
+export const isBoardDeliveryText = (text: string) =>
+  /^From #[^\n]+ · thread \d+[^\n]*\n\n/u.test(text);

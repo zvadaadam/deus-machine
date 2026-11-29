@@ -29,7 +29,9 @@ export function ReadToolRenderer({ toolUse, toolResult, isLoading }: ToolRendere
         <>
           <ToolFileLink path={safeFilePath} target="files" />
           {lineCount && (
-            <span className="text-muted-foreground text-sm font-normal"> • {lineCount} lines</span>
+            <span className="text-muted-foreground text-sm font-normal">
+              {` • ${lineCount} ${lineCount === 1 ? "line" : "lines"}`}
+            </span>
           )}
         </>
       )}

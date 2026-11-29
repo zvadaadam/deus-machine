@@ -10,11 +10,15 @@
  * - Visible bullet points
  * - CSS-based syntax highlighting (instant rendering)
  * - Copy buttons on code blocks
+ * - A single newline is a line break, as GitHub comments and the iPhone app show it
  */
 
 import { MarkdownRenderer } from "./MarkdownRenderer";
-type ChatMarkdownProps = Omit<React.ComponentProps<typeof MarkdownRenderer>, "proseClassName">;
+type ChatMarkdownProps = Omit<
+  React.ComponentProps<typeof MarkdownRenderer>,
+  "proseClassName" | "breaks"
+>;
 
 export function ChatMarkdown(props: ChatMarkdownProps) {
-  return <MarkdownRenderer {...props} proseClassName="markdown-content" />;
+  return <MarkdownRenderer {...props} proseClassName="markdown-content" breaks />;
 }

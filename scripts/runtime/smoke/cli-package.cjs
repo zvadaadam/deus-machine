@@ -57,18 +57,12 @@ async function main() {
 }
 
 /**
- * `deus start` in a home of its own: the first-run wizard (which asks on a
- * terminal) answered as "skipped, no remote access", a temporary database, no
- * Keychain. No account, sign-in or relay is involved.
+ * A first `deus start` in a home of its own, with no terminal: the first-run
+ * wizard is skipped (it asks on a terminal), a temporary database, no Keychain.
+ * No account, sign-in or relay is involved.
  */
 async function startAndStop(deus, work) {
   const home = path.join(work, "home");
-  // apps/cli/src/config.ts: ~/.config/deus on macOS, $XDG_CONFIG_HOME/deus elsewhere.
-  mkdirSync(path.join(home, ".config", "deus"), { recursive: true });
-  writeFileSync(
-    path.join(home, ".config", "deus", "config.json"),
-    JSON.stringify({ onboarding_completed: true, auth_method: "skipped", relay_enabled: false })
-  );
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       ([key]) => !key.startsWith("DEUS_") && key !== "DATABASE_PATH"
@@ -100,6 +94,8 @@ async function startAndStop(deus, work) {
       if (child.exitCode !== null) throw new Error(`deus start exited (${child.exitCode})`);
       return output.match(/^\[BACKEND_PORT\](\d+)$/m)?.[1];
     });
+    if (!output.includes("Setup runs the first time"))
+      throw new Error("deus start did not say it skipped the first-run setup");
     const health = await waitFor(15_000, () => healthy(port));
     console.log(`[BACKEND_PORT]${port}\nGET /api/health → ${health}`);
 

@@ -1,5 +1,6 @@
 /** Assistant Markdown and the user’s text, inspection references and diff comments. */
 import { useMemo } from "react";
+import { isBoardDeliveryText } from "@shared/boards";
 import { bubbleClass, type BubbleJoins } from "../bubble";
 import type { MessageRole } from "@/shared/types";
 import { useWorkspaceLinks } from "@/features/workspace/lib/useWorkspaceLinks";
@@ -44,7 +45,8 @@ export function TextBlock({
     return null;
   }
 
-  if (role === "user") {
+  // The person's own words stay as typed; a board post delivered here is Markdown the coordinator wrote for.
+  if (role === "user" && !isBoardDeliveryText(text)) {
     return (
       <p className="text-foreground text-base font-normal wrap-anywhere whitespace-pre-wrap">
         {referenceSegments.length
@@ -64,12 +66,14 @@ export function TextBlock({
       className={cn(
         "flex flex-col gap-1.5",
         muted && "opacity-60",
-        bubble
-          ? cn(
-              bubbleClass("assistant", bubble),
-              "bg-agent-bubble overflow-x-auto [&_table]:break-normal [&_td_code]:wrap-anywhere"
-            )
-          : "px-2 py-1.5"
+        role === "user"
+          ? "text-foreground wrap-anywhere"
+          : bubble
+            ? cn(
+                bubbleClass("assistant", bubble),
+                "bg-agent-bubble overflow-x-auto [&_table]:break-normal [&_td_code]:wrap-anywhere"
+              )
+            : "px-2 py-1.5"
       )}
       {...links}
     >
