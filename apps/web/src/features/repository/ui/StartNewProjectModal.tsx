@@ -20,8 +20,7 @@ import { GitHubIcon } from "@/shared/components/icons/GitHubIcon";
 import { useGhStatus } from "@/features/workspace/api";
 import { PROJECT_TEMPLATES, type ProjectTemplate } from "../lib/templates";
 import type { StartNewProjectTemplate } from "@/app/layouts/hooks/useStartNewProject";
-
-const MAX_LINES = 3;
+import { GitProgressCard } from "./GitProgressCard";
 
 interface StartNewProjectModalProps {
   show: boolean;
@@ -51,7 +50,7 @@ export function StartNewProjectModal({
   const [basePath, setBasePath] = useState("");
   const [defaultBasePath, setDefaultBasePath] = useState("");
   const [selectedTemplate, setSelectedTemplate] = useState<ProjectTemplate>(PROJECT_TEMPLATES[0]);
-  const [lines, setLines] = useState<string[]>([]);
+  const [latestLine, setLatestLine] = useState<string | null>(null);
   const githubUsername = useGhStatus().data?.login ?? null;
 
   // Resolve default destination path on mount
@@ -70,7 +69,7 @@ export function StartNewProjectModal({
   // Git's own progress lines. Followed while the dialog is open, so the
   // first lines are not lost to a subscription made after the work began.
   useStream(api.gitProgress, show ? { operation: "init" } : null, ({ line }) => {
-    if (line) setLines((prev) => [...prev, line].slice(-MAX_LINES));
+    if (line) setLatestLine(line);
   });
 
   const effectiveBasePath = isMobile ? defaultBasePath : basePath.trim() || defaultBasePath;
@@ -79,7 +78,7 @@ export function StartNewProjectModal({
   function handleCreate() {
     if (!projectName.trim()) return;
     onClearError();
-    setLines([]);
+    setLatestLine(null);
     const template: StartNewProjectTemplate | undefined =
       selectedTemplate.type === "empty"
         ? undefined
@@ -98,7 +97,7 @@ export function StartNewProjectModal({
     setProjectName("");
     setBasePath("");
     setSelectedTemplate(PROJECT_TEMPLATES[0]);
-    setLines([]);
+    setLatestLine(null);
     onClose();
   };
 
@@ -123,9 +122,9 @@ export function StartNewProjectModal({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid gap-5 py-2">
+        <div className="grid min-w-0 gap-4">
           {/* Project name */}
-          <div className="grid gap-2">
+          <div className="grid min-w-0 gap-2">
             <Label htmlFor="project-name">Project name</Label>
             <Input
               id="project-name"
@@ -158,16 +157,16 @@ export function StartNewProjectModal({
 
           {/* Location picker — hidden on mobile */}
           {!isMobile && (
-            <div className="grid gap-2">
+            <div className="grid min-w-0 gap-2">
               <Label htmlFor="base-path">Location</Label>
-              <div className="flex gap-2">
+              <div className="flex min-w-0 gap-2">
                 <Input
                   id="base-path"
                   placeholder={defaultBasePath || "~/Developer"}
                   value={basePath}
                   onChange={(e) => setBasePath(e.target.value)}
                   disabled={creating}
-                  className="flex-1"
+                  className="min-w-0 flex-1"
                 />
                 {capabilities.nativeFolderPicker && (
                   <Button
@@ -187,9 +186,9 @@ export function StartNewProjectModal({
 
           {/* Template selector */}
           {PROJECT_TEMPLATES.length > 1 && (
-            <div className="grid gap-2">
+            <div className="grid min-w-0 gap-2">
               <Label>Template</Label>
-              <div className="grid gap-1.5">
+              <div className="grid min-w-0 gap-1.5">
                 {PROJECT_TEMPLATES.map((tpl) => {
                   const isSelected = tpl.id === selectedTemplate.id;
                   return (
@@ -199,7 +198,7 @@ export function StartNewProjectModal({
                       onClick={() => setSelectedTemplate(tpl)}
                       disabled={creating}
                       className={cn(
-                        "control-interaction flex items-center gap-3 rounded-lg border px-3 py-2.5 text-left",
+                        "control-interaction flex min-w-0 items-center gap-3 rounded-lg border px-3 py-2.5 text-left",
                         isSelected
                           ? "border-primary/40 bg-primary/5"
                           : "border-border-subtle hover:bg-bg-raised/40"
@@ -214,8 +213,8 @@ export function StartNewProjectModal({
                         })}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="text-text-primary text-sm font-medium">{tpl.name}</p>
-                        <p className="text-text-muted text-xs">{tpl.description}</p>
+                        <p className="text-text-primary truncate text-sm font-medium">{tpl.name}</p>
+                        <p className="text-text-muted truncate text-xs">{tpl.description}</p>
                       </div>
                       {isSelected && <Check className="text-primary h-4 w-4 shrink-0" />}
                     </button>
@@ -226,39 +225,27 @@ export function StartNewProjectModal({
           )}
         </div>
 
-        {/* Progress / Error area */}
-        <div className="min-h-[2.5rem] overflow-hidden">
-          {creating && (
-            <div className="bg-bg-muted/50 overflow-hidden rounded-lg px-3 py-2.5">
-              {statusMessage ? (
-                <p className="text-text-tertiary truncate font-mono text-xs">{statusMessage}</p>
-              ) : lines.length > 0 ? (
-                <div className="space-y-0.5">
-                  {lines.map((line, i) => (
-                    <p
-                      key={i}
-                      className="text-text-tertiary truncate font-mono text-xs"
-                      style={{ opacity: i === lines.length - 1 ? 1 : 0.5 }}
-                    >
-                      {line}
-                    </p>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-text-tertiary font-mono text-xs">Initializing...</p>
-              )}
-            </div>
-          )}
+        {creating && (
+          <GitProgressCard
+            line={latestLine}
+            statusMessage={statusMessage}
+            fallbackPhase="Initializing"
+          />
+        )}
 
-          {error && !creating && (
-            <div className="bg-destructive/10 flex items-start gap-2 rounded-lg px-3 py-2.5">
-              <AlertCircle className="text-destructive mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <p className="text-destructive text-sm">{error}</p>
-            </div>
-          )}
-        </div>
+        {error && !creating && (
+          <div
+            role="alert"
+            className="border-destructive/20 bg-destructive/10 flex min-w-0 items-start gap-2.5 rounded-xl border px-3.5 py-2.5"
+          >
+            <AlertCircle className="text-destructive mt-0.5 size-3.5 shrink-0" />
+            <p className="text-destructive min-w-0 flex-1 text-xs leading-relaxed [overflow-wrap:anywhere] break-words">
+              {error}
+            </p>
+          </div>
+        )}
 
-        <DialogFooter>
+        <DialogFooter className="pt-1">
           <Button variant="outline" onClick={handleClose}>
             Cancel
           </Button>

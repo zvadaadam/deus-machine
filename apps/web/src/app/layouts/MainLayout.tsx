@@ -420,6 +420,24 @@ export function MainLayout() {
     return copyWorkspaceLink(target === "chat" ? currentChatLink(workspaceId) : { workspaceId });
   }
 
+  const backgroundClone = repoActions.cloning
+    ? {
+        kind: "cloning" as const,
+        repoName: repoActions.cloneRepoName || "repository",
+        phase: repoActions.cloneProgress.phase,
+        percent: repoActions.cloneProgress.percent,
+        detail: repoActions.cloneProgress.detail,
+      }
+    : !repoActions.showCloneModal && repoActions.cloneError
+      ? {
+          kind: "error" as const,
+          repoName: repoActions.cloneRepoName,
+          message: repoActions.cloneError,
+          onRetry: repoActions.openCloneModal,
+          onDismiss: repoActions.dismissCloneError,
+        }
+      : null;
+
   return (
     <SidebarProvider
       className="h-full"
@@ -446,10 +464,11 @@ export function MainLayout() {
           newWorkspaceActive={!board && !selectedWorkspace && !automationsOpen && !customizeOpen}
           onNewWorkspaceFromGitHub={setGithubPickerRepoId}
           onAddRepository={repoActions.handleOpenProject}
-          onCloneRepository={() => repoActions.setShowCloneModal(true)}
+          onCloneRepository={repoActions.openCloneModal}
           onStartNewProject={() => repoActions.setShowStartNewModal(true)}
           onAddFromGitHub={() => handleAddFromGitHub()}
           addActions={addActions}
+          backgroundClone={backgroundClone}
           // The connected computer handles archive and workflow changes.
           onArchive={webDirect ? undefined : archiveWorkspace}
           onStatusChange={webDirect ? undefined : handleStatusChange}
@@ -483,7 +502,7 @@ export function MainLayout() {
           }
           prState={derivePRActionState(prStatusQuery, ghIdentity, selectedWorkspace)}
           onOpenProject={repoActions.handleOpenProject}
-          onCloneRepository={() => repoActions.setShowCloneModal(true)}
+          onCloneRepository={repoActions.openCloneModal}
           onStartNewProject={() => repoActions.setShowStartNewModal(true)}
           onAddFromGitHub={handleAddFromGitHub}
           addActions={addActions}
@@ -501,9 +520,11 @@ export function MainLayout() {
 
       <CloneRepositoryModal
         show={repoActions.showCloneModal}
-        cloning={repoActions.cloning}
         error={repoActions.cloneError}
-        statusMessage={repoActions.cloneStatus}
+        githubUrl={repoActions.cloneGithubUrl}
+        targetPath={repoActions.cloneTargetPath}
+        onGithubUrlChange={repoActions.setCloneGithubUrl}
+        onTargetPathChange={repoActions.setCloneTargetPath}
         onClose={repoActions.closeCloneModal}
         onClone={repoActions.handleCloneRepository}
         onClearError={repoActions.clearCloneError}
@@ -551,7 +572,7 @@ export function MainLayout() {
           "chat-view-full": () => showChatView("full"),
           "add-from-github": () => handleAddFromGitHub(),
           "open-project": repoActions.handleOpenProject,
-          "clone-repository": () => repoActions.setShowCloneModal(true),
+          "clone-repository": repoActions.openCloneModal,
           "start-new-project": () => repoActions.setShowStartNewModal(true),
           // A pull request or branch belongs to a project: the one on screen, else the first.
           "new-workspace-from": () => {

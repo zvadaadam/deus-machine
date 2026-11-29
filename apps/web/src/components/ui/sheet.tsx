@@ -41,7 +41,7 @@ function SheetContent({
       <SheetPrimitive.Content
         data-slot="sheet-content"
         className={cn(
-          "bg-background fixed z-50 flex flex-col gap-4 shadow-lg will-change-[transform]",
+          "bg-background fixed z-50 flex flex-col gap-4 shadow-lg will-change-[transform] outline-none",
           "data-[state=open]:animate-[sheet-enter_var(--tempo-slow)_var(--tempo-ease)]",
           "data-[state=closed]:animate-[sheet-exit_var(--tempo-slow-exit)_var(--tempo-ease)]",
           side === "right" &&
