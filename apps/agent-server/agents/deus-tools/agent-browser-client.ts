@@ -8,7 +8,7 @@
 
 import { spawn } from "child_process";
 import { createHash } from "crypto";
-import { existsSync, mkdtempSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
@@ -386,6 +386,10 @@ export class AgentBrowser {
     this.onEvict = onEvict;
   }
 
+  get hasPendingCommands(): boolean {
+    return this.inFlight > 0;
+  }
+
   private clearIdleTimer(): void {
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
@@ -711,7 +715,19 @@ export async function closeBrowserSession(sessionId: string): Promise<void> {
 }
 
 export async function closeAllBrowserSessions(): Promise<void> {
-  await Promise.allSettled([...browsers.values()].map((browser) => browser.close()));
+  await Promise.allSettled([
+    activeSweep,
+    ...[...browsers.values()].map((browser) => browser.close()),
+  ]);
+  // A session started during shutdown can still be using the shared config.
+  if (
+    emptyConfigPath &&
+    !activeSweep &&
+    ![...browsers.values()].some((browser) => browser.hasPendingCommands)
+  ) {
+    rmSync(dirname(emptyConfigPath), { recursive: true, force: true });
+    emptyConfigPath = null;
+  }
 }
 
 /**

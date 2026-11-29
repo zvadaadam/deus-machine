@@ -1,4 +1,5 @@
 import { EventEmitter } from "events";
+import { dirname } from "path";
 import { existsSync, readFileSync } from "fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -201,6 +202,17 @@ afterEach(async () => {
 });
 
 describe("agent-browser client", () => {
+  it("removes the private config directory at shutdown and recreates it for the next session", async () => {
+    await browserFor("first").run(["snapshot"]);
+    const previous = spawnCalls[0]!.env.AGENT_BROWSER_CONFIG!;
+    await closeAllBrowserSessions();
+    expect(existsSync(dirname(previous))).toBe(false);
+    await browserFor("second").run(["snapshot"]);
+    const next = spawnCalls.at(-1)!.env.AGENT_BROWSER_CONFIG!;
+    expect(dirname(next)).not.toBe(dirname(previous));
+    expect(JSON.parse(readFileSync(next, "utf8"))).toEqual({});
+  });
+
   it("runs headless by default with instance-scoped session name and idle timeout", async () => {
     setBrowserInstanceScope("/tmp/deus-db-a/deus.db");
     const prefix = browserInstancePrefix();
@@ -323,7 +335,9 @@ describe("agent-browser client", () => {
       return child;
     };
     mockSpawn.mockImplementationOnce(refuse).mockImplementationOnce(refuse);
-    await closeBrowserSession("close-retry");
+    const config = spawnCalls[0]!.env.AGENT_BROWSER_CONFIG!;
+    await closeAllBrowserSessions();
+    expect(existsSync(dirname(config))).toBe(false);
     expect(existingBrowserFor("close-retry")).toBe(browser);
     await closeBrowserSession("close-retry");
     expect(existingBrowserFor("close-retry")).toBeUndefined();

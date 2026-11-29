@@ -136,7 +136,7 @@ export class WebviewInstance {
   private domReady = false;
   private autoHandoffLocked: boolean;
   private lockGeneration: number;
-  private pendingAutoUrl: string | null = null;
+  private pendingAutoNavigation: (() => void) | null = null;
   private onUnlock?: () => void;
   private readonly onManagerUnlock?: () => void;
 
@@ -169,7 +169,7 @@ export class WebviewInstance {
     // BEFORE the loopback URL starts fetching (zero attach-time redirect race).
     const safeInitialUrl = this.autoHandoffLocked ? BLANK_URL : initialUrl || BLANK_URL;
     if (this.autoHandoffLocked && !isBlankUrl(initialUrl) && isLoopbackHttpUrl(initialUrl)) {
-      this.pendingAutoUrl = initialUrl;
+      this.queueAutoNavigation(initialUrl);
     }
     this.webview.setAttribute("src", safeInitialUrl);
 
@@ -203,18 +203,8 @@ export class WebviewInstance {
 
     const onDomReady = () => {
       this.domReady = true;
-      const target = this.pendingAutoUrl;
-      this.pendingAutoUrl = null;
-      if (this.autoHandoffLocked && target && isLoopbackHttpUrl(target)) {
-        const gen = this.lockGeneration;
-        // Fail closed: only load the auto-handoff URL if the main-process
-        // redirect/navigation guard is confirmed armed for this generation.
-        void this.syncMainLoopbackLock(true, gen).then((armed) => {
-          if (armed && this.autoHandoffLocked && this.lockGeneration === gen) {
-            void this.webview.loadURL(target).catch(() => {});
-          }
-        });
-      }
+      this.pendingAutoNavigation?.();
+      this.pendingAutoNavigation = null;
     };
 
     this.webview.addEventListener("dom-ready", onDomReady, { once: true });
@@ -250,7 +240,7 @@ export class WebviewInstance {
   clearLockFromMain(generation: number): void {
     if (!this.autoHandoffLocked || generation !== this.lockGeneration) return;
     this.autoHandoffLocked = false;
-    this.pendingAutoUrl = null;
+    this.pendingAutoNavigation = null;
     this.notifyUnlock();
   }
 
@@ -261,7 +251,7 @@ export class WebviewInstance {
       return this.syncMainLoopbackLock(true, gen);
     }
     this.lockGeneration++;
-    this.pendingAutoUrl = null;
+    this.pendingAutoNavigation = null;
     this.notifyUnlock();
     return this.syncMainLoopbackLock(false);
   }
@@ -274,27 +264,31 @@ export class WebviewInstance {
     return this.lockGeneration;
   }
 
-  navigate(url: string, options?: { autoHandoff?: boolean }): boolean {
+  private queueAutoNavigation(url: string, onArmed?: () => void): void {
+    const generation = this.lockGeneration;
+    const load = () => {
+      void this.syncMainLoopbackLock(true, generation).then((armed) => {
+        if (!armed || !this.autoHandoffLocked || generation !== this.lockGeneration) return;
+        onArmed?.();
+        void this.webview.loadURL(url).catch(() => {});
+      });
+    };
+    if (this.domReady) load();
+    else this.pendingAutoNavigation = load;
+  }
+
+  navigate(url: string, options?: { autoHandoff?: boolean; onArmed?: () => void }): boolean {
     if (options?.autoHandoff) {
       if (!isLoopbackHttpUrl(url)) return false;
       this.autoHandoffLocked = true;
-      const gen = ++this.lockGeneration;
-      if (!this.domReady) {
-        this.pendingAutoUrl = url;
-        return true;
-      }
-      // Fail closed: do NOT call loadURL if arming the main-process guard fails.
-      void this.syncMainLoopbackLock(true, gen).then((armed) => {
-        if (armed && this.autoHandoffLocked && this.lockGeneration === gen) {
-          void this.webview.loadURL(url).catch(() => {});
-        }
-      });
+      this.lockGeneration++;
+      this.queueAutoNavigation(url, options.onArmed);
       return true;
     }
 
     this.autoHandoffLocked = false;
     this.lockGeneration++;
-    this.pendingAutoUrl = null;
+    this.pendingAutoNavigation = null;
     this.notifyUnlock();
     void this.syncMainLoopbackLock(false).then(() => {
       void this.webview.loadURL(url).catch(() => {});
@@ -333,6 +327,8 @@ export class WebviewInstance {
   }
 
   dispose(): void {
+    this.lockGeneration++;
+    this.pendingAutoNavigation = null;
     this.container.remove();
   }
 }
@@ -409,7 +405,11 @@ class WebviewManagerImpl {
   }
 
   /** Navigate an already-mounted tab's webview in place; returns false if not mounted or blocked. */
-  navigate(id: string, url: string, options?: { autoHandoff?: boolean }): boolean {
+  navigate(
+    id: string,
+    url: string,
+    options?: { autoHandoff?: boolean; onArmed?: () => void }
+  ): boolean {
     const inst = this.instances.get(id);
     if (!inst) return false;
     if (options?.autoHandoff) {

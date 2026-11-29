@@ -421,23 +421,22 @@ describe("showUrlInBrowserTabState & store unseen clearing", () => {
     expect(resolved.activeTabId).toBe(next.tabs[0].id);
   });
 
-  it("clears unseen dot on selectWorkspaceTab and setPanelMode reveal, and navigates reused webview", () => {
-    const navSpy = vi.spyOn(webviewManager, "navigate").mockReturnValue(true);
-
+  it("clears unseen dot on selectWorkspaceTab and setPanelMode reveal, and updates an unmounted tab", () => {
     workspaceLayoutActions.setPanelMode("ws-store", "chat");
     const tabId = workspaceLayoutActions.showUrlInBrowserTab(
       "ws-store",
       "http://localhost:3000/one"
     );
-    expect(navSpy).not.toHaveBeenCalled();
 
-    // Repeat show reuses the tab and calls webviewManager.navigate with autoHandoff: true.
+    // An unmounted tab carries its target until first mount.
     const sameId = workspaceLayoutActions.showUrlInBrowserTab(
       "ws-store",
       "http://localhost:3000/two"
     );
     expect(sameId).toBe(tabId);
-    expect(navSpy).toHaveBeenCalledWith(tabId, "http://localhost:3000/two", { autoHandoff: true });
+    expect(
+      workspaceLayoutActions.getLayout("ws-store").workspaceTabs.find((t) => t.id === tabId)
+    ).toMatchObject({ url: "http://localhost:3000/two" });
 
     // Revealing panel clears unseen on the active tab when that tab is active.
     workspaceLayoutActions.selectWorkspaceTab("ws-store", tabId);
@@ -461,8 +460,6 @@ describe("showUrlInBrowserTabState & store unseen clearing", () => {
       .getLayout("ws-store")
       .workspaceTabs.find((t) => t.id === tabId);
     expect(tab?.kind === "browser" && tab.unseen).toBeUndefined();
-
-    navSpy.mockRestore();
   });
 
   it("excludes tabs relinquished by explicit user navigation from active different-origin and fallback reuse", () => {
@@ -978,6 +975,36 @@ describe("webview auto-handoff external redirect guard", () => {
       }
       expect(preventAfterUnlock).not.toHaveBeenCalled();
       expect(dom.stop).toHaveBeenCalledTimes(1);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("publishes the mounted tab address only when the handoff lock succeeds", async () => {
+    const dom = stubWebviewDom(77);
+    const lock = vi
+      .spyOn(browserViews, "setLoopbackLock")
+      .mockRejectedValueOnce(new Error("IPC unavailable"))
+      .mockResolvedValue({ success: true });
+    const ws = "mounted-reuse";
+    const oldUrl = "http://localhost:3000/old";
+    const newUrl = "http://localhost:3000/new";
+    try {
+      const id = workspaceLayoutActions.openBrowserTab(ws, oldUrl);
+      webviewManager.getOrCreate(id, oldUrl);
+      const tab = () => workspaceLayoutActions.getLayout(ws).workspaceTabs.find((t) => t.id === id);
+      const original = tab();
+      const show = () =>
+        workspaceLayoutActions.showUrlInBrowserTab(ws, newUrl, { title: "New page" });
+      expect(show()).toBe(id);
+      for (const cb of dom.listeners.get("dom-ready") ?? []) cb(new Event("dom-ready"));
+      await vi.waitFor(() => expect(lock).toHaveBeenCalledTimes(1));
+      await Promise.resolve();
+      expect(dom.loadURL).not.toHaveBeenCalled();
+      expect(tab()).toEqual(original);
+      expect(show()).toBe(id);
+      await vi.waitFor(() => expect(dom.loadURL).toHaveBeenCalledWith(newUrl));
+      expect(tab()).toMatchObject({ url: newUrl, title: "New page", loopbackLocked: true });
     } finally {
       dom.restore();
     }

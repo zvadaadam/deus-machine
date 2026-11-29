@@ -488,14 +488,32 @@ export const workspaceLayoutActions = {
       panelVisible: layout.panelMode !== "chat",
       title: options?.title,
     });
+    const target = next.tabs.find((tab) => tab.id === next.tabId);
+    if (next.reusedExisting && target?.kind === "browser" && webviewManager.get(next.tabId)) {
+      // Keep the mounted guest's current address until its navigation guard is armed.
+      webviewManager.navigate(next.tabId, url, {
+        autoHandoff: true,
+        onArmed: () => {
+          const current = store.getLayout(workspaceId);
+          const visible =
+            current.panelMode !== "chat" && current.activeWorkspaceTabId === target.id;
+          workspaceLayoutActions.updateWorkspaceTab(workspaceId, target.id, "browser", (tab) => ({
+            ...tab,
+            url: target.url,
+            title: target.title,
+            agentShown: true,
+            loopbackLocked: true,
+            unseen: visible ? undefined : true,
+          }));
+        },
+      });
+      return next.tabId;
+    }
     webviewManager.markAutoHandoff(next.tabId);
     store.setLayout(workspaceId, {
       workspaceTabs: next.tabs,
       activeWorkspaceTabId: next.activeTabId,
     });
-    if (next.reusedExisting && url) {
-      webviewManager.navigate(next.tabId, url, { autoHandoff: true });
-    }
     return next.tabId;
   },
 

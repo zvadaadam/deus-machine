@@ -445,11 +445,8 @@ export function ProviderAccountDialog({
 
                   {readsSecret && (
                     <div className="grid gap-1.5">
-                      <Label
-                        htmlFor={`account-secret-${provider.id}`}
-                        className="text-xs capitalize"
-                      >
-                        {secretLabel}
+                      <Label htmlFor={`account-secret-${provider.id}`} className="text-xs">
+                        {method === "api_key" ? "API key" : "Subscription token"}
                       </Label>
                       <Input
                         id={`account-secret-${provider.id}`}
