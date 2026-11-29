@@ -26,6 +26,11 @@ import type { SessionEvent } from "@shared/api/sessions";
 import { getRuntimeClient } from "@/platform/ws";
 import { runtimeForQueryClient } from "@/platform/ws/runtime-client";
 import { queryKeys } from "@/shared/api/queryKeys";
+import {
+  clearPendingBrowserShows,
+  flushReplayedBrowserShows,
+  handleLiveBrowserShow,
+} from "@/features/browser/liveShow";
 import { isCloudDirectEnabled } from "../cloud/cloudDirectFlag";
 import { isDirectSessionCached } from "../cloud/useIsDirectSession";
 import { notifyCloudAutosaveFailure } from "../cloud/notifyCloudAutosaveFailure";
@@ -98,44 +103,74 @@ export function subscribeToAgentEvents(queryClient: QueryClient): () => void {
     },
   };
 
-  function receive(sessionId: string, update: SessionEvent): void {
+  // Subscribe before sending the first read, but keep the stream in wire order
+  // until the authoritative transcript (including its pagination) has landed.
+  const firstRead = new Map<string, Array<() => void>>();
+  function afterFirstRead(sessionId: string, apply: () => void): void {
+    const pending = firstRead.get(sessionId);
+    if (pending) pending.push(apply);
+    else apply();
+  }
+
+  function receive(sessionId: string, update: SessionEvent, replay = false): void {
     // Disabled observers also exist for direct/unknown sessions. Only the
     // confirmed backend lane may write, including deferred work above.
     if (!usesBackend(sessionId)) return;
     const page = queryClient
       .getQueryCache()
       .find({ queryKey: messagesKey(sessionId), exact: true });
-    ctx.activeSessionId = page?.getObserversCount() ? sessionId : null;
+    if (!page) return;
+    // An unsuccessful read still releases live handoffs. Keep the transcript
+    // fold off-cache until history is available.
+    ctx.activeSessionId = page.state.data && page.isActive() ? sessionId : null;
     if (update.type === "snapshot") {
+      clearPendingBrowserShows(sessionId);
       clearTimeout(refetchTimers.get(sessionId));
       refetchTimers.delete(sessionId);
       hydrateConversation(ctx, update.snapshot);
       return;
     }
     routeEnvelope(ctx, update.envelope);
+    handleLiveBrowserShow(queryClient, sessionId, update, () => folds.get(sessionId), { replay });
   }
 
   /** Events were missed and the host cannot say which: what was folded may be behind. */
   function startOver(sessionId: string): void {
+    clearPendingBrowserShows(sessionId);
+    const pending = firstRead.get(sessionId);
+    if (pending) pending.length = 0;
     folds.delete(sessionId);
     ctx.requestRefetch(sessionId);
   }
 
-  // One subscription per chat with a message page, made when the page's query
-  // is (before its first read is sent, so nothing falls between the two).
+  // Follow cached pages and reads as they start. A disabled observer with
+  // no data requests neither a page nor a stream.
   const following = new Map<string, () => void>();
   function follow(sessionId: string): void {
     if (following.has(sessionId)) return;
     following.set(
       sessionId,
-      runtime.follow(api.sessionEvents, { sessionId }, (update) => receive(sessionId, update), {
-        onReset: () => startOver(sessionId),
-      })
+      runtime.follow(
+        api.sessionEvents,
+        { sessionId },
+        (update) => afterFirstRead(sessionId, () => receive(sessionId, update)),
+        {
+          onReplay: (update) => afterFirstRead(sessionId, () => receive(sessionId, update, true)),
+          onSubscribed: () => afterFirstRead(sessionId, () => flushReplayedBrowserShows(sessionId)),
+          onReset: () => startOver(sessionId),
+        }
+      )
     );
   }
   for (const query of queryClient.getQueryCache().findAll({ queryKey: ["sessions", "messages"] })) {
     const sessionId = messagePageSession(query.queryKey);
     if (!sessionId) continue;
+    if (!query.state.data) {
+      if (query.state.fetchStatus === "idle") continue;
+      firstRead.set(sessionId, []);
+      follow(sessionId);
+      continue;
+    }
     follow(sessionId);
     // A page cached before this started (the shell left and came back on the
     // same runtime) was followed by nobody in between.
@@ -144,13 +179,24 @@ export function subscribeToAgentEvents(queryClient: QueryClient): () => void {
   const unsubCache = queryClient.getQueryCache().subscribe((event) => {
     const sessionId = messagePageSession(event.query.queryKey);
     if (!sessionId) return;
-    if (event.type === "added") follow(sessionId);
-    // A page was read (not written here): the fold is ahead of it wherever a part is open.
-    if (event.type === "updated" && event.action.type === "success" && !event.action.manual) {
-      const fold = folds.get(sessionId);
-      if (fold && usesBackend(sessionId)) projectOpenParts(queryClient, sessionId, fold);
+    if (event.type === "added" && event.query.state.data !== undefined) follow(sessionId);
+    if (event.type === "updated") {
+      if (event.action.type === "fetch" && !event.query.state.data) firstRead.set(sessionId, []);
+      if (event.query.state.data !== undefined || event.action.type === "fetch") follow(sessionId);
+      if (event.query.state.fetchStatus === "idle") {
+        const pending = firstRead.get(sessionId);
+        firstRead.delete(sessionId);
+        pending?.forEach((apply) => apply());
+      }
+      // A page was read (not written here): the fold is ahead wherever a part is open.
+      if (event.action.type === "success" && !event.action.manual) {
+        const fold = folds.get(sessionId);
+        if (fold && usesBackend(sessionId)) projectOpenParts(queryClient, sessionId, fold);
+      }
     }
     if (event.type === "removed") {
+      firstRead.delete(sessionId);
+      clearPendingBrowserShows(sessionId);
       folds.delete(sessionId);
       following.get(sessionId)?.();
       following.delete(sessionId);
@@ -164,6 +210,8 @@ export function subscribeToAgentEvents(queryClient: QueryClient): () => void {
   // fold when the stream resumes. Only a disposed runtime (another host,
   // account or grant) drops them.
   const unsubDispose = runtime.onDispose(() => {
+    clearPendingBrowserShows();
+    firstRead.clear();
     folds.clear();
     if (frame !== null) cancelAnimationFrame(frame);
     frame = null;
@@ -172,6 +220,7 @@ export function subscribeToAgentEvents(queryClient: QueryClient): () => void {
   });
 
   return () => {
+    clearPendingBrowserShows();
     following.forEach((stop) => stop());
     unsubSaves();
     unsubCache();

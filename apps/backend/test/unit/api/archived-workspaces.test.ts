@@ -14,7 +14,10 @@ vi.mock("../../../src/services/ws.service", () => ({
   getConnection: () => ({ deviceId: "phone" }),
   sendFrame,
 }));
-vi.mock("../../../src/services/agent", () => ({ answerToolRequest: vi.fn() }));
+vi.mock("../../../src/services/agent", () => ({
+  answerToolRequest: vi.fn(),
+  closeBrowserSession: vi.fn().mockResolvedValue(undefined),
+}));
 const registry = new Registry(operations);
 const call = (name: string, kind: "read" | "write", input: unknown) =>
   registry.run(name, kind, input, { caller: LOCAL_CALLER });

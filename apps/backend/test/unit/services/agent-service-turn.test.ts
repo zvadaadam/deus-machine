@@ -38,6 +38,7 @@ vi.mock("../../../src/lib/database", () => ({
 }));
 vi.mock("../../../src/services/agent/client", () => ({
   AgentLink: { open: mockOpen },
+  closeBrowserSession: vi.fn().mockResolvedValue(undefined),
 }));
 
 import * as agentService from "../../../src/services/agent/service";

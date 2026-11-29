@@ -11,9 +11,11 @@ const actions = {
 export function WorkspacePanelButton({
   action,
   onClick,
+  hasNotification = false,
 }: {
   action: keyof typeof actions;
   onClick: () => void;
+  hasNotification?: boolean;
 }) {
   const { icon: Icon, label } = actions[action];
   return (
@@ -23,9 +25,16 @@ export function WorkspacePanelButton({
           type="button"
           aria-label={label}
           onClick={onClick}
-          className="control-interaction no-drag text-text-muted hover:text-text-secondary hover:bg-control-hover active:bg-control-pressed flex size-7 shrink-0 items-center justify-center rounded-lg"
+          className="control-interaction no-drag text-text-muted hover:text-text-secondary hover:bg-control-hover active:bg-control-pressed relative flex size-7 shrink-0 items-center justify-center rounded-lg"
         >
           <Icon className="size-4" aria-hidden="true" />
+          {hasNotification && (
+            <span
+              data-slot="panel-button-unseen"
+              aria-hidden="true"
+              className="bg-primary absolute top-1 right-1 size-1.5 rounded-full"
+            />
+          )}
         </button>
       </TooltipTrigger>
       <TooltipContent side="bottom">{label}</TooltipContent>

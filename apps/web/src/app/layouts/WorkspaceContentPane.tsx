@@ -4,9 +4,12 @@
  */
 
 import { useCallback, useMemo, useRef, type ReactNode } from "react";
+import { ArrowUpRight, Globe } from "lucide-react";
 import { useFileChanges, useWorkspaceTabsState } from "@/features/workspace";
 import { cloudGateStage } from "@/features/workspace/lib/cloudPresence";
+import { localFolder } from "@/features/workspace/lib/reach";
 import {
+  useWorkspaceLayoutStore,
   workspaceLayoutActions,
   type WorkspacePanelMode,
 } from "@/features/workspace/store/workspaceLayoutStore";
@@ -21,12 +24,46 @@ import {
   type ContentTabVisibility,
 } from "@/features/workspace-tabs";
 import { useSettings } from "@/features/settings/api/settings.queries";
+import { useActiveAgentBrowserPage } from "@/features/session/api/session.queries";
+import { openAddressFromChat } from "@/features/session/lib/openFromChat";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/shared/lib/utils";
 import { track } from "@/platform/analytics";
 import type { Workspace } from "@/shared/types";
 import type { ProjectTask } from "@shared/types/project-environment";
 import { ContentView } from "./ContentView";
 import { WorkspacePanelButton } from "./WorkspacePanelButton";
+
+/** Leaf chip subscribed only to the active session's browser page via `select`. */
+function AgentBrowserChip({ sessionId, workspace }: { sessionId: string; workspace: Workspace }) {
+  const agentPage = useActiveAgentBrowserPage(sessionId);
+  if (!agentPage) return null;
+
+  return (
+    <Tooltip delayDuration={300}>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          data-slot="agent-browser-chip"
+          onClick={() =>
+            void openAddressFromChat(workspace.id, agentPage.url, {
+              cloud: workspace.kind === "cloud",
+              folder: localFolder(workspace),
+            })
+          }
+          className="control-interaction border-border-subtle bg-bg-elevated/80 text-text-secondary hover:text-text-primary hover:bg-control-hover flex h-7 max-w-[200px] items-center gap-1.5 rounded-lg border px-2 text-xs"
+        >
+          <Globe className="text-primary h-3 w-3 shrink-0" aria-hidden="true" />
+          <span className="truncate font-mono">Agent · {agentPage.label}</span>
+          <ArrowUpRight className="h-3 w-3 shrink-0 opacity-60" aria-hidden="true" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">
+        <p className="text-xs">Open agent&apos;s page ({agentPage.url})</p>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 interface WorkspaceContentPaneProps {
   workspace: Workspace;
@@ -88,6 +125,10 @@ export function WorkspaceContentPane({
     isWatched
   );
   const fileChangesCount = fileChangesData?.files?.length ?? 0;
+
+  const activeChatSessionId = useWorkspaceLayoutStore(
+    (s) => s.layouts[workspaceId]?.activeChatTabSessionId ?? workspace.current_session_id ?? null
+  );
 
   const handleNewTabOpenFile = useCallback(
     (path: string, replaceTabId: string) => {
@@ -157,6 +198,9 @@ export function WorkspaceContentPane({
           closeWithFocusRef={closeWithFocusRef}
         />
         <div className="no-drag flex shrink-0 items-center gap-1.5">
+          {activeChatSessionId && (
+            <AgentBrowserChip sessionId={activeChatSessionId} workspace={workspace} />
+          )}
           {prActions}
           <WorkspacePanelButton
             action={view === "content" ? "restore" : "expand"}

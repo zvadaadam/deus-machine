@@ -19,10 +19,15 @@ import type { AgentInfo } from "@shared/agent-info";
 import {
   beforeCancel,
   beginTurnStart,
+  closeBrowserSession,
+  setBrowserInstanceScope,
   startEngine,
   stopEngine,
+  sweepStaleBrowserSessions,
   type SessionTitle,
 } from "../../../../agent-server";
+
+export { closeBrowserSession };
 import { DB_PATH } from "../../lib/database";
 import { simulatorEnv } from "../device-hub/xcode-env";
 import { gatewayCredential } from "../gateways/turn";
@@ -83,6 +88,12 @@ export class AgentLink {
     // Deus's pinned agent-device must not meet a daemon of another version; device claims stay shared, so two daemons still hand a simulator over.
     // Absolute: an agent's shell runs in its worktree, and must name the same folder.
     process.env.AGENT_DEVICE_STATE_DIR ??= join(dirname(resolve(DB_PATH)), "agent-device");
+    // Scope agent-browser sessions and startup sweep to this backend's DB path so
+    // dev worktrees and the installed app never touch each other's browsers.
+    setBrowserInstanceScope(resolve(DB_PATH));
+    if (runtime === undefined) {
+      void sweepStaleBrowserSessions();
+    }
     try {
       const client = await AgentServerClient.attach(transport, {
         requestTimeoutMs: 30_000,

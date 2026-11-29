@@ -24,6 +24,7 @@ import {
   TaskToolRenderer,
   LSToolRenderer,
   // Deus MCP — Browser automation
+  BrowserShowToolRenderer,
   BrowserSnapshotToolRenderer,
   BrowserNavigateToolRenderer,
   BrowserNavigateBackToolRenderer,
@@ -33,11 +34,15 @@ import {
   BrowserHoverToolRenderer,
   BrowserSelectOptionToolRenderer,
   BrowserWaitForToolRenderer,
+  BrowserBatchActionsToolRenderer,
   BrowserEvaluateToolRenderer,
   BrowserConsoleMessagesToolRenderer,
   BrowserScreenshotToolRenderer,
   BrowserNetworkRequestsToolRenderer,
   BrowserScrollToolRenderer,
+  BrowserSetViewportToolRenderer,
+  BrowserSetDeviceToolRenderer,
+  BrowserSetMediaToolRenderer,
   // Tool discovery
   ToolSearchToolRenderer,
   // Plan mode lifecycle
@@ -101,6 +106,7 @@ export function registerAllTools() {
   toolRegistry.register("plan", ExitPlanModeToolRenderer);
 
   // Deus MCP — Browser automation tools
+  toolRegistry.register("BrowserShow", BrowserShowToolRenderer);
   toolRegistry.register("BrowserSnapshot", BrowserSnapshotToolRenderer);
   toolRegistry.register("BrowserNavigate", BrowserNavigateToolRenderer);
   toolRegistry.register("BrowserNavigateBack", BrowserNavigateBackToolRenderer);
@@ -110,11 +116,15 @@ export function registerAllTools() {
   toolRegistry.register("BrowserHover", BrowserHoverToolRenderer);
   toolRegistry.register("BrowserSelectOption", BrowserSelectOptionToolRenderer);
   toolRegistry.register("BrowserWaitFor", BrowserWaitForToolRenderer);
+  toolRegistry.register("BrowserBatchActions", BrowserBatchActionsToolRenderer);
   toolRegistry.register("BrowserEvaluate", BrowserEvaluateToolRenderer);
   toolRegistry.register("BrowserConsoleMessages", BrowserConsoleMessagesToolRenderer);
   toolRegistry.register("BrowserScreenshot", BrowserScreenshotToolRenderer);
   toolRegistry.register("BrowserNetworkRequests", BrowserNetworkRequestsToolRenderer);
   toolRegistry.register("BrowserScroll", BrowserScrollToolRenderer);
+  toolRegistry.register("BrowserSetViewport", BrowserSetViewportToolRenderer);
+  toolRegistry.register("BrowserSetDevice", BrowserSetDeviceToolRenderer);
+  toolRegistry.register("BrowserSetMedia", BrowserSetMediaToolRenderer);
 
   // Deus MCP — Workspace tools
   toolRegistry.register("AskUserQuestion", AskUserQuestionToolRenderer);

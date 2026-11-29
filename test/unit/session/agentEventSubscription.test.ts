@@ -495,6 +495,51 @@ describe("shell agent stream subscription", () => {
       expect(text()).toBe("Typed so far and on");
     });
 
+    it("waits for an idle chip's first history read before projecting stream events", async () => {
+      let finish!: (result: PaginatedMessages) => void;
+      const queryFn = vi.fn(
+        () =>
+          new Promise<PaginatedMessages>((resolve) => {
+            finish = resolve;
+          })
+      );
+      const observer = observe(queryFn, false);
+      expect(host.subscriptions()).toHaveLength(0);
+      envelope(started());
+      expect(cached()).toBeUndefined();
+
+      observer.setOptions({ ...observer.options, enabled: true });
+      expect(host.subscriptions()).toHaveLength(1);
+      typing("Live");
+      flushFrame();
+      expect(cached()).toBeUndefined();
+      const older = message("older", "History");
+      finish({ ...page([older]), has_older: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      expect(cached().has_older).toBe(true);
+      expect(cached().messages).toContainEqual(older);
+      expect(text()).toBe("Live");
+    });
+
+    it("retains the live fold when the first observed history read fails", async () => {
+      let fail!: (reason: Error) => void;
+      observe(
+        () =>
+          new Promise<PaginatedMessages>((_resolve, reject) => {
+            fail = reject;
+          })
+      );
+      typing("Still typing");
+      fail(new Error("offline"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cached()).toBeUndefined();
+      observerCleanups.pop()!();
+      observe(async () => page([message("answer", "")]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(text()).toBe("Still typing");
+    });
+
     it("makes no page for a chat whose read failed, so opening it reads its history", async () => {
       // Pointing at the chat reads ahead, and the read fails.
       await queryClient.prefetchQuery({

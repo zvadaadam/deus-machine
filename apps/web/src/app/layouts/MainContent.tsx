@@ -12,7 +12,7 @@ import { HomeView, type Repository } from "@/features/repository";
 import { useWorkspacePanelMode } from "@/features/workspace";
 import { useFileWatcher } from "@/features/file-browser/hooks/useFileWatcher";
 import { useDeviceSupport } from "@/features/device/useDeviceSupport";
-import { workspaceLayoutActions } from "@/features/workspace/store";
+import { useWorkspaceLayoutStore, workspaceLayoutActions } from "@/features/workspace/store";
 import { sessionComposerActions } from "@/features/session/store/sessionComposerStore";
 import { WorkspaceHeader } from "@/features/workspace/ui/WorkspaceHeader";
 import {
@@ -111,6 +111,11 @@ export function MainContent({
   // The header chip opens run history for the automation that holds this workspace.
   const workspaceAutomation = useAutomationForWorkspace(selectedWorkspaceId);
   const { panelMode, setPanelMode } = useWorkspacePanelMode(selectedWorkspaceId);
+  const hasUnseenBrowserTab = useWorkspaceLayoutStore((s) => {
+    if (!selectedWorkspaceId) return false;
+    const tabs = s.layouts[selectedWorkspaceId]?.workspaceTabs;
+    return !!tabs?.some((tab) => tab.kind === "browser" && tab.unseen === true);
+  });
 
   const experimentalSettings = useSettings().data;
   const deviceAvailable =
@@ -319,6 +324,7 @@ export function MainContent({
                             >
                               <WorkspacePanelButton
                                 action={view === "chat" ? "show" : "hide"}
+                                hasNotification={view === "chat" && hasUnseenBrowserTab}
                                 onClick={() => setPanelMode(view === "chat" ? "split" : "chat")}
                               />
                             </div>

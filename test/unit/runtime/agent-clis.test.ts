@@ -81,12 +81,17 @@ async function stage(target: (typeof AGENT_CLI_TARGETS)[number]) {
   // agent-browser and agent-device are staged from the lockfile; Codex and Claude come from agent-server.
   write(
     path.join(root, "bun.lock"),
-    `  "agent-browser": ["agent-browser@0.21.4", "", {}, "sha512-fixture"],\n` +
+    `  "${target.agentBrowserPackage}": ["${target.agentBrowserPackage}@0.45.0", "", {}, "sha512-fixture"],\n` +
       `  "agent-device": ["agent-device@0.21.39", "", {}, "sha512-fixture"],`
   );
   write(path.join(root, "node_modules", "agent-device", "bin", "agent-device.mjs"), "");
   write(
-    path.join(root, "node_modules", "agent-browser", target.agentBrowserEntry),
+    path.join(
+      root,
+      "node_modules",
+      ...target.agentBrowserPackage.split("/"),
+      target.agentBrowserEntry
+    ),
     "agent-browser",
     true
   );

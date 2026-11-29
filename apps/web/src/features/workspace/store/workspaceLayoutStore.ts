@@ -17,12 +17,14 @@ import {
 } from "@/features/workspace-tabs/types";
 import {
   addNewTabState,
+  clearTabUnseenState,
   closeTabState,
   openBrowserTabState,
   openFileTabState,
   openTerminalTabState,
   openToolTabState,
   reorderTabState,
+  showUrlInBrowserTabState,
   updateTabState,
 } from "@/features/workspace-tabs/lib/tabOperations";
 
@@ -91,15 +93,22 @@ export const defaultLayout: WorkspaceLayoutState = {
   knownChatSessionIds: [],
 };
 
-function stripEphemeralLayouts(
+export function stripEphemeralLayouts(
   layouts: Record<string, WorkspaceLayoutState>
 ): Record<string, WorkspaceLayoutState> {
   return Object.fromEntries(
     Object.entries(layouts).map(([id, layout]) => {
-      const persistedTabs = layout.workspaceTabs.filter(
-        (tab) =>
-          tab.kind !== "terminal" && !(tab.kind === "browser" && !tab.cloud && isBlankUrl(tab.url))
-      );
+      const persistedTabs = layout.workspaceTabs
+        .filter(
+          (tab) =>
+            tab.kind !== "terminal" &&
+            !(tab.kind === "browser" && !tab.cloud && isBlankUrl(tab.url))
+        )
+        .map((tab) => {
+          if (tab.kind !== "browser") return tab;
+          const { unseen: _unseen, ...clean } = tab;
+          return clean;
+        });
       return [
         id,
         {
@@ -211,7 +220,18 @@ export const useWorkspaceLayoutStore = create<WorkspaceLayoutStore>()(
           get().setLayout(workspaceId, { selectedFilePath: path }),
         setPendingFileNavigation: (workspaceId, navigation) =>
           get().setLayout(workspaceId, { pendingFileNavigation: navigation }),
-        setPanelMode: (workspaceId, panelMode) => get().setLayout(workspaceId, { panelMode }),
+        setPanelMode: (workspaceId, panelMode) => {
+          const layout = get().getLayout(workspaceId);
+          const activeId = layout.activeWorkspaceTabId ?? layout.workspaceTabs[0]?.id ?? null;
+          const clearedTabs =
+            panelMode !== "chat" && activeId
+              ? clearTabUnseenState(layout.workspaceTabs, activeId)
+              : null;
+          get().setLayout(workspaceId, {
+            panelMode,
+            ...(clearedTabs ? { workspaceTabs: clearedTabs } : {}),
+          });
+        },
         setChatTabState: (workspaceId, sessionIds, activeSessionId, knownSessionIds) =>
           get().setLayout(workspaceId, {
             chatTabSessionIds: sessionIds,
@@ -362,7 +382,11 @@ export const workspaceLayoutActions = {
     const layout = store.getLayout(workspaceId);
     if (tabId === DEFAULT_NEW_TAB_ID && layout.workspaceTabs.length === 0) return;
     if (!layout.workspaceTabs.some((t) => t.id === tabId)) return;
-    store.setLayout(workspaceId, { activeWorkspaceTabId: tabId });
+    const clearedTabs = clearTabUnseenState(layout.workspaceTabs, tabId);
+    store.setLayout(workspaceId, {
+      activeWorkspaceTabId: tabId,
+      ...(clearedTabs ? { workspaceTabs: clearedTabs } : {}),
+    });
   },
 
   /** Close a tab, tearing down native resources (webview / initial command). */
@@ -453,6 +477,25 @@ export const workspaceLayoutActions = {
       activeWorkspaceTabId: next.activeTabId,
       ...(shouldReveal ? { panelMode: revealedMode(layout.panelMode) } : {}),
     });
+    return next.tabId;
+  },
+
+  /** Non-focus-stealing handoff from a live local BrowserShow tool call. */
+  showUrlInBrowserTab: (workspaceId: string, url: string, options?: { title?: string }) => {
+    const store = useWorkspaceLayoutStore.getState();
+    const layout = store.getLayout(workspaceId);
+    const next = showUrlInBrowserTabState(currentTabState(layout), workspaceId, url, {
+      panelVisible: layout.panelMode !== "chat",
+      title: options?.title,
+    });
+    webviewManager.markAutoHandoff(next.tabId);
+    store.setLayout(workspaceId, {
+      workspaceTabs: next.tabs,
+      activeWorkspaceTabId: next.activeTabId,
+    });
+    if (next.reusedExisting && url) {
+      webviewManager.navigate(next.tabId, url, { autoHandoff: true });
+    }
     return next.tabId;
   },
 

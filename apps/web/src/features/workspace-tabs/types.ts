@@ -29,6 +29,15 @@ export type WorkspaceTab =
       isMobileView?: boolean;
       /** True for a cloud workspace's singleton sandbox preview tab (persists without a URL). */
       cloud?: boolean;
+      /** True when opened or updated by the agent via BrowserShow in the background and not yet viewed. */
+      unseen?: boolean;
+      /** True when this tab was opened or driven by BrowserShow (eligible for reuse on subsequent shows). */
+      agentShown?: boolean;
+      /**
+       * True while the tab's latest URL came from an unclicked BrowserShow auto-handoff.
+       * Persisted across restarts so the loopback redirect guard re-arms before loading.
+       */
+      loopbackLocked?: boolean;
     }
   | { id: string; kind: "device" }
   | { id: string; kind: "config" };
@@ -68,15 +77,25 @@ export function createTerminalTab(title: string): Extract<WorkspaceTab, { kind: 
 export function createBrowserTabItem(
   workspaceId: string | null | undefined,
   url = "",
-  options?: { cloud?: boolean }
+  options?: {
+    cloud?: boolean;
+    title?: string;
+    unseen?: boolean;
+    agentShown?: boolean;
+    loopbackLocked?: boolean;
+  }
 ): Extract<WorkspaceTab, { kind: "browser" }> {
   const cleanUrl = isBlankUrl(url) ? "" : url;
+  const title = options?.title?.trim() || (cleanUrl ? deriveTitleFromUrl(cleanUrl) : "Browser");
   return {
     id: createTabId("browser", workspaceId),
     kind: "browser",
     url: cleanUrl,
-    title: cleanUrl ? deriveTitleFromUrl(cleanUrl) : "Browser",
+    title,
     ...(options?.cloud ? { cloud: true } : {}),
+    ...(options?.unseen ? { unseen: true } : {}),
+    ...(options?.agentShown ? { agentShown: true } : {}),
+    ...(options?.loopbackLocked ? { loopbackLocked: true } : {}),
   };
 }
 

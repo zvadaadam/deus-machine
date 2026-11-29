@@ -5,6 +5,7 @@
  * makes every transition trivial to reason about, compose, and test.
  */
 
+import { deriveTitleFromUrl, isBlankUrl } from "@/features/browser/types";
 import {
   DEFAULT_NEW_TAB_ID,
   createBrowserTabItem,
@@ -196,6 +197,124 @@ export function openBrowserTabState(
     activeTabId: options?.background ? state.activeTabId : newTab.id,
     tabId: newTab.id,
   };
+}
+
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Handle a live local `BrowserShow` handoff without stealing layout or focus:
+ * - If the right panel is visible and active on a Browser tab that is blank,
+ *   agent-shown, or on the same origin: navigate that tab in place.
+ * - Otherwise (panel closed, active on another tab, or user browsing a
+ *   different origin): reuse an existing agent-shown Browser tab or open a new
+ *   background tab marked `unseen: true`, leaving `activeTabId` untouched.
+ */
+export function showUrlInBrowserTabState(
+  state: TabListState,
+  workspaceId: string,
+  url: string,
+  options: { panelVisible: boolean; title?: string }
+): TabMutationResult & { reusedExisting: boolean } {
+  const cleanUrl = isBlankUrl(url) ? "" : url;
+  const resolvedTitle =
+    options.title?.trim() || (cleanUrl ? deriveTitleFromUrl(cleanUrl) : "Browser");
+  const active = state.tabs.find((t) => t.id === state.activeTabId);
+  const onVisibleBrowser = options.panelVisible && active?.kind === "browser" && !active.cloud;
+
+  if (onVisibleBrowser && active.kind === "browser") {
+    const canReuseActive =
+      isBlankUrl(active.url) ||
+      active.agentShown === true ||
+      (cleanUrl !== "" && sameOrigin(active.url, cleanUrl));
+    if (canReuseActive) {
+      const nextTabs = state.tabs.map((t) =>
+        t.id === active.id && t.kind === "browser"
+          ? {
+              ...t,
+              url: cleanUrl,
+              title: resolvedTitle,
+              agentShown: true,
+              loopbackLocked: true,
+              unseen: undefined,
+            }
+          : t
+      );
+      return {
+        tabs: nextTabs,
+        activeTabId: active.id,
+        tabId: active.id,
+        reusedExisting: true,
+      };
+    }
+  }
+
+  // Never rip the user off another tab or another site: update existing agent-shown tab
+  // or append a new background tab with an unseen dot, preserving `activeTabId`.
+  const existingAgentTab = state.tabs.find(
+    (t): t is Extract<WorkspaceTab, { kind: "browser" }> =>
+      t.kind === "browser" && !t.cloud && t.agentShown === true
+  );
+  if (existingAgentTab) {
+    const nextTabs = state.tabs.map((t) =>
+      t.id === existingAgentTab.id && t.kind === "browser"
+        ? {
+            ...t,
+            url: cleanUrl,
+            title: resolvedTitle,
+            loopbackLocked: true,
+            unseen: true,
+          }
+        : t
+    );
+    return {
+      tabs: nextTabs,
+      activeTabId: state.activeTabId,
+      tabId: existingAgentTab.id,
+      reusedExisting: true,
+    };
+  }
+
+  const backgroundTab = createBrowserTabItem(workspaceId, cleanUrl, {
+    title: resolvedTitle,
+    agentShown: true,
+    loopbackLocked: true,
+    unseen: true,
+  });
+  if (state.tabs.length === 0) {
+    const launcher = createNewTab();
+    return {
+      tabs: [launcher, backgroundTab],
+      activeTabId: launcher.id,
+      tabId: backgroundTab.id,
+      reusedExisting: false,
+    };
+  }
+  return {
+    tabs: [...state.tabs, backgroundTab],
+    activeTabId: state.activeTabId,
+    tabId: backgroundTab.id,
+    reusedExisting: false,
+  };
+}
+
+/** Clear the `unseen` indicator on a specific tab. Returns null when unchanged. */
+export function clearTabUnseenState(tabs: WorkspaceTab[], tabId: string): WorkspaceTab[] | null {
+  let changed = false;
+  const next = tabs.map((tab) => {
+    if (tab.id === tabId && tab.kind === "browser" && tab.unseen) {
+      changed = true;
+      const { unseen: _removed, ...rest } = tab;
+      return rest;
+    }
+    return tab;
+  });
+  return changed ? next : null;
 }
 
 export function openFileTabState(

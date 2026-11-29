@@ -96,7 +96,11 @@ vi.mock("../../../apps/desktop/main/backend-process", () => ({
 }));
 vi.mock("../../../apps/desktop/main/native-handlers", () => ({ registerNativeHandlers: vi.fn() }));
 vi.mock("../../../apps/desktop/main/browser-emulation", () => ({
+  attachAutoHandoffGuard: vi.fn(),
   registerBrowserEmulationHandlers: vi.fn(),
+  shouldAllowGuestWindowOpen: vi.fn(
+    (_id: number, url: string) => url.startsWith("http://") || url.startsWith("https://")
+  ),
 }));
 vi.mock("../../../apps/desktop/main/browser-cookies", () => ({
   registerBrowserCookieHandlers: vi.fn(),

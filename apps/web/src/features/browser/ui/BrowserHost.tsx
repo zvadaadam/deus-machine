@@ -206,6 +206,8 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
           devtoolsOpen: rt.devtoolsOpen,
           consoleLogs: rt.consoleLogs,
           isMobileView: item.isMobileView ?? false,
+          loopbackLocked: item.loopbackLocked,
+          agentShown: item.agentShown,
         };
       }),
     [browserItems, runtimeByTabId]
@@ -328,12 +330,14 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
         });
       }
 
-      // Persisted store fields (url, title, isMobileView)
+      // Persisted store fields (url, title, isMobileView, loopbackLocked, agentShown)
       if (
         workspaceId &&
         (updates.currentUrl !== undefined ||
           updates.title !== undefined ||
           updates.isMobileView !== undefined ||
+          updates.loopbackLocked !== undefined ||
+          updates.agentShown !== undefined ||
           (updates.loading === false && !updates.error))
       ) {
         workspaceLayoutActions.updateWorkspaceTab(workspaceId, tabId, "browser", (tab) => {
@@ -349,7 +353,17 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
           }
           const nextMobile =
             updates.isMobileView !== undefined ? updates.isMobileView : tab.isMobileView;
-          if (tab.url === nextUrl && tab.title === nextTitle && tab.isMobileView === nextMobile) {
+          const nextLocked =
+            updates.loopbackLocked !== undefined ? updates.loopbackLocked : tab.loopbackLocked;
+          const nextAgentShown =
+            updates.agentShown !== undefined ? updates.agentShown : tab.agentShown;
+          if (
+            tab.url === nextUrl &&
+            tab.title === nextTitle &&
+            tab.isMobileView === nextMobile &&
+            Boolean(tab.loopbackLocked) === Boolean(nextLocked) &&
+            Boolean(tab.agentShown) === Boolean(nextAgentShown)
+          ) {
             return tab;
           }
           return {
@@ -357,6 +371,8 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
             url: nextUrl,
             title: nextTitle,
             ...(nextMobile ? { isMobileView: true } : { isMobileView: undefined }),
+            ...(nextLocked ? { loopbackLocked: true } : { loopbackLocked: undefined }),
+            ...(nextAgentShown ? { agentShown: true } : { agentShown: undefined }),
           };
         });
       }

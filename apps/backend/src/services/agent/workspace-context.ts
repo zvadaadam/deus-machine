@@ -103,7 +103,7 @@ export function buildWorkspaceContext(
     `Your working directory is a git worktree at \`${cwd}\` — the directory name is the workspace name, not the project name. ` +
     `You can only edit files within this worktree. Each workspace has a .context directory (gitignored) for cross-agent collaboration.\n` +
     setupInstructions(setup) +
-    `A built-in browser is available for testing UI changes.\n` +
+    `You have \`Browser*\` tools for testing UI changes in your own private headless browser (the person does not see it). Call \`BrowserShow\` whenever you want to open a page for the person in Deus's Browser tab.\n` +
     AGENT_DEVICE +
     deviceInstructions(device) +
     renameInstructions(options) +

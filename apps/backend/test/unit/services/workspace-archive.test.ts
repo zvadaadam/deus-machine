@@ -10,13 +10,23 @@ const mocks = vi.hoisted(() => ({
   wake: vi.fn(),
   run: vi.fn(),
   status: vi.fn(),
+  closeBrowser: vi.fn(),
 }));
 vi.mock("../../../src/db", async (original) => ({
   ...(await original<typeof import("../../../src/db")>()),
   getWorkspaceRaw: mocks.workspace,
 }));
 vi.mock("../../../src/lib/database", () => ({
-  getDatabase: () => ({ prepare: () => ({ run: mocks.run, get: () => ({ chat: "chat" }) }) }),
+  getDatabase: () => ({
+    prepare: () => ({
+      run: mocks.run,
+      get: () => ({ chat: "chat" }),
+      all: () => [{ id: "chat-1", is_hidden: 0, agent_messages: 1 }],
+    }),
+  }),
+}));
+vi.mock("../../../src/services/agent", () => ({
+  closeBrowserSession: mocks.closeBrowser,
 }));
 vi.mock("../../../src/services/cloud-workspace-init.service", () => ({
   pauseCloudWorkspace: mocks.pause,
@@ -37,6 +47,7 @@ beforeEach(() => {
   });
   mocks.pause.mockResolvedValue(undefined);
   mocks.wake.mockResolvedValue({ ok: true, status: "resuming" });
+  mocks.closeBrowser.mockResolvedValue(undefined);
 });
 
 describe("workspace archive", () => {
@@ -84,6 +95,7 @@ describe("workspace archive", () => {
     await archiveWorkspace("workspace");
     expect(mocks.pause).not.toHaveBeenCalled();
     expect(mocks.run).toHaveBeenCalledOnce();
+    expect(mocks.closeBrowser).toHaveBeenCalledWith("chat-1");
   });
 });
 

@@ -13,7 +13,11 @@
  * changes don't destroy the guest page, and the container stacks normally
  * alongside DOM (so dropdowns, overlays, and splitters layer above it).
  */
-import { WEBVIEW_PARTITION } from "@shared/browser";
+import { isLoopbackHttpUrl, WEBVIEW_PARTITION } from "@shared/browser";
+import { BROWSER_LOOPBACK_LOCK_CLEARED } from "@shared/events";
+import { native } from "@/platform/native";
+import { setLoopbackLock } from "@/platform/native/browser-views";
+import { BLANK_URL, isBlankUrl } from "./types";
 
 export type Bounds = { x: number; y: number; width: number; height: number };
 
@@ -26,7 +30,7 @@ export interface WebviewState {
 export { WEBVIEW_PARTITION };
 
 /** z-index reserved for <webview> guests and the overlays that must render
- *  on top of them (focus-mode composer, agent cursor, comment pins). */
+ *  on top of them (focus-mode composer, inspect overlays). */
 export const WEBVIEW_BASE_Z = 0;
 export const WEBVIEW_OVERLAY_Z = 20;
 
@@ -129,9 +133,27 @@ export class WebviewInstance {
   private state: WebviewState = { bounds: null, isVisible: false };
   private lastVisibleBounds: Bounds | null = null;
   private isAttached = false;
+  private domReady = false;
+  private autoHandoffLocked: boolean;
+  private lockGeneration: number;
+  private pendingAutoUrl: string | null = null;
+  private onUnlock?: () => void;
+  private readonly onManagerUnlock?: () => void;
 
-  constructor(id: string, initialUrl: string) {
+  constructor(
+    id: string,
+    initialUrl: string,
+    options?: {
+      autoHandoffLocked?: boolean;
+      onUnlock?: () => void;
+      onManagerUnlock?: () => void;
+    }
+  ) {
     this.id = id;
+    this.autoHandoffLocked = Boolean(options?.autoHandoffLocked);
+    this.lockGeneration = this.autoHandoffLocked ? 1 : 0;
+    this.onUnlock = options?.onUnlock;
+    this.onManagerUnlock = options?.onManagerUnlock;
     this.container = document.createElement("div");
     this.container.dataset.browserTabId = id;
     applyHidden(this.container);
@@ -141,10 +163,143 @@ export class WebviewInstance {
     this.webview = document.createElement("webview") as WebviewElement;
     this.webview.setAttribute("partition", WEBVIEW_PARTITION);
     this.webview.setAttribute("allowpopups", "");
-    this.webview.setAttribute("src", initialUrl || "about:blank");
+
+    // For unclicked auto-handoff tabs, start on about:blank so we can arm the
+    // main-process `will-redirect` / `will-navigate` loopback lock on dom-ready
+    // BEFORE the loopback URL starts fetching (zero attach-time redirect race).
+    const safeInitialUrl = this.autoHandoffLocked ? BLANK_URL : initialUrl || BLANK_URL;
+    if (this.autoHandoffLocked && !isBlankUrl(initialUrl) && isLoopbackHttpUrl(initialUrl)) {
+      this.pendingAutoUrl = initialUrl;
+    }
+    this.webview.setAttribute("src", safeInitialUrl);
+
+    this.bindAutoHandoffGuards();
 
     this.container.append(this.webview);
     document.body.append(this.container);
+  }
+
+  private bindAutoHandoffGuards(): void {
+    const onExternalAttempt = (event: Event) => {
+      if (!this.autoHandoffLocked) return;
+      const url = (event as unknown as { url?: string }).url;
+      if (!url || isBlankUrl(url) || isLoopbackHttpUrl(url)) return;
+      event.preventDefault?.();
+      try {
+        this.webview.stop();
+      } catch {
+        // Guest may not be attached yet in non-Electron environments.
+      }
+    };
+
+    const onUserInteract = (event: Event) => {
+      if (!this.autoHandoffLocked) return;
+      if (event.type === "keydown") {
+        const key = (event as KeyboardEvent).key;
+        if (key !== "Enter" && key !== " ") return;
+      }
+      void this.setAutoHandoffLocked(false);
+    };
+
+    const onDomReady = () => {
+      this.domReady = true;
+      const target = this.pendingAutoUrl;
+      this.pendingAutoUrl = null;
+      if (this.autoHandoffLocked && target && isLoopbackHttpUrl(target)) {
+        const gen = this.lockGeneration;
+        // Fail closed: only load the auto-handoff URL if the main-process
+        // redirect/navigation guard is confirmed armed for this generation.
+        void this.syncMainLoopbackLock(true, gen).then((armed) => {
+          if (armed && this.autoHandoffLocked && this.lockGeneration === gen) {
+            void this.webview.loadURL(target).catch(() => {});
+          }
+        });
+      }
+    };
+
+    this.webview.addEventListener("dom-ready", onDomReady, { once: true });
+    this.webview.addEventListener("will-navigate", onExternalAttempt);
+    this.webview.addEventListener("did-redirect-navigation", onExternalAttempt);
+    this.container.addEventListener("pointerdown", onUserInteract, true);
+    this.container.addEventListener("keydown", onUserInteract, true);
+  }
+
+  private async syncMainLoopbackLock(locked: boolean, generation?: number): Promise<boolean> {
+    try {
+      const wcId = this.webview.getWebContentsId();
+      const res = await setLoopbackLock(wcId, locked, generation);
+      return res.success === true;
+    } catch {
+      return false;
+    }
+  }
+
+  setOnUnlock(callback?: () => void): void {
+    this.onUnlock = callback;
+  }
+
+  private notifyUnlock(): void {
+    this.onManagerUnlock?.();
+    this.onUnlock?.();
+  }
+
+  /**
+   * Clear renderer-side lock when main process notifies us of a guest click/key
+   * unlock — ignoring stale notifications from earlier handoff generations.
+   */
+  clearLockFromMain(generation: number): void {
+    if (!this.autoHandoffLocked || generation !== this.lockGeneration) return;
+    this.autoHandoffLocked = false;
+    this.pendingAutoUrl = null;
+    this.notifyUnlock();
+  }
+
+  async setAutoHandoffLocked(locked: boolean): Promise<boolean> {
+    this.autoHandoffLocked = locked;
+    if (locked) {
+      const gen = ++this.lockGeneration;
+      return this.syncMainLoopbackLock(true, gen);
+    }
+    this.lockGeneration++;
+    this.pendingAutoUrl = null;
+    this.notifyUnlock();
+    return this.syncMainLoopbackLock(false);
+  }
+
+  isAutoHandoffLocked(): boolean {
+    return this.autoHandoffLocked;
+  }
+
+  currentLockGeneration(): number {
+    return this.lockGeneration;
+  }
+
+  navigate(url: string, options?: { autoHandoff?: boolean }): boolean {
+    if (options?.autoHandoff) {
+      if (!isLoopbackHttpUrl(url)) return false;
+      this.autoHandoffLocked = true;
+      const gen = ++this.lockGeneration;
+      if (!this.domReady) {
+        this.pendingAutoUrl = url;
+        return true;
+      }
+      // Fail closed: do NOT call loadURL if arming the main-process guard fails.
+      void this.syncMainLoopbackLock(true, gen).then((armed) => {
+        if (armed && this.autoHandoffLocked && this.lockGeneration === gen) {
+          void this.webview.loadURL(url).catch(() => {});
+        }
+      });
+      return true;
+    }
+
+    this.autoHandoffLocked = false;
+    this.lockGeneration++;
+    this.pendingAutoUrl = null;
+    this.notifyUnlock();
+    void this.syncMainLoopbackLock(false).then(() => {
+      void this.webview.loadURL(url).catch(() => {});
+    });
+    return true;
   }
 
   /** Publish new bounds + visibility. Single place that writes style. */
@@ -184,6 +339,7 @@ export class WebviewInstance {
 
 class WebviewManagerImpl {
   private instances = new Map<string, WebviewInstance>();
+  private autoHandoffTabs = new Set<string>();
   private globalListenersBound = false;
 
   /** Temporarily disable pointer events on every live webview container so
@@ -210,17 +366,59 @@ class WebviewManagerImpl {
     }
   }
 
-  getOrCreate(id: string, initialUrl: string): WebviewInstance {
+  /** Mark a tab as locked to loopback origins until explicit user interaction/navigation. */
+  markAutoHandoff(id: string): void {
+    this.autoHandoffTabs.add(id);
+    const inst = this.instances.get(id);
+    if (inst) void inst.setAutoHandoffLocked(true);
+  }
+
+  /** Lift the auto-handoff loopback lock (e.g. user typed a URL or clicked navigation). */
+  async clearAutoHandoffLock(id: string): Promise<void> {
+    this.autoHandoffTabs.delete(id);
+    const inst = this.instances.get(id);
+    if (inst) await inst.setAutoHandoffLocked(false);
+  }
+
+  isAutoHandoffLocked(id: string): boolean {
+    const inst = this.instances.get(id);
+    return inst ? inst.isAutoHandoffLocked() : this.autoHandoffTabs.has(id);
+  }
+
+  getOrCreate(
+    id: string,
+    initialUrl: string,
+    options?: { autoHandoffLocked?: boolean; onUnlock?: () => void }
+  ): WebviewInstance {
     let inst = this.instances.get(id);
     if (inst) return inst;
     this.ensureGlobalListeners();
-    inst = new WebviewInstance(id, initialUrl);
+    const locked = Boolean(options?.autoHandoffLocked) || this.autoHandoffTabs.has(id);
+    if (locked) this.autoHandoffTabs.add(id);
+    inst = new WebviewInstance(id, initialUrl, {
+      autoHandoffLocked: locked,
+      onUnlock: options?.onUnlock,
+      onManagerUnlock: () => this.autoHandoffTabs.delete(id),
+    });
     this.instances.set(id, inst);
     return inst;
   }
 
   get(id: string): WebviewInstance | null {
     return this.instances.get(id) ?? null;
+  }
+
+  /** Navigate an already-mounted tab's webview in place; returns false if not mounted or blocked. */
+  navigate(id: string, url: string, options?: { autoHandoff?: boolean }): boolean {
+    const inst = this.instances.get(id);
+    if (!inst) return false;
+    if (options?.autoHandoff) {
+      if (!isLoopbackHttpUrl(url)) return false;
+      this.autoHandoffTabs.add(id);
+    } else {
+      this.autoHandoffTabs.delete(id);
+    }
+    return inst.navigate(url, options);
   }
 
   /** The guest webContents id behind a tab's webview — null before the guest
@@ -236,6 +434,7 @@ class WebviewManagerImpl {
   }
 
   dispose(id: string): void {
+    this.autoHandoffTabs.delete(id);
     const inst = this.instances.get(id);
     if (!inst) return;
     inst.dispose();
@@ -243,6 +442,7 @@ class WebviewManagerImpl {
   }
 
   disposeAll(): void {
+    this.autoHandoffTabs.clear();
     for (const inst of this.instances.values()) inst.dispose();
     this.instances.clear();
   }
@@ -257,6 +457,14 @@ class WebviewManagerImpl {
     window.addEventListener("focus", resyncAll);
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") resyncAll();
+    });
+    native.events.on(BROWSER_LOOPBACK_LOCK_CLEARED, ({ webContentsId, generation }) => {
+      for (const [tabId, inst] of this.instances.entries()) {
+        if (this.webContentsIdOf(tabId) === webContentsId) {
+          inst.clearLockFromMain(generation);
+          break;
+        }
+      }
     });
   }
 }

@@ -34,6 +34,8 @@ type Listener = {
   followers: Set<Follower>;
   /** The host has been asked for this stream before: the next ask is a return. */
   joined: boolean;
+  /** True after `q:subscribed` for the current subscribe/reconnect cycle; false while replaying. */
+  live: boolean;
   /** Number of the last event received, on a stream that numbers them: where a return resumes. */
   last?: number;
 };
@@ -218,14 +220,22 @@ export class RuntimeClient<Resource extends string = string> {
         const listener = this.listeners.get(id);
         if (!listener) return;
         if (typeof frame.seq === "number") listener.last = frame.seq;
-        for (const follower of [...listener.followers])
-          this.notify(() => follower.onEvent(frame.data));
+        for (const follower of [...listener.followers]) {
+          const deliver =
+            !listener.live && follower.options?.onReplay
+              ? follower.options.onReplay
+              : follower.onEvent;
+          this.notify(() => deliver(frame.data));
+        }
       })
       .with("q:subscribed", () => {
         const listener = this.listeners.get(id);
         if (!listener || !this.isConnected()) return;
         // Where the stream stands: a place to return to even if nothing arrives.
         if (typeof frame.seq === "number") listener.last = frame.seq;
+        listener.live = true;
+        for (const follower of [...listener.followers])
+          this.notify(() => follower.options?.onSubscribed?.());
       })
       .with("q:reset", () => {
         const listener = this.listeners.get(id);
@@ -332,6 +342,7 @@ export class RuntimeClient<Resource extends string = string> {
         filter: filter ? structuredClone(filter) : undefined,
         followers: new Set([follower]),
         joined: false,
+        live: false,
       };
       this.listeners.set(listener.id, listener);
       this.listenersByKey.set(key, listener);
@@ -552,6 +563,7 @@ export class RuntimeClient<Resource extends string = string> {
   }
   private lost(reason: string): void {
     for (const sub of this.subscriptions.values()) sub.fresh = false;
+    for (const listener of this.listeners.values()) listener.live = false;
     for (const id of this.pending.keys()) {
       const pending = this.takePending(id)!;
       pending.reject(this.pendingError(pending, reason));
@@ -583,6 +595,7 @@ export class RuntimeClient<Resource extends string = string> {
     if (this.requestInterceptor) return;
     const returning = listener.joined;
     listener.joined = true;
+    listener.live = false;
     this.write({
       type: "q:subscribe",
       id: listener.id,

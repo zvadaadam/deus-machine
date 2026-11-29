@@ -40,6 +40,7 @@ export interface BaseToolRendererProps {
   children?: ReactNode; // NEW API: Single children slot
   renderContent?: (props: { toolUse: ToolUseBlock; toolResult?: ToolResultBlock }) => ReactNode; // OLD API
   renderSummary?: () => ReactNode; // Persistent context shown in header
+  renderTrailing?: () => ReactNode; // Optional right-aligned header action (does not toggle expand)
 }
 
 export function BaseToolRenderer({
@@ -53,6 +54,7 @@ export function BaseToolRenderer({
   children,
   renderContent,
   renderSummary,
+  renderTrailing,
 }: BaseToolRendererProps) {
   const isError = toolResult?.is_error;
   const missingResult = !toolResult && !isLoading;
@@ -143,6 +145,15 @@ export function BaseToolRenderer({
               (e.g. command preview) truncates first, then description. */}
           {summary && <span className="min-w-0 flex-1 truncate">{summary}</span>}
         </div>
+        {renderTrailing && (
+          <div
+            className="flex shrink-0 items-center"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            {renderTrailing()}
+          </div>
+        )}
       </div>
 
       {/* Expanded content — AnimatePresence for smooth height + opacity transition. */}

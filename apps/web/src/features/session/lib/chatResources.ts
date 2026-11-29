@@ -3,6 +3,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Root, RootContent } from "mdast";
 import type { Part, ToolPart } from "@shared/protocol-types";
 import { normalizeWorkspaceRelativePath } from "@/features/workspace/lib/normalizeWorkspaceRelativePath";
+import { browserPageOf } from "./browserShow";
 
 export type ChatResourceType = "website" | "file";
 
@@ -103,7 +104,13 @@ export function extractChatResources({
   const resources = filePaths.map((path) =>
     isHtmlPath(path) ? createHtmlWebsiteResource(path) : createFileResource(path)
   );
-  const localUrl = singleLocalUrl(markdown.prose);
+  const shownUrl = lastShownBrowserUrl(parts);
+  if (shownUrl) {
+    resources.push(createWebsiteResource(shownUrl.url, shownUrl.title));
+    return resources;
+  }
+
+  const localUrl = singleLocalUrl(markdown.prose) ?? lastNavigatedLocalUrl(parts);
   if (localUrl) {
     resources.push(createWebsiteResource(localUrl));
     return resources;
@@ -269,18 +276,37 @@ function normalizeLocalUrl(rawUrl: string): string | null {
   return parsed.href;
 }
 
-function createWebsiteResource(url: string): ChatResource {
+function lastShownBrowserUrl(parts: Part[]): { url: string; title?: string } | null {
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const page = browserPageOf(parts[i]);
+    if (page?.isShow) return { url: page.url, title: page.title };
+  }
+  return null;
+}
+
+function lastNavigatedLocalUrl(parts: Part[]): string | null {
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const page = browserPageOf(parts[i]);
+    if (page?.tool !== "BrowserNavigate") continue;
+    const local = normalizeLocalUrl(page.url);
+    if (local) return local;
+  }
+  return null;
+}
+
+function createWebsiteResource(url: string, explicitTitle?: string): ChatResource {
   const parsed = new URL(url);
-  const title =
+  const defaultTitle =
     parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1"
       ? `${parsed.hostname}:${parsed.port}`
       : parsed.host;
+  const title = explicitTitle?.trim() || defaultTitle;
 
   return {
     id: `website:${url}`,
     type: "website",
     title,
-    subtitle: "Website",
+    subtitle: explicitTitle?.trim() ? defaultTitle : "Website",
     url,
     primaryAction: { kind: "deus-browser", label: "Open", url },
     secondaryActions: [{ kind: "system-browser", label: "Open in External Browser", url }],

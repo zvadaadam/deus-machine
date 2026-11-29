@@ -72,6 +72,7 @@ import {
   pickerModels,
 } from "@shared/models";
 import { LOCAL_CALLER, type Caller } from "../../api/registry";
+import { closeBrowserSession } from "../agent";
 import { archiveWorkspace } from "../workspace-archive.service";
 import { createLocalWorkspace } from "../workspace-init.service";
 import {
@@ -1033,6 +1034,8 @@ export function createDeusHost(): DeusHost {
              WHERE id = ? AND current_session_id = ?`
           ).run(entry.workspace.id, entry.workspace.id, entry.id);
         })();
+        // Tear down any private agent-browser session owned by the hidden chat.
+        void closeBrowserSession(entry.id);
         // The chat's own record too: a "Sent from" chip already drawn stops being a link.
         invalidate(["workspaces", "sessions"]);
         invalidate(["session"], { sessionIds: [entry.id] });
