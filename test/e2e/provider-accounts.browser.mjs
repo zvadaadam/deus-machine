@@ -415,6 +415,7 @@ try {
     /code\.claude\.com/
   );
   assert.match(await dialog.textContent(), /The token doesn't include your email/);
+  await dialog.getByText("Subscription token", { exact: true }).waitFor();
   const claudeToken = dialog.getByLabel("Claude Code subscription token", { exact: true });
   await claudeToken.fill("invalid-token");
   await dialog.getByRole("button", { name: "Connect Claude", exact: true }).click();

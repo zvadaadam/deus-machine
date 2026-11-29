@@ -44,6 +44,7 @@ import { useSession } from "@/features/session/context";
 import {
   formatBrowserDomain,
   isHttpUrl,
+  isLoopbackHttpUrl,
   parseBrowserPageText,
   readBrowserShow,
 } from "@/features/session/lib/browserShow";
@@ -80,7 +81,9 @@ export function BrowserShowToolRenderer(props: ToolRendererProps) {
 
   return (
     <BaseToolRenderer
-      toolName={page ? "Shown in Browser" : "BrowserShow"}
+      toolName={
+        !page ? "BrowserShow" : isLoopbackHttpUrl(page.url) ? "Shown in Browser" : "Browser link"
+      }
       icon={<Globe className={ICON_CLS} />}
       {...props}
       renderSummary={() =>

@@ -163,6 +163,42 @@ it("shows a failed read in the Changes tab and reserves the empty state for a su
   expect(render()).toContain("No file changes yet");
 });
 
+it("retains review notes while an unavailable diff reports an empty list", async () => {
+  const { doc, container } = createFakeDom();
+  vi.stubGlobal("window", createFakeWindow());
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(container as unknown as Element);
+  const draft = { lineNumber: 1, side: "additions" as const, text: "Check this line" };
+  const comment = { ...draft, id: "comment-1", createdAt: "2026-11-28T00:00:00.000Z" };
+  const path = "appended";
+  workspaceLayoutActions.setDiffCommentDraft(workspace.id, path, draft);
+  workspaceLayoutActions.addDiffComment(workspace.id, path, comment);
+  try {
+    // Cloud summary failures can resolve successfully with an empty files array.
+    readChanges.mockReturnValue({
+      data: { files: [] },
+      error: null,
+      fetchStatus: "idle",
+      isSuccess: true,
+    });
+    await act(async () =>
+      root.render(
+        createElement(ChangesView, { workspace: { ...workspace, kind: "cloud" }, compact: true })
+      )
+    );
+    expect(workspaceLayoutActions.getLayout(workspace.id)).toMatchObject({
+      diffCommentDrafts: { [path]: draft },
+      diffComments: { [path]: [comment] },
+    });
+  } finally {
+    await act(async () => root.unmount());
+    readChanges.mockReset();
+    workspaceLayoutActions.resetAll();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("shows the four statuses from git in Changes", () => {
   readFileDiff.mockClear();
   workspaceLayoutActions.setExpandedDiffFiles(workspace.id, []);

@@ -56,6 +56,14 @@ function expanded(part: ToolPart) {
 }
 
 it.each([
+  ["http://localhost:3000/app", "Shown in Browser"],
+  ["https://example.org/app", "Browser link"],
+])("labels the BrowserShow receipt for %s", (url, label) => {
+  const text = JSON.stringify({ browserShow: { url } });
+  expect(expanded(completed("BrowserShow", "BrowserShow", {}, text))).toContain(label);
+});
+
+it.each([
   ["fixture_read", { toolSummary: "Read fixture counter" }],
   ["fixture_mark", { toolSummary: "Increment fixture counter" }],
   ["GetWorkspaceDiff", { stat: true, toolSummary: "Get workspace diff stat" }],
