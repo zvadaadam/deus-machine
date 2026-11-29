@@ -97,7 +97,8 @@ function BoardMessage({
   children?: ReactNode;
 }) {
   const coordinator = post.author_kind === "bot";
-  const person = profileName(profile);
+  // Signed out, the board calls the person "You", as the phone does.
+  const person = profileName(profile, "You");
   const transform = useMemo(() => boardMentions(person), [person]);
   const subject = post.about_workspace_id && board.workspaces[post.about_workspace_id];
   const choices = useMemo(

@@ -435,7 +435,11 @@ export function BrowserConsoleMessagesToolRenderer(props: ToolRendererProps) {
       icon={<MessageSquare className={ICON_CLS} />}
       {...props}
       renderSummary={() =>
-        count ? <span className="text-muted-foreground">{count} messages</span> : null
+        count ? (
+          <span className="text-muted-foreground">
+            {count} {count === "1" ? "message" : "messages"}
+          </span>
+        ) : null
       }
       renderContent={() => renderTextResult(props, "No console messages")}
     />

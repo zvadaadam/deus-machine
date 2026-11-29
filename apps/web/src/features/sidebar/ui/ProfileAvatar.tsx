@@ -3,8 +3,8 @@ import { initialsFrom } from "@/shared/lib/formatters";
 import { cn } from "@/shared/lib/utils";
 import type { SidebarProfile } from "../model/types";
 
-export function profileName(profile?: SidebarProfile) {
-  return profile?.displayName || profile?.login || "My Account";
+export function profileName(profile?: SidebarProfile, signedOut = "My Account") {
+  return profile?.displayName || profile?.login || signedOut;
 }
 
 export function ProfileAvatar({

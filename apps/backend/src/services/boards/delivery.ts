@@ -1,4 +1,5 @@
 import {
+  boardDeliveryText,
   boardReadOnlyReason,
   channelName,
   type BoardPost,
@@ -80,7 +81,7 @@ async function deliver(boardId: string, post: BoardPost, retry = false) {
     const root = post.thread_seq && store.getPost(boardId, post.thread_seq);
     const excerpt = root && root.body.replace(/\s+/gu, " ").slice(0, 72).trimEnd();
     const thread = `thread ${post.thread_seq ?? post.seq}${excerpt ? ` “${excerpt}”` : ""}`;
-    const text = `From #${channelName(board.name)} · ${thread}\n\n${post.body}`;
+    const text = boardDeliveryText(channelName(board.name), thread, post.body);
     const content = images.length
       ? JSON.stringify([{ type: "text", text }, ...images] satisfies PartInput[])
       : text;

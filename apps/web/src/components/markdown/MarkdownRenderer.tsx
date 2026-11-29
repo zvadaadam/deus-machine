@@ -24,6 +24,7 @@
 
 import { isValidElement, useMemo, useRef, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
@@ -51,6 +52,8 @@ interface MarkdownRendererProps {
   allowHtml?: boolean;
   /** Custom prose classes (default: chat-optimized) */
   proseClassName?: string;
+  /** A single newline is a line break, as in a chat or a GitHub comment; documents keep CommonMark's soft breaks. */
+  breaks?: boolean;
   transformText?: NonNullable<React.ComponentProps<typeof ReactMarkdown>["remarkPlugins"]>[number];
   resolveFileLink?: (href: string, label: string) => MarkdownFileLinkResolution;
   /** Owns every link, including which raw destinations may become an href. */
@@ -152,6 +155,7 @@ const markdownComponents = {
 // Stable plugin arrays — module-level so ReactMarkdown never sees a new reference.
 // Same pattern as markdownComponents above: avoids re-processing the pipeline on every render.
 const REMARK_PLUGINS = [remarkGfm];
+const REMARK_PLUGINS_BREAKS = [remarkGfm, remarkBreaks];
 const REHYPE_PLUGINS_PLAIN: any[] = [];
 const REHYPE_PLUGINS_HTML: any[] = [
   rehypeRaw,
@@ -173,6 +177,7 @@ export function MarkdownRenderer({
   className = "",
   allowHtml = false,
   proseClassName,
+  breaks = false,
   transformText,
   resolveFileLink,
   onFileLinkOpen,
@@ -180,10 +185,10 @@ export function MarkdownRenderer({
   renderImage,
   onLinkOpen,
 }: MarkdownRendererProps) {
-  const plugins = useMemo(
-    () => (transformText ? [...REMARK_PLUGINS, transformText] : REMARK_PLUGINS),
-    [transformText]
-  );
+  const plugins = useMemo(() => {
+    const base = breaks ? REMARK_PLUGINS_BREAKS : REMARK_PLUGINS;
+    return transformText ? [...base, transformText] : base;
+  }, [breaks, transformText]);
   const components = useMemo(() => {
     if (!renderImage && !renderLink && !resolveFileLink && !onLinkOpen) return markdownComponents;
 

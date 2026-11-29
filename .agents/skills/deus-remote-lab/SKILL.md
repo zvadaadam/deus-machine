@@ -34,6 +34,7 @@ lab device call phone repos
 
 Look for `phone` in the approvals and `Remote test` in the read. Run `lab down` when finished. The lab also shuts down after 30 idle minutes.
 Use `lab up --host board` for a coordinator workspace with the **Remote release** board, two posts and a reply. In the first thread, “Which check comes next?” gets a scripted answer from **Release room**.
+A message to **Release room** ending “Stream 40 words every 250 ms”, sent in the chat or posted on the board, gets a reply streamed one word per 250 ms (`word1` … `word40`), so a client can open the chat mid-reply.
 If `up` reports “Lab is already up or starting”, `status` shows the phase, devices and idle timeout.
 After a `kill -9` of the daemon, read `status` before the next `up` replaces `lab.json`. Use `last` to identify and manually remove any surviving lab processes and Postgres container.
 The next `up` starts in a fresh directory with a unique container name and newly allocated ports.

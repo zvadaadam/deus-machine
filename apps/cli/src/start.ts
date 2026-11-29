@@ -5,7 +5,7 @@
  * the cloud relay. This keeps the headless CLI minimal.
  *
  * Process orchestration:
- * 1. Run onboarding (first run only — API key + remote access setup)
+ * 1. Run onboarding (first run in a terminal only — API key + remote access setup)
  * 2. Start the backend → capture [BACKEND_PORT] from stdout
  * 3. Show pairing code + QR for remote access
  */
@@ -50,8 +50,13 @@ export interface StartOptions {
 export async function start(options: StartOptions): Promise<void> {
   const { dataDir } = options;
 
-  // ── Onboarding (first run only) ────────────────────────────────────
-  if (!hasCompletedOnboarding()) {
+  // ── Onboarding (first run in a terminal only) ──────────────────────
+  // A script, CI or an agent's shell has no one to answer: start without it, and ask next time.
+  const setupSkipped = !hasCompletedOnboarding() && !process.stdin.isTTY;
+  if (setupSkipped) {
+    hint(`Setup runs the first time ${c.cyan("deus start")} is run in a terminal.`);
+    blank();
+  } else if (!hasCompletedOnboarding()) {
     await runOnboarding();
     blank();
   }
@@ -179,8 +184,10 @@ export async function start(options: StartOptions): Promise<void> {
   );
   blank();
 
-  // ── Pairing code (if relay enabled) ──────────────────────────────
-  if (config.relay_enabled) {
+  // ── Pairing code (if relay enabled; nothing to say when setup was skipped) ──
+  if (setupSkipped) {
+    // The setup line above says when remote access is offered.
+  } else if (config.relay_enabled) {
     // Give the backend a moment to connect to the relay
     await sleep(1500);
 
