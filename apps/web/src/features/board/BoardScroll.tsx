@@ -43,7 +43,8 @@ export function BoardScroll({
       });
   }, [before, preserveScrollPosition]);
   return (
-    <div className="relative min-h-0 flex-1">
+    // Its own layer: the jump button stays under the composer's @ list, which overlaps the feed.
+    <div className="relative isolate min-h-0 flex-1">
       <div
         id={id}
         role="region"

@@ -224,7 +224,7 @@ export function BoardComposer({
                   mention.open && "bg-control-hover"
                 )}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={mention.begin}
+                onClick={mention.toggle}
               >
                 <AtSign size={16} />
               </button>

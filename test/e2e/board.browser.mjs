@@ -719,6 +719,11 @@ async function run() {
     await page.keyboard.press("Escape");
     await tags.waitFor({ state: "detached" });
     assert.equal(await channel.inputValue(), "@");
+    // The next edit reopens it, and a later one does not close it again.
+    await page.keyboard.type("M");
+    await option.waitFor();
+    await page.keyboard.press("Backspace");
+    await option.waitFor();
     await channel.fill("@Mob");
     await option.waitFor();
     await page.keyboard.press("Shift+Enter");
@@ -737,7 +742,15 @@ async function run() {
     assert.equal(await channel.evaluate((el) => el === document.activeElement), false);
     assert.equal(await channel.inputValue(), full);
     await channel.fill("");
-    await page.getByRole("button", { name: "Mention a workspace" }).click();
+    const mentionButton = page.getByRole("button", { name: "Mention a workspace" });
+    await mentionButton.click();
+    await option.waitFor();
+    // With the list open, the @ button closes it rather than starting a second mention.
+    await mentionButton.click();
+    await tags.waitFor({ state: "detached" });
+    assert.equal(await channel.inputValue(), "@");
+    await channel.fill("");
+    await mentionButton.click();
     await page.keyboard.type("mob");
     await tags.getByRole("option", { name: /^Mobile verification/, selected: true }).waitFor();
     await page.keyboard.press("Enter");

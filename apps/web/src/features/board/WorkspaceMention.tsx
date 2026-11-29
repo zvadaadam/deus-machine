@@ -15,15 +15,15 @@ export function useWorkspaceMention(
   const [cursor, setCursor] = useState(0);
   const [focused, setFocused] = useState(false);
   // Escape closes the list until the next edit or caret move, as in the chat composer.
-  const [closedFor, setClosedFor] = useState<string>();
+  const [changes, setChanges] = useState(0);
+  const [closedAt, setClosedAt] = useState<number>();
   const [highlight, setHighlight] = useState({ query: "", index: 0 });
   const caret = useRef<number>(undefined);
   const listId = useId();
   const optionId = (id: string) => `${listId}-${id}`;
 
   const at = findMentionTrigger(draft, cursor);
-  const state = `${cursor}:${draft}`;
-  const open = focused && at >= 0 && state !== closedFor;
+  const open = focused && at >= 0 && closedAt !== changes;
   const query = open ? draft.slice(at + 1, cursor) : "";
   const results = open ? filterChoices(choices, query) : [];
   const index =
@@ -42,11 +42,15 @@ export function useWorkspaceMention(
     if (next === undefined) return false;
     caret.current = start + text.length;
     setCursor(caret.current);
+    setChanges((n) => n + 1);
     setDraft(next);
     return true;
   };
   const pick = (choice: MentionChoice) => replace(at, cursor, `@${choice.name} `);
-  const track = ({ selectionStart }: HTMLTextAreaElement) => setCursor(selectionStart);
+  const track = ({ selectionStart }: HTMLTextAreaElement) => {
+    setCursor(selectionStart);
+    setChanges((n) => n + 1);
+  };
 
   return {
     open,
@@ -56,8 +60,9 @@ export function useWorkspaceMention(
     pick,
     optionId,
     highlight: (next: number) => setHighlight({ query, index: next }),
-    /** The `@` button: start a mention at the caret, after a space when it follows a word. */
-    begin() {
+    /** The `@` button: close an open list, or start a mention at the caret (after a space when it follows a word). */
+    toggle() {
+      if (open) return setClosedAt(changes);
       const el = textarea.current;
       const start = el?.selectionStart ?? draft.length;
       const lead = start > 0 && !/\s/.test(draft[start - 1]!) ? " " : "";
@@ -79,7 +84,7 @@ export function useWorkspaceMention(
       if (!open || event.nativeEvent.isComposing) return false;
       switch (mentionKey(event, results.length)) {
         case "close":
-          setClosedFor(state);
+          setClosedAt(changes);
           return true;
         case "down":
         case "up": {
@@ -102,9 +107,13 @@ export function WorkspaceMentionList({
   mention: ReturnType<typeof useWorkspaceMention>;
 }) {
   const list = useRef<HTMLDivElement>(null);
+  // Keys scroll the highlighted row into view; a row the pointer highlights stays where it is.
+  const pointerRow = useRef<Element | null>(null);
   useEffect(() => {
-    list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [index, results]);
+    const row = list.current?.querySelector('[aria-selected="true"]');
+    if (row !== pointerRow.current) row?.scrollIntoView({ block: "nearest" });
+    pointerRow.current = null;
+  }, [index, query]);
   return (
     <>
       <div className="text-foreground/80 shrink-0 px-4 py-3 text-sm font-medium">
@@ -138,7 +147,10 @@ export function WorkspaceMentionList({
               aria-selected={i === index}
               className="px-3 py-2"
               onPointerMove={(event) => {
-                if (event.pointerType !== "touch" && i !== index) highlight(i);
+                if (event.pointerType !== "touch" && i !== index) {
+                  pointerRow.current = event.currentTarget;
+                  highlight(i);
+                }
               }}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => pick(choice)}
