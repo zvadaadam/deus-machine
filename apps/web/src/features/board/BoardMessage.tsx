@@ -2,6 +2,8 @@ import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { postFileWorkspace, type BoardDetail, type BoardRow } from "@shared/boards";
 import { boardOptions } from "./options";
 import { BoardOptions } from "./BoardOptions";
+import { usePostFiles } from "./postFiles";
+import { BoardMedia } from "./BoardMedia";
 import { BoardMarkdown } from "./BoardMarkdown";
 import type { SidebarProfile } from "@/features/sidebar/model/types";
 import { profileName } from "@/features/sidebar/ui/ProfileAvatar";
@@ -101,10 +103,15 @@ function BoardMessage({
     () => (post.awaiting && !board.read_only ? boardOptions(post.body) : null),
     [post.awaiting, post.body, board.read_only]
   );
+  const workspaceId = postFileWorkspace(post, board);
+  const files = usePostFiles(post, workspaceId);
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const markdown = (text: string) =>
     text && (
       <BoardMarkdown
-        workspaceId={postFileWorkspace(post, board)}
+        workspaceId={workspaceId}
+        files={files}
+        openMedia={setActiveIndex}
         transformText={coordinator ? transform : undefined}
         className="text-foreground wrap-anywhere"
       >
@@ -152,6 +159,7 @@ function BoardMessage({
         ) : (
           markdown(post.body)
         )}
+        <BoardMedia media={files.media} activeIndex={activeIndex} select={setActiveIndex} />
         {!coordinator && <BoardReceipt board={board} post={post} />}
         {children}
       </div>

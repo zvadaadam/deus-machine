@@ -35,7 +35,7 @@ export async function testRelayedBoard({
   const thread = phone.getByRole("complementary", { name: "Thread" });
   await thread.getByText(root, { exact: true }).waitFor();
   await thread.getByText("The release notes are ready to check.", { exact: true }).waitFor();
-  const viewer = await openBoardReport(phone, "Report check", "Paired device results");
+  const viewer = await openBoardReport(phone, "Paired device results");
   await phone.goBack();
   await viewer.waitFor({ state: "detached" });
   await boardChatTurn(hostWrite, boardChatId, "Wait for the paired phone");

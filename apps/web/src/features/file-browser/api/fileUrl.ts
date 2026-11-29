@@ -4,6 +4,7 @@ import { RuntimeError, type RuntimeClient } from "@/platform/ws/runtime-client";
 import { resolveBackendEndpoints } from "@/shared/config/backend.config";
 
 export type FileLocation =
+  | [kind: "boardAttachment", path: string]
   | [kind: "recording", path: string]
   | [kind: "preview", path: string, workspaceId: string];
 
@@ -50,4 +51,10 @@ export async function readMediaUrl(
       signal.addEventListener("abort", finish, { once: true });
     });
   }
+}
+
+export function mediaKind(path: string) {
+  if (/\.(mp4|webm)$/i.test(path)) return "video";
+  if (/\.(avif|gif|jpe?g|png|webp)$/i.test(path)) return "image";
+  return undefined;
 }

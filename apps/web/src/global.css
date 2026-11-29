@@ -115,6 +115,10 @@
   --color-bg-selection: var(--bg-selection);
   --color-bg-code: var(--bg-code);
 
+  /* Images and video use the same dark viewing surface in both themes. */
+  --color-media-backdrop: var(--color-black);
+  --color-media-foreground: var(--color-white);
+
   /* Extended border tiers */
   --color-border-subtle: var(--border-subtle);
   --color-border-default: var(--border-default);

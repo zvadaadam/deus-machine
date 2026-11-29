@@ -1,4 +1,4 @@
-/* global window, document, getComputedStyle, requestAnimationFrame */
+/* global window, document, getComputedStyle, requestAnimationFrame, DataTransfer, ClipboardEvent, DragEvent */
 // A person creates a local coordinator on Home. The engine’s scripted harness calls its actual host tools.
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
@@ -30,6 +30,7 @@ import { freePort, until } from "./remote-access/stack.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const prompt = "Open the release board";
+const screenshotFile = path.join(root, "assets/run-deus-on-mac-mini.png");
 const question = "Who should review the checklist?";
 const answer = "@you The release captain can review it today.";
 const reportTitle = "Phone verification results";
@@ -78,18 +79,27 @@ async function backendProcess() {
       const { own } = await startPosts.promise;
       yield call("post_to_board", {
         workspace: own,
-        body: "Release checklist\n\nThe build is ready for review.",
+        attachments: ["setup-guide.png", "walkthrough.webm"],
+        body: "Release checklist\n\nThe build is ready for review. See the [release checklist](.context/release.md) and [desktop preview](desktop.jpg).\n\n![Desktop and mobile](desktop.jpg)",
       });
       await release.promise;
       yield { say: "The release checklist is ready.\n\n" + reportReply };
-    } else if (typeof input === "string" && input.endsWith(question)) {
-      const { workspace } = await startPosts.promise;
+    } else if (
+      Array.isArray(input) &&
+      input.some((part) => part.type === "text" && part.text.endsWith(question))
+    ) {
+      assert.deepEqual(
+        input.find((part) => part.type === "image")?.data,
+        await readFile(screenshotFile, "base64")
+      );
+      const { workspace, previewUrl } = await startPosts.promise;
       const sessions = yield call("list_sessions", {});
       assert.ok(sessions.output.includes(workspace));
       yield call("post_to_board", {
         body:
           answer +
-          "\n\n[report.md](.context/report.md) · [outside](../outside.md) · [moved](moved.md) · [linked](linked.md) · [icon](icon.png)",
+          "\n\n[report.md](.context/report.md) · [outside](../outside.md) · [moved](moved.md) · [linked](linked.md) · [Icon](icon.png) · [api](backend/api/boards.ts) · [shared](shared/api/boards.ts)\n\n![App icon](icon.png)\n\n" +
+          ` · [Live preview](${previewUrl}) · [Release notes](https://example.org/releases)`,
         workspace,
       });
     } else if (input === "Publish the checklist history") {
@@ -156,6 +166,9 @@ function desktopBridge() {
     onFullscreenChange: listen,
     on: listen,
     invoke: async () => null,
+    openExternal: async (url) => {
+      window.lastExternalUrl = url;
+    },
     getAppVersion: async () => "test",
   };
 }
@@ -379,9 +392,90 @@ async function run() {
     );
     await writeFile(path.join(dir, "outside.md"), "Outside this workspace");
     await symlink(path.join(dir, "outside.md"), path.join(subject.workspace_path, "linked.md"));
-    child.send({ workspace: subject.slug, own: workspace.slug });
+    await copyFile(
+      path.join(workspace.workspace_path, ".context/report.md"),
+      path.join(workspace.workspace_path, ".context/release.md")
+    );
+    await copyFile(screenshotFile, path.join(workspace.workspace_path, "setup-guide.png"));
+    await copyFile(
+      path.join(root, "apps/web/public/animations/agent-dots-alpha.webm"),
+      path.join(workspace.workspace_path, "walkthrough.webm")
+    );
+    await copyFile(
+      path.join(root, "assets/deus-desktop-mobile.jpg"),
+      path.join(workspace.workspace_path, "desktop.jpg")
+    );
+    child.send({ workspace: subject.slug, own: workspace.slug, previewUrl: base });
     const rootRow = feed.locator("article[data-seq='1']");
     await rootRow.getByText("Coordinator", { exact: true }).waitFor();
+    const thumb = rootRow.getByRole("img", { name: "setup-guide.png" });
+    await thumb.evaluate((el) => el.decode());
+    await rm(path.join(workspace.workspace_path, "setup-guide.png"));
+    const clip = rootRow.locator("video");
+    await clip.evaluate(async (el) => {
+      await el.play();
+      el.pause();
+      el.currentTime = 2;
+      await new Promise((resolve) => el.addEventListener("seeked", resolve, { once: true }));
+    });
+    const box = page.getByRole("dialog");
+    const openThumb = rootRow.getByRole("button", { name: "Enlarge setup-guide.png" });
+    assert.equal(await rootRow.locator("figcaption").count(), 0);
+    assert.equal(
+      await rootRow.getByRole("button", { name: "desktop.jpg", exact: true }).count(),
+      1
+    );
+    await rootRow.getByRole("button", { name: "desktop.jpg", exact: true }).click();
+    await box.getByText("3 / 3").waitFor();
+    await page.keyboard.press("ArrowRight");
+    await box.getByText("1 / 3").waitFor();
+    await box.getByRole("button", { name: "Next media" }).click();
+    await box.locator("video").waitFor();
+    await page.keyboard.press("Escape");
+    await box.waitFor({ state: "detached" });
+    await rootRow.getByRole("button", { name: "Enlarge walkthrough.webm" }).click();
+    await box.getByText("2 / 3").waitFor();
+    await box.getByRole("button", { name: "Show desktop.jpg" }).click();
+    await box.getByRole("img", { name: "desktop.jpg", exact: true }).evaluate((el) => el.decode());
+    const download = page.waitForEvent("download");
+    await box.getByRole("button", { name: "Download" }).click();
+    assert.equal((await download).suggestedFilename(), "desktop.jpg");
+    const displayed = box.getByRole("img", { name: "desktop.jpg", exact: true });
+    const fitWidth = (await displayed.boundingBox()).width;
+    await displayed.dblclick();
+    await box.getByRole("button", { name: "Fit image" }).waitFor();
+    assert.ok((await displayed.boundingBox()).width > fitWidth);
+    await box.getByRole("button", { name: "Fit image" }).click();
+    await box.getByRole("button", { name: "Zoom in" }).click();
+    assert.ok((await displayed.boundingBox()).width > fitWidth);
+    await box.getByRole("button", { name: "Fit image" }).waitFor();
+    await page.keyboard.press("ArrowRight");
+    await box.getByRole("button", { name: "View at 100%" }).waitFor();
+    await page.keyboard.press("Escape");
+    await box.waitFor({ state: "detached" });
+    await openThumb.click();
+    await page.waitForFunction(() => document.activeElement?.closest('[role="dialog"]'));
+    await page
+      .getByRole("dialog")
+      .getByRole("img", { name: "setup-guide.png" })
+      .evaluate((el) => el.decode());
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+    if (process.env.DEUS_BOARD_SCREENSHOTS) {
+      for (const colorScheme of ["dark", "light"]) {
+        await page.emulateMedia({ colorScheme });
+        await page.waitForFunction(
+          (theme) => document.documentElement.classList.contains(theme),
+          colorScheme
+        );
+        await page.screenshot({
+          style: ".tsqd-parent-container{visibility:hidden!important}",
+          path: path.join(process.env.DEUS_BOARD_SCREENSHOTS, "board-" + colorScheme + ".png"),
+          animations: "disabled",
+        });
+      }
+      await page.emulateMedia({ colorScheme: "dark" });
+    }
     const place = workspace.title ?? workspace.slug;
     await page.getByRole("link", { name: "Open workspace, " + place }).waitFor();
     assert.equal(await rootRow.getByRole("link").count(), 0);
@@ -422,6 +516,18 @@ async function run() {
     await page.mouse.up();
     const savedWidth = Number(await divider.getAttribute("aria-valuenow"));
     assert.ok(savedWidth > keyboardWidth);
+    await reply.evaluate(
+      (el, png) => {
+        const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+        const clipboardData = new DataTransfer();
+        clipboardData.items.add(new File([bytes], "review.png", { type: "image/png" }));
+        el.dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true })
+        );
+      },
+      await readFile(screenshotFile, "base64")
+    );
+    await thread.getByRole("button", { name: "Preview image review.png" }).waitFor();
     await reply.fill(question);
     await reply.press("Enter");
     await thread.getByRole("link", { name: "Queued for Coordinator · Release room" }).waitFor();
@@ -445,13 +551,42 @@ async function run() {
       .locator("article[data-seq='3']")
       .getByRole("link", { name: "Open workspace, Mobile verification" });
     assert.ok((await subjectChip.getAttribute("href")).includes(subject.id));
-    const desktopFile = await openBoardReport(page, "Mobile verification", reportTitle);
+    await thread.getByRole("link", { name: "Release notes" }).click();
+    assert.equal(await page.evaluate(() => window.lastExternalUrl), "https://example.org/releases");
+    await thread.getByRole("link", { name: "Live preview" }).click();
+    await page.waitForFunction(
+      async ({ id, url }) => {
+        const { workspaceLayoutActions } =
+          await import("/src/features/workspace/store/workspaceLayoutStore.ts");
+        const { workspaceTabs, activeWorkspaceTabId } = workspaceLayoutActions.getLayout(id);
+        return workspaceTabs.some(
+          (t) => t.id === activeWorkspaceTabId && t.kind === "browser" && t.url === url
+        );
+      },
+      { id: subject.id, url: base }
+    );
+    await page.goto(base + "b/" + board.id + "?thread=1");
+    const desktopFile = await openBoardReport(page, reportTitle);
+    await page.mouse.click(5, 5);
+    await desktopFile.waitFor({ state: "detached" });
+    await openBoardReport(page, reportTitle);
+    await page.keyboard.press("Escape");
+    await desktopFile.waitFor({ state: "detached" });
+    await openBoardReport(page, reportTitle);
+    const bounds = await desktopFile.boundingBox();
+    assert.ok(
+      bounds.x > 0 && Math.abs(2 * bounds.x + bounds.width - page.viewportSize().width) < 2
+    );
     await desktopFile.getByRole("button", { name: "Open in workspace" }).click();
     await page.getByRole("heading", { name: reportTitle, exact: true }).waitFor();
     assert.equal(await desktopFile.count(), 0);
     await page.goto(base + "b/" + board.id + "?thread=1");
-    await thread.getByRole("button", { name: "icon.png" }).click();
-    await desktopFile.getByText("icon.png can't be shown here.", { exact: true }).waitFor();
+    await thread.getByRole("button", { name: "Enlarge icon.png", exact: true }).waitFor();
+    assert.equal(await thread.getByRole("button", { name: "icon.png", exact: true }).count(), 1);
+    await thread.getByRole("button", { name: "boards.ts backend/api", exact: true }).waitFor();
+    await thread.getByRole("button", { name: "boards.ts shared/api", exact: true }).waitFor();
+    await thread.getByRole("button", { name: "icon.png", exact: true }).click();
+    await desktopFile.getByRole("img", { name: "icon.png" }).evaluate((el) => el.decode());
     await desktopFile.getByRole("button", { name: "Open in workspace" }).click();
     await page.getByRole("button", { name: "Show in Files" }).waitFor();
     await page.getByRole("button", { name: "Open preview" }).click();
@@ -469,7 +604,7 @@ async function run() {
       await readFile(path.join(subject.workspace_path, "icon.png"))
     );
     await page.goto(base + "b/" + board.id + "?thread=1");
-    const outside = thread.getByRole("button", { name: "outside.md .." });
+    const outside = thread.getByRole("button", { name: "outside.md" });
     assert.ok(await outside.isDisabled());
     await thread.getByRole("button", { name: "linked.md" }).click();
     await desktopFile.getByText("Invalid file path", { exact: true }).waitFor();
@@ -597,7 +732,29 @@ async function run() {
       .getByRole("complementary", { name: "Thread" })
       .getByText(/release captain/)
       .waitFor();
-    const phoneFile = await openBoardReport(phone, "Mobile verification", reportTitle);
+    if (process.env.DEUS_BOARD_SCREENSHOTS) {
+      const posted = phone
+        .getByRole("complementary", { name: "Thread" })
+        .getByRole("img", { name: "review.png" });
+      await posted.scrollIntoViewIfNeeded();
+      await posted.evaluate((el) => el.decode());
+      await phone.screenshot({
+        style: ".tsqd-parent-container{visibility:hidden!important}",
+        path: path.join(process.env.DEUS_BOARD_SCREENSHOTS, "board-mobile.png"),
+        animations: "disabled",
+      });
+    }
+    await mobile.route("https://example.org/releases", (route) =>
+      route.fulfill({ body: "Release notes" })
+    );
+    const [external] = await Promise.all([
+      phone.waitForEvent("popup"),
+      phone.getByRole("link", { name: "Release notes" }).tap(),
+    ]);
+    await external.waitForURL("https://example.org/releases");
+    await external.close();
+    const phoneFile = await openBoardReport(phone, reportTitle);
+    assert.equal(Math.round((await phoneFile.boundingBox()).width), 390);
     await phone.goBack();
     await phoneFile.waitFor({ state: "detached" });
     await phone.goForward();
@@ -614,10 +771,10 @@ async function run() {
     await host.write("archiveWorkspace", { workspaceId: subject.id });
     await page.goto(base + "b/" + board.id + "?thread=1");
     for (const client of [page, phone]) {
-      await openBoardReport(client, "Mobile verification", reportTitle, true);
+      await openBoardReport(client, reportTitle, true);
       await client.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
     }
-    await openBoardReport(phone, "Mobile verification", reportTitle, true);
+    await openBoardReport(phone, reportTitle, true);
     await rename(subject.workspace_path, subject.workspace_path + "-away");
     await writeFile(subject.workspace_path, "A regular file replaced the archived checkout.");
     await phoneFile.getByRole("button", { name: "Restore workspace" }).click();
@@ -629,14 +786,14 @@ async function run() {
     await rm(subject.workspace_path);
     await phone
       .getByRole("complementary", { name: "Thread" })
-      .getByRole("button", { name: "report.md .context", exact: true })
+      .getByRole("button", { name: "report.md", exact: true })
       .click();
     await phoneFile.getByText("Mobile verification's files are gone.").waitFor();
     assert.equal(await phoneFile.getByRole("button", { name: "Restore workspace" }).count(), 0);
     await phone.goBack();
     await phoneFile.waitFor({ state: "detached" });
     await rename(subject.workspace_path + "-away", subject.workspace_path);
-    await openBoardReport(page, "Mobile verification", reportTitle, true);
+    await openBoardReport(page, reportTitle, true);
     await desktopFile.getByRole("button", { name: "Restore workspace" }).click();
     await desktopFile.getByRole("button", { name: "Open in workspace" }).waitFor();
     await desktopFile.getByRole("button", { name: "Close", exact: true }).click();
@@ -648,6 +805,9 @@ async function run() {
     // The channel is accessible while the outgoing thread still covers its header.
     await phone.getByRole("complementary", { name: "Thread" }).waitFor({ state: "detached" });
     await phone.getByRole("region", { name: "Channel messages" }).waitFor();
+    await phone
+      .getByRole("complementary", { name: "Thread", includeHidden: true })
+      .waitFor({ state: "detached" });
     // On a phone a tap on the board's name opens its details. The name takes 44px of touch
     // without moving anything, and the coordinator chip under it keeps its own centre.
     const phoneTitle = phone.getByRole("heading", { level: 1 }).getByRole("button");
@@ -757,7 +917,6 @@ async function run() {
     await pick.waitFor();
     assert.equal(await decision.locator("button a, button button").count(), 0);
     const nameBox = () => waitingRow.getByText("release-handoff", { exact: true }).boundingBox();
-    const beforeAnswer = await nameBox();
     // The workspace count opens the same details to keep, and so do a click and Enter on the name.
     const details = page.getByRole("dialog", { name: "Board details" });
     await page.getByRole("button", { name: "1 workspace", exact: true }).click();
@@ -779,6 +938,7 @@ async function run() {
     assert.ok(await title.evaluate((el) => el === document.activeElement));
     await decision.hover();
     await decision.getByRole("button", { name: "Reply in thread" }).click();
+    const beforeAnswer = await nameBox();
     await thread.getByRole("button", { name: /1 Ask the release captain/ }).click();
     await count.waitFor({ state: "detached" });
     await decision.getByRole("list").waitFor();
@@ -829,6 +989,36 @@ async function run() {
       .getByRole("button", { name: "1 reply" })
       .click();
     await thread.getByText("The handoff is ready.", { exact: true }).waitFor();
+
+    // An image-only drop survives closing its thread and is delivered without a caption.
+    await reply.evaluate(
+      (el, png) => {
+        const data = new DataTransfer();
+        data.items.add(
+          new File([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], "handoff.png", {
+            type: "image/png",
+          })
+        );
+        el.dispatchEvent(
+          new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data })
+        );
+      },
+      await readFile(screenshotFile, "base64")
+    );
+    await thread.getByRole("button", { name: "Preview image handoff.png" }).waitFor();
+    await thread.getByRole("button", { name: "Close thread" }).click();
+    await switched
+      .locator("xpath=ancestor::article")
+      .getByRole("button", { name: "1 reply" })
+      .click();
+    await thread.getByRole("button", { name: "Preview image handoff.png" }).waitFor();
+    await reply.press("Enter");
+    const imageOnly = thread
+      .getByRole("img", { name: "handoff.png" })
+      .locator("xpath=ancestor::article[@data-seq]");
+    await imageOnly
+      .getByRole("link", { name: "Sent to Coordinator · Release follow-up" })
+      .waitFor();
 
     // Turning the preference off also applies to a coordinator already selected in a draft.
     await host.write("saveSetting", { key: "coordinator_workspaces", value: true });

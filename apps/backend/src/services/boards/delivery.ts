@@ -12,7 +12,11 @@ import { isSendPending, sendOrQueue } from "../agent/queue";
 import { continuedPermissionMode, continuedSettings } from "../agent/turn-settings";
 import { requireUnusedTurn } from "../agent/turns";
 import { invalidate, onInvalidate } from "../query-engine";
+import type { PartInput } from "@shared/protocol-types";
+import { attachmentImageParts, withAttachments, type BoardImageUpload } from "./attachments";
 import * as store from "./store";
+
+const readingImages = new Set<string>();
 
 onInvalidate((resources, ctx) => {
   if (ctx?.sessionIds?.length) {
@@ -37,7 +41,9 @@ export function withReceipts<T extends BoardPost>(posts: T[]): BoardRow<T>[] {
   );
   return posts.map((post) => {
     if (post.author_kind !== "person") return post;
-    const waiting = post.delivery_session_id && isSendPending(post.delivery_session_id, post.id);
+    const waiting =
+      readingImages.has(post.id) ||
+      (post.delivery_session_id && isSendPending(post.delivery_session_id, post.id));
     return {
       ...post,
       delivery: received.has(post.id) ? "delivered" : waiting ? "waiting" : "not_delivered",
@@ -46,9 +52,20 @@ export function withReceipts<T extends BoardPost>(posts: T[]): BoardRow<T>[] {
 }
 
 async function deliver(boardId: string, post: BoardPost, retry = false) {
-  const board = store.getBoard(boardId);
+  if (readingImages.has(post.id)) return { seq: post.seq };
+
   let recipient = post.delivery_session_id;
   try {
+    let images: PartInput[] = [];
+    if (post.attachments?.length) {
+      readingImages.add(post.id);
+      try {
+        images = await attachmentImageParts(post.attachments);
+      } finally {
+        readingImages.delete(post.id);
+      }
+    }
+    const board = store.getBoard(boardId);
     // We record the recipient before every send, so only the last attempted chat can have this post's turn.
     // Refuse a used turn there before a retry can select a replacement.
     if (retry && recipient) requireUnusedTurn(recipient, post.id);
@@ -63,11 +80,15 @@ async function deliver(boardId: string, post: BoardPost, retry = false) {
     const root = post.thread_seq && store.getPost(boardId, post.thread_seq);
     const excerpt = root && root.body.replace(/\s+/gu, " ").slice(0, 72).trimEnd();
     const thread = `thread ${post.thread_seq ?? post.seq}${excerpt ? ` “${excerpt}”` : ""}`;
+    const text = `From #${channelName(board.name)} · ${thread}\n\n${post.body}`;
+    const content = images.length
+      ? JSON.stringify([{ type: "text", text }, ...images] satisfies PartInput[])
+      : text;
     await sendOrQueue({
       sessionId: recipient,
       turnId: post.id,
       preserveTurnId: true,
-      content: `From #${channelName(board.name)} · ${thread}\n\n${post.body}`,
+      content,
       ...continuedSettings(recipient),
       permissionMode,
     });
@@ -83,13 +104,28 @@ async function deliver(boardId: string, post: BoardPost, retry = false) {
   return { seq: post.seq };
 }
 
-export function postBoardMessage(boardId: string, postId: string, input: BoardPostInput) {
-  const { post, created } = store.savePost(boardId, input, { kind: "person", postId });
+function deliverSavedPost(boardId: string, { post, created }: ReturnType<typeof store.savePost>) {
   if (created)
     void deliver(boardId, post).catch((error) =>
       console.error("[Boards] Could not record delivery", error)
     );
   return { seq: post.seq };
+}
+
+export function postBoardMessage(boardId: string, postId: string, input: BoardPostInput) {
+  return deliverSavedPost(boardId, store.savePost(boardId, input, { kind: "person", postId }));
+}
+
+export async function postBoardImages(
+  boardId: string,
+  postId: string,
+  input: BoardPostInput,
+  images: BoardImageUpload[]
+) {
+  const saved = await withAttachments({ images }, (files) =>
+    store.savePost(boardId, input, { kind: "person", postId }, files)
+  );
+  return deliverSavedPost(boardId, saved);
 }
 
 export async function retryBoardMessage(boardId: string, seq: number) {

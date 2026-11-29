@@ -1,12 +1,15 @@
-import { linkSync, lstatSync, unlinkSync } from "node:fs";
+import { linkSync, lstatSync, renameSync, unlinkSync } from "node:fs";
 import { basename, join, parse } from "node:path";
 import { app } from "electron";
-import { PRELAUNCH_SCHEMA_MISMATCH } from "../../../shared/schema";
+import { BOARD_MEDIA_SUFFIX, PRELAUNCH_SCHEMA_MISMATCH } from "../../../shared/schema";
 import { logMainProcess } from "./startup-diagnostics";
 
 // Release the live database name last, after all its side files are out of the way.
 const suffixes = ["-wal", "-shm", "-journal", ""];
 const exists = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+
+const backupExists = (backup: string) =>
+  [...suffixes, BOARD_MEDIA_SUFFIX].some((suffix) => exists(backup + suffix));
 
 export class OutdatedDatabaseError extends Error {
   constructor(readonly databasePath: string) {
@@ -44,7 +47,7 @@ export function datedBackupPath(databasePath: string): string {
   const stem = join(dir, `${name}-${new Date().toISOString().slice(0, 10)}`);
   let backup = stem + ext;
   try {
-    for (let n = 2; suffixes.some((suffix) => exists(backup + suffix)); n++) {
+    for (let n = 2; backupExists(backup); n++) {
       backup = `${stem}-${n}${ext}`;
     }
   } catch {
@@ -54,9 +57,10 @@ export function datedBackupPath(databasePath: string): string {
 }
 
 export function moveDatabaseAside(database: string, backup: string): void {
-  if (suffixes.some((s) => exists(backup + s))) throw new Error(`Backup already exists: ${backup}`);
+  if (backupExists(backup)) throw new Error(`Backup already exists: ${backup}`);
   const linked: string[] = [];
   const moved: string[] = [];
+  let movedMedia = false;
   try {
     // link refuses an occupied name. Give every file its backup name before releasing any old name.
     for (const s of suffixes) {
@@ -64,11 +68,16 @@ export function moveDatabaseAside(database: string, backup: string): void {
       linkSync(database + s, backup + s);
       linked.push(s);
     }
+    if (exists(database + BOARD_MEDIA_SUFFIX)) {
+      renameSync(database + BOARD_MEDIA_SUFFIX, backup + BOARD_MEDIA_SUFFIX);
+      movedMedia = true;
+    }
     for (const s of linked) {
       unlinkSync(database + s);
       moved.push(s);
     }
   } catch (error) {
+    if (movedMedia) renameSync(backup + BOARD_MEDIA_SUFFIX, database + BOARD_MEDIA_SUFFIX);
     for (const s of moved) linkSync(backup + s, database + s);
     for (const s of linked) unlinkSync(backup + s);
     throw error;

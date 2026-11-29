@@ -27,7 +27,37 @@ export interface BoardDetail extends Board {
   workspaces: Record<string, { name: string; archived: boolean }>;
 }
 
+export interface BoardAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+}
+
+export const BOARD_ATTACHMENT_LIMIT = 8;
+const BOARD_IMAGE_BYTES = 6 * 1024 * 1024;
+// The complete base64 message and its relay envelope must fit in one socket frame.
+const BOARD_POST_IMAGE_BYTES = 12 * 1024 * 1024;
+export function boardImageIssue(sizes: number[]) {
+  if (sizes.length > BOARD_ATTACHMENT_LIMIT) return "Attach up to 8 images per post.";
+  if (sizes.some((size) => size > BOARD_IMAGE_BYTES))
+    return "Each board image must be 6 MiB or smaller.";
+  if (sizes.reduce((total, size) => total + size, 0) > BOARD_POST_IMAGE_BYTES)
+    return "Attach up to 12 MiB of images per post.";
+  return undefined;
+}
+
+export const boardImageUpload = z.object({
+  name: z.string().min(1).max(255),
+  mimeType: z.enum(["image/jpeg", "image/png", "image/gif", "image/webp"]),
+  data: z
+    .string()
+    .min(4)
+    .max(4 * Math.ceil(BOARD_IMAGE_BYTES / 3), "Each board image must be 6 MiB or smaller.")
+    .pipe(z.base64()),
+});
+
 export interface BoardPost {
+  attachments?: BoardAttachment[];
   id: string;
   seq: number;
   thread_seq: number | null;

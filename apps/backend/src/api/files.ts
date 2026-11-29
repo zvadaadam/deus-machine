@@ -30,10 +30,13 @@ openWith(api.fileChanges, () => [null]);
 export default [
   handle(api.fileUrl, async (input, { caller }) => {
     if (!caller.relayed) {
+      if (input.kind === "preview") await resolveBrowserFile(input);
       const route =
         input.kind === "recording"
           ? "/api/files/stream"
-          : `/api/workspaces/${encodeURIComponent(input.workspaceId)}/file-preview`;
+          : input.kind === "boardAttachment"
+            ? "/api/files/board-attachment"
+            : `/api/workspaces/${encodeURIComponent(input.workspaceId)}/file-preview`;
       return { url: `${route}?path=${encodeURIComponent(input.path)}` };
     }
     const { serverId, relayUrl } = getRelayStatus();

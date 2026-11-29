@@ -1,6 +1,6 @@
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useWorkspacesByRepo } from "@/features/workspace/api/workspace.queries";
-import type { Workspace } from "@/features/workspace/types";
+import { BoardWorkspaces, useBoardWorkspace } from "./workspaces";
 import { useUnreadStore } from "@/features/session/store/unreadStore";
 import { workspaceRowStatus } from "@/features/sidebar/lib/status";
 import {
@@ -13,8 +13,6 @@ import { LabelPill } from "@/components/ui/label-pill";
 import { linkToWorkspace } from "@/features/workspace/lib/workspaceAddress";
 import { showWorkspace } from "@/features/workspace/lib/openWorkspace";
 
-const BoardWorkspaces = createContext<ReadonlyMap<string, Workspace>>(new Map());
-
 export function BoardWorkspaceProvider({ children }: { children: ReactNode }) {
   const { data } = useWorkspacesByRepo();
   const workspaces = useMemo(
@@ -25,9 +23,8 @@ export function BoardWorkspaceProvider({ children }: { children: ReactNode }) {
 }
 
 function useWorkspaceMark(id: string | null) {
-  const workspaces = useContext(BoardWorkspaces);
+  const workspace = useBoardWorkspace(id);
   const unread = useUnreadStore((s) => s.unreadSessionIds);
-  const workspace = id && workspaces.get(id);
   if (!workspace) return { icon: <GitBranch aria-hidden />, label: undefined };
   const { status, working, attention, description } = workspaceRowStatus(workspace, unread);
   const git = !working && gitLifecycleLabel(workspace);

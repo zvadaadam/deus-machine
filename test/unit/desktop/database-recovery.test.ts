@@ -362,7 +362,18 @@ it("leaves the database intact when the name shown in the dialog is taken before
   expect(readFileSync(backup, "utf8")).toBe("someone else's backup");
 });
 
+it("moves the board media directory beside the backed-up database", () => {
+  writeFileSync(database, "old chats");
+  mkdirSync(database + ".board-media");
+  writeFileSync(join(database + ".board-media", "attachment"), "original bytes");
+  const backup = datedBackupPath(database);
+  moveDatabaseAside(database, backup);
+  expect(readFileSync(join(backup + ".board-media", "attachment"), "utf8")).toBe("original bytes");
+  expect(existsSync(database + ".board-media")).toBe(false);
+});
+
 it("puts side files back when the last move fails", () => {
+  mkdirSync(database + ".board-media");
   writeFileSync(database, "old chats");
   writeFileSync(database + "-wal", "old WAL");
   const backup = datedBackupPath(database);
@@ -372,7 +383,11 @@ it("puts side files back when the last move fails", () => {
     throw new Error("Failed to release the live database name");
   });
   expect(() => moveDatabaseAside(database, backup)).toThrow("Failed to release");
-  expect(readdirSync(directory).sort()).toEqual(["chats.db", "chats.db-wal"]);
+  expect(readdirSync(directory).sort()).toEqual([
+    "chats.db",
+    "chats.db-wal",
+    "chats.db.board-media",
+  ]);
   expect(readFileSync(database, "utf8")).toBe("old chats");
   expect(readFileSync(database + "-wal", "utf8")).toBe("old WAL");
 });

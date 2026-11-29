@@ -1,6 +1,9 @@
 import { z } from "zod";
 import {
   boardPostFields,
+  boardImageUpload,
+  BOARD_ATTACHMENT_LIMIT,
+  boardImageIssue,
   type Board,
   type BoardChannelPage,
   type BoardThreadPage,
@@ -23,7 +26,25 @@ export const boardThread = live({
 });
 export const postBoardMessage = write({
   name: "postBoardMessage",
-  input: board.extend({ ...boardPostFields.shape, postId: z.uuid() }),
+  input: board
+    .extend({
+      ...boardPostFields.shape,
+      body: z.string().trim().max(8000),
+      postId: z.uuid(),
+      images: z
+        .array(boardImageUpload)
+        .max(BOARD_ATTACHMENT_LIMIT)
+        .superRefine((images, ctx) => {
+          const sizes = images.map(
+            ({ data }) =>
+              (3 * data.length) / 4 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0)
+          );
+          const message = boardImageIssue(sizes);
+          if (message) ctx.addIssue({ code: "custom", message });
+        })
+        .optional(),
+    })
+    .refine((post) => post.body || post.images?.length, "Write a message or attach an image."),
   output: out<{ seq: number }>(),
 });
 export const retryBoardMessage = write({

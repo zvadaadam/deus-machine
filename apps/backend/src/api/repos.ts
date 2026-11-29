@@ -21,6 +21,7 @@ import {
   getRepositoryByRootPath,
   getRepositoryRows,
 } from "../db";
+import { pruneBoardAttachments } from "../services/boards/attachments";
 import { resolveCloudRepoAccess } from "../services/cloud-workspace-init.service";
 import { defaultCloudOrgId } from "../services/agent/cloud/config";
 import {
@@ -567,7 +568,10 @@ export default [
       ));
     return { ...confirmation, folderExists };
   }),
-  handle(api.removeRepo, ({ repoId, confirmed }) => removeRepo(repoId, confirmed, holdingTurn)),
+  handle(api.removeRepo, ({ repoId, confirmed }) => {
+    removeRepo(repoId, confirmed, holdingTurn);
+    pruneBoardAttachments();
+  }),
   handle(api.addCloudRepo, ({ repository, organizationId }) =>
     addCloudRepository(repository, organizationId)
   ),

@@ -1,5 +1,10 @@
 import * as api from "@shared/api/boards";
-import { postBoardMessage, retryBoardMessage, withReceipts } from "../services/boards/delivery";
+import {
+  postBoardImages,
+  postBoardMessage,
+  retryBoardMessage,
+  withReceipts,
+} from "../services/boards/delivery";
 import * as store from "../services/boards/store";
 import { handle } from "./registry";
 
@@ -14,8 +19,10 @@ export default [
     const [root, ...replies] = withReceipts([page.root, ...page.replies]);
     return { root: root!, replies, hasEarlier: page.hasEarlier };
   }),
-  handle(api.postBoardMessage, ({ boardId, postId, ...post }) =>
-    postBoardMessage(boardId, postId, post)
+  handle(api.postBoardMessage, ({ boardId, postId, images, ...post }) =>
+    images?.length
+      ? postBoardImages(boardId, postId, post, images)
+      : postBoardMessage(boardId, postId, post)
   ),
   handle(api.retryBoardMessage, ({ boardId, seq }) => retryBoardMessage(boardId, seq)),
 ];

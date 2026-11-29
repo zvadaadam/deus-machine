@@ -5,9 +5,9 @@
  * All statements are idempotent (IF NOT EXISTS).
  *
  * Tables: repositories, workspaces, sessions, messages, turns, parts, compactions,
- *         boards, board_messages, paired_devices, assistants, automations, automation_runs,
+ *         boards, board_messages, board_attachments, paired_devices, assistants, automations, automation_runs,
  *         extension_installations, integration_connections
- * Indexes: 21
+ * Indexes: 22
  * Triggers: 11 (2 valid project rows, 4 auto-update updated_at, 2 denormalized message_count + auto-seq, 1 chat number, 2 turn end order)
  *
  * The agent-facing tables (messages, turns, parts, compactions) store the
@@ -15,6 +15,9 @@
  * (lowercase type, epoch-ms times), `parts.type` is the engine part type, and
  * `compactions` is the `session.compaction` entity. No deus dialect.
  */
+
+/** Stored beside the canonical database and moved with it during Start Fresh. */
+export const BOARD_MEDIA_SUFFIX = ".board-media";
 
 /**
  * Schema policy. SCHEMA_SQL is the whole schema, never a migration replay. To
@@ -173,6 +176,15 @@ export const SCHEMA_SQL = `
     CHECK (author_kind = 'person' OR (delivery_session_id IS NULL AND delivery_refusal IS NULL))
   );
   CREATE INDEX IF NOT EXISTS idx_board_replies ON board_messages(board_id, thread_seq, seq);
+
+  CREATE TABLE IF NOT EXISTS board_attachments (
+    id TEXT PRIMARY KEY NOT NULL,
+    post_id TEXT NOT NULL REFERENCES board_messages(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    digest TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_board_attachments_post ON board_attachments(post_id);
 
   -- Chat messages within sessions (id = UUID7, embeds created_at; append-only, no updated_at)
   -- seq is a per-session monotonic integer for reliable cursor pagination.

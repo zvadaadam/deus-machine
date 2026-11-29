@@ -16,6 +16,7 @@ export function useFileUrl(...file: FileLocation | [kind: "recording", path: und
   const {
     data: url,
     isError,
+    error,
     refetch,
   } = useQuery({
     queryKey: ["fileUrl", ...file],
@@ -50,14 +51,14 @@ export function useFileUrl(...file: FileLocation | [kind: "recording", path: und
     }
   }
 
-  function onLoadedMetadata(video: HTMLVideoElement) {
+  function onLoadedMetadata(video: HTMLVideoElement, autoplay = true) {
     const attempt = retry.current;
     if (attempt?.element === video) {
       if (attempt.phase !== "reloading") return;
       video.currentTime = attempt.time;
       attempt.phase = "restored";
       if (!attempt.playing) return;
-    }
+    } else if (!autoplay) return;
     void video.play().catch(() => {}); // The browser may require a click to play.
   }
 
@@ -76,5 +77,5 @@ export function useFileUrl(...file: FileLocation | [kind: "recording", path: und
   }
 
   const failed = isError || (url !== undefined && url === failedUrl);
-  return { url, failed, onError, onLoadedMetadata, onProgress };
+  return { url, failed, error, refetch, onError, onLoadedMetadata, onProgress };
 }

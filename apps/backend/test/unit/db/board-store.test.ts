@@ -1,4 +1,6 @@
 import { globSync, readFileSync } from "node:fs";
+import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -7,8 +9,15 @@ import { createChat } from "../../../src/db";
 import { boardSource } from "../../../src/services/boards/tools";
 import * as store from "../../../src/services/boards/store";
 
+import { withAttachments, pruneBoardAttachments } from "../../../src/services/boards/attachments";
+import { resolveBrowserFile } from "../../../src/services/browser-files";
+
 let db: Database.Database;
-vi.mock("../../../src/lib/database", () => ({ getDatabase: () => db }));
+let dbFile: string;
+vi.mock("../../../src/lib/database", () => ({
+  getDatabase: () => db,
+  canonicalDatabaseFile: () => dbFile,
+}));
 
 beforeEach(() => {
   db = new Database(":memory:");
@@ -314,4 +323,53 @@ it("counts exactly the marked posts until a person replies after them in the sam
   check([]);
   const latest = post("And &#64;you?", root);
   check([latest]);
+});
+
+it("keeps one durable copy across retries and removes uncommitted or deleted attachments", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "board-attachments-"));
+  dbFile = path.join(dir, "deus.db");
+  const snapshots = dbFile + ".board-media";
+  const checkout = path.join(dir, ".deus", "lead");
+  const bytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRZkAAAAASUVORK5CYII=",
+    "base64"
+  );
+  const image = {
+    name: "capture.png",
+    data: bytes.toString("base64"),
+    mimeType: "image/png" as const,
+  };
+  try {
+    await mkdir(checkout, { recursive: true });
+    db.prepare("UPDATE repositories SET root_path = ? WHERE id = 'r'").run(dir);
+    const board = store.createBoard("s", "Review").id;
+    const publish = (images: (typeof image)[]) =>
+      withAttachments({ images }, (files) =>
+        store.savePost(board, { body: "" }, { kind: "person", postId: "same" }, files)
+      );
+    const { post } = await publish([image]);
+    const id = post.attachments![0]!.id;
+    expect((await publish([image])).created).toBe(false);
+    await expect(publish([{ ...image, name: "different.png" }])).rejects.toThrow(
+      /different message/
+    );
+    expect(await readdir(snapshots)).toEqual([id]);
+    const source = { kind: "boardAttachment" as const, path: id };
+    expect(await readFile((await resolveBrowserFile(source)).realPath)).toEqual(bytes);
+    await writeFile(path.join(checkout, "local.png"), bytes);
+    await writeFile(path.join(dir, "other.png"), bytes);
+    await symlink(path.join(dir, "other.png"), path.join(checkout, "outside.png"));
+    await expect(
+      withAttachments({ workspaceId: "w", paths: ["local.png", "outside.png"] }, (files) =>
+        store.savePost(board, { body: "Review" }, { kind: "bot" }, files)
+      )
+    ).rejects.toThrow("Invalid file path");
+    expect(await readdir(snapshots)).toEqual([id]);
+    db.exec("DELETE FROM repositories WHERE id = 'r'");
+    await expect(resolveBrowserFile(source)).rejects.toThrow("Attachment not found");
+    pruneBoardAttachments();
+    await vi.waitFor(async () => expect(await readdir(snapshots)).toEqual([]));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
