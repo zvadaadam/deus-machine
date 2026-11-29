@@ -1,7 +1,15 @@
-import { useCallback, type ComponentProps, type ReactNode } from "react";
+import { isValidElement, useCallback, type ComponentProps, type ReactNode } from "react";
+import { MessageSquare } from "lucide-react";
 import { isHttpUrl, isLoopbackHttpUrl } from "@shared/browser";
 import { toast } from "sonner";
 import { getErrorMessage } from "@shared/lib/errors";
+import {
+  isBoardThreadHref,
+  openBoard,
+  parseBoardThreadLink,
+  useBoardAddress,
+  type BoardThreadLink,
+} from "./address";
 import { useBoardWorkspace } from "./workspaces";
 import type { Workspace } from "@/features/workspace/types";
 import { localFolder } from "@/features/workspace/lib/reach";
@@ -20,21 +28,34 @@ import { useWorkspaceLinks } from "@/features/workspace/lib/useWorkspaceLinks";
 import type { usePostFiles } from "./postFiles";
 
 export function BoardMarkdown({
+  boardId,
   workspaceId,
   files,
   openMedia,
   className,
   ...props
 }: Pick<ComponentProps<typeof ChatMarkdown>, "children" | "className" | "transformText"> & {
+  boardId?: string;
   workspaceId: string;
   files: ReturnType<typeof usePostFiles>;
   openMedia(index: number): void;
 }) {
+  const routeBoardId = useBoardAddress()?.boardId;
+  const currentBoardId = boardId ?? routeBoardId;
   const workspace = useBoardWorkspace(workspaceId);
   const { resolveFileLink, onFileLinkOpen } = useWorkspaceLinks(workspaceId);
   const renderLink = useCallback(
     (href: string, children: ReactNode) => {
       if (/^(localhost|127\.0\.0\.1|\[::1\]):\d+(?:[/?#]|$)/i.test(href)) href = "http://" + href;
+      const thread = parseBoardThreadLink(href, currentBoardId);
+      if (thread) {
+        return (
+          <BoardThreadChip link={thread} href={href}>
+            {children}
+          </BoardThreadChip>
+        );
+      }
+      if (isBoardThreadHref(href)) return <span>{children}</span>;
       const file = resolveFileLink(href);
       const index = file && files.mediaIndex.get(file.path);
       return file ? (
@@ -61,7 +82,7 @@ export function BoardMarkdown({
         </a>
       );
     },
-    [resolveFileLink, onFileLinkOpen, workspace, files, openMedia]
+    [currentBoardId, resolveFileLink, onFileLinkOpen, workspace, files, openMedia]
   );
   const renderImage = useCallback(
     (src: string, alt: string) => {
@@ -117,6 +138,55 @@ async function openBoardAddress(url: string, workspace: Workspace | undefined) {
     { external: workspace.kind === "cloud" && isMobileViewport() }
   );
   if (to === "browser-tab" || to === "cloud-preview") showWorkspace(workspace.id);
+}
+
+function linkText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(linkText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return linkText(node.props.children);
+  return "";
+}
+
+function includesThreadNumber(label: string, thread: number) {
+  return new RegExp(`(?:^|[^\\d.])${thread}(?![\\d.])`).test(label);
+}
+
+function BoardThreadChip({
+  link,
+  href,
+  children,
+}: {
+  link: BoardThreadLink;
+  href: string;
+  children: ReactNode;
+}) {
+  const rawLabel = linkText(children).trim();
+  const isBareHref = !rawLabel || rawLabel === href.trim();
+  const displayLabel = isBareHref ? `Thread #${link.thread}` : children;
+  const showSeq = !isBareHref && !includesThreadNumber(rawLabel, link.thread);
+  const title = isBareHref
+    ? `Open thread #${link.thread}`
+    : showSeq
+      ? `${rawLabel} · Open thread #${link.thread}`
+      : `Open thread #${link.thread}`;
+  return (
+    <LabelPill asChild>
+      <button
+        type="button"
+        title={title}
+        className="relative align-middle pointer-coarse:after:absolute pointer-coarse:after:-inset-y-2"
+        onClick={() => openBoard(link.boardId, link.thread)}
+      >
+        <MessageSquare aria-hidden />
+        <span>{displayLabel}</span>
+        {showSeq && (
+          <span className="text-text-muted shrink-0 text-xs font-normal! tabular-nums">
+            #{link.thread}
+          </span>
+        )}
+      </button>
+    </LabelPill>
+  );
 }
 
 function BoardFileChip({

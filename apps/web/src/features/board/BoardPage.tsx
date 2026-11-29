@@ -15,6 +15,7 @@ import { BoardFileViewer } from "./BoardFileViewer";
 import { BoardWorkspaceProvider } from "./WorkspaceChip";
 import { BoardHeader } from "./BoardHeader";
 import { BoardComposer } from "./BoardComposer";
+import { CopyThreadLinkButton } from "./CopyThreadLink";
 import { BoardRows, replyCount } from "./BoardMessage";
 import { BoardScroll } from "./BoardScroll";
 import { useBoardChannel, useBoardThread, useBoardSeenScope } from "./queries";
@@ -49,7 +50,6 @@ function ThreadPane({
   const [before, page] = useState<number>();
   const latest = useCallback(() => page(undefined), []);
   const { data, error } = useBoardThread({ boardId: board.id, thread, before });
-  const CloseIcon = mobile ? ArrowLeft : X;
   return (
     <aside
       aria-label="Thread"
@@ -59,18 +59,31 @@ function ThreadPane({
       )}
     >
       <header className="border-border-subtle flex h-11 shrink-0 items-center gap-2 border-b px-4">
+        {mobile && (
+          <button
+            type="button"
+            aria-label="Back to channel"
+            className="hover:bg-control-hover -ml-3 grid size-8 place-items-center rounded-md pointer-coarse:size-11"
+            onClick={() => openBoard(board.id)}
+          >
+            <ArrowLeft size={16} />
+          </button>
+        )}
         <h2 className="text-foreground text-base font-semibold">Thread</h2>
-        <button
-          type="button"
-          aria-label={mobile ? "Back to channel" : "Close thread"}
-          className={cn(
-            "hover:bg-control-hover grid size-8 place-items-center rounded-md pointer-coarse:size-11",
-            mobile ? "order-first -ml-3" : "ml-auto"
+        <span className="text-text-muted text-xs tabular-nums">#{thread}</span>
+        <div className="ml-auto flex items-center gap-1">
+          <CopyThreadLinkButton boardId={board.id} thread={thread} variant="header" />
+          {!mobile && (
+            <button
+              type="button"
+              aria-label="Close thread"
+              className="hover:bg-control-hover grid size-8 place-items-center rounded-md pointer-coarse:size-11"
+              onClick={() => openBoard(board.id)}
+            >
+              <X size={16} />
+            </button>
           )}
-          onClick={() => openBoard(board.id)}
-        >
-          <CloseIcon size={16} />
-        </button>
+        </div>
       </header>
       {data ? (
         <>

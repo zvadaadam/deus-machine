@@ -206,6 +206,56 @@ it("shares tools across coordinator chats and checks ownership and archive at ca
   expect(boardSource(sibling)).toBeUndefined();
 });
 
+it("lets post_to_board start a fresh top-level thread during a board-delivery turn while keeping default reply behavior", async () => {
+  const chat = createChat(db, "w", {});
+  const primary = store.createBoard(chat, "Release").id;
+  const secondary = store.createBoard(chat, "Ops").id;
+  store.savePost(primary, { body: "Kickoff" }, { kind: "bot" });
+  store.savePost(
+    primary,
+    { body: "Split this into a new topic", thread: 1 },
+    { kind: "person", postId: "turn" }
+  );
+
+  // Omitting both thread and new_thread still defaults to replying to the originating thread.
+  await call(chat, "post_to_board", { body: "Default reply in thread" });
+  expect(store.getPost(primary, 3).thread_seq).toBe(1);
+
+  // Explicit new_thread: false preserves the originating thread reply default.
+  await call(chat, "post_to_board", { new_thread: false, body: "Still a reply" });
+  expect(store.getPost(primary, 4).thread_seq).toBe(1);
+
+  // Explicit new_thread: true opens a fresh top-level thread on the originating board (even with multiple boards).
+  await call(chat, "post_to_board", { new_thread: true, body: "Fresh top-level thread" });
+  expect(store.getPost(primary, 5).thread_seq).toBeNull();
+
+  // Explicit new_thread: true also works on another board owned by the workspace.
+  await call(chat, "post_to_board", {
+    board: secondary,
+    new_thread: true,
+    body: "Fresh thread on secondary board",
+  });
+  expect(store.getPost(secondary, 1).thread_seq).toBeNull();
+
+  // Combining new_thread: true with thread is rejected on both delivery and normal turns.
+  await expect(
+    call(chat, "post_to_board", { new_thread: true, thread: 1, body: "Conflicting" })
+  ).rejects.toThrow(/thread or new_thread/);
+  await expect(
+    boardSource(chat)!.call(
+      "post_to_board",
+      { board: primary, new_thread: true, thread: 1, body: "Conflicting outside delivery" },
+      {
+        sessionId: chat,
+        turnId: "other-turn",
+        harness: "claude-code",
+        permissionMode: "bypass_permissions",
+      },
+      new AbortController().signal
+    )
+  ).rejects.toThrow(/thread or new_thread/);
+});
+
 it("reacts to the delivered reply without posting, and keeps each participant’s reaction independent", async () => {
   const first = "s",
     sibling = createChat(db, "w", {});
