@@ -945,22 +945,22 @@
 }
 
 /* Lucide's 24-unit viewBox renders this stroke as 1px at 16px.
- * Keep the default in base so stroke utilities can override illustration weights. */
+ * Keep defaults in @layer base so Tailwind CSS v4 @layer utilities always win. */
 @layer base {
   .lucide {
     stroke-width: 1.5;
   }
-}
 
-/* Apply semantic border color to all elements with border utilities */
-/* Using :where() for zero specificity - easily overridable */
-:where([class~="border"]) {
-  border-color: var(--border);
-}
+  /* Apply semantic border color to all elements with border utilities and form controls.
+   * Must live in @layer base in Tailwind CSS v4 so @layer utilities border-* colors win. */
+  :where([class~="border"]) {
+    border-color: var(--border);
+  }
 
-/* Legacy: Targeted border reset for form elements */
-:where(button, input, textarea, select, summary) {
-  border-color: var(--border);
+  /* Legacy: Targeted border reset for form elements */
+  :where(button, input, textarea, select, summary) {
+    border-color: var(--border);
+  }
 }
 
 /* Keyboard-only focus indicators.

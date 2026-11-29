@@ -29,6 +29,11 @@ import { handle } from "./registry";
 /** A page as large as a transcript is likely to be; older history is asked for with `before`. */
 const DEFAULT_PAGE = 2000;
 const emptyReply = () => ({});
+const steerOutcome = (
+  outcome: Awaited<ReturnType<typeof queue.steerQueuedMessage>>
+): { outcome: api.SteerQueuedOutcome } => ({
+  outcome: outcome === "acknowledged" || outcome === "read" ? "steered" : outcome,
+});
 
 /**
  * The client renews its direct token at 80% of the token's hour (48 minutes).
@@ -122,7 +127,7 @@ export default [
   handle(api.queuedMessage, ({ sessionId, id }) => queue.queuedMessage(sessionId, id)),
   handle(api.steerMessage, (input) => queue.steerMessage(input).then(emptyReply)),
   handle(api.steerQueuedMessage, ({ sessionId, id, turnId }) =>
-    queue.steerQueuedMessage(sessionId, id, turnId, "front").then(emptyReply)
+    queue.steerQueuedMessage(sessionId, id, turnId, "front").then(steerOutcome)
   ),
   handle(api.moveQueuedMessage, ({ sessionId, id, before }) =>
     queue.moveQueuedMessage(sessionId, id, before)

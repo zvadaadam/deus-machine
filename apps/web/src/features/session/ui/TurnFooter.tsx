@@ -54,7 +54,8 @@ export const TurnFooter = memo(function TurnFooter({
   const costLabel =
     cost != null && cost > 0 ? `$${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}` : null;
 
-  if (!copyText && durationMs == null && !tokenLabel && !costLabel && !attribution) return null;
+  if (!copyText && durationMs == null && !workedTime && !tokenLabel && !costLabel && !attribution)
+    return null;
 
   const execution = attribution?.execution;
   const metrics = [
@@ -130,9 +131,13 @@ export const TurnFooter = memo(function TurnFooter({
             <button
               type="button"
               aria-label="View turn details"
-              className="control-interaction hover:bg-foreground/5 hover:text-foreground cursor-pointer rounded-lg px-1.5 py-0.5"
+              title={workedTime ? "View turn details" : undefined}
+              className={cn(
+                "control-interaction hover:bg-foreground/5 hover:text-foreground cursor-pointer rounded-lg px-1.5 py-0.5",
+                workedTime && "font-mono tracking-tight tabular-nums"
+              )}
             >
-              Details
+              {workedTime ?? "Details"}
             </button>
           </PopoverTrigger>
           <PopoverContent

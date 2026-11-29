@@ -1452,7 +1452,7 @@ describe("messages held for a local chat", () => {
           : () => run(api.steerMessage, { ...message("follow-up"), turnId });
       end("A");
       await vi.waitFor(() => expect(wireTurnId()).toBe("B"));
-      await expect(request()).resolves.toEqual({});
+      await expect(request()).resolves.toEqual(source === "row" ? { outcome: "queued" } : {});
       expect(engine.steerTurn).not.toHaveBeenCalled();
       expect((await queue()).items).toMatchObject([
         { text: "Message follow-up", state: "waiting" },
@@ -2601,6 +2601,120 @@ describe("messages held for a local chat", () => {
       ]);
     }
   );
+
+  it("exposes ownTurn and held flags on queuedMessages for board posts, recovered steers, held rows, and normal follow-ups", async () => {
+    db.exec("UPDATE workspaces SET role = 'coordinator'");
+    const board = boardStore.createBoard(sessionId, "Desk").id;
+    await sendInOrder("active", "normal", "recovered");
+    const { seq: postSeq } = await postBoardMessage(board, crypto.randomUUID(), {
+      body: "Board follow-up",
+    });
+    const post = boardStore.getPost(board, postSeq);
+
+    // Before stop: normal row has neither flag; board post has ownTurn: true.
+    expect((await queue()).items).toEqual([
+      { id: "normal", text: "Message normal", images: 0, state: "waiting" },
+      { id: "recovered", text: "Message recovered", images: 0, state: "waiting" },
+      expect.objectContaining({ id: post.id, state: "waiting", ownTurn: true }),
+    ]);
+    expect((await queue()).items[2]).not.toHaveProperty("held");
+
+    // Steer "recovered", then cancel the active turn so it recovers with ownTurn: true and all rows become held: true.
+    await steerRow("recovered");
+    const attempt = lastSteerId();
+    end("active", "cancelled", [attempt]);
+    expect((await queue()).items).toMatchObject([
+      { id: "recovered", state: "waiting", ownTurn: true, held: true },
+      { id: "normal", state: "waiting", held: true },
+      { id: post.id, state: "waiting", ownTurn: true, held: true },
+    ]);
+    expect((await queue()).items[1]).not.toHaveProperty("ownTurn");
+
+    // A fresh person follow-up joins unheld ahead of the held rows.
+    await send("fresh-turn");
+    await send("unheld-followup");
+    const afterFresh = (await queue()).items;
+    expect(afterFresh[0]).toEqual({
+      id: "unheld-followup",
+      text: "Message unheld-followup",
+      images: 0,
+      state: "waiting",
+    });
+    expect(afterFresh[1]).toMatchObject({ id: "recovered", ownTurn: true, held: true });
+  });
+
+  it("returns the exact steerQueuedMessage outcome for steered, own_turn, refused, question, plan, queued, unconfirmed, gone, and sent", async () => {
+    db.exec("UPDATE workspaces SET role = 'coordinator'");
+    const board = boardStore.createBoard(sessionId, "Desk").id;
+    await sendInOrder(
+      "active",
+      "ack-row",
+      "read-row",
+      "refused-row",
+      "card-row",
+      "unconfirmed-row"
+    );
+    const { seq: postSeq } = await postBoardMessage(board, crypto.randomUUID(), {
+      body: "Own turn post",
+    });
+    const post = boardStore.getPost(board, postSeq);
+
+    // Steered (acknowledged)
+    await expect(steerRow("ack-row")).resolves.toEqual({ outcome: "steered" });
+    echo("active", lastSteerId());
+
+    // Steered (read mid-RPC)
+    const pendingRead = pendingSteer();
+    const readCall = steerRow("read-row");
+    echo("active", lastSteerId());
+    pendingRead.resolve({ outcome: "steered", steerId: lastSteerId() });
+    await expect(readCall).resolves.toEqual({ outcome: "steered" });
+
+    // Own-turn board post
+    await expect(steerRow(post.id)).resolves.toEqual({ outcome: "own_turn" });
+
+    // Refused by engine
+    engine.steerTurn.mockResolvedValueOnce({ outcome: "unsupported" });
+    await expect(steerRow("refused-row")).resolves.toEqual({ outcome: "refused" });
+
+    // Open question / plan cards
+    db.prepare("UPDATE sessions SET status = 'needs_response' WHERE id = ?").run(sessionId);
+    await expect(steerRow("card-row")).resolves.toEqual({ outcome: "question" });
+    db.prepare("UPDATE sessions SET status = 'needs_plan_response' WHERE id = ?").run(sessionId);
+    await expect(steerRow("card-row")).resolves.toEqual({ outcome: "plan" });
+    db.prepare("UPDATE sessions SET status = 'working' WHERE id = ?").run(sessionId);
+
+    // Unconfirmed (RPC failure/timeout)
+    engine.steerTurn.mockRejectedValueOnce(new Error("timed out"));
+    await expect(steerRow("unconfirmed-row")).resolves.toEqual({ outcome: "unconfirmed" });
+    echo("active", lastSteerId());
+
+    // Missing row -> gone
+    await expect(steerRow("missing-row")).resolves.toEqual({ outcome: "gone" });
+
+    // Stale/unnamed turn -> queued
+    await expect(
+      run(api.steerQueuedMessage, { sessionId, id: "card-row", turnId: "stale-turn" })
+    ).resolves.toEqual({ outcome: "queued" });
+
+    // Idle chat with an unheld waiting row -> sent immediately
+    await remove(post.id);
+    await remove("refused-row");
+    await remove("card-row");
+    end("active");
+    const wire = pendingStart();
+    const busy = expect(
+      sendMessage({ ...message("transient"), turnId: "transient" })
+    ).rejects.toThrow();
+    await vi.waitFor(() => expect(starts()).toContain("transient"));
+    await send("ready-to-send");
+    wire.reject(busyReply("other"));
+    await busy;
+    await expect(run(api.steerQueuedMessage, { sessionId, id: "ready-to-send" })).resolves.toEqual({
+      outcome: "sent",
+    });
+    expect(starts()).toContain("ready-to-send");
+  });
 
   it.each(["replay gap", "confirmed cancel"] as const)(
     "withdraws a question when a %s settles its turn without a terminal event",
@@ -4427,7 +4541,14 @@ describe("the operator's queue and steer contract", () => {
     expect(await steer()).toEqual({ outcome: "queued" });
     expect(await steer()).toEqual({ outcome: "queued" });
     expect((await queue()).items).toEqual([
-      { id: "given", text: input.message, origin: fromChat, state: "waiting", images: 0 },
+      {
+        id: "given",
+        text: input.message,
+        origin: fromChat,
+        state: "waiting",
+        images: 0,
+        ownTurn: true,
+      },
     ]);
     expect(engine.steerTurn).not.toHaveBeenCalled();
   });
@@ -6120,7 +6241,7 @@ describe("continuing a chat after a usage limit", () => {
       expect(await queue()).toEqual({
         paused: reason,
         ...(reason === "stopped" && { stoppedBy: fromPerson }),
-        items: [{ id: "B", text: "Message B", images: 0, state: "waiting" }],
+        items: [{ id: "B", text: "Message B", images: 0, state: "waiting", held: true }],
       });
       expect(await run(api.session, { sessionId })).toMatchObject({
         error_message: "Provider refused this turn",

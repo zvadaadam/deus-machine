@@ -93,6 +93,8 @@ export type QueuedMessages = {
     images: number;
     state: "sending" | "steering" | "waiting";
     origin?: Origin;
+    ownTurn?: true;
+    held?: true;
   }[];
 };
 
@@ -123,10 +125,21 @@ export const steerMessage = write({
   output: out<Record<string, never>>(),
 });
 
+export type SteerQueuedOutcome =
+  | "steered"
+  | "sent"
+  | "queued"
+  | "own_turn"
+  | "refused"
+  | "question"
+  | "plan"
+  | "gone"
+  | "unconfirmed";
+
 export const steerQueuedMessage = write({
   name: "steerQueuedMessage",
   input: queuedMessageId.extend(steerTarget),
-  output: out<Record<string, never>>(),
+  output: out<{ outcome: SteerQueuedOutcome }>(),
 });
 
 /** Move a waiting row before another waiting row, or to the end with `before: null`. */

@@ -238,13 +238,15 @@ export function queuedMessages(sessionId: string): api.QueuedMessages {
     paused: hold?.reason ?? (fenced ? "failed" : null),
     ...(hold?.reason === "stopped" && hold.by && { stoppedBy: hold.by }),
     ...(hold?.reason === "limit" && { limit: hold.limit }),
-    items: q.items.map(({ message, text, images, state, origin, reason }) => ({
+    items: q.items.map(({ message, text, images, state, origin, reason, ownTurn, held }) => ({
       id: message.turnId,
       text,
       images,
       state,
       ...(reason && { reason }),
       ...(origin && { origin }),
+      ...(ownTurn && { ownTurn: true }),
+      ...(held && { held: true }),
     })),
   };
 }

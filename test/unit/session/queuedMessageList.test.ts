@@ -14,11 +14,12 @@ import {
   sessionComposerActions,
 } from "@/features/session/store/sessionComposerStore";
 
-const { button, call, subscribe, error, presence, sortable } = vi.hoisted(() => ({
+const { button, call, subscribe, error, info, presence, sortable } = vi.hoisted(() => ({
   button: vi.fn(),
   call: vi.fn(),
   subscribe: vi.fn(),
   error: vi.fn(),
+  info: vi.fn(),
   presence: vi.fn(() => true),
   sortable: vi.fn(),
 }));
@@ -38,7 +39,7 @@ vi.mock("@dnd-kit/sortable", async (original) => {
 });
 vi.mock("@/platform/ws", () => ({ call }));
 vi.mock("@/shared/hooks/useQuerySubscription", () => ({ useQuerySubscription: subscribe }));
-vi.mock("sonner", () => ({ toast: { error } }));
+vi.mock("sonner", () => ({ toast: { error, info } }));
 vi.mock("@/components/ui/button", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/components/ui/button")>();
   return {
@@ -88,6 +89,7 @@ function render(data: QueuedMessages, canSteer = true) {
 }
 
 function click(label: string, detail = 1) {
+  vi.stubGlobal("window", { clearTimeout });
   const props = button.mock.calls.find(([p]) => (p["aria-label"] ?? p.children) === label)![0];
   return props.onClick({ detail });
 }
@@ -292,7 +294,7 @@ it("a double click sends the row to the displayed turn once and leaves the host'
   vi.stubGlobal("window", { clearTimeout });
   const data = { paused: null, items: [item] };
   render(data);
-  call.mockResolvedValueOnce({ outcome: "queued" });
+  call.mockResolvedValueOnce({ outcome: "steered" });
   await click("Send to current turn");
   await click("Send to current turn", 2);
   call.mockResolvedValueOnce({ removed: true });
@@ -304,4 +306,120 @@ it("a double click sends the row to the displayed turn once and leaves the host'
   expect(composerStore(client).getState().pendingContent[sessionId]).toBeUndefined();
   expect(client.getQueryData(queryKey)).toEqual(data);
   expect(error).not.toHaveBeenCalled();
+  expect(info).not.toHaveBeenCalled();
+});
+
+it("uses a refined secondary push button instead of a primary CTA circle", () => {
+  const html = render({ paused: null, items: [item, { ...item, id: "second" }] });
+  const steerButton = /<button[^>]*aria-label="Send to current turn"[^>]*>.*?<\/button>/s;
+  const markup = html.match(steerButton)?.[0] ?? "";
+  expect(markup).not.toBe("");
+  expect(markup).not.toContain("bg-button-primary");
+  expect(markup).not.toContain("text-button-primary-foreground");
+  expect(markup).toContain("bg-control-surface");
+  expect(markup).toContain("ring-border-strong");
+  // Rows must not carry the bare `border` class token (unlayered global.css paints a box stroke).
+  const rowClasses = [...html.matchAll(/data-queued-row=""[\s\S]*?<div class="([^"]*)"/g)].map(
+    (m) => m[1]
+  );
+  expect(rowClasses.length).toBeGreaterThan(0);
+  for (const cls of rowClasses) expect(cls.split(/\s+/)).not.toContain("border");
+  expect(html).toContain("border-border-subtle border-t");
+});
+
+it.each([
+  ["steered", null],
+  ["sent", null],
+  ["gone", null],
+  ["question", "Answer the open question first"],
+  ["plan", "Respond to the open plan first"],
+  ["refused", "Couldn't steer the current turn — moved to front to send next"],
+  ["queued", "Couldn't steer the current turn — moved to front to send next"],
+  ["unconfirmed", "Sent — waiting for confirmation"],
+  ["own_turn", "Runs next in its own turn"],
+] as const)("surfaces honest feedback for %s steer outcome", async (outcome, message) => {
+  render({ paused: null, items: [item] });
+  call.mockResolvedValueOnce({ outcome });
+  await click("Send to current turn");
+  expect(call).toHaveBeenCalledExactlyOnceWith(api.steerQueuedMessage, {
+    sessionId,
+    id: item.id,
+    turnId: "turn-on-screen",
+  });
+  expect(info.mock.calls).toEqual(message ? [[message]] : []);
+  expect(error).not.toHaveBeenCalled();
+});
+
+it("prevents concurrent steer clicks while a steer request is in flight", async () => {
+  const pending = Promise.withResolvers<{ outcome: "steered" }>();
+  call.mockReturnValueOnce(pending.promise);
+  render({ paused: null, items: [item] });
+  const first = click("Send to current turn");
+  const second = click("Send to current turn");
+  expect(call).toHaveBeenCalledOnce();
+  pending.resolve({ outcome: "steered" });
+  await Promise.all([first, second]);
+  call.mockResolvedValueOnce({ outcome: "steered" });
+  await click("Send to current turn");
+  expect(call).toHaveBeenCalledTimes(2);
+});
+
+it("renders Next on the first ownTurn row and Move to front on later ownTurn rows", async () => {
+  const post1 = {
+    id: "post-1",
+    text: "Board post 1",
+    images: 0,
+    state: "waiting",
+    ownTurn: true,
+  } as const;
+  const post2 = {
+    id: "post-2",
+    text: "Board post 2",
+    images: 0,
+    state: "waiting",
+    ownTurn: true,
+  } as const;
+  const html = render({
+    paused: null,
+    items: [{ id: "active", text: "Starting", images: 0, state: "sending" }, post1, post2],
+  });
+  expect(html).not.toContain('aria-label="Send to current turn"');
+  expect(html).toContain(">Next<");
+  expect(html).toContain('aria-label="Move to front"');
+  expect(button.mock.calls.map(([p]) => p["aria-label"] ?? p.children)).toEqual([
+    "Reorder queued message 1",
+    "Edit queued message",
+    "Remove queued message",
+    "Reorder queued message 2",
+    "Edit queued message",
+    "Remove queued message",
+    "Move to front",
+  ]);
+
+  const move = Promise.withResolvers<{ moved: boolean }>();
+  call.mockReturnValueOnce(move.promise);
+  const firstClick = click("Move to front");
+  const duplicateClick = click("Move to front");
+  expect(call).toHaveBeenCalledExactlyOnceWith(api.moveQueuedMessage, {
+    sessionId,
+    id: post2.id,
+    before: post1.id,
+  });
+  move.resolve({ moved: true });
+  await Promise.all([firstClick, duplicateClick]);
+  expect(error).not.toHaveBeenCalled();
+});
+
+it("omits steer and ownTurn controls on held waiting rows even when canSteer is true", () => {
+  const html = render({
+    paused: "stopped",
+    items: [
+      { ...item, id: "held-normal", held: true },
+      { ...item, id: "held-board", ownTurn: true, held: true },
+    ],
+  });
+  expect(html).not.toContain('aria-label="Send to current turn"');
+  expect(html).not.toContain('aria-label="Move to front"');
+  expect(html).not.toContain(">Next<");
+  expect(html).toContain(">Resume<");
 });

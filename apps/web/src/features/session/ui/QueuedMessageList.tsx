@@ -8,10 +8,11 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { AnimatePresence, useIsPresent } from "framer-motion";
-import { ArrowUp, GripVertical, Image, Pencil, X } from "lucide-react";
+import { ArrowUp, ArrowUpToLine, GripVertical, Image, Loader2, Pencil, X } from "lucide-react";
 import { toast } from "sonner";
+import { match } from "ts-pattern";
 import { api } from "@shared/api";
-import type { QueuedMessages } from "@shared/api/sessions";
+import type { QueuedMessages, SteerQueuedOutcome } from "@shared/api/sessions";
 import { getErrorMessage } from "@shared/lib/errors";
 import { Button } from "@/components/ui/button";
 import { Collapse } from "@/components/ui/collapse";
@@ -32,6 +33,19 @@ const duration = tempo.moderate.duration * 1000;
 
 function showError(error: unknown) {
   toast.error(getErrorMessage(error));
+}
+
+function showSteerOutcome(outcome: SteerQueuedOutcome) {
+  match(outcome)
+    .with("steered", "sent", "gone", () => {})
+    .with("question", () => toast.info("Answer the open question first"))
+    .with("plan", () => toast.info("Respond to the open plan first"))
+    .with("refused", "queued", () =>
+      toast.info("Couldn't steer the current turn — moved to front to send next")
+    )
+    .with("unconfirmed", () => toast.info("Sent — waiting for confirmation"))
+    .with("own_turn", () => toast.info("Runs next in its own turn"))
+    .exhaustive();
 }
 
 function ImageCount({ count, besideText }: { count: number; besideText: boolean }) {
@@ -58,17 +72,28 @@ interface QueueControls {
 }
 
 function QueuedRow({
-  row: { id, text, images, state, origin, reason },
+  row: { id, text, images, state, origin, reason, ownTurn, held },
+  isFirst,
+  isFirstUnheld,
   moving,
+  onMoveToFront,
   sessionId,
   turnId,
   canSteer,
   editDisabled,
   onEdit,
-}: QueueControls & { row: Row; moving: boolean }) {
+}: QueueControls & {
+  row: Row;
+  isFirst: boolean;
+  isFirstUnheld: boolean;
+  moving: boolean;
+  onMoveToFront: (id: string) => Promise<void> | undefined;
+}) {
   const waiting = state === "waiting";
   const present = useIsPresent();
   const sortable = waiting && present;
+  const [steering, setSteering] = useState(false);
+  const steeringRef = useRef(false);
   const {
     attributes,
     listeners,
@@ -83,6 +108,25 @@ function QueuedRow({
     disabled: { draggable: !sortable || moving, droppable: !sortable },
     transition: { duration, easing: "var(--ease-move)" },
   });
+
+  function handleSteer(e: { detail?: number }) {
+    if ((e.detail ?? 1) > 1 || steeringRef.current) return;
+    steeringRef.current = true;
+    setSteering(true);
+    return call(api.steerQueuedMessage, { sessionId, id, turnId })
+      .then(({ outcome }) => showSteerOutcome(outcome))
+      .catch(showError)
+      .finally(() => {
+        steeringRef.current = false;
+        setSteering(false);
+      });
+  }
+
+  function handleMoveToFront(e: { detail?: number }) {
+    if ((e.detail ?? 1) > 1 || moving) return;
+    return onMoveToFront(id);
+  }
+
   return (
     <div
       ref={setNodeRef}
@@ -92,14 +136,18 @@ function QueuedRow({
         transform: CSS.Translate.toString(waiting && transform ? { ...transform, x: 0 } : null),
         transition,
       }}
-      className={cn("relative", isDragging && "z-10")}
+      className={cn(
+        "relative",
+        !isFirst && "border-border-subtle border-t",
+        isDragging && "z-10 border-t-transparent"
+      )}
     >
       <Collapse>
         <div
           className={cn(
-            "text-text-secondary hover:bg-control-hover my-0.5 flex h-8 items-center gap-1 rounded-lg border border-transparent px-0.5 text-sm pointer-coarse:h-12",
+            "text-text-secondary hover:bg-control-hover my-0.5 flex h-8 items-center gap-1 rounded-lg px-0.5 text-sm pointer-coarse:h-12",
             (origin || reason) && "h-auto min-h-12 py-1 pointer-coarse:min-h-18",
-            isDragging && "bg-control-surface border-border-strong shadow-sm"
+            isDragging && "bg-control-surface ring-border-strong shadow-sm ring-1"
           )}
         >
           <div className="w-7 shrink-0 pointer-coarse:w-11">
@@ -137,12 +185,7 @@ function QueuedRow({
             {reason && <span className="text-warning col-span-full text-xs">{reason}</span>}
             {images > 0 && <ImageCount count={images} besideText={Boolean(text)} />}
           </div>
-          <div
-            className={cn(
-              "flex shrink-0 items-center justify-end",
-              waiting && "w-21 pointer-coarse:w-33"
-            )}
-          >
+          <div className="flex shrink-0 items-center justify-end">
             {waiting ? (
               <>
                 <Button
@@ -164,30 +207,61 @@ function QueuedRow({
                 >
                   <X className="size-3.5" />
                 </Button>
-                <div className="grid w-7 place-items-center pointer-coarse:w-11">
-                  {canSteer && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          className="rounded-full"
-                          aria-label="Send to current turn"
-                          onClick={(e) => {
-                            if (e.detail > 1) return;
-                            call(api.steerQueuedMessage, { sessionId, id, turnId }).catch(
-                              showError
-                            );
-                          }}
-                        >
-                          <span className="bg-button-primary text-button-primary-foreground grid size-6 place-items-center rounded-full">
-                            <ArrowUp className="size-4" />
-                          </span>
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>Send to current turn</TooltipContent>
-                    </Tooltip>
-                  )}
+                <div className="grid w-8 place-items-center pointer-coarse:w-11">
+                  {!held &&
+                    (ownTurn ? (
+                      isFirstUnheld ? (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span className="text-text-tertiary text-2xs cursor-default font-medium select-none">
+                              Next
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent>Queued next — runs in its own turn</TooltipContent>
+                        </Tooltip>
+                      ) : (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              className="text-text-tertiary hover:text-text-primary rounded-full"
+                              aria-label="Move to front"
+                              disabled={moving}
+                              onClick={handleMoveToFront}
+                            >
+                              <ArrowUpToLine className="size-3.5" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>Move to front — runs next in its own turn</TooltipContent>
+                        </Tooltip>
+                      )
+                    ) : (
+                      canSteer && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              className="group rounded-full hover:bg-transparent active:bg-transparent"
+                              aria-label="Send to current turn"
+                              aria-busy={steering || undefined}
+                              disabled={steering}
+                              onClick={handleSteer}
+                            >
+                              <span className="bg-control-surface ring-border-strong text-text-primary group-hover:bg-control-surface-hover group-active:bg-control-surface-pressed grid size-6 place-items-center rounded-full ring-1 transition-colors ring-inset">
+                                {steering ? (
+                                  <Loader2 className="size-3.5 animate-spin" />
+                                ) : (
+                                  <ArrowUp className="size-3.5" />
+                                )}
+                              </span>
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>Send to current turn</TooltipContent>
+                        </Tooltip>
+                      )
+                    ))}
                 </div>
               </>
             ) : (
@@ -218,9 +292,11 @@ export function QueuedMessageList(controls: QueueControls) {
   const { sessionId } = controls;
   const { data } = useQueuedMessages(sessionId);
   const [pending, setPending] = useState<Move | null>(null);
+  const movingRef = useRef(false);
   const settling = useRef<Animation>();
   const rows = previewMove(data?.items ?? [], pending);
   const waiting = rows.filter((row) => row.state === "waiting").map((row) => row.id);
+  const firstUnheldWaitingId = rows.find((row) => row.state === "waiting" && !row.held)?.id;
   const sensors = useReorderSensors();
   const resetsAt = data?.limit?.resetsAt;
   const until = resetsAt !== undefined && !hasLimitReset(resetsAt) ? limitTime(resetsAt) : null;
@@ -230,8 +306,24 @@ export function QueuedMessageList(controls: QueueControls) {
     limit: until ? `Queue paused until ${until}.` : "Queue paused. A usage limit was reached.",
   };
 
+  function commitMove(move: Move): Promise<void> {
+    movingRef.current = true;
+    setPending(move);
+    return call(api.moveQueuedMessage, { sessionId, ...move })
+      .then(() => undefined, showError)
+      .finally(() => {
+        movingRef.current = false;
+        setPending(null);
+      });
+  }
+
+  function moveToFront(id: string) {
+    if (movingRef.current || !firstUnheldWaitingId || firstUnheldWaitingId === id) return;
+    return commitMove({ id, before: firstUnheldWaitingId });
+  }
+
   function drop({ active, over, activatorEvent }: DragEndEvent) {
-    if (!over || over.id === active.id || pending) return;
+    if (!over || over.id === active.id || movingRef.current) return;
     const id = String(active.id);
     const from = waiting.indexOf(id);
     const to = waiting.indexOf(String(over.id));
@@ -259,10 +351,7 @@ export function QueuedMessageList(controls: QueueControls) {
         );
       });
     }
-    setPending(move);
-    void call(api.moveQueuedMessage, { sessionId, ...move })
-      .catch(showError)
-      .finally(() => setPending(null));
+    void commitMove(move);
   }
 
   const position = (id: string | number) => waiting.indexOf(String(id)) + 1;
@@ -286,25 +375,35 @@ export function QueuedMessageList(controls: QueueControls) {
         }}
       >
         <SortableContext items={waiting} strategy={verticalListSortingStrategy}>
-          <AnimatePresence initial={false}>
-            {rows.length > 0 && data?.paused && (
-              <Collapse key="paused" className="bg-control-surface sticky top-0 z-10 rounded-lg">
-                <div className="text-text-secondary flex min-h-8 items-center justify-between gap-2 px-2 text-xs">
-                  <span role="status">{pause[data.paused]}</span>
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    onClick={() => call(api.resumeQueuedMessages, { sessionId }).catch(showError)}
-                  >
-                    Resume
-                  </Button>
-                </div>
-              </Collapse>
-            )}
-            {rows.map((row) => (
-              <QueuedRow key={row.id} row={row} moving={!!pending} {...controls} />
-            ))}
-          </AnimatePresence>
+          <div className={cn(rows.length > 0 && "pt-1.5 pb-1")}>
+            <AnimatePresence initial={false}>
+              {rows.length > 0 && data?.paused && (
+                <Collapse key="paused" className="bg-control-surface sticky top-0 z-10 rounded-lg">
+                  <div className="text-text-secondary flex min-h-8 items-center justify-between gap-2 px-2 text-xs">
+                    <span role="status">{pause[data.paused]}</span>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => call(api.resumeQueuedMessages, { sessionId }).catch(showError)}
+                    >
+                      Resume
+                    </Button>
+                  </div>
+                </Collapse>
+              )}
+              {rows.map((row, rowIndex) => (
+                <QueuedRow
+                  key={row.id}
+                  row={row}
+                  isFirst={rowIndex === 0}
+                  isFirstUnheld={row.id === firstUnheldWaitingId}
+                  moving={!!pending}
+                  onMoveToFront={moveToFront}
+                  {...controls}
+                />
+              ))}
+            </AnimatePresence>
+          </div>
         </SortableContext>
       </DndContext>
     </QueueTray>
