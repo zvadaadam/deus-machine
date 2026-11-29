@@ -682,8 +682,12 @@
   --user-bubble: color-mix(in oklch, var(--primary) 16%, #f5f0f2);
   --user-bubble-top: color-mix(in oklch, var(--primary) 11%, #fdf9fb);
   --user-bubble-border: color-mix(in oklch, var(--primary) 18%, transparent);
-  --user-bubble-highlight: rgb(255 255 255 / 0.55);
-  --user-bubble-shadow: color-mix(in oklch, var(--primary) 10%, rgb(0 0 0 / 0.05));
+  --user-bubble-highlight: color-mix(in oklch, var(--color-white) 55%, transparent);
+  --user-bubble-shadow: color-mix(
+    in oklch,
+    var(--primary) 10%,
+    color-mix(in oklch, var(--color-black) 5%, transparent)
+  );
   --agent-bubble: #efefed;
   --destructive-surface: var(--destructive);
   --destructive-tint: color-mix(in oklch, var(--destructive) 10%, transparent);
@@ -873,9 +877,13 @@
   --user-bubble: color-mix(in oklch, var(--primary) 14%, #1a181a);
   --user-bubble-top: color-mix(in oklch, var(--primary) 21%, #262225);
   --user-bubble-border: color-mix(in oklch, var(--primary) 20%, transparent);
-  --user-bubble-highlight: color-mix(in oklch, var(--primary) 26%, rgb(255 255 255 / 0.09));
-  --user-bubble-shadow: rgb(0 0 0 / 0.32);
-  --agent-bubble: #131313;
+  --user-bubble-highlight: color-mix(
+    in oklch,
+    var(--primary) 26%,
+    color-mix(in oklch, var(--color-white) 9%, transparent)
+  );
+  --user-bubble-shadow: color-mix(in oklch, var(--color-black) 32%, transparent);
+  --agent-bubble: color-mix(in oklch, var(--foreground) 3.5%, transparent);
   --destructive-surface: color-mix(in oklch, var(--destructive) 60%, transparent);
   --destructive-tint: color-mix(in oklch, var(--destructive) 20%, transparent);
   --button-primary: #ffffff;
