@@ -222,7 +222,12 @@ it("falls back to the remaining tab when the saved active chat was deleted", () 
 it("publishes the restored chat once when React replays its tab update", () => {
   workspaceLayoutActions.setChatTabState("w", ["a", "b"], "a");
   act(() => root.render(createElement(Tabs)));
-  readList(["a", "b"]);
+  act(() =>
+    useList.setState({
+      data: [chat("a"), { ...chat("b"), message_count: 0 }],
+      dataUpdatedAt: Date.now(),
+    })
+  );
   act(() => view.handleTabClose("tab-a"));
   const [closed] = view.closedTabs;
   const published: (string | null)[] = [];
@@ -232,14 +237,14 @@ it("publishes the restored chat once when React replays its tab update", () => {
 
   act(() => {
     // The pending list update makes React apply the restore again after the click commits.
-    startTransition(() => view.handleTabReorder([...view.tabs]));
+    startTransition(() => view.markChatTabStarted("tab-b"));
     flushSync(() => view.handleTabRestore(closed));
   });
   stop();
 
   expect(published).toEqual(["a"]);
   expect(useWorkspaceLayoutStore.getState().layouts.w.chatTabSessionIds).toEqual(["b", "a"]);
-  act(() => view.handleTabReorder([...view.tabs].reverse()));
+  act(() => view.handleTabReorder("tab-a", "tab-b"));
   expect(useWorkspaceLayoutStore.getState().layouts.w.chatTabSessionIds).toEqual(["a", "b"]);
 });
 
@@ -493,7 +498,7 @@ it.each(["close", "reorder"])("keeps a live rename batched with a tab %s", (acti
     useEffect(() => {
       if (sessions?.[0].title !== "Reviewed") return;
       if (action === "close") view.handleTabClose("tab-b");
-      else view.handleTabReorder([...view.tabs].reverse());
+      else view.handleTabReorder("tab-b", "tab-a");
     }, [sessions]);
     return createElement(Tabs);
   }
@@ -557,4 +562,87 @@ it("counts a bound chat with a missing echo when numbering reopened and arriving
   act(() => useList.setState({ data: [chat("a"), bound("b"), chat("c"), bound("d")] }));
   expect(view.tabs[3].hasStarted).toBe(true);
   expect(chatTabLabel(view.tabs[3])).toBe("Claude Code #4");
+});
+
+it.each(["close", "reorder"] as const)(
+  "keeps a concurrently arriving session and harness update when batched with a tab %s",
+  (action) => {
+    function Workspace() {
+      const sessions = useList((state) => state.data);
+      // Child reconciliation runs first; the user's tab action joins the same batch with stale closure tabs.
+      useEffect(() => {
+        if (!sessions?.some((s) => s.id === "c")) return;
+        if (action === "close") view.handleTabClose("tab-b");
+        else view.handleTabReorder("tab-b", "tab-a");
+      }, [sessions]);
+      return createElement(Tabs);
+    }
+    const ids = ["a", "b"];
+    workspaceLayoutActions.setChatTabState("w", ids, "a", ids);
+    useList.setState({ data: [{ ...chat("a"), message_count: 0 }, chat("b")] });
+    act(() => root.render(createElement(Workspace)));
+    expect(view.tabs.map((tab) => tab.id)).toEqual(["tab-a", "tab-b"]);
+
+    act(() =>
+      useList.setState({
+        data: [
+          { ...chat("a"), agent_harness: "codex-app-server", message_count: 1 },
+          chat("b"),
+          chat("c"),
+        ],
+      })
+    );
+
+    expect(view.tabs.map((tab) => tab.id)).toEqual(
+      action === "close" ? ["tab-a", "tab-c"] : ["tab-b", "tab-a", "tab-c"]
+    );
+    const tabA = view.tabs.find((tab) => tab.id === "tab-a");
+    expect(tabA).toMatchObject({ agentHarness: "codex-app-server", hasStarted: true });
+  }
+);
+
+it("applies two batched tab closes without resurrecting the first or stranding activeTabId", () => {
+  workspaceLayoutActions.setChatTabState("w", ["a", "b", "c"], "c", ["a", "b", "c"]);
+  act(() => root.render(createElement(Tabs)));
+  readList(["a", "b", "c"]);
+  expect(view.activeTabId).toBe("tab-c");
+
+  act(() => {
+    view.handleTabClose("tab-b");
+    view.handleTabClose("tab-c");
+  });
+
+  expect(view.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
+  expect(view.activeTabId).toBe("tab-a");
+  expect(view.activeTab?.id).toBe("tab-a");
+});
+
+it("refuses to empty tabs when closing concurrently with the last other tab being deleted", () => {
+  function Workspace() {
+    const sessions = useList((state) => state.data);
+    useEffect(() => {
+      if (sessions?.length === 1) view.handleTabClose("tab-a");
+    }, [sessions]);
+    return createElement(Tabs);
+  }
+  workspaceLayoutActions.setChatTabState("w", ["a", "b"], "a", ["a", "b"]);
+  useList.setState({ data: [chat("a"), chat("b")] });
+  act(() => root.render(createElement(Workspace)));
+
+  act(() => useList.setState({ data: [chat("a")] }));
+
+  expect(view.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
+  expect(view.activeTabId).toBe("tab-a");
+  expect(view.activeTab?.id).toBe("tab-a");
+});
+
+it("ignores a reorder naming a tab that no longer exists", () => {
+  workspaceLayoutActions.setChatTabState("w", ["a", "b"], "a", ["a", "b"]);
+  act(() => root.render(createElement(Tabs)));
+  readList(["a", "b"]);
+  const before = view.tabs;
+
+  act(() => view.handleTabReorder("tab-missing", "tab-a"));
+
+  expect(view.tabs).toBe(before);
 });

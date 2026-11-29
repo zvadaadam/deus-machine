@@ -72,9 +72,57 @@ it("a delivered board post renders its Markdown in the person's bubble", () => {
   const html = bubble(
     "From #release · thread 1 “Ready”\n\nThe notes are ready.\n[release-notes.md](.context/report.md)"
   );
-  expect(html).toContain('href=".context/report.md"');
+  expect(html).toMatch(/<button\b[^>]*type="button"[^>]*title="Open \.context\/report\.md"/);
+  expect(html).toContain("release-notes.md");
+  expect(html).not.toContain("<a ");
+  expect(html).not.toContain('href=".context/report.md"');
   expect(html).not.toContain("[release-notes.md]");
   expect(html).toContain("The notes are ready.<br/>");
+});
+
+it("renders resolved chat file links as buttons and keeps external URLs as anchors", () => {
+  const html = renderToStaticMarkup(
+    createElement(SessionProvider, {
+      sessionId: "chat",
+      sessionStatus: "idle",
+      workspaceId: "worker",
+      subagentMessages: new Map(),
+      children: createElement(TextBlock, {
+        block:
+          "Check [index.ts](src/index.ts), [preview.html](preview.html), and [Docs](https://example.com/docs).",
+      }),
+    })
+  );
+  expect(html).toMatch(/<button\b[^>]*type="button"[^>]*title="Open src\/index\.ts"[^>]*>/);
+  expect(html).toMatch(/<button\b[^>]*type="button"[^>]*title="Open preview preview\.html"[^>]*>/);
+  expect(html).not.toContain('href="src/index.ts"');
+  expect(html).not.toContain('href="preview.html"');
+  expect(html).toMatch(/<a\b[^>]*href="https:\/\/example\.com\/docs"[^>]*>/);
+});
+
+it("MarkdownRenderer file link buttons invoke onFileLinkOpen and keep disabled links non-interactive", () => {
+  const onFileLinkOpen = vi.fn();
+  const disabledHtml = renderToStaticMarkup(
+    createElement(MarkdownRenderer, {
+      children: "[missing.ts](src/missing.ts)",
+      resolveFileLink: () => ({ path: "src/missing.ts", disabled: true, title: "File not found" }),
+      onFileLinkOpen,
+    })
+  );
+  expect(disabledHtml).toMatch(/<span\b[^>]*title="File not found"[^>]*aria-disabled="true"/);
+  expect(disabledHtml).not.toContain("<a ");
+  expect(disabledHtml).not.toContain("<button ");
+
+  const unnamedHtml = renderToStaticMarkup(
+    createElement(MarkdownRenderer, {
+      children: "[](src/index.ts)",
+      resolveFileLink: () => ({ path: "src/index.ts", target: "file", title: "Open src/index.ts" }),
+      onFileLinkOpen,
+    })
+  );
+  expect(unnamedHtml).toMatch(
+    /<button\b[^>]*type="button"[^>]*title="Open src\/index\.ts"[^>]*aria-label="Open src\/index\.ts"/
+  );
 });
 
 it("the person's own typed message stays plain text", () => {

@@ -235,17 +235,24 @@ describe("sending from the composer", () => {
         const key = controls.input.mock.lastCall![0].onKeyDown;
         const enter = { key: "Enter", nativeEvent: {}, preventDefault: vi.fn() };
         const modified = { ...enter, metaKey: mac, ctrlKey: !mac, preventDefault: vi.fn() };
+        const webkitImeCommit = {
+          key: "Enter",
+          nativeEvent: { isComposing: false, keyCode: 229 },
+          preventDefault: vi.fn(),
+        };
         key(enter);
         key(modified);
         key({ ...enter, shiftKey: true });
         key({ ...enter, metaKey: !mac, ctrlKey: mac });
         key({ ...enter, metaKey: mac, ctrlKey: !mac, altKey: true });
         key({ ...enter, nativeEvent: { isComposing: true } });
+        key(webkitImeCommit);
         const calls = [["Follow up", undefined]];
         if (chord !== "native") calls.push(["Follow up", chord === "steer" ? "steer" : undefined]);
         expect(send.mock.calls).toEqual(calls);
         expect(enter.preventDefault).toHaveBeenCalledOnce();
         expect(modified.preventDefault).toHaveBeenCalledTimes(chord === "native" ? 0 : 1);
+        expect(webkitImeCommit.preventDefault).not.toHaveBeenCalled();
       }
     }
   );
@@ -591,6 +598,20 @@ describe("the /plan action", () => {
       expect(state().planModeEnabled).toBe(mode === "plan");
     }
   );
+
+  it("ignores IME-committing Enter (including WebKit keyCode 229) while a slash popover is open", () => {
+    const send = vi.fn();
+    setDraft("/pl");
+    renderInput({ sessionId, initialModel: model, workspaceKind: "worktree", onSend: send });
+    const onKeyDown = controls.input.mock.lastCall![0].onKeyDown;
+    for (const nativeEvent of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
+      const preventDefault = vi.fn();
+      onKeyDown({ key: "Enter", nativeEvent, preventDefault });
+      expect(preventDefault).not.toHaveBeenCalled();
+    }
+    expect(state()).toMatchObject({ draft: "/pl", planModeEnabled: false });
+    expect(send).not.toHaveBeenCalled();
+  });
 
   it("stages the remaining text and its Plan setting for first-message delivery", () => {
     setDraft("/plan Review the layout");

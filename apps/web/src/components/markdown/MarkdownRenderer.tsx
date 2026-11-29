@@ -250,14 +250,16 @@ export function MarkdownRenderer({
           );
         }
 
+        const fileLinkTitle = fileLink.title ?? `Open ${fileLink.path}`;
         return (
-          <a
-            href={fileLink.path}
+          <button
+            type="button"
             className={cn(
-              "text-primary inline-flex max-w-full items-baseline gap-1 rounded-sm border-0 bg-transparent p-0 text-left font-medium underline underline-offset-2",
+              "text-primary decoration-primary/40 hover:decoration-primary inline-flex max-w-full cursor-pointer items-baseline gap-1 rounded-sm border-0 bg-transparent p-0 text-left font-medium underline underline-offset-2",
               "hover:text-primary/80 focus-visible:ring-ring/60 focus-visible:ring-2 focus-visible:outline-none"
             )}
-            title={fileLink.title ?? `Open ${fileLink.path}`}
+            title={fileLinkTitle}
+            aria-label={label.trim() ? undefined : fileLinkTitle}
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
@@ -266,7 +268,7 @@ export function MarkdownRenderer({
           >
             <span className="truncate">{children}</span>
             <MarkdownLinkIcon target={fileLink.target ?? "file"} />
-          </a>
+          </button>
         );
       },
     };
@@ -303,9 +305,9 @@ function shouldHandleMarkdownHref(href: string): boolean {
 
 function MarkdownLinkIcon({ target }: { target: MarkdownFileLink["target"] }) {
   const className = "relative top-0.5 h-3 w-3 shrink-0";
-  if (target === "browser") return <Globe className={className} />;
-  if (target === "file") return <FileText className={className} />;
-  return <ArrowUpRight className={className} />;
+  if (target === "browser") return <Globe aria-hidden="true" className={className} />;
+  if (target === "file") return <FileText aria-hidden="true" className={className} />;
+  return <ArrowUpRight aria-hidden="true" className={className} />;
 }
 
 function getLinkLabel(children: unknown): string {

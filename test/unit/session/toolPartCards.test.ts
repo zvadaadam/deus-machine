@@ -8,8 +8,10 @@ import { toolRegistry } from "@/features/session/ui/tools/ToolRegistry";
 import {
   BashToolRenderer,
   DefaultToolRenderer,
+  ReadToolRenderer,
   WriteToolRenderer,
 } from "@/features/session/ui/tools/renderers";
+import { normalizeReadResult } from "@/features/session/ui/tools/utils/normalizeReadResult";
 
 function part(overrides: Partial<ToolPart>): ToolPart {
   return {
@@ -267,6 +269,47 @@ describe("a card's line counts", () => {
     expect(computeDiffStats("a\nb\n", "a\nb\nc\n")).toEqual({ added: 1, removed: 0 });
     expect(computeDiffStats("a\n", "a\n\n")).toEqual({ added: 1, removed: 0 });
   });
+
+  it.each([
+    ["", "", 0, null],
+    ["hello", "hello", 1, " • 1 line"],
+    ["hello\n", "hello", 1, " • 1 line"],
+    ["hello\r\n", "hello", 1, " • 1 line"],
+    ["only\r", "only", 1, " • 1 line"],
+    ["a\nb\nc\n", "a\nb\nc", 3, " • 3 lines"],
+    ["a\r\nb\r\nc\r\n", "a\nb\nc", 3, " • 3 lines"],
+    ["a\rb\rc\r", "a\nb\nc", 3, " • 3 lines"],
+    ["a\n\n", "a\n", 2, " • 2 lines"],
+    ["  1\ta\n  2\tb\n", "  1\ta\n  2\tb", 2, " • 2 lines"],
+    ["  1\ta\n  2\tb\n  3\t\n", "a\nb\n", 3, " • 3 lines"],
+  ] as const)(
+    "normalizes Read content and counts lines without a trailing-newline off-by-one: %j",
+    (raw, expectedCode, expectedCount, expectedSummary) => {
+      expect(normalizeReadResult(raw, 0)).toEqual({
+        code: expectedCode,
+        lineCount: expectedCount,
+        lineNumberStart: 1,
+      });
+      const html = renderToStaticMarkup(
+        createElement(SessionProvider, {
+          sessionId: "s1",
+          sessionStatus: "idle",
+          subagentMessages: new Map(),
+          children: createElement(ReadToolRenderer, {
+            toolUse: {
+              type: "tool_use",
+              id: "read-1",
+              name: "Read",
+              input: { file_path: "sample.txt" },
+            },
+            toolResult: { type: "tool_result", tool_use_id: "read-1", content: raw },
+          }),
+        })
+      );
+      if (expectedSummary) expect(html).toContain(expectedSummary);
+      else expect(html).not.toMatch(/\d+ lines?/);
+    }
+  );
 });
 
 describe("an MCP tool's card", () => {

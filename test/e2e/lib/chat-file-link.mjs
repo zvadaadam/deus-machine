@@ -7,7 +7,7 @@ export const reportReply =
 
 export async function checkPhoneChatFile(phone) {
   const chat = phone.getByRole("log");
-  const link = chat.getByRole("link", { name: "Read the release report" });
+  const link = chat.getByRole("button", { name: "Read the release report" });
   await link.evaluate((el) => el.scrollIntoView({ block: "center" }));
   const top = await chat.evaluate((el) => el.scrollTop);
   assert.ok(top > 0);

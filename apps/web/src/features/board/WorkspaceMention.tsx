@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Glide } from "@/components/ui/glide";
 import { findMentionTrigger } from "@/features/session/hooks/useFileMention";
+import { isImeComposing } from "@/shared/lib/keyboard";
 import { filterChoices, insertInto, mentionKey, type MentionChoice } from "./mentions";
 import { BoardWorkspaceRow } from "./WorkspaceChip";
 
@@ -81,7 +82,7 @@ export function useWorkspaceMention(
     track,
     /** True when the list took the key. A Tab whose pick does not fit moves focus as usual. */
     onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-      if (!open || event.nativeEvent.isComposing) return false;
+      if (!open || isImeComposing(event)) return false;
       switch (mentionKey(event, results.length)) {
         case "close":
           setClosedAt(changes);
