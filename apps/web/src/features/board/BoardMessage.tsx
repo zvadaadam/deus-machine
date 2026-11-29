@@ -1,6 +1,7 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { postFileWorkspace, type BoardDetail, type BoardRow } from "@shared/boards";
 import { boardOptions } from "./options";
+import { BoardReactions } from "./BoardReactions";
 import { BoardOptions } from "./BoardOptions";
 import { usePostFiles } from "./postFiles";
 import { BoardMedia } from "./BoardMedia";
@@ -124,14 +125,14 @@ function BoardMessage({
       data-message={post.id}
       data-seq={post.seq}
       className={cn(
-        "group grid grid-cols-[32px_minmax(0,1fr)] items-start gap-x-3 px-3 py-3 md:px-4",
+        "group relative grid grid-cols-[32px_minmax(0,1fr)] items-start gap-x-3 px-3 py-3 md:px-4",
         entering && "chat-item-enter",
         selected && "bg-bg-raised"
       )}
     >
       <BoardAvatar kind={post.author_kind} board={board} profile={profile} />
       <div className="min-w-0">
-        <div className="mb-1.5 flex min-h-5 flex-wrap items-center gap-x-2">
+        <div className="mb-1.5 flex min-h-5 flex-wrap items-center gap-x-2 pr-8">
           <strong className="text-foreground text-base font-semibold wrap-anywhere">
             {coordinator ? "Coordinator" : person}
           </strong>
@@ -160,6 +161,7 @@ function BoardMessage({
           markdown(post.body)
         )}
         <BoardMedia media={files.media} activeIndex={activeIndex} select={setActiveIndex} />
+        <BoardReactions board={board} post={post} />
         {!coordinator && <BoardReceipt board={board} post={post} />}
         {children}
       </div>

@@ -5,7 +5,7 @@
  * All statements are idempotent (IF NOT EXISTS).
  *
  * Tables: repositories, workspaces, sessions, messages, turns, parts, compactions,
- *         boards, board_messages, board_attachments, paired_devices, assistants, automations, automation_runs,
+ *         boards, board_messages, board_attachments, board_message_reactions, paired_devices, assistants, automations, automation_runs,
  *         extension_installations, integration_connections
  * Indexes: 22
  * Triggers: 11 (2 valid project rows, 4 auto-update updated_at, 2 denormalized message_count + auto-seq, 1 chat number, 2 turn end order)
@@ -185,6 +185,13 @@ export const SCHEMA_SQL = `
     digest TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_board_attachments_post ON board_attachments(post_id);
+
+  CREATE TABLE IF NOT EXISTS board_message_reactions (
+    message_id TEXT NOT NULL REFERENCES board_messages(id) ON DELETE CASCADE,
+    emoji TEXT NOT NULL,
+    author_kind TEXT NOT NULL CHECK (author_kind IN ('person', 'bot')),
+    PRIMARY KEY (message_id, emoji, author_kind)
+  );
 
   -- Chat messages within sessions (id = UUID7, embeds created_at; append-only, no updated_at)
   -- seq is a per-session monotonic integer for reliable cursor pagination.

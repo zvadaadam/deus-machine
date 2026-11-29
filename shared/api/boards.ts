@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  boardEmoji,
   boardPostFields,
   boardImageUpload,
   BOARD_ATTACHMENT_LIMIT,
@@ -45,6 +46,11 @@ export const postBoardMessage = write({
         .optional(),
     })
     .refine((post) => post.body || post.images?.length, "Write a message or attach an image."),
+  output: out<{ seq: number }>(),
+});
+export const setBoardReaction = write({
+  name: "setBoardReaction",
+  input: board.extend({ seq: sequence, emoji: boardEmoji, active: z.boolean() }),
   output: out<{ seq: number }>(),
 });
 export const retryBoardMessage = write({

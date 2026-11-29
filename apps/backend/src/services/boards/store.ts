@@ -8,6 +8,7 @@ import {
   type BoardPost,
   type BoardPostInput,
   type BoardThread,
+  type BoardReaction,
 } from "@shared/boards";
 import { invalidate } from "../query-engine";
 import { uuidv7 } from "@shared/lib/uuid";
@@ -153,8 +154,33 @@ export function selectAndRecordDeliveryChat(board: BoardFields) {
   return chat.id;
 }
 
+type StoredPost<T extends BoardPost> = Omit<T, "reactions"> & { reactions: string };
+function withReactions<T extends BoardPost>(row: StoredPost<T>) {
+  return { ...row, reactions: JSON.parse(row.reactions) as BoardReaction[] };
+}
+
+export function setReaction(board: string, seq: number, reaction: BoardReaction, active: boolean) {
+  const db = getDatabase();
+  const changes = db.transaction(() => {
+    writableBoard(board);
+    const post = getPost(board, seq);
+    const statement = active
+      ? db.prepare(
+          "INSERT INTO board_message_reactions (message_id, emoji, author_kind) VALUES (?, ?, ?) ON CONFLICT DO NOTHING"
+        )
+      : db.prepare(
+          "DELETE FROM board_message_reactions WHERE message_id = ? AND emoji = ? AND author_kind = ?"
+        );
+    return statement.run(post.id, reaction.emoji, reaction.author_kind).changes;
+  })();
+  if (changes) invalidate(["boardChannel", "boardThread"], { boardIds: [board] });
+  return { seq };
+}
+
 const postFields = `m.id, m.seq, m.thread_seq, m.author_kind, m.about_workspace_id,
   m.body, m.created_at, m.reply_count, m.delivery_session_id, m.delivery_refusal,
+  (SELECT json_group_array(json_object('emoji', r.emoji, 'author_kind', r.author_kind))
+   FROM board_message_reactions r WHERE r.message_id = m.id) AS reactions,
   ${deliveryChatFields}, s.is_hidden AS delivery_hidden`;
 const posts = "board_messages m LEFT JOIN sessions s ON s.id = m.delivery_session_id";
 
@@ -176,12 +202,13 @@ export function getPost(board: string, seq: number): BoardPost {
   const post = getDatabase()
     .prepare<
       [string, number],
-      BoardPost
+      StoredPost<BoardPost>
     >(`SELECT ${postFields} FROM ${posts} WHERE m.board_id = ? AND m.seq = ?`)
     .get(board, seq);
   if (!post) throw new NotFoundError(`Post #${seq} does not exist on this board.`);
-  withAttachments([post]);
-  return post;
+  const hydrated = withReactions<BoardPost>(post);
+  withAttachments([hydrated]);
+  return hydrated;
 }
 
 function rootPost(board: string, seq: number) {
@@ -276,22 +303,24 @@ export function savePost(
 export function readThread(board: string, thread: number, after = 0) {
   rootPost(board, thread);
   return getDatabase()
-    .prepare<[string, number, number, number, number], BoardPost>(
+    .prepare<[string, number, number, number, number], StoredPost<BoardPost>>(
       `SELECT ${postFields} FROM ${posts} WHERE m.board_id = ? AND (m.seq = ? OR m.thread_seq = ?)
       AND m.seq > ? ORDER BY m.seq LIMIT ?`
     )
-    .all(board, thread, thread, after, BOARD_PAGE_SIZE);
+    .all(board, thread, thread, after, BOARD_PAGE_SIZE)
+    .map(withReactions<BoardPost>);
 }
 
 /** The window reads the newest replies, then pages back. The agent reads forward from its cursor. */
 export function threadPage(board: string, thread: number, before?: number) {
   const root = rootPost(board, thread);
   const replies = getDatabase()
-    .prepare<[string, number, number, number], BoardPost>(
+    .prepare<[string, number, number, number], StoredPost<BoardPost>>(
       `SELECT ${postFields} FROM ${posts} WHERE m.board_id = ? AND m.thread_seq = ?
      AND m.seq < ? ORDER BY m.seq DESC LIMIT ?`
     )
-    .all(board, thread, before ?? Number.MAX_SAFE_INTEGER, BOARD_PAGE_SIZE + 1);
+    .all(board, thread, before ?? Number.MAX_SAFE_INTEGER, BOARD_PAGE_SIZE + 1)
+    .map(withReactions<BoardPost>);
   const hasEarlier = replies.length > BOARD_PAGE_SIZE;
   if (hasEarlier) replies.pop();
   const { candidates } = getDatabase()
@@ -305,13 +334,14 @@ export function threadPage(board: string, thread: number, before?: number) {
 
 function roots(board: string, activity: boolean, cursor: number) {
   return getDatabase()
-    .prepare<[string, number, number], BoardThread>(
+    .prepare<[string, number, number], StoredPost<BoardThread>>(
       `SELECT ${postFields}, m.last_seq,
        CASE WHEN m.reply_count THEN last.created_at END AS last_reply_at, substr(last.body, 1, 200) AS last_line
      FROM ${posts} JOIN board_messages last ON last.board_id = m.board_id AND last.seq = m.last_seq
      WHERE m.board_id = ? AND m.thread_seq IS NULL AND ${activity ? "m.last_seq > ? ORDER BY m.last_seq" : "m.seq < ? ORDER BY m.seq DESC"} LIMIT ?`
     )
-    .all(board, cursor, BOARD_PAGE_SIZE);
+    .all(board, cursor, BOARD_PAGE_SIZE)
+    .map(withReactions<BoardThread>);
 }
 
 export const readChannel = (board: string, before = Number.MAX_SAFE_INTEGER) =>
@@ -321,8 +351,8 @@ export const readThreads = (board: string, after = 0) => roots(board, true, afte
 /** The stored destination of this chat turn. Words in a prompt cannot address a board. */
 export function deliverySource(sessionId: string, turnId: string) {
   return getDatabase()
-    .prepare<[string, string], { board: string; thread: number }>(
-      `SELECT board_id AS board,
+    .prepare<[string, string], { board: string; thread: number; seq: number }>(
+      `SELECT board_id AS board, seq,
     COALESCE(thread_seq, seq) AS thread FROM board_messages
     WHERE id = ? AND author_kind = 'person' AND delivery_session_id = ?`
     )
