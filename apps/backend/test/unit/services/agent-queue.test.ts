@@ -37,6 +37,12 @@ import {
 } from "../../../src/services/boards/delivery";
 import * as cloud from "../../../src/services/agent/cloud/driver";
 import {
+  AgentServerDisconnectedError,
+  ChatBusyError,
+  DifferentTurnMessageError,
+  GatewayError,
+} from "../../../src/lib/errors";
+import {
   QueueLimitError,
   enqueueMessage,
   queuedMessages,
@@ -3289,6 +3295,62 @@ describe("messages held for a local chat", () => {
     }
   );
 
+  it.each(["person", "agent"] as const)(
+    "deduplicates exact-ID replay of a %s queued turnId after a failed drain retries under a fresh id",
+    async (sender) => {
+      vi.useFakeTimers();
+      await send("first");
+      if (sender === "person") {
+        await expect(send("a")).resolves.toEqual({ turnId: "a", queued: true });
+      } else {
+        await expect(enqueueMessage({ ...message("a"), turnId: "a" }, fromChat)).resolves.toEqual({
+          position: 1,
+        });
+      }
+      engine.startTurn.mockRejectedValueOnce(new Error("engine unavailable"));
+      end("first");
+      await vi.waitFor(async () =>
+        expect(await queue()).toMatchObject({ paused: "failed", items: [waitingRow("a")] })
+      );
+      expect(db.prepare("SELECT turn_id FROM turns WHERE turn_id = 'a'").get()).toBeUndefined();
+
+      await resumeInWindow();
+      const retryTurnId = engine.startTurn.mock.lastCall![0].turnId;
+      expect(retryTurnId).not.toBe("a");
+      expect(await ids()).toEqual([]);
+
+      const replay = (content = "Message a") =>
+        sender === "person"
+          ? run(api.sendMessage, { ...message("a"), turnId: "a", content })
+          : enqueueMessage({ ...message("a"), turnId: "a", content }, fromChat);
+
+      // Replay while the retried turn is running and after it ends.
+      if (sender === "person") {
+        await expect(replay()).resolves.toEqual({ turnId: retryTurnId });
+      } else {
+        await expect(replay()).resolves.toEqual({});
+      }
+      end(retryTurnId);
+      if (sender === "person") {
+        await expect(replay()).resolves.toEqual({ turnId: retryTurnId });
+      } else {
+        await expect(replay()).resolves.toEqual({});
+      }
+      await expect(replay("Different prompt")).rejects.toThrow(DifferentTurnMessageError);
+
+      // Replay after the in-memory admission window expires still deduplicates via SQLite.
+      await vi.advanceTimersByTimeAsync(11 * 60_000);
+      if (sender === "person") {
+        await expect(replay()).resolves.toEqual({ turnId: retryTurnId });
+      } else {
+        await expect(replay()).resolves.toEqual({});
+      }
+      await expect(replay("Different prompt")).rejects.toThrow(DifferentTurnMessageError);
+      expect(starts()).toEqual(["first", "a", retryTurnId]);
+      expect(await ids()).toEqual([]);
+    }
+  );
+
   it("retries the head when the competing turn ended before the busy admission reply", async () => {
     await sendInOrder("first", "next");
     await outliveStop("first");
@@ -6264,4 +6326,157 @@ describe("continuing a chat after a usage limit", () => {
     await vi.advanceTimersByTimeAsync(24 * 60 * minute);
     expect(starts()).toEqual(["A"]);
   });
+
+  it.each([
+    { mode: "timed" as const, cause: "busy" as const },
+    { mode: "timed" as const, cause: "disconnected" as const },
+    { mode: "timed" as const, cause: "gateway" as const },
+    { mode: "timed" as const, cause: "start_rejected" as const },
+    { mode: "untimed" as const, cause: "busy" as const },
+    { mode: "untimed" as const, cause: "disconnected" as const },
+    { mode: "untimed" as const, cause: "gateway" as const },
+  ])(
+    "preserves the $mode usage-limit hold when immediate Continue fails before admission ($cause)",
+    async ({ mode, cause }) => {
+      const revision = cause === "gateway" ? crypto.randomUUID() : undefined;
+      if (revision) mockGateway(revision);
+      await run(api.sendMessage, { ...message("A"), turnId: "A", gatewayRevision: revision });
+      if (mode === "timed") {
+        if (revision) {
+          emit({
+            type: "turn.ended",
+            sessionId,
+            turnId: "A",
+            timestamp: now,
+            stopReason: "error",
+            error: {
+              category: "rate_limit",
+              message: "Provider refused this turn",
+              retryAt: resetsAt,
+              retryAtSource: "header",
+            },
+          });
+        } else {
+          windows([{ id: "primary", usedPercent: 100, resetsAt }], "limited");
+          fail();
+        }
+        vi.setSystemTime(resetsAt + 1);
+      } else {
+        fail();
+      }
+
+      const published: Array<ReturnType<typeof queuedMessages>> = [];
+      const stopWatching = onInvalidate((resources, ctx) => {
+        if (
+          resources.includes("queuedMessages") &&
+          (!ctx?.sessionIds || ctx.sessionIds.includes(sessionId))
+        ) {
+          published.push(queuedMessages(sessionId));
+        }
+      });
+
+      const trigger = () => (mode === "timed" ? choose(true) : resumeInWindow());
+      try {
+        if (cause === "busy") {
+          engine.startTurn.mockRejectedValueOnce(busyReply("A"));
+          await expect(trigger()).rejects.toThrow(ChatBusyError);
+        } else if (cause === "disconnected") {
+          vi.spyOn(agent, "isConnected").mockReturnValueOnce(false);
+          await expect(trigger()).rejects.toThrow(AgentServerDisconnectedError);
+        } else if (cause === "gateway") {
+          vi.spyOn(gateways, "requireRevision").mockImplementationOnce(() => {
+            throw new GatewayError("Gateway configuration changed", "no_route");
+          });
+          await expect(trigger()).rejects.toThrow(GatewayError);
+        } else {
+          engine.startTurn.mockRejectedValueOnce(new Error("socket hang up"));
+          await expect(trigger()).rejects.toThrow("socket hang up");
+        }
+      } finally {
+        stopWatching();
+      }
+
+      const expectedLimit =
+        mode === "timed" ? { resetsAt, continues: false } : { continues: false };
+      expect(await queue()).toEqual({ paused: "limit", limit: expectedLimit, items: [] });
+      expect(published.at(-1)).toEqual({ paused: "limit", limit: expectedLimit, items: [] });
+      expect(await run(api.session, { sessionId })).toMatchObject({
+        status: "error",
+        error_category: "usage_limit",
+      });
+
+      // A later retry once the transient failure clears succeeds.
+      await trigger();
+      expect(engine.startTurn.mock.lastCall![0].input).toBe("Continue.");
+      expect((await queue()).paused).toBeNull();
+    }
+  );
+
+  it.each([
+    { hasRow: false, cause: "disconnected" as const },
+    { hasRow: true, cause: "disconnected" as const },
+    { hasRow: true, cause: "busy" as const },
+    { hasRow: true, cause: "gateway" as const },
+  ])(
+    "preserves the limit hold and held rows without spinning when scheduled Continue fails (row $hasRow, $cause)",
+    async ({ hasRow, cause }) => {
+      const revision = cause === "gateway" ? crypto.randomUUID() : undefined;
+      if (revision) mockGateway(revision);
+      const sendWithRoute = (id: string) =>
+        run(api.sendMessage, { ...message(id), turnId: id, gatewayRevision: revision });
+      await sendWithRoute("A");
+      if (hasRow) await sendWithRoute("head");
+      if (revision) {
+        emit({
+          type: "turn.ended",
+          sessionId,
+          turnId: "A",
+          timestamp: now,
+          stopReason: "error",
+          error: {
+            category: "rate_limit",
+            message: "Provider refused this turn",
+            retryAt: resetsAt,
+            retryAtSource: "header",
+          },
+        });
+      } else {
+        windows([{ id: "primary", usedPercent: 100, resetsAt }], "limited");
+        fail();
+      }
+      await choose(true);
+
+      if (cause === "disconnected") {
+        vi.spyOn(agent, "isConnected").mockReturnValueOnce(false);
+      } else if (cause === "busy") {
+        engine.startTurn.mockRejectedValueOnce(busyReply("A"));
+      } else {
+        vi.spyOn(gateways, "requireRevision").mockImplementationOnce(() => {
+          throw new GatewayError("Gateway configuration changed", "no_route");
+        });
+      }
+
+      await vi.advanceTimersByTimeAsync(resetsAt - now + minute);
+      expect(await queue()).toMatchObject({
+        paused: "limit",
+        limit: { resetsAt, continues: false },
+        items: hasRow ? [waitingRow("head")] : [],
+      });
+      expect(await run(api.session, { sessionId })).toMatchObject({
+        status: "error",
+        error_category: "usage_limit",
+      });
+
+      // Scheduled continuation turned off cleanly and does not spin or retry on its own.
+      const attemptsBeforeWait = starts().length;
+      await vi.advanceTimersByTimeAsync(10 * minute);
+      expect(starts()).toHaveLength(attemptsBeforeWait);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Manual Continue after recovery drains the held row or sends Continue.
+      await choose(true);
+      expect(engine.startTurn.mock.lastCall![0].input).toBe(hasRow ? "Message head" : "Continue.");
+      expect((await queue()).paused).toBeNull();
+    }
+  );
 });

@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SCHEMA_SQL } from "@shared/schema";
@@ -8,16 +11,22 @@ import {
 import { runWorkspaceAttempt } from "../../../src/services/workspace-lifecycle";
 
 let db: Database.Database;
+let rootDir: string;
 const { invalidate } = vi.hoisted(() => ({ invalidate: vi.fn() }));
 vi.mock("../../../src/lib/database", () => ({ getDatabase: () => db }));
 vi.mock("../../../src/services/query-engine", () => ({ invalidate }));
 beforeEach(() => {
   vi.resetAllMocks();
+  rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "deus-lifecycle-pub-"));
+  fs.mkdirSync(path.join(rootDir, ".deus", "work"), { recursive: true });
   db = new Database(":memory:");
   db.exec(SCHEMA_SQL);
-  db.exec("INSERT INTO repositories (id, name, root_path) VALUES ('r', 'repo', '/project')");
+  db.prepare("INSERT INTO repositories (id, name, root_path) VALUES ('r', 'repo', ?)").run(rootDir);
 });
-afterEach(() => db.close());
+afterEach(() => {
+  db.close();
+  fs.rmSync(rootDir, { recursive: true, force: true });
+});
 
 it("checks archive admission immediately before writing the row", async () => {
   db.exec(

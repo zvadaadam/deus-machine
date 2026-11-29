@@ -32,6 +32,7 @@ import {
 } from "../../lib/errors";
 import {
   encodeOrigin,
+  findTurnId,
   getSessionRaw,
   getTurn,
   getWorkspaceForMiddleware,
@@ -166,7 +167,11 @@ export function retryReadSteer(
 }
 
 /** A sender that tracks the first user echo needs its own turn, including through the queue. */
-export type LocalSend = ParsedInputOf<typeof api.sendMessage> & { preserveTurnId?: true };
+export type LocalSend = ParsedInputOf<typeof api.sendMessage> & {
+  preserveTurnId?: true;
+  /** Original queued turn id when a retry runs under a fresh engine turn id. */
+  requestedTurnId?: string;
+};
 
 /** An external post keeps its turn id across queue loss and a change of recipient. */
 export function requireUnusedTurn(sessionId: string, turnId: string) {
@@ -193,20 +198,21 @@ export function previousSend(input: LocalSend, turnId: string, origin?: Origin) 
       throw new DifferentTurnMessageError();
     return known.done;
   }
-  if (!getTurn(db, input.sessionId, turnId)) return;
+  const storedTurnId = findTurnId(db, input.sessionId, turnId);
+  if (!storedTurnId) return;
   const echo = db
     .prepare<[string, string], { id: string; origin: string | null; kind: string }>(
       `SELECT m.id, m.origin, w.kind FROM messages m
        JOIN sessions s ON s.id = m.session_id JOIN workspaces w ON w.id = s.workspace_id
        WHERE m.session_id = ? AND m.turn_id = ? AND m.role = 'user' ORDER BY m.seq LIMIT 1`
     )
-    .get(input.sessionId, turnId);
+    .get(input.sessionId, storedTurnId);
   if (echo) {
     const received = echo.kind === "cloud" ? input.content : toEngineInput(input.content);
     if (echo.origin !== encodeOrigin(origin) || !matchesEcho(echo.id, received, "turn"))
       throw new DifferentTurnMessageError();
   }
-  return Promise.resolve({ turnId });
+  return Promise.resolve({ turnId: storedTurnId });
 }
 
 /**
@@ -222,25 +228,31 @@ export async function sendMessage(input: LocalSend, origin?: Origin): Promise<{ 
   if (!turnId) return sendMessageOnce(input, origin);
   const previous = previousSend(input, turnId, origin);
   if (previous) return previous;
-  const key = `${input.sessionId}\0${turnId}`;
+  const alias =
+    input.requestedTurnId && input.requestedTurnId !== turnId ? input.requestedTurnId : undefined;
+  const keys = [`${input.sessionId}\0${turnId}`];
+  if (alias) keys.push(`${input.sessionId}\0${alias}`);
   // Its text kept as a digest: a send with images would otherwise sit in memory for minutes.
   const request = { content: digest(input.content), origin: encodeOrigin(origin) };
   const db = getDatabase();
   let admissions = admissionsOf.get(db);
   if (!admissions) admissionsOf.set(db, (admissions = new Map()));
   const done = sendMessageOnce(input, origin);
-  admissions.set(key, { ...request, done });
+  for (const key of keys) admissions.set(key, { ...request, done });
   // A send that failed was not admitted: a retry runs anew.
   const kept = admissions;
-  done.catch(() => kept.delete(key));
-  setTimeout(() => {
-    if (kept.get(key)?.done === done) kept.delete(key);
-  }, ADMISSION_KEPT_MS).unref?.();
+  const drop = () => {
+    for (const key of keys) {
+      if (kept.get(key)?.done === done) kept.delete(key);
+    }
+  };
+  done.catch(drop);
+  setTimeout(drop, ADMISSION_KEPT_MS).unref?.();
   return done;
 }
 
 async function sendMessageOnce(
-  input: ParsedInputOf<typeof api.sendMessage>,
+  input: LocalSend,
   /** Who sent it when not the person: the operator's host passes it; the operation's input never carries one. */
   origin?: Origin
 ): Promise<{ turnId: string }> {
@@ -339,12 +351,22 @@ async function sendMessageOnce(
     session && ([session.status, session.error_message, session.error_category] as const);
   const setup = start && { controller: new AbortController(), done: start.promise, prior };
   // Nothing awaits between the holder check above and this claim, so no other send can take the chat.
+  const requestedTurnId =
+    input.requestedTurnId && input.requestedTurnId !== turnId ? input.requestedTurnId : undefined;
   if (setup)
-    claimTurn(sessionId, turnId, setup, sentAt, gateway, {
-      model,
-      thinkingLevel: input.thinkingLevel,
-      permissionMode,
-    });
+    claimTurn(
+      sessionId,
+      turnId,
+      setup,
+      sentAt,
+      gateway,
+      {
+        model,
+        thinkingLevel: input.thinkingLevel,
+        permissionMode,
+      },
+      requestedTurnId
+    );
   const working = persistSessionStatus(sessionId, "working");
   if (!working.ok) {
     refuseTurn(sessionId, turnId);

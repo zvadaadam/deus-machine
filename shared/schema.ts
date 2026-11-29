@@ -7,7 +7,7 @@
  * Tables: repositories, workspaces, sessions, messages, turns, parts, compactions,
  *         boards, board_messages, board_attachments, board_message_reactions, paired_devices, assistants, automations, automation_runs,
  *         extension_installations, integration_connections
- * Indexes: 22
+ * Indexes: 23
  * Triggers: 11 (2 valid project rows, 4 auto-update updated_at, 2 denormalized message_count + auto-seq, 1 chat number, 2 turn end order)
  *
  * The agent-facing tables (messages, turns, parts, compactions) store the
@@ -48,7 +48,7 @@ export const ADDITIVE_COLUMNS: Record<string, Record<string, string>> = {
     chat: "INTEGER",
     agent_messages: "INTEGER",
   },
-  turns: { cancelled_by: "TEXT", end_seq: "INTEGER" },
+  turns: { cancelled_by: "TEXT", end_seq: "INTEGER", requested_turn_id: "TEXT" },
   messages: { origin: "TEXT", steer_id: "TEXT" },
 };
 
@@ -231,6 +231,8 @@ export const SCHEMA_SQL = `
     cancelled_by TEXT,
     -- The order its chat's turns ended in, from 1 (triggers): a reader's cursor carries it.
     end_seq INTEGER,
+    -- Original queued turn id when a retry ran under a fresh engine turn id.
+    requested_turn_id TEXT,
     PRIMARY KEY (session_id, turn_id)
   );
 
@@ -423,6 +425,7 @@ export const SCHEMA_SQL = `
   -- Groups message pages by turn and finds turns with no message rows.
   CREATE INDEX IF NOT EXISTS idx_messages_turn_id ON messages(session_id, turn_id, seq DESC);
   CREATE INDEX IF NOT EXISTS idx_messages_steer_id ON messages(session_id, steer_id) WHERE steer_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_turns_requested_turn_id ON turns(session_id, requested_turn_id) WHERE requested_turn_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS idx_messages_parent_tool_call ON messages(parent_tool_call_id);
   CREATE INDEX IF NOT EXISTS idx_parts_message_id ON parts(message_id, seq);
   CREATE INDEX IF NOT EXISTS idx_parts_session_type ON parts(session_id, type);
