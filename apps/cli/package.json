@@ -1,6 +1,6 @@
 {
   "name": "deus-machine",
-  "version": "0.3.28",
+  "version": "0.3.29",
   "description": "Run Deus IDE from the command line — headless server or desktop installer",
   "license": "MIT",
   "author": {
