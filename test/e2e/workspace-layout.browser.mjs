@@ -1,4 +1,4 @@
-/* global window, document, innerWidth, requestAnimationFrame */
+/* global window, document, innerWidth, requestAnimationFrame, CSSTransition */
 // Real layout, chat, tool panels and store; only backend/native boundaries are fixtures.
 // Run: bun test/e2e/workspace-layout.browser.mjs
 import assert from "node:assert/strict";
@@ -275,18 +275,22 @@ try {
     await tabs.getByRole("tab").evaluateAll((es) => es.map((e) => e.getAttribute("aria-label"))),
     ["New tab"]
   );
+  const setDarkTheme = (dark) =>
+    page.evaluate(async (enabled) => {
+      document.documentElement.classList.toggle("dark", enabled);
+      await new Promise(requestAnimationFrame);
+      // The transcript's scroll timeline stays active while the page is open.
+      await Promise.allSettled(
+        document
+          .getAnimations()
+          .filter((animation) => animation instanceof CSSTransition)
+          .map((animation) => animation.finished)
+      );
+    }, dark);
   await page.screenshot({ path: path.join(artifacts, "new-tab-light.png") });
-  await page.evaluate(async () => {
-    document.documentElement.classList.add("dark");
-    await new Promise(requestAnimationFrame);
-    await Promise.allSettled(document.getAnimations().map((a) => a.finished));
-  });
+  await setDarkTheme(true);
   await page.screenshot({ path: path.join(artifacts, "new-tab-dark.png") });
-  await page.evaluate(async () => {
-    document.documentElement.classList.remove("dark");
-    await new Promise(requestAnimationFrame);
-    await Promise.allSettled(document.getAnimations().map((a) => a.finished));
-  });
+  await setDarkTheme(false);
 
   // Omnibox combobox semantics + file search opens a dedicated file tab with rendered content.
   const omnibox = page.getByRole("combobox", { name: "Search files or enter a URL" });
@@ -492,17 +496,9 @@ try {
     await click("Restore split");
     await view("split");
   }
-  await page.evaluate(async () => {
-    document.documentElement.classList.add("dark");
-    await new Promise(requestAnimationFrame);
-    await Promise.allSettled(document.getAnimations().map((a) => a.finished));
-  });
+  await setDarkTheme(true);
   await page.screenshot({ path: path.join(artifacts, "multi-tabs-dark.png") });
-  await page.evaluate(async () => {
-    document.documentElement.classList.remove("dark");
-    await new Promise(requestAnimationFrame);
-    await Promise.allSettled(document.getAnimations().map((a) => a.finished));
-  });
+  await setDarkTheme(false);
 
   await tab("Files");
   await page.getByRole("treeitem", { name: "README.md", exact: true }).waitFor();

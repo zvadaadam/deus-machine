@@ -119,7 +119,7 @@ function BoardMessage({
       className={cn(
         "group grid grid-cols-[32px_minmax(0,1fr)] items-start gap-x-3 px-3 py-3 md:px-4",
         entering && "chat-item-enter",
-        selected && "bg-bg-selection"
+        selected && "bg-bg-raised"
       )}
     >
       <BoardAvatar kind={post.author_kind} board={board} profile={profile} />

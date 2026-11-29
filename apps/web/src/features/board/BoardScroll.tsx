@@ -52,7 +52,7 @@ export function BoardScroll({
         onWheel={stopChase}
         onTouchStart={stopChase}
         onKeyDown={stopChase}
-        className="h-full overflow-y-auto overscroll-contain"
+        className="scroll-fade h-full overflow-y-auto overscroll-contain"
       >
         <div ref={transcriptRef} className="pb-3">
           {(earlier || before) && (

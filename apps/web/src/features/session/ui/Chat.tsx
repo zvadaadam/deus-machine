@@ -266,7 +266,7 @@ export function Chat({
         id="chat-messages"
         role="log"
         aria-live="polite"
-        className="absolute inset-0 overflow-x-hidden overflow-y-auto px-3 pt-4 md:px-6 md:pt-6"
+        className="scroll-fade absolute inset-0 overflow-x-hidden overflow-y-auto px-3 pt-4 [--scroll-fade-start-size:0px] md:px-6 md:pt-6"
         ref={messagesContainerRef}
       >
         {loading ? (

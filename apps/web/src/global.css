@@ -1391,7 +1391,71 @@ button:not(:disabled),
   height: 0;
 }
 
-/* Redundant utilities removed - use Tailwind's shadow-* and p-* utilities instead */
+/* The viewport mask fades the whole row, including its selection background. */
+@property --sf-start {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+@property --sf-end {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+@keyframes sf-reveal-start {
+  from {
+    --sf-start: 1;
+  }
+  to {
+    --sf-start: 0;
+  }
+}
+
+@keyframes sf-reveal-end {
+  from {
+    --sf-end: 0;
+  }
+  to {
+    --sf-end: 1;
+  }
+}
+
+.scroll-fade {
+  --scroll-fade-size: 44px;
+  --scroll-mask: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--mask-solid) calc(100% * var(--sf-start, 1)), var(--mask-transparent)),
+    var(--mask-solid) min(var(--scroll-fade-start-size, var(--scroll-fade-size)), 50%),
+    var(--mask-solid) max(calc(100% - var(--scroll-fade-size)), 50%),
+    color-mix(in srgb, var(--mask-solid) calc(100% * var(--sf-end, 1)), var(--mask-transparent))
+  );
+  -webkit-mask-image: var(--scroll-mask);
+  mask-image: var(--scroll-mask);
+}
+
+@supports (animation-timeline: scroll(self)) and (animation-range: 0px 44px) {
+  .scroll-fade {
+    animation:
+      sf-reveal-start linear both,
+      sf-reveal-end linear both;
+    /* The minifier otherwise expands the shorthand with a zero-second duration. */
+    animation-duration: auto;
+    animation-timeline: scroll(self);
+    animation-range:
+      0px var(--scroll-fade-size),
+      calc(100% - var(--scroll-fade-size)) 100%;
+  }
+}
+
+.scroll-fade[data-fade-start] {
+  --sf-start: 0;
+}
+
+.scroll-fade[data-fade-end] {
+  --sf-end: 0;
+}
 
 /* Chat tabs header — soft bottom fade to avoid sharp edge.
  * Uses --content-bg so the gradient matches the actual content background,
@@ -1412,16 +1476,7 @@ button:not(:disabled),
   background: linear-gradient(to bottom, var(--content-bg), transparent);
 }
 
-/* Message input fade overlay utility */
-.bg-fade-overlay {
-  --content-bg: var(--bg-surface);
-  background: linear-gradient(to bottom, transparent 0%, var(--content-bg) 100%);
-}
-
-/* Desktop: content area is semi-translucent for vibrancy.
- * Override gradients to use the same translucent mix as main-content. */
-.electron .chat-tabs-header,
-.electron .bg-fade-overlay {
+.electron .chat-tabs-header {
   --content-bg: color-mix(in oklch, var(--background) var(--content-tint-opacity), transparent);
 }
 

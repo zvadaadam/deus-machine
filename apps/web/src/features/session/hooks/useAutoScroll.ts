@@ -15,6 +15,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef, type RefObject } from "react";
+import { observeScrollFade } from "../lib/scrollFade";
 
 // ── Constants ────────────────────────────────────────────────────────────
 
@@ -26,7 +27,7 @@ const GRACE_FRAMES = 15; // ~250ms — absorbs trackpad inertia after resume
 // ── Helpers ──────────────────────────────────────────────────────────────
 
 const reducedMotionQuery =
-  typeof window !== "undefined" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+  typeof window !== "undefined" ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : null;
 
 function isAtBottom(el: HTMLElement): boolean {
   return el.scrollTop + el.clientHeight >= el.scrollHeight - BOTTOM_THRESHOLD;
@@ -61,6 +62,12 @@ export function useAutoScroll({
 
   const prevContentCountRef = useRef(contentCount);
   const prevLastContentIdRef = useRef<string | null>(lastContentId);
+
+  useEffect(() => {
+    const viewport = messagesContainerRef.current;
+    if (!viewport || !transcriptNode) return;
+    return observeScrollFade(viewport, transcriptNode);
+  }, [messagesContainerRef, transcriptNode]);
 
   // ── Chase loop ──────────────────────────────────────────────────────
 
