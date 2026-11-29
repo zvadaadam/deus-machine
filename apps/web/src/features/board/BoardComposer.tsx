@@ -83,6 +83,8 @@ export function BoardComposer({
   const canSend = hasContent && !send.isPending && !reads && !sizeIssue;
   const attach = async (files: File[]) => {
     const allowed = files.filter((file) => SUPPORTED_IMAGE_TYPES.has(file.type));
+    if (allowed.length < files.length) toast.error("Attach PNG, JPEG, GIF, or WebP images.");
+    if (!allowed.length) return;
     const issue = boardImageIssue([...sizes, ...allowed.map((file) => file.size)]);
     if (issue) {
       toast.error(issue);

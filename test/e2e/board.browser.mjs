@@ -990,10 +990,11 @@ async function run() {
       .click();
     await thread.getByText("The handoff is ready.", { exact: true }).waitFor();
 
-    // An image-only drop survives closing its thread and is delivered without a caption.
+    // A mixed drop keeps the image, which survives closing its thread and sends without a caption.
     await reply.evaluate(
       (el, png) => {
         const data = new DataTransfer();
+        data.items.add(new File(["notes"], "notes.txt", { type: "text/plain" }));
         data.items.add(
           new File([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], "handoff.png", {
             type: "image/png",
@@ -1005,6 +1006,7 @@ async function run() {
       },
       await readFile(screenshotFile, "base64")
     );
+    await page.getByText("Attach PNG, JPEG, GIF, or WebP images.", { exact: true }).waitFor();
     await thread.getByRole("button", { name: "Preview image handoff.png" }).waitFor();
     await thread.getByRole("button", { name: "Close thread" }).click();
     await switched
