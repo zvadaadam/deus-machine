@@ -534,7 +534,7 @@ async function run() {
       "a timed Worked line moves the same footer facts into keyboard-accessible Details",
       async () => {
         const footer = logView.locator(".turn-footer-slot");
-        assert.equal(await footer.innerText(), "Details");
+        const footerText = await footer.innerText();
         await footer.getByRole("button", { name: "Copy response" }).waitFor();
         const details = footer.getByRole("button", { name: "View turn details" });
         await details.focus();
@@ -552,6 +552,7 @@ async function run() {
           .getByRole("definition")
           .allTextContents();
         assert.ok(duration && start && end);
+        assert.equal(footerText, duration);
         assert.equal(tokens, "1.0k tok");
         assert.equal(cost, "$0.03");
         await page.keyboard.press("Escape");

@@ -1,15 +1,28 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const platform = vi.hoisted(() => ({ nativeBrowser: false }));
+vi.mock("@/platform/capabilities", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/platform/capabilities")>();
+  return {
+    ...actual,
+    capabilities: new Proxy(actual.capabilities, {
+      get: (target, key) =>
+        key === "nativeBrowser" ? platform.nativeBrowser : Reflect.get(target, key),
+    }),
+  };
+});
+
 import {
   anyContentTabVisible,
   getVisibleTools,
   isTabVisible,
   tabsFor,
 } from "@/features/workspace-tabs/registry";
-import { capabilities } from "@/platform/capabilities";
 import * as config from "@/shared/config/backend.config";
 
 describe("workspace tools", () => {
   afterEach(() => {
+    platform.nativeBrowser = false;
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
@@ -22,23 +35,27 @@ describe("workspace tools", () => {
         const local = tabsFor({ kind: "worktree" }, available);
         const cloud = tabsFor({ kind: "cloud" }, available);
         const visible = (mode === "electron" || mode === "web-dev") && available;
-        expect(isTabVisible("device", {}, local)).toBe(visible);
-        expect(getVisibleTools({}, local).some((tool) => tool.id === "device")).toBe(visible);
-        expect(isTabVisible("device", {}, cloud)).toBe(mode !== "web-direct");
-        expect(anyContentTabVisible({}, cloud)).toBe(mode !== "web-direct");
+        expect(isTabVisible("device", local)).toBe(visible);
+        expect(getVisibleTools(local).some((tool) => tool.id === "device")).toBe(visible);
+        expect(isTabVisible("device", cloud)).toBe(mode !== "web-direct");
+        expect(anyContentTabVisible(cloud)).toBe(mode !== "web-direct");
       }
     }
   );
-  it("keeps the local Browser experimental and the cloud computer's Browser independent", () => {
-    const settings = { experimental_browser: true };
-    expect(isTabVisible("browser", {})).toBe(false);
-    expect(isTabVisible("browser", settings)).toBe(capabilities.nativeBrowser);
-    expect(isTabVisible("browser", {}, tabsFor({ kind: "cloud" }))).toBe(true);
+  it("shows Browser by default when nativeBrowser is available and keeps cloud Browser independent", () => {
+    platform.nativeBrowser = true;
+    expect(isTabVisible("browser")).toBe(true);
+    expect(getVisibleTools().some((tool) => tool.id === "browser")).toBe(true);
+
+    platform.nativeBrowser = false;
+    expect(isTabVisible("browser")).toBe(false);
+    expect(isTabVisible("browser", tabsFor({ kind: "cloud" }))).toBe(true);
   });
   it("keeps hosted web chat-only even when a workspace has devices", () => {
+    platform.nativeBrowser = true;
     vi.stubEnv("VITE_CLOUD_DIRECT", "1");
     for (const kind of ["cloud", "worktree"]) {
-      expect(getVisibleTools({}, tabsFor({ kind }, true))).toEqual([]);
+      expect(getVisibleTools(tabsFor({ kind }, true))).toEqual([]);
     }
   });
 });

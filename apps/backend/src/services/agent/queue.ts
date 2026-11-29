@@ -4,9 +4,10 @@ import type * as api from "@shared/api/sessions";
 import type { ParsedInputOf } from "@shared/api/op";
 import { knownHarness } from "@shared/harnesses";
 import { uuidv7 } from "@shared/lib/uuid";
-import { encodeOrigin, recentTurns, sameOrigin, type SessionRow } from "../../db";
+import { encodeOrigin, getSessionRaw, recentTurns, sameOrigin, type SessionRow } from "../../db";
 import { getDatabase } from "../../lib/database";
 import {
+  AgentServerDisconnectedError,
   AppError,
   ChatBusyError,
   ConflictError,
@@ -16,8 +17,9 @@ import {
 import { invalidate, onInvalidate } from "../query-engine";
 import { getSetting } from "../settings.service";
 import { toEngineInput } from "./run-config";
-import { steerTurn } from "./service";
-import { holdingTurn, competingEnd, type TurnNotice } from "./chat-turn";
+import { isConnected, steerTurn } from "./service";
+import { holdingTurn, competingEnd, setupStop, type TurnNotice } from "./chat-turn";
+import { persistSessionStatus } from "./persistence";
 import { continuedPermissionMode, continuedSettings } from "./turn-settings";
 import {
   type LocalSend,
@@ -236,13 +238,15 @@ export function queuedMessages(sessionId: string): api.QueuedMessages {
     paused: hold?.reason ?? (fenced ? "failed" : null),
     ...(hold?.reason === "stopped" && hold.by && { stoppedBy: hold.by }),
     ...(hold?.reason === "limit" && { limit: hold.limit }),
-    items: q.items.map(({ message, text, images, state, origin, reason }) => ({
+    items: q.items.map(({ message, text, images, state, origin, reason, ownTurn, held }) => ({
       id: message.turnId,
       text,
       images,
       state,
       ...(reason && { reason }),
       ...(origin && { origin }),
+      ...(ownTurn && { ownTurn: true }),
+      ...(held && { held: true }),
     })),
   };
 }
@@ -281,7 +285,8 @@ async function drain(q: Queue | undefined, retryBusy = false) {
   head.sentAs = { turnId, reuse: false };
   head.state = "sending";
   delete head.reason;
-  const admission = sendMessage({ ...head.message, turnId }, head.origin);
+  const requestedTurnId = turnId !== head.message.turnId ? head.message.turnId : undefined;
+  const admission = sendMessage({ ...head.message, turnId, requestedTurnId }, head.origin);
   changed(q);
   try {
     await admission;
@@ -356,8 +361,10 @@ export async function enqueueMessage(message: Message, origin: Origin) {
 }
 
 export function isSendPending(sessionId: string, turnId: string) {
+  const holder = holdingTurn(sessionId);
   return (
-    holdingTurn(sessionId)?.turnId === turnId ||
+    holder?.turnId === turnId ||
+    holder?.requestedTurnId === turnId ||
     queues.get(sessionId)?.items.some((item) => item.message.turnId === turnId) === true
   );
 }
@@ -618,19 +625,69 @@ function checkResets() {
 }
 
 async function continueLimited(q: Queue, turnId: string) {
-  clearHold(q);
   const id = q.sessionId;
+  const hold = q.hold?.reason === "limit" && q.hold.turnId === turnId ? q.hold : undefined;
+  const heldRows = new Set(q.items.filter((row) => row.held));
   const chat = localChat(id);
-  if (chat?.status !== "error" || chat.error_category !== "usage_limit" || holdingTurn(id)) return;
-  if (recentTurns(getDatabase(), id, 1)[0]?.turnId !== turnId) return;
-  if (q.items.length) return drain(q);
-  if (!knownHarness(chat.agent_harness)) return;
-  return sendMessage({
-    sessionId: id,
-    content: "Continue.",
-    ...continuedSettings(id),
-    permissionMode: continuedPermissionMode(id),
-  });
+  if (chat?.status !== "error" || chat.error_category !== "usage_limit" || holdingTurn(id)) {
+    clearHold(q);
+    return;
+  }
+  if (recentTurns(getDatabase(), id, 1)[0]?.turnId !== turnId) {
+    clearHold(q);
+    return;
+  }
+  if (!q.items.length && !knownHarness(chat.agent_harness)) {
+    clearHold(q);
+    return;
+  }
+  const priorSession = getSessionRaw(getDatabase(), id);
+  const stopBefore = setupStop(id);
+  const restore = () => {
+    if (!hold || holdingTurn(id) || setupStop(id) !== stopBefore) return;
+    const current = localChat(id);
+    if (!current || recentTurns(getDatabase(), id, 1)[0]?.turnId !== turnId) return;
+    const existing = queues.get(id);
+    if (existing?.hold?.reason === "stopped") return;
+    if (priorSession && current.error_category !== "usage_limit") {
+      persistSessionStatus(
+        id,
+        priorSession.status,
+        priorSession.error_message,
+        priorSession.error_category
+      );
+      invalidate(["workspaces", "sessions", "session"], { sessionIds: [id] });
+    }
+    const target = existing ?? queueFor(id);
+    for (const row of heldRows) {
+      if (target.items.includes(row)) row.held = true;
+    }
+    target.hold = { ...hold, limit: { ...hold.limit, continues: false } };
+    changed(target);
+  };
+  if (!isConnected()) {
+    restore();
+    throw new AgentServerDisconnectedError();
+  }
+  if (q.items.length) {
+    clearHold(q);
+    const started = await drain(q, true);
+    if (!started) restore();
+    return started;
+  }
+  try {
+    const started = await sendMessage({
+      sessionId: id,
+      content: "Continue.",
+      ...continuedSettings(id),
+      permissionMode: continuedPermissionMode(id),
+    });
+    if (q.hold === hold) clearHold(q);
+    return started;
+  } catch (error) {
+    restore();
+    throw error;
+  }
 }
 
 export function userEcho(sessionId: string, turnId: string, steerId?: string) {

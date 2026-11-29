@@ -1,13 +1,18 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SCHEMA_SQL } from "@shared/schema";
 import * as api from "@shared/api/workspaces";
 import { LOCAL_CALLER, Registry } from "../../../src/api/registry";
 import operations from "../../../src/api/workspaces";
+import { ConflictError } from "../../../src/lib/errors";
 import { handleFrame, removeSubs, serveOperations } from "../../../src/services/query-engine";
 import { archiveWorkspace } from "../../../src/services/workspace-archive.service";
 
 let db: Database.Database;
+let rootDir: string;
 const sendFrame = vi.hoisted(() => vi.fn());
 vi.mock("../../../src/lib/database", () => ({ getDatabase: () => db }));
 vi.mock("../../../src/services/ws.service", () => ({
@@ -24,11 +29,15 @@ const call = (name: string, kind: "read" | "write", input: unknown) =>
 const archive = () => call("archiveWorkspace", "write", { workspaceId: "w" });
 const restore = () => call("updateWorkspace", "write", { workspaceId: "w", state: "ready" });
 const read = (id: string) => call("archivedWorkspaces", "read", { repositoryId: id });
+const checkoutDir = () => path.join(rootDir, ".deus", "local");
 
 beforeEach(() => {
+  rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "deus-archived-ws-"));
+  fs.mkdirSync(checkoutDir(), { recursive: true });
   db = new Database(":memory:");
   db.exec(SCHEMA_SQL);
-  db.exec(`INSERT INTO repositories (id,name) VALUES ('r','Example'),('other','Other');
+  db.prepare("INSERT INTO repositories (id,name,root_path) VALUES ('r','Example',?)").run(rootDir);
+  db.exec(`INSERT INTO repositories (id,name) VALUES ('other','Other');
     INSERT INTO workspaces (id,repository_id,slug,state,current_session_id) VALUES ('w','r','local','ready','chat');
     INSERT INTO sessions (id,workspace_id) VALUES ('chat','w');`);
   sendFrame.mockClear();
@@ -37,6 +46,7 @@ beforeEach(() => {
 afterEach(() => {
   removeSubs("phone");
   db.close();
+  fs.rmSync(rootDir, { recursive: true, force: true });
 });
 
 it("records the person and time, retains both on restore, and replaces both on the next archive", async () => {
@@ -135,4 +145,48 @@ it("sends the new archived count in the next sidebar snapshot, including when th
   snapshot(3, []);
   await restore();
   snapshot(2, ["w"]);
+});
+
+it("refuses restoring an archived local workspace whose checkout folder is missing (ENOENT)", async () => {
+  db.prepare("UPDATE workspaces SET title = ? WHERE id = 'w'").run("Fix login");
+  await archive();
+  fs.rmSync(checkoutDir(), { recursive: true, force: true });
+  handleFrame("phone", { type: "q:subscribe", id: "sidebar", resource: "workspaces" });
+  sendFrame.mockClear();
+
+  await expect(restore()).rejects.toThrow(ConflictError);
+  await expect(restore()).rejects.toThrow("Fix login's files are gone.");
+  expect(db.prepare("SELECT state FROM workspaces WHERE id='w'").get()).toEqual({
+    state: "archived",
+  });
+  expect(sendFrame).not.toHaveBeenCalled();
+});
+
+it("refuses restoring an archived local workspace when a file replaces its checkout or parent (ENOTDIR)", async () => {
+  await archive();
+  fs.rmSync(checkoutDir(), { recursive: true, force: true });
+  fs.writeFileSync(checkoutDir(), "not a directory");
+
+  await expect(restore()).rejects.toThrow("local's files are gone.");
+  expect(db.prepare("SELECT state FROM workspaces WHERE id='w'").get()).toEqual({
+    state: "archived",
+  });
+
+  // Replace the parent `.deus` directory with a file so stat() throws ENOTDIR.
+  const deusDir = path.join(rootDir, ".deus");
+  fs.rmSync(deusDir, { recursive: true, force: true });
+  fs.writeFileSync(deusDir, "not a directory");
+
+  await expect(restore()).rejects.toThrow("local's files are gone.");
+  expect(db.prepare("SELECT state FROM workspaces WHERE id='w'").get()).toEqual({
+    state: "archived",
+  });
+
+  // Restoring succeeds once a valid checkout directory is back in place.
+  fs.rmSync(deusDir, { force: true });
+  fs.mkdirSync(checkoutDir(), { recursive: true });
+  await restore();
+  expect(db.prepare("SELECT state FROM workspaces WHERE id='w'").get()).toEqual({
+    state: "ready",
+  });
 });

@@ -683,6 +683,7 @@ describe("deleting", () => {
   it("an archived failure comes back as a failure, not as ready", async () => {
     add("failed", "vega", { state: "archived" });
     add("worked", "lyra", { state: "archived" });
+    fs.mkdirSync(workspacePath("lyra"), { recursive: true });
     db().prepare("INSERT INTO sessions (id, workspace_id) VALUES ('s', 'worked')").run();
     db().prepare("UPDATE workspaces SET current_session_id = 's' WHERE id = 'worked'").run();
 

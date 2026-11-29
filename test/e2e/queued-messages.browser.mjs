@@ -559,7 +559,7 @@ async function run() {
       0,
       "A painted frame lost both row and bubble"
     );
-    assert.deepEqual(await release(), {});
+    assert.deepEqual(await release(), { outcome: "queued" });
     await shows([D, C]);
     assert.equal((await queue()).items.find((item) => item.text === D)?.state, "waiting");
     assert.deepEqual(await release(), {});

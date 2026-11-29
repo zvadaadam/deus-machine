@@ -624,7 +624,7 @@ export function markArchived(
 }
 
 /** unarchiveWorkspace publishes after the workflow update. A failed wake publishes through rollbackCloudRestore. */
-export function markRestored(workspaceId: string) {
+export function markRestored(workspaceId: string, hasLocalCheckout: boolean) {
   const db = getDatabase();
   const row = getWorkspaceRaw(db, workspaceId);
   if (!row) throw new NotFoundError("Workspace not found");
@@ -636,6 +636,12 @@ export function markRestored(workspaceId: string) {
       workspaceId
     );
   } else {
+    if (row.kind !== "cloud" && row.current_session_id !== null && !hasLocalCheckout) {
+      const name = row.title || row.slug;
+      throw new ConflictError(
+        name ? `${name}'s files are gone.` : "This workspace's files are gone."
+      );
+    }
     db.prepare(
       "UPDATE workspaces SET state = CASE WHEN current_session_id IS NULL THEN 'error' ELSE 'ready' END WHERE id = ?"
     ).run(workspaceId);

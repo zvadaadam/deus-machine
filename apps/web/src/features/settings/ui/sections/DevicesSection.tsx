@@ -52,7 +52,7 @@ function tabStatus(liveView: DeviceSupport["liveView"], setup: DeviceSetup["setu
 export function DevicesSection() {
   const support = useDeviceSupport();
   const data = support.data;
-  const enabled = isTabVisible("device", undefined, {
+  const enabled = isTabVisible("device", {
     deviceAvailable: data?.liveView === "available",
   });
   const queryKey = [deviceSetup.name];

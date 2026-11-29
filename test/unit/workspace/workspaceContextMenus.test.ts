@@ -37,6 +37,7 @@ it.each([
   [true, false, "initializing"],
   [false, false, "initializing"],
   [false, false, "error"],
+  [false, false, "archived"],
 ] as const)(
   "offers links and available actions on web-direct %s with a chat %s in state %s",
   (webDirect, hasChat, state) => {
@@ -77,6 +78,7 @@ it.each([
               isActive: false,
               onClick: vi.fn(),
               onArchive: webDirect ? undefined : vi.fn(),
+              onRename: webDirect ? undefined : vi.fn(),
               onStatusChange: webDirect ? undefined : vi.fn(),
             }),
             createElement(SessionTab, {
@@ -84,6 +86,7 @@ it.each([
               tab,
               isActive: false,
               canClose: true,
+              onRename: webDirect ? undefined : vi.fn(),
               onClose: vi.fn(),
               isWorking: false,
               isUnread: false,
@@ -93,7 +96,10 @@ it.each([
           )
         )
       );
+      const expectedRenames =
+        (webDirect || state === "archived" ? 0 : 1) + (webDirect || !hasChat ? 0 : 1);
       expect(html.match(/Copy link/g) ?? []).toHaveLength(hasChat ? 2 : 1);
+      expect(html.match(/>Rename</g) ?? []).toHaveLength(expectedRenames);
       expect(html).toContain('data-medium-label="Review">Review</span>');
       expect(html).toContain('aria-label="Close Review tab"');
       expect(html.includes(">Open workspace<")).toBe(true);

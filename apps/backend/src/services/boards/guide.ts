@@ -24,4 +24,6 @@ A question you can answer by reading needs no workspace and no post.
 Board tools:
 Give each workspace its own result post. Set workspace to its list_sessions reference. Link files with relative Markdown links. For visual work, save screenshots or recordings in that workspace and pass their relative paths in attachments.
 Use react_to_board for a quiet acknowledgement (👀), completion (✅), or thanks (❤️). On a board delivery it defaults to the person's message.
-When a delivery needs a written answer, use post_to_board and omit board and thread to answer the originating thread.`;
+Use rename_board to update a board's name in the sidebar as the work changes.
+When a delivery needs a written answer, use post_to_board and omit board and thread to answer the originating thread.
+Cross-link earlier threads with [label](thread:<seq>) so the person can jump straight to them.`;

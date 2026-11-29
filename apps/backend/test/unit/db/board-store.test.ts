@@ -4,11 +4,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { renameBoard as renameBoardOp } from "@shared/api/boards";
 import { SCHEMA_SQL } from "@shared/schema";
+import boardsApi from "../../../src/api/boards";
 import { createChat } from "../../../src/db";
 import { ValidationError } from "../../../src/lib/errors";
 import { boardSource } from "../../../src/services/boards/tools";
 import * as store from "../../../src/services/boards/store";
+import { operations } from "../../helpers";
 
 import { withAttachments, pruneBoardAttachments } from "../../../src/services/boards/attachments";
 import { resolveBrowserFile } from "../../../src/services/browser-files";
@@ -201,6 +204,56 @@ it("shares tools across coordinator chats and checks ownership and archive at ca
     )
   ).rejects.toThrow("The coordinator workspace is archived.");
   expect(boardSource(sibling)).toBeUndefined();
+});
+
+it("lets post_to_board start a fresh top-level thread during a board-delivery turn while keeping default reply behavior", async () => {
+  const chat = createChat(db, "w", {});
+  const primary = store.createBoard(chat, "Release").id;
+  const secondary = store.createBoard(chat, "Ops").id;
+  store.savePost(primary, { body: "Kickoff" }, { kind: "bot" });
+  store.savePost(
+    primary,
+    { body: "Split this into a new topic", thread: 1 },
+    { kind: "person", postId: "turn" }
+  );
+
+  // Omitting both thread and new_thread still defaults to replying to the originating thread.
+  await call(chat, "post_to_board", { body: "Default reply in thread" });
+  expect(store.getPost(primary, 3).thread_seq).toBe(1);
+
+  // Explicit new_thread: false preserves the originating thread reply default.
+  await call(chat, "post_to_board", { new_thread: false, body: "Still a reply" });
+  expect(store.getPost(primary, 4).thread_seq).toBe(1);
+
+  // Explicit new_thread: true opens a fresh top-level thread on the originating board (even with multiple boards).
+  await call(chat, "post_to_board", { new_thread: true, body: "Fresh top-level thread" });
+  expect(store.getPost(primary, 5).thread_seq).toBeNull();
+
+  // Explicit new_thread: true also works on another board owned by the workspace.
+  await call(chat, "post_to_board", {
+    board: secondary,
+    new_thread: true,
+    body: "Fresh thread on secondary board",
+  });
+  expect(store.getPost(secondary, 1).thread_seq).toBeNull();
+
+  // Combining new_thread: true with thread is rejected on both delivery and normal turns.
+  await expect(
+    call(chat, "post_to_board", { new_thread: true, thread: 1, body: "Conflicting" })
+  ).rejects.toThrow(/thread or new_thread/);
+  await expect(
+    boardSource(chat)!.call(
+      "post_to_board",
+      { board: primary, new_thread: true, thread: 1, body: "Conflicting outside delivery" },
+      {
+        sessionId: chat,
+        turnId: "other-turn",
+        harness: "claude-code",
+        permissionMode: "bypass_permissions",
+      },
+      new AbortController().signal
+    )
+  ).rejects.toThrow(/thread or new_thread/);
 });
 
 it("reacts to the delivered reply without posting, and keeps each participant’s reaction independent", async () => {
@@ -443,4 +496,79 @@ it("keeps one durable copy across retries and removes uncommitted or deleted att
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it("renames writable boards through the store, API and coordinator tool while refusing read-only or ambiguous targets", async () => {
+  const runBoardOp = operations(boardsApi);
+  const first = store.createBoard("s", "Release");
+  store.savePost(first.id, { body: "@you ship it?" }, { kind: "bot" });
+
+  // Store rename updates name and preserves waiting count
+  expect(store.renameBoard(first.id, "Release desk")).toMatchObject({
+    id: first.id,
+    name: "Release desk",
+    waiting: 1,
+  });
+  expect(() => store.renameBoard("missing", "Nope")).toThrow(/does not exist/);
+
+  // API operation validates with TitleSchema and trims
+  await expect(runBoardOp(renameBoardOp, { boardId: first.id, name: "   " })).rejects.toMatchObject(
+    { statusCode: 400 }
+  );
+  await expect(
+    runBoardOp(renameBoardOp, { boardId: first.id, name: "Two\nlines" })
+  ).rejects.toMatchObject({ statusCode: 400 });
+  await expect(
+    runBoardOp(renameBoardOp, { boardId: first.id, name: "  Shipping lane  " })
+  ).resolves.toMatchObject({ id: first.id, name: "Shipping lane", waiting: 1 });
+
+  // Coordinator tool omits board when workspace has a single board
+  const renamedSingle = await call("s", "rename_board", { name: "  Launch desk  " });
+  expect(renamedSingle.content).toEqual([
+    { type: "text", text: JSON.stringify({ board: first.id, name: "Launch desk" }) },
+  ]);
+  expect(store.getBoard(first.id).name).toBe("Launch desk");
+
+  // Multi-board disambiguation: omitting board fails outside a delivery, succeeds with explicit ID or delivery turn
+  const second = store.createBoard("s", "QA queue");
+  await expect(call("s", "rename_board", { name: "Ambiguous" })).rejects.toThrow(
+    /This workspace has several boards/
+  );
+  const renamedExplicit = await call("s", "rename_board", {
+    board: second.id,
+    name: "QA triage",
+  });
+  expect(renamedExplicit.content).toEqual([
+    { type: "text", text: JSON.stringify({ board: second.id, name: "QA triage" }) },
+  ]);
+
+  // On a board delivery turn, omitting board defaults to the delivered board even with multiple boards
+  store.savePost(second.id, { body: "Rename this board" }, { kind: "person", postId: "turn" });
+  const renamedFromDelivery = await call("s", "rename_board", { name: "QA sign-off" });
+  expect(renamedFromDelivery.content).toEqual([
+    { type: "text", text: JSON.stringify({ board: second.id, name: "QA sign-off" }) },
+  ]);
+
+  // Invalid tool input rejected
+  await expect(call("s", "rename_board", { board: first.id, name: "" })).rejects.toThrow(
+    /Give the chat or workspace a name/
+  );
+
+  // Another coordinator cannot rename this workspace's board
+  db.exec(
+    "INSERT INTO workspaces (id,repository_id,slug,role,state) VALUES ('other','r','other','coordinator','ready')"
+  );
+  const otherChat = createChat(db, "other", {});
+  await expect(
+    call(otherChat, "rename_board", { board: first.id, name: "Hijack" })
+  ).rejects.toThrow(/does not coordinate/);
+
+  // Archived workspace refuses both API and store renames
+  db.exec("UPDATE workspaces SET state = 'archived' WHERE id = 'w'");
+  expect(() => store.renameBoard(first.id, "After archive")).toThrow(
+    "The coordinator workspace is archived."
+  );
+  await expect(
+    runBoardOp(renameBoardOp, { boardId: first.id, name: "After archive" })
+  ).rejects.toMatchObject({ statusCode: 409 });
 });

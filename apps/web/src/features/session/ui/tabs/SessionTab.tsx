@@ -1,9 +1,10 @@
-import type { KeyboardEvent, RefCallback, SyntheticEvent } from "react";
-import { Link, MessageSquare, X } from "lucide-react";
+import { useRef, type KeyboardEvent, type RefCallback, type SyntheticEvent } from "react";
+import { Link, MessageSquare, Pencil, X } from "lucide-react";
 import { getAgentLogo } from "@/assets/agents";
 import { ContextMenu, ContextMenuItem } from "@/components/ui/context-menu";
 import { TabPill } from "@/components/ui/tab-pill";
 import { copyWorkspaceLink } from "@/features/workspace/lib/workspaceAddress";
+import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { cn } from "@/shared/lib/utils";
 import { CircularPixelGrid } from "../CircularPixelGrid";
 import { chatTabLabel, getChatTabSessionId, type ChatTab } from "./types";
@@ -23,6 +24,7 @@ interface SessionTabProps {
   isUnread: boolean;
   canClose: boolean;
   onSelect: () => void;
+  onRename?: () => void;
   onClose?: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
   tabRef?: RefCallback<HTMLButtonElement>;
@@ -50,12 +52,15 @@ export function SessionTab({
   isUnread,
   canClose,
   onSelect,
+  onRename,
   onClose,
   onKeyDown,
   tabRef,
 }: SessionTabProps) {
+  const openingDialogRef = useRef(false);
   const sessionId = getChatTabSessionId(tab);
   const label = chatTabLabel(tab);
+  const canRename = !isCloudDirectWebMode() && !!onRename;
   const closeProps = canClose && onClose ? { onClose, closeAriaLabel: `Close ${label} tab` } : {};
 
   const pill = (
@@ -79,6 +84,15 @@ export function SessionTab({
   if (!sessionId) return pill;
   return (
     <ContextMenu
+      onOpenChange={(open) => {
+        if (open) openingDialogRef.current = false;
+      }}
+      onCloseAutoFocus={(event) => {
+        if (openingDialogRef.current) {
+          openingDialogRef.current = false;
+          event.preventDefault();
+        }
+      }}
       trigger={
         <div onPointerDown={keepTouchForDrag} onContextMenu={keepTouchForDrag}>
           {pill}
@@ -89,6 +103,17 @@ export function SessionTab({
         <ContextMenuItem onSelect={onSelect}>
           <MessageSquare />
           Open chat
+        </ContextMenuItem>
+      )}
+      {canRename && (
+        <ContextMenuItem
+          onSelect={() => {
+            openingDialogRef.current = true;
+            onRename();
+          }}
+        >
+          <Pencil />
+          Rename
         </ContextMenuItem>
       )}
       <ContextMenuItem onSelect={() => copyWorkspaceLink({ workspaceId, sessionId })}>

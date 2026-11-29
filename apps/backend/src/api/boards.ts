@@ -28,4 +28,5 @@ export default [
     store.setReaction(boardId, seq, { emoji, author_kind: "person" }, active)
   ),
   handle(api.retryBoardMessage, ({ boardId, seq }) => retryBoardMessage(boardId, seq)),
+  handle(api.renameBoard, ({ boardId, name }) => store.renameBoard(boardId, name)),
 ];

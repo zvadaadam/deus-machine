@@ -111,6 +111,23 @@ export function createBoard(sessionId: string, name: string) {
   return getBoard(id);
 }
 
+export function renameBoard(id: string, name: string): Board {
+  const db = getDatabase();
+  db.transaction(() => {
+    writableBoard(id);
+    db.prepare("UPDATE boards SET name = ? WHERE id = ?").run(name, id);
+  })();
+  invalidate(["boards", "boardChannel", "boardThread"], { boardIds: [id] });
+  const row = db
+    .prepare<
+      [string],
+      BoardFields & { candidates: string }
+    >(`SELECT ${boardFields}, ${boardCandidates} ${boardTables} WHERE b.id = ?`)
+    .get(id)!;
+  const { candidates, ...board } = row;
+  return { ...board, waiting: awaitingQuestions(candidates).size };
+}
+
 export function boardForChat(sessionId: string, explicit?: string): string {
   const rows = getDatabase()
     .prepare<unknown[], { id: string; name: string }>(

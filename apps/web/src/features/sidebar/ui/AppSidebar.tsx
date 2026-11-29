@@ -1,15 +1,29 @@
 import * as React from "react";
 import { DndContext, closestCenter, type DragEndEvent } from "@dnd-kit/core";
 import { arrayMove, SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { Blocks, ClockFading, Cloud, FolderOpen, SquarePen, type LucideIcon } from "lucide-react";
+import {
+  AlertCircle,
+  Blocks,
+  ClockFading,
+  Cloud,
+  FolderOpen,
+  Loader2,
+  SquarePen,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import { match } from "ts-pattern";
 import { cn } from "@/shared/lib/utils";
 import { useReorderSensors } from "@/shared/hooks/useReorderSensors";
 import { Glide } from "@/components/ui/glide";
 import { Sidebar, SidebarContent, SidebarMenu, useSidebar } from "@/components/ui/sidebar";
+import { RenameDialog } from "@/shared/components/RenameDialog";
 import { useUIStore } from "@/shared/stores/uiStore";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
+import type { Workspace } from "@/shared/types";
+import { getWorkspaceDisplayName } from "../lib/utils";
 import { useSidebarStore } from "../store/sidebarStore";
-import type { AppSidebarProps } from "../model/types";
+import type { AppSidebarProps, SidebarCloneStatus } from "../model/types";
 import { DraggableRepository } from "./DraggableRepository";
 import { SidebarHeader } from "./SidebarHeader";
 import { BoardsSection } from "@/features/board/BoardsSection";
@@ -35,6 +49,7 @@ export function AppSidebar({
   onStartNewProject,
   onAddFromGitHub,
   addActions,
+  backgroundClone,
   onArchive,
   onStatusChange,
   onOpenAutomations,
@@ -47,6 +62,13 @@ export function AppSidebar({
 }: AppSidebarProps) {
   const { state, hoverOpen, toggleSidebar, isMobile, setOpenMobile } = useSidebar();
   const [dragging, setDragging] = React.useState(false);
+  const [renaming, setRenaming] = React.useState<{
+    workspaceId: string;
+    initialValue: string;
+    currentTitle: string | null;
+    triggerEl: HTMLElement | null;
+  } | null>(null);
+  const [renameOpen, setRenameOpen] = React.useState(false);
   const openSettings = useUIStore((s) => s.openSettings);
   const collapsedRepos = useSidebarStore((s) => s.collapsedRepos);
   const toggleRepoCollapse = useSidebarStore((s) => s.toggleRepoCollapse);
@@ -76,6 +98,19 @@ export function AppSidebar({
           onArchive(id);
         }
       : onArchive;
+
+  const handleRenameWorkspace = React.useCallback(
+    (workspace: Workspace, triggerEl?: HTMLElement | null) => {
+      setRenaming({
+        workspaceId: workspace.id,
+        initialValue: getWorkspaceDisplayName(workspace),
+        currentTitle: workspace.title,
+        triggerEl: triggerEl ?? null,
+      });
+      setRenameOpen(true);
+    },
+    []
+  );
 
   // User's drag-drop order is the final word.
   // Status is shown visually (badges, colors) — not by re-sorting after drag.
@@ -222,7 +257,9 @@ export function AppSidebar({
                       place={place}
                       organizations={organizations}
                       onArchive={archiveFromSidebar}
+                      onRename={webDirect ? undefined : handleRenameWorkspace}
                       onStatusChange={onStatusChange}
+                      hidePreview={renameOpen}
                       diffStatsMap={diffStatsMap}
                       sidebarExpanded={isExpanded}
                       dragDisabled={!isExpanded}
@@ -235,6 +272,13 @@ export function AppSidebar({
         )}
       </SidebarContent>
 
+      {backgroundClone && (
+        <SidebarBackgroundClone
+          status={backgroundClone}
+          onAfterOpen={isMobile ? () => setOpenMobile(false) : undefined}
+        />
+      )}
+
       <SidebarFooter
         onAddRepository={onAddRepository}
         onCloneRepository={onCloneRepository}
@@ -242,7 +286,119 @@ export function AppSidebar({
         onAddFromGitHub={onAddFromGitHub}
         addActions={addActions}
       />
+
+      <RenameDialog
+        open={renameOpen}
+        onOpenChange={setRenameOpen}
+        target={renaming ? { kind: "workspace", id: renaming.workspaceId } : null}
+        initialValue={renaming?.initialValue ?? ""}
+        currentTitle={renaming?.currentTitle}
+        getReturnFocusElement={() => renaming?.triggerEl}
+      />
     </Sidebar>
+  );
+}
+
+/** Compact live clone progress or retryable error row shown above the sidebar footer. */
+function SidebarBackgroundClone({
+  status,
+  onAfterOpen,
+}: {
+  status: SidebarCloneStatus;
+  onAfterOpen?: () => void;
+}) {
+  return (
+    <div className="px-2.5 pb-1">
+      {match(status)
+        .with({ kind: "cloning" }, (active) => {
+          const detailLine =
+            active.percent !== null
+              ? active.detail
+                ? `${active.phase} · ${active.detail}`
+                : active.phase
+              : active.detail;
+
+          return (
+            <div
+              data-slot="sidebar-clone-progress"
+              title={detailLine ?? active.phase}
+              className="border-border-default bg-bg-surface flex w-full min-w-0 flex-col gap-1.5 overflow-hidden rounded-xl border px-3 py-2.5 text-left"
+            >
+              <div className="flex min-w-0 items-center justify-between gap-2">
+                <span className="flex min-w-0 items-center gap-2">
+                  <Loader2 className="text-text-tertiary size-3.5 shrink-0 animate-spin" />
+                  <span className="text-text-primary min-w-0 truncate text-xs font-medium">
+                    Cloning {active.repoName}
+                  </span>
+                </span>
+                <span
+                  className={cn(
+                    "text-text-muted shrink-0 text-[11px]",
+                    active.percent !== null ? "font-mono tabular-nums" : "max-w-[45%] truncate"
+                  )}
+                >
+                  {active.percent !== null ? `${active.percent}%` : active.phase}
+                </span>
+              </div>
+              <div
+                role="progressbar"
+                aria-label={`Cloning ${active.repoName}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={active.percent ?? undefined}
+                className="bg-bg-muted h-1 w-full overflow-hidden rounded-full"
+              >
+                {active.percent !== null ? (
+                  <div
+                    className="bg-primary tempo-moderate h-full rounded-full transition-[width]"
+                    style={{ width: `${active.percent}%` }}
+                  />
+                ) : (
+                  <div className="bg-primary/60 animate-shimmer h-full w-full rounded-full" />
+                )}
+              </div>
+              {detailLine && (
+                <p
+                  data-slot="sidebar-clone-detail"
+                  className="text-text-muted min-w-0 truncate font-mono text-[10px] tabular-nums"
+                >
+                  {detailLine}
+                </p>
+              )}
+            </div>
+          );
+        })
+        .with({ kind: "error" }, (failed) => (
+          <div
+            data-slot="sidebar-clone-error"
+            className="border-destructive/20 bg-destructive/10 flex min-w-0 items-center gap-1 rounded-xl border p-1"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                failed.onRetry();
+                onAfterOpen?.();
+              }}
+              title={failed.message}
+              className="control-interaction hover:bg-destructive/10 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left"
+            >
+              <AlertCircle className="text-destructive size-3.5 shrink-0" />
+              <span className="text-destructive min-w-0 truncate text-xs font-medium">
+                {failed.repoName ? `Clone failed · ${failed.repoName}` : "Clone failed"}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={failed.onDismiss}
+              aria-label="Dismiss clone error"
+              className="control-interaction text-destructive/75 hover:text-destructive hover:bg-destructive/15 flex size-6 shrink-0 items-center justify-center rounded-md"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+        ))
+        .exhaustive()}
+    </div>
   );
 }
 

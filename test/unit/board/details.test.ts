@@ -24,9 +24,9 @@ const board: BoardDetail = {
   },
 };
 
-function details(changes: Partial<BoardDetail> = {}) {
+function details(changes: Partial<BoardDetail> = {}, onRename?: () => void) {
   const html = renderToStaticMarkup(
-    createElement(BoardDetails, { board: { ...board, ...changes } })
+    createElement(BoardDetails, { board: { ...board, ...changes }, onRename })
   );
   const text = html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
   return { html, text };
@@ -62,4 +62,10 @@ it("counts the questions waiting on you only when there are any", () => {
   expect(details({ waiting: 2 }).text).toContain("|Waiting on you|2 questions|");
   expect(details({ waiting: 1 }).text).toContain("|Waiting on you|1 question|");
   expect(details({ waiting: 0, workspaces: {} }).text).not.toMatch(/Waiting on you|Workspaces/);
+});
+
+it("offers Rename only when a handler is provided and the board is writable", () => {
+  expect(details({}, vi.fn()).text).toContain("|Rename|");
+  expect(details({ read_only: "archived" }, vi.fn()).text).not.toContain("|Rename|");
+  expect(details({}).text).not.toContain("|Rename|");
 });

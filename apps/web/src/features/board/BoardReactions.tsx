@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { SmilePlus } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "@shared/api";
@@ -18,7 +18,15 @@ const labels: Record<BoardEmoji, string> = {
   "🎉": "Party popper",
 };
 
-export function BoardReactions({ board, post }: { board: Board; post: BoardPost }) {
+export function BoardReactions({
+  board,
+  post,
+  actions,
+}: {
+  board: Board;
+  post: BoardPost;
+  actions?: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const runtime = useRuntimeClient();
   const mutation = useMutation({
@@ -35,43 +43,48 @@ export function BoardReactions({ board, post }: { board: Board; post: BoardPost 
     reactions.some((r) => r.emoji === emoji && r.author_kind === "person");
   return (
     <>
-      {!board.read_only && (
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              aria-label="Add reaction"
-              title="Add reaction"
-              className="control-interaction text-text-muted hover:bg-control-hover hover:text-foreground absolute top-2 right-3 grid size-7 place-items-center rounded-md opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100 pointer-coarse:top-0 pointer-coarse:right-1 pointer-coarse:size-11 pointer-coarse:opacity-100"
-            >
-              <SmilePlus size={15} />
-            </button>
-          </PopoverTrigger>
-          <PopoverContent
-            aria-label="Choose a reaction"
-            align="end"
-            collisionPadding={8}
-            className="flex w-auto p-1"
-          >
-            {boardEmoji.options.map((emoji) => (
-              <button
-                key={emoji}
-                type="button"
-                aria-label={labels[emoji]}
-                aria-pressed={mine(emoji)}
-                title={labels[emoji]}
-                disabled={mutation.isPending}
-                className="control-interaction hover:bg-control-hover aria-pressed:bg-bg-selection grid size-8 place-items-center rounded-lg text-base pointer-coarse:size-11"
-                onClick={() => {
-                  mutation.mutate(emoji);
-                  setOpen(false);
-                }}
+      {(actions || !board.read_only) && (
+        <div className="absolute top-2 right-3 flex items-center gap-0.5 pointer-coarse:top-0 pointer-coarse:right-1">
+          {actions}
+          {!board.read_only && (
+            <Popover open={open} onOpenChange={setOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Add reaction"
+                  title="Add reaction"
+                  className="control-interaction text-text-muted hover:bg-control-hover hover:text-foreground grid size-7 place-items-center rounded-md opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-100"
+                >
+                  <SmilePlus size={15} />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                aria-label="Choose a reaction"
+                align="end"
+                collisionPadding={8}
+                className="flex w-auto p-1"
               >
-                {emoji}
-              </button>
-            ))}
-          </PopoverContent>
-        </Popover>
+                {boardEmoji.options.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    aria-label={labels[emoji]}
+                    aria-pressed={mine(emoji)}
+                    title={labels[emoji]}
+                    disabled={mutation.isPending}
+                    className="control-interaction hover:bg-control-hover aria-pressed:bg-bg-selection grid size-8 place-items-center rounded-lg text-base pointer-coarse:size-11"
+                    onClick={() => {
+                      mutation.mutate(emoji);
+                      setOpen(false);
+                    }}
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
+          )}
+        </div>
       )}
       {reactions.length > 0 && (
         <div className="mt-1.5 flex flex-wrap gap-1">

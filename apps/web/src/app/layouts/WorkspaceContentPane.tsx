@@ -23,7 +23,6 @@ import {
   type ContentTab,
   type ContentTabVisibility,
 } from "@/features/workspace-tabs";
-import { useSettings } from "@/features/settings/api/settings.queries";
 import { useActiveAgentBrowserPage } from "@/features/session/api/session.queries";
 import { openAddressFromChat } from "@/features/session/lib/openFromChat";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -98,15 +97,11 @@ export function WorkspaceContentPane({
     useWorkspaceTabsState(workspaceId);
   const closeWithFocusRef = useRef<((tabId: string) => void) | null>(null);
 
-  const experimentalSettings = useSettings().data;
-
   // Filter open tabs by current visibility gates
   const visibleWorkspaceTabs = useMemo(() => {
-    const filtered = workspaceTabs.filter((tab) =>
-      isWorkspaceTabVisible(tab, experimentalSettings, visibility)
-    );
+    const filtered = workspaceTabs.filter((tab) => isWorkspaceTabVisible(tab, visibility));
     return filtered.length > 0 ? filtered : [DEFAULT_NEW_TAB];
-  }, [workspaceTabs, experimentalSettings, visibility]);
+  }, [workspaceTabs, visibility]);
 
   const effectiveActiveTab = useMemo(
     () => visibleWorkspaceTabs.find((t) => t.id === activeTabId) ?? visibleWorkspaceTabs[0],

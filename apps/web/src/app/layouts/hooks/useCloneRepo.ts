@@ -3,24 +3,32 @@
  *
  * Extracted from useRepoActions to keep each async flow isolated.
  *
- * Owns:
- * - Clone modal state (show, cloning, error, status)
- * - Generation counter for staleness detection
- * - Multi-phase clone orchestration (git clone → register → Home, with the project chosen)
+ * Flow:
+ * 1. User opens CloneRepositoryModal, enters an address, and clicks Clone.
+ * 2. Address is validated synchronously via shared `parseCloneAddress`. If invalid,
+ *    the error renders inline without closing the modal.
+ * 3. Once valid, the modal closes immediately and live progress streams directly
+ *    in the sidebar (`SidebarBackgroundClone`).
+ * 4. Phase 2 (`addRepoOrUseExisting`) always runs on completion, adding the repo
+ *    to the sidebar and showing a toast with an "Open" action.
+ * 5. On failure, inputs and error are preserved so clicking the sidebar error row
+ *    or toast "Retry" reopens the modal pre-filled.
  */
 
-import { useState, useRef, useCallback, useEffect } from "react";
+import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import { toast } from "sonner";
 import type { Repository } from "@/features/repository/types";
+import { parseGitProgress, type ParsedGitProgress } from "@/features/repository/lib/gitProgress";
 import { native } from "@/platform";
-import { extractRepoNameFromUrl } from "@/shared/lib/utils";
+import { useStream } from "@/shared/hooks/useStream";
 import { api } from "@shared/api";
+import { parseCloneAddress, resolveCloneTargetPath } from "@shared/clone-address";
 import { getErrorMessage } from "@shared/lib/errors";
 import { getRuntimeClient } from "@/platform/ws";
 
 interface UseCloneRepoOptions {
   addRepoOrUseExisting: (path: string) => Promise<Repository>;
-  /** The project is registered: where the user goes next. */
+  /** The project is registered: where the user goes next when they choose Open. */
   onAdded: (repo: Repository) => void;
 }
 
@@ -29,10 +37,15 @@ export function useCloneRepo({ addRepoOrUseExisting, onAdded }: UseCloneRepoOpti
   const [showCloneModal, setShowCloneModal] = useState(false);
   const [cloneError, setCloneError] = useState<string | null>(null);
   const [cloneStatus, setCloneStatus] = useState<string | null>(null);
+  const [cloneGithubUrl, setCloneGithubUrl] = useState("");
+  const [cloneTargetPath, setCloneTargetPath] = useState("");
+  const [cloneRepoName, setCloneRepoName] = useState<string | null>(null);
+  const [latestProgressLine, setLatestProgressLine] = useState<string | null>(null);
 
-  // Generation counter: prevents stale clone invocations from mutating state.
-  // Each call to handleCloneRepository captures its generation; if the counter
-  // advances (via close or a new clone), earlier invocations bail out.
+  const cloningRef = useRef(cloning);
+  const cloneRepoNameRef = useRef(cloneRepoName);
+
+  // Generation counter: prevents unmounted or superseded clone invocations from mutating state.
   const cloneGenerationRef = useRef(0);
   useEffect(
     () => () => {
@@ -41,21 +54,67 @@ export function useCloneRepo({ addRepoOrUseExisting, onAdded }: UseCloneRepoOpti
     []
   );
 
-  /** Reset all clone modal state to idle. */
-  function resetCloneState() {
+  // Follow git's own progress lines while the modal is open or a clone is running,
+  // so early lines are never missed between starting the clone and subscribing.
+  useStream(
+    api.gitProgress,
+    showCloneModal || cloning ? { operation: "clone" } : null,
+    ({ line }) => {
+      if (line) setLatestProgressLine(line);
+    }
+  );
+
+  const cloneProgress: ParsedGitProgress = useMemo(
+    () =>
+      parseGitProgress(latestProgressLine, {
+        statusMessage: cloneStatus,
+        fallbackPhase: "Connecting",
+      }),
+    [latestProgressLine, cloneStatus]
+  );
+
+  /** Reset all clone state back to a clean idle state. */
+  const resetCloneState = useCallback(() => {
+    cloningRef.current = false;
+    cloneRepoNameRef.current = null;
     setShowCloneModal(false);
     setCloneError(null);
     setCloneStatus(null);
+    setLatestProgressLine(null);
+    setCloneGithubUrl("");
+    setCloneTargetPath("");
+    setCloneRepoName(null);
     setCloning(false);
-  }
+  }, []);
+
+  /** Open the clone dialog, or inform the user if a clone is already running. */
+  const openCloneModal = useCallback(() => {
+    if (cloningRef.current) {
+      toast.info(`Already cloning "${cloneRepoNameRef.current ?? "repository"}"`);
+      return;
+    }
+    setShowCloneModal(true);
+  }, []);
 
   /**
-   * Clone a GitHub repository with staleness detection.
-   * Every step is an operation on the host, so it works in both
-   * desktop (local backend) and web (relay) modes.
+   * Validate synchronously, close the modal immediately when valid, and run the
+   * clone + registration in the sidebar.
    */
   async function handleCloneRepository(githubUrl: string, targetPath: string) {
-    // Advance generation so any in-flight clone from a previous invocation bails out.
+    if (cloningRef.current) return;
+
+    const trimmedUrl = githubUrl.trim();
+    const trimmedTarget = targetPath.trim();
+    setCloneGithubUrl(trimmedUrl);
+    setCloneTargetPath(trimmedTarget);
+
+    const parsed = parseCloneAddress(trimmedUrl);
+    if (!parsed.ok) {
+      setCloneError(parsed.reason);
+      return;
+    }
+
+    const repoName = parsed.address.name;
     const generation = ++cloneGenerationRef.current;
     const runtime = getRuntimeClient();
     const isStale = () =>
@@ -63,25 +122,23 @@ export function useCloneRepo({ addRepoOrUseExisting, onAdded }: UseCloneRepoOpti
       runtime.getState() === "disposed" ||
       runtime.getState() === "revoked";
 
+    cloningRef.current = true;
+    cloneRepoNameRef.current = repoName;
+    setShowCloneModal(false);
     setCloning(true);
     setCloneError(null);
     setCloneStatus(null);
-    try {
-      const repoName = extractRepoNameFromUrl(githubUrl);
-      if (!repoName) {
-        setCloneError("Invalid repository URL");
-        setCloning(false);
-        return;
-      }
+    setLatestProgressLine(null);
+    setCloneRepoName(repoName);
 
-      let cloneTarget = targetPath;
-      if (!cloneTarget) {
+    try {
+      let baseDir = trimmedTarget;
+      if (!baseDir) {
         const home = await native.dialog.getHomeDir();
         if (isStale()) return;
-        cloneTarget = `${home}/Developer/${repoName}`;
-      } else if (!targetPath.endsWith(repoName) && !targetPath.endsWith(`${repoName}/`)) {
-        cloneTarget = `${targetPath}/${repoName}`;
+        baseDir = `${home}/Developer`;
       }
+      const cloneTarget = resolveCloneTargetPath(baseDir, repoName);
 
       // Ensure WS is connected before starting
       if (!runtime.isConnected()) {
@@ -94,47 +151,77 @@ export function useCloneRepo({ addRepoOrUseExisting, onAdded }: UseCloneRepoOpti
       if (isStale()) return;
       await runtime.call(
         api.gitClone,
-        { url: githubUrl, targetPath: cloneTarget },
+        { url: trimmedUrl, targetPath: cloneTarget },
         { timeoutMs: 300_000 }
       );
       if (isStale()) return;
 
-      // Phase 2: Register repository
+      // Phase 2: Register repository so it immediately appears in the sidebar.
       setCloneStatus("Adding repository...");
       const repo = await addRepoOrUseExisting(cloneTarget);
       if (isStale()) return;
 
-      // Close modal
       resetCloneState();
-      onAdded(repo);
-      toast.success(`"${repo.name}" cloned`);
+      toast.success(`"${repo.name}" cloned`, {
+        action: {
+          label: "Open",
+          onClick: () => onAdded(repo),
+        },
+      });
     } catch (error) {
       if (!isStale()) {
         console.error("Error cloning repository:", error);
-        setCloneError(getErrorMessage(error));
-        setCloneStatus(null);
-      }
-    } finally {
-      if (!isStale()) {
+        const message = getErrorMessage(error);
+        cloningRef.current = false;
         setCloning(false);
+        setCloneError(message);
+        setCloneStatus(null);
+        setLatestProgressLine(null);
+
+        toast.error(`Failed to clone "${repoName}"`, {
+          description: message,
+          action: {
+            label: "Retry",
+            onClick: () => setShowCloneModal(true),
+          },
+        });
       }
     }
   }
 
-  /** Close clone modal and cancel any in-flight clone. */
+  /** Close the idle clone modal and clear its inputs and errors. */
   const closeCloneModal = useCallback(() => {
-    cloneGenerationRef.current++;
+    if (cloningRef.current) {
+      setShowCloneModal(false);
+      return;
+    }
     resetCloneState();
+  }, [resetCloneState]);
+
+  /** Dismiss a clone failure from the sidebar without reopening the modal. */
+  const dismissCloneError = useCallback(() => {
+    if (cloningRef.current) return;
+    resetCloneState();
+  }, [resetCloneState]);
+
+  const clearCloneError = useCallback(() => {
+    setCloneError(null);
   }, []);
 
   return {
     showCloneModal,
-    setShowCloneModal,
+    openCloneModal,
     cloning,
     cloneError,
-    cloneStatus,
+    cloneGithubUrl,
+    setCloneGithubUrl,
+    cloneTargetPath,
+    setCloneTargetPath,
+    cloneRepoName,
+    cloneProgress,
     closeCloneModal,
+    dismissCloneError,
     handleCloneRepository,
-    clearCloneError: () => setCloneError(null),
+    clearCloneError,
   };
 }

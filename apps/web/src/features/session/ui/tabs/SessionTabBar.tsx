@@ -1,16 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Plus } from "lucide-react";
 import { DndContext, closestCenter, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, horizontalListSortingStrategy } from "@dnd-kit/sortable";
 import { Tooltip, TooltipContent, TooltipKbd, TooltipTrigger } from "@/components/ui/tooltip";
+import { RenameDialog } from "@/shared/components/RenameDialog";
+import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { cn } from "@/shared/lib/utils";
 import { useReorderSensors } from "@/shared/hooks/useReorderSensors";
 import { ClosedSessionsPopover } from "./ClosedSessionsPopover";
 import { SessionTab } from "./SessionTab";
 import { SortableSessionTab } from "./SortableSessionTab";
 import type { ChatTab, ClosedSessionTab } from "./types";
-import { getChatTabSessionId } from "./types";
+import { chatTabLabel, getChatTabSessionId } from "./types";
 
 const EMPTY_CLOSED_TABS: ClosedSessionTab[] = [];
 const EMPTY_WORKING_SET = new Set<string>();
@@ -52,8 +54,16 @@ export function SessionTabBar({
   onTabRestore,
 }: SessionTabBarProps) {
   const canCloseTabs = tabs.length > 1;
+  const canRenameTabs = !isCloudDirectWebMode();
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
   const prevFocusKeyRef = useRef(focusActiveTabKey);
+  const [renaming, setRenaming] = useState<{
+    tabId: string;
+    sessionId: string;
+    initialValue: string;
+    currentTitle: string | null;
+  } | null>(null);
+  const [renameOpen, setRenameOpen] = useState(false);
 
   const sensors = useReorderSensors({ keyboard: false });
 
@@ -153,6 +163,19 @@ export function SessionTabBar({
                     isUnread={isUnread}
                     canClose={canCloseTabs}
                     onSelect={() => onTabChange(tab.id)}
+                    onRename={
+                      canRenameTabs && sessionId
+                        ? () => {
+                            setRenaming({
+                              tabId: tab.id,
+                              sessionId,
+                              initialValue: chatTabLabel(tab),
+                              currentTitle: tab.title ?? null,
+                            });
+                            setRenameOpen(true);
+                          }
+                        : undefined
+                    }
                     onClose={onTabClose ? () => onTabClose(tab.id) : undefined}
                     onKeyDown={(event) => handleTabKeyDown(event, tab.id)}
                     tabRef={(node) => setTabRef(tab.id, node)}
@@ -192,6 +215,15 @@ export function SessionTabBar({
       {onTabRestore && (
         <ClosedSessionsPopover closedTabs={closedTabs} onTabRestore={onTabRestore} />
       )}
+
+      <RenameDialog
+        open={renameOpen}
+        onOpenChange={setRenameOpen}
+        target={renaming ? { kind: "chat", id: renaming.sessionId } : null}
+        initialValue={renaming?.initialValue ?? ""}
+        currentTitle={renaming?.currentTitle}
+        getReturnFocusElement={() => (renaming ? tabRefs.current.get(renaming.tabId) : null)}
+      />
     </div>
   );
 }

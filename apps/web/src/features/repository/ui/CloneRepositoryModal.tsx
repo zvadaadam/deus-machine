@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { AlertCircle, FolderOpen, Loader2 } from "lucide-react";
+import { AlertCircle, Folder, FolderOpen } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -11,19 +11,18 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { api } from "@shared/api";
-import { useStream } from "@/shared/hooks/useStream";
 import { native, capabilities } from "@/platform";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
-
-const MAX_LINES = 3;
+import { extractRepoNameFromUrl } from "@/shared/lib/utils";
+import { resolveCloneTargetPath } from "@shared/clone-address";
 
 interface CloneRepositoryModalProps {
   show: boolean;
-  cloning: boolean;
   error: string | null;
-  /** Override progress display with a custom status (e.g. "Setting up workspace...") */
-  statusMessage?: string | null;
+  githubUrl: string;
+  targetPath: string;
+  onGithubUrlChange: (url: string) => void;
+  onTargetPathChange: (path: string) => void;
   onClose: () => void;
   onClone: (githubUrl: string, targetPath: string) => void;
   onClearError: () => void;
@@ -31,20 +30,19 @@ interface CloneRepositoryModalProps {
 
 export function CloneRepositoryModal({
   show,
-  cloning,
   error,
-  statusMessage,
+  githubUrl,
+  targetPath,
+  onGithubUrlChange,
+  onTargetPathChange,
   onClose,
   onClone,
   onClearError,
 }: CloneRepositoryModalProps) {
   const isMobile = useIsMobile();
-  const [githubUrl, setGithubUrl] = useState("");
-  const [targetPath, setTargetPath] = useState("");
   const [defaultPath, setDefaultPath] = useState("");
-  const [lines, setLines] = useState<string[]>([]);
 
-  // Resolve default destination path on mount.
+  // Resolve default destination path on open.
   useEffect(() => {
     if (!show) return;
     (async () => {
@@ -54,40 +52,41 @@ export function CloneRepositoryModal({
       } catch {
         setDefaultPath(isMobile ? "~/.deus/repos" : "~/Developer");
       }
-      if (isMobile) setTargetPath("");
+      if (isMobile) onTargetPathChange("");
     })();
-  }, [show, isMobile]);
+  }, [show, isMobile, onTargetPathChange]);
 
-  // Git's own progress lines. Followed while the dialog is open, so the
-  // first lines of a clone are not lost to a subscription made after it began.
-  useStream(api.gitProgress, show ? { operation: "clone" } : null, ({ line }) => {
-    if (line) setLines((prev) => [...prev, line].slice(-MAX_LINES));
-  });
+  const repoName = extractRepoNameFromUrl(githubUrl);
+  const baseDir = targetPath.trim() || defaultPath || "~/Developer";
+  const normalizedBaseDir = baseDir === "/" ? "/" : baseDir.replace(/\/+$/, "");
+  const resolvedDestination = repoName ? resolveCloneTargetPath(baseDir, repoName) : null;
+  const resolvedLastSlash = resolvedDestination ? resolvedDestination.lastIndexOf("/") : -1;
+  const resolvedParentPrefix =
+    resolvedDestination && resolvedLastSlash >= 0
+      ? resolvedDestination.slice(0, resolvedLastSlash + 1)
+      : "";
+  const resolvedFolderName =
+    resolvedDestination && resolvedLastSlash >= 0
+      ? resolvedDestination.slice(resolvedLastSlash + 1)
+      : (resolvedDestination ?? "");
 
   const handleClone = useCallback(() => {
     if (!githubUrl.trim()) return;
     onClearError();
-    setLines([]);
     const effectivePath = isMobile ? defaultPath : targetPath.trim();
     onClone(githubUrl.trim(), effectivePath);
   }, [githubUrl, isMobile, defaultPath, targetPath, onClearError, onClone]);
 
   const handleUrlChange = (value: string) => {
-    setGithubUrl(value);
+    onGithubUrlChange(value);
     if (error) onClearError();
-  };
-
-  const handleClose = () => {
-    setGithubUrl("");
-    setTargetPath("");
-    onClose();
   };
 
   const handleBrowse = async () => {
     try {
       const selected = await native.dialog.pickFolder();
       if (typeof selected === "string") {
-        setTargetPath(selected);
+        onTargetPathChange(selected);
       }
     } catch (err) {
       console.error("Error opening folder picker:", err);
@@ -95,27 +94,26 @@ export function CloneRepositoryModal({
   };
 
   return (
-    <Dialog open={show} onOpenChange={(open) => !open && handleClose()}>
-      <DialogContent className="sm:max-w-[440px]">
+    <Dialog open={show} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="gap-4 sm:max-w-[440px]">
         <DialogHeader>
-          <DialogTitle>Clone Repository</DialogTitle>
+          <DialogTitle>Clone repository</DialogTitle>
           <DialogDescription className="text-text-muted text-xs">
-            Clone a Git repository to your machine.
+            Clone a Git repository into a local folder.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid gap-5 py-2">
-          <div className="grid gap-2">
+        <div className="grid min-w-0 gap-4">
+          <div className="grid min-w-0 gap-2">
             <Label htmlFor="github-url">Repository URL</Label>
             <Input
               id="github-url"
-              placeholder="https://github.com/owner/repo"
+              placeholder="owner/repo or https://github.com/owner/repo"
               value={githubUrl}
               onChange={(e) => handleUrlChange(e.target.value)}
-              disabled={cloning}
               autoFocus
               onKeyDown={(e) => {
-                if (e.key === "Enter" && githubUrl.trim() && !cloning) {
+                if (e.key === "Enter" && githubUrl.trim()) {
                   handleClone();
                 }
               }}
@@ -124,16 +122,15 @@ export function CloneRepositoryModal({
 
           {/* Destination picker -- hidden on mobile */}
           {!isMobile && (
-            <div className="grid gap-2">
+            <div className="grid min-w-0 gap-2">
               <Label htmlFor="target-path">Destination</Label>
-              <div className="flex gap-2">
+              <div className="flex min-w-0 gap-2">
                 <Input
                   id="target-path"
                   placeholder={defaultPath || "~/Developer"}
                   value={targetPath}
-                  onChange={(e) => setTargetPath(e.target.value)}
-                  disabled={cloning}
-                  className="flex-1"
+                  onChange={(e) => onTargetPathChange(e.target.value)}
+                  className="min-w-0 flex-1"
                 />
                 {capabilities.nativeFolderPicker && (
                   <Button
@@ -141,67 +138,54 @@ export function CloneRepositoryModal({
                     variant="outline"
                     size="icon"
                     onClick={handleBrowse}
-                    disabled={cloning}
                     title="Browse"
                   >
                     <FolderOpen className="h-4 w-4" />
                   </Button>
                 )}
               </div>
-              {!targetPath && (
-                <p className="text-text-muted text-xs">
-                  Defaults to {defaultPath || "~/Developer"}/{"{repo}"}
-                </p>
-              )}
+              <div className="text-text-muted flex min-w-0 items-center gap-1.5 text-xs">
+                <Folder className="text-text-disabled size-3.5 shrink-0" />
+                <span
+                  data-slot="clone-destination-preview"
+                  className="min-w-0 truncate font-mono text-[11px]"
+                  title={resolvedDestination ?? `${normalizedBaseDir}/<repo>`}
+                >
+                  {resolvedDestination ? (
+                    <>
+                      <span>{resolvedParentPrefix}</span>
+                      <span className="text-text-secondary font-medium">{resolvedFolderName}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>{normalizedBaseDir === "/" ? "/" : `${normalizedBaseDir}/`}</span>
+                      <span className="text-text-disabled">repo</span>
+                    </>
+                  )}
+                </span>
+              </div>
             </div>
           )}
         </div>
 
-        {/* Progress / Error area */}
-        <div className="min-h-[2.5rem]">
-          {cloning && (
-            <div className="bg-bg-muted/50 rounded-lg px-3 py-2.5">
-              {statusMessage ? (
-                <p className="text-text-tertiary font-mono text-xs">{statusMessage}</p>
-              ) : lines.length > 0 ? (
-                <div className="space-y-0.5">
-                  {lines.map((line, i) => (
-                    <p
-                      key={i}
-                      className="text-text-tertiary truncate font-mono text-xs"
-                      style={{ opacity: i === lines.length - 1 ? 1 : 0.5 }}
-                    >
-                      {line}
-                    </p>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-text-tertiary font-mono text-xs">Connecting...</p>
-              )}
-            </div>
-          )}
+        {error && (
+          <div
+            role="alert"
+            className="border-destructive/20 bg-destructive/10 flex min-w-0 items-start gap-2.5 rounded-xl border px-3.5 py-2.5"
+          >
+            <AlertCircle className="text-destructive mt-0.5 size-3.5 shrink-0" />
+            <p className="text-destructive min-w-0 flex-1 text-xs leading-relaxed [overflow-wrap:anywhere] break-words">
+              {error}
+            </p>
+          </div>
+        )}
 
-          {error && !cloning && (
-            <div className="bg-destructive/10 flex items-start gap-2 rounded-lg px-3 py-2.5">
-              <AlertCircle className="text-destructive mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <p className="text-destructive text-sm">{error}</p>
-            </div>
-          )}
-        </div>
-
-        <DialogFooter>
-          <Button variant="outline" onClick={handleClose}>
+        <DialogFooter className="pt-1">
+          <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={handleClone} disabled={cloning || !githubUrl.trim()}>
-            {cloning ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Cloning...
-              </>
-            ) : (
-              "Clone"
-            )}
+          <Button onClick={handleClone} disabled={!githubUrl.trim()}>
+            Clone
           </Button>
         </DialogFooter>
       </DialogContent>

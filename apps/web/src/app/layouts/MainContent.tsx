@@ -23,7 +23,6 @@ import {
 } from "@/features/workspace-tabs";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { PRActions } from "@/features/workspace/ui/PRActions";
-import { useSettings } from "@/features/settings/api/settings.queries";
 import { SidebarInset, useSidebar } from "@/components/ui";
 import { cn } from "@/shared/lib/utils";
 import { PanelLeft } from "lucide-react";
@@ -117,7 +116,6 @@ export function MainContent({
     return !!tabs?.some((tab) => tab.kind === "browser" && tab.unseen === true);
   });
 
-  const experimentalSettings = useSettings().data;
   const deviceAvailable =
     useDeviceSupport({ enabled: selectedWorkspace?.kind !== "cloud" }).data?.liveView ===
     "available";
@@ -127,16 +125,12 @@ export function MainContent({
     [workspaceKind, deviceAvailable]
   );
 
-  const visibleTools = useMemo(
-    () => getVisibleTools(experimentalSettings, tabVisibility),
-    [experimentalSettings, tabVisibility]
-  );
+  const visibleTools = useMemo(() => getVisibleTools(tabVisibility), [tabVisibility]);
 
   // Web-direct has no tools. A failed start has no checkout for them.
   // Keep the pane during startup so the chat stays in place when the checkout is ready.
   const contentPaneAvailable =
-    anyContentTabVisible(experimentalSettings, tabVisibility) &&
-    !(selectedWorkspace && failedToStart(selectedWorkspace));
+    anyContentTabVisible(tabVisibility) && !(selectedWorkspace && failedToStart(selectedWorkspace));
   const view = contentPaneAvailable ? panelMode : "chat";
 
   const connectionState = useConnectionState().state;

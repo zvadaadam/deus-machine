@@ -243,3 +243,32 @@ it("shows the route from the turn with one separator between adjacent footer met
     expect(text).not.toContain("••");
   }
 });
+
+it("shows workedTime on the View turn details trigger when present and keeps Details when workedTime is null", () => {
+  const footer = getTurnFooterData([], undefined, {
+    turnId: "one",
+    startedAt: 1000,
+    endedAt: 7000,
+    cost: 0.0006,
+    execution: { harness: "claude-code", model: "fixture:model" },
+    tokens: { input: 8, output: 7 },
+  });
+
+  const bubbleHtml = renderToStaticMarkup(
+    createElement(TurnFooter, { ...footer, workedTime: "18s" })
+  );
+  const trigger = /<button[^>]*aria-label="View turn details"[^>]*>(.*?)<\/button>/s;
+  const bubbleTrigger = bubbleHtml.match(trigger);
+  expect(bubbleTrigger?.[0]).toContain('title="View turn details"');
+  expect(bubbleTrigger?.[0]).toContain("font-mono");
+  expect(bubbleTrigger?.[0]).toContain("tabular-nums");
+  expect(bubbleTrigger?.[1]).toBe("18s");
+  expect(bubbleHtml).not.toContain(">Details<");
+
+  const fullRunHtml = renderToStaticMarkup(
+    createElement(TurnFooter, { ...footer, workedTime: null })
+  );
+  const fullRunText = fullRunHtml.replace(/<[^>]+>/g, "");
+  expect(fullRunText).toContain("6s•15 tok•$0.0006");
+  expect(fullRunHtml.match(trigger)?.[1]).toBe("Details");
+});

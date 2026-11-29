@@ -42,7 +42,9 @@ export function RepositoryItem({
   place,
   organizations,
   onArchive,
+  onRename,
   onStatusChange,
+  hidePreview,
   diffStatsMap,
   sidebarExpanded,
 }: RepositoryItemProps & { dragHandle: ComponentPropsWithRef<"div"> }) {
@@ -157,7 +159,9 @@ export function RepositoryItem({
                   onNewWorkspace={onNewWorkspace}
                   onWorkspaceClick={onWorkspaceClick}
                   onArchive={onArchive}
+                  onRename={onRename}
                   onStatusChange={onStatusChange}
+                  hidePreview={hidePreview}
                 />
                 <ArchivedWorkspaces
                   repository={repository}
@@ -183,7 +187,9 @@ interface RepositoryWorkspaceListProps {
   onNewWorkspace: (repoId?: string) => void;
   onWorkspaceClick: (workspace: Workspace) => void;
   onArchive?: (workspaceId: string) => void;
+  onRename?: (workspace: Workspace, trigger?: HTMLElement | null) => void;
   onStatusChange?: (workspaceId: string, status: WorkspaceStatus) => void;
+  hidePreview?: boolean;
 }
 
 function RepositoryWorkspaceList({
@@ -194,7 +200,9 @@ function RepositoryWorkspaceList({
   onNewWorkspace,
   onWorkspaceClick,
   onArchive,
+  onRename,
   onStatusChange,
+  hidePreview,
 }: RepositoryWorkspaceListProps) {
   const isExpanded = useSidebarStore((s) => s.expandedOldWorkspaces.has(repository.repo_id));
   const toggleOldWorkspaces = useSidebarStore((s) => s.toggleOldWorkspaces);
@@ -247,7 +255,9 @@ function RepositoryWorkspaceList({
             diffStats={diffStatsMap?.[workspace.id]}
             onClick={onWorkspaceClick}
             onArchive={onArchive}
+            onRename={onRename}
             onStatusChange={onStatusChange}
+            hidePreview={hidePreview}
           />
         </li>
       ))}

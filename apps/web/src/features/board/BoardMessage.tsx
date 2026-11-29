@@ -12,6 +12,7 @@ import { cn } from "@/shared/lib/utils";
 import { openBoard } from "./address";
 import { BoardAvatar } from "./BoardAvatar";
 import { BoardReceipt } from "./BoardReceipt";
+import { CopyThreadLinkButton } from "./CopyThreadLink";
 import { WorkspaceChip } from "./WorkspaceChip";
 import { boardMentions, workspaceMentions } from "./mentions";
 
@@ -61,6 +62,7 @@ export function BoardRows({
           board={board}
           profile={profile}
           post={post}
+          channel={channel}
           selected={post.seq === selected}
           entering={post.seq > initialSeq}
         >
@@ -88,10 +90,12 @@ function BoardMessage({
   board,
   profile,
   post,
+  channel,
   selected,
   entering,
   children,
 }: MessageProps & {
+  channel?: boolean;
   entering: boolean;
   selected?: boolean;
   children?: ReactNode;
@@ -118,6 +122,7 @@ function BoardMessage({
   const markdown = (text: string) =>
     text && (
       <BoardMarkdown
+        boardId={board.id}
         workspaceId={workspaceId}
         files={files}
         openMedia={setActiveIndex}
@@ -140,7 +145,12 @@ function BoardMessage({
     >
       <BoardAvatar kind={post.author_kind} board={board} profile={profile} />
       <div className="min-w-0">
-        <div className="mb-1.5 flex min-h-5 flex-wrap items-center gap-x-2 pr-8">
+        <div
+          className={cn(
+            "mb-1.5 flex min-h-5 flex-wrap items-center gap-x-2",
+            channel ? "pr-16" : "pr-8"
+          )}
+        >
           <strong className="text-foreground text-base font-semibold wrap-anywhere">
             {coordinator ? "Coordinator" : person}
           </strong>
@@ -169,7 +179,19 @@ function BoardMessage({
           markdown(post.body)
         )}
         <BoardMedia media={files.media} activeIndex={activeIndex} select={setActiveIndex} />
-        <BoardReactions board={board} post={post} />
+        <BoardReactions
+          board={board}
+          post={post}
+          actions={
+            channel ? (
+              <CopyThreadLinkButton
+                boardId={board.id}
+                thread={post.seq}
+                className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 data-[copied=true]:opacity-100 pointer-coarse:opacity-100"
+              />
+            ) : undefined
+          }
+        />
         {!coordinator && <BoardReceipt board={board} post={post} />}
         {children}
       </div>

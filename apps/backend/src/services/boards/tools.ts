@@ -32,11 +32,28 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
       async ({ name }) => result(store.createBoard(sessionId, name))
     ),
     tool(
+      "rename_board",
+      "Rename a board in the person's sidebar. Omit board when this workspace has one board.",
+      { board: boardArg, name: TitleSchema },
+      async ({ board, name }, caller: SessionCaller) => {
+        const source = store.deliverySource(sessionId, caller.turnId);
+        const id = store.boardForChat(sessionId, board ?? source?.board);
+        const updated = store.renameBoard(id, name);
+        return result({ board: updated.id, name: updated.name });
+      }
+    ),
+    tool(
       "post_to_board",
       "Post a channel message, or reply to a root by number.",
       {
         board: boardArg,
         ...boardPostFields.shape,
+        new_thread: z
+          .boolean()
+          .optional()
+          .describe(
+            "Set to true to start a new top-level thread even during a board-delivery turn. Cannot be combined with thread."
+          ),
         attachments: z
           .array(z.string().min(1))
           .max(BOARD_ATTACHMENT_LIMIT)
@@ -48,7 +65,9 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
           "The workspace this post reports on. Set it when the post is about one workspace: the person opens that workspace from the post."
         ),
       },
-      async ({ board, workspace, attachments, ...input }, caller: SessionCaller) => {
+      async ({ board, workspace, attachments, new_thread, ...input }, caller: SessionCaller) => {
+        if (new_thread && input.thread !== undefined)
+          throw new OperatorError("invalid_input", "Pass either thread or new_thread, not both.");
         const about = workspace && (await theOperator().find(caller, workspace)).workspace.id;
         const id = store.boardForChat(sessionId, board);
         const author = { kind: "bot" as const, aboutWorkspaceId: about };
@@ -144,6 +163,14 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
         if (source && name === "read_board")
           return await selected.run({ board: source.board, ...args }, from);
         if (source && name === "post_to_board") {
+          if (args.new_thread === true) {
+            if (args.thread !== undefined)
+              throw new OperatorError(
+                "invalid_input",
+                "Pass either thread or new_thread, not both."
+              );
+            return await selected.run({ board: source.board, ...args }, from);
+          }
           if (args.board !== undefined && args.board !== source.board && args.thread === undefined)
             throw refuse.unsupported("Name a thread when replying on a different board.");
           return await selected.run({ ...source, ...args }, from);

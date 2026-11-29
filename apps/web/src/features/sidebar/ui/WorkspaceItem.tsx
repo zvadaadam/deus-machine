@@ -1,6 +1,15 @@
 import React from "react";
 import { match } from "ts-pattern";
-import { Archive, Cloud, CloudOff, ClockFading, FolderOpen, Link, Loader2 } from "lucide-react";
+import {
+  Archive,
+  Cloud,
+  CloudOff,
+  ClockFading,
+  FolderOpen,
+  Link,
+  Loader2,
+  Pencil,
+} from "lucide-react";
 import NumberFlow from "@number-flow/react";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -85,9 +94,13 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
   diffStats,
   onClick,
   onArchive,
+  onRename,
   onStatusChange,
+  hidePreview,
 }: WorkspaceItemProps) {
   const [menuOpen, setMenuOpen] = React.useState(false);
+  const rowRef = React.useRef<HTMLDivElement>(null);
+  const openingDialogRef = React.useRef(false);
   // Provenance: automation-born workspaces carry a zap beside the name.
   const automation = useAutomationForWorkspace(workspace.id);
   const queryClient = useQueryClient();
@@ -129,9 +142,11 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
 
   const canArchive =
     !isInitializing && !canRecoverStart(workspace) && workspace.state !== "archived" && !!onArchive;
+  const canRename = !isCloudDirectWebMode() && workspace.state !== "archived" && !!onRename;
 
   const row = (
     <SidebarRow
+      ref={rowRef}
       variant="workspace"
       isActive={isActive}
       role="button"
@@ -270,7 +285,7 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
   const trigger = (
     <div className={cn(isInitializing && "animate-fade-in-up")}>
       <WorkspaceHoverCard
-        hidePreview={isInitializing || menuOpen}
+        hidePreview={isInitializing || menuOpen || Boolean(hidePreview)}
         workspace={workspace}
         displayStatus={status}
         workingChatId={running?.id}
@@ -282,11 +297,34 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
     </div>
   );
   return (
-    <ContextMenu trigger={trigger} onOpenChange={setMenuOpen}>
+    <ContextMenu
+      trigger={trigger}
+      onOpenChange={(open) => {
+        setMenuOpen(open);
+        if (open) openingDialogRef.current = false;
+      }}
+      onCloseAutoFocus={(event) => {
+        if (openingDialogRef.current) {
+          openingDialogRef.current = false;
+          event.preventDefault();
+        }
+      }}
+    >
       {!isActive && (
         <ContextMenuItem onSelect={() => onClick(workspace)}>
           <FolderOpen />
           Open workspace
+        </ContextMenuItem>
+      )}
+      {canRename && (
+        <ContextMenuItem
+          onSelect={() => {
+            openingDialogRef.current = true;
+            onRename(workspace, rowRef.current);
+          }}
+        >
+          <Pencil />
+          Rename
         </ContextMenuItem>
       )}
       <ContextMenuItem onSelect={() => copyWorkspaceLink({ workspaceId: workspace.id })}>
