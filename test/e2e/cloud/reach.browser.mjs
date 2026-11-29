@@ -142,8 +142,6 @@ await writeFile(
     onboarding_completed: true,
     remote_access_enabled: false,
     theme: "dark",
-    // This computer's own browser is off: the cloud preview must not depend on it.
-    experimental_browser: false,
   })
 );
 const env = { ...process.env };
@@ -317,8 +315,8 @@ try {
     "a cold New Tab opens the preview immediately and keeps the latest path while its address is pending"
   );
 
-  // A localhost link is on the cloud computer: its preview, at that port and path, with
-  // this computer's own browser setting off and in a plain browser.
+  // A localhost link is on the cloud computer: its preview, at that port and path, even in
+  // a plain browser where this computer has no native Browser tab.
   await page.getByRole("link", { name: "the preview" }).click();
   await frame.waitFor();
   // The panel opens on its stored port and takes the link's a moment later.

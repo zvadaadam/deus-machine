@@ -32,8 +32,7 @@ import { ConnectionIllustration } from "@/features/connection/ui/ConnectionIllus
 import { Check } from "lucide-react";
 import "@/global.css";
 const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
-const settings = {experimental_browser: true};
-client.setQueryData(queryKeys.settings.all, settings);
+client.setQueryData(queryKeys.settings.all, {});
 const workspace = {id:"first",repository_id:"repo",repo_name:"deus/app",title:"Workspace layout",kind:"local",state:"ready",workspace_path:"/fixture",root_path:"/fixture",current_session_id:"session",session_status:"idle",setup_status:"completed",status:"in-progress",git_branch:"layout",git_default_branch:"main",latest_message_sent_at:1};
 window.layoutActions = workspaceLayoutActions;
 window.layoutState = () => useWorkspaceLayoutStore.getState().layouts;
@@ -117,10 +116,7 @@ const server = await createServer({
           };
           requests.push(req.url);
           const resource = req.url.slice("/api/query/".length);
-          if (resource === "settings")
-            return json({
-              experimental_browser: true,
-            });
+          if (resource === "settings") return json({});
           if (resource === "gateways") return json([]);
           if (resource === "session")
             return json({
@@ -555,12 +551,13 @@ try {
     "workspace Ctrl+W restores focus to a surviving tab"
   );
   // Closing a tab adjacent to a hidden tab selects AND focuses the same visible successor.
-  await openFromNewTab("Browser");
+  await openFromNewTab("Device");
   await openFromNewTab("Agent");
   await page.evaluate(() => {
-    window.client.setQueryData(["settings"], {
-      experimental_browser: false,
-    });
+    window.client.setQueryData(["deviceSupport"], (prev) => ({
+      ...prev,
+      liveView: "unsupported",
+    }));
   });
   await page.waitForFunction(() => {
     const labels = [
@@ -575,7 +572,7 @@ try {
       labels[2] === "Agent"
     );
   });
-  // Full strip is [Changes, Files, hidden Browser, Agent]; closing Files via Ctrl+W must
+  // Full strip is [Changes, Files, hidden Device, Agent]; closing Files via Ctrl+W must
   // select, display, AND focus Agent (not Changes).
   await tabs.getByRole("tab", { name: "Files", exact: true }).click();
   await tabs.getByRole("tab", { name: "Files", exact: true }).focus();
@@ -599,12 +596,13 @@ try {
     "displayed tabpanel matches the selected and focused successor Agent"
   );
   await page.evaluate(() => {
-    window.client.setQueryData(["settings"], {
-      experimental_browser: true,
-    });
+    window.client.setQueryData(["deviceSupport"], (prev) => ({
+      ...prev,
+      liveView: "available",
+    }));
   });
-  await tabs.getByRole("tab", { name: "Browser", exact: true }).waitFor();
-  assert.deepEqual(await tabLabels(), ["Changes", "Browser", "Agent"]);
+  await tabs.getByRole("tab", { name: "Device", exact: true }).waitFor();
+  assert.deepEqual(await tabLabels(), ["Changes", "Device", "Agent"]);
   // Rapid close-clicking at the exact same pixel closes uniform-width tabs consecutively.
   const firstTab = tabs.getByRole("tab", { name: "Changes", exact: true });
   await firstTab.hover();
@@ -614,7 +612,7 @@ try {
   const cx = closeBox.x + closeBox.width / 2;
   const cy = closeBox.y + closeBox.height / 2;
   await page.mouse.click(cx, cy);
-  assert.deepEqual(await tabLabels(), ["Browser", "Agent"]);
+  assert.deepEqual(await tabLabels(), ["Device", "Agent"]);
   await page.mouse.click(cx, cy);
   assert.deepEqual(await tabLabels(), ["Agent"]);
   await page.mouse.click(cx, cy);

@@ -17,7 +17,6 @@ import {
   FileText,
 } from "lucide-react";
 import { match } from "ts-pattern";
-import type { Settings } from "@shared/types/settings";
 import { capabilities, type CapabilityName } from "@/platform/capabilities";
 import { localDeviceRenderer } from "@/features/device/useDeviceSupport";
 import { getDeploymentMode } from "@/shared/config/backend.config";
@@ -45,8 +44,6 @@ export interface ToolDefinition {
   description: string;
   keywords: string[];
   icon: typeof GitBranch;
-  /** Settings key that controls visibility. Absent = always visible. */
-  visibilityKey?: keyof Settings;
   /** Platform capability that must be true. Absent = always available. */
   capabilityGate?: CapabilityName;
   requiresDeviceView?: boolean;
@@ -75,7 +72,6 @@ const TOOL_DEFINITIONS: Record<ContentTab, ToolDefinition> = {
     keywords: ["web", "preview", "url", "page", "localhost"],
     icon: Globe,
     capabilityGate: "nativeBrowser",
-    visibilityKey: "experimental_browser",
     localGates: true,
   },
   changes: {
@@ -148,12 +144,8 @@ export function getWorkspaceTabTitle(tab: WorkspaceTab): string {
     .exhaustive();
 }
 
-/** Check if a tool tab should be visible given current settings and platform capabilities. */
-export function isTabVisible(
-  tab: ContentTab,
-  settings?: Settings,
-  visibility: ContentTabVisibility = {}
-): boolean {
+/** Check if a tool tab should be visible given platform capabilities and workspace visibility. */
+export function isTabVisible(tab: ContentTab, visibility: ContentTabVisibility = {}): boolean {
   if (isCloudDirectWebMode()) return false;
   const item = TOOL_DEFINITIONS[tab];
   if (!item) return false;
@@ -164,34 +156,26 @@ export function isTabVisible(
     !(visibility.deviceAvailable && localDeviceRenderer(getDeploymentMode()))
   )
     return false;
-  if (item.visibilityKey) return settings?.[item.visibilityKey] === true;
   return true;
 }
 
-/** Check whether a WorkspaceTab instance is allowed under current settings/visibility. */
+/** Check whether a WorkspaceTab instance is allowed under current visibility gates. */
 export function isWorkspaceTabVisible(
   tab: WorkspaceTab,
-  settings?: Settings,
   visibility: ContentTabVisibility = {}
 ): boolean {
   if (isCloudDirectWebMode()) return false;
-  if (tab.kind === "new-tab") return anyContentTabVisible(settings, visibility);
-  if (tab.kind === "file") return isTabVisible("files", settings, visibility);
-  return isTabVisible(tab.kind, settings, visibility);
+  if (tab.kind === "new-tab") return anyContentTabVisible(visibility);
+  if (tab.kind === "file") return isTabVisible("files", visibility);
+  return isTabVisible(tab.kind, visibility);
 }
 
 /** Visible tool items for the New Tab launcher and collapsed-panel shortcuts. */
-export function getVisibleTools(
-  settings?: Settings,
-  visibility: ContentTabVisibility = {}
-): ContentTabItem[] {
-  return CONTENT_TABS.filter((item) => isTabVisible(item.id, settings, visibility));
+export function getVisibleTools(visibility: ContentTabVisibility = {}): ContentTabItem[] {
+  return CONTENT_TABS.filter((item) => isTabVisible(item.id, visibility));
 }
 
 /** Whether the content pane has anything to show — false means chat-only layout. */
-export function anyContentTabVisible(
-  settings?: Settings,
-  visibility: ContentTabVisibility = {}
-): boolean {
-  return CONTENT_TABS.some((item) => isTabVisible(item.id, settings, visibility));
+export function anyContentTabVisible(visibility: ContentTabVisibility = {}): boolean {
+  return CONTENT_TABS.some((item) => isTabVisible(item.id, visibility));
 }

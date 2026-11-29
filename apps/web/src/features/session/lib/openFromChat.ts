@@ -6,8 +6,6 @@ import { match } from "ts-pattern";
 import { toast } from "sonner";
 import { api } from "@shared/api";
 import { getRuntimeClient } from "@/platform/ws";
-import { queryKeys } from "@/shared/api/queryKeys";
-import type { Settings } from "@shared/types/settings";
 import { native } from "@/platform/native";
 import { capabilities } from "@/platform/capabilities";
 import { readFileUrl } from "@/features/file-browser/api/fileUrl";
@@ -74,11 +72,10 @@ export function chatPlaceNow(
   const fileTab = !isMobileViewport();
   if (!place.cloud) {
     // This client's Browser tab, as the tab bar decides it (`tabsFor`).
-    const settings = getRuntimeClient().queryClient.getQueryData<Settings>(queryKeys.settings.all);
-    const browserTab = fileTab && isTabVisible("browser", settings, tabsFor({ kind: "worktree" }));
+    const browserTab = fileTab && isTabVisible("browser", tabsFor({ kind: "worktree" }));
     return { ...place, browserTab, fileTab };
   }
-  const previewTab = fileTab && isTabVisible("browser", undefined, tabsFor({ kind: "cloud" }));
+  const previewTab = fileTab && isTabVisible("browser", tabsFor({ kind: "cloud" }));
   return {
     ...place,
     fileTab,

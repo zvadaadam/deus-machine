@@ -281,8 +281,8 @@ ids), a streamed reply, a question, the end of the turn, and dropped sockets.
   `.context/shots/cloud-project/`.
 
 - `cloud/reach.browser.mjs`, a cloud workspace that no longer behaves as if it were
-  on this computer, on the Mac lane, beside a local workspace with a real worktree
-  (this computer's experimental browser setting off). In the cloud chat an internet
+  on this computer, on the Mac lane, beside a local workspace with a real worktree.
+  In the cloud chat an internet
   link opens in the person's browser and a localhost link in the cloud computer's
   preview (the Browser tab, a frame in a browser) at its port and path, as does the
   card's "Open in External Browser"; this computer's localhost is never opened. ⌘O

@@ -27,7 +27,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Glide } from "@/components/ui/glide";
 import { cn } from "@/shared/lib/utils";
-import { useSettings } from "@/features/settings/api/settings.queries";
 import { openAddressFromChat } from "@/features/session/lib/openFromChat";
 import { localFolder } from "@/features/workspace/lib/reach";
 import { track } from "@/platform/analytics";
@@ -110,7 +109,6 @@ export function NewTabView({
   onOpenTool,
   onOpenFile,
 }: NewTabViewProps) {
-  const settings = useSettings().data;
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -122,8 +120,8 @@ export function NewTabView({
   const hasQuery = query.trim().length > 0;
   const canQueryFiles = panelVisible && workspace.state === "ready" && !gateStage;
 
-  const browserVisible = isTabVisible("browser", settings, visibility);
-  const visibleTools = useMemo(() => getVisibleTools(settings, visibility), [settings, visibility]);
+  const browserVisible = isTabVisible("browser", visibility);
+  const visibleTools = useMemo(() => getVisibleTools(visibility), [visibility]);
 
   // Live workspace signals for subtle metadata on tiles
   const { data: filesData } = useFiles(canQueryFiles && hasQuery ? workspace.id : null);

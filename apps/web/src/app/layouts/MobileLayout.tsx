@@ -78,7 +78,7 @@ export function MobileLayout({
   const [activeTab, setActiveTab] = useState<MobileTab>("chat");
 
   const chatOnly = isCloudDirectWebMode() || failedToStart(workspace);
-  const showDevice = !chatOnly && isTabVisible("device", undefined, visibility);
+  const showDevice = !chatOnly && isTabVisible("device", visibility);
   const cloudStage = cloudGateStage(workspace);
   const deviceLive = useDeviceActive(workspace.id);
   const tab = chatOnly || (activeTab === "device" && !showDevice) ? "chat" : activeTab;
