@@ -375,6 +375,9 @@ export function createAgentEventHandler(): AgentEventHandler & {
             by,
             outcomeOwner?.gateway
               ? { turnId: outcomeOwner.turnId, revision: outcomeOwner.gateway.binding.revision }
+              : undefined,
+            outcomeOwner?.requestedTurnId
+              ? { turnId: outcomeOwner.turnId, id: outcomeOwner.requestedTurnId }
               : undefined
           );
 

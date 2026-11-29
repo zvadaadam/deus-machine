@@ -1,7 +1,14 @@
+import { stat } from "node:fs/promises";
 import type { Origin } from "@zvada/agent-server/protocol";
-import { encodeOrigin, getSessionsByWorkspaceId, getWorkspaceRaw } from "../db";
+import {
+  encodeOrigin,
+  getSessionsByWorkspaceId,
+  getWorkspaceForMiddleware,
+  getWorkspaceRaw,
+} from "../db";
 import { getDatabase } from "../lib/database";
 import { NotFoundError, ValidationError } from "../lib/errors";
+import { computeWorkspacePath } from "../middleware/workspace-loader";
 import { closeBrowserSession } from "./agent";
 import {
   pauseCloudWorkspace,
@@ -84,9 +91,30 @@ export function wakeWorkspace(workspaceId: string) {
   });
 }
 
+async function localCheckoutExists(workspacePath: string): Promise<boolean> {
+  if (!workspacePath) return false;
+  try {
+    return (await stat(workspacePath)).isDirectory();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw error;
+  }
+}
+
 export function unarchiveWorkspace(workspaceId: string): Promise<void> {
   return changeWorkspaceState(workspaceId, async () => {
-    const workspace = markRestored(workspaceId);
+    const db = getDatabase();
+    const current = getWorkspaceRaw(db, workspaceId);
+    if (!current) throw new NotFoundError("Workspace not found");
+    if (current.state !== "archived") return;
+    const hasLocalCheckout =
+      current.kind !== "cloud" && current.current_session_id !== null
+        ? await localCheckoutExists(
+            computeWorkspacePath(getWorkspaceForMiddleware(db, workspaceId) ?? current)
+          )
+        : true;
+    const workspace = markRestored(workspaceId, hasLocalCheckout);
     if (!workspace) return;
     if (workspace.kind === "cloud" && workspace.provider_workspace_id) {
       try {

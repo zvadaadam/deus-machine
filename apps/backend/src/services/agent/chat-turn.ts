@@ -109,6 +109,7 @@ export function gatewayExecution(gateway: GatewayAttribution) {
 
 type Turn = {
   turnId: string;
+  requestedTurnId?: string;
   phase: "preparing" | "starting" | "running";
   sentAt?: number;
   requested?: { model: string; thinkingLevel?: string; permissionMode?: string };
@@ -117,7 +118,12 @@ type Turn = {
   stops?: Set<Origin>;
   gateway?: GatewayTurn;
 };
-type Last = { turnId: string; nativeEnd: false | NativeEnd; gateway?: GatewayAttribution };
+type Last = {
+  turnId: string;
+  requestedTurnId?: string;
+  nativeEnd: false | NativeEnd;
+  gateway?: GatewayAttribution;
+};
 type Chat = {
   pendingStops: number;
   turn?: Turn;
@@ -155,7 +161,8 @@ export function claimTurn(
   setup?: Setup,
   sentAt?: number,
   gateway?: GatewayTurn,
-  requested?: Turn["requested"]
+  requested?: Turn["requested"],
+  requestedTurnId?: string
 ): boolean {
   const old = chats.get(id);
   if (old?.turn) return false;
@@ -163,6 +170,7 @@ export function claimTurn(
   const chat: Chat = { pendingStops: 0, last: old?.last, setupStop: old?.setupStop };
   chat.turn = {
     turnId,
+    requestedTurnId,
     phase: setup ? "preparing" : "starting",
     setup,
     sentAt,
@@ -240,7 +248,12 @@ export function releaseTurn(id: string, turnId: string, reason: Release) {
       binding: turn.gateway.binding,
       execution: turn.gateway.execution,
     };
-    chat.last = { turnId, nativeEnd: reason.type === "end" && reason, gateway };
+    chat.last = {
+      turnId,
+      requestedTurnId: turn.requestedTurnId,
+      nativeEnd: reason.type === "end" && reason,
+      gateway,
+    };
   };
   const writeStatus = (status: SessionProjection | "stopped" | undefined) => {
     if (error) persistSessionStatus(id, "error", error.message, error.category);
@@ -253,6 +266,7 @@ export function releaseTurn(id: string, turnId: string, reason: Release) {
     const kept = turnNotices().recover(id, turnId, true);
     const saved = persistTurn(id, {
       turnId,
+      requestedTurnId: turn.requestedTurnId,
       endedAt: Date.now(),
       stopReason,
       cancelledBy: by,

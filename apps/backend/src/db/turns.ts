@@ -39,6 +39,24 @@ export function getTurn(
   return row && decodeTurn(row);
 }
 
+/** Resolve a stored turn id by its engine id or the original id a queued retry stood in for. */
+export function findTurnId(
+  db: Database.Database,
+  sessionId: string,
+  turnId: string
+): string | undefined {
+  const row = db
+    .prepare<[string, string, string, string], { turn_id: string }>(
+      `SELECT turn_id FROM turns
+       WHERE session_id = ? AND (turn_id = ? OR requested_turn_id = ?)
+       ORDER BY CASE WHEN requested_turn_id = ? THEN 0 ELSE 1 END,
+                COALESCE(started_at, ended_at, 0) DESC, turn_id DESC
+       LIMIT 1`
+    )
+    .get(sessionId, turnId, turnId, turnId);
+  return row?.turn_id;
+}
+
 /** A turn's initial user echo is a receipt once its text is stored. Look up just the requested message IDs. */
 export function receivedUserTurns(
   db: Database.Database,
@@ -93,7 +111,7 @@ export function getTurnsForMessages(
   return rows.map(decodeTurn);
 }
 
-type StoredTurn = SessionTurn & { cancelledBy?: Origin };
+type StoredTurn = SessionTurn & { cancelledBy?: Origin; requestedTurnId?: string };
 
 /** Replaces one already-merged record; accounting is never summed on write. */
 export function saveTurn(db: Database.Database, sessionId: string, turn: StoredTurn): void {
@@ -101,13 +119,14 @@ export function saveTurn(db: Database.Database, sessionId: string, turn: StoredT
   db.prepare(
     `
     INSERT INTO turns (session_id, turn_id, started_at, ended_at, execution,
-      provider_credential_source, outcome, tokens, cost, cancelled_by)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      provider_credential_source, outcome, tokens, cost, cancelled_by, requested_turn_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(session_id, turn_id) DO UPDATE SET
       started_at = excluded.started_at, ended_at = excluded.ended_at,
       execution = excluded.execution, provider_credential_source = excluded.provider_credential_source,
       outcome = excluded.outcome, tokens = excluded.tokens, cost = excluded.cost,
-      cancelled_by = COALESCE(excluded.cancelled_by, turns.cancelled_by)
+      cancelled_by = COALESCE(excluded.cancelled_by, turns.cancelled_by),
+      requested_turn_id = COALESCE(excluded.requested_turn_id, turns.requested_turn_id)
   `
   ).run(
     sessionId,
@@ -128,6 +147,7 @@ export function saveTurn(db: Database.Database, sessionId: string, turn: StoredT
     ),
     json(turn.tokens),
     turn.cost ?? null,
-    json(turn.cancelledBy)
+    json(turn.cancelledBy),
+    turn.requestedTurnId ?? null
   );
 }
