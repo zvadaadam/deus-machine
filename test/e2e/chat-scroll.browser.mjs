@@ -211,6 +211,22 @@ async function growRowPastTop(id, height) {
   assert.ok(crossing.oldEnd <= 0 && crossing.newEnd > 0, JSON.stringify(crossing));
 }
 
+test("the bundled scroll fade follows the transcript to both ends", async () => {
+  await renderChat({ messages: history(1, 30), sessionStatus: "idle" });
+  await waitAtBottom();
+  const pane = page.locator("#chat-messages");
+  await expect(pane).toHaveCSS("--sf-end", "1");
+  await pane.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await expect(pane).toHaveCSS("--sf-start", "1");
+  await expect(pane).toHaveCSS("--sf-end", "0");
+  await pane.evaluate((el) => {
+    el.scrollTop = 22;
+  });
+  await expect(pane).toHaveCSS("--sf-start", "0.5");
+});
+
 test("gentle upward movement pauses an active chase", async () => {
   await renderPane({ count: 1, height: 900 });
   await waitAtBottom("#pane");

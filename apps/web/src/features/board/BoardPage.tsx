@@ -51,7 +51,13 @@ function ThreadPane({
   const { data, error } = useBoardThread({ boardId: board.id, thread, before });
   const CloseIcon = mobile ? ArrowLeft : X;
   return (
-    <aside aria-label="Thread" className="bg-bg-surface flex h-full min-w-0 flex-col">
+    <aside
+      aria-label="Thread"
+      className={cn(
+        "bg-bg-surface flex h-full min-w-0 flex-col",
+        !mobile && "border-border-subtle border-l"
+      )}
+    >
       <header className="border-border-subtle flex h-11 shrink-0 items-center gap-2 border-b px-4">
         <h2 className="text-foreground text-base font-semibold">Thread</h2>
         <button

@@ -645,6 +645,8 @@ async function run() {
     await phone.getByRole("button", { name: /2 replies/ }).click();
     await phone.getByRole("complementary", { name: "Thread" }).waitFor();
     await phone.goBack();
+    // The channel is accessible while the outgoing thread still covers its header.
+    await phone.getByRole("complementary", { name: "Thread" }).waitFor({ state: "detached" });
     await phone.getByRole("region", { name: "Channel messages" }).waitFor();
     // On a phone a tap on the board's name opens its details. The name takes 44px of touch
     // without moving anything, and the coordinator chip under it keeps its own centre.
