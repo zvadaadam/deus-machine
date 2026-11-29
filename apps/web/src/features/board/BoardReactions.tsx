@@ -85,12 +85,13 @@ export function BoardReactions({ board, post }: { board: Board; post: BoardPost 
             ]
               .filter(Boolean)
               .join(", ");
+            const summary = `${authors.length} ${authors.length === 1 ? "reaction" : "reactions"} · ${who}`;
             return (
               <Tooltip key={emoji}>
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    aria-label={labels[emoji] + " · " + who}
+                    aria-label={labels[emoji] + ", " + summary}
                     aria-pressed={own}
                     aria-disabled={!!board.read_only || mutation.isPending}
                     onClick={() => {
@@ -106,7 +107,7 @@ export function BoardReactions({ board, post }: { board: Board; post: BoardPost 
                     {authors.length}
                   </button>
                 </TooltipTrigger>
-                <TooltipContent>{who}</TooltipContent>
+                <TooltipContent>{summary}</TooltipContent>
               </Tooltip>
             );
           })}

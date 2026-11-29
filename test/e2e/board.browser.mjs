@@ -550,17 +550,17 @@ async function run() {
     await thread.getByText(/The release captain can review it today/).waitFor();
     await thread.locator("span.rounded-full").filter({ hasText: /^@/ }).waitFor();
     const delivered = thread.locator("article[data-seq='2']");
-    await delivered.getByRole("button", { name: "Eyes · Coordinator" }).waitFor();
+    await delivered.getByRole("button", { name: "Eyes, 1 reaction · Coordinator" }).waitFor();
     const trigger = rootRow.getByRole("button", { name: "Add reaction" });
     await trigger.focus();
     await page.keyboard.press("Enter");
     const picker = page.getByRole("dialog", { name: "Choose a reaction" });
     await picker.getByRole("button", { name: "Thumbs up" }).focus();
     await page.keyboard.press("Enter");
-    const combined = { name: "Thumbs up · You, Coordinator", pressed: true };
+    const combined = { name: "Thumbs up, 2 reactions · You, Coordinator", pressed: true };
     const pill = thread.getByRole("button", combined);
     await pill.hover();
-    await page.getByRole("tooltip", { name: "You, Coordinator" }).waitFor();
+    await page.getByRole("tooltip", { name: "2 reactions · You, Coordinator" }).waitFor();
     assert.equal(await pill.textContent(), "👍2");
     if (process.env.DEUS_BOARD_SCREENSHOTS) {
       await trigger.click();
@@ -763,7 +763,7 @@ async function run() {
     const phoneThread = phone.getByRole("complementary", { name: "Thread" });
     await phoneThread.getByRole("button", combined).tap();
     await rootRow
-      .getByRole("button", { name: "Thumbs up · Coordinator", pressed: false })
+      .getByRole("button", { name: "Thumbs up, 1 reaction · Coordinator", pressed: false })
       .waitFor();
     const phoneReply = phoneThread.locator("article[data-seq='2']");
     await phoneReply.getByRole("button", { name: "Add reaction" }).tap();
@@ -777,7 +777,9 @@ async function run() {
       .getByRole("dialog", { name: "Choose a reaction" })
       .getByRole("button", { name: "Heart" })
       .tap();
-    await phoneReply.getByRole("button", { name: "Heart · You", pressed: true }).waitFor();
+    await phoneReply
+      .getByRole("button", { name: "Heart, 1 reaction · You", pressed: true })
+      .waitFor();
     if (process.env.DEUS_BOARD_SCREENSHOTS) {
       const posted = phone
         .getByRole("complementary", { name: "Thread" })
@@ -942,7 +944,9 @@ async function run() {
     await feed.getByText("Final checklist update", { exact: true }).waitFor();
     assert.equal(await page.getByRole("form", { name: "Channel message" }).count(), 0);
     assert.equal(await sendResults.count(), 0);
-    assert.ok(await feed.getByRole("button", { name: "Check mark · You" }).isDisabled());
+    assert.ok(
+      await feed.getByRole("button", { name: "Check mark, 1 reaction · You" }).isDisabled()
+    );
     assert.equal(await feed.getByRole("button", { name: "Add reaction" }).count(), 0);
     await host.write("updateWorkspace", { workspaceId: board.workspace_id, state: "ready" });
     await boardRow.waitFor();
