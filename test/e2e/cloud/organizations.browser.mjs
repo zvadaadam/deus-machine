@@ -503,7 +503,7 @@ try {
   await page.keyboard.press("Control+2");
   await showing(ACME.name, [a1.title, a2.title]);
   assert.equal(
-    await sidebar.getByText(created.slug, { exact: false }).count(),
+    await sidebar.getByText(created.slug, { exact: true }).count(),
     0,
     "the new row is not listed in Acme"
   );

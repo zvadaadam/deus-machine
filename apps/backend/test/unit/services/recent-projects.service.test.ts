@@ -265,6 +265,30 @@ describe("recent-projects.service", () => {
     ]);
   });
 
+  it("keeps canonical primary repository paths when the recorded path already equals realpath", async () => {
+    const tempRoot = createTempRoot();
+    const homeDir = path.join(tempRoot, "home");
+    const primaryRepo = path.join(homeDir, "Developer", "canonical-app");
+    const cursorDbPath = getEditorStateDbPath(homeDir, "Cursor");
+
+    initRepoWithCommit(primaryRepo);
+    const canonicalPrimary = realpathSync(primaryRepo);
+    mkdirSync(path.dirname(cursorDbPath), { recursive: true });
+    writeFileSync(cursorDbPath, "");
+
+    mockRecentlyOpenedValue.value = JSON.stringify({
+      entries: [{ folderUri: pathToFileURL(canonicalPrimary).href }],
+    });
+
+    expect(await listRecentProjects({ homeDir, limit: 10 })).toEqual([
+      {
+        path: canonicalPrimary,
+        name: "canonical-app",
+        source: "cursor",
+      },
+    ]);
+  });
+
   it("deduplicates worktrees across Claude history and editor history to one primary repo", async () => {
     const tempRoot = createTempRoot();
     const homeDir = path.join(tempRoot, "home");

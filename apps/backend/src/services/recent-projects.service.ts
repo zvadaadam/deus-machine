@@ -166,8 +166,6 @@ async function pushProject(
   if (!isExistingDirectory(project.path)) return;
   if (!consumeGitProbeBudget(options)) return;
 
-  seenPaths.add(project.path);
-
   const projectRoot = await resolvePrimaryRepoRoot(project.path);
   if (!projectRoot) return;
   if (seenPaths.has(projectRoot)) return;
