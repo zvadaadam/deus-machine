@@ -1171,6 +1171,46 @@ describe("through MCP and as a chat's own tools", () => {
     }
   );
 
+  it("surfaces the engine-down Restart Deus refusal on explicit-model start_session when the engine is disconnected", async () => {
+    state.ops.agentModels = () => {
+      throw new AgentServerDisconnectedError();
+    };
+    const before = state.db.prepare("SELECT id FROM sessions").all();
+    await expect(
+      createOperator(createDeusHost()).call(
+        "start_session",
+        {
+          project: "demo-shop",
+          workspace: "lead",
+          model: "opus",
+          message: "go",
+        },
+        assistantWho()
+      )
+    ).rejects.toMatchObject({
+      code: "unsupported",
+      message:
+        "refused (unsupported): The agent engine is not running on this computer. Nothing was sent or started. Restart Deus before sending the task again.",
+    });
+    expect(state.db.prepare("SELECT id FROM sessions").all()).toEqual(before);
+    expect(state.sent).toHaveLength(0);
+  });
+
+  it("does not silently mask a connected engine's model-list failure as catalog-only in list_models", async () => {
+    state.ops.agentAuth = () => ({
+      clis: [{ harness: "claude-code", state: "ready" }],
+      auth: [{ harness: "claude-code", state: "signed_in", methods: [] }],
+      logins: [],
+    });
+    state.ops.agentModels = () => {
+      throw new Error("Model-list request timed out");
+    };
+    const { text, isError } = await call(LOCAL_CALLER, "list_models", {});
+    expect(isError).toBe(false);
+    expect(text).toContain("claude-code  ready");
+    expect(text).toContain("models could not be read");
+  });
+
   it.each([{}, { model: "gemini-4-neon" }])(
     "explains an empty agent list before judging the requested model: %o",
     async (choice) => {

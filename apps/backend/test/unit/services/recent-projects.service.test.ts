@@ -354,6 +354,52 @@ describe("recent-projects.service", () => {
     expect(await listRecentProjects({ homeDir, limit: 10 })).toEqual([]);
   });
 
+  it("skips a bare repository named .git and linked worktrees attached to it", async () => {
+    const tempRoot = createTempRoot();
+    const homeDir = path.join(tempRoot, "home");
+    const sourceRepo = path.join(tempRoot, "seed-repo");
+    const containerDir = path.join(homeDir, "Developer", "container");
+    const bareDotGitRepo = path.join(containerDir, ".git");
+    const linkedWorktree = path.join(containerDir, "wt-feature");
+    const externalWorktree = path.join(homeDir, "Worktrees", "bare-dot-git-wt");
+    const cursorDbPath = getEditorStateDbPath(homeDir, "Cursor");
+
+    initRepoWithCommit(sourceRepo);
+    mkdirSync(containerDir, { recursive: true });
+    execFileSync("git", ["clone", "--bare", sourceRepo, bareDotGitRepo]);
+    execFileSync("git", [
+      "--git-dir",
+      bareDotGitRepo,
+      "worktree",
+      "add",
+      "-b",
+      "wt/a",
+      linkedWorktree,
+    ]);
+    execFileSync("git", [
+      "--git-dir",
+      bareDotGitRepo,
+      "worktree",
+      "add",
+      "-b",
+      "wt/b",
+      externalWorktree,
+    ]);
+
+    mkdirSync(path.dirname(cursorDbPath), { recursive: true });
+    writeFileSync(cursorDbPath, "");
+    mockRecentlyOpenedValue.value = JSON.stringify({
+      entries: [
+        { folderUri: pathToFileURL(containerDir).href },
+        { folderUri: pathToFileURL(bareDotGitRepo).href },
+        { folderUri: pathToFileURL(linkedWorktree).href },
+        { folderUri: pathToFileURL(externalWorktree).href },
+      ],
+    });
+
+    expect(await listRecentProjects({ homeDir, limit: 10 })).toEqual([]);
+  });
+
   it("interleaves sources so one app cannot crowd out the others", () => {
     const merged = interleaveRecentProjects(
       [

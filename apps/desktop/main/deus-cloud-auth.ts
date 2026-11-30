@@ -70,6 +70,7 @@ interface DesktopAuthConfigResponse {
 }
 
 interface PendingLogin {
+  generation: number;
   state: string;
   verifier: string;
   cloudUrl: string;
@@ -544,7 +545,18 @@ async function readStoredSession(): Promise<StoredDeusCloudSession | null> {
   }
 }
 
-async function writeStoredSession(session: StoredDeusCloudSession): Promise<void> {
+let sessionFileOp: Promise<void> = Promise.resolve();
+
+function runSessionFileOp<T>(op: () => Promise<T>): Promise<T> {
+  const next = sessionFileOp.then(op, op);
+  sessionFileOp = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+async function writeSessionFile(session: StoredDeusCloudSession): Promise<void> {
   // Live for the SIGN-IN caller only: a fresh sign-in must be free to renew
   // immediately even if a refresh ran seconds before sign-out. For the
   // refresh caller this is a no-op — its .finally overwrites the floor.
@@ -552,14 +564,39 @@ async function writeStoredSession(session: StoredDeusCloudSession): Promise<void
   await writeJsonFile(getSessionFilePath(), session);
 }
 
+async function writeStoredSession(session: StoredDeusCloudSession): Promise<void> {
+  await runSessionFileOp(() => writeSessionFile(session));
+}
+
 /** Whether a session file exists at all — plain file read, NO keyring contact. */
 export async function hasStoredSessionFile(): Promise<boolean> {
   return (await readJsonFile<{ version?: number }>(getSessionFilePath())) !== null;
 }
 
-async function clearStoredSession(): Promise<void> {
+async function removeSessionFile(): Promise<void> {
   lastRefreshAt = 0;
   await removeFile(getSessionFilePath());
+}
+
+async function clearStoredSession(): Promise<void> {
+  await runSessionFileOp(() => removeSessionFile());
+}
+
+async function commitStoredSession(
+  stored: StoredDeusCloudSession,
+  isCurrent: () => boolean,
+  onCommitted: () => void
+): Promise<boolean> {
+  return runSessionFileOp(async () => {
+    if (!isCurrent()) return false;
+    await writeSessionFile(stored);
+    if (!isCurrent()) {
+      await removeSessionFile();
+      return false;
+    }
+    onCommitted();
+    return true;
+  });
 }
 
 const encryptSessionToken = encryptSecret;
@@ -812,6 +849,7 @@ export async function startDeusCloudLogin(): Promise<DeusCloudAuthResult> {
   try {
     callbackServer = await createDesktopCallbackServer(state);
     if (generation !== loginGeneration) {
+      callbackServer.waitForCallback.catch(() => {});
       await callbackServer.close();
       loginStartInProgress = false;
       return {
@@ -833,6 +871,7 @@ export async function startDeusCloudLogin(): Promise<DeusCloudAuthResult> {
   });
 
   const pending: PendingLogin = {
+    generation,
     state,
     verifier: pkce.verifier,
     cloudUrl,
@@ -896,6 +935,7 @@ async function completeDesktopLogin(callback: DesktopAuthCallback): Promise<void
       return;
     }
     activePending = pending;
+    const generation = pending.generation;
     if (callback.state !== pending.state) {
       throw new Error("Deus Cloud sign-in state did not match");
     }
@@ -905,21 +945,29 @@ async function completeDesktopLogin(callback: DesktopAuthCallback): Promise<void
       code: callback.code,
       verifier: pending.verifier,
     });
-    if (pendingLogin !== pending) return;
+    if (pendingLogin !== pending || generation !== loginGeneration) return;
 
-    await writeStoredSession(stored);
     const session = await enrichWithCredentialStatus(toPublicStatus(stored));
-    broadcastAuthChanged(session);
-    finishPendingLogin(null, session, pending);
+    if (pendingLogin !== pending || generation !== loginGeneration) return;
+
+    const committed = await commitStoredSession(
+      stored,
+      () => pendingLogin === pending && generation === loginGeneration,
+      () => {
+        broadcastAuthChanged(session);
+        finishPendingLogin(null, session, pending);
+      }
+    );
+    if (!committed) return;
 
     // The D1 handshake: mint this device's platform key and hand credentials
     // to the backend, then re-broadcast so Settings flips to "key active".
     // Captured before the token read: a sign-out during that read ends this run,
     // even when the read still returns this session's token.
-    const provisionGeneration = loginGeneration;
+    const provisionGeneration = generation;
     void (async () => {
       const token = await getStoredDeusCloudSessionToken();
-      if (!token) return;
+      if (!token || provisionGeneration !== loginGeneration) return;
       // A session that ended meanwhile is handled inside: its minted key is
       // revoked, never stored or pushed. Revoking here as well would delete the
       // keys of a sign-in that came after it.
@@ -930,7 +978,7 @@ async function completeDesktopLogin(callback: DesktopAuthCallback): Promise<void
   } catch (error) {
     const normalized = error instanceof Error ? error : new Error("Deus Cloud sign-in failed");
     finishPendingLogin(normalized, undefined, activePending ?? undefined);
-    if (!activePending || pendingLogin !== activePending) {
+    if (activePending && activePending.generation === loginGeneration) {
       broadcastAuthChanged(await getDeusCloudSessionStatus());
     }
   }

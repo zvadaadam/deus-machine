@@ -108,3 +108,24 @@ describe.each(LOCAL_HARNESSES)("%s and agent-device", (harness) => {
     });
   });
 });
+
+describe("Gemini background command and schedule wakeup guard", () => {
+  it("appends synchronous background-wait and schedule guidance only for gemini", () => {
+    const gemini = buildTurnStartParams("chat-1", "turn", "gemini", "Run tests", workspace);
+    expect(gemini.config.systemPromptAppend).toContain("manage_task");
+    expect(gemini.config.systemPromptAppend).toContain(
+      "Do not end your turn while a background command is running"
+    );
+    expect(gemini.config.systemPromptAppend).toContain("built-in `schedule` timers");
+    expect(gemini.config.systemPromptAppend).toContain("deus_chat_tools");
+    expect(gemini.config.systemPromptAppend).toContain("automation_update");
+
+    for (const harness of ["claude-code", "codex-app-server"] as const) {
+      const other = buildTurnStartParams("chat-1", "turn", harness, "Run tests", workspace);
+      expect(other.config.systemPromptAppend).not.toContain(
+        "Do not end your turn while a background command is running"
+      );
+      expect(other.config.systemPromptAppend).not.toContain("built-in `schedule` timers");
+    }
+  });
+});

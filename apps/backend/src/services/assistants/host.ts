@@ -1054,7 +1054,10 @@ export function createDeusHost(): DeusHost {
     async models() {
       const lists = await run(agentModels, {}).then(
         (answer) => answer.lists,
-        () => CATALOG_MODEL_LISTS
+        (error) => {
+          if (error instanceof AgentServerDisconnectedError) return CATALOG_MODEL_LISTS;
+          throw appRefusal(error);
+        }
       );
       return lists.flatMap((list) =>
         pickerModels(lists, list.harness).map(

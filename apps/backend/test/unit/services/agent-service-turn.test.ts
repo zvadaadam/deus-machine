@@ -13,6 +13,7 @@ import workspaceHandlers from "../../../src/api/workspaces";
 import { deviceHub } from "../../../src/services/device-hub";
 import { DeviceHub } from "../../../src/services/device-hub/manager";
 import * as ownership from "../../../src/services/agent/chat-turn";
+import { queuedMessages, sendOrQueue, userEcho } from "../../../src/services/agent/queue";
 import { sendMessage } from "../../../src/services/agent/turns";
 import * as agentEvents from "../../../src/services/agent/event-handler";
 import * as integrations from "../../../src/services/integrations";
@@ -79,6 +80,8 @@ describe("agentService.startTurn", () => {
   afterEach(async () => {
     await agentService.shutdown();
     db.close();
+    mockLinkStartTurn.mockReset();
+    mockLinkCancelTurn.mockReset();
     vi.restoreAllMocks();
     vi.clearAllMocks();
   });
@@ -144,9 +147,247 @@ describe("agentService.startTurn", () => {
       agentHarness: "claude-code",
       content: "hello",
     });
-    await expect(start.mock.results[0]?.value).resolves.toBeUndefined();
+    await expect(start.mock.results[0]?.value).resolves.toEqual({
+      sessionId: SESSION,
+      turnId: TURN,
+    });
 
     expect(ownership.holdingTurn(SESSION)?.turnId).toBe(TURN);
+  });
+
+  it.each([
+    { label: "completed", stopReason: "end_turn" as const },
+    {
+      label: "failed",
+      stopReason: "error" as const,
+      error: { message: "provider failed", category: "internal" as const },
+    },
+    { label: "cancelled", stopReason: "cancelled" as const },
+  ])(
+    "releases the holder and leaves the chat idle on a deduplicated terminal ack ($label)",
+    async ({ stopReason, error }) => {
+      mockLinkStartTurn
+        .mockResolvedValueOnce({
+          sessionId: SESSION,
+          turnId: TURN,
+          deduplicated: true,
+          headSeq: 4,
+          terminal: {
+            type: "turn.ended",
+            sessionId: SESSION,
+            turnId: TURN,
+            stopReason,
+            ...(error ? { error } : {}),
+            timestamp: Date.now(),
+          },
+        })
+        .mockResolvedValueOnce({ sessionId: SESSION, turnId: "turn-next", headSeq: 5 });
+
+      await expect(
+        sendMessage({
+          sessionId: SESSION,
+          turnId: TURN,
+          model: "opus",
+          agentHarness: "claude-code",
+          content: "hello",
+        })
+      ).resolves.toEqual({ turnId: TURN });
+
+      expect(ownership.holdingTurn(SESSION)).toBeUndefined();
+      expect(db.prepare("SELECT status FROM sessions WHERE id = ?").get(SESSION)).toEqual({
+        status: "idle",
+      });
+      expect(
+        db
+          .prepare("SELECT turn_id, ended_at FROM turns WHERE session_id = ? AND turn_id = ?")
+          .get(SESSION, TURN)
+      ).toMatchObject({ turn_id: TURN, ended_at: expect.any(Number) });
+
+      await expect(
+        sendMessage({
+          sessionId: SESSION,
+          turnId: "turn-next",
+          model: "opus",
+          agentHarness: "claude-code",
+          content: "follow up",
+        })
+      ).resolves.toEqual({ turnId: "turn-next" });
+      expect(ownership.holdingTurn(SESSION)?.turnId).toBe("turn-next");
+      expect(mockLinkStartTurn).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it("unblocks queued messages when a deduplicated terminal ack settles the active or sending turn", async () => {
+    const firstReply = Promise.withResolvers<unknown>();
+    mockLinkStartTurn
+      .mockReturnValueOnce(firstReply.promise)
+      .mockResolvedValueOnce({ sessionId: SESSION, turnId: "turn-queued", headSeq: 6 });
+
+    const firstSend = sendOrQueue({
+      sessionId: SESSION,
+      turnId: TURN,
+      model: "opus",
+      agentHarness: "claude-code",
+      content: "first",
+    });
+    await vi.waitFor(() => expect(mockLinkStartTurn).toHaveBeenCalledTimes(1));
+
+    const queuedSend = await sendOrQueue({
+      sessionId: SESSION,
+      turnId: "turn-queued",
+      model: "opus",
+      agentHarness: "claude-code",
+      content: "second",
+    });
+    expect(queuedSend).toEqual({ turnId: "turn-queued", queued: true });
+
+    firstReply.resolve({
+      sessionId: SESSION,
+      turnId: TURN,
+      deduplicated: true,
+      headSeq: 5,
+      terminal: {
+        type: "turn.ended",
+        sessionId: SESSION,
+        turnId: TURN,
+        stopReason: "end_turn",
+        timestamp: Date.now(),
+      },
+    });
+
+    await expect(firstSend).resolves.toEqual({ turnId: TURN });
+    await vi.waitFor(() => expect(mockLinkStartTurn).toHaveBeenCalledTimes(2));
+    expect(mockLinkStartTurn.mock.calls[1]![0]).toMatchObject({
+      sessionId: SESSION,
+      turnId: "turn-queued",
+      input: "second",
+    });
+    expect(ownership.holdingTurn(SESSION)?.turnId).toBe("turn-queued");
+    // Clean up queued head for subsequent tests sharing SESSION.
+    userEcho(SESSION, "turn-queued");
+    events.handle({
+      sessionId: SESSION,
+      seq: 6,
+      event: {
+        type: "turn.started",
+        sessionId: SESSION,
+        turnId: "turn-queued",
+        timestamp: Date.now(),
+      },
+    });
+    events.handle({
+      sessionId: SESSION,
+      seq: 7,
+      event: {
+        type: "turn.ended",
+        sessionId: SESSION,
+        turnId: "turn-queued",
+        stopReason: "end_turn",
+        timestamp: Date.now(),
+      },
+    });
+    expect(queuedMessages(SESSION).items).toEqual([]);
+  });
+
+  it("removes a queued sending head on deduplicated terminal ack and drains the next queued message", async () => {
+    // Hold an initial turn so two messages enter the queue before the first drains.
+    mockLinkStartTurn
+      .mockResolvedValueOnce({ sessionId: SESSION, turnId: "turn-0", headSeq: 1 })
+      .mockResolvedValueOnce({
+        sessionId: SESSION,
+        turnId: "turn-1",
+        deduplicated: true,
+        headSeq: 3,
+        terminal: {
+          type: "turn.ended",
+          sessionId: SESSION,
+          turnId: "turn-1",
+          stopReason: "cancelled",
+          timestamp: Date.now(),
+        },
+      })
+      .mockResolvedValueOnce({ sessionId: SESSION, turnId: "turn-2", headSeq: 4 });
+
+    await sendOrQueue({
+      sessionId: SESSION,
+      turnId: "turn-0",
+      model: "opus",
+      agentHarness: "claude-code",
+      content: "initial",
+    });
+    await expect(
+      sendOrQueue({
+        sessionId: SESSION,
+        turnId: "turn-1",
+        model: "opus",
+        agentHarness: "claude-code",
+        content: "already-ended",
+      })
+    ).resolves.toEqual({ turnId: "turn-1", queued: true });
+    await expect(
+      sendOrQueue({
+        sessionId: SESSION,
+        turnId: "turn-2",
+        model: "opus",
+        agentHarness: "claude-code",
+        content: "after-dedupe",
+      })
+    ).resolves.toEqual({ turnId: "turn-2", queued: true });
+
+    // Ending turn-0 triggers draining turn-1 (deduplicated terminal ack), which must immediately drain turn-2.
+    events.handle({
+      sessionId: SESSION,
+      seq: 1,
+      event: {
+        type: "turn.started",
+        sessionId: SESSION,
+        turnId: "turn-0",
+        timestamp: Date.now(),
+      },
+    });
+    events.handle({
+      sessionId: SESSION,
+      seq: 2,
+      event: {
+        type: "turn.ended",
+        sessionId: SESSION,
+        turnId: "turn-0",
+        stopReason: "end_turn",
+        timestamp: Date.now(),
+      },
+    });
+
+    await vi.waitFor(() => expect(mockLinkStartTurn).toHaveBeenCalledTimes(3));
+    expect(mockLinkStartTurn.mock.calls[2]![0]).toMatchObject({
+      sessionId: SESSION,
+      turnId: "turn-2",
+      input: "after-dedupe",
+    });
+    expect(ownership.holdingTurn(SESSION)?.turnId).toBe("turn-2");
+    // Drain the sending head so later tests start with an empty queue for SESSION.
+    userEcho(SESSION, "turn-2");
+    events.handle({
+      sessionId: SESSION,
+      seq: 3,
+      event: {
+        type: "turn.started",
+        sessionId: SESSION,
+        turnId: "turn-2",
+        timestamp: Date.now(),
+      },
+    });
+    events.handle({
+      sessionId: SESSION,
+      seq: 4,
+      event: {
+        type: "turn.ended",
+        sessionId: SESSION,
+        turnId: "turn-2",
+        stopReason: "end_turn",
+        timestamp: Date.now(),
+      },
+    });
+    expect(queuedMessages(SESSION).items).toEqual([]);
   });
 
   it("pushes the recorded message tool to both reads before publishing the turn's first event", async () => {

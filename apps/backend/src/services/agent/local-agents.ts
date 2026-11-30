@@ -7,7 +7,12 @@
 // and `agentAuthChanges` for a login that changes and a sign-in that starts
 // or ends, whoever caused it.
 
-import { LoginError, type AgentServerClient, type LoginHandle } from "@zvada/agent-server/client";
+import {
+  ConnectionClosedError,
+  LoginError,
+  type AgentServerClient,
+  type LoginHandle,
+} from "@zvada/agent-server/client";
 import {
   classifyError,
   signedInBy,
@@ -20,6 +25,7 @@ import {
 import type { AgentAuthAnswer, AgentSignInAnswer } from "@shared/agent-auth";
 import type { AgentHarness } from "@shared/enums";
 import { LOCAL_HARNESSES } from "@shared/harnesses";
+import { CATALOG_MODEL_LISTS } from "@shared/models";
 import { agentAuthChanges, agentCliProgress } from "@shared/api/settings";
 import { getErrorMessage } from "@shared/lib/errors";
 import { ValidationError } from "../../lib/errors";
@@ -67,11 +73,37 @@ export class LocalAgents {
    * when a login changes). A CLI that does not answer gets the engine's own
    * catalog, with the reason. No `env`, as for `status`.
    */
-  models(cwd?: string, harness?: AgentHarness): Promise<ModelList[]> {
+  async models(cwd?: string, harness?: AgentHarness): Promise<ModelList[]> {
     const harnesses = harness ? [harness] : LOCAL_HARNESSES;
-    return Promise.all(
+    const settled = await Promise.allSettled(
       harnesses.map((id) => this.client.listModels({ harness: id, ...(cwd && { cwd }) }))
     );
+    const closed = settled.find(
+      (result): result is PromiseRejectedResult =>
+        result.status === "rejected" && result.reason instanceof ConnectionClosedError
+    );
+    if (closed) throw closed.reason;
+    if (settled.every((result) => result.status === "rejected")) {
+      throw settled[0]!.reason;
+    }
+
+    const lists: ModelList[] = [];
+    for (const [index, result] of settled.entries()) {
+      if (result.status === "fulfilled") {
+        lists.push(result.value);
+        continue;
+      }
+      const id = harnesses[index]!;
+      const fallback = CATALOG_MODEL_LISTS.find((entry) => entry.harness === id);
+      lists.push({
+        harness: id,
+        models: fallback ? [...fallback.models] : [],
+        source: "catalog",
+        error: getErrorMessage(result.reason),
+        fetchedAt: Date.now(),
+      });
+    }
+    return lists;
   }
 
   private publishCliProgress(progress: HarnessCliProgress): void {

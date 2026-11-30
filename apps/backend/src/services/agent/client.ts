@@ -12,6 +12,7 @@ import type {
   InitializeResult,
   TurnCancelResult,
   TurnStartParams,
+  TurnStartResult,
 } from "@zvada/agent-server/protocol";
 import type { DecodedWireEventEnvelope } from "@shared/protocol-types";
 import { knownHarness } from "@shared/harnesses";
@@ -113,10 +114,12 @@ export class AgentLink {
   }
 
   /** Quick-ack turn start; completion arrives as the turn.ended event. */
-  async startTurn(params: TurnStartParams): Promise<{ sessionId: string; turnId: string }> {
+  async startTurn(params: TurnStartParams): Promise<TurnStartResult> {
     const refused = beginTurnStart(params);
     try {
-      return await this.client.startTurn(params);
+      const result = await this.client.startTurn(params);
+      if (result?.terminal) refused();
+      return result;
     } catch (err) {
       refused();
       throw err;

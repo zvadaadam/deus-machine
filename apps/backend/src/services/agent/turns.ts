@@ -436,7 +436,7 @@ async function sendMessageOnce(
     try {
       if (!agentService.isConnected()) throw new AgentServerDisconnectedError();
       if (!cwd) throw new ConflictError("Session has no resolvable workspace");
-      await agentService.startTurn(sessionId, turnId, agentHarness, content, {
+      const ack = await agentService.startTurn(sessionId, turnId, agentHarness, content, {
         cwd,
         signal: setup.controller.signal,
         model,
@@ -445,6 +445,12 @@ async function sendMessageOnce(
         resume: session?.agent_session_id || undefined,
         ...(origin ? { origin } : {}),
       });
+      if (ack?.terminal) {
+        if (releaseTurn(sessionId, turnId, { type: "deduplicated", terminal: ack.terminal })) {
+          turnNotices().queue(sessionId, { type: "deduplicated", turnId });
+        }
+        return { turnId };
+      }
       admitTurn(sessionId, turnId);
     } catch (err) {
       if (setup.controller.signal.aborted && err === setup.controller.signal.reason) {

@@ -19,6 +19,7 @@ import type {
   PermissionOutcome,
   PermissionRequestedEvent,
   TurnCancelResult,
+  TurnStartResult,
   TurnSteerParams,
 } from "@zvada/agent-server/protocol";
 import {
@@ -204,7 +205,7 @@ export async function startTurn(
   agentHarness: AgentHarness,
   prompt: string,
   options: Omit<DeusTurnOptions, "agentMessages"> & { signal?: AbortSignal }
-): Promise<void> {
+): Promise<TurnStartResult> {
   if (!link) throw new Error("Agent service not initialized");
   const { signal, ...run } = options;
   signal?.throwIfAborted();
@@ -253,7 +254,7 @@ export async function startTurn(
     params.config.retryPolicy = "failFast";
   }
   wireTurn(sessionId, turnId);
-  await link.startTurn(params);
+  return await link.startTurn(params);
 }
 
 function supportsImages(harness: string): boolean {

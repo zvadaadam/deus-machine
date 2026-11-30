@@ -148,6 +148,25 @@ async function resolvePrimaryRepoRoot(candidatePath: string): Promise<string | n
   try {
     const primaryRoot = realpathSync(dirname(resolvedCommonDir));
     if (!isExistingDirectory(primaryRoot)) return null;
+    if (realpathSync(topLevel) !== primaryRoot) {
+      const primaryOutput = await runGit(
+        ["rev-parse", "--is-bare-repository", "--is-inside-work-tree", "--show-toplevel"],
+        {
+          cwd: primaryRoot,
+          timeoutMs: GIT_ROOT_TIMEOUT_MS,
+        }
+      );
+      const primaryLines = primaryOutput.replace(/\r?\n$/, "").split(/\r?\n/);
+      if (
+        primaryLines.length !== 3 ||
+        primaryLines[0] !== "false" ||
+        primaryLines[1] !== "true" ||
+        !primaryLines[2] ||
+        realpathSync(primaryLines[2]) !== primaryRoot
+      ) {
+        return null;
+      }
+    }
     return primaryRoot;
   } catch {
     return null;

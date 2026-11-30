@@ -19,6 +19,7 @@ import { readThinkingLevel, type ThinkingLevel } from "@shared/protocol";
 import { runAsThisComputer as run } from "../query-engine";
 import { getSessionRaw, getTurn, recentTurns } from "../../db";
 import { getDatabase } from "../../lib/database";
+import { AgentServerDisconnectedError } from "../../lib/errors";
 import { holdingTurn } from "./chat-turn";
 import { getSetting } from "../settings.service";
 
@@ -38,11 +39,12 @@ async function chooseModel(harness: AgentHarness, input: StartInput) {
   let lists: readonly HarnessModels[];
   try {
     lists = (await run(agentModels, { harness, workspaceId: input.workspace?.id })).lists;
-  } catch {
+  } catch (error) {
     if (!input.model && !input.thinkingLevel) {
       const model = defaultModelId(CATALOG_MODEL_LISTS, harness);
       if (model) return { model };
     }
+    if (error instanceof AgentServerDisconnectedError) throw error;
     return { reason: "the model list could not be read right now." };
   }
   const own = lists.find((list) => list.harness === harness);
