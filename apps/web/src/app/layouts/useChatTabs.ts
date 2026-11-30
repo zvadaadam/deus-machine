@@ -174,7 +174,7 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
         workspaceSessions,
         openNow.filter(isSessionChatTab).map((tab) => tab.sessionId),
         sequencesRef.current,
-        openNow
+        [...openNow, ...closedNow.current]
       );
       commitSequences(nextSequences);
       setClosedTabs(
@@ -304,7 +304,7 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
       workspaceSessions,
       mainTabsRef.current.filter(isSessionChatTab).map((tab) => tab.sessionId),
       sequencesRef.current,
-      mainTabsRef.current
+      [...mainTabsRef.current, ...closedNow.current]
     );
     commitSequences(nextSequences);
     setMainTabs((tabs) =>
@@ -610,7 +610,10 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
   const openSessionIds = useMemo(() => getOpenSessionIds(mainTabs), [mainTabs]);
   const restorableClosedTabs = useMemo(() => {
     const sessions = workspaceSessions ?? [];
-    const sequences = resolveWorkspaceSequences(sessions, openIds, tabSequences, mainTabs);
+    const sequences = resolveWorkspaceSequences(sessions, openIds, tabSequences, [
+      ...mainTabs,
+      ...closedTabs,
+    ]);
     const order = new Map(closedTabs.map((tab, index) => [tab.sessionId, index]));
     return sessions
       .filter((session) => !openSessionIds.has(session.id))

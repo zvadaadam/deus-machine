@@ -51,12 +51,14 @@ export function resolveWorkspaceSequences(
   sessions: readonly Session[],
   preferredOrderIds: readonly string[],
   existing: Readonly<ChatTabSequenceMap> = {},
-  openTabs: readonly ChatTab[] = []
+  knownTabs: readonly (ChatTab | ClosedSessionTab)[] = []
 ): ChatTabSequenceMap {
   const liveById = new Map(sessions.map((s) => [s.id, s]));
-  const openTabById = new Map<string, SessionChatTab>();
-  for (const tab of openTabs) {
-    if (isSessionChatTab(tab)) openTabById.set(tab.sessionId, tab);
+  const knownTabById = new Map<string, SessionChatTab | ClosedSessionTab>();
+  for (const tab of knownTabs) {
+    if ("sessionId" in tab && !knownTabById.has(tab.sessionId)) {
+      knownTabById.set(tab.sessionId, tab);
+    }
   }
 
   const orderedIds: string[] = [];
@@ -77,11 +79,11 @@ export function resolveWorkspaceSequences(
   const effective = new Map<string, { harness: string; started: boolean }>();
   for (const id of orderedIds) {
     const session = liveById.get(id)!;
-    const openTab = openTabById.get(id);
+    const knownTab = knownTabById.get(id);
     if (chatHasStarted(session)) {
       effective.set(id, { harness: session.agent_harness, started: true });
-    } else if (openTab?.hasStarted) {
-      effective.set(id, { harness: openTab.agentHarness, started: true });
+    } else if (knownTab?.hasStarted) {
+      effective.set(id, { harness: knownTab.agentHarness, started: true });
     } else {
       effective.set(id, { harness: session.agent_harness, started: false });
     }
@@ -106,14 +108,14 @@ export function resolveWorkspaceSequences(
     const info = effective.get(id)!;
     if (!info.started) continue;
     const prev = existing[id];
-    const openTab = openTabById.get(id);
+    const knownTab = knownTabById.get(id);
     const candidate =
       prev && prev.harness === info.harness && Number.isInteger(prev.sequence) && prev.sequence >= 1
         ? prev.sequence
-        : openTab?.hasStarted &&
-            openTab.agentHarness === info.harness &&
-            openTab.sequence !== undefined
-          ? openTab.sequence
+        : knownTab?.hasStarted &&
+            knownTab.agentHarness === info.harness &&
+            knownTab.sequence !== undefined
+          ? knownTab.sequence
           : undefined;
     if (candidate !== undefined && reserve(info.harness, candidate)) {
       next[id] = { harness: info.harness, sequence: candidate };
@@ -238,19 +240,8 @@ export function reconcileLive(
 
   let tabs = current.tabs.filter((tab) => !isSessionChatTab(tab) || !gone.has(tab.sessionId));
   let changed = tabs.length !== current.tabs.length;
-  const open = getOpenSessionIds(tabs);
-  const closedIds = new Set(closed.map((c) => c.sessionId));
-  for (const session of arrived) {
-    if (open.has(session.id) || closedIds.has(session.id)) continue;
-    changed = true;
-    // The workspace's first chat arriving takes the place of the placeholder tab.
-    const placeholder = tabs.findIndex((tab) => tab.kind === "pending");
-    tabs =
-      placeholder >= 0
-        ? tabs.map((tab, i) => (i === placeholder ? arrivedTab(tabs, session, sequences) : tab))
-        : [...tabs, arrivedTab(tabs, session, sequences)];
-  }
-  // Admission settles the draft tab's agent even if its user echo was lost.
+  // Admission settles the draft tab's agent before arrivals pick sequences, so an
+  // arriving tab sees each open tab's final harness and matches `sequences`.
   tabs = [...tabs];
   tabs.forEach((tab, i) => {
     const session = isSessionChatTab(tab) ? live.get(tab.sessionId) : undefined;
@@ -269,6 +260,18 @@ export function reconcileLive(
       sequence: nextChatSequence(tabs, session.agent_harness, 1, sequences, session.id),
     };
   });
+  const open = getOpenSessionIds(tabs);
+  const closedIds = new Set(closed.map((c) => c.sessionId));
+  for (const session of arrived) {
+    if (open.has(session.id) || closedIds.has(session.id)) continue;
+    changed = true;
+    // The workspace's first chat arriving takes the place of the placeholder tab.
+    const placeholder = tabs.findIndex((tab) => tab.kind === "pending");
+    tabs =
+      placeholder >= 0
+        ? tabs.map((tab, i) => (i === placeholder ? arrivedTab(tabs, session, sequences) : tab))
+        : [...tabs, arrivedTab(tabs, session, sequences)];
+  }
   if (!changed) tabs = current.tabs;
   else if (tabs.length === 0) tabs = [createPendingTab()];
   return { tabs, closed };

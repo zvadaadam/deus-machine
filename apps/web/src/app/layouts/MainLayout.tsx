@@ -231,7 +231,10 @@ export function MainLayout() {
     sidebarWrapperRef.current?.removeAttribute("data-resizing");
   }, []);
   const handleSidebarWidthChange = useCallback((size: number | null) => {
-    sidebarWrapperRef.current?.style.setProperty("--sidebar-width", size ? `${size}px` : "344px");
+    sidebarWrapperRef.current?.style.setProperty(
+      "--sidebar-width",
+      size !== null ? `${size}px` : "344px"
+    );
     setSidebarWidth(size);
   }, []);
 
@@ -499,7 +502,7 @@ export function MainLayout() {
       className="h-full"
       style={
         {
-          "--sidebar-width": sidebarWidth ? `${sidebarWidth}px` : "344px",
+          "--sidebar-width": sidebarWidth !== null ? `${sidebarWidth}px` : "344px",
           "--sidebar-width-mobile": "344px",
         } as React.CSSProperties
       }

@@ -630,8 +630,8 @@ try {
     ["Discover earlier chat", "Claude Code #2 | Claude Code #1 | New chat | New chat"],
     ["Start third chat", "Claude Code #2 | Claude Code #1 | Claude Code #3 | New chat"],
     ["Close original chat", "Claude Code #2 | Claude Code #3 | New chat"],
-    ["Start fourth chat", "Claude Code #2 | Claude Code #3 | Claude Code #1"],
-    ["Restore original chat", "Claude Code #2 | Claude Code #3 | Claude Code #1 | Claude Code #4"],
+    ["Start fourth chat", "Claude Code #2 | Claude Code #3 | Claude Code #4"],
+    ["Restore original chat", "Claude Code #2 | Claude Code #3 | Claude Code #4 | Claude Code #1"],
   ]) {
     await page.getByRole("button", { name: action, exact: true }).click();
     await page.getByText(expected, { exact: true }).waitFor();
@@ -924,9 +924,7 @@ try {
   await cloneInput.fill("zvadaadam/deus-machine");
   await page.getByText("Clones into ~/Developer/deus-machine", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Clone & finish", exact: true }).click();
-  await page.waitForFunction(
-    () => window.requestedClone()?.url === "zvadaadam/deus-machine"
-  );
+  await page.waitForFunction(() => window.requestedClone()?.url === "zvadaadam/deus-machine");
   const onboardingWrites = await page.evaluate(() =>
     window.welcomeCommands.map(({ name }) => name)
   );

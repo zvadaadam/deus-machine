@@ -33,6 +33,17 @@ function parseHttpOrigin(raw: unknown): string | null {
   }
 }
 
+function cookieMatchesHost(cookie: { domain?: string }, targetHostname: string): boolean {
+  if (!cookie.domain) return false;
+  const host = targetHostname.toLowerCase();
+  const domain = cookie.domain.toLowerCase();
+  if (domain.startsWith(".")) {
+    const bare = domain.slice(1);
+    return host === bare || host.endsWith(domain);
+  }
+  return host === domain;
+}
+
 function cookieRemovalUrl(
   origin: string,
   cookie: { domain?: string; path?: string; secure?: boolean }
@@ -114,15 +125,23 @@ export function registerBrowserCookieHandlers(): void {
 
       try {
         const ses = session.fromPartition(WEBVIEW_PARTITION);
+        const targetHost = new URL(origin).hostname;
+        // Enumerate cookies before clearStorageData without a request-path filter
+        // so path-scoped domain cookies (e.g. Domain=.example.com; Path=/api) and
+        // host-only cookies cleared by clearStorageData are both accounted for.
+        const allCookies = await ses.cookies.get({});
+        const matchingCookies = allCookies.filter((cookie) =>
+          cookieMatchesHost(cookie, targetHost)
+        );
+
         await ses.clearStorageData({ origin });
 
-        const cookies = await ses.cookies.get({ url: origin });
-        for (const cookie of cookies) {
+        for (const cookie of matchingCookies) {
           await ses.cookies.remove(cookieRemovalUrl(origin, cookie), cookie.name);
         }
         await ses.cookies.flushStore();
 
-        return { success: true, clearedCookies: cookies.length };
+        return { success: true, clearedCookies: matchingCookies.length };
       } catch (err) {
         return {
           success: false,

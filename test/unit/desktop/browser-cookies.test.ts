@@ -62,26 +62,33 @@ beforeEach(() => {
 });
 
 describe("browser_clear_origin_data", () => {
-  it("clears storage and matching cookies scoped to a single http/https origin", async () => {
-    mocks.cookiesGet.mockResolvedValue([
-      { name: "session", domain: "app.example.com", path: "/", secure: true },
-      { name: "prefs", domain: ".example.com", path: "/dashboard", secure: false },
-    ]);
+  it("clears storage and matching host + path-scoped domain cookies while preserving other hosts", async () => {
+    const order: string[] = [];
+    mocks.cookiesGet.mockImplementation(async () => {
+      order.push("cookies.get");
+      return [
+        { name: "session", domain: "app.example.com", path: "/", secure: true },
+        { name: "prefs", domain: ".example.com", path: "/api", secure: false },
+        { name: "other", domain: "other.com", path: "/", secure: true },
+        { name: "suffix", domain: "notexample.com", path: "/", secure: true },
+      ];
+    });
+    mocks.clearStorageData.mockImplementation(async () => {
+      order.push("clearStorageData");
+    });
 
     const result = await call("browser_clear_origin_data", {
       origin: "https://app.example.com/some/path?x=1",
     });
 
     expect(result).toEqual({ success: true, clearedCookies: 2 });
+    expect(order).toEqual(["cookies.get", "clearStorageData"]);
     expect(mocks.fromPartition).toHaveBeenCalledWith(WEBVIEW_PARTITION);
+    expect(mocks.cookiesGet).toHaveBeenCalledWith({});
     expect(mocks.clearStorageData).toHaveBeenCalledWith({ origin: "https://app.example.com" });
-    expect(mocks.cookiesGet).toHaveBeenCalledWith({ url: "https://app.example.com" });
+    expect(mocks.cookiesRemove).toHaveBeenCalledTimes(2);
     expect(mocks.cookiesRemove).toHaveBeenNthCalledWith(1, "https://app.example.com/", "session");
-    expect(mocks.cookiesRemove).toHaveBeenNthCalledWith(
-      2,
-      "https://example.com/dashboard",
-      "prefs"
-    );
+    expect(mocks.cookiesRemove).toHaveBeenNthCalledWith(2, "https://example.com/api", "prefs");
     expect(mocks.cookiesFlushStore).toHaveBeenCalledTimes(1);
     expect(mocks.clearCache).not.toHaveBeenCalled();
   });
@@ -89,6 +96,7 @@ describe("browser_clear_origin_data", () => {
   it("supports localhost http origins with ports", async () => {
     mocks.cookiesGet.mockResolvedValue([
       { name: "sid", domain: "localhost", path: "/api", secure: false },
+      { name: "unrelated", domain: "127.0.0.1", path: "/", secure: false },
     ]);
 
     const result = await call("browser_clear_origin_data", {
@@ -96,8 +104,9 @@ describe("browser_clear_origin_data", () => {
     });
 
     expect(result).toEqual({ success: true, clearedCookies: 1 });
+    expect(mocks.cookiesGet).toHaveBeenCalledWith({});
     expect(mocks.clearStorageData).toHaveBeenCalledWith({ origin: "http://localhost:3000" });
-    expect(mocks.cookiesGet).toHaveBeenCalledWith({ url: "http://localhost:3000" });
+    expect(mocks.cookiesRemove).toHaveBeenCalledTimes(1);
     expect(mocks.cookiesRemove).toHaveBeenCalledWith("http://localhost/api", "sid");
   });
 
