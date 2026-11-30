@@ -77,7 +77,11 @@ const neighborId = seedSidebarGestures(db, repo, directory);
 db.close();
 await writeFile(
   path.join(data, "preferences.json"),
-  JSON.stringify({ onboarding_completed: true, remote_access_enabled: false })
+  JSON.stringify({
+    onboarding_completed: true,
+    remote_access_enabled: false,
+    experimental_automations: true,
+  })
 );
 
 const guard = watchForeground();

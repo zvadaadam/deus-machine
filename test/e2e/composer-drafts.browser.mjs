@@ -59,7 +59,11 @@ db.prepare(
 ).run(startWorkspace, repo);
 await writeFile(
   path.join(directory, "preferences.json"),
-  JSON.stringify({ onboarding_completed: true, remote_access_enabled: false })
+  JSON.stringify({
+    onboarding_completed: true,
+    remote_access_enabled: false,
+    experimental_automations: true,
+  })
 );
 // The embedded engine runs a real local turn. Its fixture CLI answers initialization
 // and keeps reading the prompt stream until the backend closes it.

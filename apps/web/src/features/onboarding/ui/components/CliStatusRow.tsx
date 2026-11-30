@@ -1,99 +1,106 @@
 import type { ReactNode } from "react";
-import { Check, Loader2, Minus, X } from "lucide-react";
+import { Check, Copy, Loader2, Minus, X } from "lucide-react";
 import { match } from "ts-pattern";
 import { cn } from "@/shared/lib/utils";
+import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
+import { OnboardingButton } from "./OnboardingStepFrame";
+
+export type CliRowStatus = "loading" | "ready" | "missing" | "unknown";
+
+export interface CliRowAction {
+  label: string;
+  onClick: () => void;
+  icon?: ReactNode;
+  busy?: boolean;
+  disabled?: boolean;
+}
 
 interface CliStatusRowProps {
   name: string;
   description: string;
-  installed: boolean | "unknown" | null; // null = loading
+  status: CliRowStatus;
   detail?: string;
-  actionLabel?: string;
-  actionUrl?: string;
-  actionIcon?: ReactNode;
-  actionBusy?: boolean;
-  actionDisabled?: boolean;
-  onAction?: () => void;
-  onRetry?: () => void;
-  retryLabel?: string;
-  showRetry?: boolean;
-  retryWhenUnavailable?: boolean;
+  action?: CliRowAction;
+  secondaryAction?: CliRowAction;
+  copyLinkUrl?: string;
 }
 
 export function CliStatusRow({
   name,
   description,
-  installed,
+  status,
   detail,
-  actionLabel,
-  actionUrl,
-  actionIcon,
-  actionBusy = false,
-  actionDisabled = false,
-  onAction,
-  onRetry,
-  retryLabel = "Retry",
-  showRetry = false,
-  retryWhenUnavailable = true,
+  action,
+  secondaryAction,
+  copyLinkUrl,
 }: CliStatusRowProps) {
-  const shouldShowRetry = !!onRetry && (showRetry || (retryWhenUnavailable && installed === false));
+  const { copy, copied } = useCopyToClipboard({ resetDelay: 1800 });
 
   return (
-    <div className="bg-onboarding-foreground/5 flex items-center gap-4 rounded-xl px-4 py-3">
+    <div className="bg-onboarding-foreground/[0.05] flex items-center gap-3 rounded-xl px-3.5 py-2.5">
       <div
         className={cn(
           "flex h-8 w-8 shrink-0 items-center justify-center rounded-full [&>svg]:size-4",
-          installed === true
+          status === "ready"
             ? "bg-success/20 text-success"
             : "bg-onboarding-foreground/10 text-onboarding-foreground/40"
         )}
       >
-        {match(installed)
-          .with(null, () => <Loader2 className="text-onboarding-foreground/50 animate-spin" />)
+        {match(status)
+          .with("loading", () => <Loader2 className="text-onboarding-foreground/50 animate-spin" />)
           .with("unknown", () => <Minus role="img" aria-label="Status could not be read" />)
-          .with(true, () => <Check />)
-          .with(false, () => <X />)
+          .with("ready", () => <Check />)
+          .with("missing", () => <X />)
           .exhaustive()}
       </div>
 
       <div className="min-w-0 flex-1">
         <p className="text-onboarding-foreground text-sm font-medium">{name}</p>
-        <p className="text-onboarding-foreground/50 truncate text-xs">
-          {installed === null ? (detail ?? "Checking...") : detail || description}
-        </p>
+        <div className="flex min-w-0 items-center gap-2">
+          <p className="text-onboarding-foreground/50 truncate text-xs">
+            {status === "loading" ? (detail ?? "Checking…") : detail || description}
+          </p>
+          {copyLinkUrl && (
+            <button
+              type="button"
+              onClick={() => void copy(copyLinkUrl)}
+              className="control-interaction text-onboarding-foreground/60 hover:text-onboarding-foreground decoration-onboarding-foreground/25 inline-flex shrink-0 items-center gap-1 text-xs underline underline-offset-2"
+            >
+              {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+              {copied ? "Copied" : "Copy link"}
+            </button>
+          )}
+        </div>
       </div>
 
-      {actionLabel && actionUrl && (
-        <a
-          href={actionUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="bg-onboarding-foreground/10 text-onboarding-foreground hover:bg-onboarding-foreground/20 shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors"
+      {action && (
+        <OnboardingButton
+          variant="primary"
+          compact
+          onClick={action.onClick}
+          disabled={action.disabled || action.busy}
+          className="gap-1.5"
         >
-          {actionLabel}
-        </a>
+          {action.busy ? <Loader2 className="h-3 w-3 animate-spin" /> : action.icon}
+          {action.label}
+        </OnboardingButton>
       )}
 
-      {actionLabel && onAction && (
-        <button
-          type="button"
-          onClick={onAction}
-          disabled={actionDisabled || actionBusy}
-          className="control-interaction bg-onboarding-foreground text-onboarding-contrast hover:bg-onboarding-foreground/90 active:bg-onboarding-foreground/80 inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed"
+      {secondaryAction && (
+        <OnboardingButton
+          variant="secondary"
+          compact
+          onClick={secondaryAction.onClick}
+          disabled={secondaryAction.disabled || secondaryAction.busy}
+          className="text-onboarding-foreground/70 hover:bg-onboarding-foreground/20 gap-1.5"
         >
-          {actionBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : actionIcon}
-          {actionLabel}
-        </button>
-      )}
-
-      {shouldShowRetry && (
-        <button
-          type="button"
-          onClick={onRetry}
-          className="control-interaction bg-onboarding-foreground/10 text-onboarding-foreground/70 hover:bg-onboarding-foreground/20 hover:text-onboarding-foreground shrink-0 rounded-lg px-3 py-1.5 text-sm font-normal"
-        >
-          {retryLabel}
-        </button>
+          {secondaryAction.busy ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            secondaryAction.icon
+          )}
+          {secondaryAction.label}
+        </OnboardingButton>
       )}
     </div>
   );

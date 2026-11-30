@@ -65,6 +65,7 @@ vi.mock("electron", () => ({
 }));
 
 import {
+  cancelDeusCloudLogin,
   getDeusCloudSessionStatus,
   getStoredDeusCloudSessionToken,
   signOutDeusCloud,
@@ -591,5 +592,54 @@ describe("device keys of a session that ended", () => {
 
     expect(await listOrgKeys()).toEqual([]);
     expect(script.pushes.every((push) => Object.keys(push.orgKeys).length === 0)).toBe(true);
+  });
+});
+
+describe("desktop login URL broadcast and cancellation", () => {
+  function mockAuthConfig() {
+    global.fetch = vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/auth/desktop/config") {
+        return Response.json({
+          authorization_endpoint: "https://api.workos.test/user_management/authorize",
+          client_id: "client_test",
+          provider: "authkit",
+          redirect_uri: "http://127.0.0.1:*/auth/callback",
+        });
+      }
+      if (url.hostname === "127.0.0.1") return originalFetch(input, init);
+      throw new Error(`unexpected fetch: ${url.toString()}`);
+    }) as typeof fetch;
+  }
+
+  it("broadcasts the login URL before opening the browser and clears it on cancel", async () => {
+    mockAuthConfig();
+
+    const login = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(1));
+
+    const openedUrl = electronMocks.openExternal.mock.calls[0]?.[0] as string;
+    expect(electronMocks.sentEvents).toContainEqual({
+      channel: "deus_cloud:login_url",
+      payload: openedUrl,
+    });
+
+    await cancelDeusCloudLogin();
+    await expect(login).resolves.toMatchObject({
+      success: false,
+      cancelled: true,
+      session: { signedIn: false },
+    });
+
+    expect(electronMocks.sentEvents.at(-1)).toEqual({
+      channel: "deus_cloud:login_url",
+      payload: null,
+    });
+
+    // A fresh login can start cleanly after cancellation.
+    const secondLogin = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(2));
+    await cancelDeusCloudLogin();
+    await expect(secondLogin).resolves.toMatchObject({ success: false, cancelled: true });
   });
 });

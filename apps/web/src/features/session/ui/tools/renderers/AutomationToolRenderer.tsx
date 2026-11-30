@@ -7,6 +7,7 @@
 
 import { ClockFading } from "lucide-react";
 import { BaseToolRenderer } from "../components";
+import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 import { uiActions } from "@/shared/stores/uiStore";
 import type { Automation } from "@/shared/types";
 import { humanizeSchedule } from "@/features/automations/lib/schedule";
@@ -54,6 +55,7 @@ function automationMeta(automation: Automation): string {
 }
 
 function AutomationCard({ automation }: { automation: Automation }) {
+  const automationsEnabled = useExperimentalFeature("experimental_automations");
   return (
     <div className="border-border-subtle bg-bg-elevated mx-2 mb-2 flex flex-col gap-2 rounded-lg border p-3">
       <div className="flex items-center gap-2">
@@ -66,15 +68,17 @@ function AutomationCard({ automation }: { automation: Automation }) {
         </span>
       </div>
       <span className="text-text-tertiary text-xs">{automationMeta(automation)}</span>
-      <div>
-        <button
-          type="button"
-          onClick={() => uiActions.openAutomations(automation.id)}
-          className="control-interaction border-border-default bg-bg-base text-text-secondary hover:text-text-primary flex h-7 items-center rounded-lg border px-2.5 text-sm font-medium"
-        >
-          View
-        </button>
-      </div>
+      {automationsEnabled && (
+        <div>
+          <button
+            type="button"
+            onClick={() => uiActions.openAutomations(automation.id)}
+            className="control-interaction border-border-default bg-bg-base text-text-secondary hover:text-text-primary flex h-7 items-center rounded-lg border px-2.5 text-sm font-medium"
+          >
+            View
+          </button>
+        </div>
+      )}
     </div>
   );
 }

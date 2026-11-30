@@ -14,6 +14,7 @@ import { GitHubIcon } from "@/shared/components/icons/GitHubIcon";
 import { SlackIcon } from "@/shared/components/icons/SlackIcon";
 import { capabilities } from "@/platform/capabilities";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
+import { EXPERIMENTAL_FEATURES } from "@shared/experimental";
 import { HARNESSES } from "@shared/harnesses";
 import type { SettingsSection } from "@shared/types/settings";
 
@@ -96,7 +97,16 @@ export const settingsNavigation: SettingsNavigationItem[] = [
     id: "experimental",
     label: "Experimental",
     icon: FlaskConical,
-    keywords: ["features", "preview"],
+    keywords: Array.from(
+      new Set([
+        "features",
+        "preview",
+        ...Object.values(EXPERIMENTAL_FEATURES).flatMap(({ label, keywords }) => [
+          label,
+          ...keywords,
+        ]),
+      ])
+    ),
   },
   {
     id: "access",

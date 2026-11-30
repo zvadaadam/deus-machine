@@ -92,6 +92,11 @@ export async function startLogin(): Promise<DeusCloudAuthResult> {
   return window.electronAPI.startDeusCloudLogin();
 }
 
+export async function cancelLogin(): Promise<void> {
+  if (!capabilities.ipcInvoke || !window.electronAPI?.cancelDeusCloudLogin) return;
+  await window.electronAPI.cancelDeusCloudLogin();
+}
+
 export async function signOut(): Promise<DeusCloudAuthResult> {
   if (!capabilities.ipcInvoke || !window.electronAPI?.signOutDeusCloud) {
     if (browserSession()) {
@@ -143,6 +148,14 @@ export function onAuthChanged(callback: (session: DeusCloudSessionStatus) => voi
   }
 
   return window.electronAPI.onDeusCloudAuthChanged(callback);
+}
+
+export function onLoginUrlChanged(callback: (url: string | null) => void): () => void {
+  if (!capabilities.ipcEventListeners || !window.electronAPI?.onDeusCloudLoginUrl) {
+    return () => {};
+  }
+
+  return window.electronAPI.onDeusCloudLoginUrl(callback);
 }
 
 /** The Deus GitHub App for an organization (the default one when none is named). */

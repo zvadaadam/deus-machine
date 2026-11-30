@@ -12,6 +12,7 @@ export function useDeusCloudSignIn() {
   return useMutation({
     mutationFn: startLogin,
     onSuccess: (result) => {
+      if (result.cancelled) return;
       if (!result.success) toast.error(result.error ?? "Deus Cloud sign-in did not complete");
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Sign-in failed"),

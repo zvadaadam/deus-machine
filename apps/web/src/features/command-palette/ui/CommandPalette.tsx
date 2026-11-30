@@ -1,5 +1,6 @@
 import { useState, useMemo, useCallback, useEffect, useRef, type KeyboardEvent } from "react";
 import { useWorkspacesByRepo } from "@/features/workspace/api";
+import { useSettings } from "@/features/settings/api/settings.queries";
 import { openWorkspace } from "@/features/workspace/lib/openWorkspace";
 import { useUIStore } from "@/shared/stores/uiStore";
 import { track } from "@/platform/analytics";
@@ -12,7 +13,12 @@ import {
   CommandItem,
   CommandShortcut,
 } from "@/components/ui/command";
-import { staticCommands, GROUP_LABELS, type CommandGroup as CmdGroup } from "../commands";
+import {
+  staticCommands,
+  GROUP_LABELS,
+  type CommandContext,
+  type CommandGroup as CmdGroup,
+} from "../commands";
 import type { Workspace, RepoGroup } from "@/shared/types";
 
 interface CommandPaletteProps {
@@ -90,11 +96,14 @@ export function CommandPalette({ actionOverrides = {}, hiddenCommands = [] }: Co
     [page, search]
   );
 
+  const { data: settings } = useSettings();
+
   // Group commands for rendering. Keyed by the hidden list's contents: a new
   // array each render is the same list.
   const hiddenKey = hiddenCommands.join("\n");
   const grouped = useMemo(() => {
     const hidden = new Set(hiddenKey.split("\n"));
+    const context: CommandContext = { settings };
     const groups: Record<CmdGroup, typeof staticCommands> = {
       workspace: [],
       project: [],
@@ -102,12 +111,12 @@ export function CommandPalette({ actionOverrides = {}, hiddenCommands = [] }: Co
       settings: [],
     };
     for (const cmd of staticCommands) {
-      if (cmd.when && !cmd.when()) continue;
+      if (cmd.when && !cmd.when(context)) continue;
       if (hidden.has(cmd.id)) continue;
       groups[cmd.group].push(cmd);
     }
     return groups;
-  }, [hiddenKey]);
+  }, [hiddenKey, settings]);
 
   return (
     <CommandDialog open={open} onOpenChange={handleOpenChange}>

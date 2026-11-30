@@ -238,19 +238,32 @@ export function WorkspaceHeader({
         {automationName && (
           <Tooltip delayDuration={200}>
             <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={onOpenAutomation}
-                aria-label={`Automation: ${automationName}`}
-                className="control-interaction text-text-tertiary border-border-secondary hover:text-text-secondary mr-0.5 flex min-w-0 flex-shrink cursor-pointer items-center gap-1 rounded-full border px-1.5 py-px text-[11px] font-medium"
-              >
-                <ClockFading className="h-3 w-3 shrink-0" />
-                <span className="truncate">{automationName}</span>
-              </button>
+              {onOpenAutomation ? (
+                <button
+                  type="button"
+                  onClick={onOpenAutomation}
+                  aria-label={`Automation: ${automationName}`}
+                  className="control-interaction text-text-tertiary border-border-secondary hover:text-text-secondary mr-0.5 flex min-w-0 flex-shrink cursor-pointer items-center gap-1 rounded-full border px-1.5 py-px text-[11px] font-medium"
+                >
+                  <ClockFading className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{automationName}</span>
+                </button>
+              ) : (
+                <span
+                  tabIndex={0}
+                  aria-label={`Automation: ${automationName}`}
+                  className="text-text-tertiary border-border-secondary focus-visible:ring-ring mr-0.5 flex min-w-0 flex-shrink items-center gap-1 rounded-full border px-1.5 py-px text-[11px] font-medium focus-visible:ring-2 focus-visible:outline-none"
+                >
+                  <ClockFading className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{automationName}</span>
+                </span>
+              )}
             </TooltipTrigger>
             <TooltipContent side="bottom">
               <p className="text-xs">
-                Runs of this automation land here — click for its run history
+                {onOpenAutomation
+                  ? "Runs of this automation land here — click for its run history"
+                  : "Runs of this automation land here"}
               </p>
             </TooltipContent>
           </Tooltip>

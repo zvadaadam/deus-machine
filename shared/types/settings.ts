@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { experimentalSettingsShape } from "../experimental";
 
 /** Preferences a client may read or write on this computer. */
 export const PublicSettings = z
@@ -6,7 +7,7 @@ export const PublicSettings = z
     diff_view_mode: z.string(),
     chat_view: z.enum(["bubbles", "full"]),
     agent_messages: z.boolean(),
-    coordinator_workspaces: z.boolean(),
+    ...experimentalSettingsShape,
     onboarding_completed: z.boolean(),
     /** A new chat starts at a level every offered model supports. */
     default_thinking_level: z.enum(["low", "medium", "high"]),

@@ -31,4 +31,5 @@ export interface DeusCloudAuthResult {
   success: boolean;
   session: DeusCloudSessionStatus;
   error?: string;
+  cancelled?: boolean;
 }

@@ -48,7 +48,7 @@ const client = new QueryClient({ defaultOptions: { queries: { retry: false } } }
 window.welcomeCommands = [];
 if (location.search === "?onboarding") {
   selectRuntime().call = call;
-  window.requestedProject = () => useUIStore.getState().newWorkspaceRequest?.repoId;
+  window.requestedClone = () => useUIStore.getState().pendingClone;
 }
 window.composerForSession = sessionId => composerStore().getState().composers[sessionId];
 window.deliverWelcomeHistory = () => client.setQueryData(queryKeys.sessions.messages("history-session"), {
@@ -215,7 +215,7 @@ const server = await createServer({
         if (id === "\0native")
           return `
         export * from ${JSON.stringify(path.join(root, "apps/web/src/platform/native/deus-cloud.ts"))};
-        export const getSession = async () => ({signedIn: true, accountId: "fixture-user"});
+        export const getSession = async () => window.electronAPI?.getDeusCloudSession ? window.electronAPI.getDeusCloudSession() : ({signedIn: true, accountId: "fixture-user"});
         export const onAuthChanged = () => () => {};
         export const getGithubAppStatus = async () => { const r = await fetch("/api/github-status"); return r.json(); };
         export const installGithubApp = async () => ({ok: true});
@@ -809,18 +809,72 @@ try {
   // The normal-profile credentials and filesystem are never used by this test.
   await page.setViewportSize({ width: 1200, height: 800 });
   await page.addInitScript(() => {
+    let signedIn = false;
+    let loginUrlListener = null;
+    let cancelPending = null;
+    let attempt = 0;
+    const signedOutSession = {
+      signedIn: false,
+      accountId: null,
+      expiresAt: null,
+      tokenType: null,
+      cloudUrl: "https://cloud.deusmachine.ai",
+      hasPlatformKey: false,
+    };
+    const signedInSession = {
+      signedIn: true,
+      accountId: "user_fixture",
+      accountName: "Fixture User",
+      accountEmail: "fixture@example.com",
+      expiresAt: "2030-01-01T00:00:00Z",
+      tokenType: "Bearer",
+      cloudUrl: "https://cloud.deusmachine.ai",
+      hasPlatformKey: true,
+    };
     window.electronAPI = {
       invoke: async (command) => (command === "native:pickFolder" ? "/fixture/not-git" : undefined),
+      getDeusCloudSession: async () => (signedIn ? signedInSession : signedOutSession),
+      onDeusCloudAuthChanged: () => () => {},
+      onDeusCloudLoginUrl: (cb) => {
+        loginUrlListener = cb;
+        return () => {
+          if (loginUrlListener === cb) loginUrlListener = null;
+        };
+      },
+      startDeusCloudLogin: () => {
+        attempt += 1;
+        if (attempt === 1) {
+          setTimeout(() => loginUrlListener?.("https://cloud.deusmachine.ai/auth/fixture"), 10);
+          return new Promise((resolve) => {
+            cancelPending = () => {
+              loginUrlListener?.(null);
+              resolve({ success: false, cancelled: true, session: signedOutSession });
+            };
+          });
+        }
+        signedIn = true;
+        return Promise.resolve({ success: true, session: signedInSession });
+      },
+      cancelDeusCloudLogin: async () => {
+        cancelPending?.();
+        cancelPending = null;
+      },
     };
   });
   await page.goto(server.resolvedUrls.local[0] + "?onboarding");
   await page.getByRole("button", { name: "Run Deus", exact: true }).click();
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await page.getByRole("heading", { name: "Connect GitHub", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Continue", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Sign in to Deus", exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Skip", exact: true }).count(), 0);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByText("Continue signing in with your browser", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Copy sign-in link", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Cancel sign-in", exact: true }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).waitFor();
+  assert.equal(await page.locator('[data-sonner-toast][data-type="error"]').count(), 0);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await page.getByRole("heading", { name: "Connect your AI tools", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Connect your tools", exact: true }).waitFor();
+  await page.getByText("fixture-user", { exact: true }).waitFor();
   const signIns = page.getByRole("button", { name: "Sign in", exact: true });
   await page.getByText("Couldn’t check account", { exact: true }).first().waitFor();
   assert.equal(await signIns.count(), 0, "A failed login read must offer retry, not sign-in");
@@ -837,6 +891,7 @@ try {
   );
   assert.equal(await page.getByText("/bundled/cli", { exact: false }).count(), 0);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("heading", { name: "Pick or clone a project", exact: true }).waitFor();
   await page.getByRole("alert").filter({ hasText: "Couldn’t load recent projects" }).waitFor();
   failRecentProjects = false;
   await page.getByRole("button", { name: "Try again", exact: true }).click();
@@ -851,27 +906,31 @@ try {
     .locator('[data-sonner-toast][data-type="error"]')
     .filter({ hasText: "git repository" })
     .waitFor();
-  await page.getByRole("heading", { name: "Your Projects", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await page.getByRole("button", { name: "Skip", exact: true }).click();
+  await page.getByRole("heading", { name: "Pick or clone a project", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Skip for now", exact: true }).click();
   await page
     .getByRole("alert")
     .filter({ hasText: "Couldn’t finish setup. Disk is full" })
     .waitFor();
   await page.screenshot({ path: path.join(artifacts, "onboarding-error.png") });
   failFinishSetup = false;
-  // Finishing with the Deus source clones it in the background and registers
-  // it. A workspace starts on Home, so the toast offers that; none is created.
-  await page.getByRole("button", { name: "Clone & Continue", exact: true }).click();
-  const cloned = page.locator("[data-sonner-toast]").filter({ hasText: "Deus cloned and ready" });
-  await cloned.getByRole("button", { name: "Start a workspace", exact: true }).waitFor();
+  // Invalid clone URL is caught synchronously without finishing onboarding.
+  const cloneInput = page.getByLabel("Clone a repository");
+  await cloneInput.fill("http://github.com/zvadaadam/deus-machine");
+  await page.getByRole("button", { name: "Clone & finish", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "https://" }).waitFor();
+  assert.equal(await page.evaluate(() => window.requestedClone()), null);
+  // Valid repo address saves onboarding_completed and hands off to the shared clone flow.
+  await cloneInput.fill("zvadaadam/deus-machine");
+  await page.getByText("Clones into ~/Developer/deus-machine", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Clone & finish", exact: true }).click();
+  await page.waitForFunction(
+    () => window.requestedClone()?.url === "zvadaadam/deus-machine"
+  );
   const onboardingWrites = await page.evaluate(() =>
     window.welcomeCommands.map(({ name }) => name)
   );
-  assert(onboardingWrites.includes("gitClone"), "the Deus source is cloned");
   assert(!onboardingWrites.includes("createWorkspace"), "no workspace is created behind the user");
-  await cloned.getByRole("button", { name: "Start a workspace", exact: true }).click();
-  await page.waitForFunction(() => window.requestedProject() === "deus-repo");
   assert.deepEqual(errors, []);
   console.log(
     "PASS: GitHub form focus/Enter/cache hygiene, Cloud ownership, stable chat grouping/dimming, unique tab labels and model restoration, Files retry/reconnect/refresh failures, mobile layout/error recovery, conversation history retry, direct snapshot/token/socket recovery, and onboarding auth/login/project/finish recovery"
