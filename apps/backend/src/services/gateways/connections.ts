@@ -29,6 +29,7 @@ interface GatewayConnection extends GatewayCatalog {
 
 const problems = new Map<string, GatewayProblem>();
 const refreshes = new Map<string, Promise<void>>();
+const keyChecks = new Map<string, number>();
 function saved(): Saved[] {
   return getSetting("gateways") ?? [];
 }
@@ -78,9 +79,24 @@ export async function connectionFor(revision: string): Promise<GatewayConnection
   return { ...snapshot, ref, preset, revision };
 }
 
-function reportGatewayProblem(revision: string, error: GatewayError) {
+export function reportGatewayProblem(revision: string, error: GatewayError) {
   if (!saved().some((row) => row.revision === revision)) return;
   problems.set(revision, error.details);
+  invalidate(["gateways"]);
+}
+
+export function reportGatewayCredentialRefused(revision: string) {
+  const row = saved().find((g) => g.revision === revision);
+  if (!row) return;
+  keyChecks.set(revision, (keyChecks.get(revision) ?? 0) + 1);
+  const label = GATEWAY_PRESETS[row.preset].label;
+  reportGatewayProblem(revision, new GatewayError(label + " rejected the API key.", "api_key"));
+}
+
+export function clearGatewayProblem(revision: string, kind?: GatewayProblem["kind"]) {
+  const current = problems.get(revision);
+  if (!current || (kind && current.kind !== kind)) return;
+  problems.delete(revision);
   invalidate(["gateways"]);
 }
 
@@ -138,13 +154,22 @@ export async function connectGateway(input: ParsedInputOf<typeof api.connectGate
   const same = previous && formats.join() === previous.formats.join();
   const connection = { baseUrl, apiKey, preset, formats };
   const signal = AbortSignal.timeout(5000);
+  const attempt = same ? (keyChecks.get(previous.revision) ?? 0) + 1 : 0;
+  if (same) keyChecks.set(previous.revision, attempt);
   try {
     await verifyGatewayKey(connection, signal);
   } catch (error) {
-    if (same && error instanceof GatewayError) reportGatewayProblem(previous.revision, error);
+    if (same && error instanceof GatewayError && keyChecks.get(previous.revision) === attempt) {
+      reportGatewayProblem(previous.revision, error);
+    }
     throw error;
   }
-  if (same) return refreshGateway(previous.revision, signal);
+  if (same) {
+    if (keyChecks.get(previous.revision) === attempt && GATEWAY_PRESETS[preset].keyPath) {
+      clearGatewayProblem(previous.revision, "api_key");
+    }
+    return refreshGateway(previous.revision, signal);
+  }
   const revision = randomUUID();
   const models = await checkCatalog(connection, signal);
   await initVault("seal");
@@ -166,13 +191,17 @@ export async function connectGateway(input: ParsedInputOf<typeof api.connectGate
     revision,
     credential: seal({ baseUrl, apiKey, models, formats }),
   };
-  if (current) problems.delete(current.revision);
+  if (current) {
+    problems.delete(current.revision);
+    keyChecks.delete(current.revision);
+  }
   commit(current ? rows.map((g) => (g.ref === ref ? row : g)) : [...rows, row]);
 }
 
 export function disconnectGateway(revision: string) {
   const row = requireRevision(revision);
   problems.delete(revision);
+  keyChecks.delete(revision);
   commit(saved().filter((g) => g.ref !== row.ref));
 }
 
@@ -186,15 +215,29 @@ export function refreshGateway(revision: string, signal?: AbortSignal) {
 
 async function refreshCatalog(revision: string, signal?: AbortSignal) {
   const { baseUrl, apiKey, preset, formats } = await connectionFor(revision);
+  const connection = { baseUrl, apiKey, preset, formats };
+  const effectiveSignal = signal ?? AbortSignal.timeout(5000);
+  const hadApiKeyProblem = problems.get(revision)?.kind === "api_key";
+  const hasKeyCheck = Boolean(GATEWAY_PRESETS[preset].keyPath);
+  const attempt = hadApiKeyProblem && hasKeyCheck ? (keyChecks.get(revision) ?? 0) + 1 : 0;
+  if (attempt) keyChecks.set(revision, attempt);
   let models;
   try {
-    models = await checkCatalog({ baseUrl, apiKey, preset, formats }, signal);
+    if (hadApiKeyProblem && hasKeyCheck) {
+      await verifyGatewayKey(connection, effectiveSignal);
+    }
+    models = await checkCatalog(connection, effectiveSignal);
   } catch (error) {
-    if (error instanceof GatewayError) reportGatewayProblem(revision, error);
+    if (error instanceof GatewayError && (!attempt || keyChecks.get(revision) === attempt)) {
+      reportGatewayProblem(revision, error);
+    }
     throw error;
   }
   requireRevision(revision);
-  problems.delete(revision);
+  const currentProblem = problems.get(revision);
+  if (currentProblem?.kind !== "api_key" || (attempt > 0 && keyChecks.get(revision) === attempt)) {
+    problems.delete(revision);
+  }
   commit(
     saved().map((row) =>
       row.revision === revision

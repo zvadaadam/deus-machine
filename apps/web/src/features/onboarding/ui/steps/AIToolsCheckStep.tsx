@@ -41,7 +41,7 @@ function statusOf(state: LocalAgentState): { status: CliRowStatus; detail: strin
       ({ detail }) => ({ status: "missing" as const, detail })
     )
     .with({ status: "signed-out" }, ({ login }) => ({
-      status: "ready" as const,
+      status: login ? ("loading" as const) : ("missing" as const),
       detail: login ? "Waiting for sign-in…" : "Sign in on this computer",
     }))
     .with({ status: "signed-in" }, ({ account }) => ({ status: "ready" as const, detail: account }))

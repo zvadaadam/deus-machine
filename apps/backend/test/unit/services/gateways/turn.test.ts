@@ -26,6 +26,7 @@ import { claimTurn, holdingTurn, forgetChatTurns } from "../../../../src/service
 import * as service from "../../../../src/services/agent/service";
 import { queuedMessages } from "../../../../src/services/agent/queue";
 import { sendMessage, stopSession } from "../../../../src/services/agent/turns";
+import { createAgentEventHandler } from "../../../../src/services/agent/event-handler";
 import { gatewayCredential, gatewayTurnEvent } from "../../../../src/services/gateways/turn";
 
 vi.mock("../../../../src/services/gateways/turn", async (load) => {
@@ -427,6 +428,195 @@ it("keeps a terminal bare 429 when an earlier error only reported the CLI exit",
     gateway
   );
   expect(end.event).toMatchObject({ type: "turn.ended", error });
+});
+
+it("projects inference-time credentialRefused onto gateway status and clears it on a succeeding turn", async () => {
+  const sessionId = chat();
+  const revision = await connectHere();
+  const gateway = await prepared("claude-code", { revision, model });
+  const handler = createAgentEventHandler();
+  const turn1 = crypto.randomUUID();
+  claimTurn(sessionId, turn1, undefined, undefined, gateway);
+  try {
+    handler.handle({
+      sessionId,
+      seq: 1,
+      event: { type: "turn.started", sessionId, turnId: turn1, timestamp: 1 },
+    });
+    handler.handle({
+      sessionId,
+      seq: 2,
+      event: {
+        type: "turn.ended",
+        sessionId,
+        turnId: turn1,
+        timestamp: 2,
+        stopReason: "error",
+        error: {
+          category: "auth",
+          reason: "credentialRefused",
+          message: "Unauthorized",
+        },
+      },
+    });
+    expect((await run(api.gateways)).find((g) => g.revision === revision)?.problem).toMatchObject({
+      kind: "api_key",
+      message: "CLIProxyAPI rejected the API key.",
+    });
+
+    const cancelledTurn = crypto.randomUUID();
+    claimTurn(sessionId, cancelledTurn, undefined, undefined, gateway);
+    handler.handle({
+      sessionId,
+      seq: 3,
+      event: { type: "turn.started", sessionId, turnId: cancelledTurn, timestamp: 3 },
+    });
+    handler.handle({
+      sessionId,
+      seq: 4,
+      event: {
+        type: "turn.ended",
+        sessionId,
+        turnId: cancelledTurn,
+        timestamp: 4,
+        stopReason: "cancelled",
+      },
+    });
+    expect((await run(api.gateways)).find((g) => g.revision === revision)?.problem).toMatchObject({
+      kind: "api_key",
+      message: "CLIProxyAPI rejected the API key.",
+    });
+
+    const turn2 = crypto.randomUUID();
+    claimTurn(sessionId, turn2, undefined, undefined, gateway);
+    handler.handle({
+      sessionId,
+      seq: 5,
+      event: { type: "turn.started", sessionId, turnId: turn2, timestamp: 5 },
+    });
+    handler.handle({
+      sessionId,
+      seq: 6,
+      event: {
+        type: "turn.ended",
+        sessionId,
+        turnId: turn2,
+        timestamp: 6,
+        stopReason: "end_turn",
+      },
+    });
+    expect((await run(api.gateways)).find((g) => g.revision === revision)?.problem).toBeUndefined();
+  } finally {
+    forgetChatTurns(sessionId);
+  }
+});
+
+it("keeps a specific standalone gateway error and usage_limit hold when turn.ended carries a generic internal error, while upgrading a generic standalone error", async () => {
+  const revision = await connectHere();
+  const gateway = await prepared("claude-code", { revision, model });
+  const handler = createAgentEventHandler();
+
+  // Case A: specific standalone rate_limit (mapped to usage_limit) followed by generic terminal internal error
+  const sessionA = chat();
+  const turnA = crypto.randomUUID();
+  const retryAt = Date.now() + 60_000;
+  claimTurn(sessionA, turnA, undefined, undefined, gateway);
+  try {
+    handler.handle({
+      sessionId: sessionA,
+      seq: 1,
+      event: { type: "turn.started", sessionId: sessionA, turnId: turnA, timestamp: 1 },
+    });
+    handler.handle({
+      sessionId: sessionA,
+      seq: 2,
+      event: {
+        type: "error",
+        sessionId: sessionA,
+        turnId: turnA,
+        timestamp: 2,
+        recoverable: false,
+        category: "rate_limit",
+        message: "Rate limit exceeded on gateway",
+        retryAt,
+      },
+    });
+    handler.handle({
+      sessionId: sessionA,
+      seq: 3,
+      event: {
+        type: "turn.ended",
+        sessionId: sessionA,
+        turnId: turnA,
+        timestamp: 3,
+        stopReason: "error",
+        error: { category: "internal", message: "Turn failed" },
+      },
+    });
+    const rowA = db
+      .prepare("SELECT status, error_message, error_category FROM sessions WHERE id = ?")
+      .get(sessionA) as { status: string; error_message: string; error_category: string };
+    expect(rowA).toEqual({
+      status: "error",
+      error_message: "Rate limit exceeded on gateway",
+      error_category: "usage_limit",
+    });
+    expect(queuedMessages(sessionA).paused).toBe("limit");
+    expect(queuedMessages(sessionA).limit?.resetsAt).toBe(retryAt);
+  } finally {
+    forgetChatTurns(sessionA);
+  }
+
+  // Case B: generic standalone process_exit followed by specific terminal credentialRefused
+  const sessionB = chat();
+  const turnB = crypto.randomUUID();
+  claimTurn(sessionB, turnB, undefined, undefined, gateway);
+  try {
+    handler.handle({
+      sessionId: sessionB,
+      seq: 1,
+      event: { type: "turn.started", sessionId: sessionB, turnId: turnB, timestamp: 1 },
+    });
+    handler.handle({
+      sessionId: sessionB,
+      seq: 2,
+      event: {
+        type: "error",
+        sessionId: sessionB,
+        turnId: turnB,
+        timestamp: 2,
+        recoverable: false,
+        category: "process_exit",
+        message: "CLI exited",
+      },
+    });
+    handler.handle({
+      sessionId: sessionB,
+      seq: 3,
+      event: {
+        type: "turn.ended",
+        sessionId: sessionB,
+        turnId: turnB,
+        timestamp: 3,
+        stopReason: "error",
+        error: {
+          category: "auth",
+          reason: "credentialRefused",
+          message: "API key refused by gateway",
+        },
+      },
+    });
+    const rowB = db
+      .prepare("SELECT status, error_message, error_category FROM sessions WHERE id = ?")
+      .get(sessionB) as { status: string; error_message: string; error_category: string };
+    expect(rowB).toEqual({
+      status: "error",
+      error_message: "API key refused by gateway",
+      error_category: "_gateway",
+    });
+  } finally {
+    forgetChatTurns(sessionB);
+  }
 });
 
 it("keeps the Bun catalog and each harness's credential-bearing relay requests on loopback", async () => {

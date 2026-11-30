@@ -25,7 +25,11 @@ import type {
   ConversationState,
   TurnCancelResult,
 } from "@zvada/agent-server/protocol";
-import { refreshGateway } from "../gateways/connections";
+import {
+  clearGatewayProblem,
+  refreshGateway,
+  reportGatewayCredentialRefused,
+} from "../gateways/connections";
 import {
   isLiveEnvelope,
   isUnknownEvent,
@@ -387,11 +391,19 @@ export function createAgentEventHandler(): AgentEventHandler & {
         const cancelled = event.stopReason === "cancelled";
         ended = { type: "end", turnId, cancelled, held, outcome, by };
         if (outcomeOwner?.gateway) {
-          if ((held || deferred) && outcome?.error?.category === "usage_limit")
-            ended.limit =
-              event.error?.retryAt === undefined ? {} : { resetsAt: event.error.retryAt };
+          const gatewayCategory =
+            outcome?.error?.category ??
+            (outcome?.status === "error" ? facts.reportedError?.category : undefined);
+          if ((held || deferred) && gatewayCategory === "usage_limit") {
+            const retryAt = event.error?.retryAt ?? facts.reportedError?.retryAt;
+            ended.limit = retryAt === undefined ? {} : { resetsAt: retryAt };
+          }
           if (held && event.error?.reason === "modelUnavailable")
             void refreshGateway(outcomeOwner.gateway.binding.revision).catch(() => {});
+          if ((held || deferred) && event.error?.reason === "credentialRefused")
+            reportGatewayCredentialRefused(outcomeOwner.gateway.binding.revision);
+          else if (held && !cancelled && event.stopReason !== "error")
+            clearGatewayProblem(outcomeOwner.gateway.binding.revision, "api_key");
         } else if (
           (held || deferred) &&
           outcome?.status === "error" &&
@@ -402,6 +414,14 @@ export function createAgentEventHandler(): AgentEventHandler & {
           ended.limit = resetsAt > Date.now() ? { resetsAt } : {};
         }
         releaseTurn(sessionId, turnId, ended);
+      } else if (
+        event.type === "error" &&
+        !event.recoverable &&
+        outcomeOwner?.gateway &&
+        event.reason === "credentialRefused" &&
+        (event.turnId === undefined || event.turnId === outcomeOwner.turnId)
+      ) {
+        reportGatewayCredentialRefused(outcomeOwner.gateway.binding.revision);
       }
       const stale = new Set<LiveName>();
       for (const write of writes) {

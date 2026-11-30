@@ -337,3 +337,42 @@ it.each([
     }
   }
 );
+
+it("probes Anthropic-only Custom gateways with x-api-key and anthropic-version, and Bearer otherwise", async () => {
+  const seenHeaders: Headers[] = [];
+  const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    seenHeaders.push(new Headers(init?.headers));
+    return Response.json({ data: [{ id: "claude-sonnet-4-6" }] });
+  });
+  try {
+    await checkCatalog({
+      preset: "custom",
+      baseUrl: "https://anthropic-only.example",
+      apiKey: key,
+      formats: ["messages"],
+    });
+    expect(seenHeaders[0]?.get("x-api-key")).toBe(key);
+    expect(seenHeaders[0]?.get("anthropic-version")).toBe("2023-06-01");
+    expect(seenHeaders[0]?.get("authorization")).toBeNull();
+
+    await checkCatalog({
+      preset: "custom",
+      baseUrl: "https://responses.example",
+      apiKey: key,
+      formats: ["responses"],
+    });
+    expect(seenHeaders[1]?.get("authorization")).toBe("Bearer " + key);
+    expect(seenHeaders[1]?.get("x-api-key")).toBeNull();
+
+    await checkCatalog({
+      preset: "custom",
+      baseUrl: "https://dual.example",
+      apiKey: key,
+      formats: ["messages", "responses"],
+    });
+    expect(seenHeaders[2]?.get("authorization")).toBe("Bearer " + key);
+    expect(seenHeaders[2]?.get("x-api-key")).toBeNull();
+  } finally {
+    fetcher.mockRestore();
+  }
+});

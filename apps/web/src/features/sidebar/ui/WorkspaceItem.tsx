@@ -286,6 +286,7 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
     <div className={cn(isInitializing && "animate-fade-in-up")}>
       <WorkspaceHoverCard
         hidePreview={isInitializing || menuOpen || Boolean(hidePreview)}
+        isActive={isActive}
         workspace={workspace}
         displayStatus={status}
         workingChatId={running?.id}

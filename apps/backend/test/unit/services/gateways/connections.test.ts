@@ -175,8 +175,13 @@ it("seals independent gateways, validates the OpenRouter key, and binds the requ
     const url = new URL(String(input));
     if (url.hostname === "127.0.0.1") return realFetch(input, init);
     requests.push(url.pathname + url.search);
-    if (url.hostname === "gateway.example")
-      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + customKey);
+    if (url.hostname === "gateway.example") {
+      const headers = new Headers(init?.headers);
+      const usedBearer = headers.get("authorization") === "Bearer " + customKey;
+      const usedAnthropic =
+        headers.get("x-api-key") === customKey && headers.get("anthropic-version") === "2023-06-01";
+      expect(usedBearer || usedAnthropic).toBe(true);
+    }
     expect(init?.redirect).toBe("manual");
     const accepted = new Headers(init?.headers).get("authorization") === "Bearer " + key;
     if (url.pathname.endsWith("/key"))
@@ -488,6 +493,144 @@ it("reopens the sealed Custom catalog with each runner's fitted efforts", async 
     );
     expect(JSON.parse(stdout)).toStrictEqual(expected);
     expect(fetcher).toHaveBeenCalledOnce();
+  } finally {
+    fetcher.mockRestore();
+  }
+});
+
+it("keeps an OpenRouter api_key warning on refresh until /v1/key accepts the key, and preserves Custom api_key warnings on public /v1/models", async () => {
+  const { reportGatewayCredentialRefused } =
+    await import("../../../../src/services/gateways/connections");
+  let keyAccepted = true;
+  let keyChecksCount = 0;
+  const { fetch: realFetch } = globalThis;
+  const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname === "127.0.0.1") return realFetch(input, init);
+    if (url.pathname.endsWith("/key")) {
+      keyChecksCount += 1;
+      return Response.json({ data: { label: "fixture" } }, { status: keyAccepted ? 200 : 401 });
+    }
+    if (url.pathname.endsWith("/models")) {
+      return Response.json({ data: [{ id: "anthropic/claude-sonnet-4-6" }] });
+    }
+    return new Response(null, { status: 404 });
+  });
+  try {
+    await run(api.connectGateway, {
+      preset: "openrouter",
+      baseUrl: "https://openrouter.ai/api",
+      apiKey: key,
+      revision: null,
+    });
+    await run(api.connectGateway, {
+      preset: "custom",
+      baseUrl: "https://public-catalog.example",
+      apiKey: key,
+      formats: ["messages"],
+      revision: null,
+    });
+    const all = await run(api.gateways);
+    const router = all.find((g) => g.preset === "openrouter")!;
+    const custom = all.find((g) => g.preset === "custom")!;
+
+    // Simulate OpenRouter key revoked + recorded api_key problem
+    keyAccepted = false;
+    await expect(
+      run(api.connectGateway, {
+        preset: "openrouter",
+        baseUrl: "https://openrouter.ai/api",
+        revision: router.revision,
+        apiKey: undefined,
+      })
+    ).rejects.toThrow("rejected the API key");
+    expect(
+      (await run(api.gateways)).find((g) => g.revision === router.revision)?.problem
+    ).toMatchObject({
+      kind: "api_key",
+    });
+
+    // Pressing Refresh while /v1/key still refuses must NOT clear the api_key problem even though /v1/models is public (200)
+    const beforeRefreshChecks = keyChecksCount;
+    await expect(run(api.refreshGateway, { revision: router.revision })).rejects.toThrow(
+      "rejected the API key"
+    );
+    expect(keyChecksCount).toBe(beforeRefreshChecks + 1);
+    expect(
+      (await run(api.gateways)).find((g) => g.revision === router.revision)?.problem
+    ).toMatchObject({
+      kind: "api_key",
+    });
+
+    // Once /v1/key accepts again, Refresh clears the api_key problem
+    keyAccepted = true;
+    await run(api.refreshGateway, { revision: router.revision });
+    expect(
+      (await run(api.gateways)).find((g) => g.revision === router.revision)?.problem
+    ).toBeUndefined();
+
+    // For a Custom gateway with no keyPath, an inference-time api_key problem survives a public /v1/models refresh
+    reportGatewayCredentialRefused(custom.revision);
+    expect(
+      (await run(api.gateways)).find((g) => g.revision === custom.revision)?.problem
+    ).toMatchObject({
+      kind: "api_key",
+    });
+    await run(api.refreshGateway, { revision: custom.revision });
+    expect(
+      (await run(api.gateways)).find((g) => g.revision === custom.revision)?.problem
+    ).toMatchObject({
+      kind: "api_key",
+    });
+  } finally {
+    fetcher.mockRestore();
+  }
+});
+
+it("does not let an older slow verifyGatewayKey failure overwrite a newer successful save on the same revision", async () => {
+  const slowFail = Promise.withResolvers<Response>();
+  let keyCalls = 0;
+  const { fetch: realFetch } = globalThis;
+  const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname === "127.0.0.1") return realFetch(input, init);
+    if (url.pathname.endsWith("/key")) {
+      keyCalls += 1;
+      if (keyCalls === 1) return Response.json({ data: { label: "fixture" } });
+      if (keyCalls === 2) return slowFail.promise;
+      return Response.json({ data: { label: "fixture" } });
+    }
+    if (url.pathname.endsWith("/models")) {
+      return Response.json({ data: [{ id: "anthropic/claude-sonnet-4-6" }] });
+    }
+    return new Response(null, { status: 404 });
+  });
+  try {
+    await run(api.connectGateway, {
+      preset: "openrouter",
+      baseUrl: "https://openrouter.ai/api",
+      apiKey: key,
+      revision: null,
+    });
+    const [router] = await run(api.gateways);
+    const save = () =>
+      run(api.connectGateway, {
+        preset: "openrouter",
+        baseUrl: "https://openrouter.ai/api",
+        revision: router!.revision,
+        apiKey: undefined,
+      });
+
+    const first = save();
+    await vi.waitFor(() => expect(keyCalls).toBe(2));
+    // Second save completes cleanly while first verifyGatewayKey is still pending
+    await save();
+    expect((await run(api.gateways))[0]?.problem).toBeUndefined();
+
+    // First verifyGatewayKey now resolves 401 — must NOT stamp an api_key problem over the newer success
+    slowFail.resolve(Response.json({ error: "unauthorized" }, { status: 401 }));
+    await expect(first).rejects.toThrow("rejected the API key");
+    expect((await run(api.gateways))[0]?.problem).toBeUndefined();
   } finally {
     fetcher.mockRestore();
   }

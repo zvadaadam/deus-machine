@@ -767,7 +767,12 @@ describe("the broker's key", () => {
     expect(sources.length).toBeGreaterThan(100);
     for (const file of sources) {
       const source = fs.readFileSync(path.join(root, file), "utf8");
-      expect(source, file).not.toMatch(/COMPOSIO_API_KEY|backend\.composio\.dev|x-api-key/i);
+      expect(source, file).not.toMatch(/COMPOSIO_API_KEY|backend\.composio\.dev/i);
+      // Gateways catalog discovery probes Anthropic-only custom gateways with the user's own
+      // gateway key via Anthropic's x-api-key header; no other backend module may send x-api-key.
+      if (file.replaceAll("\\", "/") !== "services/gateways/catalog.ts") {
+        expect(source, file).not.toMatch(/x-api-key/i);
+      }
     }
   });
 });

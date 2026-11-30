@@ -175,7 +175,9 @@ function Sidebar({
   const { isMobile, state, open, hoverOpen, setHoverOpen, openMobile, setOpenMobile } =
     useSidebar();
   const hoverTimeoutRef = React.useRef<number | null>(null);
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
   const enableHoverReveal = !isMobile && !open;
+  const isOffscreen = !isMobile && state === "collapsed" && !hoverOpen;
 
   const clearHoverTimeout = React.useCallback(() => {
     if (hoverTimeoutRef.current !== null) {
@@ -206,6 +208,14 @@ function Sidebar({
     clearHoverTimeout();
     if (hoverOpen) setHoverOpen(false);
   }, [open, hoverOpen, clearHoverTimeout, setHoverOpen]);
+
+  React.useEffect(() => {
+    if (!isOffscreen) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && containerRef.current?.contains(active)) {
+      active.blur();
+    }
+  }, [isOffscreen]);
 
   if (isMobile) {
     return (
@@ -273,7 +283,10 @@ function Sidebar({
         )}
       />
       <div
+        ref={containerRef}
         data-slot="sidebar-container"
+        aria-hidden={isOffscreen || undefined}
+        {...(isOffscreen && { inert: "" })}
         className={cn(
           "fixed inset-y-0 z-10 hidden w-(--sidebar-width) p-2 md:flex",
           // Collapsed positioning (off-screen)
@@ -281,7 +294,7 @@ function Sidebar({
             ? "left-0 group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)]"
             : "right-0 group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)]",
           // Hidden when collapsed and NOT hover-revealed (prevents vibrancy bleed)
-          state === "collapsed" && !hoverOpen && "pointer-events-none opacity-0",
+          isOffscreen && "pointer-events-none opacity-0",
           // Hover-reveal: slide in, raise z-index, add shadow
           hoverOpen &&
             cn(
