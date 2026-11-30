@@ -84,6 +84,7 @@ it("keeps polling available until the host opens the watch, including after reco
   socket.message({ type: "authenticated" });
   expect(socket.frames("q:subscribe")).toHaveLength(2);
   expect(invalidated).toHaveBeenCalledWith({ queryKey: ["files", "w"] }, undefined); // onReset
+  expect(invalidated).toHaveBeenCalledWith({ queryKey: ["file-content", "w"] }, undefined);
   expect(useFileWatcher("w")).toBe(false);
   opening(id);
   expect(useFileWatcher("w")).toBe(true);
@@ -176,6 +177,10 @@ it.each(["initial", "active"])(
       { queryKey: queryKeys.workspaces.diffFiles("w") },
       { cancelRefetch: false }
     );
+    expect(invalidated).toHaveBeenCalledWith(
+      { queryKey: ["file-content", "w"] },
+      { cancelRefetch: false }
+    );
     page.visibilityState = "hidden";
     invalidated.mockClear();
     vi.advanceTimersByTime(10_000);
@@ -198,3 +203,54 @@ it.each(["initial", "active"])(
     expect(invalidated).not.toHaveBeenCalled();
   }
 );
+
+it("refreshes open file-content queries on external edit and surfaces deletion errors", async () => {
+  const observer = new QueryObserver<string>(runtime.queryClient, {
+    queryKey: ["file-content", "w", "notes.txt"],
+    queryFn: async () => {
+      const { content } = await runtime.sendRequest<{ content: string }>("fileContent", {
+        workspaceId: "w",
+        path: "notes.txt",
+      });
+      return content;
+    },
+    staleTime: 5000,
+    retry: false,
+  });
+  const unobserve = observer.subscribe(() => {});
+  try {
+    const [initial] = socket.frames("q:request");
+    socket.message({ type: "q:response", id: initial.id, data: { content: "version 1" } });
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toBe("version 1"));
+
+    const id = mount();
+    opening(id);
+    await vi.waitFor(() => expect(socket.frames("q:request")).toHaveLength(2));
+    const [, afterOpen] = socket.frames("q:request");
+    socket.message({ type: "q:response", id: afterOpen.id, data: { content: "version 1" } });
+    await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
+
+    // External edit on disk triggers fileChanges -> invalidates ["file-content", "w"]
+    socket.message({ type: "q:event", id, event: "fileChanges", data: null });
+    await vi.waitFor(() => expect(socket.frames("q:request")).toHaveLength(3));
+    const [, , onEdit] = socket.frames("q:request");
+    socket.message({ type: "q:response", id: onEdit.id, data: { content: "version 2" } });
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toBe("version 2"));
+
+    // External delete on disk -> backend returns File not found error
+    socket.message({ type: "q:event", id, event: "fileChanges", data: null });
+    await vi.waitFor(() => expect(socket.frames("q:request")).toHaveLength(4));
+    const [, , , onDelete] = socket.frames("q:request");
+    socket.message({
+      type: "q:error",
+      id: onDelete.id,
+      code: "NOT_FOUND",
+      message: "File not found",
+    });
+    await vi.waitFor(() =>
+      expect(observer.getCurrentResult().error?.message).toBe("File not found")
+    );
+  } finally {
+    unobserve();
+  }
+});

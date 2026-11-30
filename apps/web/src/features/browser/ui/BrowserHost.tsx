@@ -57,7 +57,9 @@ import {
   sessionComposerActions,
 } from "@/features/session/store/sessionComposerStore";
 import { attachScreenshotToComposer } from "../lib/attachScreenshotToComposer";
+import { clearBrowserSiteData } from "../lib/clearSiteData";
 import { native } from "@/platform";
+import { toast } from "sonner";
 import { BROWSER_NEW_TAB_REQUESTED } from "@shared/events";
 import type { ReactNode } from "react";
 
@@ -672,15 +674,20 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
 
   const handleClearCookies = useCallback(() => {
     if (!activeTab?.currentUrl) return;
-    const restoreUrl = activeTab.currentUrl;
     const handle = tabRefs.current.get(activeTab.id);
     if (!handle) return;
-    handleAddLog(activeTab.id, "info", "Clearing site data...");
-    handle.navigateToUrl("about:blank");
-    setTimeout(() => {
-      handle.navigateToUrl(restoreUrl);
-      handleAddLog(activeTab.id, "info", "Reloaded without cookies");
-    }, 200);
+    void clearBrowserSiteData({
+      tabId: activeTab.id,
+      currentUrl: activeTab.currentUrl,
+      handle,
+      addLog: handleAddLog,
+    }).then((outcome) => {
+      if (outcome.success) {
+        toast.success(`Cleared site data for ${outcome.hostname ?? "site"}`);
+      } else if (outcome.error) {
+        toast.error(outcome.error);
+      }
+    });
   }, [activeTab, handleAddLog]);
 
   const setTabRef = useCallback(

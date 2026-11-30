@@ -37,6 +37,7 @@ export function WebSearchToolRenderer({ toolUse, toolResult, isLoading }: ToolRe
         </span>
       )}
       renderContent={() => {
+        if (!toolResult) return null;
         // No result message
         if (!hasResult) {
           return (

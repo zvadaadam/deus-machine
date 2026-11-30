@@ -1,9 +1,9 @@
 // backend/src/services/agent/system-prompt.ts
 // The deus system-prompt append, fed to the embedded engine as
-// RunConfig.systemPromptAppend: workspace context and the screen-recording
-// tool briefing. Every harness has the deus tools (Claude in process, Codex
-// over loopback HTTP), so every harness gets the same append.
+// RunConfig.systemPromptAppend: workspace context, the screen-recording
+// tool briefing, and harness-scoped lifecycle guidance.
 
+import type { AgentHarness } from "@shared/enums";
 import {
   AGENT_MESSAGES,
   buildWorkspaceContext,
@@ -32,14 +32,23 @@ You have screen recording tools available directly — just call them, do NOT se
 The recording stops itself after maxDurationSeconds (default 300). If recording_stop reports a failure, its hint says what to fix.
 `;
 
+const GEMINI_WAKEUP_GUARD = `
+# Background Commands and Scheduled Wakeups
+
+- Do not end your turn while a background command is running — wait for it synchronously (for example, with \`manage_task\`) before ending your turn, because ending your turn marks the chat idle in Deus.
+- Do not use built-in \`schedule\` timers for work that calls \`deus_chat_tools\` on wakeup, because \`deus_chat_tools\` only answers during an active turn. Use Deus child sessions or \`automation_update\` for scheduled tasks instead.
+`;
+
 export function buildSystemPromptAppend(
   agentMessages: boolean,
   cwd?: string,
   device?: WorkspaceDevice | null,
   setup?: WorkspaceSetup | null,
-  contextOptions?: WorkspaceContextOptions
+  contextOptions?: WorkspaceContextOptions,
+  agentHarness?: AgentHarness
 ): string {
   const workspaceContext =
     buildWorkspaceContext(cwd, device, setup, contextOptions) || FALLBACK_CONTEXT;
-  return `${workspaceContext}\n${SCREEN_RECORDING}${agentMessages ? AGENT_MESSAGES : ""}`.trim();
+  const harnessGuidance = agentHarness === "gemini" ? GEMINI_WAKEUP_GUARD : "";
+  return `${workspaceContext}\n${SCREEN_RECORDING}${harnessGuidance}${agentMessages ? AGENT_MESSAGES : ""}`.trim();
 }

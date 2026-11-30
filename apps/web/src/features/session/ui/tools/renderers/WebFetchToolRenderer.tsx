@@ -42,6 +42,7 @@ export function WebFetchToolRenderer({ toolUse, toolResult, isLoading }: ToolRen
         </span>
       )}
       renderContent={() => {
+        if (!toolResult) return null;
         // No result message
         if (!hasResult) {
           return (

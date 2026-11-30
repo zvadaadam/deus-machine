@@ -47,6 +47,7 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   // native session write lives on the main side. Clear wipes that session.
   "browser_import_cookies",
   "browser_clear_session",
+  "browser_clear_origin_data",
 
   // Native operations (called via generic invoke from platform layer)
   "native:pickFolder",

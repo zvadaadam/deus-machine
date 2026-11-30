@@ -646,3 +646,96 @@ it("ignores a reorder naming a tab that no longer exists", () => {
 
   expect(view.tabs).toBe(before);
 });
+
+it("preserves #N tab sequences after drag-reorder and workspace switch remount", () => {
+  workspaceLayoutActions.setChatTabState("w", ["a", "b"], "a", ["a", "b"]);
+  act(() => root.render(createElement(Tabs)));
+  readList(["a", "b"]);
+  expect(view.tabs.map(chatTabLabel)).toEqual(["Claude Code #1", "Claude Code #2"]);
+
+  // Drag tab-b before tab-a: order changes, numbers stay attached to their sessions.
+  act(() => view.handleTabReorder("tab-b", "tab-a"));
+  expect(view.tabs.map((tab) => tab.id)).toEqual(["tab-b", "tab-a"]);
+  expect(view.tabs.map(chatTabLabel)).toEqual(["Claude Code #2", "Claude Code #1"]);
+
+  // Simulate switching away to another workspace and remounting this workspace.
+  act(() => root.unmount());
+  root = createRoot(Object.assign(new EventTarget(), { nodeType: 9 }) as Document);
+  act(() => root.render(createElement(Tabs)));
+  readList(["a", "b"]);
+
+  expect(view.tabs.map((tab) => tab.id)).toEqual(["tab-b", "tab-a"]);
+  expect(view.tabs.map(chatTabLabel)).toEqual(["Claude Code #2", "Claude Code #1"]);
+});
+
+it("restores a closed tab's prior #N sequence on link navigation (openChat), including after remount", () => {
+  workspaceLayoutActions.setChatTabState("w", ["a", "b", "c"], "a", ["a", "b", "c"]);
+  act(() => root.render(createElement(Tabs)));
+  readList(["a", "b", "c"]);
+  expect(view.tabs.map(chatTabLabel)).toEqual([
+    "Claude Code #1",
+    "Claude Code #2",
+    "Claude Code #3",
+  ]);
+
+  act(() => view.handleTabClose("tab-b"));
+  act(() => view.handleTabClose("tab-c"));
+  expect(view.tabs.map(chatTabLabel)).toEqual(["Claude Code #1"]);
+
+  // Link restore c while b is still closed: c must keep #3, not steal #2.
+  act(() => openChat("w", "c"));
+  expect(view.tabs.map((tab) => tab.id)).toEqual(["tab-a", "tab-c"]);
+  expect(view.tabs.map(chatTabLabel)).toEqual(["Claude Code #1", "Claude Code #3"]);
+  expect(view.closedTabs.map(chatTabLabel)).toEqual(["Claude Code #2"]);
+
+  // Close c again, remount workspace, and link-restore c across a workspace switch.
+  act(() => view.handleTabClose("tab-c"));
+  act(() => root.unmount());
+  root = createRoot(Object.assign(new EventTarget(), { nodeType: 9 }) as Document);
+  openChat("w", "c");
+  act(() => root.render(createElement(Tabs)));
+  readList(["a", "b", "c"]);
+
+  expect(view.tabs.map((tab) => tab.id)).toEqual(["tab-a", "tab-c"]);
+  expect(view.tabs.map(chatTabLabel)).toEqual(["Claude Code #1", "Claude Code #3"]);
+  expect(view.closedTabs.map(chatTabLabel)).toEqual(["Claude Code #2"]);
+});
+
+it("keeps closed tab numbers reserved when new tabs start so Reopen never collides", () => {
+  workspaceLayoutActions.setChatTabState("w", ["a", "b", "c"], "c", ["a", "b", "c"]);
+  act(() => root.render(createElement(Tabs)));
+  act(() =>
+    useList.setState({
+      data: [chat("a"), chat("b"), { ...chat("c"), message_count: 0 }],
+      dataUpdatedAt: Date.now(),
+    })
+  );
+  expect(view.tabs.map(chatTabLabel)).toEqual(["Claude Code #1", "Claude Code #2", "New chat"]);
+
+  // Close #1, then start draft tab c: c must take #3 instead of colliding with closed #1.
+  act(() => view.handleTabClose("tab-a"));
+  act(() => view.markChatTabStarted("tab-c"));
+  expect(view.tabs.map(chatTabLabel)).toEqual(["Claude Code #2", "Claude Code #3"]);
+  expect(view.closedTabs.map(chatTabLabel)).toEqual(["Claude Code #1"]);
+
+  // Reopen a: restores as #1 with zero duplicate labels.
+  act(() => view.handleTabRestore(view.closedTabs[0]));
+  expect(view.tabs.map(chatTabLabel)).toEqual([
+    "Claude Code #2",
+    "Claude Code #3",
+    "Claude Code #1",
+  ]);
+});
+
+it("never gives restorableClosedTabs duplicate #N labels against open tabs on legacy layouts", () => {
+  // Legacy layout with no saved chatTabSequences: b is open, a was closed before remount.
+  workspaceLayoutActions.setChatTabState("w", ["b"], "b", ["a", "b"]);
+  act(() => root.render(createElement(Tabs)));
+  readList(["a", "b"]);
+
+  const openLabels = view.tabs.map(chatTabLabel);
+  const closedLabels = view.closedTabs.map(chatTabLabel);
+  expect(openLabels).toEqual(["Claude Code #1"]);
+  expect(closedLabels).toEqual(["Claude Code #2"]);
+  expect(new Set([...openLabels, ...closedLabels]).size).toBe(2);
+});

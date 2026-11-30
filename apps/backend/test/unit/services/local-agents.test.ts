@@ -1,6 +1,11 @@
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { AgentServerClient, LoginError, type LoginHandle } from "@zvada/agent-server/client";
+import {
+  AgentServerClient,
+  ConnectionClosedError,
+  LoginError,
+  type LoginHandle,
+} from "@zvada/agent-server/client";
 import { AgentRuntime, createAgentRegistry } from "@zvada/agent-server/core";
 import { AgentServer } from "@zvada/agent-server/server";
 import { channelPair } from "@zvada/agent-server/protocol";
@@ -9,6 +14,7 @@ import type {
   HarnessAuth,
   HarnessCli,
   HarnessCliProgress,
+  ModelList,
 } from "@zvada/agent-server/protocol";
 
 const mockPublish = vi.hoisted(() => vi.fn());
@@ -59,12 +65,14 @@ function engine(auth: HarnessAuth) {
     login: vi.fn(async () => handle),
     logout: vi.fn(async () => signedOut),
     listClis: vi.fn(async () => [cli]),
-    listModels: vi.fn(async ({ harness }: { harness: string }) => ({
-      harness,
-      models: [],
-      source: "live",
-      fetchedAt: 1,
-    })),
+    listModels: vi.fn(
+      async ({ harness }: { harness: string; cwd?: string }): Promise<ModelList> => ({
+        harness: harness as ModelList["harness"],
+        models: [],
+        source: "live",
+        fetchedAt: 1,
+      })
+    ),
     prepareClis: vi.fn(async () => [cli]),
     onAuthUpdated: (handler: (update: AuthUpdated) => void) => {
       updated = handler;
@@ -149,6 +157,60 @@ describe("LocalAgents", () => {
       expect.objectContaining({ harness }),
     ]);
     expect(client.listModels).toHaveBeenCalledExactlyOnceWith({ harness, cwd });
+  });
+
+  it("keeps live model lists from healthy harnesses when one harness fails", async () => {
+    const { logins, client } = engine(signedIn);
+    client.listModels.mockImplementation(async ({ harness }): Promise<ModelList> => {
+      if (harness === "gemini") throw new Error("Gemini CLI timed out");
+      return {
+        harness: harness as ModelList["harness"],
+        models: [
+          {
+            id: `${harness}-live-model`,
+            harness: harness as ModelList["harness"],
+            label: `${harness} Live`,
+            thinking: { levels: [] },
+          },
+        ],
+        source: "live",
+        fetchedAt: 1,
+      };
+    });
+
+    const lists = await logins.models("/repo/.deus/berlin");
+    expect(lists).toEqual([
+      expect.objectContaining({
+        harness: "claude-code",
+        source: "live",
+        models: [expect.objectContaining({ id: "claude-code-live-model" })],
+      }),
+      expect.objectContaining({
+        harness: "codex-app-server",
+        source: "live",
+        models: [expect.objectContaining({ id: "codex-app-server-live-model" })],
+      }),
+      expect.objectContaining({
+        harness: "gemini",
+        source: "catalog",
+        error: "Gemini CLI timed out",
+      }),
+    ]);
+  });
+
+  it("propagates ConnectionClosedError instead of masking an engine disconnect as partial results", async () => {
+    const { logins, client } = engine(signedIn);
+    client.listModels.mockImplementation(async ({ harness }): Promise<ModelList> => {
+      if (harness === "gemini") throw new ConnectionClosedError("wire closed");
+      return {
+        harness: harness as ModelList["harness"],
+        models: [],
+        source: "live",
+        fetchedAt: 1,
+      };
+    });
+
+    await expect(logins.models()).rejects.toBeInstanceOf(ConnectionClosedError);
   });
 
   it("picks up a login this computer already has, and opens nothing", async () => {

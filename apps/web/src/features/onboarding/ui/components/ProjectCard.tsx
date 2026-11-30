@@ -8,6 +8,7 @@ interface ProjectCardProps {
   project: RecentProject;
   selected: boolean;
   onToggle: (path: string) => void;
+  disabled?: boolean;
 }
 
 const SOURCE_LABELS: Record<RecentProject["source"], string> = {
@@ -20,17 +21,22 @@ export const ProjectCard = memo(function ProjectCard({
   project,
   selected,
   onToggle,
+  disabled = false,
 }: ProjectCardProps) {
-  const handleClick = useCallback(() => onToggle(project.path), [onToggle, project.path]);
+  const handleClick = useCallback(() => {
+    if (disabled) return;
+    onToggle(project.path);
+  }, [disabled, onToggle, project.path]);
 
   return (
     <button
       type="button"
+      disabled={disabled}
       aria-pressed={selected}
       title={project.path}
       onClick={handleClick}
       className={cn(
-        "control-interaction group relative flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left",
+        "control-interaction group relative flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left disabled:pointer-events-none disabled:opacity-50",
         selected
           ? "bg-onboarding-foreground/10"
           : "bg-onboarding-foreground/[0.04] hover:bg-onboarding-foreground/[0.07]"

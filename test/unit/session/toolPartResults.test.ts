@@ -189,3 +189,75 @@ it("keeps native and other servers' completed parts on their regular cards with 
   };
   expect(expanded(outside)).toContain("Output:");
 });
+
+it.each([
+  {
+    toolName: "Glob",
+    input: { pattern: "**/*.ts", path: "apps/web" },
+    inputText: "**/*.ts",
+    emptySummary: "no files",
+    emptyBody: "No files matched the pattern",
+  },
+  {
+    toolName: "LS",
+    input: { path: "apps/web/src" },
+    inputText: "src",
+    emptySummary: "empty",
+    emptyBody: "Directory is empty",
+  },
+  {
+    toolName: "BashOutput",
+    input: { bash_id: "proc12345" },
+    inputText: "proc12",
+    emptySummary: "no output",
+    emptyBody: "No new output from process",
+  },
+  {
+    toolName: "WebSearch",
+    input: { query: "tanstack query invalidation" },
+    inputText: "tanstack query invalidation",
+    emptySummary: null,
+    emptyBody: "No results found",
+  },
+  {
+    toolName: "WebFetch",
+    input: { url: "https://example.com/docs" },
+    inputText: "example.com",
+    emptySummary: null,
+    emptyBody: "No content returned",
+  },
+  {
+    toolName: "ToolSearch",
+    input: { query: "select:Read" },
+    inputText: "select:Read",
+    emptySummary: "0 tools",
+    emptyBody: "No tools matched the query",
+  },
+] as const)(
+  "never shows false empty outcomes while native $toolName is pending, and shows them once completed empty",
+  ({ toolName, input, inputText, emptySummary, emptyBody }) => {
+    const basePart: ToolPart = {
+      ...completed(toolName, toolName, input, ""),
+      mcp: undefined,
+    };
+
+    const pendingHtml = expanded({
+      ...basePart,
+      state: { status: "in_progress", input, time: { start: 1 } },
+    });
+    expect(pendingHtml).toContain(inputText);
+    expect(pendingHtml).toContain("tool-loading-shimmer");
+    expect(pendingHtml).not.toContain(emptyBody);
+    if (emptySummary) {
+      expect(pendingHtml).not.toContain(emptySummary);
+    }
+
+    const completedEmptyHtml = expanded(basePart);
+    expect(completedEmptyHtml).toContain(inputText);
+    expect(completedEmptyHtml).not.toContain("tool-loading-shimmer");
+    expect(completedEmptyHtml).toContain(emptyBody);
+    if (emptySummary) {
+      expect(completedEmptyHtml).toContain(emptySummary);
+    }
+  }
+);

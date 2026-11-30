@@ -1,9 +1,9 @@
 // Which turn holds a chat, and how far it got. The status column can show working for two
 // consecutive turns, or error before the turn ends. Release is the only exit.
-import type { Origin, TurnCancelResult } from "@zvada/agent-server/protocol";
+import type { Origin, TurnCancelResult, TurnEndedEvent } from "@zvada/agent-server/protocol";
 import { match } from "ts-pattern";
 import type { GatewayFormat } from "@shared/gateways";
-import type { AgentHarness } from "@shared/enums";
+import { ACTIVE_TURN_STATUSES, type AgentHarness } from "@shared/enums";
 import type { ThinkingLevel } from "@shared/protocol";
 import { invalidate } from "../query-engine";
 import {
@@ -27,6 +27,7 @@ export type NativeEnd = {
 };
 export type TurnNotice =
   | NativeEnd
+  | { type: "deduplicated"; turnId: string }
   | { type: "engine_idle" }
   | { type: "stop"; turnId?: string; by: Origin }
   | {
@@ -217,6 +218,7 @@ export function reportInterruption(
 type ErrorInfo = NonNullable<TurnOutcomeWrite["error"]>;
 type Release =
   | NativeEnd
+  | { type: "deduplicated"; terminal: TurnEndedEvent }
   | { type: "snapshot" | "withdrawn" }
   | { type: "cancelled" | "gone" | "refused"; error?: ErrorInfo };
 
@@ -229,6 +231,22 @@ export function releaseTurn(id: string, turnId: string, reason: Release) {
       chat.last.nativeEnd = reason;
       const setup = turn?.setup;
       if (setup && reason.outcome) setup.prior = terminalStatus(reason.outcome, setup.prior);
+    }
+    if (reason.type === "deduplicated") {
+      // A Stop may have released this preparing turn before the deduplicated terminal ack arrived.
+      // Still record the missing terminal metadata without touching any newer active turn.
+      const terminal = reason.terminal;
+      persistTurn(id, {
+        turnId,
+        endedAt: terminal.timestamp,
+        stopReason: terminal.stopReason,
+        finishReason: terminal.finishReason,
+        error: terminal.error,
+        undeliveredSteers: terminal.undeliveredSteers,
+        execution: terminal.execution,
+        tokens: terminal.tokens,
+        cost: terminal.cost,
+      });
     }
     return false;
   }
@@ -281,14 +299,35 @@ export function releaseTurn(id: string, turnId: string, reason: Release) {
     notify(id);
   };
 
-  match(reason.type)
-    .with("end", remember)
-    .with("snapshot", remember)
-    .with("withdrawn", () => {
+  match(reason)
+    .with({ type: "end" }, remember)
+    .with({ type: "deduplicated" }, ({ terminal }) => {
+      // The engine already finished this turnId and will emit no live events.
+      // Record the missing terminal metadata without overwriting the session's non-active status.
+      persistTurn(id, {
+        turnId,
+        requestedTurnId: turn.requestedTurnId,
+        endedAt: terminal.timestamp,
+        stopReason: terminal.stopReason,
+        finishReason: terminal.finishReason,
+        error: terminal.error,
+        undeliveredSteers: terminal.undeliveredSteers,
+        execution:
+          terminal.execution ?? (turn.gateway ? gatewayExecution(turn.gateway) : undefined),
+        tokens: terminal.tokens,
+        cost: terminal.cost,
+        ...(turn.gateway && { gatewayRevision: turn.gateway.binding.revision }),
+      });
+      writeStatus(prior && !ACTIVE_TURN_STATUSES.includes(prior[0]) ? prior : ["idle", null, null]);
+      turnNotices().recover(id, turnId, false);
+      notify(id);
+    })
+    .with({ type: "snapshot" }, remember)
+    .with({ type: "withdrawn" }, () => {
       writeStatus(prior);
       notify(id);
     })
-    .with("refused", () => {
+    .with({ type: "refused" }, () => {
       // An unsent claim without its own failure restores the latest the previous turn reported
       // (its end or a fatal error), otherwise what the claim found.
       writeStatus(prior);
@@ -297,7 +336,7 @@ export function releaseTurn(id: string, turnId: string, reason: Release) {
       if (interrupted || kept?.length) reportInterruption(id, turnId, true);
       notify(id);
     })
-    .with("cancelled", () => {
+    .with({ type: "cancelled" }, () => {
       if (turn.phase !== "preparing" || !by) return endLocally("cancelled");
       // A Stop in app setup leaves the engine's last turn free to report its late end.
       chat.setupStop = { turnId, by };
@@ -306,7 +345,7 @@ export function releaseTurn(id: string, turnId: string, reason: Release) {
       reportInterruption(id, turnId, true, "cancelled", by);
       notify(id);
     })
-    .with("gone", () => endLocally("error"))
+    .with({ type: "gone" }, () => endLocally("error"))
     .exhaustive();
   prune(id, chat);
   // A withdrawn claim, or one refused before admission with no stop of its own, never ran.
@@ -314,11 +353,25 @@ export function releaseTurn(id: string, turnId: string, reason: Release) {
   const cancelled =
     reason.type === "cancelled" ||
     (reason.type === "end" && reason.cancelled) ||
+    (reason.type === "deduplicated" && reason.terminal.stopReason === "cancelled") ||
     (reason.type === "refused" && !error);
   const failed =
-    reason.type === "end" ? reason.outcome?.status === "error" : !!error || reason.type === "gone";
-  const failure = reason.type === "end" ? reason.outcome?.error : error;
-  const finished = reason.type === "end" && !reason.cancelled && reason.outcome?.status === "idle";
+    reason.type === "end"
+      ? reason.outcome?.status === "error"
+      : reason.type === "deduplicated"
+        ? reason.terminal.stopReason === "error"
+        : !!error || reason.type === "gone";
+  const failure =
+    reason.type === "end"
+      ? reason.outcome?.error
+      : reason.type === "deduplicated"
+        ? reason.terminal.error
+        : error;
+  const finished =
+    (reason.type === "end" && !reason.cancelled && reason.outcome?.status === "idle") ||
+    (reason.type === "deduplicated" &&
+      reason.terminal.stopReason !== "cancelled" &&
+      reason.terminal.stopReason !== "error");
   tellWatch((watch) =>
     watch.released(id, turnId, {
       ended,

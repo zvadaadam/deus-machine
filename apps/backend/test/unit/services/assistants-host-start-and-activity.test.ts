@@ -412,7 +412,7 @@ describe("a chat's last activity", () => {
     );
     expect.soft(await activity("changing")).toBe(now - 30_000);
 
-    const apps = Promise.withResolvers<void>();
+    const apps = Promise.withResolvers<Awaited<ReturnType<typeof agent.startTurn>>>();
     vi.spyOn(agent, "startTurn").mockReturnValueOnce(apps.promise);
     const sending = turns.sendMessage({
       sessionId: "changing",
@@ -428,7 +428,7 @@ describe("a chat's last activity", () => {
       vi.spyOn(ownership, "holdingTurn").mockReturnValue({ turnId: "other", phase: "running" });
       expect(await activity("changing")).toBe(now - 30_000);
     } finally {
-      apps.resolve();
+      apps.resolve({ sessionId: "changing", turnId: "new", headSeq: 0 });
       await sending;
     }
   });

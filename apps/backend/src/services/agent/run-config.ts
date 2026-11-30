@@ -119,10 +119,17 @@ export function buildTurnStartParams(
       model: options.model,
       thinkingLevel: options.thinkingLevel,
       systemPromptAppend:
-        buildSystemPromptAppend(options.agentMessages, options.cwd, options.device, options.setup, {
-          workspaceHasTitle: options.workspaceHasTitle,
-          canRename: permissionMode !== "plan",
-        }) + (options.toolInstructions ? "\n" + options.toolInstructions : ""),
+        buildSystemPromptAppend(
+          options.agentMessages,
+          options.cwd,
+          options.device,
+          options.setup,
+          {
+            workspaceHasTitle: options.workspaceHasTitle,
+            canRename: permissionMode !== "plan",
+          },
+          agentHarness
+        ) + (options.toolInstructions ? "\n" + options.toolInstructions : ""),
       permissionMode,
       maxTurns: 1000,
       // The agent's questions reach the question card (the service answers

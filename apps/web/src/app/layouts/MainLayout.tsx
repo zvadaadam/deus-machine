@@ -82,30 +82,33 @@ import { useCreateWorkspace } from "@/features/workspace/api";
 /**
  * SidebarResizeHandle — drag handle on the sidebar's right edge.
  * Must be rendered inside SidebarProvider to access sidebar open state.
- * Reports isDragging so the parent can disable sidebar CSS transitions during resize.
+ * Drives --sidebar-width and data-resizing imperatively during drag so
+ * MainLayout does not re-render on mousemove, committing once on drag end.
  */
 function SidebarResizeHandle({
   onSizeChange,
-  onDraggingChange,
+  onDragStart,
+  onDragMove,
+  onDragEnd,
 }: {
   onSizeChange: (size: number | null) => void;
-  onDraggingChange: (dragging: boolean) => void;
+  onDragStart: () => void;
+  onDragMove: (size: number) => void;
+  onDragEnd: () => void;
 }) {
   const { open } = useSidebar();
 
   const { handleProps, isDragging } = useResizeHandle({
     onSizeChange,
+    onDragStart,
+    onDragMove,
+    onDragEnd,
     enabled: open,
     direction: "horizontal",
     mode: "primary",
     minPrimarySize: 200,
     minSecondarySize: 400,
   });
-
-  // Notify parent of drag state changes to disable sidebar transitions
-  useEffect(() => {
-    onDraggingChange(isDragging);
-  }, [isDragging, onDraggingChange]);
 
   if (!open) return null;
 
@@ -213,10 +216,27 @@ export function MainLayout() {
   // Bulk-fetch diff stats for all workspaces: one query for the whole sidebar
   const bulkDiffStatsQuery = useBulkDiffStats(repoGroups);
 
-  // Sidebar resize: null = default 344px, number = user-set width
+  // Sidebar resize: null = default 344px, number = user-set width.
+  // Active drags update --sidebar-width and data-resizing directly on the wrapper
+  // DOM element to avoid per-frame MainLayout re-renders, committing once on drag end.
   const [sidebarWidth, setSidebarWidth] = useState<number | null>(null);
-  // Tracks drag state to disable sidebar CSS transitions during resize
-  const [sidebarDragging, setSidebarDragging] = useState(false);
+  const sidebarWrapperRef = useRef<HTMLDivElement | null>(null);
+  const handleSidebarDragStart = useCallback(() => {
+    sidebarWrapperRef.current?.setAttribute("data-resizing", "true");
+  }, []);
+  const handleSidebarDragMove = useCallback((size: number) => {
+    sidebarWrapperRef.current?.style.setProperty("--sidebar-width", `${size}px`);
+  }, []);
+  const handleSidebarDragEnd = useCallback(() => {
+    sidebarWrapperRef.current?.removeAttribute("data-resizing");
+  }, []);
+  const handleSidebarWidthChange = useCallback((size: number | null) => {
+    sidebarWrapperRef.current?.style.setProperty(
+      "--sidebar-width",
+      size !== null ? `${size}px` : "344px"
+    );
+    setSidebarWidth(size);
+  }, []);
 
   // GitHub picker modal state
   const [githubPickerRepoId, setGithubPickerRepoId] = useState<string | null>(null);
@@ -478,11 +498,11 @@ export function MainLayout() {
 
   return (
     <SidebarProvider
+      ref={sidebarWrapperRef}
       className="h-full"
-      data-resizing={sidebarDragging || undefined}
       style={
         {
-          "--sidebar-width": sidebarWidth ? `${sidebarWidth}px` : "344px",
+          "--sidebar-width": sidebarWidth !== null ? `${sidebarWidth}px` : "344px",
           "--sidebar-width-mobile": "344px",
         } as React.CSSProperties
       }
@@ -519,7 +539,12 @@ export function MainLayout() {
       )}
 
       {/* Sidebar resize handle */}
-      <SidebarResizeHandle onSizeChange={setSidebarWidth} onDraggingChange={setSidebarDragging} />
+      <SidebarResizeHandle
+        onSizeChange={handleSidebarWidthChange}
+        onDragStart={handleSidebarDragStart}
+        onDragMove={handleSidebarDragMove}
+        onDragEnd={handleSidebarDragEnd}
+      />
 
       {/* Main Content — swap between app content, settings, automations and Customize */}
       {settingsOpen ? (

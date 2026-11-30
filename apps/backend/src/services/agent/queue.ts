@@ -750,6 +750,17 @@ export function recoverSteers(id: string, turnId: string, missingHead = false) {
 /** A live turn can still echo. Once it is gone, return its unread steers to the queue. */
 export function onTurnNotice(id: string, event: TurnNotice) {
   if (event.type === "engine_idle") return void drain(queues.get(id), true);
+  if (event.type === "deduplicated") {
+    const q = queues.get(id);
+    if (!q) return;
+    const index = q.items.findIndex((item) => item.sentAs?.turnId === event.turnId);
+    if (index >= 0) q.items.splice(index, 1);
+    const clearedBusy = q.busyOn === event.turnId;
+    if (clearedBusy) delete q.busyOn;
+    if (index >= 0 || clearedBusy) changed(q);
+    void drain(q, clearedBusy);
+    return;
+  }
   const keepEmpty =
     event.type === "end" ? event.held && event.limit : event.type === "stop" || !event.gone;
   const q = queues.get(id) ?? (keepEmpty && localChat(id) ? queueFor(id) : undefined);

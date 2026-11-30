@@ -16,6 +16,7 @@ export function useFileWatcher(workspaceId: string | null): boolean {
     const readAgain = (options?: InvalidateOptions) => {
       for (const queryKey of [
         files.queryKey,
+        ["file-content", workspaceId],
         queryKeys.workspaces.environment(workspaceId),
         queryKeys.workspaces.diffStats(workspaceId),
         queryKeys.workspaces.diffFiles(workspaceId),
@@ -37,8 +38,9 @@ export function useFileWatcher(workspaceId: string | null): boolean {
     const onEvent = () => {
       if (opening) {
         opening = false;
-        // An initial Files read could still be returning the tree from before acquisition.
+        // Initial Files / file-content reads could still be returning state from before acquisition.
         void cache.cancelQueries(files);
+        void cache.cancelQueries({ queryKey: ["file-content", workspaceId] });
         setWatched(workspaceId);
       }
       readAgain();
