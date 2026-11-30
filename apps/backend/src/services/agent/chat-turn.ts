@@ -232,6 +232,22 @@ export function releaseTurn(id: string, turnId: string, reason: Release) {
       const setup = turn?.setup;
       if (setup && reason.outcome) setup.prior = terminalStatus(reason.outcome, setup.prior);
     }
+    if (reason.type === "deduplicated") {
+      // A Stop may have released this preparing turn before the deduplicated terminal ack arrived.
+      // Still record the missing terminal metadata without touching any newer active turn.
+      const terminal = reason.terminal;
+      persistTurn(id, {
+        turnId,
+        endedAt: terminal.timestamp,
+        stopReason: terminal.stopReason,
+        finishReason: terminal.finishReason,
+        error: terminal.error,
+        undeliveredSteers: terminal.undeliveredSteers,
+        execution: terminal.execution,
+        tokens: terminal.tokens,
+        cost: terminal.cost,
+      });
+    }
     return false;
   }
   // A lost answer cannot end a turn the engine has already shown running.

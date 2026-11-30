@@ -589,9 +589,15 @@ async function commitStoredSession(
 ): Promise<boolean> {
   return runSessionFileOp(async () => {
     if (!isCurrent()) return false;
+    const previous = await readJsonFile<StoredDeusCloudSession>(getSessionFilePath());
+    if (!isCurrent()) return false;
     await writeSessionFile(stored);
     if (!isCurrent()) {
-      await removeSessionFile();
+      if (previous !== null) {
+        await writeSessionFile(previous);
+      } else {
+        await removeSessionFile();
+      }
       return false;
     }
     onCommitted();

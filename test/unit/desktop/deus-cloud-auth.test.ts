@@ -819,4 +819,77 @@ describe("desktop login URL broadcast and cancellation", () => {
     expect(signedInBroadcasts).toContain("user_2");
     expect(orgChecks).toBe(1);
   });
+
+  it("preserves the existing session when a replacement login is cancelled mid-write, while sign-out still clears it", async () => {
+    let exchangeCount = 0;
+    global.fetch = vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/auth/desktop/config") {
+        return Response.json({
+          authorization_endpoint: "https://api.workos.test/user_management/authorize",
+          client_id: "client_test",
+          provider: "authkit",
+          redirect_uri: "http://127.0.0.1:*/auth/callback",
+        });
+      }
+      if (url.hostname === "127.0.0.1") return originalFetch(input, init);
+      if (url.pathname === "/auth/desktop/exchange") {
+        exchangeCount += 1;
+        return Response.json({
+          session_token: `session-${exchangeCount}`,
+          token_type: "Bearer",
+          expires_in_seconds: 3600,
+          account_id: `user_${exchangeCount}`,
+        });
+      }
+      if (url.pathname === "/me")
+        return Response.json({ account: { name: `User ${exchangeCount}` } });
+      if (url.pathname === "/orgs") return Response.json({ items: [] });
+      throw new Error(`unexpected fetch: ${url.toString()}`);
+    }) as typeof fetch;
+
+    // 1. Establish session A (user_1).
+    const firstLogin = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(1));
+    const firstUrl = new URL(electronMocks.openExternal.mock.calls[0]?.[0] as string);
+    const firstCallback = new URL(firstUrl.searchParams.get("redirect_uri") ?? "");
+    firstCallback.searchParams.set("code", "code-1");
+    firstCallback.searchParams.set("state", firstUrl.searchParams.get("state") ?? "");
+    await originalFetch(firstCallback);
+    await expect(firstLogin).resolves.toMatchObject({
+      success: true,
+      session: { signedIn: true, accountId: "user_1" },
+    });
+
+    // 2. Start replacement login B (user_2), pause mid-write, then cancel it.
+    fileReads.holdNextSessionWrite = true;
+    const replacementLogin = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(2));
+    const secondUrl = new URL(electronMocks.openExternal.mock.calls[1]?.[0] as string);
+    const secondCallback = new URL(secondUrl.searchParams.get("redirect_uri") ?? "");
+    secondCallback.searchParams.set("code", "code-2");
+    secondCallback.searchParams.set("state", secondUrl.searchParams.get("state") ?? "");
+    await originalFetch(secondCallback);
+
+    await vi.waitFor(() => expect(fileReads.heldSessionWrite).not.toBeNull());
+    await cancelDeusCloudLogin();
+    await expect(replacementLogin).resolves.toMatchObject({ success: false, cancelled: true });
+
+    // Release the paused write from the cancelled replacement login.
+    fileReads.heldSessionWrite?.();
+    fileReads.heldSessionWrite = null;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // Session A (user_1) must be restored rather than wiped.
+    await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({
+      signedIn: true,
+      accountId: "user_1",
+    });
+    await expect(getStoredDeusCloudSessionToken()).resolves.toBe("session-1");
+
+    // 3. Explicit sign-out remains authoritative and clears session A.
+    await signOutDeusCloud();
+    await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
+    await expect(getStoredDeusCloudSessionToken()).resolves.toBeNull();
+  });
 });

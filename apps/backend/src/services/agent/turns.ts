@@ -446,9 +446,8 @@ async function sendMessageOnce(
         ...(origin ? { origin } : {}),
       });
       if (ack?.terminal) {
-        if (releaseTurn(sessionId, turnId, { type: "deduplicated", terminal: ack.terminal })) {
-          turnNotices().queue(sessionId, { type: "deduplicated", turnId });
-        }
+        releaseTurn(sessionId, turnId, { type: "deduplicated", terminal: ack.terminal });
+        turnNotices().queue(sessionId, { type: "deduplicated", turnId });
         return { turnId };
       }
       admitTurn(sessionId, turnId);
