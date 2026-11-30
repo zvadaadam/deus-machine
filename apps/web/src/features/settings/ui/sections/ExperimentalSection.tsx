@@ -1,4 +1,9 @@
 import {
+  EXPERIMENTAL_FEATURES,
+  EXPERIMENTAL_FEATURE_KEYS,
+  isExperimentalFeatureEnabled,
+} from "@shared/experimental";
+import {
   Field,
   FieldContent,
   FieldDescription,
@@ -18,21 +23,24 @@ export function ExperimentalSection({ settings, saveSetting }: SettingsSectionPr
         </p>
       </div>
 
-      <Field orientation="horizontal">
-        <FieldContent>
-          <FieldLabel htmlFor="coordinator-workspaces" className="text-sm">
-            Coordinator workspaces
-          </FieldLabel>
-          <FieldDescription>
-            A coordinator hands work to other workspaces and reports to you on a board.
-          </FieldDescription>
-        </FieldContent>
-        <Switch
-          id="coordinator-workspaces"
-          checked={settings.coordinator_workspaces === true}
-          onCheckedChange={(checked) => saveSetting("coordinator_workspaces", checked)}
-        />
-      </Field>
+      {EXPERIMENTAL_FEATURE_KEYS.map((key) => {
+        const feature = EXPERIMENTAL_FEATURES[key];
+        return (
+          <Field key={key} orientation="horizontal">
+            <FieldContent>
+              <FieldLabel htmlFor={feature.id} className="text-sm">
+                {feature.label}
+              </FieldLabel>
+              <FieldDescription>{feature.description}</FieldDescription>
+            </FieldContent>
+            <Switch
+              id={feature.id}
+              checked={isExperimentalFeatureEnabled(settings, key)}
+              onCheckedChange={(checked) => saveSetting(key, checked)}
+            />
+          </Field>
+        );
+      })}
     </FieldGroup>
   );
 }

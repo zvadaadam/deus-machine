@@ -37,6 +37,7 @@ import { ChatArea } from "./ChatArea";
 import { MobileLayout } from "./MobileLayout";
 import { WorkspaceFileSheet } from "./WorkspaceFileSheet";
 import { useAutomationForWorkspace } from "@/features/automations";
+import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 import { uiActions } from "@/shared/stores/uiStore";
 import { useWorkspaceActions } from "./hooks/useWorkspaceActions";
 import { WorkspaceContentPane } from "./WorkspaceContentPane";
@@ -109,6 +110,7 @@ export function MainContent({
   const selectedWorkspaceId = selectedWorkspace?.id ?? null;
   // The header chip opens run history for the automation that holds this workspace.
   const workspaceAutomation = useAutomationForWorkspace(selectedWorkspaceId);
+  const automationsEnabled = useExperimentalFeature("experimental_automations");
   const { panelMode, setPanelMode } = useWorkspacePanelMode(selectedWorkspaceId);
   const hasUnseenBrowserTab = useWorkspaceLayoutStore((s) => {
     if (!selectedWorkspaceId) return false;
@@ -287,7 +289,7 @@ export function MainContent({
                       kind={selectedWorkspace.kind}
                       automationName={workspaceAutomation?.name}
                       onOpenAutomation={
-                        workspaceAutomation
+                        workspaceAutomation && automationsEnabled
                           ? () => uiActions.openAutomations(workspaceAutomation.id)
                           : undefined
                       }

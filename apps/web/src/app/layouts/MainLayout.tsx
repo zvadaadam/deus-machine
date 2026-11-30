@@ -39,7 +39,12 @@ import { derivePRActionState } from "@/features/workspace/lib/prState";
 import { hasCheckout } from "@/features/workspace/lib/startState";
 import { pendingFirstMessages } from "@/features/workspace/store/workspaceStartStore";
 import { chatView, type ChatView } from "@/features/settings/lib/chatView";
-import { useEditableSettings, useUpdateSettings } from "@/features/settings/api/settings.queries";
+import {
+  useEditableSettings,
+  useSettings,
+  useUpdateSettings,
+} from "@/features/settings/api/settings.queries";
+import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 import { useFirstMessageDelivery } from "@/features/session/hooks/useFirstMessageDelivery";
 import { useSidebarStore } from "@/features/sidebar/store";
 import { useWindowPlace } from "@/features/sidebar/hooks/useWindowPlace";
@@ -122,8 +127,31 @@ export function MainLayout() {
   const settingsOpen = useUIStore((s) => s.settingsOpen);
   const automationsOpen = useUIStore((s) => s.automationsOpen);
   const openAutomations = useUIStore((s) => s.openAutomations);
+  const closeAutomations = useUIStore((s) => s.closeAutomations);
   const customizeOpen = useUIStore((s) => s.customizeOpen);
   const openCustomize = useUIStore((s) => s.openCustomize);
+  const closeCustomize = useUIStore((s) => s.closeCustomize);
+
+  const settingsLoaded = useSettings().data !== undefined;
+  const automationsEnabled = useExperimentalFeature("experimental_automations");
+  const customizeEnabled = useExperimentalFeature("experimental_customize");
+  const showAutomations = automationsOpen && automationsEnabled;
+  const showCustomize = customizeOpen && customizeEnabled;
+
+  // Close a gated view cleanly if its experimental toggle is turned off while open.
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    if (automationsOpen && !automationsEnabled) closeAutomations();
+    if (customizeOpen && !customizeEnabled) closeCustomize();
+  }, [
+    settingsLoaded,
+    automationsOpen,
+    automationsEnabled,
+    closeAutomations,
+    customizeOpen,
+    customizeEnabled,
+    closeCustomize,
+  ]);
 
   // TanStack Query
   const workspacesQuery = useWorkspacesByRepo();
@@ -471,7 +499,7 @@ export function MainLayout() {
           diffStatsMap={bulkDiffStatsQuery.data}
           onWorkspaceClick={openWorkspace}
           onNewWorkspace={handleNewWorkspace}
-          newWorkspaceActive={!board && !selectedWorkspace && !automationsOpen && !customizeOpen}
+          newWorkspaceActive={!board && !selectedWorkspace && !showAutomations && !showCustomize}
           onNewWorkspaceFromGitHub={setGithubPickerRepoId}
           onAddRepository={repoActions.handleOpenProject}
           onCloneRepository={repoActions.openCloneModal}
@@ -483,9 +511,9 @@ export function MainLayout() {
           onArchive={webDirect ? undefined : archiveWorkspace}
           onStatusChange={webDirect ? undefined : handleStatusChange}
           onOpenAutomations={openAutomations}
-          automationsActive={automationsOpen}
+          automationsActive={showAutomations}
           onOpenCustomize={openCustomize}
-          customizeActive={customizeOpen}
+          customizeActive={showCustomize}
           profile={sidebarProfile}
         />
       )}
@@ -496,9 +524,9 @@ export function MainLayout() {
       {/* Main Content — swap between app content, settings, automations and Customize */}
       {settingsOpen ? (
         <SettingsPage />
-      ) : automationsOpen ? (
+      ) : showAutomations ? (
         <AutomationsPage />
-      ) : customizeOpen ? (
+      ) : showCustomize ? (
         <CustomizePage />
       ) : board ? (
         <BoardPage key={board.boardId} address={board} profile={sidebarProfile} />

@@ -8,7 +8,7 @@ import { capabilities } from "@/platform/capabilities";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { cn } from "@/shared/lib/utils";
 import { useHomeComposer } from "@/features/session/hooks/useSessionComposer";
-import { useSettings } from "@/features/settings/api/settings.queries";
+import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 import {
   extractImagesFromClipboard,
   buildMessageContent,
@@ -142,7 +142,7 @@ export function HomeView({
     clearSent,
   } = useHomeComposer();
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const coordinatorWorkspaces = useSettings().data?.coordinator_workspaces === true;
+  const coordinatorWorkspaces = useExperimentalFeature("coordinator_workspaces");
   const [coordinatorSelected, setCoordinatorSelected] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 

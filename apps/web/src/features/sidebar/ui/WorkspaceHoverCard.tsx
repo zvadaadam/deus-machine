@@ -12,6 +12,7 @@ import { api } from "@shared/api";
 import { call } from "@/platform/ws";
 import type { Workspace, DiffStats } from "@/shared/types";
 import { useAutomationForWorkspace } from "@/features/automations";
+import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 import { uiActions } from "@/shared/stores/uiStore";
 import { SETUP_FAILED } from "@/features/workspace/lib/startState";
 import { prTargetBranch } from "@/features/workspace/lib/prState";
@@ -145,6 +146,7 @@ export function WorkspaceHoverCard({
   const secondaryText = getWorkspaceSecondaryText(workspace);
   // Provenance + where the files live — the two facts the row can't fit.
   const automation = useAutomationForWorkspace(workspace.id);
+  const automationsEnabled = useExperimentalFeature("experimental_automations");
   const isCloud = workspace.kind === "cloud";
 
   const prLabel = prChipLabel(workspace);
@@ -198,20 +200,29 @@ export function WorkspaceHoverCard({
                 <TriangleAlert className="h-2.5 w-2.5" /> {SETUP_FAILED}
               </span>
             )}
-            {automation && (
-              <button
-                type="button"
-                title={`Triggered by the "${automation.name}" automation — click for its runs`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  uiActions.openAutomations(automation.id);
-                }}
-                className="control-interaction bg-bg-raised text-text-secondary hover:text-text-primary text-2xs flex min-w-0 items-center gap-1 rounded-full px-2 py-0.5 font-medium"
-              >
-                <ClockFading className="h-2.5 w-2.5 shrink-0" />
-                <span className="truncate">Automation · {automation.name}</span>
-              </button>
-            )}
+            {automation &&
+              (automationsEnabled ? (
+                <button
+                  type="button"
+                  title={`Triggered by the "${automation.name}" automation — click for its runs`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    uiActions.openAutomations(automation.id);
+                  }}
+                  className="control-interaction bg-bg-raised text-text-secondary hover:text-text-primary text-2xs flex min-w-0 items-center gap-1 rounded-full px-2 py-0.5 font-medium"
+                >
+                  <ClockFading className="h-2.5 w-2.5 shrink-0" />
+                  <span className="truncate">Automation · {automation.name}</span>
+                </button>
+              ) : (
+                <span
+                  title={`Triggered by the "${automation.name}" automation`}
+                  className="bg-bg-raised text-text-secondary text-2xs flex min-w-0 items-center gap-1 rounded-full px-2 py-0.5 font-medium"
+                >
+                  <ClockFading className="h-2.5 w-2.5 shrink-0" />
+                  <span className="truncate">Automation · {automation.name}</span>
+                </span>
+              ))}
           </div>
 
           {workingChatId && <LiveActivityLine sessionId={workingChatId} />}

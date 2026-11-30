@@ -12,6 +12,8 @@ import {
   ClockFading,
   Blocks,
 } from "lucide-react";
+import { isExperimentalFeatureEnabled } from "@shared/experimental";
+import type { Settings as AppSettings } from "@shared/types/settings";
 import { CHAT_VIEWS } from "@/features/settings/lib/chatView";
 import { uiActions } from "@/shared/stores/uiStore";
 import { GitHubIcon } from "@/shared/components/icons/GitHubIcon";
@@ -28,6 +30,10 @@ export type CommandGroup = "workspace" | "project" | "navigation" | "settings";
 /** Accepts both lucide icons and our custom SVG components (e.g. GitHubIcon). */
 type IconComponent = ComponentType<SVGAttributes<SVGSVGElement>>;
 
+export interface CommandContext {
+  settings?: AppSettings;
+}
+
 export interface CommandDefinition {
   id: string;
   label: string;
@@ -37,7 +43,7 @@ export interface CommandDefinition {
   keywords?: string[];
   action: () => void;
   /** Return false to hide this command from the palette */
-  when?: () => boolean;
+  when?: (context?: CommandContext) => boolean;
 }
 
 export const GROUP_LABELS: Record<CommandGroup, string> = {
@@ -157,7 +163,9 @@ export const staticCommands: CommandDefinition[] = [
     icon: ClockFading,
     group: "navigation",
     keywords: ["automations", "scheduled", "cron", "recurring", "tasks"],
-    when: macBackendAvailable,
+    when: (context) =>
+      macBackendAvailable() &&
+      isExperimentalFeatureEnabled(context?.settings, "experimental_automations"),
     action: () => uiActions.openAutomations(),
   },
   {
@@ -166,7 +174,9 @@ export const staticCommands: CommandDefinition[] = [
     icon: Blocks,
     group: "navigation",
     keywords: ["apps", "plugins", "skills", "mcp", "integrations", "connectors", "tools"],
-    when: macBackendAvailable,
+    when: (context) =>
+      macBackendAvailable() &&
+      isExperimentalFeatureEnabled(context?.settings, "experimental_customize"),
     action: () => uiActions.openCustomize(),
   },
 

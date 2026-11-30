@@ -110,6 +110,8 @@ await writeFile(
   JSON.stringify({
     onboarding_completed: true,
     remote_access_enabled: false,
+    experimental_automations: true,
+    experimental_customize: true,
     theme: "dark",
   })
 );

@@ -15,6 +15,7 @@ import {
 import { match } from "ts-pattern";
 import { cn } from "@/shared/lib/utils";
 import { useReorderSensors } from "@/shared/hooks/useReorderSensors";
+import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 import { Glide } from "@/components/ui/glide";
 import { Sidebar, SidebarContent, SidebarMenu, useSidebar } from "@/components/ui/sidebar";
 import { RenameDialog } from "@/shared/components/RenameDialog";
@@ -81,6 +82,8 @@ export function AppSidebar({
   // Mac backend): the Automations row hides and the empty state points at the
   // desktop app instead of a project picker that isn't there.
   const webDirect = isCloudDirectWebMode();
+  const showAutomations = useExperimentalFeature("experimental_automations");
+  const showCustomize = useExperimentalFeature("experimental_customize");
   const { repositories, place, organizations } = places;
 
   // On mobile, close the sidebar sheet after selecting a workspace
@@ -170,27 +173,27 @@ export function AppSidebar({
             if (isMobile) setOpenMobile(false);
           }}
         />
-        {!webDirect && (
-          <>
-            <AppNavRow
-              icon={ClockFading}
-              label="Automations"
-              active={automationsActive}
-              onClick={() => {
-                onOpenAutomations?.();
-                if (isMobile) setOpenMobile(false);
-              }}
-            />
-            <AppNavRow
-              icon={Blocks}
-              label="Customize"
-              active={customizeActive}
-              onClick={() => {
-                onOpenCustomize?.();
-                if (isMobile) setOpenMobile(false);
-              }}
-            />
-          </>
+        {!webDirect && showAutomations && (
+          <AppNavRow
+            icon={ClockFading}
+            label="Automations"
+            active={automationsActive}
+            onClick={() => {
+              onOpenAutomations?.();
+              if (isMobile) setOpenMobile(false);
+            }}
+          />
+        )}
+        {!webDirect && showCustomize && (
+          <AppNavRow
+            icon={Blocks}
+            label="Customize"
+            active={customizeActive}
+            onClick={() => {
+              onOpenCustomize?.();
+              if (isMobile) setOpenMobile(false);
+            }}
+          />
         )}
       </div>
 
