@@ -97,7 +97,7 @@ export function FileViewer({
   const { data: highlightedLines, isLoading: isHighlighting } = useQuery({
     queryKey: ["file-highlight", filePath, content, shikiTheme],
     queryFn: () => highlightFileLines(content!, language, shikiTheme),
-    enabled: !!content,
+    enabled: !!content && !error,
     staleTime: Infinity, // Don't refetch highlighting for same content
   });
 

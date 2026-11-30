@@ -56,6 +56,11 @@ export interface DiffCommentDraft {
   text: string;
 }
 
+export interface ChatTabSequenceEntry {
+  harness: string;
+  sequence: number;
+}
+
 export interface WorkspaceLayoutState {
   workspaceTabs: WorkspaceTab[];
   activeWorkspaceTabId: string | null;
@@ -74,6 +79,8 @@ export interface WorkspaceLayoutState {
   chatTabSessionIds: string[]; // Ordered session IDs for open chat tabs
   activeChatTabSessionId: string | null; // Which chat tab is active
   knownChatSessionIds: string[]; // The chats the tab view knew when it last saved
+  /** Stable per-harness #N sequence numbers keyed by sessionId across open & closed tabs. */
+  chatTabSequences: Record<string, ChatTabSequenceEntry>;
 }
 
 export const defaultLayout: WorkspaceLayoutState = {
@@ -91,6 +98,7 @@ export const defaultLayout: WorkspaceLayoutState = {
   chatTabSessionIds: [],
   activeChatTabSessionId: null,
   knownChatSessionIds: [],
+  chatTabSequences: {},
 };
 
 export function stripEphemeralLayouts(
@@ -182,7 +190,8 @@ interface WorkspaceLayoutStore {
     workspaceId: string,
     sessionIds: string[],
     activeSessionId: string | null,
-    knownSessionIds?: string[]
+    knownSessionIds?: string[],
+    chatTabSequences?: Record<string, ChatTabSequenceEntry>
   ) => void;
 
   clearWorkspaceLayout: (workspaceId: string) => void;
@@ -232,11 +241,18 @@ export const useWorkspaceLayoutStore = create<WorkspaceLayoutStore>()(
             ...(clearedTabs ? { workspaceTabs: clearedTabs } : {}),
           });
         },
-        setChatTabState: (workspaceId, sessionIds, activeSessionId, knownSessionIds) =>
+        setChatTabState: (
+          workspaceId,
+          sessionIds,
+          activeSessionId,
+          knownSessionIds,
+          chatTabSequences
+        ) =>
           get().setLayout(workspaceId, {
             chatTabSessionIds: sessionIds,
             activeChatTabSessionId: activeSessionId,
             ...(knownSessionIds ? { knownChatSessionIds: knownSessionIds } : {}),
+            ...(chatTabSequences ? { chatTabSequences } : {}),
           }),
 
         clearWorkspaceLayout: (workspaceId) => {
@@ -354,11 +370,12 @@ export const workspaceLayoutActions = {
     workspaceId: string,
     sessionIds: string[],
     activeSessionId: string | null,
-    knownSessionIds?: string[]
+    knownSessionIds?: string[],
+    chatTabSequences?: Record<string, ChatTabSequenceEntry>
   ) =>
     useWorkspaceLayoutStore
       .getState()
-      .setChatTabState(workspaceId, sessionIds, activeSessionId, knownSessionIds),
+      .setChatTabState(workspaceId, sessionIds, activeSessionId, knownSessionIds, chatTabSequences),
   clearWorkspaceLayout: (workspaceId: string) =>
     useWorkspaceLayoutStore.getState().clearWorkspaceLayout(workspaceId),
   resetAll: () => useWorkspaceLayoutStore.getState().resetAll(),

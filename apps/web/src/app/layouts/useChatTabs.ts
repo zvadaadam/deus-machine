@@ -28,18 +28,20 @@ import {
   useWorkspaceLayoutStore,
   workspaceLayoutActions,
 } from "@/features/workspace/store/workspaceLayoutStore";
-import type { Session } from "@/features/session/types";
 import { unreadActions } from "@/features/session/store/unreadStore";
 import type { ChatTab, ClosedSessionTab, SessionChatTab } from "@/features/session/ui/tabs";
 import { getChatTabSessionId, isSessionChatTab } from "@/features/session/ui/tabs";
 import {
   arrivedTab,
   arrivedWhileAway,
+  chatSequenceMapsEqual,
   createPendingTab,
   getOpenSessionIds,
   nextChatSequence,
   reconcileLive,
+  resolveWorkspaceSequences,
   sessionToTab,
+  type ChatTabSequenceMap,
 } from "./chatTabsSync";
 import {
   currentOpenChatRequest,
@@ -64,20 +66,6 @@ function createPlaceholderSessionTab(
     hasStarted: false,
     initialModel,
   };
-}
-
-/** Compute per-harness sequence numbers for a list of sessions (in order). */
-function computeSequences(sessions: Session[]): Map<string, number> {
-  const counters = new Map<string, number>();
-  const result = new Map<string, number>();
-  for (const s of sessions) {
-    if (chatHasStarted(s)) {
-      const next = (counters.get(s.agent_harness) ?? 0) + 1;
-      counters.set(s.agent_harness, next);
-      result.set(s.id, next);
-    }
-  }
-  return result;
 }
 
 interface UseChatTabsOptions {
@@ -117,6 +105,9 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
   });
 
   const [closedTabs, setClosedTabs] = useState<ClosedSessionTab[]>([]);
+  const [tabSequences, setTabSequences] = useState<ChatTabSequenceMap>(() => ({
+    ...workspaceLayoutActions.getLayout(workspaceId).chatTabSequences,
+  }));
   const [focusActiveTabKey, setFocusActiveTabKey] = useState(0);
 
   const createSessionMutation = useCreateSession();
@@ -154,11 +145,21 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
 
   // A chat request must wait for the hydrated tabs and their active tab to commit together.
   const [hydrated, setHydrated] = useState(false);
-  /** The closed tabs as of this render, for the live reconcile's tabs update. */
+  /** The closed tabs, open tabs, and unified sequence map as of this render. */
   const closedNow = useRef(closedTabs);
+  const mainTabsRef = useRef(mainTabs);
+  const sequencesRef = useRef(tabSequences);
   useEffect(() => {
     closedNow.current = closedTabs;
   }, [closedTabs]);
+  useEffect(() => {
+    mainTabsRef.current = mainTabs;
+  }, [mainTabs]);
+  const commitSequences = useCallback((next: ChatTabSequenceMap) => {
+    if (chatSequenceMapsEqual(sequencesRef.current, next)) return;
+    sequencesRef.current = next;
+    setTabSequences(next);
+  }, []);
   /** Chats the live list has shown: one gone from it since was put away (or deleted). */
   const seen = useRef(new Set<string>());
   useEffect(() => {
@@ -168,15 +169,25 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
       // update in the same render (the first chat replacing the placeholder).
       const before = seen.current;
       seen.current = new Set(workspaceSessions.map((s) => s.id));
+      const openNow = mainTabsRef.current;
+      const nextSequences = resolveWorkspaceSequences(
+        workspaceSessions,
+        openNow.filter(isSessionChatTab).map((tab) => tab.sessionId),
+        sequencesRef.current,
+        openNow
+      );
+      commitSequences(nextSequences);
       setClosedTabs(
-        (closed) => reconcileLive({ tabs: [], closed }, workspaceSessions, before).closed
+        (closed) =>
+          reconcileLive({ tabs: [], closed }, workspaceSessions, before, nextSequences).closed
       );
       setMainTabs((tabs) => {
         // The closed list matters: a chat opened with "+" and closed before a push lists it is an arrival.
         const next = reconcileLive(
           { tabs, closed: closedNow.current },
           workspaceSessions,
-          before
+          before,
+          nextSequences
         ).tabs;
         if (next !== tabs)
           setActiveMainTabId((active) =>
@@ -188,7 +199,24 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
     }
     setHydrated(true);
     seen.current = new Set(workspaceSessions.map((s) => s.id));
-    const known = workspaceLayoutActions.getLayout(workspaceId).knownChatSessionIds;
+    const layout = workspaceLayoutActions.getLayout(workspaceId);
+    const known = layout.knownChatSessionIds;
+    const initialOpenIds = mainTabsRef.current
+      .filter(isSessionChatTab)
+      .map((tab) => tab.sessionId)
+      .filter((id) => sessionMap.has(id));
+    const preferredOrderIds =
+      initialOpenIds.length > 0
+        ? initialOpenIds
+        : activeSessionId && sessionMap.has(activeSessionId)
+          ? [activeSessionId]
+          : [];
+    const nextSequences = resolveWorkspaceSequences(
+      workspaceSessions,
+      preferredOrderIds,
+      sequencesRef.current
+    );
+    commitSequences(nextSequences);
 
     setMainTabs((prev) => {
       // Filter out orphaned session IDs (deleted from DB)
@@ -201,28 +229,20 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
         // All persisted sessions are gone — fall back to active session
         const fallbackId = activeSessionId;
         const fallbackSession = fallbackId ? sessionMap.get(fallbackId) : undefined;
-        const seq = fallbackSession ? computeSequences([fallbackSession]) : new Map();
         const tab =
           fallbackSession && fallbackId
-            ? sessionToTab(fallbackSession, seq.get(fallbackId) ?? 1)
+            ? sessionToTab(fallbackSession, nextSequences[fallbackId]?.sequence ?? 1)
             : fallbackId
               ? createPlaceholderSessionTab(fallbackId)
               : createPendingTab();
         setActiveMainTabId(tab.id);
         hydratedTabs = [tab];
       } else {
-        // Compute sequences across all valid sessions in tab order
-        const orderedSessions = validTabs
-          .filter(isSessionChatTab)
-          .map((tab) => sessionMap.get(tab.sessionId)!)
-          .filter(Boolean);
-        const sequences = computeSequences(orderedSessions);
-
-        // Hydrate each placeholder with real session data
+        // Hydrate each placeholder with real session data using the unified sequence table
         hydratedTabs = validTabs.map((t) => {
           if (!isSessionChatTab(t)) return t;
           const session = sessionMap.get(t.sessionId)!;
-          return sessionToTab(session, sequences.get(session.id) ?? 1);
+          return sessionToTab(session, nextSequences[session.id]?.sequence ?? 1);
         });
       }
 
@@ -232,7 +252,7 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
         getOpenSessionIds(hydratedTabs),
         known
       ))
-        hydratedTabs.push(arrivedTab(hydratedTabs, session));
+        hydratedTabs.push(arrivedTab(hydratedTabs, session, nextSequences));
 
       // Fix active tab if it was orphaned
       setActiveMainTabId((prevActive) => {
@@ -242,7 +262,7 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
 
       return hydratedTabs;
     });
-  }, [workspaceSessions, sessionMap, activeSessionId, workspaceId, hydrated]);
+  }, [workspaceSessions, sessionMap, activeSessionId, workspaceId, hydrated, commitSequences]);
 
   // --- A request to show one chat (openChat), taken when mounted or already mounted ---
 
@@ -280,10 +300,17 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
       return;
     }
 
+    const nextSequences = resolveWorkspaceSequences(
+      workspaceSessions,
+      mainTabsRef.current.filter(isSessionChatTab).map((tab) => tab.sessionId),
+      sequencesRef.current,
+      mainTabsRef.current
+    );
+    commitSequences(nextSequences);
     setMainTabs((tabs) =>
       tabs.some((t) => isSessionChatTab(t) && t.sessionId === target)
         ? tabs
-        : [...tabs, arrivedTab(tabs, session)]
+        : [...tabs, arrivedTab(tabs, session, nextSequences)]
     );
     setClosedTabs((closed) => closed.filter((c) => c.sessionId !== target));
     setActiveMainTabId(`tab-${target}`);
@@ -295,6 +322,7 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
     workspaceId,
     hydrated,
     activeTabSessionId,
+    commitSequences,
   ]);
 
   const shownSessionId = activeTabSessionId ?? activeSessionId ?? null;
@@ -320,16 +348,24 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
     if (!hydrated || currentOpenChatRequest(workspaceId)) return;
     if (shownSessionId) unreadActions.markRead(shownSessionId);
     const knownIds = [...seen.current];
+    const currentSequences = sequencesRef.current;
     const saved = useWorkspaceLayoutStore.getState().layouts[workspaceId];
     // React can replay a restore with a new tab array while the address change is pending.
     if (
       saved?.activeChatTabSessionId === shownSessionId &&
       shallow(saved.chatTabSessionIds, openIds) &&
-      shallow(saved.knownChatSessionIds, knownIds)
+      shallow(saved.knownChatSessionIds, knownIds) &&
+      chatSequenceMapsEqual(saved.chatTabSequences ?? {}, currentSequences)
     )
       return;
-    workspaceLayoutActions.setChatTabState(workspaceId, openIds, shownSessionId, knownIds);
-  }, [openIds, shownSessionId, workspaceId, requested, hydrated]);
+    workspaceLayoutActions.setChatTabState(
+      workspaceId,
+      openIds,
+      shownSessionId,
+      knownIds,
+      currentSequences
+    );
+  }, [openIds, shownSessionId, workspaceId, requested, hydrated, tabSequences]);
 
   // --- Tab handlers ---
 
@@ -426,35 +462,67 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
     [workspaceId, createSessionMutation, cache]
   );
 
-  const handleTabRestore = useCallback((closedTab: ClosedSessionTab) => {
-    const newId = `tab-${closedTab.sessionId}`;
-    const { sequence, agentHarness } = closedTab;
+  const handleTabRestore = useCallback(
+    (closedTab: ClosedSessionTab) => {
+      const newId = `tab-${closedTab.sessionId}`;
+      const { sequence, agentHarness } = closedTab;
 
-    const restoredTab: SessionChatTab = {
-      kind: "session",
-      id: newId,
-      sessionId: closedTab.sessionId,
-      sequence,
-      agentHarness,
-      hasStarted: closedTab.hasStarted,
-      initialModel: closedTab.initialModel,
-    };
+      const restoredTab: SessionChatTab = {
+        kind: "session",
+        id: newId,
+        sessionId: closedTab.sessionId,
+        sequence,
+        agentHarness,
+        hasStarted: closedTab.hasStarted,
+        initialModel: closedTab.initialModel,
+      };
 
-    setMainTabs((prev) => {
-      // Don't add duplicate if session is already open in a tab
-      if (prev.some((tab) => isSessionChatTab(tab) && tab.sessionId === closedTab.sessionId)) {
-        return prev;
+      const preferred =
+        sequencesRef.current[closedTab.sessionId]?.harness === agentHarness
+          ? sequencesRef.current[closedTab.sessionId].sequence
+          : (sequence ?? 1);
+      const resolvedSequence = restoredTab.hasStarted
+        ? nextChatSequence(
+            mainTabsRef.current,
+            agentHarness,
+            preferred,
+            sequencesRef.current,
+            closedTab.sessionId
+          )
+        : undefined;
+      if (restoredTab.hasStarted && resolvedSequence !== undefined) {
+        commitSequences({
+          ...sequencesRef.current,
+          [closedTab.sessionId]: { harness: agentHarness, sequence: resolvedSequence },
+        });
       }
-      return [
-        ...prev,
-        restoredTab.hasStarted
-          ? { ...restoredTab, sequence: nextChatSequence(prev, agentHarness, sequence) }
-          : restoredTab,
-      ];
-    });
-    setActiveMainTabId(newId);
-    setClosedTabs((prev) => prev.filter((ct) => ct.sessionId !== closedTab.sessionId));
-  }, []);
+
+      setMainTabs((prev) => {
+        // Don't add duplicate if session is already open in a tab
+        if (prev.some((tab) => isSessionChatTab(tab) && tab.sessionId === closedTab.sessionId)) {
+          return prev;
+        }
+        return [
+          ...prev,
+          restoredTab.hasStarted
+            ? {
+                ...restoredTab,
+                sequence: nextChatSequence(
+                  prev,
+                  agentHarness,
+                  resolvedSequence ?? preferred,
+                  sequencesRef.current,
+                  closedTab.sessionId
+                ),
+              }
+            : restoredTab,
+        ];
+      });
+      setActiveMainTabId(newId);
+      setClosedTabs((prev) => prev.filter((ct) => ct.sessionId !== closedTab.sessionId));
+    },
+    [commitSequences]
+  );
 
   const updateChatTabAgentHarness = useCallback((tabId: string, nextAgentHarness: AgentHarness) => {
     setMainTabs((prevTabs) => {
@@ -480,24 +548,49 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
     });
   }, []);
 
-  const markChatTabStarted = useCallback((tabId: string) => {
-    setMainTabs((prevTabs) => {
-      const tabIndex = prevTabs.findIndex((tab) => tab.id === tabId);
-      if (tabIndex === -1) return prevTabs;
+  const markChatTabStarted = useCallback(
+    (tabId: string) => {
+      const currentTab = mainTabsRef.current.find((tab) => tab.id === tabId);
+      let assignedSequence: number | undefined;
+      if (currentTab && !currentTab.hasStarted && isSessionChatTab(currentTab)) {
+        assignedSequence = nextChatSequence(
+          mainTabsRef.current,
+          currentTab.agentHarness,
+          1,
+          sequencesRef.current,
+          currentTab.sessionId
+        );
+        commitSequences({
+          ...sequencesRef.current,
+          [currentTab.sessionId]: {
+            harness: currentTab.agentHarness,
+            sequence: assignedSequence,
+          },
+        });
+      }
+      setMainTabs((prevTabs) => {
+        const tabIndex = prevTabs.findIndex((tab) => tab.id === tabId);
+        if (tabIndex === -1) return prevTabs;
 
-      const tab = prevTabs[tabIndex];
-      if (tab.hasStarted) return prevTabs;
+        const tab = prevTabs[tabIndex];
+        if (tab.hasStarted) return prevTabs;
 
-      const updatedTabs = [...prevTabs];
-      updatedTabs[tabIndex] = {
-        ...tab,
-        sequence: nextChatSequence(prevTabs, tab.agentHarness),
-        hasStarted: true,
-        initialModel: undefined,
-      };
-      return updatedTabs;
-    });
-  }, []);
+        const sessionId = isSessionChatTab(tab) ? tab.sessionId : undefined;
+        const sequence =
+          assignedSequence ??
+          nextChatSequence(prevTabs, tab.agentHarness, 1, sequencesRef.current, sessionId);
+        const updatedTabs = [...prevTabs];
+        updatedTabs[tabIndex] = {
+          ...tab,
+          sequence,
+          hasStarted: true,
+          initialModel: undefined,
+        };
+        return updatedTabs;
+      });
+    },
+    [commitSequences]
+  );
 
   const handleTabReorder = useCallback((activeId: string, overId: string) => {
     if (activeId === overId) return;
@@ -517,22 +610,23 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
   const openSessionIds = useMemo(() => getOpenSessionIds(mainTabs), [mainTabs]);
   const restorableClosedTabs = useMemo(() => {
     const sessions = workspaceSessions ?? [];
-    const sequences = computeSequences(sessions);
+    const sequences = resolveWorkspaceSequences(sessions, openIds, tabSequences, mainTabs);
     const order = new Map(closedTabs.map((tab, index) => [tab.sessionId, index]));
     return sessions
       .filter((session) => !openSessionIds.has(session.id))
       .sort((a, b) => (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size))
       .map((session) => {
         const closed = closedTabs[order.get(session.id) ?? closedTabs.length];
+        const assigned = sequences[session.id]?.sequence;
         const tab =
           closed &&
           (!chatHasStarted(session) ||
             (closed.hasStarted && closed.agentHarness === session.agent_harness))
-            ? closed
-            : { ...sessionToTab(session, sequences.get(session.id) ?? 1), closedAt: 0 };
+            ? { ...closed, ...(assigned !== undefined ? { sequence: assigned } : {}) }
+            : { ...sessionToTab(session, assigned ?? 1), closedAt: 0 };
         return { ...tab, title: session.title };
       });
-  }, [workspaceSessions, openSessionIds, closedTabs]);
+  }, [workspaceSessions, openIds, tabSequences, mainTabs, openSessionIds, closedTabs]);
 
   // --- Keyboard shortcuts ---
 

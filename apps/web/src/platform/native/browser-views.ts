@@ -101,3 +101,21 @@ export async function setLoopbackLock(
     })) ?? { success: false, error: "No response" }
   );
 }
+
+/**
+ * Clear site storage and cookies for a single HTTP(S) origin in the in-app
+ * browser partition (`persist:browser`).
+ */
+export async function clearOriginData(
+  origin: string
+): Promise<{ success: boolean; clearedCookies?: number; error?: string }> {
+  if (!capabilities.nativeBrowser) {
+    return { success: false, error: "Clearing site data is only available in the desktop app" };
+  }
+  return (
+    (await invoke<{ success: boolean; clearedCookies?: number; error?: string }>(
+      "browser_clear_origin_data",
+      { origin }
+    )) ?? { success: false, error: "No response" }
+  );
+}

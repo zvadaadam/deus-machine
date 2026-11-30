@@ -244,6 +244,7 @@ export function ProjectSelectionStep({ onBack, onComplete }: ProjectSelectionSte
                   project={project}
                   selected={selectedPaths.has(project.path)}
                   onToggle={toggleProject}
+                  disabled={finishing}
                 />
               ))}
             </div>

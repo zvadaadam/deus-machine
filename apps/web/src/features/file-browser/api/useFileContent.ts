@@ -5,7 +5,16 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@shared/api";
+import { getErrorMessage } from "@shared/lib/errors";
+import { WORKSPACE_FILES_GONE } from "@shared/types/files";
 import { call } from "@/platform/ws";
+
+function isTerminalFileError(error: unknown): boolean {
+  const message = getErrorMessage(error);
+  return (
+    message === "File not found" || message === "binary_file" || message === WORKSPACE_FILES_GONE
+  );
+}
 
 /** Full-screen visits recheck the checkout on open. Desktop tabs can reuse a recent read. */
 export function useFileContent(
@@ -22,6 +31,7 @@ export function useFileContent(
     },
     enabled: !!workspaceId && !!relativePath,
     staleTime: refreshOnOpen ? 0 : 5000,
+    retry: (failureCount, error) => !isTerminalFileError(error) && failureCount < 2,
     refetchOnWindowFocus: false,
   });
 }

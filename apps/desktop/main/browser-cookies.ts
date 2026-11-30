@@ -16,6 +16,34 @@ import { ipcMain, session, webContents } from "electron";
 import { WEBVIEW_PARTITION } from "../../../shared/browser";
 import type { ImportCookie, ImportCookiesResult } from "../../../shared/types/browser-import";
 
+interface ClearOriginDataResult {
+  success: boolean;
+  clearedCookies?: number;
+  error?: string;
+}
+
+function parseHttpOrigin(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function cookieRemovalUrl(
+  origin: string,
+  cookie: { domain?: string; path?: string; secure?: boolean }
+): string {
+  const parsed = new URL(origin);
+  const protocol = cookie.secure ? "https:" : parsed.protocol;
+  const host = cookie.domain ? cookie.domain.replace(/^\./, "") : parsed.hostname;
+  const path = cookie.path && cookie.path.startsWith("/") ? cookie.path : "/";
+  return `${protocol}//${host}${path}`;
+}
+
 export function registerBrowserCookieHandlers(): void {
   ipcMain.handle(
     "browser_import_cookies",
@@ -73,4 +101,34 @@ export function registerBrowserCookieHandlers(): void {
     }
     return { success: true };
   });
+
+  // Clear site storage and cookies scoped to a single HTTP(S) origin in the
+  // persist:browser partition, leaving other origins intact.
+  ipcMain.handle(
+    "browser_clear_origin_data",
+    async (_e, args: { origin?: unknown } | undefined): Promise<ClearOriginDataResult> => {
+      const origin = parseHttpOrigin(args?.origin);
+      if (!origin) {
+        return { success: false, error: "origin must be a valid http or https URL" };
+      }
+
+      try {
+        const ses = session.fromPartition(WEBVIEW_PARTITION);
+        await ses.clearStorageData({ origin });
+
+        const cookies = await ses.cookies.get({ url: origin });
+        for (const cookie of cookies) {
+          await ses.cookies.remove(cookieRemovalUrl(origin, cookie), cookie.name);
+        }
+        await ses.cookies.flushStore();
+
+        return { success: true, clearedCookies: cookies.length };
+      } catch (err) {
+        return {
+          success: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+  );
 }

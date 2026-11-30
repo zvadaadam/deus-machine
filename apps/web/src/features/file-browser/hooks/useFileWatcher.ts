@@ -16,6 +16,7 @@ export function useFileWatcher(workspaceId: string | null): boolean {
     const readAgain = (options?: InvalidateOptions) => {
       for (const queryKey of [
         files.queryKey,
+        ["file-content", workspaceId],
         queryKeys.workspaces.environment(workspaceId),
         queryKeys.workspaces.diffStats(workspaceId),
         queryKeys.workspaces.diffFiles(workspaceId),

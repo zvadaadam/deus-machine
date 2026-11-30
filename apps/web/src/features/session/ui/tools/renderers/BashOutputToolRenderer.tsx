@@ -30,11 +30,14 @@ export function BashOutputToolRenderer({ toolUse, toolResult, isLoading }: ToolR
       renderSummary={() => (
         <span className={cn("text-muted-foreground truncate text-sm", "font-mono")}>
           {bash_id?.substring(0, 6) ?? "..."}
-          {filter ? ` • filtered` : ""} •{" "}
-          {hasOutput ? `${lineCount} line${lineCount !== 1 ? "s" : ""}` : "no output"}
+          {filter ? ` • filtered` : ""}
+          {toolResult && !isError
+            ? ` • ${hasOutput ? `${lineCount} line${lineCount !== 1 ? "s" : ""}` : "no output"}`
+            : ""}
         </span>
       )}
       renderContent={() => {
+        if (!toolResult) return null;
         // No output message
         if (!hasOutput) {
           return (

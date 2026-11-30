@@ -264,6 +264,160 @@ describe("ProjectSelectionStep", () => {
     expect(html).toContain("Couldn’t load recent projects");
     expect(html).toContain(">Try again</button>");
   });
+
+  it("disables ProjectCard selection while finishing is in progress", async () => {
+    mocks.recentProjects.data = {
+      projects: [
+        { name: "deus-machine", path: "/Users/ada/Developer/deus-machine", source: "cursor" },
+        { name: "agent-server", path: "/Users/ada/Developer/agent-server", source: "vscode" },
+      ],
+    };
+
+    let resolveAdd!: () => void;
+    mocks.addRepoMutateAsync.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveAdd = resolve;
+        })
+    );
+    mocks.runtimeCall.mockResolvedValue({});
+
+    const makeNode = (tag = "div") => {
+      const attrs = new Map<string, string>();
+      const node: Record<string, unknown> = Object.assign(new EventTarget(), {
+        nodeType: 1,
+        tagName: tag.toUpperCase(),
+        style: {},
+        children: [] as unknown[],
+        childNodes: [] as unknown[],
+        disabled: false,
+        appendChild(child: Record<string, unknown>) {
+          (this.childNodes as unknown[]).push(child);
+          if (child.nodeType === 1) (this.children as unknown[]).push(child);
+          child.parentNode = this;
+          return child;
+        },
+        removeChild(child: Record<string, unknown>) {
+          const list = this.childNodes as unknown[];
+          const idx = list.indexOf(child);
+          if (idx >= 0) list.splice(idx, 1);
+          const elList = this.children as unknown[];
+          const elIdx = elList.indexOf(child);
+          if (elIdx >= 0) elList.splice(elIdx, 1);
+          child.parentNode = null;
+          return child;
+        },
+        insertBefore(child: Record<string, unknown>) {
+          return (this.appendChild as (c: Record<string, unknown>) => unknown)(child);
+        },
+        setAttribute(name: string, value: string) {
+          attrs.set(name, value);
+          if (name === "disabled") this.disabled = true;
+        },
+        removeAttribute(name: string) {
+          attrs.delete(name);
+          if (name === "disabled") this.disabled = false;
+        },
+        getAttribute(name: string) {
+          return attrs.get(name) ?? null;
+        },
+      });
+      return node;
+    };
+
+    const fakeDocument = Object.assign(new EventTarget(), {
+      nodeType: 9,
+      createElement: (tag: string) => makeNode(tag),
+      createElementNS: (_ns: string, tag: string) => makeNode(tag),
+      createTextNode: (text: string) => ({ nodeType: 3, nodeValue: text }),
+      createComment: (text: string) => ({ nodeType: 8, nodeValue: text }),
+      activeElement: null,
+    });
+    const container = makeNode("div");
+    container.ownerDocument = fakeDocument;
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { HTMLIFrameElement: class {} }));
+    vi.stubGlobal("document", fakeDocument);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+    const findButtons = (node: Record<string, unknown>): Array<Record<string, unknown>> => {
+      const out: Array<Record<string, unknown>> = [];
+      if (node.tagName === "BUTTON") out.push(node);
+      for (const child of (node.childNodes as Array<Record<string, unknown>>) ?? []) {
+        if (child.nodeType === 1) out.push(...findButtons(child));
+      }
+      return out;
+    };
+    const textContentOf = (node: Record<string, unknown>): string => {
+      if (node.nodeType === 3) return String(node.nodeValue ?? "");
+      if (typeof node.textContent === "string") return node.textContent;
+      return ((node.childNodes as Array<Record<string, unknown>>) ?? [])
+        .map(textContentOf)
+        .join("");
+    };
+    const click = (button: Record<string, unknown>) => {
+      const propsKey = Object.keys(button).find((k) => k.startsWith("__reactProps$"));
+      const onClick = propsKey
+        ? (button[propsKey] as { onClick?: () => void } | undefined)?.onClick
+        : undefined;
+      onClick?.();
+    };
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onComplete = vi.fn();
+    const root = createRoot(container as unknown as Element);
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            QueryClientProvider,
+            { client },
+            createElement(ProjectSelectionStep, { onBack: vi.fn(), onComplete })
+          )
+        );
+      });
+
+      const projectButtons = () =>
+        findButtons(container).filter(
+          (b) => (b.getAttribute as (k: string) => string | null)("aria-pressed") !== null
+        );
+      const primaryButton = () =>
+        findButtons(container).find((b) => textContentOf(b).includes("Add & finish"));
+
+      // Before submission, project cards are enabled and toggleable.
+      expect(projectButtons()).toHaveLength(2);
+      expect(projectButtons().every((b) => b.disabled === false)).toBe(true);
+
+      await act(async () => {
+        click(projectButtons()[0]);
+      });
+      expect(
+        (projectButtons()[0].getAttribute as (k: string) => string | null)("aria-pressed")
+      ).toBe("true");
+
+      // Start submission: finishing becomes true and all ProjectCards become disabled.
+      await act(async () => {
+        click(primaryButton()!);
+      });
+      expect(projectButtons().every((b) => b.disabled === true)).toBe(true);
+
+      // Attempting to toggle a card while finishing must not alter selection.
+      await act(async () => {
+        click(projectButtons()[1]);
+      });
+      expect(
+        (projectButtons()[1].getAttribute as (k: string) => string | null)("aria-pressed")
+      ).toBe("false");
+
+      await act(async () => {
+        resolveAdd();
+      });
+      expect(onComplete).toHaveBeenCalledTimes(1);
+      expect(projectButtons().every((b) => b.disabled === false)).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });
 
 describe("OnboardingOverlay reduced-motion transitions", () => {
