@@ -9,8 +9,44 @@ const auth = vi.hoisted(() => ({
   isFetching: false,
   isError: false,
 }));
+
+const github = vi.hoisted(() => ({
+  status: {
+    data: {
+      isInstalled: true,
+      isAuthenticated: true,
+      login: "octocat",
+      displayName: "The Octocat",
+      avatarUrl: null as string | null,
+      htmlUrl: "https://github.com/octocat",
+    } as
+      | {
+          isInstalled: boolean;
+          isAuthenticated: boolean;
+          login?: string | null;
+          displayName?: string | null;
+          avatarUrl?: string | null;
+          htmlUrl?: string | null;
+        }
+      | undefined,
+    isLoading: false,
+    refetch: vi.fn(),
+  },
+  signIn: {
+    isPending: false,
+    page: null as { code: string; url: string } | null,
+    mutate: vi.fn(),
+    openPage: vi.fn(),
+  },
+}));
+
 vi.mock("@/features/settings/api/settings.queries", () => ({
   useAgentAuth: () => ({ ...auth, refetch: vi.fn() }),
+}));
+
+vi.mock("@/features/workspace/api", () => ({
+  useGhStatus: () => github.status,
+  useGhSignIn: () => github.signIn,
 }));
 
 const browser = { id: "claudeai", kind: "browser", label: "Claude", credential: "subscription" };
@@ -31,6 +67,17 @@ beforeEach(() => {
   auth.isFetching = false;
   auth.isError = false;
   auth.data = { auth: [claude()], clis, logins: [] };
+  github.status.isLoading = false;
+  github.status.data = {
+    isInstalled: true,
+    isAuthenticated: true,
+    login: "octocat",
+    displayName: "The Octocat",
+    avatarUrl: null,
+    htmlUrl: "https://github.com/octocat",
+  };
+  github.signIn.isPending = false;
+  github.signIn.page = null;
 });
 
 const render = () =>
@@ -63,7 +110,7 @@ describe("onboarding Claude account status", () => {
     expect(html).not.toContain(">Check again</button>");
   });
 
-  it("shows a sign-in under way rather than offering another", () => {
+  it("shows a sign-in under way with Copy link rather than offering another sign-in", () => {
     auth.data!.logins = [
       {
         loginId: "login-1",
@@ -75,7 +122,22 @@ describe("onboarding Claude account status", () => {
     ];
     const html = render();
     expect(html).toContain("Waiting for sign-in…");
+    expect(html).toContain("Copy link");
     expect(html).not.toContain(">Sign in</button>");
+  });
+
+  it("omits Copy link when a pending login exposes no URL", () => {
+    auth.data!.logins = [
+      {
+        loginId: "login-1",
+        harness: "claude-code",
+        method: "claudeai",
+        expiresAt: 1,
+      },
+    ];
+    const html = render();
+    expect(html).toContain("Waiting for sign-in…");
+    expect(html).not.toContain("Copy link");
   });
 
   it("takes the code a sign-in page shows, to finish a sign-in from onboarding", () => {
@@ -90,6 +152,7 @@ describe("onboarding Claude account status", () => {
     ];
     const html = render();
     expect(html).toContain("Waiting for sign-in…");
+    expect(html).toContain("Copy link");
     expect(html).toContain("Paste the code the sign-in page shows");
   });
 
@@ -146,4 +209,36 @@ describe("onboarding Claude account status", () => {
       expect(html).not.toContain("member@example.com");
     }
   );
+});
+
+describe("onboarding GitHub section in combined step", () => {
+  it("renders a compact connected profile pill when GitHub is signed in", () => {
+    const html = render();
+    expect(html).toContain("The Octocat");
+    expect(html).toContain("@octocat");
+    expect(html).toContain('aria-label="GitHub connected"');
+  });
+
+  it("renders a clean optional Sign in row when GitHub is disconnected", () => {
+    auth.data = {
+      auth: [claude({ state: "signed_in", label: "Claude Max", email: "member@example.com" })],
+      clis,
+      logins: [],
+    };
+    github.status.data = { isInstalled: true, isAuthenticated: false };
+    const html = render();
+    expect(html).toContain("Optional");
+    expect(html).toContain("Sign in");
+    expect(html).toContain(">Continue</button>");
+  });
+
+  it("shows the verification code, Open GitHub button, and Copy link while GitHub sign-in is pending", () => {
+    github.status.data = { isInstalled: true, isAuthenticated: false };
+    github.signIn.isPending = true;
+    github.signIn.page = { code: "ABCD-1234", url: "https://github.com/login/device" };
+    const html = render();
+    expect(html).toContain("Enter ABCD-1234 on GitHub to finish signing in");
+    expect(html).toContain("Open GitHub");
+    expect(html).toContain("Copy link");
+  });
 });

@@ -57,6 +57,16 @@ afterEach(() => {
   }
 });
 
+function initRepoWithCommit(repoDir: string): void {
+  mkdirSync(repoDir, { recursive: true });
+  execFileSync("git", ["init"], { cwd: repoDir });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
+  execFileSync("git", ["config", "user.name", "Test User"], { cwd: repoDir });
+  writeFileSync(path.join(repoDir, "README.md"), "# test\n");
+  execFileSync("git", ["add", "README.md"], { cwd: repoDir });
+  execFileSync("git", ["commit", "-m", "initial"], { cwd: repoDir });
+}
+
 describe("recent-projects.service", () => {
   it("reads Claude project roots from JSONL session data", async () => {
     const tempRoot = createTempRoot();
@@ -64,10 +74,7 @@ describe("recent-projects.service", () => {
     const projectsDir = path.join(homeDir, ".claude", "projects");
     const actualProject = path.join(homeDir, "Developer", "rabat-v3");
     const nestedWorkspace = path.join(actualProject, "src-tauri");
-    const claudeProjectDir = path.join(
-      projectsDir,
-      "-Users-zvada-conductor-workspaces-deus-machine-rabat-v3"
-    );
+    const claudeProjectDir = path.join(projectsDir, "-Users-deus-Developer-rabat-v3");
     const sessionDir = path.join(claudeProjectDir, "session-1", "subagents");
 
     mkdirSync(nestedWorkspace, { recursive: true });
@@ -211,11 +218,116 @@ describe("recent-projects.service", () => {
     expect(isIgnoredRecentProjectPath("/", { homeDir: "/Users/deus" })).toBe(true);
     expect(isIgnoredRecentProjectPath("/Users/deus", { homeDir: "/Users/deus" })).toBe(true);
     expect(
-      isIgnoredRecentProjectPath("/Applications/Conductor.app", { homeDir: "/Users/deus" })
+      isIgnoredRecentProjectPath("/Applications/Example.app", { homeDir: "/Users/deus" })
     ).toBe(true);
     expect(
       isIgnoredRecentProjectPath("/Users/deus/Developer/project", { homeDir: "/Users/deus" })
     ).toBe(false);
+  });
+
+  it("resolves linked git worktrees and nested worktree folders back to their primary repository", async () => {
+    const tempRoot = createTempRoot();
+    const homeDir = path.join(tempRoot, "home");
+    const primaryRepo = path.join(homeDir, "Developer", "primary-app");
+    const externalWorktree = path.join(homeDir, "Worktrees", "primary-app-feature");
+    const deusWorktree = path.join(primaryRepo, ".deus", "orbit");
+    const nestedInWorktree = path.join(externalWorktree, "packages", "ui");
+    const cursorDbPath = getEditorStateDbPath(homeDir, "Cursor");
+
+    initRepoWithCommit(primaryRepo);
+    execFileSync("git", ["worktree", "add", "-b", "feature/a", externalWorktree], {
+      cwd: primaryRepo,
+    });
+    execFileSync("git", ["worktree", "add", "-b", "feature/b", deusWorktree], {
+      cwd: primaryRepo,
+    });
+    mkdirSync(nestedInWorktree, { recursive: true });
+    mkdirSync(path.dirname(cursorDbPath), { recursive: true });
+    writeFileSync(cursorDbPath, "");
+
+    mockRecentlyOpenedValue.value = JSON.stringify({
+      entries: [
+        { folderUri: pathToFileURL(nestedInWorktree).href },
+        { folderUri: pathToFileURL(deusWorktree).href },
+        { folderUri: pathToFileURL(primaryRepo).href },
+      ],
+    });
+
+    const canonicalPrimary = realpathSync(primaryRepo);
+    const results = await listRecentProjects({ homeDir, limit: 10 });
+
+    expect(results).toEqual([
+      {
+        path: canonicalPrimary,
+        name: "primary-app",
+        source: "cursor",
+      },
+    ]);
+  });
+
+  it("deduplicates worktrees across Claude history and editor history to one primary repo", async () => {
+    const tempRoot = createTempRoot();
+    const homeDir = path.join(tempRoot, "home");
+    const primaryRepo = path.join(homeDir, "Developer", "shared-repo");
+    const worktreeA = path.join(primaryRepo, ".deus", "alpha");
+    const worktreeB = path.join(homeDir, "tmp-wt", "beta");
+    const projectsDir = path.join(homeDir, ".claude", "projects");
+    const sessionA = path.join(projectsDir, "wt-alpha", "session-1");
+    const sessionB = path.join(projectsDir, "wt-beta", "session-1");
+    const cursorDbPath = getEditorStateDbPath(homeDir, "Cursor");
+
+    initRepoWithCommit(primaryRepo);
+    execFileSync("git", ["worktree", "add", "-b", "wt/alpha", worktreeA], { cwd: primaryRepo });
+    execFileSync("git", ["worktree", "add", "-b", "wt/beta", worktreeB], { cwd: primaryRepo });
+
+    mkdirSync(sessionA, { recursive: true });
+    mkdirSync(sessionB, { recursive: true });
+    writeFileSync(path.join(sessionA, "agent.jsonl"), `${JSON.stringify({ cwd: worktreeA })}\n`);
+    writeFileSync(path.join(sessionB, "agent.jsonl"), `${JSON.stringify({ cwd: worktreeB })}\n`);
+
+    mkdirSync(path.dirname(cursorDbPath), { recursive: true });
+    writeFileSync(cursorDbPath, "");
+    mockRecentlyOpenedValue.value = JSON.stringify({
+      entries: [{ folderUri: pathToFileURL(worktreeB).href }],
+    });
+
+    const canonicalPrimary = realpathSync(primaryRepo);
+    const claudeResults = await readClaudeProjects(projectsDir, { homeDir });
+    expect(claudeResults).toEqual([
+      { path: canonicalPrimary, name: "shared-repo", source: "claude" },
+    ]);
+
+    const combined = await listRecentProjects({ homeDir, limit: 10 });
+    expect(combined).toHaveLength(1);
+    expect(combined[0]?.path).toBe(canonicalPrimary);
+    expect(combined[0]?.name).toBe("shared-repo");
+  });
+
+  it("skips bare repositories, worktrees of bare repositories, and non-git directories", async () => {
+    const tempRoot = createTempRoot();
+    const homeDir = path.join(tempRoot, "home");
+    const sourceRepo = path.join(tempRoot, "seed-repo");
+    const bareRepo = path.join(homeDir, "Developer", "mirror.git");
+    const bareWorktree = path.join(homeDir, "Developer", "mirror-wt");
+    const plainDir = path.join(homeDir, "Developer", "notes");
+    const cursorDbPath = getEditorStateDbPath(homeDir, "Cursor");
+
+    initRepoWithCommit(sourceRepo);
+    execFileSync("git", ["clone", "--bare", sourceRepo, bareRepo]);
+    execFileSync("git", ["--git-dir", bareRepo, "worktree", "add", "-b", "wt/bare", bareWorktree]);
+    mkdirSync(plainDir, { recursive: true });
+
+    mkdirSync(path.dirname(cursorDbPath), { recursive: true });
+    writeFileSync(cursorDbPath, "");
+    mockRecentlyOpenedValue.value = JSON.stringify({
+      entries: [
+        { folderUri: pathToFileURL(bareRepo).href },
+        { folderUri: pathToFileURL(bareWorktree).href },
+        { folderUri: pathToFileURL(plainDir).href },
+      ],
+    });
+
+    expect(await listRecentProjects({ homeDir, limit: 10 })).toEqual([]);
   });
 
   it("interleaves sources so one app cannot crowd out the others", () => {

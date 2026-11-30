@@ -110,12 +110,18 @@ const electronAPI = {
 
   getDeusCloudSession: (): Promise<unknown> => ipcRenderer.invoke("deus_cloud:get_session"),
   startDeusCloudLogin: (): Promise<unknown> => ipcRenderer.invoke("deus_cloud:start_login"),
+  cancelDeusCloudLogin: (): Promise<void> => ipcRenderer.invoke("deus_cloud:cancel_login"),
   signOutDeusCloud: (): Promise<unknown> => ipcRenderer.invoke("deus_cloud:sign_out"),
   retryDeusCloudProvision: (): Promise<unknown> => ipcRenderer.invoke("deus_cloud:retry_provision"),
   onDeusCloudAuthChanged: (callback: (session: unknown) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, session: unknown): void => callback(session);
     ipcRenderer.on("deus_cloud:changed", listener);
     return () => ipcRenderer.removeListener("deus_cloud:changed", listener);
+  },
+  onDeusCloudLoginUrl: (callback: (url: string | null) => void): (() => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, url: string | null): void => callback(url);
+    ipcRenderer.on("deus_cloud:login_url", listener);
+    return () => ipcRenderer.removeListener("deus_cloud:login_url", listener);
   },
 
   // ---------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyCloneConflict, isMatchingGitHubRepo } from "@/features/onboarding/lib/deus-import";
+import { classifyCloneConflict } from "@/features/onboarding/lib/deus-import";
 
 describe("classifyCloneConflict", () => {
   it("treats existing git targets as already cloned", () => {
@@ -27,26 +27,5 @@ describe("classifyCloneConflict", () => {
 
   it("returns other for unrelated failures", () => {
     expect(classifyCloneConflict("network timeout")).toBe("other");
-  });
-});
-
-describe("isMatchingGitHubRepo", () => {
-  it("matches equivalent GitHub HTTPS and SSH origins", () => {
-    expect(
-      isMatchingGitHubRepo(
-        "https://github.com/zvadaadam/deus.git",
-        "https://github.com/zvadaadam/deus"
-      )
-    ).toBe(true);
-    expect(
-      isMatchingGitHubRepo("git@github.com:zvadaadam/deus.git", "https://github.com/zvadaadam/deus")
-    ).toBe(true);
-  });
-
-  it("rejects different repositories", () => {
-    expect(
-      isMatchingGitHubRepo("https://github.com/other/deus.git", "https://github.com/zvadaadam/deus")
-    ).toBe(false);
-    expect(isMatchingGitHubRepo(null, "https://github.com/zvadaadam/deus")).toBe(false);
   });
 });

@@ -99,6 +99,7 @@ export function WelcomeStep({ onNext }: WelcomeStepProps) {
         )}
       >
         <button
+          type="button"
           onClick={handleRun}
           className="control-interaction bg-onboarding-foreground text-onboarding-contrast/90 hover:bg-onboarding-foreground/90 active:bg-onboarding-foreground/80 rounded-full px-10 py-3.5 text-sm font-medium hover:opacity-95"
           style={{

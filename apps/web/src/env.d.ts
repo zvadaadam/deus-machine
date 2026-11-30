@@ -38,20 +38,14 @@ interface Window {
     openExternal: (url: string) => Promise<void>;
     confirm: (message: string, detail?: string) => Promise<boolean>;
     getDeusCloudSession: () => Promise<import("@shared/types").DeusCloudSessionStatus>;
-    startDeusCloudLogin: () => Promise<{
-      success: boolean;
-      session: import("@shared/types").DeusCloudSessionStatus;
-      error?: string;
-    }>;
-    signOutDeusCloud: () => Promise<{
-      success: boolean;
-      session: import("@shared/types").DeusCloudSessionStatus;
-      error?: string;
-    }>;
+    startDeusCloudLogin: () => Promise<import("@shared/types").DeusCloudAuthResult>;
+    cancelDeusCloudLogin: () => Promise<void>;
+    signOutDeusCloud: () => Promise<import("@shared/types").DeusCloudAuthResult>;
     retryDeusCloudProvision: () => Promise<{ ok: boolean; error?: string }>;
     onDeusCloudAuthChanged: (
       callback: (session: import("@shared/types").DeusCloudSessionStatus) => void
     ) => () => void;
+    onDeusCloudLoginUrl: (callback: (url: string | null) => void) => () => void;
     on: (event: string, callback: (...args: unknown[]) => void) => () => void;
     invoke: (channel: string, args?: unknown) => Promise<unknown>;
   };

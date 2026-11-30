@@ -5,27 +5,19 @@ import {
   openSync,
   readSync,
   readdirSync,
+  realpathSync,
   statSync,
   type Dirent,
 } from "node:fs";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { RecentProject } from "@shared/types/onboarding";
 import { openSqliteDatabase } from "../lib/sqlite";
 
 const RECENT_PROJECT_LIMIT = 100;
 const CLAUDE_JSONL_SCAN_BYTES = 16 * 1024;
 const GIT_ROOT_TIMEOUT_MS = 1500;
-const IGNORED_PATH_SEGMENTS = [
-  "/.deus/",
-  "/.conductor/",
-  "/.claude/worktrees/",
-  "/.cursor/worktrees/",
-  "/copilot-worktree/",
-  "/.superset/worktrees/",
-  "/conductor/workspaces/",
-] as const;
 
 interface ReaderOptions {
   homeDir?: string;
@@ -110,7 +102,56 @@ export function isIgnoredRecentProjectPath(fsPath: string, options: ReaderOption
   if (fsPath === "/" || fsPath === (options.homeDir ?? homedir())) return true;
   if (fsPath.endsWith(".app")) return true;
 
-  return IGNORED_PATH_SEGMENTS.some((segment) => fsPath.includes(segment));
+  return false;
+}
+
+function isExistingDirectory(fsPath: string): boolean {
+  try {
+    return statSync(fsPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve any path inside a git repository or linked worktree to its primary
+ * working-tree root using Git's own `--git-common-dir`.
+ *
+ * Linked worktrees share `<primary>/.git` as their common git directory, so
+ * resolving `commonDir` relative to `cwd` collapses any worktree back to its
+ * primary repository. Bare repositories, worktrees attached to bare repos, and
+ * non-standard/detached common dirs without a `.git` directory are skipped.
+ */
+async function resolvePrimaryRepoRoot(candidatePath: string): Promise<string | null> {
+  if (!isExistingDirectory(candidatePath)) return null;
+
+  let output: string;
+  try {
+    output = await runGit(["rev-parse", "--show-toplevel", "--git-common-dir"], {
+      cwd: candidatePath,
+      timeoutMs: GIT_ROOT_TIMEOUT_MS,
+    });
+  } catch {
+    return null;
+  }
+
+  const lines = output.replace(/\r?\n$/, "").split(/\r?\n/);
+  if (lines.length !== 2) return null;
+
+  const [topLevel, commonDir] = lines;
+  if (!topLevel || !commonDir) return null;
+
+  const resolvedCommonDir = resolve(candidatePath, commonDir);
+  if (basename(resolvedCommonDir) !== ".git") return null;
+  if (!isExistingDirectory(resolvedCommonDir)) return null;
+
+  try {
+    const primaryRoot = realpathSync(dirname(resolvedCommonDir));
+    if (!isExistingDirectory(primaryRoot)) return null;
+    return primaryRoot;
+  } catch {
+    return null;
+  }
 }
 
 async function pushProject(
@@ -122,22 +163,15 @@ async function pushProject(
   if (!hasProjectCapacity(projects, options)) return;
   if (seenPaths.has(project.path)) return;
   if (isIgnoredRecentProjectPath(project.path, options)) return;
-  if (!existsSync(project.path)) return;
+  if (!isExistingDirectory(project.path)) return;
   if (!consumeGitProbeBudget(options)) return;
 
-  let projectRoot: string;
-  try {
-    const output = await runGit(["rev-parse", "--show-toplevel"], {
-      cwd: project.path,
-      timeoutMs: GIT_ROOT_TIMEOUT_MS,
-    });
-    projectRoot = output.replace(/\r?\n$/, "");
-  } catch {
-    return;
-  }
+  seenPaths.add(project.path);
+
+  const projectRoot = await resolvePrimaryRepoRoot(project.path);
+  if (!projectRoot) return;
   if (seenPaths.has(projectRoot)) return;
   if (isIgnoredRecentProjectPath(projectRoot, options)) return;
-  if (!existsSync(projectRoot)) return;
 
   seenPaths.add(projectRoot);
   projects.push({

@@ -73,6 +73,7 @@ interface PendingLogin {
   state: string;
   verifier: string;
   cloudUrl: string;
+  loginUrl: string | null;
   closeCallbackServer: () => Promise<void>;
   timeout: NodeJS.Timeout;
   resolve: (value: DeusCloudAuthResult) => void;
@@ -697,20 +698,39 @@ function broadcastAuthChanged(status: DeusCloudSessionStatus): void {
   }
 }
 
+function broadcastLoginUrl(loginUrl: string | null): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send("deus_cloud:login_url", loginUrl);
+    }
+  }
+}
+
 function finishPendingLogin(
   error: Error | null,
   status?: DeusCloudSessionStatus,
-  expectedPending?: PendingLogin
+  expectedPending?: PendingLogin,
+  options?: { cancelled?: boolean }
 ): void {
   const pending = pendingLogin;
   if (!pending) return;
   if (expectedPending && pending !== expectedPending) return;
   clearTimeout(pending.timeout);
   pendingLogin = null;
+  broadcastLoginUrl(null);
   void pending.closeCallbackServer();
 
   if (error) {
     pending.reject(error);
+    return;
+  }
+
+  if (options?.cancelled) {
+    pending.resolve({
+      success: false,
+      cancelled: true,
+      session: status ?? toPublicStatus(null, pending.cloudUrl),
+    });
     return;
   }
 
@@ -770,6 +790,14 @@ async function performSignOut(sessionToken: string | null): Promise<DeusCloudAut
   return { success: true, session };
 }
 
+export async function cancelDeusCloudLogin(): Promise<void> {
+  if (!loginStartInProgress && !pendingLogin) return;
+  loginGeneration += 1;
+  const pending = pendingLogin;
+  if (!pending) return;
+  finishPendingLogin(null, undefined, pending, { cancelled: true });
+}
+
 export async function startDeusCloudLogin(): Promise<DeusCloudAuthResult> {
   if (loginStartInProgress || pendingLogin) {
     throw new Error("Deus Cloud sign-in is already in progress");
@@ -785,34 +813,38 @@ export async function startDeusCloudLogin(): Promise<DeusCloudAuthResult> {
     callbackServer = await createDesktopCallbackServer(state);
     if (generation !== loginGeneration) {
       await callbackServer.close();
-      throw new Error("Deus Cloud sign-in was cancelled");
+      loginStartInProgress = false;
+      return {
+        success: false,
+        cancelled: true,
+        session: toPublicStatus(null, cloudUrl),
+      };
     }
   } catch (error) {
     loginStartInProgress = false;
     throw error;
   }
 
-  let pending!: PendingLogin;
+  let resolveLogin!: (value: DeusCloudAuthResult) => void;
+  let rejectLogin!: (error: Error) => void;
   const resultPromise = new Promise<DeusCloudAuthResult>((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      void callbackServer.close();
-      if (pendingLogin === pending) {
-        pendingLogin = null;
-      }
-      reject(new Error("Deus Cloud sign-in timed out"));
-    }, LOGIN_TIMEOUT_MS);
-
-    pending = {
-      state,
-      verifier: pkce.verifier,
-      cloudUrl,
-      closeCallbackServer: callbackServer.close,
-      timeout,
-      resolve,
-      reject,
-    };
-    pendingLogin = pending;
+    resolveLogin = resolve;
+    rejectLogin = reject;
   });
+
+  const pending: PendingLogin = {
+    state,
+    verifier: pkce.verifier,
+    cloudUrl,
+    loginUrl: null,
+    closeCallbackServer: callbackServer.close,
+    timeout: setTimeout(() => {
+      finishPendingLogin(new Error("Deus Cloud sign-in timed out"), undefined, pending);
+    }, LOGIN_TIMEOUT_MS),
+    resolve: resolveLogin,
+    reject: rejectLogin,
+  };
+  pendingLogin = pending;
   loginStartInProgress = false;
 
   void (async () => {
@@ -828,6 +860,8 @@ export async function startDeusCloudLogin(): Promise<DeusCloudAuthResult> {
       });
       if (pendingLogin !== pending) return;
 
+      pending.loginUrl = loginUrl;
+      broadcastLoginUrl(loginUrl);
       await shell.openExternal(loginUrl);
     } catch (error) {
       finishPendingLogin(
@@ -905,6 +939,7 @@ async function completeDesktopLogin(callback: DesktopAuthCallback): Promise<void
 export function registerDeusCloudAuthHandlers(): void {
   ipcMain.handle("deus_cloud:get_session", () => getDeusCloudSessionStatus());
   ipcMain.handle("deus_cloud:start_login", () => startDeusCloudLogin());
+  ipcMain.handle("deus_cloud:cancel_login", () => cancelDeusCloudLogin());
   ipcMain.handle("deus_cloud:sign_out", () => signOutDeusCloud());
   ipcMain.handle("deus_cloud:retry_provision", async () => {
     const result = await retryDeviceKeyProvisioning();

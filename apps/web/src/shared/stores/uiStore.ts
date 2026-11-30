@@ -22,6 +22,11 @@ export interface EnvironmentSetupRequest {
   organizationId: string | null;
 }
 
+export interface PendingCloneRequest {
+  url: string;
+  targetPath?: string;
+}
+
 interface UIState {
   /**
    * A workspace is only ever created from Home. Anything that wants one
@@ -50,9 +55,15 @@ interface UIState {
   /** MainLayout creates a workspace and sends the setup instructions as turn one. */
   pendingEnvSetup: EnvironmentSetupRequest | null;
 
+  /** MainLayout hands a requested repository clone to the shared sidebar clone flow. */
+  pendingClone: PendingCloneRequest | null;
+
   /** Leave whatever full page is open and hand Home what to start with. */
   requestNewWorkspace: (request?: NewWorkspaceRequest) => void;
   clearNewWorkspaceRequest: () => void;
+
+  requestClone: (request: PendingCloneRequest) => void;
+  clearCloneRequest: () => void;
 
   // Actions - Command palette
   openCommandPalette: () => void;
@@ -95,6 +106,7 @@ export const useUIStore = create<UIState>()(
       automationsFocusId: null,
       customizeOpen: false,
       pendingEnvSetup: null,
+      pendingClone: null,
 
       requestNewWorkspace: (request) =>
         set(
@@ -111,6 +123,10 @@ export const useUIStore = create<UIState>()(
 
       clearNewWorkspaceRequest: () =>
         set({ newWorkspaceRequest: null }, false, "ui/clearNewWorkspaceRequest"),
+
+      requestClone: (request) => set({ pendingClone: { ...request } }, false, "ui/requestClone"),
+
+      clearCloneRequest: () => set({ pendingClone: null }, false, "ui/clearCloneRequest"),
 
       // Command palette actions
       openCommandPalette: () => set({ commandPaletteOpen: true }, false, "ui/openCommandPalette"),
@@ -239,6 +255,8 @@ export const uiActions = {
   requestNewWorkspace: (request?: NewWorkspaceRequest) =>
     useUIStore.getState().requestNewWorkspace(request),
   clearNewWorkspaceRequest: () => useUIStore.getState().clearNewWorkspaceRequest(),
+  requestClone: (request: PendingCloneRequest) => useUIStore.getState().requestClone(request),
+  clearCloneRequest: () => useUIStore.getState().clearCloneRequest(),
   openSettings: () => useUIStore.getState().openSettings(),
   showAISettings: (scope: AISettingsScope) => useUIStore.getState().showAISettings(scope),
   openEnvironmentSettings: (repoId: string, location: "local" | "cloud") =>

@@ -291,6 +291,16 @@ export function MainLayout() {
     );
   }, [pendingEnvSetup, handleStartWorkspace]);
 
+  // Onboarding hands a requested repository clone to the shared sidebar clone flow.
+  const pendingClone = useUIStore((s) => s.pendingClone);
+  const cloneRepositoryRef = useRef(repoActions.handleCloneRepository);
+  cloneRepositoryRef.current = repoActions.handleCloneRepository;
+  useEffect(() => {
+    if (!pendingClone) return;
+    useUIStore.getState().clearCloneRequest();
+    void cloneRepositoryRef.current(pendingClone.url, pendingClone.targetPath ?? "");
+  }, [pendingClone]);
+
   // Derive repo name for GitHub picker modal from repoGroups
   const githubPickerRepoName = useMemo(() => {
     if (!githubPickerRepoId) return "";

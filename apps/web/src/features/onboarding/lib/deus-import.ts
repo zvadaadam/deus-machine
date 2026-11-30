@@ -1,16 +1,8 @@
-import { parseGitHubRepo } from "@shared/lib/github";
-
 export type CloneConflictKind = "already_cloned" | "non_git_target" | "other";
 
-export function isMatchingGitHubRepo(
-  originUrl: string | null | undefined,
-  expectedUrl: string
-): boolean {
-  if (!originUrl) return false;
-
-  const originRepo = parseGitHubRepo(originUrl);
-  const expectedRepo = parseGitHubRepo(expectedUrl);
-  return originRepo !== null && expectedRepo !== null && originRepo === expectedRepo;
+/** Abbreviate `/Users/<name>/...` or `/home/<name>/...` to `~/...` for scannable display. */
+export function formatProjectPath(fsPath: string): string {
+  return fsPath.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
 }
 
 export function classifyCloneConflict(message: string): CloneConflictKind {
