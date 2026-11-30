@@ -252,9 +252,25 @@ describe("Worker admission", () => {
     expect(forwarded).toHaveLength(0);
   });
 
-  it("serves no public machine status", async () => {
-    const { request } = await worker();
-    expect((await request(`/api/servers/${MACHINE}/status`)).status).toBe(404);
+  it("serves no public machine status and requires a client ticket for /status", async () => {
+    const { file, forwarded } = await worker();
+    const unauth = await file(`/api/servers/${MACHINE}/status`);
+    expect(unauth.status).toBe(401);
+    expect(forwarded).toHaveLength(0);
+
+    const wrongRole = await file(`/api/servers/${MACHINE}/status`, {
+      headers: { authorization: `Bearer ${await ticket({ role: "host" })}` },
+    });
+    expect(wrongRole.status).toBe(403);
+    expect(forwarded).toHaveLength(0);
+
+    const ok = await file(`/api/servers/${MACHINE}/status`, {
+      headers: { authorization: `Bearer ${await ticket({ role: "client", sub: "user_owner" })}` },
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("access-control-allow-origin")).toBe("*");
+    expect(forwarded).toHaveLength(1);
+    expect(new URL(forwarded[0].url).pathname).toBe("/status");
   });
 });
 
@@ -380,5 +396,82 @@ describe("Durable Object admission", () => {
         expect.objectContaining({ type: "pair_request", accountId: "user_owner" }),
       ])
     );
+  });
+
+  it("forwards account-mode authentication with deviceName and passes minted deviceToken back without storing it", async () => {
+    const tunnelWs = await registerServer(relay, state);
+    await admit("/connect");
+    const clientWs = accepted.at(-1)!;
+    const clientId = state.getTags(clientWs).find((tag) => tag !== "client")!;
+    await relay.webSocketMessage(
+      clientWs,
+      JSON.stringify({
+        type: "authenticate",
+        token: "",
+        mode: "account",
+        deviceName: "iPhone · Safari",
+      })
+    );
+
+    expect(getSentMessages(tunnelWs)).toContainEqual({
+      type: "client_connected",
+      clientId,
+      deviceToken: "",
+      accountId: "user_owner",
+      mode: "account",
+      deviceName: "iPhone · Safari",
+    });
+
+    await relay.webSocketMessage(
+      tunnelWs,
+      JSON.stringify({
+        type: "auth_response",
+        clientId,
+        allowed: true,
+        deviceToken: "auto-minted-grant",
+      })
+    );
+
+    expect(clientWs._sentMessages).toContainEqual({
+      type: "authenticated",
+      deviceToken: "auto-minted-grant",
+    });
+    expect(JSON.stringify([...state.storage._data.entries()])).not.toContain("auto-minted-grant");
+  });
+
+  it("answers /status with live online/offline tunnel state for the owning account only", async () => {
+    // Unclaimed machine reports offline cleanly without pinning owner.
+    const unclaimed = await admit("/status");
+    expect(unclaimed.status).toBe(200);
+    expect(await unclaimed.json()).toEqual({
+      online: false,
+      serverName: null,
+      disconnectedAt: null,
+    });
+    expect(state.storage._data.has("owner")).toBe(false);
+
+    // Once registered, reports online with serverName.
+    const tunnelWs = await registerServer(relay, state, { serverName: "Studio Mac" });
+    const online = await admit("/status");
+    expect(online.status).toBe(200);
+    expect(await online.json()).toEqual({
+      online: true,
+      serverName: "Studio Mac",
+      disconnectedAt: null,
+    });
+
+    // Wrong account is rejected with 403.
+    const foreign = await admit("/status", { accountId: "user_other" });
+    expect(foreign.status).toBe(403);
+
+    // After tunnel disconnect, reports offline with disconnectedAt.
+    await relay.webSocketClose(tunnelWs, 1006, "gone", false);
+    const offline = await admit("/status");
+    expect(offline.status).toBe(200);
+    expect(await offline.json()).toEqual({
+      online: false,
+      serverName: "Studio Mac",
+      disconnectedAt: expect.any(Number),
+    });
   });
 });

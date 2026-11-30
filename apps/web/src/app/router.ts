@@ -107,8 +107,8 @@ const settingsRoute = createRoute({
 // route: on a non-web-direct build these paths bounce to the relay flows.
 
 /** Redirect a product-root path to where this deployment actually serves the app. */
-function guardWebDirect(): void {
-  const mode = getDeploymentMode();
+function guardWebDirect(pathname?: string): void {
+  const mode = getDeploymentMode(pathname);
   if (mode === "web-direct") return;
   // web-dev serves the app under its synthetic server path.
   if (mode === "web-dev") {
@@ -126,14 +126,14 @@ const directLayoutRoute = createRoute({
 const directIndexRoute = createRoute({
   getParentRoute: () => directLayoutRoute,
   path: "/",
-  beforeLoad: guardWebDirect,
+  beforeLoad: ({ location }) => guardWebDirect(location.pathname),
   component: WorkspaceRoute,
 });
 
 const directWorkspaceRoute = createRoute({
   getParentRoute: () => directLayoutRoute,
   path: "/w/$workspaceId",
-  beforeLoad: guardWebDirect,
+  beforeLoad: ({ location }) => guardWebDirect(location.pathname),
   validateSearch: workspaceSearch,
   component: WorkspaceRoute,
 });
@@ -142,14 +142,15 @@ const directBoardRoute = createRoute({
   getParentRoute: () => directLayoutRoute,
   path: "/b/$boardId",
   validateSearch: boardSearch,
-  beforeLoad: ({ params, search }) => {
-    if (getDeploymentMode() === "web-dev")
+  beforeLoad: ({ params, search, location }) => {
+    const mode = getDeploymentMode(location.pathname);
+    if (mode === "web-dev")
       throw redirect({
         to: "/s/$serverId/b/$boardId",
         params: { serverId: "local", boardId: params.boardId },
         search,
       });
-    if (getDeploymentMode() === "web-direct") throw redirect({ to: "/connect" });
+    if (mode === "web-direct") throw redirect({ to: "/connect" });
   },
   component: WorkspaceRoute,
 });
@@ -157,7 +158,7 @@ const directBoardRoute = createRoute({
 const directSettingsRoute = createRoute({
   getParentRoute: () => directLayoutRoute,
   path: "/settings",
-  beforeLoad: guardWebDirect,
+  beforeLoad: ({ location }) => guardWebDirect(location.pathname),
   component: SettingsRoute,
 });
 
@@ -165,12 +166,12 @@ const directSettingsRoute = createRoute({
 // the landing until the `deus_user` marker cookie exists (set on first product
 // mount), so the landing's "Open App" links point here — any non-root path
 // reaches the app. In web-direct it normalizes to `/` client-side (no worker
-// round-trip); the signed-out boot gate has already redirected to login by now.
+// round-trip); when signed out, ServerLayout renders the branded WebSignInGate.
 const directLoginRoute = createRoute({
   getParentRoute: () => directLayoutRoute,
   path: "/login",
-  beforeLoad: () => {
-    guardWebDirect();
+  beforeLoad: ({ location }) => {
+    guardWebDirect(location.pathname);
     throw redirect({ to: "/" });
   },
 });

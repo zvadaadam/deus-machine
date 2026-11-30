@@ -15,7 +15,14 @@ export const RELAY_PROTOCOL = "deus.relay.v2";
 export type ServerFrame =
   | { type: "register"; serverName?: string; routeKey?: string }
   | { type: "data"; clientId: string; payload: string }
-  | { type: "auth_response"; clientId: string; allowed: boolean; reason?: string }
+  | {
+      type: "auth_response";
+      clientId: string;
+      allowed: boolean;
+      reason?: string;
+      /** Newly minted grant when the host auto-admitted a same-account browser. */
+      deviceToken?: string;
+    }
   // Binary file chunks are MAX_CHUNK_BYTES each, except for a shorter final chunk that completes Content-Length.
   | { type: "file_head"; streamId: number; status: number; headers: Record<string, string> }
   | { type: "file_end"; streamId: number; error?: string }
@@ -37,7 +44,14 @@ export type RelayFrame =
     }
   | { type: "file_credit"; streamId: number; bytes: number }
   | { type: "file_cancel"; streamId: number }
-  | { type: "client_connected"; clientId: string; deviceToken: string; accountId: string }
+  | {
+      type: "client_connected";
+      clientId: string;
+      deviceToken: string;
+      accountId: string;
+      mode?: "token" | "account";
+      deviceName?: string;
+    }
   | { type: "client_disconnected"; clientId: string }
   | { type: "data"; clientId: string; payload: string }
   | { type: "ping" }
@@ -50,7 +64,7 @@ export type RelayFrame =
 /** Control frames sent from relay to client (auth + lifecycle) */
 export type RelayClientFrame =
   | { type: "pong"; id: string }
-  | { type: "authenticated" }
+  | { type: "authenticated"; deviceToken?: string }
   | { type: "auth_failed"; message: string }
   | { type: "server_reconnecting"; serverName: string | null; serverDisconnectedAt: number }
   | { type: "error"; message: string };

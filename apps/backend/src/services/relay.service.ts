@@ -304,7 +304,8 @@ function dropClients(): void {
 function attachClient(
   clientId: string,
   deviceId: string | null,
-  admission: AssistantAdmission | null = null
+  admission: AssistantAdmission | null = null,
+  issuedDeviceToken?: string
 ): void {
   // Clean up existing connection (idempotent on tunnel reconnect)
   const existingConnId = clientToConn.get(clientId);
@@ -327,7 +328,12 @@ function attachClient(
     },
   };
   clientToConn.set(clientId, addConnection(virtualWs, deviceId, true, admission));
-  sendToRelay({ type: "auth_response", clientId, allowed: true });
+  sendToRelay({
+    type: "auth_response",
+    clientId,
+    allowed: true,
+    ...(issuedDeviceToken ? { deviceToken: issuedDeviceToken } : {}),
+  });
   invalidate(["relayStatus"]);
 }
 
@@ -398,11 +404,44 @@ function handleRelayFrame(frame: RelayFrame): void {
       console.log("[Relay] Registered with relay successfully");
     })
     .with({ type: "client_connected" }, (f) => {
-      if (isAssistantToken(f.deviceToken)) {
+      if (f.deviceToken && isAssistantToken(f.deviceToken)) {
         void admitAssistantClient(f);
         return;
       }
-      const device = validateDeviceToken(f.deviceToken);
+      // Same-account auto-grant applies ONLY on the relay path (where the relay
+      // verified the Deus Cloud ticket for this account + machine) and only when
+      // the user has not required a pairing code for new browsers.
+      if (!f.deviceToken && f.mode === "account") {
+        if (!machineId || f.accountId !== hostAccount) {
+          sendToRelay({
+            type: "auth_response",
+            clientId: f.clientId,
+            allowed: false,
+            reason: "This computer is signed in to another Deus account",
+          });
+          console.log(`[Relay] Client ${f.clientId} account auth rejected (account mismatch)`);
+          return;
+        }
+        if (getSetting("remote_require_approval") === true) {
+          sendToRelay({
+            type: "auth_response",
+            clientId: f.clientId,
+            allowed: false,
+            reason: "approval_required",
+          });
+          console.log(`[Relay] Client ${f.clientId} requires pairing code approval`);
+          return;
+        }
+        const name = f.deviceName?.trim().slice(0, 120) || "Web browser";
+        const { token, device } = createDeviceToken(name, null, "account-auto", {
+          accountId: f.accountId,
+          machineId,
+        });
+        attachClient(f.clientId, device.id, null, token);
+        console.log(`[Relay] Client ${f.clientId} auto-authenticated as "${device.name}"`);
+        return;
+      }
+      const device = f.deviceToken ? validateDeviceToken(f.deviceToken) : null;
       // A pairing works only for the account and machine it was made for, on this
       // account's tunnel: removing the computer from the account retires its grants.
       if (

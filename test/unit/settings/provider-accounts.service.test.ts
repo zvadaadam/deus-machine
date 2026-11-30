@@ -45,12 +45,16 @@ beforeEach(() => {
   storage.clear();
   storage.set("deus_cloud_session", "browser-workos-bearer");
   vi.stubGlobal("fetch", fetchMock);
-  vi.stubGlobal("sessionStorage", {
+  vi.stubGlobal("localStorage", {
     getItem: (key: string) => storage.get(key) ?? null,
     removeItem: (key: string) => storage.delete(key),
     setItem: (key: string, value: string) => storage.set(key, value),
   });
-  vi.stubGlobal("localStorage", { getItem: () => null });
+  vi.stubGlobal("sessionStorage", {
+    getItem: () => null,
+    removeItem: () => {},
+    setItem: () => {},
+  });
   vi.stubGlobal("window", {
     location: { pathname: "/settings", search: "", origin: "https://deusmachine.ai", href: "" },
   });
@@ -78,6 +82,28 @@ describe("provider account transport", () => {
     expect(fetchMock.mock.calls[0][1].headers.get("authorization")).toBe(
       "Bearer browser-workos-bearer"
     );
+    expect(state.getBaseURL).not.toHaveBeenCalled();
+  });
+
+  it("uses the browser's Deus Cloud session directly in relay mode without calling getBaseURL", async () => {
+    vi.stubGlobal("window", {
+      location: {
+        pathname: "/s/a1b2c3d4e5f60708/settings",
+        search: "",
+        origin: "https://deusmachine.ai",
+        href: "",
+      },
+    });
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({ accounts: [wireAccount], default_account_ids: { codex: account.id } })
+      )
+    );
+    expect(await listProviderAccounts()).toEqual({
+      accounts: [account],
+      defaultAccountIds: { codex: account.id },
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe("https://cloud.test/me/provider-accounts");
     expect(state.getBaseURL).not.toHaveBeenCalled();
   });
 

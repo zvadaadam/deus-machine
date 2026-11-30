@@ -7,6 +7,7 @@ import type {
   ProviderAccounts,
 } from "@shared/types/provider-account";
 import { getBaseURL } from "@/shared/config/api.config";
+import { isRelayMode } from "@/shared/config/backend.config";
 import { getStoredToken, needsRemoteAuth } from "@/features/auth/hooks/useAuth";
 import {
   handleWebCloudSessionExpired,
@@ -23,7 +24,7 @@ export interface ProviderAccountTransport {
 }
 
 export async function captureProviderAccountTransport(): Promise<ProviderAccountTransport> {
-  const direct = isCloudDirectWebMode();
+  const direct = isCloudDirectWebMode() || isRelayMode();
   if (direct) {
     const bearer = await readWebCloudSessionBearer();
     if (!bearer) throw new Error("Sign in to Deus Cloud to manage your provider accounts.");

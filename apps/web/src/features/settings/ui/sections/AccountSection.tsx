@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { native } from "@/platform";
 import { queryKeys } from "@/shared/api/queryKeys";
+import { isRelayMode } from "@/shared/config/backend.config";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { CloudComputeUsage } from "./CloudComputeUsage";
 
@@ -65,7 +66,7 @@ export function AccountSection() {
       <div>
         <h3 className="text-base font-semibold">Account</h3>
         <p className="text-muted-foreground mt-1 text-base">
-          {isCloudDirectWebMode()
+          {isCloudDirectWebMode() || isRelayMode()
             ? "Your Deus Cloud identity."
             : "Deus Cloud identity for this desktop app."}
         </p>

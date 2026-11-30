@@ -3,9 +3,12 @@ import { useState, useCallback, useRef, useMemo, useLayoutEffect } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/shared/api/queryKeys";
-import { ArrowUp, FolderGit2, FolderOpen, GitBranch } from "lucide-react";
+import { ArrowUp, ChevronRight, FolderGit2, FolderOpen, GitBranch, Monitor } from "lucide-react";
 import { capabilities } from "@/platform/capabilities";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
+import { useRemoteMachines } from "@/shared/hooks/useRemoteMachines";
+import { navigateWebPath } from "@/shared/lib/appHistory";
+import { formatTimeAgo } from "@/shared/lib/formatters";
 import { cn } from "@/shared/lib/utils";
 import { useHomeComposer } from "@/features/session/hooks/useSessionComposer";
 import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
@@ -686,17 +689,75 @@ function CloudSessionsHome({
   error: string | null;
 }) {
   const queryClient = useQueryClient();
+  const { machines } = useRemoteMachines();
+  const hasMachines = machines.length > 0;
   // A background refresh can fail while the sidebar still has sessions.
   const state = loading ? "loading" : hasSessions ? "sessions" : error ? "error" : "empty";
-  const [title, subtitle] = CLOUD_HOME_COPY[state];
+  const [defaultTitle, defaultSubtitle] = CLOUD_HOME_COPY[state];
+  const title = state === "empty" && hasMachines ? "Your computers & cloud" : defaultTitle;
+  const subtitle =
+    state === "empty" && hasMachines
+      ? "Connect directly to a computer running Deus, or start a cloud session from desktop."
+      : defaultSubtitle;
+
   return (
     <div className={HOME_PANE}>
       <h1 key={state} className={cn(HOME_HEADING, "mb-2")}>
         {title}
       </h1>
-      <p className="enter-step text-text-muted mb-8 w-full max-w-[560px] px-4 text-center text-sm [--enter-y:8px] [--step:1] sm:px-6">
+      <p className="enter-step text-text-muted mb-6 w-full max-w-[560px] px-4 text-center text-sm [--enter-y:8px] [--step:1] sm:px-6">
         {state === "error" && error ? error : subtitle}
       </p>
+
+      {hasMachines && (
+        <div className="enter-step mb-6 w-full max-w-[460px] px-4 [--enter-y:8px] [--step:2] sm:px-6">
+          <p className="text-text-muted mb-2.5 text-left text-xs font-medium tracking-wide uppercase">
+            Your computers
+          </p>
+          <div className="border-border-subtle bg-bg-elevated/60 divide-border-subtle/60 divide-y overflow-hidden rounded-xl border">
+            {machines.map((machine) => (
+              <button
+                key={machine.id}
+                type="button"
+                onClick={() => navigateWebPath(`/s/${encodeURIComponent(machine.id)}`)}
+                className="hover:bg-bg-raised/60 flex w-full items-center gap-3 px-4 py-3 text-left transition-colors"
+              >
+                <span className="bg-bg-muted relative flex size-8 shrink-0 items-center justify-center rounded-lg">
+                  <Monitor className="text-text-secondary size-4" />
+                  {machine.online !== null && (
+                    <span
+                      data-slot="home-machine-dot"
+                      data-online={machine.online ? "true" : "false"}
+                      className={cn(
+                        "ring-bg-elevated absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2",
+                        machine.online ? "bg-success" : "bg-text-muted/40"
+                      )}
+                    />
+                  )}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="text-text-primary block truncate text-sm font-medium">
+                    Connect to {machine.name}
+                  </span>
+                  <span className="text-text-muted block text-xs">
+                    {machine.online === true
+                      ? "Online"
+                      : machine.online === false
+                        ? machine.last_seen_at
+                          ? `Offline · Last seen ${formatTimeAgo(machine.last_seen_at)}`
+                          : "Offline"
+                        : machine.last_seen_at
+                          ? `Last seen ${formatTimeAgo(machine.last_seen_at)}`
+                          : "Ready to connect"}
+                  </span>
+                </span>
+                <ChevronRight className="text-text-muted size-4 shrink-0" />
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {state === "error" && (
         <button
           type="button"
@@ -706,15 +767,17 @@ function CloudSessionsHome({
           Try again
         </button>
       )}
-      {state === "empty" && (
-        <a
-          href={DESKTOP_DOWNLOAD_URL}
-          target="_blank"
-          rel="noreferrer"
-          className="enter-step control-interaction bg-button-primary text-button-primary-foreground hover:bg-button-primary/90 active:bg-button-primary/80 rounded-lg px-4 py-2 text-sm font-normal [--enter-time:var(--tempo-moderate)] [--enter-y:8px] [--step:2]"
-        >
-          Download Deus for macOS
-        </a>
+      {state === "empty" && !hasMachines && (
+        <div className="enter-step flex flex-wrap items-center justify-center gap-3 [--enter-time:var(--tempo-moderate)] [--enter-y:8px] [--step:2]">
+          <a
+            href={DESKTOP_DOWNLOAD_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="control-interaction bg-button-primary text-button-primary-foreground hover:bg-button-primary/90 active:bg-button-primary/80 rounded-lg px-4 py-2 text-sm font-normal"
+          >
+            Download Deus for macOS
+          </a>
+        </div>
       )}
     </div>
   );

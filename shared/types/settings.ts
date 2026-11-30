@@ -13,6 +13,8 @@ export const PublicSettings = z
     default_thinking_level: z.enum(["low", "medium", "high"]),
     continue_after_usage_limit: z.boolean(),
     remote_access_enabled: z.boolean(),
+    /** Require a one-time pairing code for new browsers even on the same Deus account. Off by default. */
+    remote_require_approval: z.boolean(),
     /** Keep the plugged-in computer awake for a connected device. On by default. */
     remote_keep_awake: z.boolean(),
     server_name: z.string(),

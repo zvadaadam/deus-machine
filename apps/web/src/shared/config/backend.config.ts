@@ -23,7 +23,7 @@ export type DeploymentMode =
   | "web-production";
 
 /** Detect the current deployment mode. */
-export function getDeploymentMode(): DeploymentMode {
+export function getDeploymentMode(pathname?: string): DeploymentMode {
   if (capabilities.ipcInvoke) return "electron";
   if (import.meta.env.VITE_BACKEND_PORT) return "web-dev";
 
@@ -31,11 +31,11 @@ export function getDeploymentMode(): DeploymentMode {
   // against agnt directly — no Mac backend, no relay. Entry-path-scoped: a
   // relay URL (/connect*, /s/*) on the same build keeps its relay mode (the
   // check lives inside isCloudDirectWebMode).
-  if (isCloudDirectWebMode()) return "web-direct";
+  if (isCloudDirectWebMode(pathname)) return "web-direct";
 
   // Standalone mode: served from a CLI server that proxies /api and /ws to backend.
   // Detected when there's no relay server ID in the URL (no /s/{id}/... path).
-  if (!getServerIdFromUrl()) return "web-standalone";
+  if (!getServerIdFromUrl(pathname)) return "web-standalone";
 
   return "web-production";
 }
@@ -99,9 +99,10 @@ export async function resolveBackendEndpoints(
 }
 
 /** Extract serverId from the current URL pathname (/s/{serverId}/...). */
-export function getServerIdFromUrl(): string | null {
-  if (typeof window === "undefined") return null;
-  const match = window.location.pathname.match(/^\/s\/([^/]+)/);
+export function getServerIdFromUrl(pathname?: string): string | null {
+  const path = pathname ?? (typeof window !== "undefined" ? window.location.pathname : "");
+  if (!path) return null;
+  const match = path.match(/^\/s\/([^/]+)/);
   if (!match) return null;
   try {
     return decodeURIComponent(match[1]);

@@ -10,7 +10,10 @@
  *   "relay"   — "Your computer isn't connected", no retry (relay handles it)
  */
 
+import { Cloud, Monitor } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { servesCloudAtRoot } from "@/shared/config/webDirectMode";
+import { navigateWebPath } from "@/shared/lib/appHistory";
 import { ConnectionIllustration } from "./ConnectionIllustration";
 
 interface ServerOfflinePageProps {
@@ -47,17 +50,31 @@ export function ServerOfflinePage({ onRetry, variant }: ServerOfflinePageProps) 
           {copy.body}
         </p>
 
-        {variant === "desktop" && (
+        {variant === "desktop" ? (
           <div className="enter-step [--step:3]">
             <Button variant="outline" size="sm" onClick={onRetry}>
               Try again
             </Button>
           </div>
+        ) : (
+          <div className="enter-step flex flex-wrap items-center justify-center gap-2 [--step:3]">
+            {servesCloudAtRoot() && (
+              <Button size="sm" onClick={() => navigateWebPath("/")}>
+                <Cloud className="mr-1.5 size-3.5" />
+                Deus Cloud
+              </Button>
+            )}
+            <Button variant="outline" size="sm" onClick={() => navigateWebPath("/connect")}>
+              <Monitor className="mr-1.5 size-3.5" />
+              Your computers
+            </Button>
+            <Button variant="ghost" size="sm" onClick={onRetry}>
+              Try again
+            </Button>
+          </div>
         )}
 
-        <div
-          className={`enter-step flex items-center gap-2 ${variant === "desktop" ? "[--step:4]" : "[--step:3]"}`}
-        >
+        <div className="enter-step flex items-center gap-2 [--step:4]">
           <WaitingDots />
           <span className="text-text-muted text-xs">Waiting for connection</span>
         </div>

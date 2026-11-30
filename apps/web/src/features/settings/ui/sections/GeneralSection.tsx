@@ -20,6 +20,7 @@ import { Separator } from "@/components/ui/separator";
 import { RotateCcw, Loader2, RefreshCw, CheckCircle2, AlertCircle, Download } from "lucide-react";
 import { useUIStore } from "@/shared/stores/uiStore";
 import { capabilities } from "@/platform";
+import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { releaseUrl, useUpdateContext } from "@/features/updates";
 import { CHAT_VIEWS, chatView } from "../../lib/chatView";
 import type { GeneralSectionProps } from "./types";
@@ -82,25 +83,29 @@ export function GeneralSection({ settings, saveSetting, theme, setTheme }: Gener
           </SelectContent>
         </Select>
       </Field>
-      <Separator />
-      <Field orientation="responsive">
-        <FieldContent>
-          <FieldLabel htmlFor="diff-view">Diff view mode</FieldLabel>
-          <FieldDescription>How file changes appear in the diff viewer.</FieldDescription>
-        </FieldContent>
-        <Select
-          value={settings.diff_view_mode ?? "unified"}
-          onValueChange={(value) => saveSetting("diff_view_mode", value)}
-        >
-          <SelectTrigger id="diff-view" className="min-w-36">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="unified">Unified</SelectItem>
-            <SelectItem value="split">Split</SelectItem>
-          </SelectContent>
-        </Select>
-      </Field>
+      {!isCloudDirectWebMode() && (
+        <>
+          <Separator />
+          <Field orientation="responsive">
+            <FieldContent>
+              <FieldLabel htmlFor="diff-view">Diff view mode</FieldLabel>
+              <FieldDescription>How file changes appear in the diff viewer.</FieldDescription>
+            </FieldContent>
+            <Select
+              value={settings.diff_view_mode ?? "unified"}
+              onValueChange={(value) => saveSetting("diff_view_mode", value)}
+            >
+              <SelectTrigger id="diff-view" className="min-w-36">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="unified">Unified</SelectItem>
+                <SelectItem value="split">Split</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+        </>
+      )}
       <Separator />
       <Field orientation="responsive">
         <FieldContent>

@@ -1,5 +1,6 @@
 import { toCamelCaseKeys } from "@deus-hq/api";
 import { getBaseURL } from "@/shared/config/api.config";
+import { isRelayMode } from "@/shared/config/backend.config";
 import { getStoredToken, needsRemoteAuth } from "@/features/auth/hooks/useAuth";
 import {
   handleWebCloudSessionExpired,
@@ -26,7 +27,7 @@ export async function requestCloudSettings<T>(
   paths: { cloud: string; desktop: string; service?: "platform" | "product" },
   init: RequestInit = {}
 ): Promise<T> {
-  const direct = isCloudDirectWebMode();
+  const direct = isCloudDirectWebMode() || isRelayMode();
   const bearer = direct
     ? await readWebCloudSessionBearer()
     : needsRemoteAuth()

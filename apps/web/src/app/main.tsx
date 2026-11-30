@@ -6,10 +6,7 @@ import { startAnalytics } from "@/platform/analytics";
 import App from "./App";
 import "../global.css";
 import { reportError } from "@/shared/utils/errorReporting";
-import {
-  captureCloudSessionFromFragment,
-  ensureWebCloudSession,
-} from "@/features/session/cloud/webCloudDirectConfig";
+import { captureCloudSessionFromFragment } from "@/features/session/cloud/webCloudDirectConfig";
 import { installCloudDataAdapter } from "@/features/session/cloud/cloudDataAdapter";
 import { isUnclaimedFileDrag } from "@/features/session/lib/imageAttachments";
 
@@ -35,13 +32,9 @@ if ((window as any).electronAPI) {
 // (electron/web-dev/relay never carry one).
 captureCloudSessionFromFragment();
 
-// Fully Mac-closed web: serve workspace/session reads from agnt (no Mac backend
-// to answer q:request). A no-op on every backed build.
+// Hosted web: register the cloud data adapter for `"web-direct"` whenever this
+// build serves Deus Cloud at `/`, so switching between Cloud and a Mac works in-memory.
 installCloudDataAdapter();
-
-// Fully Mac-closed web: with no deus_cloud_session in hand, go sign in (loop
-// guarded). A no-op on every backed build and once signed in.
-ensureWebCloudSession();
 
 // Window focus/blur tracking — toggles .window-inactive for vibrancy dimming
 window.addEventListener("focus", () =>

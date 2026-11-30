@@ -26,6 +26,7 @@ import {
   useAuth,
   useMachineMembership,
   PairGatePage,
+  WebSignInGate,
   RelaySignInPage,
   MachineUnavailablePage,
 } from "@/features/auth";
@@ -71,8 +72,10 @@ export function ServerLayout() {
   // layout commits, and hold data consumers until its cache belongs to that host.
   if (runtime.identity.host !== (relay ? serverId : mode)) return null;
 
-  // The relay serves a computer only to its own account.
-  if (auth.needsAccount) return <RelaySignInPage serverId={serverId} />;
+  // Hosted web (web-direct and relay) requires a signed-in Deus account.
+  if (auth.needsAccount) {
+    return relay ? <RelaySignInPage serverId={serverId} /> : <WebSignInGate />;
+  }
   if (auth.machineUnavailable) {
     return (
       <MachineUnavailablePage

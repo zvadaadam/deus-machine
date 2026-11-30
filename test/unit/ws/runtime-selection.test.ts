@@ -84,7 +84,7 @@ beforeEach(async () => {
       return cloud.answer(url);
     })
   );
-  sessionStorage.setItem("deus_cloud_session", session("user_a"));
+  localStorage.setItem("deus_cloud_session", session("user_a"));
   api = await import("@/platform/ws/query-protocol-client");
   auth = await import("@/platform/ws/device-auth");
   access = await import("@/platform/ws/relay-access");
@@ -141,13 +141,13 @@ describe("selected runtime and device grants", () => {
     auth.storeToken("token-B", "Tablet", "B");
     expect(localStorage.getItem("deus_device_token:user_a:A")).toBe("token-A");
 
-    sessionStorage.setItem("deus_cloud_session", session("user_b"));
+    localStorage.setItem("deus_cloud_session", session("user_b"));
     expect(auth.getStoredToken("A")).toBeNull();
-    sessionStorage.removeItem("deus_cloud_session");
+    localStorage.removeItem("deus_cloud_session");
     expect(auth.getStoredToken("A")).toBeNull();
     expect(() => auth.storeToken("x", "Phone", "A")).toThrow("Sign in");
 
-    sessionStorage.setItem("deus_cloud_session", session("user_a"));
+    localStorage.setItem("deus_cloud_session", session("user_a"));
     expect(auth.getStoredToken("A")).toBe("token-A");
     auth.signOut("A");
     expect(auth.getStoredToken("A")).toBeNull();
@@ -242,7 +242,7 @@ describe("selected runtime and device grants", () => {
     const a = api.selectRuntime("A");
     await online(a);
     expect(a.identity.account).toBe("user_a");
-    sessionStorage.setItem("deus_cloud_session", session("user_b"));
+    localStorage.setItem("deus_cloud_session", session("user_b"));
     auth.notifyAuthChange();
     const b = api.getRuntimeClient();
     expect(b).not.toBe(a);
@@ -285,7 +285,7 @@ describe("selected runtime and device grants", () => {
     cloud.answer = () => Response.json({ error: "UNAUTHORIZED" }, { status: 401 });
     const a = api.selectRuntime("A");
     await expect(a.connect()).rejects.toThrow();
-    expect(sessionStorage.getItem("deus_cloud_session")).toBeNull();
+    expect(localStorage.getItem("deus_cloud_session")).toBeNull();
     expect(api.getRuntimeClient()).not.toBe(a);
     expect(api.getRuntimeClient().identity.account).toBe("signed-out");
     expect(cloud.calls).toHaveLength(1);
@@ -338,14 +338,14 @@ describe("selected runtime and device grants", () => {
 
   it("replaces a direct account's cache on bearer change and keeps its adapter out of relay mode", async () => {
     config.mode = "web-direct";
-    sessionStorage.setItem("deus_cloud_session", "account-A");
+    localStorage.setItem("deus_cloud_session", "account-A");
     const adapter = vi.fn(async () => "account data");
-    api.setQueryRequestInterceptor(adapter);
+    api.setQueryRequestInterceptor(adapter, "web-direct");
     const a = api.getRuntimeClient();
     await a.connect();
     expect(await a.sendRequest("workspaces")).toBe("account data");
     a.queryClient.setQueryData(["workspaces"], "A private data");
-    sessionStorage.setItem("deus_cloud_session", "account-B");
+    localStorage.setItem("deus_cloud_session", "account-B");
     auth.notifyAuthChange();
     const b = api.getRuntimeClient();
     expect(b).not.toBe(a);
@@ -353,7 +353,7 @@ describe("selected runtime and device grants", () => {
     expect(b.queryClient.getQueryData(["workspaces"])).toBeUndefined();
     expect(await b.sendRequest("workspaces")).toBe("account data");
     config.mode = "web-production";
-    sessionStorage.setItem("deus_cloud_session", session("user_a"));
+    localStorage.setItem("deus_cloud_session", session("user_a"));
     auth.storeToken("token-A", undefined, "A");
     const relay = api.selectRuntime("A");
     await online(relay);
@@ -363,5 +363,40 @@ describe("selected runtime and device grants", () => {
     socket.message({ type: "q:response", id: request.id, data: "relay data" });
     expect(await read).toBe("relay data");
     expect(adapter).toHaveBeenCalledTimes(2);
+    // Switching back from relay to web-direct restores the web-direct adapter without reload.
+    config.mode = "web-direct";
+    const back = api.selectRuntime();
+    await back.connect();
+    expect(await back.sendRequest("workspaces")).toBe("account data");
+    expect(adapter).toHaveBeenCalledTimes(3);
+  });
+
+  it("auto-connects same-account relay browsers without a code and caches the minted token", async () => {
+    const client = api.selectRuntime("A");
+    const connected = client.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = Socket.all.at(-1)!;
+    socket.open();
+    expect(socket.sent).toContainEqual(
+      expect.objectContaining({ type: "authenticate", token: "", mode: "account" })
+    );
+    socket.message({ type: "authenticated", deviceToken: "minted-grant-1" });
+    await connected;
+    // Live socket stays active (not disposed by storing the minted grant).
+    expect(api.getRuntimeClient()).toBe(client);
+    expect(client.isConnected()).toBe(true);
+    expect(auth.getStoredToken("A")).toBe("minted-grant-1");
+  });
+
+  it("marks approvalRequired on auth_failed so the UI falls back to PairGatePage", async () => {
+    const client = api.selectRuntime("A");
+    const connecting = client.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = Socket.all.at(-1)!;
+    socket.open();
+    socket.message({ type: "auth_failed", message: "approval_required" });
+    await expect(connecting).rejects.toThrow();
+    expect(access.isApprovalRequired("user_a", "A")).toBe(true);
+    expect(client.getState()).toBe("revoked");
   });
 });

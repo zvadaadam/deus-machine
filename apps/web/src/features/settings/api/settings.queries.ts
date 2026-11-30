@@ -24,6 +24,7 @@ import { track } from "@/platform/analytics";
 import { reconcileAgentInstalls, reportInstallProgress } from "../lib/local-agent-installs";
 import { DEFAULT_THINKING_LEVEL } from "@shared/models";
 import { readThinkingLevel, type ThinkingLevel } from "@shared/protocol";
+import { writeWebDirectChatView, type ChatView } from "../lib/chatView";
 
 export function useSettings() {
   useQuerySubscription(api.settings, {
@@ -131,11 +132,21 @@ export function useAgentAuthEvents(): void {
 type SettingWrite = InputOf<typeof api.saveSetting> & { key: keyof Settings };
 
 export function useUpdateSettings() {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationKey: [api.saveSetting.name],
     mutationFn: async (setting: SettingWrite) => {
-      await call(api.saveSetting, setting);
       const { key, value } = setting;
+      if (isCloudDirectWebMode() && key === "chat_view") {
+        const view: ChatView = value === "full" ? "full" : "bubbles";
+        writeWebDirectChatView(view);
+        queryClient.setQueryData<Settings>(queryKeys.settings.all, (prev) => ({
+          ...prev,
+          chat_view: view,
+        }));
+      } else {
+        await call(api.saveSetting, setting);
+      }
       track("setting_changed", {
         key,
         value: key === "chat_view" || key === "diff_view_mode" ? String(value) : undefined,

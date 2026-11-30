@@ -16,8 +16,12 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { AnimatePresence, m } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Check } from "lucide-react";
+import { Check, Cloud, LogOut, Monitor } from "lucide-react";
 import { isRelayMode, RELAY_BASE_URL, getServerIdFromUrl } from "@/shared/config/backend.config";
+import { servesCloudAtRoot } from "@/shared/config/webDirectMode";
+import { navigateWebPath } from "@/shared/lib/appHistory";
+import { beginWebCloudLogin } from "@/features/session/cloud/webCloudDirectConfig";
+import { native } from "@/platform";
 import {
   machineFingerprint,
   type RelayAccount,
@@ -264,6 +268,40 @@ function ManualEntryView({
           )}
         </Button>
       </form>
+
+      {isRelayMode() && (
+        <div className="enter-step flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-1 [--step:4]">
+          <button
+            type="button"
+            onClick={() => navigateWebPath("/connect")}
+            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs transition-colors"
+          >
+            <Monitor className="size-3.5" />
+            Your computers
+          </button>
+          {servesCloudAtRoot() && (
+            <button
+              type="button"
+              onClick={() => navigateWebPath("/")}
+              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs transition-colors"
+            >
+              <Cloud className="size-3.5" />
+              Deus Cloud
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={async () => {
+              await native.deusCloud.signOut();
+              beginWebCloudLogin(`${window.location.pathname}${window.location.search}`);
+            }}
+            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs transition-colors"
+          >
+            <LogOut className="size-3.5" />
+            Switch account
+          </button>
+        </div>
+      )}
     </m.div>
   );
 }

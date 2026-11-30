@@ -82,6 +82,9 @@ export class RelayDO extends DurableObject {
       }
       return fileNotFound("no matching host");
     }
+    if (url.pathname === "/status") {
+      return this.handleStatus(request);
+    }
     const handler = (
       {
         "/tunnel": this.handleTunnel,
@@ -133,6 +136,37 @@ export class RelayDO extends DurableObject {
     // The alarm chain sweeps consumed tickets; start one if nothing else will.
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(forgetAt);
     return null;
+  }
+
+  /** Lightweight authenticated probe: reports live tunnel status without opening a WebSocket. */
+  private async handleStatus(request: Request): Promise<Response> {
+    const admission = this.readAdmission(request);
+    if (!admission || admission.role !== "client") {
+      return Response.json({ error: "Account ticket required" }, { status: 401 });
+    }
+    const owner = await this.ctx.storage.get<string>("owner");
+    if (owner && owner !== admission.accountId) {
+      return Response.json({ error: "This computer belongs to another account" }, { status: 403 });
+    }
+    const ticketKey = `ticket:${admission.ticketId}`;
+    if ((await this.ctx.storage.get<number>(ticketKey)) !== undefined) {
+      return Response.json({ error: "Ticket already used" }, { status: 401 });
+    }
+    const forgetAt = admission.expiresAt + TICKET_RETENTION_MS;
+    await this.ctx.storage.put(ticketKey, forgetAt);
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(forgetAt);
+
+    if (!owner) {
+      return Response.json({ online: false, serverName: null, disconnectedAt: null });
+    }
+    const tunnel = this.getTunnel();
+    const isRegistered = await this.ctx.storage.get<boolean>("tunnelRegistered");
+    const online = Boolean(tunnel && isRegistered);
+    const serverName = (await this.ctx.storage.get<string>("serverName")) ?? null;
+    const disconnectedAt = online
+      ? null
+      : ((await this.ctx.storage.get<number>("serverDisconnectedAt")) ?? null);
+    return Response.json({ online, serverName, disconnectedAt });
   }
 
   // ---- Server Tunnel ----
@@ -391,7 +425,12 @@ export class RelayDO extends DurableObject {
       case "auth_response": {
         // Only registered tunnels may send auth_response
         if (!isRegistered) break;
-        await this.handleAuthResponse(frame.clientId, frame.allowed, frame.reason);
+        await this.handleAuthResponse(
+          frame.clientId,
+          frame.allowed,
+          frame.reason,
+          frame.deviceToken
+        );
         break;
       }
       case "pair_response": {
@@ -475,21 +514,25 @@ export class RelayDO extends DurableObject {
   private async handleAuthResponse(
     clientId: string,
     allowed: boolean,
-    reason?: string
+    reason?: string,
+    deviceToken?: string
   ): Promise<void> {
     await this.ctx.storage.delete(`pending:${clientId}`);
 
     if (allowed) {
-      this.activateClient(clientId);
+      this.activateClient(clientId, deviceToken);
     } else {
       this.rejectClient(clientId, reason || "Authentication denied");
     }
   }
 
-  private activateClient(clientId: string): void {
+  private activateClient(clientId: string, deviceToken?: string): void {
     const ws = this.findClientWs(clientId);
     if (ws) {
-      this.safeSend(ws, { type: "authenticated" });
+      this.safeSend(ws, {
+        type: "authenticated",
+        ...(deviceToken ? { deviceToken } : {}),
+      });
     }
   }
 
@@ -545,6 +588,8 @@ export class RelayDO extends DurableObject {
             clientId,
             deviceToken: authResult.data.token,
             accountId,
+            ...(authResult.data.mode ? { mode: authResult.data.mode } : {}),
+            ...(authResult.data.deviceName ? { deviceName: authResult.data.deviceName } : {}),
           });
         }
       } else {

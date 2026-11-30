@@ -9,11 +9,20 @@ import {
   resolveBackendEndpoints,
 } from "@/shared/config/backend.config";
 import { queryClient, setActiveQueryClient } from "@/shared/api/queryClient";
-import { CLOUD_SESSION_KEY, cloudSessionClaims, readRelayAccount } from "./cloud-session";
-import { getStoredToken, onDeviceAuthChange, signOut, needsRemoteAuth } from "./device-auth";
+import { cloudSessionClaims, readCloudSessionBearer, readRelayAccount } from "./cloud-session";
+import {
+  getStoredToken,
+  onDeviceAuthChange,
+  signOut,
+  storeToken,
+  needsRemoteAuth,
+} from "./device-auth";
+import { describeDevice } from "@/features/auth/lib/device-name";
 import {
   expireRelayAccount,
   fetchRelayTicket,
+  isApprovalRequired,
+  markApprovalRequired,
   markMachineUnavailable,
   relayProtocols,
   RelayTicketError,
@@ -50,11 +59,14 @@ let toolAdapter: ToolResponseInterceptor | null = null;
 let stopAuthListener: (() => void) | undefined;
 
 function cloudCredential(): string | null {
-  try {
-    return sessionStorage.getItem(CLOUD_SESSION_KEY);
-  } catch {
-    return null;
-  }
+  return readCloudSessionBearer();
+}
+
+function browserDeviceName(): string {
+  if (typeof navigator === "undefined") return "Web browser";
+  return describeDevice(navigator.userAgent ?? "", {
+    touch: (navigator.maxTouchPoints ?? 0) > 1,
+  });
 }
 
 export function selectRuntime(serverId?: string): RuntimeClient {
@@ -84,6 +96,8 @@ export function selectRuntime(serverId?: string): RuntimeClient {
   const firstCache = active ? undefined : queryClient;
   active?.dispose();
   selected = { host, mode, token, account };
+  let currentToken = token;
+  const deviceName = relay ? browserDeviceName() : undefined;
   const client = new RuntimeClient(
     { host, account: account ?? "signed-out", grant: `grant-${++nextGrant}` },
     {
@@ -113,13 +127,46 @@ export function selectRuntime(serverId?: string): RuntimeClient {
       },
       authenticate: deviceAuth
         ? () => {
-            if (!token) throw new Error("Device authorization required");
-            return { type: relay ? "authenticate" : "initialize", token };
+            if (currentToken) {
+              return { type: relay ? "authenticate" : "initialize", token: currentToken };
+            }
+            if (relay && relayAccount && !isApprovalRequired(relayAccount.accountId, host)) {
+              return {
+                type: "authenticate",
+                token: "",
+                mode: "account",
+                deviceName,
+              };
+            }
+            throw new Error("Device authorization required");
           }
         : undefined,
+      onAuthenticated:
+        relay && relayAccount
+          ? (frame) => {
+              const minted = typeof frame.deviceToken === "string" ? frame.deviceToken : null;
+              if (!minted || active !== client) return;
+              currentToken = minted;
+              // Update `selected.token` BEFORE storing so the auth-change listener
+              // sees the active runtime already matches and keeps the live socket open.
+              if (selected && selected.host === host && selected.account === account) {
+                selected = { ...selected, token: minted };
+              }
+              try {
+                storeToken(minted, deviceName, grantHost, relayAccount.accountId);
+              } catch {
+                /* localStorage unavailable — live socket remains authenticated */
+              }
+            }
+          : undefined,
       onAuthFailure: deviceAuth
         ? () => {
-            if (active === client) signOut(grantHost, relay ? account : undefined);
+            if (active === client) {
+              if (relay && relayAccount) {
+                markApprovalRequired(relayAccount.accountId, host);
+              }
+              signOut(grantHost, relay ? account : undefined);
+            }
           }
         : undefined,
       request: requestAdapter?.mode === mode ? requestAdapter.request : undefined,
@@ -201,9 +248,13 @@ export function onConnectionChange(callback: (connected: boolean) => void): () =
     connectionListeners.delete(callback);
   };
 }
-export function setQueryRequestInterceptor(request: QueryRequestInterceptor | null): void {
-  requestAdapter = request ? { mode: getDeploymentMode(), request } : null;
-  getRuntimeClient().setQueryRequestInterceptor(request);
+export function setQueryRequestInterceptor(
+  request: QueryRequestInterceptor | null,
+  mode: string = getDeploymentMode()
+): void {
+  requestAdapter = request ? { mode, request } : null;
+  const activeMode = getDeploymentMode();
+  getRuntimeClient().setQueryRequestInterceptor(request && activeMode === mode ? request : null);
 }
 export function setToolResponseInterceptor(response: ToolResponseInterceptor | null): void {
   toolAdapter = response;
