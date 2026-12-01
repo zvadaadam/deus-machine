@@ -112,10 +112,9 @@ it.each([
     paused: null,
     items: [{ id: "head", text: "Change direction", images: 2, state }, waiting],
   });
-  expect(subscribe).toHaveBeenCalledExactlyOnceWith(api.queuedMessages, {
-    queryKey,
-    params: { sessionId },
-  });
+  expect(subscribe.mock.calls.filter(([op]) => op === api.queuedMessages)).toEqual([
+    [api.queuedMessages, { queryKey, params: { sessionId } }],
+  ]);
   expect(html).toContain('aria-label="Queued messages"');
   expect(html).not.toContain(">Queued<");
   expect(html).toMatch(
@@ -440,12 +439,17 @@ it("shows the person's words for what Deus writes between a chat and a bot, neve
     state,
     origin,
   });
+  // Deus's words only where they can be Deus's: answers from a bot's chat, an ask in one.
+  const chat = (id: string, botId: string | null) =>
+    client.setQueryData(queryKeys.sessions.detail(id), { id, bot_id: botId });
 
   // While it is sent, the answers message is no row at all: no flash, and nothing moves.
   const sending = render({ paused: null, items: [row(answers, "sending")] });
   expect(sending).not.toContain("Deus:");
   expect(sending).not.toContain("data-queued-row");
 
+  chat("other", "reviewer");
+  chat(sessionId, "tester");
   button.mockClear();
   const waiting = render({ paused: null, items: [row(answers, "waiting"), row(ask, "waiting")] });
   expect(waiting).not.toContain("Deus:");
@@ -455,6 +459,16 @@ it("shows the person's words for what Deus writes between a chat and a bot, neve
   const labels = button.mock.calls.map(([props]) => props["aria-label"]);
   expect(labels.filter((label) => label === "Remove queued message")).toHaveLength(2);
   expect(labels).not.toContain("Edit queued message");
+
+  // From an ordinary chat, into an ordinary chat: the agent's own text, with its Edit.
+  chat("other", null);
+  chat(sessionId, null);
+  button.mockClear();
+  const plain = render({ paused: null, items: [row(answers, "waiting"), row(ask, "waiting")] });
+  expect(plain).toContain("Deus:");
+  expect(plain).not.toContain("Answers from the bots you asked");
+  expect(plain).toContain("the agent of the chat");
+  expect(button.mock.calls.map(([props]) => props["aria-label"])).toContain("Edit queued message");
 
   // Anyone else's message keeps its own words and its Edit.
   button.mockClear();

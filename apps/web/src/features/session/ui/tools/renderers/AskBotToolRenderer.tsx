@@ -24,9 +24,13 @@ export function AskBotToolRenderer({ toolUse, toolResult, isLoading }: ToolRende
       toolResult={toolResult}
       isLoading={isLoading}
       showContentOnError
-      // Closed, the question on one line; open, the whole question once, below.
+      // Closed, the question on one line, or a refusal's first sentence; open, either once, below.
       renderSummary={({ expanded }) =>
-        expanded ? undefined : <span className="text-muted-foreground">{message}</span>
+        expanded ? undefined : (
+          <span className="text-muted-foreground">
+            {toolResult?.is_error ? firstSentence(extractText(toolResult.content)) : message}
+          </span>
+        )
       }
       renderContent={({ toolResult: result }) => (
         <p className="text-muted-foreground px-2 pb-1 text-sm whitespace-pre-wrap">

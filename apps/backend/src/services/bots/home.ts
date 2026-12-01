@@ -12,7 +12,7 @@ import { invalidate } from "../query-engine";
 import { unarchiveWorkspace } from "../workspace-archive.service";
 import { insertHomeWorkspace } from "../workspace-lifecycle";
 import { botChatIn } from "./seats";
-import { botFolder, botsEnabled, botsFolder, listBots, memoryFolder } from "./store";
+import { botFolder, botsEnabled, botsFolder, listBots, memoryFolder, modelMissing } from "./store";
 
 // Commits are Deus's: never the person's identity, signing or hooks (global, template or the
 // repository's own). A large file a bot writes is committed like any other; nothing limits it.
@@ -46,6 +46,8 @@ export async function openHome(slug: string) {
     throw new ConflictError("Bots is off. Turn it on in Settings → Experimental.");
   const bot = listBots().find((each) => each.slug === slug);
   if (!bot) throw new NotFoundError("There is no such bot.");
+  const missing = modelMissing(bot);
+  if (missing) throw new ConflictError(missing);
   let found = homeOf(slug);
   if (found?.state === "archived") await unarchiveWorkspace(found.id);
   if (!found) await initRepository(slug, bot.name);
@@ -94,11 +96,21 @@ export function initRepository(slug: string, name: string) {
 async function makeRepository(slug: string, name: string) {
   const cwd = botFolder(slug);
   fs.mkdirSync(memoryFolder(slug), { recursive: true });
-  if (fs.existsSync(path.join(cwd, ".git"))) return;
+  // A first commit cut short (git init done, add or commit failed) is finished, never skipped.
+  if (await born(cwd)) return;
   fs.writeFileSync(path.join(memoryFolder(slug), ".gitkeep"), "");
-  await runGit(["init", "-b", "main"], { cwd });
+  if (!fs.existsSync(path.join(cwd, ".git"))) await runGit(["init", "-b", "main"], { cwd });
   await commit(cwd, `${name} created`);
 }
+
+/** Whether the folder is a repository with its first commit. */
+const born = (cwd: string) =>
+  fs.existsSync(path.join(cwd, ".git"))
+    ? runGit(["rev-parse", "-q", "--verify", "HEAD"], { cwd }).then(
+        () => true,
+        () => false
+      )
+    : Promise.resolve(false);
 
 /** One commit of everything in the folder, when anything changed. */
 async function commit(cwd: string, message: string) {
@@ -132,14 +144,16 @@ export const homeWatch: TurnWatch = {
       .get(sessionId);
     if (!chat) return;
     const cwd = botFolder(chat.slug);
-    if (!fs.existsSync(path.join(cwd, ".git"))) return;
     const name = listBots().find((bot) => bot.slug === chat.slug)?.name ?? chat.slug;
     const message =
       chat.kind === "home"
         ? `${name} at home`
         : `${name} in ${getWorkspaceDisplayName({ title: chat.title, slug: chat.ws, git_branch: chat.git_branch })}`;
+    // Only into a repository with its first commit, which takes the bot as it was made.
     const next = (chains.get(chat.slug) ?? Promise.resolve())
-      .then(() => commit(cwd, message))
+      .then(async () => {
+        if (await born(cwd)) await commit(cwd, message);
+      })
       .catch((error: unknown) => console.warn(`[Bots] Could not commit ${chat.slug}:`, error));
     chains.set(chat.slug, next);
   },

@@ -25,18 +25,23 @@ export function useBots() {
   return enabled ? (data ?? NONE) : NONE;
 }
 
-/** Whether a chat can ask bots, and its asks; followed only while `enabled`. Undefined until read. */
+/**
+ * Whether a chat can ask bots, and its asks; read only while `enabled`, nothing otherwise (a
+ * cached read included). Undefined until read, null when the read failed.
+ */
 export function useChatBots(sessionId: string, enabled: boolean) {
   const queryKey = queryKeys.sessions.chatBots(sessionId);
   const params = { sessionId };
   useQuerySubscription(api.chatBots, { queryKey, params, enabled });
-  return useQuery({
+  const { data, isError } = useQuery({
     queryKey,
     queryFn: () => call(api.chatBots, params),
     enabled,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
-  }).data;
+  });
+  if (!enabled) return undefined;
+  return data ?? (isError ? null : undefined);
 }
 
 /** A chat's asks by one of their turns: the turn that asked, or the one that carried the answers. */

@@ -22,7 +22,7 @@ import { call } from "@/platform/ws";
 import { useReorderSensors } from "@/shared/hooks/useReorderSensors";
 import { tempo } from "@/shared/lib/tempo";
 import { cn } from "@/shared/lib/utils";
-import { useQueuedMessages } from "../api/session.queries";
+import { useQueuedMessages, useSession } from "../api/session.queries";
 import { hasLimitReset } from "../lib/queuedMessages";
 import { limitTime } from "@/shared/lib/formatters";
 import { QueueTray } from "./ComposerTray";
@@ -93,7 +93,13 @@ function QueuedRow({
 }) {
   const waiting = state === "waiting";
   // Deus's own text between a chat and a bot: shown in the person's words, and not theirs to edit.
-  const deus = origin?.kind === "session" ? queuedWords(text) : undefined;
+  // The sending chat as its "Sent from" chip reads it (one cached read), and this chat.
+  const from = useSession(origin?.kind === "session" ? origin.sessionId : null).data;
+  const here = useSession(sessionId).data;
+  const deus =
+    origin?.kind === "session"
+      ? queuedWords(text, { fromBot: !!from?.bot_id, inBot: !!here?.bot_id })
+      : undefined;
   const words = deus ?? text;
   const present = useIsPresent();
   const sortable = waiting && present;

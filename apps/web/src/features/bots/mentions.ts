@@ -8,7 +8,11 @@ const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const mentionPattern = (bots: readonly Pick<Bot, "name">[]) =>
   bots.length
     ? new RegExp(
-        `(^|\\s)@(${bots.map((bot) => escape(bot.name)).join("|")})(?=$|[\\s.,;:!?)])`,
+        // Longest first, so "@Reviewer Pro" is Reviewer Pro, never Reviewer and " Pro".
+        `(^|\\s)@(${bots
+          .map((bot) => escape(bot.name))
+          .sort((a, b) => b.length - a.length)
+          .join("|")})(?=$|[\\s.,;:!?)])`,
         "gi"
       )
     : undefined;

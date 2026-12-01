@@ -425,6 +425,8 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
 
   const handleTabAdd = useCallback(
     async (initialModel?: string, thinkingLevel?: ThinkingLevel) => {
+      // A bot's home is one conversation (the backend refuses a second chat): Cmd+T does nothing.
+      if (workspaceSessions?.[0]?.workspace_kind === "home") return;
       // Web-direct has no session-create path yet (the mutate lane needs the
       // Mac backend; agnt-side creation is a follow-up) — every entry point
       // funnels through here (+ button, Cmd+T, open-in-new-tab), so one guard
@@ -461,7 +463,7 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
         toast.error(getErrorMessage(error));
       }
     },
-    [workspaceId, createSessionMutation, cache]
+    [workspaceId, workspaceSessions, createSessionMutation, cache]
   );
 
   const handleTabRestore = useCallback(

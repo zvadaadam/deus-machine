@@ -73,6 +73,17 @@ export const ANSWERS_HEADER =
 export const isBotAnswers = (text: string) =>
   text === ANSWERS_HEADER || text.startsWith(`${ANSWERS_HEADER}\n`);
 
-/** What the person reads of either text in one line: the question, or that answers wait; undefined for any other text. */
-export const queuedWords = (text: string): string | undefined =>
-  isBotAnswers(text) ? "Answers from the bots you asked" : readAsk(text)?.question;
+/**
+ * What the person reads of either text in one line, only where it can be Deus's: that answers
+ * wait, in a row sent from a bot's chat; the question, in a bot's own chat (no other chat can
+ * message it). Undefined for any other text.
+ */
+export const queuedWords = (
+  text: string,
+  where: { fromBot: boolean; inBot: boolean }
+): string | undefined =>
+  where.fromBot && isBotAnswers(text)
+    ? "Answers from the bots you asked"
+    : where.inBot
+      ? readAsk(text)?.question
+      : undefined;

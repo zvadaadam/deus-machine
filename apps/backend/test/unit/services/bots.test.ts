@@ -358,6 +358,88 @@ describe("asking bots", () => {
     expect(botAsks(ASKER)).toEqual([]);
   });
 
+  it("drops a hidden asker's queued asks from their seat, so no one's ask runs unread", async () => {
+    await ask("Reviewer");
+    await ask("Reviewer", { from: "other" });
+    const seat = seatOf("reviewer");
+    const [theirs] = botAsks("other");
+    expect(queuedMessages(seat).items.map((item) => item.id)).toEqual([theirs!.turnId]);
+    db.exec("UPDATE sessions SET is_hidden = 1 WHERE id = 'other'");
+    invalidate(["sessions"]);
+    await settle();
+    answer(seat, await seatTurn("reviewer"), "Fine.");
+    await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
+    await settle();
+    expect(botAsks("other")).toEqual([]);
+    expect(queuedMessages(seat).items).toEqual([]);
+    expect(startsOf(seat)).toHaveLength(1);
+  });
+
+  it("leaves the answers to a turn the person starts during the delivery, then delivers in its mode", async () => {
+    await ask("Reviewer");
+    const host = operatorHost();
+    const list = host.list.bind(host);
+    let started = false;
+    vi.spyOn(host, "list").mockImplementation(async (...args) => {
+      const listed = await list(...args);
+      if (!started && asks()[0]?.[1] === "answered") {
+        started = true;
+        await run(sessionsApi.sendMessage, {
+          sessionId: ASKER,
+          content: "Plan it first.",
+          agentHarness: "codex-app-server",
+          model: "m",
+          permissionMode: "plan",
+          turnId: "own",
+        });
+      }
+      return listed;
+    });
+    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    await vi.waitFor(() => expect(started).toBe(true));
+    await settle();
+    expect(startsOf(ASKER)).toHaveLength(1);
+    expect(queuedMessages(ASKER).items).toEqual([]);
+    emit(ASKER, { type: "turn.started", sessionId: ASKER, turnId: "own", timestamp: seq });
+    emit(ASKER, {
+      type: "turn.ended",
+      sessionId: ASKER,
+      turnId: "own",
+      stopReason: "end_turn",
+      timestamp: seq,
+      execution: { harness: "codex-app-server", model: "m", permissionMode: "plan" },
+    } as LifecycleEvent);
+    await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(2));
+    expect(String(startsOf(ASKER)[1]!.input).split("\n")[1]).toBe('"Reviewer" answered.');
+    expect(startsOf(ASKER)[1]!.config.permissionMode).toBe("plan");
+  });
+
+  it("reads a queued ask's newest retry", () => {
+    seatRow("s-reviewer", "reviewer");
+    askRow("s-reviewer", "asked");
+    db.exec(`
+      INSERT INTO turns (session_id, turn_id, started_at, ended_at, outcome, requested_turn_id)
+        VALUES ('s-reviewer', 'retry-1', 1, 2, '{"stopReason":"error","error":{"category":"internal","message":"Old."}}', 'asked');
+      INSERT INTO turns (session_id, turn_id, started_at, ended_at, outcome, requested_turn_id)
+        VALUES ('s-reviewer', 'retry-2', 3, 4, '{"stopReason":"end_turn"}', 'asked');
+    `);
+    expect(asks()).toEqual([["Reviewer", "answered"]]);
+  });
+
+  it("delivers answers that settled while Bots was off when it is turned back on", async () => {
+    seatRow("s-reviewer", "reviewer");
+    endedTurn("s-reviewer", "t1");
+    askRow("s-reviewer", "t1");
+    const on = vi.mocked(settings.getSetting).getMockImplementation()!;
+    vi.mocked(settings.getSetting).mockImplementation((key) => (key === "bots" ? false : on(key)));
+    startBots();
+    await settle();
+    expect(startsOf(ASKER)).toHaveLength(0);
+    vi.mocked(settings.getSetting).mockImplementation(on);
+    invalidate(["settings"]);
+    await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
+  });
+
   it("asks a bot once per turn, whatever the message, and again in a later turn", async () => {
     await ask("Reviewer");
     const again = await ask("reviewer");
@@ -962,6 +1044,50 @@ describe("a bot's home", () => {
     await expect(openHome("reviewer")).rejects.toThrow("Bots is off");
   });
 
+  it("refuses to open the home of a bot with no model, in the ask's words", async () => {
+    fs.writeFileSync(
+      path.join(home.dir, "bots", "reviewer", "BOT.md"),
+      "---\nname: Reviewer\nagent: gemini\n---\nBe Reviewer.\n"
+    );
+    await expect(openHome("reviewer")).rejects.toThrow(
+      '"Reviewer" needs a model line in its BOT.md: Gemini has no default one.'
+    );
+    expect(db.prepare("SELECT COUNT(*) FROM workspaces WHERE kind = 'home'").pluck().get()).toBe(0);
+  });
+
+  it("keeps one chat: a new chat in a home is refused", async () => {
+    const { workspaceId } = await openHome("reviewer");
+    await expect(run(sessionsApi.createSession, { workspaceId })).rejects.toThrow(
+      "A bot's home has one chat."
+    );
+    expect(
+      db.prepare("SELECT COUNT(*) FROM sessions WHERE workspace_id = ?").pluck().get(workspaceId)
+    ).toBe(1);
+  });
+
+  it("finishes a first commit cut short, so the bot as made is its first commit", async () => {
+    const folder = path.join(home.dir, "bots", "reviewer");
+    await runGit(["init", "-b", "main"], { cwd: folder });
+    await ask("Reviewer");
+    const seat = seatOf("reviewer");
+    const turn = await seatTurn("reviewer");
+    fs.writeFileSync(path.join(folder, "memory", "note.md"), "Cents.\n");
+    answer(seat, turn, "Noted.");
+    homeWatch.released(seat, turn, { ended: true, finished: true });
+    await _commitsDone();
+    expect(
+      await runGit(["log", "--format=%s", "--name-only"], { cwd: folder }).then((log) =>
+        log.split("\n").filter(Boolean)
+      )
+    ).toEqual([
+      "Reviewer in checkout",
+      "memory/note.md",
+      "Reviewer created",
+      "BOT.md",
+      "memory/.gitkeep",
+    ]);
+  });
+
   it("gives a home a new chat when the bot's agent changed, in the same workspace", async () => {
     const before = await openHome("reviewer");
     fs.writeFileSync(
@@ -1160,13 +1286,10 @@ describe("a bot's home", () => {
     vi.mocked(settings.getSetting).mockReturnValue(false);
     const prepare = vi.spyOn(db, "prepare");
     startBots();
-    const reads = operations([...workspaceHandlers, ...repoHandlers, ...sessionHandlers]);
+    const reads = operations([...workspaceHandlers, ...repoHandlers]);
     const groups = await reads(workspacesApi.workspaces, {});
     expect(groups.flatMap((group) => group.workspaces).map((w) => w.kind)).not.toContain("home");
     expect((await reads(reposApi.repos)).map((repo) => repo.name)).toEqual(["repo"]);
-    expect(
-      (await reads(sessionsApi.sessions, { workspaceId: "w" })).every((chat) => !chat.bot_id)
-    ).toBe(true);
     expect(botSource(ASKER)).toBeUndefined();
     await settle();
     expect(prepare.mock.calls.some(([sql]) => String(sql).includes("bot_asks"))).toBe(false);
@@ -1202,6 +1325,33 @@ describe("BOT.md", () => {
     const bots = [parseBot("reviewer", bot("Reviewer", "Reads."))!];
     expect(findBot(bots, "@reviewer")?.slug).toBe("reviewer");
     expect(findBot(bots, "REVIEWER")?.slug).toBe("reviewer");
+  });
+
+  it("skips a bot whose brief is over the limit, never cutting it", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const long = `${"Read first. ".repeat(700)}Never push.`;
+    expect(parseBot("x", `---\nname: X\nagent: claude-code\n---\n${long}`)).toBeUndefined();
+    expect(
+      parseBot("x", `---\nname: X\nagent: claude-code\n---\n${long.slice(-7_000)}`)?.brief
+    ).toContain("Never push.");
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("over 8000 characters"));
+  });
+
+  it("keeps two bots whose names are each other's folders, and finds a name before a slug", () => {
+    for (const [slug, name] of [
+      ["a", "B"],
+      ["b", "A"],
+    ]) {
+      fs.mkdirSync(path.join(home.dir, "bots", slug!));
+      fs.writeFileSync(path.join(home.dir, "bots", slug!, "BOT.md"), bot(name!, "Swapped."));
+    }
+    const bots = listBots();
+    expect(bots.filter((each) => each.role === "Swapped.").map((each) => each.slug)).toEqual([
+      "b",
+      "a",
+    ]);
+    expect(findBot(bots, "A")?.slug).toBe("b");
+    expect(findBot(bots, "@b")?.slug).toBe("a");
   });
 
   it("skips a broken entry and a duplicate name, and never throws", () => {

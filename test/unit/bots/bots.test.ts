@@ -22,6 +22,13 @@ it("matches whole tags of the person's bots only", () => {
   for (const text of ["@Reviewer's view", "ops@Reviewer.com", "@Reviewers", "no tags"])
     expect(mentionSegments(text, bots)).toEqual([text]);
   expect(mentionSegments("@Reviewer", [])).toEqual(["@Reviewer"]);
+  // A longer name wins over its own start.
+  const pro = { slug: "pro", name: "Reviewer Pro", mark: "eye:green" };
+  expect(mentionSegments("@Reviewer Pro, then @Reviewer", [reviewer, pro])).toEqual([
+    pro,
+    ", then ",
+    reviewer,
+  ]);
 });
 
 it("says who answered, one wording per state", () => {

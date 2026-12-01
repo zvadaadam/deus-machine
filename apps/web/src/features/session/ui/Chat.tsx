@@ -33,6 +33,9 @@ import type { WorkspaceStart } from "@/features/workspace/lib/startState";
 import { buildChatTimeline, type ChatTimeline } from "../lib/chatTimeline";
 import { SessionErrorCard } from "./SessionErrorCard";
 
+/** A chat whose bots read failed: no asks carried any of its messages. */
+const NO_ASKS: never[] = [];
+
 interface ChatProps {
   sessionId: string;
   messages: Message[];
@@ -160,7 +163,9 @@ export function Chat({
       ),
     [timeline, messages]
   );
-  const asks = useChatBots(sessionId, touchesBots)?.asks;
+  // A failed read draws every answers message as an ordinary one: none carried.
+  const read = useChatBots(sessionId, touchesBots);
+  const asks = read === null ? NO_ASKS : read?.asks;
   const answers = useMemo(() => asksBy(asks, "answersTurnId"), [asks]);
   const asked = useMemo(() => asksBy(asks, "askerTurnId"), [asks]);
   // Advance maxAnimatedTurnIndex after commit (useEffect runs once per commit,

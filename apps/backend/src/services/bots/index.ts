@@ -29,7 +29,11 @@ export function startBots() {
   onInvalidate((resources) => {
     if (!resources.includes("settings") || botsEnabled() === on) return;
     on = !on;
-    if (on) writeExamples();
+    if (on) {
+      writeExamples();
+      // Answers that settled while off go now, not at some later turn's end.
+      resumeDelivery();
+    }
     // The setting decides the bots, what open chats can ask and the homes in the workspaces read.
     invalidate(["bots", "chatBots", "workspaces"]);
   });

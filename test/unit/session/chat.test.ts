@@ -11,6 +11,7 @@ import {
 } from "@zvada/agent-server/protocol/factories";
 import { describe, expect, it, vi } from "vitest";
 import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
+import { ANSWERS_HEADER } from "@shared/bot-messages";
 import { foldEvent, messagesKey } from "@/features/session/lib/agentEventFold";
 import { useOpenChatStore } from "@/features/session/lib/openChat";
 import { queryKeys } from "@/shared/api/queryKeys";
@@ -321,29 +322,68 @@ it("shows an ended turn that only asked bots as its closed Asked line, with no c
   try {
     feed({ type: "turn.started", ...stamp });
     message("user", 0, echoMessageId(turnId), createUserEchoParts("@Reviewer look", turnId)[0]);
-    message("assistant", 1, "asking", {
-      type: "tool",
-      id: "ask",
-      sessionId,
-      messageId: "asking",
-      toolCallId: "ask",
-      kind: "other",
-      toolName: `mcp__${DEUS_TOOLS_SERVER}__ask_bot`,
-      mcp: { server: DEUS_TOOLS_SERVER, tool: "ask_bot" },
-      state: {
-        status: "completed",
-        input: { bot: "Reviewer", message: "Check the migration order." },
-        output: "",
-        time: { start: 1, end: 2 },
-      },
-    } as Part);
+    const asking = (index: number, bot: string) =>
+      message("assistant", index, `asking-${bot}`, {
+        type: "tool",
+        id: `ask-${bot}`,
+        sessionId,
+        messageId: `asking-${bot}`,
+        toolCallId: `ask-${bot}`,
+        kind: "other",
+        toolName: `mcp__${DEUS_TOOLS_SERVER}__ask_bot`,
+        mcp: { server: DEUS_TOOLS_SERVER, tool: "ask_bot" },
+        state: {
+          status: "completed",
+          input: { bot, message: "Check the migration order." },
+          output: "",
+          time: { start: 1, end: 2 },
+        },
+      } as Part);
+    // Reasoning between the two calls makes two asks rows; the folded line names both bots.
+    asking(1, "Reviewer");
+    message(
+      "assistant",
+      2,
+      "thinking",
+      createReasoningPart({ sessionId, messageId: "thinking" }, "And the tests", false)
+    );
+    asking(3, "Tester");
     feed({ type: "turn.ended", ...stamp, timestamp: 2000, stopReason: "end_turn" });
     const page = client.getQueryData<PaginatedMessages>(messagesKey(sessionId))!;
     const html = renderChat(client, { sessionId, ...page, loading: false, sessionStatus: "idle" });
     expect(html).toContain("Expand activity, Asked");
+    expect(html).toMatch(/Asked.*>Reviewer<.*>Tester</s);
     // No row under the line until it opens: not the ask's card.
     expect(html).not.toContain("ask_bot tool details");
     expect(html).not.toContain("Check the migration order.");
+  } finally {
+    client.clear();
+  }
+});
+
+it("draws an answers message as an ordinary message when the chat's bots read failed, nothing while it is pending", () => {
+  // A mount after a failed read would retry it first; this render reads the failure as it stands.
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+  const sessionId = "answered";
+  const message: Message = {
+    id: "answers",
+    session_id: sessionId,
+    turn_id: "carried",
+    seq: 0,
+    role: "user",
+    sent_at: "2026-09-09T10:00:00.000Z",
+    origin: { kind: "session", sessionId: "seat" },
+    parts: createUserEchoParts(`${ANSWERS_HEADER}\n"Reviewer" answered.`, "carried"),
+  } as Message;
+  const render = () =>
+    renderChat(client, { sessionId, messages: [message], loading: false, sessionStatus: "idle" });
+  try {
+    expect(render()).not.toContain("Reviewer");
+    client
+      .getQueryCache()
+      .build(client, { queryKey: queryKeys.sessions.chatBots(sessionId) })
+      .setState({ status: "error", error: new Error("offline"), fetchStatus: "idle" });
+    expect(render()).toContain("Reviewer&quot; answered.");
   } finally {
     client.clear();
   }

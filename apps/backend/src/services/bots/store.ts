@@ -3,10 +3,11 @@
 import fs from "fs";
 import path from "path";
 import { parse as parseYaml } from "yaml";
-import { findBot, readMark, type Bot } from "@shared/bots";
+import { quoted } from "@zvada/agent-server/operator";
+import { readMark, type Bot } from "@shared/bots";
 import type { AgentHarness } from "@shared/enums";
 import { TitleSchema } from "@shared/title";
-import { knownHarness } from "@shared/harnesses";
+import { HARNESSES, knownHarness } from "@shared/harnesses";
 import { CATALOG_MODEL_LISTS, defaultModelId } from "@shared/models";
 import { canonicalDatabaseFile } from "../../lib/database";
 import { getSetting } from "../settings.service";
@@ -54,8 +55,13 @@ export function parseBot(slug: string, content: string): BotDefinition | undefin
   }
   const name = line(front.name, NAME_LIMIT);
   const harness = knownHarness(line(front.agent, NAME_LIMIT));
-  const brief = match[2]!.trim().slice(0, BRIEF_LIMIT);
+  const brief = match[2]!.trim();
   if (!name || !harness || !brief) return;
+  // Never cut: an instruction at its end would silently not reach the agent. Parsed once per change.
+  if (brief.length > BRIEF_LIMIT)
+    return void console.warn(
+      `[Bots] Skipped ${slug}: its brief is over ${BRIEF_LIMIT} characters.`
+    );
   const { glyph, tint } = readMark(line(front.mark, NAME_LIMIT));
   // Its agent's default when it names none. Gemini has none, so its bots name one.
   const model = line(front.model, ROLE_LIMIT) ?? defaultModelId(CATALOG_MODEL_LISTS, harness);
@@ -71,6 +77,12 @@ export function parseBot(slug: string, content: string): BotDefinition | undefin
     brief,
   };
 }
+
+/** Why a bot cannot run, in one sentence; the ask and the home both refuse with it. */
+export const modelMissing = (bot: BotDefinition) =>
+  bot.model
+    ? undefined
+    : `${quoted(bot.name)} needs a model line in its BOT.md: ${HARNESSES[bot.harness].label} has no default one.`;
 
 /** The bots as a person's views list them; none while the setting is off. */
 export const listedBots = (): Bot[] =>
@@ -117,7 +129,8 @@ export function listBots(): BotDefinition[] {
   for (const slug of slugs) {
     try {
       const bot = readEntry(folder, slug);
-      if (bot && !findBot(bots, bot.name)) bots.push(bot);
+      const key = bot?.name.toLowerCase();
+      if (bot && !bots.some((each) => each.name.toLowerCase() === key)) bots.push(bot);
     } catch (error) {
       if (!reported.has(slug)) console.warn(`[Bots] Skipped ${slug}:`, error);
       reported.add(slug);

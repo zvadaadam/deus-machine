@@ -7,7 +7,7 @@ import { isSettled, whoAnswered } from "@shared/bots";
 import { getDatabase } from "../../lib/database";
 import { agentDelivery, type NextAgentMessage } from "../agent/agent-delivery";
 import { holdingTurn, type TurnWatch } from "../agent/chat-turn";
-import { enqueueMessage } from "../agent/queue";
+import { enqueueMessage, removeQueuedMessage } from "../agent/queue";
 import { clip, closingWords } from "../assistants/closing-words";
 import { operatorHost } from "../assistants/operator";
 import { onInvalidate } from "../query-engine";
@@ -92,6 +92,8 @@ async function flush(asker: string, next: () => NextAgentMessage) {
   if (!rows.length) return;
   const db = getDatabase();
   if (!activeLocalChat(asker)) {
+    // Its asks go, and with them the queued sends no one would read.
+    for (const row of rows) if (!row.storedTurnId) removeQueuedMessage(row.seat, row.turnId);
     db.prepare("DELETE FROM bot_asks WHERE asker_session_id = ? AND answers_turn_id IS NULL").run(
       asker
     );
@@ -121,6 +123,8 @@ async function flush(asker: string, next: () => NextAgentMessage) {
     return !row || row.answersTurnId !== null || stateOf(row).state !== ask.state;
   };
   if (told.some(moved)) return delivery.schedule(asker);
+  // A turn the person started meanwhile may run in another mode: its release delivers these.
+  if (holdingTurn(asker)) return;
   const mark = db.prepare(
     "UPDATE bot_asks SET answers_turn_id = ? WHERE rowid = ? AND answers_turn_id IS NULL"
   );

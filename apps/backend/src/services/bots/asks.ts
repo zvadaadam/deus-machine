@@ -12,7 +12,6 @@ import {
 import type { BotAskRow } from "@shared/api/bots";
 import { composeAsk, FROM_HOME, type BotAsk } from "@shared/bot-messages";
 import { DEFAULT_MARK, findBot, type BotAskState } from "@shared/bots";
-import { HARNESSES } from "@shared/harnesses";
 import { uuidv7 } from "@shared/lib/uuid";
 import { getWorkspaceDisplayName } from "@shared/lib/workspace-name";
 import type { SessionTurn } from "@shared/types/session";
@@ -34,7 +33,7 @@ import { operatorHost } from "../assistants/operator";
 import { invalidate } from "../query-engine";
 import { initRepository } from "./home";
 import { activeLocalChat, botChatIn, botSettings, isHome, workspaceOpen } from "./seats";
-import { botsEnabled, listBots, type BotDefinition } from "./store";
+import { botsEnabled, listBots, modelMissing, type BotDefinition } from "./store";
 
 const CONVERSATION_LIMIT = 6_000;
 
@@ -59,7 +58,7 @@ export interface AskRow {
   outcome: string | null;
 }
 
-// The seat's turn is the one with the ask's id, or the one a queued retry ran under in its place;
+// The seat's turn is the one with the ask's id, or the newest a queued retry ran under in its place;
 // the answers turn likewise is the asking chat's stored turn for the id Deus minted.
 const ASK_ROWS = `SELECT a.rowid AS id, a.session_id AS seat, a.turn_id AS turnId,
   a.asker_session_id AS asker, a.asker_turn_id AS askerTurnId,
@@ -71,7 +70,7 @@ const ASK_ROWS = `SELECT a.rowid AS id, a.session_id AS seat, a.turn_id AS turnI
   LEFT JOIN turns t ON t.session_id = a.session_id AND t.turn_id = (
     SELECT turn_id FROM turns WHERE session_id = a.session_id
       AND (turn_id = a.turn_id OR requested_turn_id = a.turn_id)
-    ORDER BY CASE WHEN requested_turn_id = a.turn_id THEN 0 ELSE 1 END LIMIT 1)
+    ORDER BY CASE WHEN requested_turn_id = a.turn_id THEN 0 ELSE 1 END, started_at DESC LIMIT 1)
   LEFT JOIN turns ans ON ans.session_id = a.asker_session_id
     AND ans.requested_turn_id = a.answers_turn_id`;
 
@@ -194,10 +193,11 @@ export async function ask(
   workspaceId: string,
   message: string
 ) {
-  if (!bot.model)
+  const missing = modelMissing(bot);
+  if (missing)
     throw new OperatorError(
       "unsupported",
-      `${quoted(bot.name)} needs a model line in its BOT.md: ${HARNESSES[bot.harness].label} has no default one. Ask the person to add it. Nothing was asked.`
+      `${missing} Ask the person to add it. Nothing was asked.`
     );
   const content = await askText(caller, message);
   // Without its repository, what the seat writes would have no commit of its own.

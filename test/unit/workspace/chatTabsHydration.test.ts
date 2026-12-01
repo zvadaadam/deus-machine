@@ -127,6 +127,19 @@ it("starts a different runner with the exact model and effort chosen in the prev
   });
 });
 
+it("adds no chat to a bot's home: Cmd+T does nothing there", async () => {
+  act(() => root.render(createElement(Tabs)));
+  act(() =>
+    useList.setState({
+      data: [{ ...chat("a"), workspace_kind: "home" }],
+      dataUpdatedAt: Date.now(),
+    })
+  );
+  const tabs = view.tabs.map((tab) => tab.id);
+  await act(() => view.handleTabAdd());
+  expect(view.tabs.map((tab) => tab.id)).toEqual(tabs);
+});
+
 it("keeps a background tab's session detail current until the tab closes", async () => {
   const socket = new Socket();
   const runtime = new RuntimeClient(

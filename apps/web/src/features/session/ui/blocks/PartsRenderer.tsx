@@ -72,7 +72,9 @@ export const PartsRenderer = memo(function PartsRenderer({
     if (!open) onOpenWorked?.();
     toggle();
   };
-  const firstAsks = rows.find((row) => row.type === "asks");
+  // Folded, the line names every bot the turn asked, from all its asks rows (reasoning between
+  // two calls makes two rows).
+  const asked = rows.flatMap((row) => (row.type === "asks" ? row.parts : []));
   return (
     <>
       {workedLabel && (
@@ -88,13 +90,13 @@ export const PartsRenderer = memo(function PartsRenderer({
           </div>
         </div>
       )}
-      {askedFold && firstAsks?.type === "asks" && (
+      {askedFold && asked.length > 0 && (
         <AskLine
-          parts={firstAsks.parts}
+          parts={asked}
           asks={asks}
           lead={
             <ActivityButton
-              label={askLineWord(firstAsks.parts)}
+              label={askLineWord(asked)}
               className="text-text-secondary w-auto p-0 opacity-100"
               controls={id}
               expanded={open}
