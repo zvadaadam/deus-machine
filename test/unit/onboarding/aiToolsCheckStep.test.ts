@@ -84,11 +84,15 @@ const render = () =>
   renderToStaticMarkup(createElement(AIToolsCheckStep, { onNext: vi.fn(), onBack: vi.fn() }));
 
 describe("onboarding Claude account status", () => {
-  it("offers sign-in for a signed-out Claude", () => {
+  it("offers sign-in for a signed-out Claude without showing a green ready checkmark", () => {
     const html = render();
     expect(html).toContain("Sign in on this computer");
     expect(html).toContain(">Sign in</button>");
     expect(html).toContain(">Check again</button>");
+    // Signed-out provider must not display the green ready icon (only GitHub is connected in this fixture)
+    const providerSection = html.split(">GitHub</h3>")[0]!;
+    expect(providerSection).toContain("Claude Code");
+    expect(providerSection).not.toContain("bg-success/20");
   });
 
   it("shows who a signed-in Claude runs as, whatever signed it in", () => {
@@ -105,6 +109,8 @@ describe("onboarding Claude account status", () => {
       logins: [],
     };
     const html = render();
+    const providerSection = html.split(">GitHub</h3>")[0]!;
+    expect(providerSection).toContain("bg-success/20");
     expect(html).toContain("Claude Max · member@example.com");
     expect(html).not.toContain(">Sign in</button>");
     expect(html).not.toContain(">Check again</button>");

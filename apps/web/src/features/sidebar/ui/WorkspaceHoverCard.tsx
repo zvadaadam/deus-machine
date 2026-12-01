@@ -116,6 +116,7 @@ function LiveActivityLine({ sessionId }: { sessionId: string }) {
 
 interface WorkspaceHoverCardProps {
   hidePreview: boolean;
+  isActive?: boolean;
   workspace: Workspace;
   displayStatus: DisplayStatus;
   workingChatId?: string;
@@ -135,6 +136,7 @@ interface WorkspaceHoverCardProps {
  */
 export function WorkspaceHoverCard({
   hidePreview,
+  isActive = false,
   workspace,
   displayStatus,
   workingChatId,
@@ -142,6 +144,46 @@ export function WorkspaceHoverCard({
   workingDuration,
   children,
 }: WorkspaceHoverCardProps) {
+  const [open, setOpen] = useState(false);
+  const [prevHidePreview, setPrevHidePreview] = useState(hidePreview);
+  const [prevActive, setPrevActive] = useState(isActive);
+  const pointerInsideRef = useRef(false);
+  const suppressedUntilLeaveRef = useRef(false);
+  const wasActiveRef = useRef(isActive);
+
+  if (hidePreview !== prevHidePreview) {
+    setPrevHidePreview(hidePreview);
+    if (hidePreview) setOpen(false);
+  }
+
+  if (isActive !== prevActive) {
+    setPrevActive(isActive);
+    if (isActive) setOpen(false);
+  }
+
+  useEffect(() => {
+    if (isActive && !wasActiveRef.current && pointerInsideRef.current) {
+      suppressedUntilLeaveRef.current = true;
+    }
+    wasActiveRef.current = isActive;
+  }, [isActive]);
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen && (hidePreview || suppressedUntilLeaveRef.current)) return;
+    setOpen(nextOpen);
+  };
+
+  const dismissOnPointerDown = () => {
+    pointerInsideRef.current = true;
+    suppressedUntilLeaveRef.current = true;
+    setOpen(false);
+  };
+
+  const dismissOnClick = () => {
+    if (pointerInsideRef.current) suppressedUntilLeaveRef.current = true;
+    setOpen(false);
+  };
+
   const displayName = getWorkspaceDisplayName(workspace);
   const secondaryText = getWorkspaceSecondaryText(workspace);
   // Provenance + where the files live — the two facts the row can't fit.
@@ -163,8 +205,26 @@ export function WorkspaceHoverCard({
   const timeText = workingDuration ?? formatTimeAgo(workspace.updated_at);
 
   return (
-    <HoverCard openDelay={500} closeDelay={100}>
-      <HoverCardTrigger asChild>{children}</HoverCardTrigger>
+    <HoverCard
+      open={open && !hidePreview}
+      onOpenChange={handleOpenChange}
+      openDelay={500}
+      closeDelay={100}
+    >
+      <HoverCardTrigger
+        asChild
+        onPointerEnter={() => {
+          pointerInsideRef.current = true;
+        }}
+        onPointerDownCapture={dismissOnPointerDown}
+        onClickCapture={dismissOnClick}
+        onPointerLeave={() => {
+          pointerInsideRef.current = false;
+          suppressedUntilLeaveRef.current = false;
+        }}
+      >
+        {children}
+      </HoverCardTrigger>
       {!hidePreview && (
         <HoverCardContent side="right" collisionPadding={12} className="flex w-64 flex-col gap-2">
           {/* Head: identity + state icon */}

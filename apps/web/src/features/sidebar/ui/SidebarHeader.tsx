@@ -20,7 +20,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { capabilities } from "@/platform/capabilities";
+import { getServerIdFromUrl, isRelayMode } from "@/shared/config/backend.config";
+import { isCloudDirectWebMode, servesCloudAtRoot } from "@/shared/config/webDirectMode";
 import { useDeusCloudSession } from "@/shared/hooks/useDeusCloudSession";
+import { useRemoteMachines } from "@/shared/hooks/useRemoteMachines";
+import { navigateWebPath } from "@/shared/lib/appHistory";
 import { useComputerName } from "@/features/settings/api/auth.queries";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -62,7 +66,7 @@ export function SidebarHeader({
   onToggleSidebar,
   isExpanded,
 }: SidebarHeaderProps) {
-  const { isMobile } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebar();
   const withComputer = places.rows.some((row) => row.kind === "local");
   const computerName = useComputerName(withComputer).data;
 
@@ -118,11 +122,7 @@ export function SidebarHeader({
             />
           ))}
           {!capabilities.isDesktop && (
-            // A full page load: the relay pages and the hosted root boot different data paths.
-            <DropdownMenuItem onSelect={() => window.location.assign("/connect")}>
-              <Monitor />
-              Your computers
-            </DropdownMenuItem>
+            <WebComputersMenuSection onNavigate={() => isMobile && setOpenMobile(false)} />
           )}
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={onOpenSettings}>
@@ -307,6 +307,89 @@ function AccountEmail() {
         {email}
       </DropdownMenuLabel>
       <DropdownMenuSeparator />
+    </>
+  );
+}
+
+/**
+ * Account-tied computers listed directly in the Place Switcher on web, with
+ * live online/offline status and zero-reload SPA switching between Cloud and Macs.
+ */
+function WebComputersMenuSection({ onNavigate }: { onNavigate: () => void }) {
+  const relay = isRelayMode();
+  const webRemote = isCloudDirectWebMode() || relay || servesCloudAtRoot();
+  const { machines } = useRemoteMachines({ enabled: webRemote });
+  if (!webRemote) return null;
+
+  const currentServerId = relay ? getServerIdFromUrl() : null;
+  // In relay mode, the connected computer is already shown as the top `local` place row.
+  const listed = currentServerId
+    ? machines.filter((machine) => machine.id !== currentServerId)
+    : machines;
+
+  function go(path: string) {
+    onNavigate();
+    navigateWebPath(path);
+  }
+
+  return (
+    <>
+      {relay && servesCloudAtRoot() && (
+        <DropdownMenuItem onSelect={() => go("/")}>
+          <CloudGlyph className="h-5 w-5" />
+          <span className="min-w-0 flex-1 truncate">Deus Cloud</span>
+        </DropdownMenuItem>
+      )}
+      {listed.length > 0 ? (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel className="text-text-muted text-xs font-normal">
+            {relay ? "Other computers" : "Your computers"}
+          </DropdownMenuLabel>
+          {listed.map((machine) => (
+            <DropdownMenuItem
+              key={machine.id}
+              onSelect={() => go(`/s/${encodeURIComponent(machine.id)}`)}
+              aria-label={spoken(
+                machine.name,
+                machine.online === true
+                  ? "online"
+                  : machine.online === false
+                    ? "offline"
+                    : undefined
+              )}
+            >
+              <span className="bg-muted text-text-secondary relative flex h-5 w-5 shrink-0 items-center justify-center rounded-md">
+                <Monitor className="size-3.5" />
+                {machine.online !== null && (
+                  <span
+                    data-slot="machine-status-dot"
+                    data-online={machine.online ? "true" : "false"}
+                    className={cn(
+                      "ring-popover absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2",
+                      machine.online ? "bg-success" : "bg-text-muted/40"
+                    )}
+                  />
+                )}
+              </span>
+              <span className="min-w-0 flex-1 truncate">{machine.name}</span>
+              {machine.online === false && (
+                <span className="text-text-muted shrink-0 text-xs">Offline</span>
+              )}
+            </DropdownMenuItem>
+          ))}
+        </>
+      ) : (
+        !relay && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => go("/connect")}>
+              <Monitor />
+              <span className="min-w-0 flex-1 truncate">Your computers</span>
+            </DropdownMenuItem>
+          </>
+        )
+      )}
     </>
   );
 }

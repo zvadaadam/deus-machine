@@ -10,7 +10,12 @@ import {
   StartNewProjectModal,
 } from "@/features/repository";
 import { addProjectActions, hiddenAddProjectCommands } from "@/features/repository/lib/addProject";
-import { SettingsSidebar, SettingsPage, useAssistantArrivals } from "@/features/settings";
+import {
+  SettingsSidebar,
+  SettingsPage,
+  useAssistantArrivals,
+  useDeviceArrivals,
+} from "@/features/settings";
 import {
   useKeyboardShortcuts,
   useZoom,
@@ -163,6 +168,8 @@ export function MainLayout() {
   useAutomations();
   // An assistant asking to connect is announced wherever the person is.
   useAssistantArrivals();
+  // A same-account browser connecting for the first time shows a quiet desktop notice.
+  useDeviceArrivals();
 
   const repoGroups = useMemo(() => workspacesQuery.data ?? [], [workspacesQuery.data]);
   const loading = workspacesQuery.isLoading;

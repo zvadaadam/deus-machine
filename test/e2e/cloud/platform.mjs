@@ -162,6 +162,19 @@ export async function startPlatform({
       platform.tokens++;
       return json({ token: `session-token-${platform.tokens}`, expires_in: 3600 });
     }
+    // The account's identity and registered computers, in the shape of Deus Cloud's `/me` routes.
+    if (route === "GET /me") {
+      if (request.headers.authorization !== `Bearer ${bearer}`) {
+        return json({ error: "unauthorized" }, 401);
+      }
+      return json({ id: accountId, name: null, email: null });
+    }
+    if (route === "GET /me/machines") {
+      if (request.headers.authorization !== `Bearer ${bearer}`) {
+        return json({ error: "unauthorized" }, 401);
+      }
+      return json({ machines: [] });
+    }
     // The account's organizations, in the shape of AGNT's `routes/dashboard/orgs.ts`.
     if (accountOrgs.length > 0 && route === "GET /dashboard/orgs") {
       return json({

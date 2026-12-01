@@ -150,9 +150,10 @@ describe("cloudDataRequestInterceptor", () => {
     expect(cloudDataRequestInterceptor("unknown")).toBeNull();
   });
 
-  it("stubs 'settings' so the shell boot-gate mounts (onboarding already done)", async () => {
+  it("stubs 'settings' with onboarding completed and browser-local chat view preference", async () => {
     await expect(cloudDataRequestInterceptor("settings")).resolves.toEqual({
       onboarding_completed: true,
+      chat_view: "bubbles",
     });
   });
 

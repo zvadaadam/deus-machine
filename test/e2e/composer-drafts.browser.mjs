@@ -907,7 +907,7 @@ try {
       p.setDefaultTimeout(8000);
       try {
         // Each membership fixture accepts its own bearer and grants access to the same org/chat.
-        await p.route(platform.url + "/dashboard/**", async (route) => {
+        await p.route(platform.url + "/**", async (route) => {
           if (route.request().headers().authorization !== "Bearer " + memberB)
             return route.continue();
           await route.fulfill({
@@ -924,7 +924,7 @@ try {
         });
         const openShared = async () => {
           await p.waitForFunction(
-            (expected) => sessionStorage.getItem("deus_cloud_session") === expected,
+            (expected) => localStorage.getItem("deus_cloud_session") === expected,
             member
           );
           await p.locator('[data-slot="sidebar"]').getByText("Cloud chat", { exact: true }).click();
@@ -940,6 +940,7 @@ try {
           await openShared();
         };
         await p.goto(origin);
+        await p.getByRole("button", { name: "Continue with Deus" }).click();
         await openShared();
         await chatInput(p).fill("A's private draft");
         await p.reload();

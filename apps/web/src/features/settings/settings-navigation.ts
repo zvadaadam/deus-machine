@@ -13,6 +13,7 @@ import {
 import { GitHubIcon } from "@/shared/components/icons/GitHubIcon";
 import { SlackIcon } from "@/shared/components/icons/SlackIcon";
 import { capabilities } from "@/platform/capabilities";
+import { isRelayMode } from "@/shared/config/backend.config";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { EXPERIMENTAL_FEATURES } from "@shared/experimental";
 import { HARNESSES } from "@shared/harnesses";
@@ -43,7 +44,8 @@ export const settingsNavigation: SettingsNavigationItem[] = [
     id: "general",
     label: "General",
     icon: Settings2,
-    keywords: ["theme", "appearance", "preferences"],
+    cloudDirect: true,
+    keywords: ["theme", "appearance", "preferences", "chat", "view"],
   },
   {
     id: "github",
@@ -121,7 +123,10 @@ export function isSettingsSectionAvailable(item: SettingsNavigationItem): boolea
   return (
     (!isCloudDirectWebMode() || item.cloudDirect === true) &&
     (!item.capability || capabilities[item.capability]) &&
-    (!item.ownCloudSession || capabilities.deusCloudSignIn || isCloudDirectWebMode())
+    (!item.ownCloudSession ||
+      capabilities.deusCloudSignIn ||
+      isCloudDirectWebMode() ||
+      isRelayMode())
   );
 }
 

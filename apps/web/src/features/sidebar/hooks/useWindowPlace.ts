@@ -11,7 +11,9 @@ import { match } from "ts-pattern";
 import { toast } from "sonner";
 import { capabilities } from "@/platform/capabilities";
 import { retryProvision } from "@/platform/native/deus-cloud";
-import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
+import { isRelayMode } from "@/shared/config/backend.config";
+import { isCloudDirectWebMode, servesCloudAtRoot } from "@/shared/config/webDirectMode";
+import { navigateWebPath } from "@/shared/lib/appHistory";
 import { useCloudOrganizations } from "@/shared/hooks/useCloudOrganizations";
 import { useDeusCloudSession } from "@/shared/hooks/useDeusCloudSession";
 import { useDeusCloudSignIn } from "@/shared/hooks/useDeusCloudSignIn";
@@ -92,8 +94,9 @@ export function useWindowPlace({
   );
 
   const canSetUp = capabilities.deusCloudSignIn;
+  const webCloudFallback = isRelayMode() && servesCloudAtRoot();
   const cloudRow = cloudRowState({
-    available: webDirect ? true : organizations?.available,
+    available: webDirect || webCloudFallback ? true : organizations?.available,
     session,
     signingIn: signIn.isPending,
     retrying,
@@ -206,7 +209,13 @@ export function useWindowPlace({
         .with({ kind: "local" }, (local) => switchTo(local.place))
         .with({ kind: "cloud" }, (cloud) =>
           match(cloud.state)
-            .with("ready", () => switchTo(cloud.place))
+            .with("ready", () => {
+              if (webCloudFallback && organizations?.available !== true) {
+                navigateWebPath("/");
+                return;
+              }
+              switchTo(cloud.place);
+            })
             .with("sign-in", () => void startCloudSignIn(() => startSignIn(), whereRef.current))
             .with("retry", () => setUp(null))
             .with("unavailable", "signing-in", "setting-up", () => undefined)
@@ -220,7 +229,7 @@ export function useWindowPlace({
             .exhaustive()
         )
         .exhaustive(),
-    [switchTo, startSignIn, setUp]
+    [switchTo, startSignIn, setUp, webCloudFallback, organizations?.available]
   );
   const rowsRef = useRef(rows);
   useEffect(() => {

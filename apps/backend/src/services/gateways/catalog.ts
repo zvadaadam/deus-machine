@@ -38,11 +38,22 @@ type CatalogConnection = Pick<GatewayCatalog, "baseUrl" | "preset" | "formats"> 
   apiKey: string;
 };
 
+function catalogAuthHeaders(connection: CatalogConnection, path: string): Record<string, string> {
+  const anthropicOnly =
+    connection.preset === "custom" &&
+    path === "/v1/models" &&
+    connection.formats.length === 1 &&
+    connection.formats[0] === "messages";
+  return anthropicOnly
+    ? { "x-api-key": connection.apiKey, "anthropic-version": "2023-06-01" }
+    : { Authorization: "Bearer " + connection.apiKey };
+}
+
 async function request(connection: CatalogConnection, path: string, signal: AbortSignal) {
-  const { baseUrl, apiKey } = connection;
+  const { baseUrl } = connection;
   const spec = GATEWAY_PRESETS[connection.preset];
   const name = spec.label;
-  const headers = { Authorization: "Bearer " + apiKey };
+  const headers = catalogAuthHeaders(connection, path);
   let response: Response;
   try {
     response = await fetch(baseUrl + path, { headers, redirect: "manual", signal });

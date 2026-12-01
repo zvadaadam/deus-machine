@@ -192,6 +192,11 @@ export function GatewayForm({
                   {label}
                 </Label>
               ))}
+              <p className="text-text-muted text-xs">
+                Model discovery calls <code className="font-mono">GET /v1/models</code> using{" "}
+                <code className="font-mono">x-api-key</code> for Anthropic Messages only, or{" "}
+                <code className="font-mono">Bearer</code> otherwise.
+              </p>
             </fieldset>
           )}
           {spec.rules && <ProviderRules rules={spec.rules} />}

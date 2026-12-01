@@ -45,6 +45,7 @@ const transport = vi.hoisted(() => ({
     accountId: string;
   } | null,
   remoteAccess: true,
+  requireApproval: false,
   obtainHostTicket: vi.fn(),
   removed: new Set<string>(),
   /** What the assistants service decides for an access token (verified there, see assistants.test.ts). */
@@ -114,9 +115,11 @@ vi.mock("../../../src/services/settings.service", () => ({
   getSetting: (key: string) =>
     key === "remote_access_enabled"
       ? transport.remoteAccess
-      : key === "server_name"
-        ? "Studio"
-        : null,
+      : key === "remote_require_approval"
+        ? transport.requireApproval
+        : key === "server_name"
+          ? "Studio"
+          : null,
 }));
 vi.mock("../../../src/services/remote-machine.service", () => ({
   currentAccountSession: () => transport.session,
@@ -805,5 +808,82 @@ describe("relay client liveness", () => {
       payload: JSON.stringify({ type: "pong", id: "probe" }),
     });
     expect(transport.query).not.toHaveBeenCalled();
+  });
+});
+
+describe("same-account relay auto-authentication", () => {
+  afterEach(() => {
+    transport.requireApproval = false;
+  });
+
+  it("auto-grants a same-account relay browser without a code and returns a revocable token", () => {
+    transport.requireApproval = false;
+    receive({
+      type: "client_connected",
+      clientId: "web-browser-1",
+      deviceToken: "",
+      accountId: "user_a",
+      mode: "account",
+      deviceName: "iPhone · Safari",
+    });
+
+    const response = frames().at(-1) as Record<string, unknown>;
+    expect(response).toEqual({
+      type: "auth_response",
+      clientId: "web-browser-1",
+      allowed: true,
+      deviceToken: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    expect(transport.run).toHaveBeenCalledWith(
+      expect.stringContaining("INSERT INTO paired_devices"),
+      expect.any(String),
+      "iPhone · Safari",
+      expect.any(String),
+      null,
+      "account-auto",
+      "user_a",
+      "0123456789abcdef"
+    );
+    expect(getRelayStatus().clients).toBe(1);
+  });
+
+  it("rejects same-account auto-connect with approval_required when remote_require_approval is enabled", () => {
+    transport.requireApproval = true;
+    receive({
+      type: "client_connected",
+      clientId: "web-browser-2",
+      deviceToken: "",
+      accountId: "user_a",
+      mode: "account",
+      deviceName: "Mac · Chrome",
+    });
+
+    expect(frames().at(-1)).toEqual({
+      type: "auth_response",
+      clientId: "web-browser-2",
+      allowed: false,
+      reason: "approval_required",
+    });
+    expect(getRelayStatus().clients).toBe(0);
+  });
+
+  it("rejects account-mode connections from a different account", () => {
+    transport.requireApproval = false;
+    receive({
+      type: "client_connected",
+      clientId: "foreign-browser",
+      deviceToken: "",
+      accountId: "user_b",
+      mode: "account",
+      deviceName: "Foreign Browser",
+    });
+
+    expect(frames().at(-1)).toEqual({
+      type: "auth_response",
+      clientId: "foreign-browser",
+      allowed: false,
+      reason: "This computer is signed in to another Deus account",
+    });
+    expect(getRelayStatus().clients).toBe(0);
   });
 });

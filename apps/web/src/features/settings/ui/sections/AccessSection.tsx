@@ -5,6 +5,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { capabilities, native } from "@/platform";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { useDeusCloudSession } from "@/shared/hooks/useDeusCloudSession";
+import { isRelayMode } from "@/shared/config/backend.config";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { pairingLink } from "@/features/auth/lib/pairing-link";
 import { deviceDisplayName } from "@/features/auth/lib/device-name";
@@ -494,6 +495,8 @@ export function AccessSection({ settings, saveSetting }: SettingsSectionProps) {
   const removed = relayStatus?.state === "removed";
   const appOrigin = relayStatus?.relayUrl ? appOriginFor(relayStatus.relayUrl) : null;
   const keepAwake = settings.remote_keep_awake !== false;
+  const requireApproval = settings.remote_require_approval === true;
+  const remoteViewer = isRelayMode();
   // The settings are the host's, whichever device shows them.
   const hostPlatform =
     relayStatus?.platform ??
@@ -520,7 +523,7 @@ export function AccessSection({ settings, saveSetting }: SettingsSectionProps) {
             Allow remote access
           </Label>
           <p className="text-muted-foreground text-xs">
-            Devices signed in to your Deus account connect after you approve them once.
+            Devices signed in to your Deus account connect automatically.
           </p>
         </div>
         <Switch id="remote-access-toggle" checked={enabled} onCheckedChange={handleToggle} />
@@ -571,6 +574,23 @@ export function AccessSection({ settings, saveSetting }: SettingsSectionProps) {
             </div>
           )}
 
+          {/* Optional code approval gate for stricter browsers */}
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <Label htmlFor="remote-require-approval" className="text-sm">
+                Require code for new browsers
+              </Label>
+              <p className="text-muted-foreground text-xs">
+                Ask new browsers on your Deus account for a one-time code before connecting.
+              </p>
+            </div>
+            <Switch
+              id="remote-require-approval"
+              checked={requireApproval}
+              onCheckedChange={(on) => void saveSetting("remote_require_approval", on)}
+            />
+          </div>
+
           {/* Approved devices */}
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-4">
@@ -582,17 +602,24 @@ export function AccessSection({ settings, saveSetting }: SettingsSectionProps) {
                   </p>
                 )}
               </div>
-              <Button
-                variant="outline"
-                size="sm"
-                className="shrink-0"
-                onClick={() => setDialogOpen(true)}
-                disabled={signedOut}
-              >
-                <Plus className="size-3.5" />
-                Add device
-              </Button>
+              {!remoteViewer && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
+                  onClick={() => setDialogOpen(true)}
+                  disabled={signedOut}
+                >
+                  <Plus className="size-3.5" />
+                  Add device
+                </Button>
+              )}
             </div>
+            {remoteViewer && requireApproval && (
+              <p className="text-muted-foreground text-xs">
+                Open Deus on {thisComputer} to generate a pairing code for a new browser.
+              </p>
+            )}
             <DevicesList devices={devices} onRevoke={askRevoke} />
           </div>
 

@@ -187,7 +187,6 @@ export const staticCommands: CommandDefinition[] = [
       group: "settings",
       icon: MessagesSquare,
       keywords: ["chat", "view", "show", label],
-      when: macBackendAvailable,
       action: () => {},
     })
   ),

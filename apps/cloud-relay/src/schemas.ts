@@ -37,6 +37,7 @@ const baseFrameSchema = z.discriminatedUnion("type", [
     clientId: z.string(),
     allowed: z.boolean(),
     reason: z.string().optional(),
+    deviceToken: z.string().min(1).optional(),
   }),
   z.object({
     type: z.literal("file_head"),
@@ -53,6 +54,8 @@ export const serverFrameSchema = z.union([baseFrameSchema, pairResponseSchema]);
 export const clientAuthFrameSchema = z.object({
   type: z.literal("authenticate"),
   token: z.string(),
+  mode: z.enum(["token", "account"]).optional(),
+  deviceName: z.string().max(120).optional(),
 });
 
 export const pairerFrameSchema = z.object({

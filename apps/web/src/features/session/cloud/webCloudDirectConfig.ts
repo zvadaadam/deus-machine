@@ -17,7 +17,11 @@
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { queryClient } from "@/shared/api/queryClient";
 import { notifyAuthChange } from "@/platform/ws/device-auth";
-import { CLOUD_SESSION_KEY } from "@/platform/ws/cloud-session";
+import {
+  clearCloudSessionBearer,
+  readCloudSessionBearer,
+  writeCloudSessionBearer,
+} from "@/platform/ws/cloud-session";
 import { assertSecureCloudUrl } from "@shared/cloud-url";
 export { isCloudDirectWebMode };
 
@@ -41,11 +45,7 @@ export function resolveDeusCloudUrl(): string {
 
 /** The browser's `deus_cloud_session` bearer, or null when signed out. */
 export async function readWebCloudSessionBearer(): Promise<string | null> {
-  try {
-    return sessionStorage.getItem(CLOUD_SESSION_KEY);
-  } catch {
-    return null;
-  }
+  return readCloudSessionBearer();
 }
 
 // The state nonce for a login THIS tab initiated. deus-cloud's callback builds
@@ -85,7 +85,7 @@ export function captureCloudSessionFromFragment(): boolean {
     // Only a login THIS tab started may hand us a session (see LOGIN_STATE_KEY).
     if (!echoed || !expected || echoed !== expected) return false;
 
-    sessionStorage.setItem(CLOUD_SESSION_KEY, decodeURIComponent(match[1]));
+    writeCloudSessionBearer(decodeURIComponent(match[1]));
     notifyAuthChange();
     // Anchor the 401 cooldown to the CALLBACK, not the outbound redirect: a
     // hosted login that takes longer than the cooldown would otherwise return
@@ -117,11 +117,7 @@ export function beginWebCloudLogin(returnPath = "/"): void {
 
 /** Drop the stored bearer (sign out of the direct-web session). */
 export function clearWebCloudSession(): void {
-  try {
-    sessionStorage.removeItem(CLOUD_SESSION_KEY);
-  } catch {
-    /* sessionStorage unavailable — nothing to clear */
-  }
+  clearCloudSessionBearer();
   notifyAuthChange();
 }
 
@@ -148,23 +144,6 @@ export function redirectToWebCloudLogin(
   return true;
 }
 
-/**
- * Boot gate for a fully Mac-closed web build: with no bearer in hand, send the
- * user to sign in. A no-op on every backed build (electron/web-dev/relay) and
- * once signed in. The login-attempt marker deliberately survives a successful
- * login: it is how the 401 handler below tells "agnt rejects the bearer login
- * just minted" from an ordinary expiry.
- */
-export function ensureWebCloudSession(): void {
-  if (!isCloudDirectWebMode()) return;
-  try {
-    if (sessionStorage.getItem(CLOUD_SESSION_KEY)) return;
-  } catch {
-    return;
-  }
-  redirectToWebCloudLogin();
-}
-
 // A deliberate sign-out clears the bearer and resets every account-scoped
 // query; the ACTIVE ones refetch, meet the missing bearer and report
 // "expired" — which would redirect to login and, with WorkOS's hosted session
@@ -178,27 +157,18 @@ export function markWebCloudSignOut(): void {
   signedOutDeliberately = true;
 }
 
-/** After a deliberate sign-out, sign-in waits for the user to ask (see above). */
-export function wasSignedOutDeliberately(): boolean {
-  return signedOutDeliberately;
-}
-
 /**
  * The bearer lapsed (agnt answered 401) — drop it and re-authenticate, under
  * the same cooldown as the boot gate. A 401 within seconds of a login means
  * agnt rejects what deus-cloud just minted; redirecting again would loop
  * login→token→401→login. Inside the cooldown the app stays signed out instead,
- * and Settings → Account still offers a manual sign-in.
+ * and the in-app sign-in gate offers a manual sign-in.
  */
 export function handleWebCloudSessionExpired(expectedBearer?: string | null): void {
   if (signedOutDeliberately) return;
   // A request admitted by an older account cannot sign out a replacement.
-  if (expectedBearer !== undefined) {
-    try {
-      if (sessionStorage.getItem(CLOUD_SESSION_KEY) !== expectedBearer) return;
-    } catch {
-      return;
-    }
+  if (expectedBearer !== undefined && readCloudSessionBearer() !== expectedBearer) {
+    return;
   }
   clearWebCloudSession();
   if (redirectToWebCloudLogin()) return;

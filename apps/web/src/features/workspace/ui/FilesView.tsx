@@ -62,7 +62,7 @@ export function FilesView({ workspace, isWatched = false, toolbarAction }: Files
 
   return (
     <ResizablePanelGroup direction="horizontal" className="min-h-0 flex-1">
-      <ResizablePanel defaultSize={75} minSize={30}>
+      <ResizablePanel defaultSize={62} minSize={35}>
         {selectedFilePath ? (
           <FileViewer
             workspaceId={workspace.id}
@@ -83,7 +83,7 @@ export function FilesView({ workspace, isWatched = false, toolbarAction }: Files
 
       <ResizableHandle />
 
-      <ResizablePanel defaultSize={25} minSize={15}>
+      <ResizablePanel defaultSize={38} minSize={28} className="min-w-[200px]">
         <FileBrowserPanel
           selectedWorkspace={workspace}
           fileChanges={fileChanges}

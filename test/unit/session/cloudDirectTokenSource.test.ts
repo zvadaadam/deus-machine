@@ -6,7 +6,6 @@ import {
   isCloudDirectWebMode,
   clearWebCloudSession,
   redirectToWebCloudLogin,
-  ensureWebCloudSession,
 } from "@/features/session/cloud/webCloudDirectConfig";
 import { isCloudDirectEnabled } from "@/features/session/cloud/cloudDirectFlag";
 
@@ -129,10 +128,11 @@ describe("captureCloudSessionFromFragment", () => {
     } as unknown as Window & typeof globalThis);
 
     expect(captureCloudSessionFromFragment()).toBe(true);
-    expect(sessionStorage.getItem("deus_cloud_session")).toBe("abc.def.ghi");
+    expect(localStorage.getItem("deus_cloud_session")).toBe("abc.def.ghi");
+    expect(sessionStorage.getItem("deus_cloud_session")).toBeNull();
     // Credential AND state marker scrubbed from the address bar / history entry.
     expect(replaceState).toHaveBeenCalledWith(null, "", "/callback");
-    // The nonce is single-use.
+    // The nonce is single-use and stays in sessionStorage.
     expect(sessionStorage.getItem("deus.cloudLoginState")).toBeNull();
   });
 
@@ -149,6 +149,7 @@ describe("captureCloudSessionFromFragment", () => {
     } as unknown as Window & typeof globalThis);
 
     expect(captureCloudSessionFromFragment()).toBe(false);
+    expect(localStorage.getItem("deus_cloud_session")).toBeNull();
     expect(sessionStorage.getItem("deus_cloud_session")).toBeNull();
     // The hostile token must not linger in the address bar either.
     expect(replaceState).toHaveBeenCalledWith(null, "", "/");
@@ -160,17 +161,18 @@ describe("captureCloudSessionFromFragment", () => {
       history: { replaceState: vi.fn() },
     } as unknown as Window & typeof globalThis);
     expect(captureCloudSessionFromFragment()).toBe(false);
-    expect(sessionStorage.getItem("deus_cloud_session")).toBeNull();
+    expect(localStorage.getItem("deus_cloud_session")).toBeNull();
   });
 });
 
 describe("readWebCloudSessionBearer / clearWebCloudSession", () => {
-  it("round-trips the stored bearer and clears it", async () => {
+  it("round-trips the stored bearer across localStorage and clears both storages", async () => {
     expect(await readWebCloudSessionBearer()).toBeNull();
-    sessionStorage.setItem("deus_cloud_session", "the.jwt.here");
+    localStorage.setItem("deus_cloud_session", "the.jwt.here");
     expect(await readWebCloudSessionBearer()).toBe("the.jwt.here");
     clearWebCloudSession();
     expect(await readWebCloudSessionBearer()).toBeNull();
+    expect(localStorage.getItem("deus_cloud_session")).toBeNull();
   });
 });
 
@@ -190,31 +192,6 @@ describe("redirectToWebCloudLogin (loop guard)", () => {
     // A second call right away is the loop-guard case: no redirect.
     loc.href = "";
     expect(redirectToWebCloudLogin("/w/x")).toBe(false);
-    expect(loc.href).toBe("");
-  });
-});
-
-describe("ensureWebCloudSession (boot gate)", () => {
-  it("is a no-op on a backed build (not web-direct)", () => {
-    vi.stubGlobal("window", {
-      location: { href: "", origin: "https://x", pathname: "/", search: "" },
-    } as unknown as Window & typeof globalThis);
-    ensureWebCloudSession();
-    expect((window as unknown as { location: { href: string } }).location.href).toBe("");
-  });
-
-  it("redirects to login when web-direct with no bearer, and holds when signed in", () => {
-    vi.stubEnv("VITE_CLOUD_DIRECT", "1");
-    const loc = { href: "", origin: "https://app.deusmachine.ai", pathname: "/", search: "" };
-    vi.stubGlobal("window", { location: loc } as unknown as Window & typeof globalThis);
-
-    ensureWebCloudSession(); // no bearer → redirect
-    expect(loc.href).toContain("/auth/login");
-
-    // With a bearer, no redirect (and the guard is reset).
-    loc.href = "";
-    sessionStorage.setItem("deus_cloud_session", "b");
-    ensureWebCloudSession();
     expect(loc.href).toBe("");
   });
 });

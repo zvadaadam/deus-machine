@@ -15,6 +15,25 @@ const app = new Hono<{ Bindings: Bindings }>();
 
 const ROLE_BY_ENDPOINT = { tunnel: "host", connect: "client", pair: "client" } as const;
 
+const STATUS_CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization",
+  "Cache-Control": "no-store",
+} as const;
+
+function bearerTicket(authorization: string | undefined): string | null {
+  if (!authorization) return null;
+  const match = authorization.match(/^Bearer\s+(\S+)$/i);
+  return match?.[1] || null;
+}
+
+function withStatusCors(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [key, value] of Object.entries(STATUS_CORS_HEADERS)) headers.set(key, value);
+  return new Response(response.body, { status: response.status, headers });
+}
+
 app.get("/health", (c) =>
   c.json({
     status: "ok",
@@ -40,6 +59,35 @@ app.get("/api/servers/:serverId/files/:routeKey/:handle", async (c) => {
   }
 });
 app.all("/api/servers/:serverId/files/*", () => fileNotFound("invalid file request"));
+
+app.options(
+  "/api/servers/:serverId/status",
+  () => new Response(null, { status: 204, headers: STATUS_CORS_HEADERS })
+);
+
+app.get("/api/servers/:serverId/status", async (c) => {
+  const machineId = c.req.param("serverId");
+  if (!MACHINE_ID.test(machineId)) {
+    return c.json({ error: "Invalid server ID" }, 400, STATUS_CORS_HEADERS);
+  }
+  const ticket = bearerTicket(c.req.header("authorization"));
+  if (!ticket) return c.json({ error: "Account ticket required" }, 401, STATUS_CORS_HEADERS);
+  let admission;
+  try {
+    admission = await verifyTicket(c.env.RELAY_TICKET_JWKS, ticket);
+  } catch (error) {
+    if (!(error instanceof TicketError)) throw error;
+    return c.json({ error: error.message }, 401, STATUS_CORS_HEADERS);
+  }
+  if (admission.machineId !== machineId || admission.role !== "client") {
+    return c.json({ error: "Ticket is for another connection" }, 403, STATUS_CORS_HEADERS);
+  }
+  const headers = new Headers();
+  headers.set(ADMISSION_HEADER, JSON.stringify(admission));
+  const url = new URL("/status", c.req.url);
+  const stub = c.env.RELAY.get(c.env.RELAY.idFromName(machineId));
+  return withStatusCors(await stub.fetch(new Request(url, { method: "GET", headers })));
+});
 
 // tunnel: the computer hosting the machine. connect/pair: the account's other devices.
 app.get("/api/servers/:serverId/:endpoint{tunnel|connect|pair}", async (c) => {

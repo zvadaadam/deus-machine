@@ -80,7 +80,9 @@ export interface RuntimePorts {
    */
   open: () => RuntimeSocket | Promise<RuntimeSocket>;
   authenticate?: () => Record<string, unknown>;
-  onAuthFailure?: () => void;
+  /** Called when the host confirms authentication (`connected` / `authenticated`). */
+  onAuthenticated?: (frame: Record<string, unknown>) => void;
+  onAuthFailure?: (reason?: string) => void;
   request?: QueryRequestInterceptor;
   toolResponse?: ToolResponseInterceptor;
   timeoutMs?: number;

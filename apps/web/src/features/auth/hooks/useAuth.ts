@@ -6,13 +6,17 @@ import {
   needsRemoteAuth,
 } from "@/platform/ws/device-auth";
 import {
+  clearApprovalRequired,
   clearMachineUnavailable,
+  isApprovalRequired,
   isMachineUnavailable,
+  onApprovalRequiredChange,
   onMachineAvailability,
   readRelayAccount,
   type RelayAccount,
 } from "@/platform/ws/relay-access";
-import { isRelayMode } from "@/shared/config/backend.config";
+import { getDeploymentMode } from "@/shared/config/backend.config";
+import { peekPairCode } from "../lib/pairing-link";
 export {
   getStoredToken,
   storeToken,
@@ -22,13 +26,13 @@ export {
 } from "@/platform/ws/device-auth";
 
 export interface AuthState {
-  /** Relay only: the Deus account this browser is signed in to. */
+  /** Web (web-direct or relay): the Deus account this browser is signed in to. */
   account: RelayAccount | null;
-  /** Relay only: sign in first — the relay serves a computer to its own account. */
+  /** Web (web-direct or relay): sign in first before accessing cloud or remote computers. */
   needsAccount: boolean;
   /** Relay only: Deus Cloud has no such computer for this account. */
   machineUnavailable: boolean;
-  /** Local credential presence only. The runtime still authenticates with the host. */
+  /** Local credential presence or same-account relay admission. */
   hasDeviceGrant: boolean;
   onPaired: (token: string, deviceName?: string) => void;
   /** Relay only: ask Deus Cloud about this computer again. */
@@ -38,24 +42,34 @@ export interface AuthState {
 function subscribe(callback: () => void): () => void {
   const stopAuth = onDeviceAuthChange(callback);
   const stopAvailability = onMachineAvailability(callback);
+  const stopApproval = onApprovalRequiredChange(callback);
   return () => {
     stopAuth();
     stopAvailability();
+    stopApproval();
   };
 }
 
 export function useAuth(serverId?: string): AuthState {
-  const requiresAuth = needsRemoteAuth();
-  const relay = isRelayMode();
-  // One primitive snapshot, so React re-renders exactly when any of the three changes.
+  const mode = getDeploymentMode();
+  const requiresAuth = needsRemoteAuth(mode);
+  const relay = mode === "web-production";
+  const webAccount = relay || mode === "web-direct";
+  // One primitive snapshot, so React re-renders exactly when any state changes.
   const snapshot = useSyncExternalStore(
     subscribe,
     () => {
-      const account = relay ? readRelayAccount() : null;
-      const grant =
-        !requiresAuth || !!getStoredToken(serverId, relay ? account?.accountId : undefined);
+      const account = webAccount ? readRelayAccount() : null;
       const unavailable =
-        !!account && !!serverId && isMachineUnavailable(account.accountId, serverId);
+        relay && !!account && !!serverId && isMachineUnavailable(account.accountId, serverId);
+      const approvalNeeded =
+        relay && !!account && !!serverId && isApprovalRequired(account.accountId, serverId);
+      const storedGrant = !!getStoredToken(serverId, relay ? account?.accountId : undefined);
+      const hasLinkCode = relay && !!serverId && peekPairCode(serverId) !== null;
+      // Relay browsers on the same Deus account connect directly unless the Mac
+      // explicitly requires manual code approval (or a QR/link code is present).
+      const grant =
+        !requiresAuth || storedGrant || (relay && !!account && !approvalNeeded && !hasLinkCode);
       return JSON.stringify([account?.bearer ?? null, grant, unavailable]);
     },
     () => JSON.stringify([null, !requiresAuth, false])
@@ -68,11 +82,13 @@ export function useAuth(serverId?: string): AuthState {
   const account = useMemo(
     () => (bearer ? readRelayAccount() : null),
     // The bearer identifies the session; re-read its claims only when it changes.
-
     [bearer]
   );
   const onPaired = useCallback(
     (token: string, deviceName?: string) => {
+      if (relay && account && serverId) {
+        clearApprovalRequired(account.accountId, serverId);
+      }
       storeToken(token, deviceName, serverId, relay ? (account?.accountId ?? null) : undefined);
     },
     [serverId, relay, account]
@@ -82,7 +98,7 @@ export function useAuth(serverId?: string): AuthState {
   }, [account, serverId]);
   return {
     account,
-    needsAccount: relay && !account,
+    needsAccount: webAccount && !account,
     machineUnavailable,
     hasDeviceGrant,
     onPaired,

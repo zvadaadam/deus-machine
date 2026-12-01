@@ -152,9 +152,9 @@ export class RuntimeClient<Resource extends string = string> {
         }
       });
       socket.addEventListener("error", () => {});
-      socket.addEventListener("close", ({ code }) => {
+      socket.addEventListener("close", ({ code, reason }) => {
         if (!current()) return;
-        if (code === 4001 || code === 4003) this.revoke();
+        if (code === 4001 || code === 4003) this.revoke(reason || undefined);
         else this.interrupted("Runtime connection interrupted");
       });
     } catch (error) {
@@ -173,6 +173,7 @@ export class RuntimeClient<Resource extends string = string> {
         clearTimeout(this.handshakeTimer);
         this.retryAttempt = 0;
         this.state = "online";
+        this.notify(() => this.ports.onAuthenticated?.(frame));
         this.scheduleHeartbeat();
         for (const sub of this.subscriptions.values()) this.sendSubscription(sub);
         // A reset may stop a listener later in this pass: it is not asked for again.
@@ -192,7 +193,9 @@ export class RuntimeClient<Resource extends string = string> {
         this.connection = undefined;
         this.scheduleHeartbeat();
       })
-      .with("auth_failed", () => this.revoke())
+      .with("auth_failed", () =>
+        this.revoke(typeof frame.message === "string" ? frame.message : undefined)
+      )
       .with("ping", () => this.write({ type: "pong", ...(id ? { id } : {}) }, true))
       .with("pong", () => {
         if (this.heartbeatId && id === this.heartbeatId) this.scheduleHeartbeat();
@@ -675,9 +678,9 @@ export class RuntimeClient<Resource extends string = string> {
     return new RuntimeError("disposed", `Runtime access is ${this.state}`);
   }
 
-  private revoke(): void {
+  private revoke(reason?: string): void {
     this.end("revoked");
-    this.ports.onAuthFailure?.();
+    this.ports.onAuthFailure?.(reason);
   }
   private end(state: "disposed" | "revoked"): void {
     if (this.ended()) return;

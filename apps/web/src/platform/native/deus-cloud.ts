@@ -4,7 +4,7 @@ import { getErrorMessage } from "@shared/lib/errors";
 import type { DeusCloudAuthResult, DeusCloudSessionStatus } from "@shared/types";
 import type { GithubAppState } from "@shared/types/github";
 import { call } from "@/platform/ws";
-import { CLOUD_SESSION_KEY, cloudSessionClaims } from "@/platform/ws/cloud-session";
+import { cloudSessionClaims, readCloudSessionBearer } from "@/platform/ws/cloud-session";
 import { openExternalPending } from "./window";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { isRelayMode } from "@/shared/config/backend.config";
@@ -30,33 +30,88 @@ const WEB_SESSION: DeusCloudSessionStatus = {
  * A browser holds its own Deus Cloud session in web-direct mode and to reach a
  * computer through the relay; only the desktop app signs in through its main process.
  */
-const browserSession = (): boolean => isCloudDirectWebMode() || isRelayMode();
+const browserSession = (): boolean =>
+  isCloudDirectWebMode() ||
+  isRelayMode() ||
+  (typeof window !== "undefined" &&
+    (window.location.pathname === "/connect" || window.location.pathname.startsWith("/connect/")));
+
+interface WebAccountProfile {
+  accountName: string | null;
+  accountEmail: string | null;
+}
+
+const profileCache = new Map<string, Promise<WebAccountProfile>>();
+
+async function fetchWebAccountProfile(
+  cloudUrl: string,
+  bearer: string
+): Promise<WebAccountProfile> {
+  const existing = profileCache.get(bearer);
+  if (existing) return existing;
+  const pending = (async (): Promise<WebAccountProfile> => {
+    if (typeof fetch !== "function") return { accountName: null, accountEmail: null };
+    try {
+      const response = await fetch(`${cloudUrl}/me`, {
+        headers: { authorization: `Bearer ${bearer}` },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) return { accountName: null, accountEmail: null };
+      const body = (await response.json()) as {
+        account?: { name?: unknown; email?: unknown };
+        name?: unknown;
+        email?: unknown;
+      };
+      const rawName = body.account?.name ?? body.name;
+      const rawEmail = body.account?.email ?? body.email;
+      return {
+        accountName: typeof rawName === "string" && rawName.trim() ? rawName.trim() : null,
+        accountEmail: typeof rawEmail === "string" && rawEmail.trim() ? rawEmail.trim() : null,
+      };
+    } catch {
+      return { accountName: null, accountEmail: null };
+    }
+  })();
+  // Keep only the active bearer cached; clear failed/empty lookups after a minute so recovery works.
+  profileCache.clear();
+  profileCache.set(bearer, pending);
+  void pending.then((result) => {
+    if (!result.accountName && !result.accountEmail && profileCache.get(bearer) === pending) {
+      profileCache.delete(bearer);
+    }
+  });
+  return pending;
+}
 
 /**
- * In web-direct mode the browser's own bearer IS the Deus Cloud session — the
+ * In web-direct or relay mode the browser's own bearer IS the Deus Cloud session — the
  * canonical session query must reflect it, or Settings tells a signed-in web
  * user they're signed out and offers desktop-only buttons. Claims are read from
  * the JWT payload (display only; agnt verifies the signature on every request).
  */
-function webDirectSession(): DeusCloudSessionStatus | null {
+function webDirectSession(): { status: DeusCloudSessionStatus; bearer: string } | null {
   try {
-    const bearer = sessionStorage.getItem(CLOUD_SESSION_KEY);
+    const bearer = readCloudSessionBearer();
     if (bearer === null) return null;
     const payload = cloudSessionClaims(bearer);
     // Retire the account's cache and direct socket on this passive check. A 401 handles re-auth.
     if (!payload || (typeof payload.exp === "number" && payload.exp * 1000 <= Date.now())) {
+      profileCache.clear();
       clearWebCloudSession();
       applyDeusCloudAuthChange(queryClient, { ...WEB_SESSION, cloudUrl: resolveDeusCloudUrl() });
       return null;
     }
     return {
-      signedIn: true,
-      accountId: payload.sub,
-      expiresAt:
-        typeof payload.exp === "number" ? new Date(payload.exp * 1000).toISOString() : null,
-      tokenType: "Bearer",
-      cloudUrl: resolveDeusCloudUrl(),
-      hasPlatformKey: false,
+      bearer,
+      status: {
+        signedIn: true,
+        accountId: payload.sub,
+        expiresAt:
+          typeof payload.exp === "number" ? new Date(payload.exp * 1000).toISOString() : null,
+        tokenType: "Bearer",
+        cloudUrl: resolveDeusCloudUrl(),
+        hasPlatformKey: false,
+      },
     };
   } catch {
     return null;
@@ -66,7 +121,10 @@ function webDirectSession(): DeusCloudSessionStatus | null {
 export async function getSession(): Promise<DeusCloudSessionStatus> {
   if (!capabilities.ipcInvoke || !window.electronAPI?.getDeusCloudSession) {
     if (browserSession()) {
-      return webDirectSession() ?? { ...WEB_SESSION, cloudUrl: resolveDeusCloudUrl() };
+      const current = webDirectSession();
+      if (!current) return { ...WEB_SESSION, cloudUrl: resolveDeusCloudUrl() };
+      const profile = await fetchWebAccountProfile(current.status.cloudUrl, current.bearer);
+      return { ...current.status, ...profile };
     }
     return WEB_SESSION;
   }
@@ -80,7 +138,7 @@ export async function startLogin(): Promise<DeusCloudAuthResult> {
       // Full-page redirect through the deus-web WorkOS flow; the promise result
       // is moot once navigation starts.
       beginWebCloudLogin(`${window.location.pathname}${window.location.search}`);
-      return { success: true, session: webDirectSession() ?? WEB_SESSION };
+      return { success: true, session: webDirectSession()?.status ?? WEB_SESSION };
     }
     return {
       success: false,
@@ -100,16 +158,8 @@ export async function cancelLogin(): Promise<void> {
 export async function signOut(): Promise<DeusCloudAuthResult> {
   if (!capabilities.ipcInvoke || !window.electronAPI?.signOutDeusCloud) {
     if (browserSession()) {
-      // The browser also holds deus-cloud's own session cookie (set by the
-      // login callback) and POST /auth/logout is what clears it. Best-effort:
-      // local sign-out must not hang on an unreachable auth origin, and
-      // WorkOS's hosted session isn't ours to end from here.
-      // Local state goes FIRST — a stalled auth origin must never keep the
-      // bearer (and its live direct socket) alive; the cookie cleanup is
-      // best-effort and bounded. Marked as deliberate before the reset below:
-      // its refetches meet the missing bearer, and the expiry handler must
-      // not read that as "re-authenticate".
       markWebCloudSignOut();
+      profileCache.clear();
       clearWebCloudSession();
       // The account boundary is NOW, not when the remote call settles: drop
       // every account-scoped cache and the direct token (which tears its

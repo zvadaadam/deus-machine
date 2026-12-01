@@ -35,6 +35,8 @@ import {
 export interface SessionFacts {
   /** One terminal error per turn: turn.ended(error) must not double-report. */
   errorReported: boolean;
+  /** Last non-recoverable standalone error recorded for this turn (for gateway specificity). */
+  reportedError?: { category: string; message: string; hasReason: boolean; retryAt?: number };
   /** Reset times by window, from this turn's own limit reports. */
   limitResets?: Map<string, number>;
   /** A native terminal can be successful even when its transcript is incomplete. */
@@ -56,24 +58,41 @@ function sessionErrorCategory(error: ErrorInfo, owner?: Owner) {
   return error.category;
 }
 
+function gatewayErrorSpecificity(category: string | undefined, hasReason: boolean): number {
+  if (category === "_gateway" || category === "usage_limit" || hasReason) return 3;
+  if (!category || category === "internal" || category === "unknown" || category === "process_exit")
+    return 1;
+  return 2;
+}
+
 /** The terminal state an ended turn leaves the session in. */
 function turnOutcome(
   turn: ConversationTurn,
   alreadyReported: boolean,
-  owner?: Owner
+  owner?: Owner,
+  priorError?: SessionFacts["reportedError"]
 ): TurnOutcomeWrite {
   if (turn.stopReason === "error") {
     // A standalone `error` event already wrote the status + message; the
     // terminal event must not overwrite it with a vaguer one.
     if (alreadyReported && !owner?.gateway) return { status: "error" };
     const message = turn.error?.message ?? "Agent turn failed";
+    const category = turn.error
+      ? sessionErrorCategory(turn.error, owner)
+      : classifyError(new Error(message));
+    if (alreadyReported && owner?.gateway && priorError) {
+      const priorRank = gatewayErrorSpecificity(priorError.category, priorError.hasReason);
+      const nextHasReason = Boolean(turn.error?.reason);
+      const nextRank = gatewayErrorSpecificity(category, nextHasReason);
+      const upgrades =
+        nextRank > priorRank || (nextRank === priorRank && nextHasReason && !priorError.hasReason);
+      if (!upgrades) return { status: "error" };
+    }
     return {
       status: "error",
       error: {
         message,
-        category: turn.error
-          ? sessionErrorCategory(turn.error, owner)
-          : classifyError(new Error(message)),
+        category,
       },
     };
   }
@@ -96,7 +115,7 @@ export function turnOutcomeFor(
         status: "error",
         error: { category: "network", message: failure.message },
       }
-    : turnOutcome(turn, facts.errorReported, owner);
+    : turnOutcome(turn, facts.errorReported, owner, facts.reportedError);
   if (failure) facts.deliveryFailure = undefined;
   if (outcome.status === "error") facts.errorReported = true;
   return outcome;
@@ -146,6 +165,7 @@ export function applySessionFacts(
       )
         return [];
       facts.errorReported = false;
+      facts.reportedError = undefined;
       return [{ fact: "session-working", result: persistSessionStatus(sessionId, "working") }];
     })
     .with({ type: "session.limits" }, (e) => {
@@ -177,6 +197,12 @@ export function applySessionFacts(
         return [];
       facts.errorReported = true;
       const category = sessionErrorCategory(e, owner);
+      facts.reportedError = {
+        category,
+        message: e.message,
+        hasReason: Boolean(e.reason),
+        retryAt: e.retryAt,
+      };
       if (deferred) {
         deferred.prior = ["error", e.message, category];
         return [];

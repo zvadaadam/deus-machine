@@ -25,6 +25,9 @@ import type { RuntimeClient } from "@/platform/ws/runtime-client";
 import { runtimeForQueryClient } from "@/platform/ws/runtime-client";
 import { queryClient } from "@/shared/api/queryClient";
 import type { QueryClient } from "@tanstack/react-query";
+import { readWebDirectChatView } from "@/features/settings/lib/chatView";
+import { getDeploymentMode } from "@/shared/config/backend.config";
+import { servesCloudAtRoot } from "@/shared/config/webDirectMode";
 import { hasParkedDirectQuestion } from "./directQuestionState";
 import {
   resolveAgntBaseUrl,
@@ -366,9 +369,12 @@ export function cloudDataRequestInterceptor(
     case "cloudOrganizations":
       return withAuthGuard(fetchCloudOrganizations(), owner);
     case "settings":
-      // The shell gates on this q: read; there is no local settings store in
-      // web-direct, and the user already onboarded (they signed into Deus Cloud).
-      return Promise.resolve({ onboarding_completed: true });
+      // The shell gates on this q: read; in web-direct, reading preferences live
+      // in browser localStorage and onboarding is already complete.
+      return Promise.resolve({
+        onboarding_completed: true,
+        chat_view: readWebDirectChatView(),
+      });
     default:
       // Everything else (messages — folded by the socket; and Mac-only
       // resources) falls through to the transport, which answers honestly that
@@ -427,15 +433,23 @@ function startDiscoveryRefresh(runtime: RuntimeClient): void {
 }
 
 let installed = false;
-/** Register the adapter — a no-op unless this is a fully Mac-closed web build. */
+/**
+ * Register the cloud data adapter for `"web-direct"` whenever this build serves
+ * Deus Cloud at `/`, even if the user first landed on `/connect` or `/s/:id`.
+ * That allows `selectRuntime()` to switch smoothly between Deus Cloud and a Mac
+ * in-memory with zero full-page reloads.
+ */
 export function installCloudDataAdapter(): void {
-  if (installed || !isCloudDirectWebMode()) return;
+  if (installed) return;
+  const servesRoot = servesCloudAtRoot();
+  if (!servesRoot && !isCloudDirectWebMode()) return;
   installed = true;
-  setQueryRequestInterceptor(cloudDataRequestInterceptor);
+  const targetMode = servesRoot ? "web-direct" : getDeploymentMode();
+  setQueryRequestInterceptor(cloudDataRequestInterceptor, targetMode);
   const configure = () => {
     bustCloudSessionsListCache();
     const runtime = getRuntimeClient();
-    if (runtime.identity.host === "web-direct") startDiscoveryRefresh(runtime);
+    if (runtime.identity.host === targetMode) startDiscoveryRefresh(runtime);
   };
   configure();
   onRuntimeChange(configure);

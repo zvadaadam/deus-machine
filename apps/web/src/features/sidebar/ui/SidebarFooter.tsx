@@ -94,7 +94,7 @@ export function SidebarFooter({
           </Popover>
         ))}
       <div className="ml-auto flex items-center gap-2">
-        <ConnectionOrb />
+        {!isCloudDirectWebMode() && <ConnectionOrb />}
         <AIStatusIndicator />
       </div>
     </SidebarFooterUI>
