@@ -6,7 +6,7 @@
  */
 import type Database from "better-sqlite3";
 import { uuidv7 } from "@shared/lib/uuid";
-import { DEFAULT_AGENT_HARNESS } from "@shared/models";
+import { DEFAULT_AGENT_HARNESS } from "@shared/harnesses";
 import { toTitle } from "@shared/title";
 import type { ArchivedWorkspace, WorkspaceChat } from "@shared/types/workspace";
 import {

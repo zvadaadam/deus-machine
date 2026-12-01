@@ -505,3 +505,31 @@ it("keeps a first-send refusal in an otherwise empty chat", () => {
     client.clear();
   }
 });
+
+it("shows the working indicator when an off-page turn starts after an ended assistant reply", () => {
+  const client = new QueryClient();
+  try {
+    const html = renderChat(client, {
+      sessionId: messages[0].session_id,
+      messages: [
+        ...messages,
+        reply("turn-1", 1, "Previous reply."),
+        {
+          ...messages[0],
+          id: "turn-2-shell",
+          turn_id: "turn-2",
+          role: "assistant",
+          seq: 2,
+          parts: [],
+        },
+      ],
+      turns: [{ turnId: "turn-1", startedAt: 1, endedAt: 2, stopReason: "end_turn" }],
+      loading: false,
+      sessionStatus: "working",
+    });
+    expect(html).toContain("Previous reply.");
+    expect(html).toContain('aria-label="Working for ');
+  } finally {
+    client.clear();
+  }
+});

@@ -16,7 +16,7 @@
 //   - The overlay appears inline above MessageInput, same position as PlanApprovalOverlay.
 
 import { tempo } from "@/shared/lib/tempo";
-import { DEFAULT_AGENT_HARNESS } from "@shared/models";
+import { DEFAULT_AGENT_HARNESS } from "@shared/harnesses";
 import { Collapse } from "@/components/ui/collapse";
 import { useState, useCallback, useMemo, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";

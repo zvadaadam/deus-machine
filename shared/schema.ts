@@ -16,6 +16,8 @@
  * `compactions` is the `session.compaction` entity. No deus dialect.
  */
 
+import { DEFAULT_AGENT_HARNESS } from "./harnesses";
+
 /** Stored beside the canonical database and moved with it during Start Fresh. */
 export const BOARD_MEDIA_SUFFIX = ".board-media";
 
@@ -117,7 +119,7 @@ export const SCHEMA_SQL = `
     id TEXT PRIMARY KEY NOT NULL,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     -- Engine harness id, as named in shared/harnesses.ts.
-    agent_harness TEXT NOT NULL DEFAULT 'claude-code',
+    agent_harness TEXT NOT NULL DEFAULT '${DEFAULT_AGENT_HARNESS}',
     agent_session_id TEXT,
     -- Whether the agent can message the person. NULL until its first ask.
     agent_messages INTEGER,

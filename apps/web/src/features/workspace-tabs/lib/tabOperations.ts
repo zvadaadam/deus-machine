@@ -167,6 +167,31 @@ export function openTerminalTabState(
   };
 }
 
+/**
+ * Reuse an existing browser tab when singleton semantics apply (always for
+ * cloud sandbox previews, or for local tabs when `forceNew` is not set).
+ * Drops an empty launcher tab and promotes the cloud flag when requested.
+ */
+function reuseExistingBrowserTab(
+  state: TabListState,
+  options?: { background?: boolean; replaceTabId?: string; cloud?: boolean }
+): TabMutationResult | null {
+  const existing = state.tabs.find((t) => t.kind === "browser");
+  if (!existing) return null;
+
+  const cleaned = dropLauncherIfEmpty(state.tabs, options?.replaceTabId);
+  const tabs = options?.cloud
+    ? cleaned.map((t) =>
+        t.id === existing.id && t.kind === "browser" && !t.cloud ? { ...t, cloud: true } : t
+      )
+    : cleaned;
+  return {
+    tabs,
+    activeTabId: options?.background ? state.activeTabId : existing.id,
+    tabId: existing.id,
+  };
+}
+
 export function openBrowserTabState(
   state: TabListState,
   workspaceId: string,
@@ -175,18 +200,8 @@ export function openBrowserTabState(
 ): TabMutationResult {
   // Cloud workspaces share one sandbox preview guest — treat cloud Browser as a singleton.
   if (options?.cloud) {
-    const existing = state.tabs.find((t) => t.kind === "browser");
-    if (existing) {
-      const cleaned = dropLauncherIfEmpty(state.tabs, options.replaceTabId);
-      const ensuredCloud = cleaned.map((t) =>
-        t.id === existing.id && t.kind === "browser" && !t.cloud ? { ...t, cloud: true } : t
-      );
-      return {
-        tabs: ensuredCloud,
-        activeTabId: options.background ? state.activeTabId : existing.id,
-        tabId: existing.id,
-      };
-    }
+    const reused = reuseExistingBrowserTab(state, options);
+    if (reused) return reused;
   }
 
   const newTab = createBrowserTabItem(workspaceId, url, { cloud: options?.cloud });
@@ -373,21 +388,11 @@ export function openToolTabState(
   if (kind === "browser") {
     // Cloud browser is always singleton; local browser respects `forceNew`.
     if (options.cloud || !options.forceNew) {
-      const existing = state.tabs.find((t) => t.kind === "browser");
-      if (existing) {
-        const cleaned = dropLauncherIfEmpty(state.tabs, options.replaceTabId);
-        const ensuredCloud = options.cloud
-          ? cleaned.map((t) =>
-              t.id === existing.id && t.kind === "browser" && !t.cloud ? { ...t, cloud: true } : t
-            )
-          : cleaned;
-        return {
-          tabs: ensuredCloud,
-          activeTabId: existing.id,
-          tabId: existing.id,
-          consumedTerminalNum: false,
-        };
-      }
+      const reused = reuseExistingBrowserTab(state, {
+        replaceTabId: options.replaceTabId,
+        cloud: options.cloud,
+      });
+      if (reused) return { ...reused, consumedTerminalNum: false };
     }
     const res = openBrowserTabState(state, workspaceId, "", {
       replaceTabId: options.replaceTabId,

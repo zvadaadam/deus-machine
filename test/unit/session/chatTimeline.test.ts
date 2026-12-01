@@ -454,6 +454,26 @@ describe("buildChatTimeline", () => {
     expect(activity).toBe("idle");
   });
 
+  it("marks awaitingReply when a new active turn starts off-page behind an ended assistant reply", () => {
+    const { items, openTurnId, awaitingReply } = buildChatTimeline(
+      [
+        withText({ id: "u1", turn_id: "t1", role: "user" }),
+        withText({ id: "a1", turn_id: "t1" }),
+        // Unrendered shell for a new turn whose turn record has not arrived yet.
+        message({ id: "a2-shell", turn_id: "t2", parts: [] }),
+      ],
+      [],
+      true,
+      [],
+      [{ turnId: "t1", stopReason: "end_turn", endedAt: Date.parse("2026-08-14T10:00:01Z") }]
+    );
+
+    expect(shape(items)).toEqual(["user:t1", "assistant:t1"]);
+    expect(items[1]).toMatchObject({ ended: true, isStreaming: false });
+    expect(openTurnId).toBe("t2");
+    expect(awaitingReply).toBe(true);
+  });
+
   it.each([
     "refusal",
     "max_tokens",

@@ -17,7 +17,7 @@ import {
   composerTarget,
   sessionComposerActions,
 } from "@/features/session/store/sessionComposerStore";
-import { DEFAULT_AGENT_HARNESS } from "@shared/models";
+import { DEFAULT_AGENT_HARNESS } from "@shared/harnesses";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { runtimeForQueryClient } from "@/platform/ws/runtime-client";
 import { getErrorMessage } from "@shared/lib/errors";
