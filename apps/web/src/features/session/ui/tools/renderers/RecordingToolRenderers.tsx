@@ -5,7 +5,7 @@
  * - recording_stop → prominent video card in chat, click opens modal player
  */
 
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, type KeyboardEvent, type MouseEvent } from "react";
 import { Video, Play, Pause, X, Film } from "lucide-react";
 import {
   Dialog,
@@ -19,108 +19,24 @@ import { TOOL_ICON_CLS, TOOL_ICON_MUTED_CLS } from "../toolColors";
 import { cn } from "@/shared/lib/utils";
 import { useFileUrl } from "@/features/file-browser/api/useFileUrl";
 import type { ToolRendererProps } from "../../chat-types";
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-interface MappedChapter {
-  title: string;
-  time: number;
-}
-
-interface MappedEvent {
-  type: string;
-  time: number;
-  text?: string;
-  url?: string;
-  direction?: string;
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-function parseResultJson(toolResult?: { content?: unknown }): Record<string, unknown> | null {
-  if (!toolResult?.content) return null;
-  let text = "";
-  if (typeof toolResult.content === "string") {
-    text = toolResult.content;
-  } else if (Array.isArray(toolResult.content)) {
-    const textBlock = toolResult.content.find(
-      (b: Record<string, unknown>) => b?.type === "text" && typeof b.text === "string"
-    );
-    if (textBlock) text = (textBlock as { text: string }).text;
-  }
-  if (!text) return null;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
-function formatTime(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.floor(seconds % 60);
-  return `${mins}:${secs.toString().padStart(2, "0")}`;
-}
-
-function formatDuration(seconds: number): string {
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  return `${mins}m ${secs.toFixed(0)}s`;
-}
-
-const EVENT_LABELS: Record<string, string> = {
-  click: "Click",
-  type: "Type",
-  scroll: "Scroll",
-  navigate: "Navigate",
-  drag: "Drag",
-};
-
-function eventLabel(event: MappedEvent): string {
-  const base = EVENT_LABELS[event.type] ?? event.type;
-  if (event.type === "navigate" && event.url) {
-    try {
-      const parsed = new URL(event.url);
-      const path = parsed.pathname.replace(/\/$/, ""); // strip trailing slash
-      if (!path || path === "") {
-        return `Navigate → ${parsed.hostname}`;
-      }
-      const full = `${parsed.hostname}${path}`;
-      // Truncate long paths: keep hostname + first segment + ellipsis
-      if (full.length > 35) {
-        const segments = path.split("/").filter(Boolean);
-        if (segments.length > 1) {
-          return `Navigate → ${parsed.hostname}/${segments[0]}/…`;
-        }
-        return `Navigate → ${full.slice(0, 32)}…`;
-      }
-      return `Navigate → ${full}`;
-    } catch {
-      return base;
-    }
-  }
-  if (event.type === "type" && event.text) {
-    const preview = event.text.length > 25 ? event.text.slice(0, 25) + "…" : event.text;
-    return `Type "${preview}"`;
-  }
-  if (event.type === "scroll" && event.direction) {
-    return `Scroll ${event.direction}`;
-  }
-  return base;
-}
+import {
+  eventLabel,
+  formatDuration,
+  formatTime,
+  parseRecordingResult,
+  parseRecordingStopResult,
+  seekTimeForKey,
+  type MappedChapter,
+  type MappedEvent,
+} from "./recordingHelpers";
 
 // ---------------------------------------------------------------------------
 // recording_start
 // ---------------------------------------------------------------------------
 
 export function RecordingStartToolRenderer({ toolUse, toolResult, isLoading }: ToolRendererProps) {
-  const result = parseResultJson(toolResult);
-  const sessionId = result?.sessionId as string | undefined;
+  const result = parseRecordingResult(toolResult);
+  const sessionId = typeof result?.sessionId === "string" ? result.sessionId : undefined;
 
   return (
     <BaseToolRenderer
@@ -143,13 +59,8 @@ export function RecordingStartToolRenderer({ toolUse, toolResult, isLoading }: T
 // ---------------------------------------------------------------------------
 
 export function RecordingStopToolRenderer({ toolUse, toolResult, isLoading }: ToolRendererProps) {
-  const result = parseResultJson(toolResult);
-  const outputPath = typeof result?.outputPath === "string" ? result.outputPath : undefined;
-  const thumbnailPath = result?.thumbnailPath as string | undefined;
-  const duration = result?.duration as number | undefined;
-  const chapters = (result?.chapters as MappedChapter[] | undefined) ?? [];
-  const events = (result?.events as MappedEvent[] | undefined) ?? [];
-  const eventCount = (result?.eventCount as number | undefined) ?? events.length;
+  const { outputPath, thumbnailPath, duration, chapters, events, eventCount } =
+    parseRecordingStopResult(toolResult);
 
   if (!outputPath || isLoading || toolResult?.is_error) {
     return (
@@ -190,7 +101,7 @@ export function RecordingStopToolRenderer({ toolUse, toolResult, isLoading }: To
         <DialogContent
           showCloseButton={false}
           aria-describedby={undefined}
-          overlayClassName="bg-neutral-900/80 backdrop-blur-sm"
+          overlayClassName="bg-media-backdrop/80 backdrop-blur-sm"
           className="border-border/40 flex max-h-[85vh] w-[90vw] flex-col gap-0 overflow-hidden rounded-xl p-0 shadow-2xl sm:max-w-5xl"
         >
           <DialogTitle className="sr-only">Recording player</DialogTitle>
@@ -255,12 +166,12 @@ function RecordingCard({
           <div
             className={cn(
               "flex h-14 w-14 items-center justify-center rounded-full",
-              "bg-neutral-900/65 shadow-lg backdrop-blur-md",
+              "bg-media-backdrop/65 text-media-foreground shadow-lg backdrop-blur-md",
               "transition-[scale,background-color]",
-              "group-hover:bg-neutral-900/80 motion-safe:group-hover:scale-110"
+              "group-hover:bg-media-backdrop/80 motion-safe:group-hover:scale-110"
             )}
           >
-            <Play className="ml-1 h-6 w-6 fill-current text-neutral-50" />
+            <Play className="ml-1 h-6 w-6 fill-current" aria-hidden="true" />
           </div>
         </div>
 
@@ -323,11 +234,13 @@ function RecordingPlayer({
   const seekTo = useCallback(
     (time: number) => {
       if (!videoRef.current) return;
+      const clamped =
+        totalDuration > 0 ? Math.max(0, Math.min(totalDuration, time)) : Math.max(0, time);
       seeking.current = true;
-      videoRef.current.currentTime = time;
+      videoRef.current.currentTime = clamped;
       if (!playing) videoRef.current.play().catch(() => {});
     },
-    [playing]
+    [playing, totalDuration]
   );
 
   const handlePlayPause = useCallback(() => {
@@ -339,20 +252,16 @@ function RecordingPlayer({
   return (
     <>
       <DialogClose
-        className="control-interaction absolute top-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-neutral-900/65 text-neutral-50 backdrop-blur-sm hover:bg-neutral-900/80"
+        className="control-interaction bg-media-backdrop/65 text-media-foreground hover:bg-media-backdrop/80 absolute top-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full backdrop-blur-sm"
         aria-label="Close player"
       >
-        <X className="h-4 w-4" />
+        <X className="h-4 w-4" aria-hidden="true" />
       </DialogClose>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-visible">
         {/* Video panel */}
         <div className="flex min-w-0 shrink-0 flex-col md:flex-1">
-          <div
-            className="relative w-full cursor-pointer bg-neutral-900"
-            style={{ aspectRatio: "16 / 9" }}
-            onClick={handlePlayPause}
-          >
+          <div className="bg-media-backdrop relative w-full" style={{ aspectRatio: "16 / 9" }}>
             {video.url && !video.failed && (
               <video
                 key={outputPath}
@@ -379,31 +288,35 @@ function RecordingPlayer({
 
             {video.failed ? (
               <p
-                className="absolute inset-0 grid place-items-center px-4 text-center text-sm text-neutral-50"
+                className="text-media-foreground absolute inset-0 grid place-items-center px-4 text-center text-sm"
                 role="alert"
               >
                 This recording can&#39;t be played right now.
               </p>
             ) : (
-              <div
+              <button
+                type="button"
+                onClick={handlePlayPause}
+                aria-label={playing ? "Pause recording" : "Play recording"}
+                aria-pressed={playing}
                 className={cn(
-                  "absolute inset-0 flex items-center justify-center transition-opacity",
+                  "focus-visible:ring-ring absolute inset-0 flex cursor-pointer items-center justify-center transition-opacity focus-visible:opacity-100 focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset",
                   playing ? "opacity-0 hover:opacity-100" : "opacity-100"
                 )}
               >
-                <div className="flex h-14 w-14 items-center justify-center rounded-full bg-neutral-900/65 backdrop-blur-sm">
+                <span className="bg-media-backdrop/65 text-media-foreground flex h-14 w-14 items-center justify-center rounded-full backdrop-blur-sm">
                   {playing ? (
-                    <Pause className="h-6 w-6 fill-current text-neutral-50" />
+                    <Pause className="h-6 w-6 fill-current" aria-hidden="true" />
                   ) : (
-                    <Play className="ml-1 h-6 w-6 fill-current text-neutral-50" />
+                    <Play className="ml-1 h-6 w-6 fill-current" aria-hidden="true" />
                   )}
-                </div>
-              </div>
+                </span>
+              </button>
             )}
 
             {/* Time */}
             {totalDuration > 0 && !video.failed && (
-              <div className="absolute right-3 bottom-3 rounded bg-neutral-900/75 px-2 py-1 text-xs font-medium text-neutral-50">
+              <div className="bg-media-backdrop/75 text-media-foreground pointer-events-none absolute right-3 bottom-3 rounded px-2 py-1 text-xs font-medium tabular-nums">
                 {formatTime(currentTime)} / {formatTime(totalDuration)}
               </div>
             )}
@@ -417,6 +330,7 @@ function RecordingPlayer({
               seek={seek}
               chapters={chapters}
               onSeek={seekTo}
+              onTogglePlay={handlePlayPause}
             />
           )}
         </div>
@@ -497,30 +411,59 @@ function ProgressBar({
   seek,
   chapters,
   onSeek,
+  onTogglePlay,
 }: {
   duration: number;
   currentTime: number;
   seek: boolean;
   chapters: MappedChapter[];
   onSeek: (time: number) => void;
+  onTogglePlay: () => void;
 }) {
   const barRef = useRef<HTMLDivElement>(null);
+  const clampedTime = Math.max(0, Math.min(duration, currentTime));
   const fill = cn("bg-primary absolute inset-y-0 left-0", seek && "ease-move transition-[width]");
 
-  const handleClick = (e: React.MouseEvent) => {
+  const handleClick = (e: MouseEvent<HTMLDivElement>) => {
     if (!barRef.current) return;
     const rect = barRef.current.getBoundingClientRect();
+    if (rect.width <= 0) return;
     const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     onSeek(pct * duration);
   };
 
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === " " || e.key === "Spacebar") {
+      e.preventDefault();
+      onTogglePlay();
+      return;
+    }
+    const nextTime = seekTimeForKey(e.key, clampedTime, duration, e.shiftKey);
+    if (nextTime !== null) {
+      e.preventDefault();
+      onSeek(nextTime);
+    }
+  };
+
+  const sliderProps = {
+    ref: barRef,
+    role: "slider" as const,
+    tabIndex: 0,
+    "aria-label": "Seek recording",
+    "aria-valuemin": 0,
+    "aria-valuemax": Number(duration.toFixed(1)),
+    "aria-valuenow": Number(clampedTime.toFixed(1)),
+    "aria-valuetext": `${formatTime(clampedTime)} of ${formatTime(duration)}`,
+    onClick: handleClick,
+    onKeyDown: handleKeyDown,
+  };
+
   if (chapters.length === 0) {
-    const progress = (currentTime / duration) * 100;
+    const progress = (clampedTime / duration) * 100;
     return (
       <div
-        ref={barRef}
-        className="bg-muted/50 group relative h-1.5 cursor-pointer transition-[height] hover:h-2.5"
-        onClick={handleClick}
+        {...sliderProps}
+        className="bg-muted/50 focus-visible:ring-ring group relative h-1.5 cursor-pointer transition-[height] hover:h-2.5 focus-visible:h-2.5 focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
       >
         <div className={fill} style={{ width: `${progress}%` }} />
       </div>
@@ -535,17 +478,17 @@ function ProgressBar({
 
   return (
     <div
-      ref={barRef}
-      className="group flex h-1.5 cursor-pointer gap-px transition-[height] hover:h-2.5"
-      onClick={handleClick}
+      {...sliderProps}
+      className="focus-visible:ring-ring group flex h-1.5 cursor-pointer gap-px transition-[height] hover:h-2.5 focus-visible:h-2.5 focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
     >
       {segments.map((seg, i) => {
-        const segWidth = ((seg.end - seg.start) / duration) * 100;
+        const span = Math.max(0, seg.end - seg.start);
+        const segWidth = (span / duration) * 100;
         const progress =
-          currentTime >= seg.end
+          clampedTime >= seg.end
             ? 100
-            : currentTime >= seg.start
-              ? ((currentTime - seg.start) / (seg.end - seg.start)) * 100
+            : span > 0 && clampedTime >= seg.start
+              ? ((clampedTime - seg.start) / span) * 100
               : 0;
 
         return (

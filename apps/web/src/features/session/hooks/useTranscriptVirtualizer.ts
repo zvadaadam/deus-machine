@@ -48,6 +48,15 @@ export function useTranscriptVirtualizer({
   const anchor = useRef<HistoryAnchor | null>(null);
   const head = useRef(firstSeq);
   const correction = useRef<number | null>(null);
+  /** Non-null when an imperative pre-commit height write needs reconciliation on the next commit. */
+  const interimHeight = useRef<number | null>(null);
+
+  const syncListHeight = useCallback((height: number) => {
+    const content = list.current;
+    if (!content) return;
+    content.style.height = `${height}px`;
+    interimHeight.current = height;
+  }, []);
   const page = anchor.current;
   const prepended = page != null && firstSeq != null && firstSeq < page.before;
   const anchorKey = prepended ? page.key : undefined;
@@ -71,7 +80,7 @@ export function useTranscriptVirtualizer({
         return;
       }
 
-      content.style.height = `${instance.getTotalSize()}px`;
+      syncListHeight(instance.getTotalSize());
       const max = Math.max(0, pane.scrollHeight - pane.clientHeight);
       const offset = content.offsetTop + item.start - current.offsetFromTop;
       const top = Math.min(max, Math.max(0, offset));
@@ -81,7 +90,7 @@ export function useTranscriptVirtualizer({
       current.restoredTop = pane.scrollTop;
       if (max === 0) anchor.current = null;
     },
-    [preserveScrollPosition]
+    [preserveScrollPosition, syncListHeight]
   );
 
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
@@ -120,18 +129,21 @@ export function useTranscriptVirtualizer({
       });
     },
     measureElement(element, entry, instance) {
+      // Ref callbacks run before useLayoutEffect on prepend commits, so keep
+      // the resize policy synced to this render's anchor state before measuring.
       instance.shouldAdjustScrollPositionOnItemSizeChange = (item, delta) => {
         const pane = instance.scrollElement;
         const content = list.current;
         if (!pane || !content || (anchor.current && anchorIndex >= 0)) return false;
+        const nextHeight = instance.getTotalSize() + delta;
         if (isChasing()) {
           // The chase can stop before React commits the new height on a later task.
-          content.style.height = `${instance.getTotalSize() + delta}px`;
+          syncListHeight(nextHeight);
           return false;
         }
         if (content.offsetTop + item.end > pane.scrollTop) return false;
-        // TanStack applies the correction before it publishes the new measured size.
-        content.style.height = `${instance.getTotalSize() + delta}px`;
+        // TanStack applies the scroll correction before publishing the new measured size.
+        syncListHeight(nextHeight);
         return true;
       };
       return measureElement(element, entry, instance);
@@ -139,7 +151,10 @@ export function useTranscriptVirtualizer({
   });
 
   useLayoutEffect(() => {
-    // React skips the height write when measurements return to the previously committed size.
+    // Reconcile only after an interim pre-commit height write; React skips the
+    // style write when measurements return to the previously committed size.
+    if (interimHeight.current === null) return;
+    interimHeight.current = null;
     if (list.current) list.current.style.height = `${virtualizer.getTotalSize()}px`;
   });
 

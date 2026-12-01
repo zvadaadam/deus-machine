@@ -11,6 +11,7 @@ const storage = vi.hoisted(() => {
   const storage = {
     getItem: vi.fn<() => string | null>(() => null),
     setItem: vi.fn<(key: string, value: string) => void>(),
+    removeItem: vi.fn<(key: string) => void>(),
   };
   vi.stubGlobal("window", { localStorage: storage });
   return storage;
@@ -381,5 +382,55 @@ describe("workspaceLayoutStore", () => {
     const layout = workspaceLayoutActions.getLayout("ws-hidden-close");
     expect(layout.workspaceTabs.map((t) => t.id)).toEqual([changesId, browserId, agentId]);
     expect(layout.activeWorkspaceTabId).toBe(agentId);
+  });
+
+  it("swallows localStorage quota and access errors without breaking in-memory layout updates", async () => {
+    storage.setItem.mockImplementationOnce(() => {
+      throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+    });
+    const tabId = workspaceLayoutActions.openFileTab("ws-quota", "src/index.ts");
+    expect(tabId).toEqual(expect.any(String));
+    const layout = workspaceLayoutActions.getLayout("ws-quota");
+    expect(layout.workspaceTabs).toEqual([{ id: tabId, kind: "file", path: "src/index.ts" }]);
+
+    storage.getItem.mockImplementationOnce(() => {
+      throw new Error("SecurityError");
+    });
+    await expect(useWorkspaceLayoutStore.persist.rehydrate()).resolves.toBeUndefined();
+
+    storage.removeItem.mockImplementationOnce(() => {
+      throw new Error("SecurityError");
+    });
+    expect(() => useWorkspaceLayoutStore.persist.clearStorage()).not.toThrow();
+  });
+
+  it("promotes an existing browser tab to cloud and drops an empty launcher on singleton reuse", () => {
+    const localBrowserId = workspaceLayoutActions.openBrowserTab(
+      "ws-promote",
+      "http://localhost:3000"
+    );
+    const launcherId = workspaceLayoutActions.addNewTab("ws-promote");
+
+    const reusedViaTool = workspaceLayoutActions.openToolTab("ws-promote", "browser", {
+      cloud: true,
+      replaceTabId: launcherId,
+    });
+    expect(reusedViaTool).toBe(localBrowserId);
+    const afterTool = workspaceLayoutActions.getLayout("ws-promote");
+    expect(afterTool.workspaceTabs).toHaveLength(1);
+    expect(afterTool.workspaceTabs[0]).toMatchObject({
+      id: localBrowserId,
+      kind: "browser",
+      cloud: true,
+    });
+    expect(afterTool.activeWorkspaceTabId).toBe(localBrowserId);
+
+    const filesId = workspaceLayoutActions.openToolTab("ws-promote", "files");
+    const reusedInBg = workspaceLayoutActions.openBrowserTab("ws-promote", "", {
+      cloud: true,
+      background: true,
+    });
+    expect(reusedInBg).toBe(localBrowserId);
+    expect(workspaceLayoutActions.getLayout("ws-promote").activeWorkspaceTabId).toBe(filesId);
   });
 });

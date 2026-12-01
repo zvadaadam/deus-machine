@@ -1,7 +1,7 @@
 /** Per-workspace view, browser-style tabs, and file state. Live terminal processes are never persisted. */
 
 import { create } from "zustand";
-import { devtools, persist } from "zustand/middleware";
+import { createJSONStorage, devtools, persist, type StateStorage } from "zustand/middleware";
 import { isBlankUrl } from "@/features/browser/types";
 import { webviewManager } from "@/features/browser/webview-manager";
 import {
@@ -198,6 +198,39 @@ interface WorkspaceLayoutStore {
   resetAll: () => void;
 }
 
+function getLocalStorage(): Storage | null {
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Quota- and permission-safe localStorage adapter so layout updates never crash the UI. */
+const safeLocalStorage: StateStorage = {
+  getItem(name) {
+    try {
+      return getLocalStorage()?.getItem(name) ?? null;
+    } catch {
+      return null;
+    }
+  },
+  setItem(name, value) {
+    try {
+      getLocalStorage()?.setItem(name, value);
+    } catch {
+      // QuotaExceededError or restricted storage — keep in-memory layout updates working.
+    }
+  },
+  removeItem(name) {
+    try {
+      getLocalStorage()?.removeItem(name);
+    } catch {
+      // Storage is unavailable.
+    }
+  },
+};
+
 export const useWorkspaceLayoutStore = create<WorkspaceLayoutStore>()(
   devtools(
     persist(
@@ -275,6 +308,7 @@ export const useWorkspaceLayoutStore = create<WorkspaceLayoutStore>()(
       {
         name: "workspace-layout-store",
         version: 15,
+        storage: createJSONStorage(() => safeLocalStorage),
         partialize: (state) => ({ layouts: stripEphemeralLayouts(state.layouts) }),
         // v14 -> v15 switches the Changes right sidebar default to hidden (minimap mode)
         // while keeping existing workspace tabs intact. Earlier pre-launch versions reset.

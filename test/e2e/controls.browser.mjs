@@ -621,7 +621,10 @@ try {
     await expect(changes).toHaveAttribute("aria-describedby", await hint.getAttribute("id"));
     await sample.screenshot({ path: path.join(artifacts, `tabs-${reducedMotion}.png`) });
     await changes.click();
-    await hint.waitFor({ state: "detached" });
+    await expect(changes).toHaveAttribute("aria-selected", "true");
+    await expect(changes).not.toHaveAttribute("aria-describedby", /.+/);
+    await expect(hint).toHaveCount(0);
+    await expect(sample.locator('[data-slot="tooltip-content"]')).toHaveCount(0);
     await panel.hover();
     await files.hover();
     await sample.getByRole("tooltip", { name: "Files" }).waitFor();

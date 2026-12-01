@@ -6,7 +6,7 @@
  * changed, the same arrays come back, so React sees no update.
  */
 
-import { DEFAULT_AGENT_HARNESS } from "@shared/models";
+import { DEFAULT_AGENT_HARNESS } from "@shared/harnesses";
 import { chatHasStarted } from "@shared/session";
 import type { Session } from "@/features/session/types";
 import type {

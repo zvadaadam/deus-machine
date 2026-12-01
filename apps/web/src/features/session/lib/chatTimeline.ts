@@ -67,7 +67,7 @@ export interface ChatTimeline {
   activity: AgentActivity;
   openTurnId?: string;
   activeStartedAt: string | null;
-  /** A prompt or empty transcript can show progress before a reply has its own slot. */
+  /** A prompt, empty transcript, or active turn without a streaming reply slot yet shows progress below the list. */
   awaitingReply: boolean;
 }
 
@@ -101,6 +101,14 @@ export function buildChatTimeline(
     items.splice(asked, 0, { type: "start", start });
   }
 
+  const last = grouped.at(-1);
+  // Show the trailing progress slot when there is no assistant row at the end, or when
+  // an active turn started off-page (e.g. unrendered shell/subagent row) behind an ended reply.
+  // When no open turn exists (e.g. turn.ended landed before sessionStatus flipped to idle),
+  // keep only the settled turn's footer.
+  const awaitingReply =
+    last?.type !== "assistant" || (openTurnId !== undefined && !last.isStreaming);
+
   return {
     items,
     spacings: items.map((item, i) =>
@@ -109,7 +117,7 @@ export function buildChatTimeline(
     activity: agentActivity(conversation),
     openTurnId,
     activeStartedAt: turnStartedAt(rendered, openTurn),
-    awaitingReply: grouped.at(-1)?.type !== "assistant",
+    awaitingReply,
   };
 }
 

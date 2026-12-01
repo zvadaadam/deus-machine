@@ -65,6 +65,9 @@ export const HARNESSES = {
 /** The harness ids Deus offers on this computer, in picker order. */
 export const LOCAL_HARNESSES = Object.keys(HARNESSES) as readonly (keyof typeof HARNESSES)[];
 
+/** The default agent harness when a chat, workspace, or setting does not name one. */
+export const DEFAULT_AGENT_HARNESS = "claude-code" satisfies keyof typeof HARNESSES;
+
 /** A harness runs in Deus Cloud when it names a provider account there. */
 export const CLOUD_HARNESSES = LOCAL_HARNESSES.filter((id) => HARNESSES[id].cloudProvider !== null);
 

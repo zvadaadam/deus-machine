@@ -20,7 +20,13 @@ import {
   type ThinkingLevel,
 } from "@zvada/agent-server/protocol";
 import type { AgentHarness } from "./enums";
-import { HARNESSES, LOCAL_HARNESSES, harnessInfo, knownHarness } from "./harnesses";
+import {
+  DEFAULT_AGENT_HARNESS,
+  HARNESSES,
+  LOCAL_HARNESSES,
+  harnessInfo,
+  knownHarness,
+} from "./harnesses";
 import type { SessionTurn } from "./types/session";
 
 export type { ModelDescriptor, ModelList };
@@ -52,7 +58,7 @@ export function harnessNamed(name: string): AgentHarness | undefined {
   });
 }
 
-export const DEFAULT_AGENT_HARNESS = "claude-code" satisfies AgentHarness;
+export { DEFAULT_AGENT_HARNESS };
 export const DEFAULT_THINKING_LEVEL: ThinkingLevel = "high";
 
 // ── Lists ──────────────────────────────────────────────────────────────────

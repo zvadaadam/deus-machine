@@ -13,7 +13,7 @@ import type { McpServerConfig } from "@zvada/agent-server/protocol";
 import type { AgentHarness } from "@shared/enums";
 import type { CatalogApp } from "@shared/integrations/types";
 import { appServerName } from "@shared/mcp-servers";
-import { DEFAULT_AGENT_HARNESS } from "@shared/models";
+import { DEFAULT_AGENT_HARNESS } from "@shared/harnesses";
 import { getErrorMessage } from "@shared/lib/errors";
 import { cloudHolds } from "./auth/cloud-accounts";
 import { findApp } from "./catalog";
