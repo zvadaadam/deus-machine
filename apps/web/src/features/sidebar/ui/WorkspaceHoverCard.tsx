@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { match } from "ts-pattern";
 import { Cloud, ClockFading, GitBranch, Laptop, TriangleAlert } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
@@ -126,6 +126,22 @@ interface WorkspaceHoverCardProps {
   children: React.ReactNode;
 }
 
+/** At most one workspace hover card may be open at a time. */
+let closeActiveHoverCard: (() => void) | null = null;
+
+function claimActiveHoverCard(close: () => void) {
+  if (closeActiveHoverCard && closeActiveHoverCard !== close) {
+    closeActiveHoverCard();
+  }
+  closeActiveHoverCard = close;
+}
+
+function releaseActiveHoverCard(close: () => void) {
+  if (closeActiveHoverCard === close) {
+    closeActiveHoverCard = null;
+  }
+}
+
 /**
  * Workspace preview card — opens 500ms after hovering a sidebar row.
  *
@@ -151,6 +167,15 @@ export function WorkspaceHoverCard({
   const suppressedUntilLeaveRef = useRef(false);
   const wasActiveRef = useRef(isActive);
 
+  const closeSelf = useCallback(() => {
+    setOpen(false);
+  }, []);
+
+  const closeCard = useCallback(() => {
+    releaseActiveHoverCard(closeSelf);
+    setOpen(false);
+  }, [closeSelf]);
+
   if (hidePreview !== prevHidePreview) {
     setPrevHidePreview(hidePreview);
     if (hidePreview) setOpen(false);
@@ -168,20 +193,33 @@ export function WorkspaceHoverCard({
     wasActiveRef.current = isActive;
   }, [isActive]);
 
+  useEffect(() => {
+    if (!open || hidePreview) {
+      releaseActiveHoverCard(closeSelf);
+    }
+  }, [open, hidePreview, closeSelf]);
+
+  useEffect(() => () => releaseActiveHoverCard(closeSelf), [closeSelf]);
+
   const handleOpenChange = (nextOpen: boolean) => {
-    if (nextOpen && (hidePreview || suppressedUntilLeaveRef.current)) return;
-    setOpen(nextOpen);
+    if (nextOpen) {
+      if (hidePreview || suppressedUntilLeaveRef.current || !pointerInsideRef.current) return;
+      claimActiveHoverCard(closeSelf);
+      setOpen(true);
+      return;
+    }
+    closeCard();
   };
 
   const dismissOnPointerDown = () => {
     pointerInsideRef.current = true;
     suppressedUntilLeaveRef.current = true;
-    setOpen(false);
+    closeCard();
   };
 
   const dismissOnClick = () => {
     if (pointerInsideRef.current) suppressedUntilLeaveRef.current = true;
-    setOpen(false);
+    closeCard();
   };
 
   const displayName = getWorkspaceDisplayName(workspace);
