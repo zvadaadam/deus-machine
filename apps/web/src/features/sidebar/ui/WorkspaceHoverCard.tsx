@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { match } from "ts-pattern";
 import { Cloud, ClockFading, GitBranch, Laptop, TriangleAlert } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
@@ -126,6 +126,28 @@ interface WorkspaceHoverCardProps {
   children: React.ReactNode;
 }
 
+/** At most one workspace hover card may be open at a time. */
+let activeHoverCard: { token: symbol; close: () => void } | null = null;
+
+function closeOtherHoverCards(close: () => void) {
+  if (activeHoverCard && activeHoverCard.close !== close) {
+    activeHoverCard.close();
+  }
+}
+
+function claimActiveHoverCard(close: () => void): symbol {
+  closeOtherHoverCards(close);
+  const token = Symbol("workspace-hover-card");
+  activeHoverCard = { token, close };
+  return token;
+}
+
+function releaseActiveHoverCard(token: symbol) {
+  if (activeHoverCard?.token === token) {
+    activeHoverCard = null;
+  }
+}
+
 /**
  * Workspace preview card — opens 500ms after hovering a sidebar row.
  *
@@ -151,6 +173,10 @@ export function WorkspaceHoverCard({
   const suppressedUntilLeaveRef = useRef(false);
   const wasActiveRef = useRef(isActive);
 
+  const closeSelf = useCallback(() => {
+    setOpen(false);
+  }, []);
+
   if (hidePreview !== prevHidePreview) {
     setPrevHidePreview(hidePreview);
     if (hidePreview) setOpen(false);
@@ -168,9 +194,22 @@ export function WorkspaceHoverCard({
     wasActiveRef.current = isActive;
   }, [isActive]);
 
+  const isOpen = open && !hidePreview;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const token = claimActiveHoverCard(closeSelf);
+    return () => releaseActiveHoverCard(token);
+  }, [isOpen, closeSelf]);
+
   const handleOpenChange = (nextOpen: boolean) => {
-    if (nextOpen && (hidePreview || suppressedUntilLeaveRef.current)) return;
-    setOpen(nextOpen);
+    if (nextOpen) {
+      if (hidePreview || suppressedUntilLeaveRef.current || !pointerInsideRef.current) return;
+      closeOtherHoverCards(closeSelf);
+      setOpen(true);
+      return;
+    }
+    setOpen(false);
   };
 
   const dismissOnPointerDown = () => {
@@ -205,12 +244,7 @@ export function WorkspaceHoverCard({
   const timeText = workingDuration ?? formatTimeAgo(workspace.updated_at);
 
   return (
-    <HoverCard
-      open={open && !hidePreview}
-      onOpenChange={handleOpenChange}
-      openDelay={500}
-      closeDelay={100}
-    >
+    <HoverCard open={isOpen} onOpenChange={handleOpenChange} openDelay={500} closeDelay={100}>
       <HoverCardTrigger
         asChild
         onPointerEnter={() => {

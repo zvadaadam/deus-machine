@@ -31,7 +31,7 @@ import { SidebarRow } from "./SidebarRow";
 import { CoordinatorMark, MakeCoordinator } from "@/features/workspace/ui/CoordinatorRole";
 import { WorkspaceGitIcon, WorkspaceAttention } from "./WorkspaceGitIcon";
 import { WorkspaceHoverCard } from "./WorkspaceHoverCard";
-import { WorkspaceStatusChoices, WorkspaceStatusMenu } from "./WorkspaceStatusMenu";
+import { WorkspaceStatusChoices } from "./WorkspaceStatusMenu";
 import { ContextMenu, ContextMenuItem, ContextMenuSub } from "@/components/ui/context-menu";
 import { AnimatedTitle } from "@/components/ui/animated-title";
 import { copyWorkspaceLink } from "@/features/workspace/lib/workspaceAddress";
@@ -125,7 +125,7 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
 
   const additions = diffStats?.additions ?? 0;
   const deletions = diffStats?.deletions ?? 0;
-  const showDiff = status === "idle" && (additions > 0 || deletions > 0);
+  const showDiff = !running && !isInitializing && !isFailed && (additions > 0 || deletions > 0);
   const metaText =
     start ??
     (running
@@ -180,29 +180,11 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
           isInitializing && "animate-shimmer"
         )}
       >
-        {onStatusChange ? (
-          <WorkspaceStatusMenu
-            currentStatus={workspace.status}
-            onStatusChange={(status) => onStatusChange(workspace.id, status)}
-          >
-            <button
-              type="button"
-              onClick={(e) => e.stopPropagation()}
-              className="control-interaction flex h-5 w-3.5 shrink-0 items-center hover:opacity-80"
-              aria-label={`Status: ${workspace.status}`}
-            >
-              {icon}
-            </button>
-          </WorkspaceStatusMenu>
-        ) : (
-          // No status mutation on this build (web-direct: workflow status is
-          // Mac-side state) — the icon stays, the menu doesn't.
-          <span className="flex h-5 w-3.5 shrink-0 items-center">{icon}</span>
-        )}
+        <span className="flex h-5 w-3.5 shrink-0 items-center">{icon}</span>
         <span
           className={cn(
             "truncate text-base",
-            isActive
+            isActive || status === "unread"
               ? "text-text-primary font-medium"
               : status !== "idle"
                 ? "text-text-primary font-normal"
@@ -223,7 +205,7 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
         )}
       </div>
 
-      {/* Right: one signal. Fades out on hover to make room for archive. */}
+      {/* Right: diff / activity + attention dot. Fades out on hover to make room for archive. */}
       <div
         className={cn(
           "flex shrink-0 items-center gap-1.5 text-xs transition-opacity",
@@ -247,9 +229,7 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
               />
             )}
           </>
-        ) : attention ? (
-          <WorkspaceAttention status={status} attention={attention} />
-        ) : (
+        ) : !attention ? (
           <span
             className={cn(
               "text-text-disabled flex items-center gap-1",
@@ -260,7 +240,8 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
           >
             {metaText}
           </span>
-        )}
+        ) : null}
+        {attention && <WorkspaceAttention status={status} attention={attention} />}
       </div>
 
       {/* On touch, Archive has its own space beside the row's status. */}

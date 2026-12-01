@@ -114,6 +114,7 @@ export function MobileLayout({
       {/* Header row -- workspace title on left, compact Create PR pill on right */}
       <div className="flex min-w-0 flex-shrink-0 items-center justify-between pr-2">
         <WorkspaceHeader
+          workspace={workspace}
           workspaceId={workspace.id}
           repositoryId={workspace.repository_id}
           title={workspace.title ?? undefined}
