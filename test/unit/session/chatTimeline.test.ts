@@ -16,6 +16,7 @@ import {
 } from "../../../apps/web/src/features/session/lib/chatTimeline";
 import { createOptimisticUserMessage } from "../../../apps/web/src/features/session/lib/optimisticMessage";
 import type { Compaction, Message } from "../../../shared/types/session";
+import { ANSWERS_HEADER } from "../../../shared/bot-messages";
 
 function message(overrides: Partial<Message> & { id: string; turn_id: string }): Message {
   return {
@@ -333,6 +334,36 @@ describe("buildChatTimeline", () => {
         { type: "assistant", turnId: "turn-2", footerGroups: [[later]] },
       ],
     });
+  });
+
+  it("draws Deus's answers text from another chat as a quiet line, and nothing else", () => {
+    const fromChat = (id: string, text: string) => {
+      const row = withText({
+        id,
+        turn_id: `turn-${id}`,
+        role: "user",
+        sent_at: "2026-08-14T10:00:10.000Z",
+        origin: { kind: "session", sessionId: "seat" },
+      });
+      return { ...row, parts: [{ ...row.parts![0]!, text }] } as Message;
+    };
+    const answers = fromChat("u-2", `${ANSWERS_HEADER}\n"Reviewer" answered.`);
+    const report = withText({
+      id: "a-2",
+      turn_id: "turn-u-2",
+      sent_at: "2026-08-14T10:00:11.000Z",
+    });
+    const timeline = buildChatTimeline([prompt, reply, answers, report], [], false);
+    expect(timeline.items.map((item) => item.type)).toEqual([
+      "user",
+      "assistant",
+      "botAnswers",
+      "assistant",
+    ]);
+    expect(timeline.spacings.slice(1)).toEqual(["pt-0 pb-1", "pt-0 pb-1", "pt-0 pb-0"]);
+    // Another chat's ordinary message, a coordinator's included, stays a bubble.
+    const other = buildChatTimeline([prompt, reply, fromChat("u-3", "Please look.")], [], false);
+    expect(other.items.map((item) => item.type)).toEqual(["user", "assistant", "user"]);
   });
 
   it("tells how the workspace started under the message that asked for it", () => {

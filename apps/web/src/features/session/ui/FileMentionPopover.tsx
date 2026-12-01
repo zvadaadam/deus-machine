@@ -1,16 +1,82 @@
 import { useEffect, useRef } from "react";
 import { Loader2 } from "lucide-react";
+import { botAgentLabel, type Bot } from "@shared/bots";
+import { BotTile } from "@/features/bots/BotTile";
+import type { HarnessModels } from "@shared/models";
 import { cn } from "@/shared/lib/utils";
-import type { FuzzyFileResult } from "../hooks/useFileMention";
+import type { FuzzyFileResult, MentionOption } from "../hooks/useFileMention";
 
 interface FileMentionPopoverProps {
   listId: string;
-  getOptionId: (value: string) => string;
-  results: FuzzyFileResult[];
+  optionId: (option: MentionOption) => string;
+  options: readonly MentionOption[];
+  selected: MentionOption | undefined;
   loading: boolean;
-  selectedIndex: number;
   query: string;
-  onSelect: (filePath: string) => void;
+  onSelect: (option: MentionOption) => void;
+  /** The model lists the picker reads, to name a bot's model as it does. */
+  modelLists: readonly HarnessModels[];
+}
+
+const optionClass = (isSelected: boolean) =>
+  cn(
+    "control-interaction flex w-full items-start rounded-lg px-3 py-2 text-left",
+    isSelected
+      ? "bg-accent dark:bg-control-surface-pressed text-accent-foreground"
+      : "hover:bg-accent/40"
+  );
+
+/** The Bots group, first in the `@` sheet and at most half of it: square tile, name and role, the agent muted. */
+function BotOptions({
+  options,
+  selected,
+  optionId,
+  onSelect,
+  modelLists,
+}: Pick<FileMentionPopoverProps, "selected" | "optionId" | "onSelect" | "modelLists"> & {
+  options: readonly { kind: "bot"; bot: Bot }[];
+}) {
+  return (
+    <>
+      <div className="text-foreground/80 shrink-0 px-4 py-3 text-sm font-medium">Bots</div>
+      <div
+        role="group"
+        aria-label="Bots"
+        className="max-h-[calc(var(--tray-cap)/2)] shrink-0 overflow-y-auto overscroll-contain px-2 pb-1"
+      >
+        {options.map((option) => {
+          const { bot } = option;
+          const isSelected = option === selected;
+          const agent = botAgentLabel(bot, modelLists);
+          return (
+            <button
+              type="button"
+              key={bot.slug}
+              role="option"
+              tabIndex={-1}
+              id={optionId(option)}
+              aria-selected={isSelected}
+              className={cn(optionClass(isSelected), "items-center gap-2.5")}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onSelect(option)}
+            >
+              <BotTile mark={bot.mark} />
+              <span className="truncate text-sm leading-tight font-medium">{bot.name}</span>
+              <span
+                className={cn(
+                  "text-muted-foreground min-w-0 flex-1 truncate text-xs",
+                  isSelected && "text-accent-foreground/60"
+                )}
+              >
+                {bot.role}
+              </span>
+              {agent && <span className="text-muted-foreground/70 shrink-0 text-xs">{agent}</span>}
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
 }
 
 /** Extract the directory portion of a path, or empty string */
@@ -40,27 +106,48 @@ function highlightMatch(text: string, query: string) {
 
 export function FileMentionPopover({
   listId,
-  getOptionId,
-  results,
+  optionId,
+  options,
+  selected,
   loading,
-  selectedIndex,
   query,
   onSelect,
+  modelLists,
 }: FileMentionPopoverProps) {
   const listRef = useRef<HTMLDivElement>(null);
+  const bots = options.filter((option) => option.kind === "bot");
+  const files = options.filter((option) => option.kind === "file");
 
   // Auto-scroll selected item into view
   useEffect(() => {
     if (!listRef.current) return;
     const selectedEl = listRef.current.querySelector<HTMLElement>('[aria-selected="true"]');
     selectedEl?.scrollIntoView({ block: "nearest" });
-  }, [selectedIndex]);
+  }, [selected]);
 
   return (
-    <>
+    // One list of both groups: the text box points at it, whichever of them has options.
+    <div
+      ref={listRef}
+      className="flex min-h-0 flex-col"
+      {...(options.length > 0 && {
+        role: "listbox",
+        id: listId,
+        "aria-label": bots.length > 0 ? "Bots and files" : "Files",
+      })}
+    >
+      {bots.length > 0 && (
+        <BotOptions
+          options={bots}
+          selected={selected}
+          optionId={optionId}
+          onSelect={onSelect}
+          modelLists={modelLists}
+        />
+      )}
       <div className="text-foreground/80 shrink-0 px-4 py-3 text-sm font-medium">Files</div>
 
-      {results.length === 0 ? (
+      {files.length === 0 ? (
         <div
           role="status"
           className="text-muted-foreground flex items-center gap-1.5 px-4 pb-4 text-xs"
@@ -70,15 +157,14 @@ export function FileMentionPopover({
         </div>
       ) : (
         <div
-          ref={listRef}
-          role="listbox"
-          id={listId}
+          role="group"
           aria-label="Files"
           className="min-h-0 overflow-y-auto overscroll-contain px-2 pb-2"
         >
-          {results.map((result, index) => {
+          {files.map((option) => {
+            const result: FuzzyFileResult = option.file;
             const dir = getDirectory(result.path);
-            const isSelected = index === selectedIndex;
+            const isSelected = option === selected;
 
             return (
               <button
@@ -86,16 +172,11 @@ export function FileMentionPopover({
                 key={result.path}
                 role="option"
                 tabIndex={-1}
-                id={getOptionId(result.path)}
+                id={optionId(option)}
                 aria-selected={isSelected}
-                className={cn(
-                  "control-interaction flex w-full items-start rounded-lg px-3 py-2 text-left",
-                  isSelected
-                    ? "bg-accent dark:bg-control-surface-pressed text-accent-foreground"
-                    : "hover:bg-accent/40"
-                )}
+                className={optionClass(isSelected)}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => onSelect(result.path)}
+                onClick={() => onSelect(option)}
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-2">
@@ -127,6 +208,6 @@ export function FileMentionPopover({
           })}
         </div>
       )}
-    </>
+    </div>
   );
 }

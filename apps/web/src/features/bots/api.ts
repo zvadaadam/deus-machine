@@ -1,0 +1,54 @@
+// The bots reads a chat follows: the person's bots, and a chat's asks with the turns that
+// asked them and carried their answers.
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@shared/api";
+import type { BotAskRow } from "@shared/api/bots";
+import { call } from "@/platform/ws";
+import { queryKeys } from "@/shared/api/queryKeys";
+import { useQuerySubscription } from "@/shared/hooks/useQuerySubscription";
+import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
+
+const NONE: never[] = [];
+
+/** The person's bots; none while the Bots setting is off. */
+export function useBots() {
+  const enabled = useExperimentalFeature("bots");
+  const queryKey = queryKeys.bots;
+  useQuerySubscription(api.bots, { queryKey, params: {}, enabled });
+  const { data } = useQuery({
+    queryKey,
+    queryFn: () => call(api.bots, {}),
+    enabled,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+  });
+  return enabled ? (data ?? NONE) : NONE;
+}
+
+/** Whether a chat can ask bots, and its asks; followed only while `enabled`. Undefined until read. */
+export function useChatBots(sessionId: string, enabled: boolean) {
+  const queryKey = queryKeys.sessions.chatBots(sessionId);
+  const params = { sessionId };
+  useQuerySubscription(api.chatBots, { queryKey, params, enabled });
+  return useQuery({
+    queryKey,
+    queryFn: () => call(api.chatBots, params),
+    enabled,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+  }).data;
+}
+
+/** A chat's asks by one of their turns: the turn that asked, or the one that carried the answers. */
+export function asksBy(
+  asks: readonly BotAskRow[] | undefined,
+  turn: "askerTurnId" | "answersTurnId"
+): ReadonlyMap<string, BotAskRow[]> | undefined {
+  if (!asks) return undefined;
+  const byTurn = new Map<string, BotAskRow[]>();
+  for (const ask of asks) {
+    const id = ask[turn];
+    if (id) byTurn.set(id, [...(byTurn.get(id) ?? []), ask]);
+  }
+  return byTurn;
+}

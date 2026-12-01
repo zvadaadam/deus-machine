@@ -72,6 +72,7 @@ vi.mock(import("../../../src/services/agent/chat-turn"), async (original) => ({
 }));
 vi.mock("../../../src/services/agent/service", () => ({
   isConnected: () => false,
+  ownSettings: () => undefined,
 }));
 vi.mock("../../../src/services/agent/tool-relay", () => ({
   pendingFor: (sessionId: string) => state.pending.filter((r) => r.sessionId === sessionId),

@@ -93,7 +93,8 @@ export async function startSettings(
   };
 }
 
-export function continuedSettings(sessionId: string): TurnSettings {
+/** The chat's recorded settings. With no model recorded: `first`, else its agent's default. */
+export function continuedSettings(sessionId: string, first?: string): TurnSettings {
   const db = getDatabase();
   const session = getSessionRaw(db, sessionId);
   if (!session) throw new OperatorError("not_found", "That session is gone. Nothing was sent.");
@@ -116,7 +117,7 @@ export function continuedSettings(sessionId: string): TurnSettings {
     requested?.model ??
     gateway?.execution.model ??
     latest?.model ??
-    (gatewayRevision ? undefined : defaultModelId(CATALOG_MODEL_LISTS, harness));
+    (gatewayRevision ? undefined : (first ?? defaultModelId(CATALOG_MODEL_LISTS, harness)));
   if (!model)
     throw new OperatorError(
       "unsupported",

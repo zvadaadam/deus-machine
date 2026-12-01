@@ -252,10 +252,13 @@ export async function sendMessage(input: LocalSend, origin?: Origin): Promise<{ 
 }
 
 async function sendMessageOnce(
-  input: LocalSend,
+  sent: LocalSend,
   /** Who sent it when not the person: the operator's host passes it; the operation's input never carries one. */
   origin?: Origin
 ): Promise<{ turnId: string }> {
+  // A bot's chat runs on its bot's agent and model whatever the send names, never through a gateway.
+  const own = agentService.ownSettings(sent.sessionId);
+  const input = own ? { ...sent, ...own, gatewayRevision: undefined } : sent;
   const { sessionId, content, model, agentHarness } = input;
   const permissionMode = readPermissionMode(input.permissionMode);
   if (input.permissionMode !== undefined && permissionMode === undefined) {

@@ -269,8 +269,10 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
   const requested = useOpenChatStore((state) => state.requested[workspaceId]);
   const tabs = useMemo(() => {
     const named = mainTabs.map((tab) => {
-      const title = isSessionChatTab(tab) && sessionMap.get(tab.sessionId)?.title;
-      return title ? { ...tab, title } : tab;
+      const session = isSessionChatTab(tab) ? sessionMap.get(tab.sessionId) : undefined;
+      const title = session?.title;
+      const botId = session?.bot_id;
+      return title || botId ? { ...tab, ...(title && { title }), ...(botId && { botId }) } : tab;
     });
     return shallow(named, mainTabs) ? mainTabs : named;
   }, [mainTabs, sessionMap]);

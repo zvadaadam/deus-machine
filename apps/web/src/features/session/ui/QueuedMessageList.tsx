@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { DndContext, closestCenter, type DragEndEvent } from "@dnd-kit/core";
 import {
   SortableContext,
@@ -12,6 +12,7 @@ import { ArrowUp, ArrowUpToLine, GripVertical, Image, Loader2, Pencil, X } from 
 import { toast } from "sonner";
 import { match } from "ts-pattern";
 import { api } from "@shared/api";
+import { isBotAnswers, queuedWords } from "@shared/bot-messages";
 import type { QueuedMessages, SteerQueuedOutcome } from "@shared/api/sessions";
 import { getErrorMessage } from "@shared/lib/errors";
 import { Button } from "@/components/ui/button";
@@ -22,7 +23,8 @@ import { useReorderSensors } from "@/shared/hooks/useReorderSensors";
 import { tempo } from "@/shared/lib/tempo";
 import { cn } from "@/shared/lib/utils";
 import { useQueuedMessages } from "../api/session.queries";
-import { hasLimitReset, limitTime } from "../lib/queuedMessages";
+import { hasLimitReset } from "../lib/queuedMessages";
+import { limitTime } from "@/shared/lib/formatters";
 import { QueueTray } from "./ComposerTray";
 import { SentFrom } from "./SentFrom";
 
@@ -90,6 +92,9 @@ function QueuedRow({
   onMoveToFront: (id: string) => Promise<void> | undefined;
 }) {
   const waiting = state === "waiting";
+  // Deus's own text between a chat and a bot: shown in the person's words, and not theirs to edit.
+  const deus = origin?.kind === "session" ? queuedWords(text) : undefined;
+  const words = deus ?? text;
   const present = useIsPresent();
   const sortable = waiting && present;
   const [steering, setSteering] = useState(false);
@@ -177,27 +182,29 @@ function QueuedRow({
                 <SentFrom origin={origin} />
               </div>
             )}
-            {text && (
-              <span className="truncate" title={text}>
-                {text}
+            {words && (
+              <span className="truncate" title={words}>
+                {words}
               </span>
             )}
             {reason && <span className="text-warning col-span-full text-xs">{reason}</span>}
-            {images > 0 && <ImageCount count={images} besideText={Boolean(text)} />}
+            {images > 0 && <ImageCount count={images} besideText={Boolean(words)} />}
           </div>
           <div className="flex shrink-0 items-center justify-end">
             {waiting ? (
               <>
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label="Edit queued message"
-                  title="Edit queued message"
-                  disabled={editDisabled}
-                  onClick={() => onEdit(id).catch(showError)}
-                >
-                  <Pencil className="size-3.5" />
-                </Button>
+                {!deus && (
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label="Edit queued message"
+                    title="Edit queued message"
+                    disabled={editDisabled}
+                    onClick={() => onEdit(id).catch(showError)}
+                  >
+                    <Pencil className="size-3.5" />
+                  </Button>
+                )}
                 <Button
                   size="icon-xs"
                   variant="ghost"
@@ -288,13 +295,26 @@ function previewMove(items: Row[], move: Move | null) {
   return arrayMove(items, from, before > from ? before - 1 : before);
 }
 
-export function QueuedMessageList(controls: QueueControls) {
+export function QueuedMessageList({
+  leading,
+  leadingOpen = false,
+  ...controls
+}: QueueControls & {
+  /** Above the queue in its card (the bots a chat asked); it mounts and closes itself. */
+  leading?: ReactNode;
+  /** The card is open for `leading` alone. */
+  leadingOpen?: boolean;
+}) {
   const { sessionId } = controls;
   const { data } = useQueuedMessages(sessionId);
   const [pending, setPending] = useState<Move | null>(null);
   const movingRef = useRef(false);
   const settling = useRef<Animation>();
-  const rows = previewMove(data?.items ?? [], pending);
+  // Deus's answers message goes at once when the chat is free: while it goes, it is no row.
+  const items = (data?.items ?? []).filter(
+    (row) => row.state === "waiting" || row.origin?.kind !== "session" || !isBotAnswers(row.text)
+  );
+  const rows = previewMove(items, pending);
   const waiting = rows.filter((row) => row.state === "waiting").map((row) => row.id);
   const firstUnheldWaitingId = rows.find((row) => row.state === "waiting" && !row.held)?.id;
   const sensors = useReorderSensors();
@@ -356,7 +376,8 @@ export function QueuedMessageList(controls: QueueControls) {
 
   const position = (id: string | number) => waiting.indexOf(String(id)) + 1;
   return (
-    <QueueTray open={rows.length > 0}>
+    <QueueTray open={rows.length > 0 || leadingOpen}>
+      {leading}
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}

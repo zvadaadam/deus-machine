@@ -83,7 +83,12 @@ export function ChatArea({
         // affordance that can only toast is clutter (handleTabAdd still guards
         // the Cmd+T path). None before the workspace has its first chat
         // either: it is still starting, or failed to, and the backend refuses.
-        onTabAdd={isCloudDirectWebMode() || !tabSessionId ? undefined : handleTabAdd}
+        // A bot's home is one conversation: no second chat.
+        onTabAdd={
+          isCloudDirectWebMode() || !tabSessionId || workspace.kind === "home"
+            ? undefined
+            : handleTabAdd
+        }
         onTabReorder={handleTabReorder}
         closedTabs={closedTabs}
         onTabRestore={handleTabRestore}

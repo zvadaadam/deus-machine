@@ -5,7 +5,8 @@ import { getWorkspaceForMiddleware, type WorkspaceWithDetailsRow } from "../db";
 
 /**
  * Compute the filesystem path for a LOCAL workspace.
- * Local worktrees live at {root_path}/.deus/{slug}; cloud workspaces have no
+ * Local worktrees live at {root_path}/.deus/{slug}, a bot's home at {root_path}/{slug} (the
+ * bot's own folder); cloud workspaces have no
  * local path (empty string) — gate local-FS features on the owning node
  * (services/node: `workspaceNodeId` / `resolveNode`), not on this returning "".
  */
@@ -17,6 +18,7 @@ export function computeWorkspacePath(ws: {
   if (ws.kind === "cloud") return "";
   if (!ws.root_path) return "";
   if (!ws.slug) return "";
+  if (ws.kind === "home") return path.join(ws.root_path, ws.slug);
   return path.join(ws.root_path, ".deus", ws.slug);
 }
 

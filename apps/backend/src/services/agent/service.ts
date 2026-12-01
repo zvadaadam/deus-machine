@@ -9,6 +9,7 @@
 //
 // init connects the four turn notices when it creates the event handler, including on an agentless host.
 
+import type { ThinkingLevel } from "@shared/protocol";
 import type { AgentHarness } from "@shared/enums";
 import { WireRequestError } from "@zvada/agent-server/client";
 import type { HostToolSource } from "@zvada/agent-server/core";
@@ -78,18 +79,30 @@ let events: AgentEventHandler | null = null;
 
 type SessionTools = (sessionId: string) => {
   instructions: string;
+  /** Folders beside the workspace the chat's agent may also edit. */
+  directories?: string[];
   compose(base: HostToolSource): HostToolSource;
 };
 let toolkit: SessionTools | undefined;
+/** The agent, model and thinking a chat always runs on, whoever sends (a bot's chat); none for most. */
+type ChatSettings = (
+  sessionId: string
+) => { agentHarness: AgentHarness; model: string; thinkingLevel?: ThinkingLevel } | undefined;
+let chatSettings: ChatSettings | undefined;
+
+/** What a send to this chat runs on whatever it names, applied where every send is admitted. */
+export const ownSettings = (sessionId: string) => chatSettings?.(sessionId);
 
 /** Start the engine and connect the event handler to it. Call once at startup. */
 export async function init({
   agentless = false,
   sessionTools,
+  settings,
   turnWatch,
 }: {
   agentless?: boolean;
   sessionTools?: SessionTools;
+  settings?: ChatSettings;
   turnWatch?: TurnWatch;
 } = {}): Promise<void> {
   if (link || events) {
@@ -97,6 +110,7 @@ export async function init({
     return;
   }
   toolkit = sessionTools;
+  chatSettings = settings;
   const handler = createAgentEventHandler();
   connectTurnNotices({
     queue: onTurnNotice,
@@ -235,12 +249,14 @@ export async function startTurn(
     throw new NotFoundError("This chat no longer exists.");
   }
   const device = agentDeviceFor(sessionId);
+  const tools = toolkit?.(sessionId);
   const params = buildTurnStartParams(sessionId, turnId, agentHarness, prompt, {
     ...run,
     ...(gateway && { thinkingLevel: gateway.thinkingLevel }),
     ...apps,
     agentMessages: hasAgentMessages(sessionId),
-    toolInstructions: toolkit?.(sessionId).instructions,
+    toolInstructions: tools?.instructions,
+    additionalDirectories: tools?.directories,
     setup: setupForTurn(sessionId),
     workspaceHasTitle: Boolean(row.workspace_title?.trim()),
     agentDeviceSession: device.session,

@@ -17,7 +17,8 @@ import { uiActions } from "@/shared/stores/uiStore";
 import { SETUP_FAILED } from "@/features/workspace/lib/startState";
 import { prTargetBranch } from "@/features/workspace/lib/prState";
 import type { DisplayStatus } from "../lib/status";
-import { getWorkspaceDisplayName, getWorkspaceSecondaryText } from "../lib/utils";
+import { getWorkspaceSecondaryText } from "../lib/utils";
+import { getWorkspaceDisplayName } from "@shared/lib/workspace-name";
 import { WorkspaceGitIcon, derivePrLifecycle, gitLifecycleLabel } from "./WorkspaceGitIcon";
 
 /** Compact human label for the PR chip — PR fields only, so a manual

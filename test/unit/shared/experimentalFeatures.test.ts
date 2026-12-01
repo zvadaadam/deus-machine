@@ -27,6 +27,7 @@ describe("experimental feature registry", () => {
       "coordinator_workspaces",
       "experimental_automations",
       "experimental_customize",
+      "bots",
     ]);
 
     for (const key of EXPERIMENTAL_FEATURE_KEYS) {

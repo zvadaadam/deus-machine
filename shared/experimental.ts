@@ -30,6 +30,13 @@ export const EXPERIMENTAL_FEATURES = {
     description: "Browse and manage apps, plugins, and skills.",
     keywords: ["customize", "apps", "plugins", "skills", "mcp", "connectors"],
   },
+  bots: {
+    id: "bots",
+    label: "Bots",
+    description:
+      "Tag a bot in a chat. The chat’s agent asks it and tells you what it said. Chats already running get bots after Deus restarts; new chats have them at once.",
+    keywords: ["bots", "reviewer", "mention", "ask"],
+  },
 } as const satisfies Record<string, ExperimentalFeatureDefinition>;
 
 export type ExperimentalFeatureKey = keyof typeof EXPERIMENTAL_FEATURES;

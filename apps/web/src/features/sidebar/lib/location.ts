@@ -325,6 +325,7 @@ export function filterByPlace(
   organizations: Organizations
 ): RepoGroup[] {
   return groups.flatMap((group) => {
+    if (group.bots) return [];
     const workspaces = group.workspaces.filter((w) => workspaceInPlace(w, place, organizations));
     if (workspaces.length === 0 && !projectRunsIn(group, place.location)) return [];
     return [workspaces.length === group.workspaces.length ? group : { ...group, workspaces }];

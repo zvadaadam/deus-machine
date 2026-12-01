@@ -84,6 +84,10 @@ import {
   setInitialTitles,
   sameOrigin,
   hasOlderMessages,
+  hideChat,
+  homeChatNames,
+  homeWorkspaceIds,
+  IS_PROJECT,
   START_RECOVERABLE,
 } from "../../db";
 import { getDatabase } from "../../lib/database";
@@ -157,6 +161,7 @@ function epochMs(text: string | null | undefined): number | undefined {
 interface Row {
   workspace_id: string;
   slug: string;
+  kind: string;
   ws_title: string | null;
   state: string;
   error_message: string | null;
@@ -181,7 +186,7 @@ interface Row {
 }
 
 const ROWS = `
-  SELECT w.id AS workspace_id, w.slug, w.title AS ws_title, w.state, w.error_message,
+  SELECT w.id AS workspace_id, w.slug, w.kind, w.title AS ws_title, w.state, w.error_message,
     w.current_session_id, w.first_session_id, w.started_by AS ws_started_by, w.updated_at AS ws_updated_at,
     r.id AS repository_id, r.name AS repo_name, r.root_path,
     s.id AS session_id, s.status AS s_status, s.title AS s_title, s.agent_harness,
@@ -329,7 +334,7 @@ function queueSenderNames(origins: (Origin | undefined)[], reader?: Origin): Que
         .prepare<[string], { id: string; ref: string }>(
           `
     SELECT s.id, (CASE WHEN EXISTS (
-      SELECT 1 FROM workspaces other WHERE other.kind != 'cloud' AND other.id != w.id
+      SELECT 1 FROM workspaces other WHERE other.kind NOT IN ('cloud', 'home') AND other.id != w.id
         AND other.slug = w.slug COLLATE NOCASE
     ) THEN r.name || '/' ELSE '' END) || w.slug || ':' || s.chat AS ref
     FROM sessions s JOIN workspaces w ON s.workspace_id = w.id JOIN repositories r ON r.id = w.repository_id
@@ -388,18 +393,46 @@ export function queueView(caller: Who, sessionId: string) {
   return { items: queue.items, by, senderName, hold, note: queueNote(queue, hold) };
 }
 
+/**
+ * Every write a session tool makes is checked here, just before it happens: an assistant's
+ * access is read again, and a bot's seat only reads (it answers its asker; it never operates chats).
+ */
+function mayWrite(caller: Who) {
+  assertMayWrite(appCaller(caller));
+  if (caller.kind === "session" && getSessionRaw(getDatabase(), caller.sessionId)?.bot_id)
+    throw new OperatorError(
+      "unsupported",
+      "A bot does not start, message, stop, rename or archive chats. Nothing was done."
+    );
+}
+
 /** A chat may be sent to, stopped or answered now: the caller allowed, the chat and its workspace not archived. */
 export function mayTouch(caller: Who, sessionId: string) {
-  assertMayWrite(appCaller(caller));
+  mayWrite(caller);
   const found = getDatabase()
     .prepare(
-      "SELECT s.is_hidden, w.state, w.kind FROM sessions s JOIN workspaces w ON w.id = s.workspace_id WHERE s.id = ?"
+      "SELECT s.is_hidden, s.bot_id, w.state, w.kind FROM sessions s JOIN workspaces w ON w.id = s.workspace_id WHERE s.id = ?"
     )
-    .get(sessionId) as { is_hidden: number; state: string; kind: string } | undefined;
+    .get(sessionId) as
+    | { is_hidden: number; bot_id: string | null; state: string; kind: string }
+    | undefined;
   if (!found || found.kind === "cloud")
     throw new OperatorError("not_found", "That session is gone. Nothing was done.");
   if (found.is_hidden || found.state === "archived")
     throw new Refused({ code: "archived", sessions: [sessionId] });
+  mayReachBotChat(caller, sessionId, found.bot_id);
+}
+
+/**
+ * A bot is asked, never messaged, stopped or archived by another chat: outside an ask its answer
+ * reaches no one. The person (the window, a paired device) is not a chat caller.
+ */
+function mayReachBotChat(caller: Who, sessionId: string, botId: string | null | undefined) {
+  if (botId && caller.kind === "session" && caller.sessionId !== sessionId)
+    throw new OperatorError(
+      "unsupported",
+      "That is a bot's chat. Ask the bot with ask_bot. Nothing was done."
+    );
 }
 
 export function createDeusHost(): DeusHost {
@@ -407,7 +440,7 @@ export function createDeusHost(): DeusHost {
   const firsts = new Map<string, Held>();
 
   function act<O extends AnyOp>(caller: Who, op: O, input: InputOf<O>): Promise<OutputOf<O>> {
-    if (op.kind === "write") assertMayWrite(appCaller(caller));
+    if (op.kind === "write") mayWrite(caller);
     return run(op, input);
   }
 
@@ -476,6 +509,12 @@ export function createDeusHost(): DeusHost {
 
   /** The entries the rows make: each workspace's chats by their number, its first before its row exists. */
   function entriesOf(found: readonly Row[]): Entry[] {
+    // A bot's home is listed to no other chat, so a seat it started names it here: "<Bot>'s home".
+    const homes = homeChatNames(getDatabase());
+    const named = (origin: Origin): Origin =>
+      origin.kind === "session" && homes.has(origin.sessionId)
+        ? { ...origin, name: homes.get(origin.sessionId)! }
+        : origin;
     const ended = lastEnded(found.flatMap((r) => (r.session_id ? [r.session_id] : [])));
     const counted = new Map<string, number>();
     const limited = new Set<string>();
@@ -498,7 +537,7 @@ export function createDeusHost(): DeusHost {
         status === "working"
           ? (turn?.lastOutputAt ?? turn?.sentAt ?? sent)
           : Math.max(sent ?? 0, last?.at ?? 0);
-      const root = computeWorkspacePath({ root_path: row.root_path, slug: row.slug });
+      const root = computeWorkspacePath(row);
       // Why: a failed start, or a first task that could not be delivered (no messages yet).
       const error = !row.session_id
         ? row.error_message
@@ -514,7 +553,9 @@ export function createDeusHost(): DeusHost {
           current: row.current_session_id ? row.current_session_id === id : chat === 1,
           status,
           ...(status === "stopped" && cancelledBy ? { cancelledBy } : {}),
-          startedBy: readOrigin(row.s_started_by ?? (row.session_id ? null : row.ws_started_by)),
+          startedBy: named(
+            readOrigin(row.s_started_by ?? (row.session_id ? null : row.ws_started_by))
+          ),
           harness: knownHarness(row.agent_harness),
           ...(title ? { title } : {}),
           ...(activity ? { lastActivityAt: activity } : {}),
@@ -565,7 +606,7 @@ export function createDeusHost(): DeusHost {
    * archived, an agent's new workspace under the cap, a chat's workspace ready.
    */
   function mayStart(caller: Who, input: StartInput) {
-    assertMayWrite(appCaller(caller));
+    mayWrite(caller);
     if (caller.kind === "session" && entryById(caller.sessionId)?.status === "archived")
       throw new Refused({ code: "archived", sessions: [caller.sessionId] });
     if (input.workspace) {
@@ -583,7 +624,7 @@ export function createDeusHost(): DeusHost {
 
   /** A busy refusal lets the operator stop the caller's turns. Check everything a stop cannot change first. */
   function mayArchive(caller: Who, members: readonly Entry[], all: readonly Entry[]) {
-    assertMayWrite(appCaller(caller));
+    mayWrite(caller);
     const starting = members.find((m) => m.status === "setting_up");
     if (starting) throw new Refused({ code: "busy", sessions: [starting.id], state: "setting_up" });
     const active = members.filter((m) => m.status === "working" || m.status === "needs_input");
@@ -753,15 +794,20 @@ export function createDeusHost(): DeusHost {
   const host: DeusHost = {
     act,
 
-    async list(_caller, filter) {
-      const all = everything();
+    async list(caller, filter) {
+      const homes = homeWorkspaceIds(getDatabase());
+      // A bot's home is listed to nobody but its own chat, which needs to resolve itself.
+      const all = everything().filter(
+        (e) =>
+          !homes.has(e.workspace.id) || (caller.kind === "session" && e.id === caller.sessionId)
+      );
       return filter.includeArchived ? all : all.filter((e) => e.status !== "archived");
     },
 
     // Every project, one only in the cloud too: a start there says how to put it here.
     async projects() {
       return getDatabase()
-        .prepare("SELECT id, name FROM repositories ORDER BY sort_order")
+        .prepare(`SELECT id, name FROM repositories r WHERE ${IS_PROJECT} ORDER BY sort_order`)
         .all() as { id: string; name: string }[];
     },
 
@@ -961,7 +1007,7 @@ export function createDeusHost(): DeusHost {
         const first = firsts.get(sessionId);
         if (!first) return "not_running";
         if (first.claimed) return stopTurn(caller, sessionId, first.input.turnId);
-        assertMayWrite(appCaller(caller));
+        mayWrite(caller);
         drop(sessionId);
         return "first_task_dropped";
       }),
@@ -1024,16 +1070,9 @@ export function createDeusHost(): DeusHost {
             code: "unsupported",
             detail: "It is its workspace's last chat; archive the workspace instead.",
           });
+        mayReachBotChat(caller, entry.id, getSessionRaw(db, entry.id)?.bot_id);
         mayArchive(caller, [entry], all);
-        db.transaction(() => {
-          db.prepare("UPDATE sessions SET is_hidden = 1 WHERE id = ?").run(entry.id);
-          // The workspace's current chat becomes its newest visible one, by its number.
-          db.prepare(
-            `UPDATE workspaces SET current_session_id = (
-               SELECT id FROM sessions WHERE workspace_id = ? AND is_hidden = 0 ORDER BY chat DESC, id DESC LIMIT 1)
-             WHERE id = ? AND current_session_id = ?`
-          ).run(entry.workspace.id, entry.workspace.id, entry.id);
-        })();
+        db.transaction(() => hideChat(db, entry.id))();
         // Tear down any private agent-browser session owned by the hidden chat.
         void closeBrowserSession(entry.id);
         // The chat's own record too: a "Sent from" chip already drawn stops being a link.

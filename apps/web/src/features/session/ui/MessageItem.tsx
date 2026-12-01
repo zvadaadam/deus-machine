@@ -5,6 +5,8 @@ import { useTranscriptFold } from "../lib/openChat";
 import { TextBlock } from "./blocks/TextBlock";
 import { bubbleClass, type BubbleJoins } from "./bubble";
 import { SentFrom } from "./SentFrom";
+import { AttachedConversation } from "./AttachedConversation";
+import { readAsk } from "@shared/bot-messages";
 
 import { cn } from "@/shared/lib/utils";
 import { Check, Copy, ChevronDown, ChevronUp } from "lucide-react";
@@ -22,11 +24,17 @@ const COLLAPSE_MASK = `linear-gradient(to bottom, var(--mask-solid) calc(100% - 
 
 interface MessageItemProps extends BubbleJoins {
   message: Message;
+  /** The chat is a bot's: a message another chat's agent sent there may be an ask. */
+  botChat?: boolean;
 }
 
-/** The person's message, including attachments and its joins with adjacent user bubbles. */
+/**
+ * The person's message, including attachments and its joins with adjacent user bubbles. In a
+ * bot's chat, a message another chat's agent sent is the ask: its question, the conversation attached.
+ */
 export const MessageItem = memo(function MessageItem({
   message,
+  botChat = false,
   previous,
   next,
 }: MessageItemProps) {
@@ -40,7 +48,12 @@ export const MessageItem = memo(function MessageItem({
    * `parts` is the source of truth — the engine's user echo, and the composer's
    * optimistic bubble, which builds the same shapes locally.
    */
-  const { images, texts } = useMemo(() => readUserMessageContent(message), [message]);
+  const { images, texts, ask } = useMemo(() => {
+    const content = readUserMessageContent(message);
+    const ask =
+      botChat && message.origin?.kind === "session" ? readAsk(content.texts.join("\n")) : undefined;
+    return { ...content, ...(ask && { texts: [ask.question] }), ask };
+  }, [message, botChat]);
 
   const hasTextContent = texts.length > 0;
   const collapsed = shouldCollapse && !isExpanded;
@@ -152,6 +165,10 @@ export const MessageItem = memo(function MessageItem({
           )}
         </div>
       </div>
+
+      {ask && ask.conversation.length > 0 && (
+        <AttachedConversation messageId={message.id} conversation={ask.conversation} />
+      )}
 
       {copyAction && !next && (
         <div className={cn("absolute top-full right-0 z-10 pt-1", copyVisibility)}>

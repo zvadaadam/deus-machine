@@ -25,7 +25,8 @@ import { useWorkspaceLayoutStore } from "@/features/workspace/store/workspaceLay
 import { prefetchWorkspace } from "@/features/workspace/api/prefetch";
 import { canRecoverStart } from "@/features/workspace/lib/startState";
 import { workspaceRowStatus } from "../lib/status";
-import { getWorkspaceDisplayName, getWorkspaceSecondaryText } from "../lib/utils";
+import { getWorkspaceSecondaryText } from "../lib/utils";
+import { getWorkspaceDisplayName } from "@shared/lib/workspace-name";
 import type { WorkspaceItemProps } from "../model/types";
 import { SidebarRow } from "./SidebarRow";
 import { CoordinatorMark, MakeCoordinator } from "@/features/workspace/ui/CoordinatorRole";

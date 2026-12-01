@@ -31,8 +31,10 @@ import {
   type ExternalCaller,
   type McpHandler,
   type Operator,
+  type SessionCaller,
 } from "@zvada/agent-server/operator";
 import type { HostToolSource } from "@zvada/agent-server/core";
+import type { DeusTool } from "@shared/host-tool";
 import { updateSessionTitle } from "@shared/api/sessions";
 import * as workspaces from "@shared/api/workspaces";
 import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
@@ -440,4 +442,24 @@ export function _resetOperator(): void {
   operator = null;
   deusHost = null;
   handler = null;
+}
+
+/**
+ * One call of a host source's own tool (boards, bots): an unknown name is refused, and
+ * arguments the tool's schema rejects become the given sentence.
+ */
+export function runTool(
+  tools: readonly DeusTool<[SessionCaller]>[],
+  name: string,
+  args: Record<string, unknown>,
+  from: SessionCaller,
+  wrongArguments: (error: z.ZodError) => string
+) {
+  const selected = tools.find((each) => each.name === name);
+  if (!selected) throw refuse.unsupported("Unknown tool.");
+  return selected.run(args, from).catch((error: unknown) => {
+    if (error instanceof z.ZodError)
+      throw new OperatorError("invalid_input", wrongArguments(error));
+    throw error;
+  });
 }

@@ -26,7 +26,8 @@ import {
 } from "@/features/settings/lib/local-agent-login";
 import { LoginCodeForm } from "@/features/settings/ui/sections/LoginCodeForm";
 import { useQueuedMessages } from "../api/session.queries";
-import { hasLimitReset, limitTime } from "../lib/queuedMessages";
+import { hasLimitReset } from "../lib/queuedMessages";
+import { limitTime } from "@/shared/lib/formatters";
 
 function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "sessionId" | "message">) {
   const limit = useQueuedMessages(sessionId).data?.limit;

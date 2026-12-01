@@ -39,6 +39,7 @@ import { createWorkspace, retryWorkspaceInit } from "../services/workspace-init.
 import { retryCloudWorkspace } from "../services/cloud-workspace-init.service";
 import { deleteFailedWorkspace } from "../services/workspace-lifecycle";
 import { setWorkspaceStatus } from "../services/workspace-status.service";
+import { botsEnabled } from "../services/bots";
 import { handle } from "./registry";
 
 /** How long `connectCloudWorkspace` waits for the channel to open before answering. */
@@ -61,8 +62,11 @@ export default [
   handle(api.workspaces, ({ state }) => {
     const db = getDatabase();
     // `error` is in the default so a failed provision stays visible in the sidebar.
+    // A bot's home is listed only while Bots is on; with no home the setting is not read.
     return groupWorkspacesByRepo(
-      getWorkspacesByRepo(db, state ?? "ready,initializing,error"),
+      getWorkspacesByRepo(db, state ?? "ready,initializing,error").filter(
+        (workspace) => workspace.kind !== "home" || botsEnabled()
+      ),
       getAllRepositories(db)
     );
   }),

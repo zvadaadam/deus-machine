@@ -20,6 +20,7 @@ import {
   getRepositoryById,
   getRepositoryByRootPath,
   getRepositoryRows,
+  IS_PROJECT,
 } from "../db";
 import { pruneBoardAttachments } from "../services/boards/attachments";
 import { resolveCloudRepoAccess } from "../services/cloud-workspace-init.service";
@@ -71,7 +72,8 @@ function projectsWithOrigin(db: ReturnType<typeof getDatabase>, origin: string):
   return (
     db
       .prepare(
-        "SELECT * FROM repositories WHERE git_origin_url IS NOT NULL ORDER BY sort_order, name"
+        `SELECT * FROM repositories r WHERE git_origin_url IS NOT NULL AND ${IS_PROJECT}
+         ORDER BY sort_order, name`
       )
       .all() as RepositoryRow[]
   ).filter((repo) => repositoryKey(repo.git_origin_url!) === key);

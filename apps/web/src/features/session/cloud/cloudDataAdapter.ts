@@ -305,6 +305,7 @@ export function toSession(s: AgntSession, owner: QueryClient = queryClient): Ses
     workspace_id: s.workspace_id,
     agent_harness: mapHarness(s.harness),
     agent_messages: false,
+    bot_id: null,
     provider_session_id: s.id,
     workspace_kind: "cloud",
     title: s.title,

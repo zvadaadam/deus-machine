@@ -14,7 +14,7 @@ import { AppError } from "../../lib/errors";
 import * as store from "./store";
 import { coordinatorState, pinBoardTools } from "./coordinator";
 import { COORDINATOR_GUIDE } from "./guide";
-import { theOperator, workspaceArg } from "../assistants/operator";
+import { runTool, theOperator, workspaceArg } from "../assistants/operator";
 
 const boardArg = z
   .string()
@@ -153,15 +153,20 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
             ? boardReadOnlyReason.archived
             : "This chat does not belong to an active coordinator workspace."
         );
-      const selected = tools.find((each) => each.name === name);
-      if (!selected) throw refuse.unsupported("Unknown board tool.");
       try {
         const from: SessionCaller = { kind: "session", ...caller, signal };
+        const run = (input: Record<string, unknown>) =>
+          runTool(
+            tools,
+            name,
+            input,
+            from,
+            (error) => error.issues[0]?.message ?? "Check the board tool arguments."
+          );
         const source =
           (name === "read_board" || name === "post_to_board") &&
           store.deliverySource(sessionId, caller.turnId);
-        if (source && name === "read_board")
-          return await selected.run({ board: source.board, ...args }, from);
+        if (source && name === "read_board") return await run({ board: source.board, ...args });
         if (source && name === "post_to_board") {
           if (args.new_thread === true) {
             if (args.thread !== undefined)
@@ -169,19 +174,14 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
                 "invalid_input",
                 "Pass either thread or new_thread, not both."
               );
-            return await selected.run({ board: source.board, ...args }, from);
+            return await run({ board: source.board, ...args });
           }
           if (args.board !== undefined && args.board !== source.board && args.thread === undefined)
             throw refuse.unsupported("Name a thread when replying on a different board.");
-          return await selected.run({ ...source, ...args }, from);
+          return await run({ ...source, ...args });
         }
-        return await selected.run(args, from);
+        return await run(args);
       } catch (error) {
-        if (error instanceof z.ZodError)
-          throw new OperatorError(
-            "invalid_input",
-            error.issues[0]?.message ?? "Check the board tool arguments."
-          );
         if (error instanceof AppError) throw refuse.unsupported(error.message);
         throw error;
       }

@@ -34,7 +34,11 @@ export const queryKeys = {
     messages: (id: string) => ["sessions", "messages", id] as const,
     queued: (id: string) => ["sessions", "queued", id] as const,
     byWorkspace: (workspaceId: string) => ["sessions", "by-workspace", workspaceId] as const,
+    chatBots: (id: string) => ["sessions", "chat-bots", id] as const,
   },
+
+  // Bots (Experimental)
+  bots: ["bots"] as const,
 
   // Repositories
   repos: {

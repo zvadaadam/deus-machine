@@ -7,6 +7,8 @@ import { copyWorkspaceLink } from "@/features/workspace/lib/workspaceAddress";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { cn } from "@/shared/lib/utils";
 import { CircularPixelGrid } from "../CircularPixelGrid";
+import { useBots } from "@/features/bots/api";
+import { BotTile } from "@/features/bots/BotTile";
 import { chatTabLabel, getChatTabSessionId, type ChatTab } from "./types";
 
 const AGENT_ICON_SIZE = "h-3.5 w-3.5";
@@ -30,7 +32,7 @@ interface SessionTabProps {
   tabRef?: RefCallback<HTMLButtonElement>;
 }
 
-function renderStatusIcon(tab: ChatTab, isWorking: boolean, isUnread: boolean) {
+function renderStatusIcon(tab: ChatTab, isWorking: boolean, isUnread: boolean, botMark?: string) {
   if (isWorking) {
     return <CircularPixelGrid variant="generating" size={14} resolution={8} />;
   }
@@ -39,6 +41,7 @@ function renderStatusIcon(tab: ChatTab, isWorking: boolean, isUnread: boolean) {
     return <span className="bg-accent-gold h-2 w-2 rounded-full" />;
   }
 
+  if (botMark) return <BotTile mark={botMark} className={AGENT_ICON_SIZE} />;
   const LogoComponent = getAgentLogo(tab.agentHarness);
   if (!LogoComponent) return null;
   return <LogoComponent className={cn(AGENT_ICON_SIZE, "shrink-0")} />;
@@ -58,6 +61,7 @@ export function SessionTab({
   tabRef,
 }: SessionTabProps) {
   const openingDialogRef = useRef(false);
+  const botMark = useBots().find((bot) => bot.slug === tab.botId)?.mark;
   const sessionId = getChatTabSessionId(tab);
   const label = chatTabLabel(tab);
   const canRename = !isCloudDirectWebMode() && !!onRename;
@@ -66,7 +70,7 @@ export function SessionTab({
   const pill = (
     <TabPill
       active={isActive}
-      icon={renderStatusIcon(tab, isWorking, isUnread)}
+      icon={renderStatusIcon(tab, isWorking, isUnread, botMark)}
       onSelect={onSelect}
       titleKey={tab.id}
       onTitleKeyDown={onKeyDown}

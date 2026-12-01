@@ -7,6 +7,9 @@ import { useTranscriptFold } from "../../lib/openChat";
 import { ActivityButton, TurnStatsHeader } from "../TurnStatsHeader";
 import { PartBlock } from "./PartBlock";
 import { ChatResourceCards } from "./ChatResourceCards";
+import { AskLine } from "@/features/bots/BotLines";
+import { askLineWord } from "@/features/bots/askLine";
+import type { BotAskRow } from "@shared/api/bots";
 
 interface PartsRendererProps {
   rowId?: string;
@@ -17,6 +20,10 @@ interface PartsRendererProps {
   ended?: boolean;
   streaming?: boolean;
   workedLabel?: string;
+  /** A turn that only asked bots: its "Asked" line is the fold. */
+  askedFold?: boolean;
+  /** The bots this turn asked, for its "Asked" chips. */
+  asks?: readonly BotAskRow[];
   onOpenWorked?: () => void;
 }
 
@@ -29,6 +36,8 @@ export const PartsRenderer = memo(function PartsRenderer({
   streaming = false,
   ended,
   workedLabel,
+  askedFold = false,
+  asks,
   onOpenWorked,
 }: PartsRendererProps) {
   const { workspacePath } = useSession();
@@ -59,6 +68,11 @@ export const PartsRenderer = memo(function PartsRenderer({
     }
   }, [visibleIds, id]);
   let nextVisible = 0;
+  const onToggle = () => {
+    if (!open) onOpenWorked?.();
+    toggle();
+  };
+  const firstAsks = rows.find((row) => row.type === "asks");
   return (
     <>
       {workedLabel && (
@@ -68,14 +82,26 @@ export const PartsRenderer = memo(function PartsRenderer({
               buttonRef={worked}
               controls={id}
               expanded={open}
-              onToggle={() => {
-                if (!open) onOpenWorked?.();
-                toggle();
-              }}
+              onToggle={onToggle}
               label={workedLabel}
             />
           </div>
         </div>
+      )}
+      {askedFold && firstAsks?.type === "asks" && (
+        <AskLine
+          parts={firstAsks.parts}
+          asks={asks}
+          lead={
+            <ActivityButton
+              label={askLineWord(firstAsks.parts)}
+              className="text-text-secondary w-auto p-0 opacity-100"
+              controls={id}
+              expanded={open}
+              onToggle={onToggle}
+            />
+          }
+        />
       )}
       <div id={id}>
         {mounted.map((row) => {
@@ -102,6 +128,12 @@ export const PartsRenderer = memo(function PartsRenderer({
                   <p role="status" className="text-muted-foreground px-2 py-1.5 text-sm">
                     Typing…
                   </p>
+                ) : row.type === "asks" ? (
+                  askedFold ? (
+                    row.parts.map((part) => <PartBlock key={part.id} part={part} />)
+                  ) : (
+                    <AskLine parts={row.parts} asks={asks} />
+                  )
                 ) : row.type === "activity" ? (
                   <TurnStatsHeader rowId={row.id} parts={row.parts} streaming={ended === false} />
                 ) : (

@@ -1,6 +1,7 @@
 import { cn } from "@/shared/lib/utils";
 import { getCleanRepoName } from "@/features/sidebar/lib/utils";
 import { DeusEmptyState } from "./DeusEmptyState";
+import { BotHomeIntro } from "@/features/bots/BotTile";
 import type { WorkspaceKind } from "@shared/enums";
 
 interface WorkspaceEmptyStateProps {
@@ -10,6 +11,8 @@ interface WorkspaceEmptyStateProps {
   isFirstSession?: boolean;
   /** Cloud workspaces live in a sandbox, not a local safe copy — different subtitle. */
   kind?: WorkspaceKind;
+  /** A bot's home: the bot it belongs to, shown in place of a project's start. */
+  bot?: string | null;
   className?: string;
 }
 
@@ -62,8 +65,10 @@ export function WorkspaceEmptyState({
   parentBranch,
   isFirstSession = false,
   kind,
+  bot,
   className,
 }: WorkspaceEmptyStateProps) {
+  if (kind === "home" && bot) return <BotHomeIntro slug={bot} />;
   // New tab in active workspace — minimal prompt
   if (!isFirstSession) {
     return (

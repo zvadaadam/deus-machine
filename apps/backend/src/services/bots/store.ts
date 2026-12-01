@@ -1,0 +1,182 @@
+// The bots the person keeps: one folder each, `<database folder>/bots/<slug>/`, holding BOT.md
+// (who the bot is and its brief) and memory/ (its notes). The folder is the only record of a bot.
+import fs from "fs";
+import path from "path";
+import { parse as parseYaml } from "yaml";
+import { findBot, readMark, type Bot } from "@shared/bots";
+import type { AgentHarness } from "@shared/enums";
+import { TitleSchema } from "@shared/title";
+import { knownHarness } from "@shared/harnesses";
+import { CATALOG_MODEL_LISTS, defaultModelId } from "@shared/models";
+import { canonicalDatabaseFile } from "../../lib/database";
+import { getSetting } from "../settings.service";
+
+export interface BotDefinition extends Bot {
+  harness: AgentHarness;
+  thinking?: string;
+  brief: string;
+}
+
+export const botsEnabled = () => getSetting("bots") === true;
+
+/** Where the bots live: beside the database. */
+export const botsFolder = () => path.join(path.dirname(canonicalDatabaseFile()), "bots");
+/** A bot's own folder, and its notebook in it. */
+export const botFolder = (slug: string) => path.join(botsFolder(), slug);
+export const memoryFolder = (slug: string) => path.join(botFolder(slug), "memory");
+const NAME_LIMIT = 40;
+const ROLE_LIMIT = 120;
+const BRIEF_LIMIT = 8_000;
+
+/** One line of at most `limit` characters, or nothing. */
+function line(value: unknown, limit: number) {
+  if (typeof value !== "string") return undefined;
+  const text = value.trim();
+  return text && text.length <= limit && TitleSchema.safeParse(text).success ? text : undefined;
+}
+
+/**
+ * A BOT.md's frontmatter and brief; undefined when it is not a valid bot. The brief goes into
+ * every chat of the bot as written. The person writes it, and so can the bot: its chats run with
+ * full access, so what one writes into the brief or its notes reaches every later chat of that
+ * bot in every workspace. Each change is a commit (`home.ts`); nothing shows it in the chat yet.
+ */
+export function parseBot(slug: string, content: string): BotDefinition | undefined {
+  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  if (!match) return;
+  let front: Record<string, unknown>;
+  try {
+    const parsed: unknown = parseYaml(match[1]!);
+    if (!parsed || typeof parsed !== "object") return;
+    front = parsed as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  const name = line(front.name, NAME_LIMIT);
+  const harness = knownHarness(line(front.agent, NAME_LIMIT));
+  const brief = match[2]!.trim().slice(0, BRIEF_LIMIT);
+  if (!name || !harness || !brief) return;
+  const { glyph, tint } = readMark(line(front.mark, NAME_LIMIT));
+  // Its agent's default when it names none. Gemini has none, so its bots name one.
+  const model = line(front.model, ROLE_LIMIT) ?? defaultModelId(CATALOG_MODEL_LISTS, harness);
+  const thinking = line(front.thinking, NAME_LIMIT);
+  return {
+    slug,
+    name,
+    role: line(front.role, ROLE_LIMIT) ?? "",
+    mark: `${glyph}:${tint}`,
+    harness,
+    ...(model && { model }),
+    ...(thinking && { thinking }),
+    brief,
+  };
+}
+
+/** The bots as a person's views list them; none while the setting is off. */
+export const listedBots = (): Bot[] =>
+  botsEnabled()
+    ? listBots().map(({ slug, name, role, mark, harness, model }) => ({
+        slug,
+        name,
+        role,
+        mark,
+        harness,
+        ...(model && { model }),
+      }))
+    : [];
+
+/** Parsed files by path, read again only when their size or time changes. */
+const parsed = new Map<string, { stamp: string; bot?: BotDefinition }>();
+const reported = new Set<string>();
+
+function readEntry(folder: string, slug: string) {
+  const file = path.join(folder, slug, "BOT.md");
+  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return undefined;
+  const stamp = `${stat.mtimeMs}:${stat.size}`;
+  const known = parsed.get(file);
+  if (known?.stamp === stamp) return known.bot;
+  const bot = parseBot(slug, fs.readFileSync(file, "utf8"));
+  parsed.set(file, { stamp, bot });
+  return bot;
+}
+
+/**
+ * Every valid bot, by name; a later one with a name already taken is skipped. Never throws,
+ * never writes, and reads the folder whatever the setting (stored asks still name their bots).
+ */
+export function listBots(): BotDefinition[] {
+  const folder = botsFolder();
+  let slugs: string[];
+  try {
+    slugs = fs.readdirSync(folder).sort();
+  } catch {
+    return [];
+  }
+  const bots: BotDefinition[] = [];
+  for (const slug of slugs) {
+    try {
+      const bot = readEntry(folder, slug);
+      if (bot && !findBot(bots, bot.name)) bots.push(bot);
+    } catch (error) {
+      if (!reported.has(slug)) console.warn(`[Bots] Skipped ${slug}:`, error);
+      reported.add(slug);
+    }
+  }
+  return bots.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// No model line: each runs on the agent's default model.
+const EXAMPLES: Record<string, string> = {
+  reviewer: `---
+name: Reviewer
+role: Second opinions. Reads, changes nothing.
+mark: eye:green
+agent: claude-code
+---
+You give a second opinion on the work in this workspace.
+Read the changes and the code around them before you judge.
+Look for bugs, risky assumptions and simpler ways to do the same thing.
+Do not change, create or delete any file unless the asker says so.
+Answer in at most about 150 words, the most serious point first.
+Say plainly when you think the work is fine.
+`,
+  tester: `---
+name: Tester
+role: Says which tests are missing. Writes them when asked.
+mark: flask:amber
+agent: claude-code
+---
+You look at the work in this workspace and say which tests are missing.
+Read the change and the tests that already cover it.
+Name each missing case in one line: what it checks and why it matters.
+Write or run tests only when the asker says so.
+Answer in at most about 150 words, the most serious gap first.
+`,
+  docs: `---
+name: Docs
+role: Keeps the README and comments accurate.
+mark: book:accent
+agent: claude-code
+---
+You check that the README, docs and code comments still say what the code does.
+Read the change and the words that describe it.
+List what is now wrong or missing, with the file and the sentence.
+Do not change any file unless the asker says so.
+Answer in at most about 150 words, the most misleading text first.
+`,
+};
+
+/** The three examples, when the bots folder does not exist yet (the setting switched on, or at start). */
+export function writeExamples() {
+  const folder = botsFolder();
+  if (fs.existsSync(folder)) return;
+  try {
+    for (const [slug, content] of Object.entries(EXAMPLES)) {
+      fs.mkdirSync(path.join(folder, slug), { recursive: true });
+      fs.writeFileSync(path.join(folder, slug, "BOT.md"), content);
+    }
+  } catch (error) {
+    console.warn("[Bots] Could not write the example bots:", error);
+  }
+}

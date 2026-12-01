@@ -1,4 +1,5 @@
 import type { ReportedOrigin } from "@shared/protocol-types";
+import { chipClass } from "@/shared/lib/chip";
 import { cn } from "@/shared/lib/utils";
 import { useSession } from "../api/session.queries";
 import { chatReference } from "../lib/chatReference";
@@ -57,7 +58,7 @@ function ChatName({ sessionId, name }: { sessionId: string; name?: string }) {
       type="button"
       title={label}
       onClick={() => openChat(workspace.id, sessionId)}
-      className="bg-muted text-foreground hover:bg-accent max-w-64 truncate rounded-md px-1.5 py-0.5 transition-colors"
+      className={chipClass}
     >
       {label}
     </button>

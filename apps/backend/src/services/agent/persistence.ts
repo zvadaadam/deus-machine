@@ -429,6 +429,9 @@ export function persistSessionUsage(
   }
 }
 
+/** The stored error category of a local turn Deus quit under (a Deus extension, as `_gateway` is). */
+export const INTERRUPTED = "_interrupted";
+
 /**
  * Settle the local chats a previous process left mid-turn. Called once, as the
  * engine starts.
@@ -477,7 +480,10 @@ export function settleInterruptedSessions(): WriteResult<string[]> {
        WHERE ended_at IS NULL AND session_id IN (SELECT s.id FROM sessions s JOIN workspaces w ON w.id = s.workspace_id WHERE w.kind != 'cloud')`
     ).run(
       Date.now(),
-      JSON.stringify({ stopReason: "error", error: { message: "Deus quit mid-turn." } })
+      JSON.stringify({
+        stopReason: "error",
+        error: { category: INTERRUPTED, message: "Deus quit mid-turn." },
+      })
     );
     return { ok: true, value: ids };
   } catch (error) {

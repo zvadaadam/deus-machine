@@ -63,6 +63,21 @@ export function insertLocalWorkspace(row: LocalStart): void {
   );
 }
 
+/** A bot's home (Experimental: Bots): ready from the start, its folder the bot's own, on `main`. */
+export function insertHomeWorkspace(row: {
+  id: string;
+  repository_id: string;
+  slug: string;
+  title: string;
+}): void {
+  getDatabase()
+    .prepare(
+      `INSERT INTO workspaces (id, repository_id, slug, title, kind, state, git_target_branch, updated_at)
+       VALUES (?, ?, ?, ?, 'home', 'ready', 'main', datetime('now'))`
+    )
+    .run(row.id, row.repository_id, row.slug, row.title);
+}
+
 const attempts = new Map<string, { controller: AbortController; done: Promise<void> }>();
 
 export async function runWorkspaceAttempt(

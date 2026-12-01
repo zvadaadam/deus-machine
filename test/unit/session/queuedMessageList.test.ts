@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "@shared/api";
 import type { QueuedMessages } from "@shared/api/sessions";
+import { ANSWERS_HEADER, composeAsk } from "@shared/bot-messages";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { useEditQueuedMessage } from "@/features/session/api/session.queries";
 import { QueuedMessageList } from "@/features/session/ui/QueuedMessageList";
@@ -422,4 +423,41 @@ it("omits steer and ownTurn controls on held waiting rows even when canSteer is 
   expect(html).not.toContain('aria-label="Move to front"');
   expect(html).not.toContain(">Next<");
   expect(html).toContain(">Resume<");
+});
+
+it("shows the person's words for what Deus writes between a chat and a bot, never its text", () => {
+  const origin = { kind: "session", sessionId: "other" } as const;
+  const answers = `${ANSWERS_HEADER}\n"Reviewer" answered.`;
+  const ask = composeAsk(
+    { from: '"checkout:1"', question: "Is the rounding right?", conversation: [] },
+    (text) => `  | ${text}`
+  );
+  const row = (text: string, state: "waiting" | "sending") => ({
+    ...item,
+    id: `${state}-${text.length}`,
+    images: 0,
+    text,
+    state,
+    origin,
+  });
+
+  // While it is sent, the answers message is no row at all: no flash, and nothing moves.
+  const sending = render({ paused: null, items: [row(answers, "sending")] });
+  expect(sending).not.toContain("Deus:");
+  expect(sending).not.toContain("data-queued-row");
+
+  button.mockClear();
+  const waiting = render({ paused: null, items: [row(answers, "waiting"), row(ask, "waiting")] });
+  expect(waiting).not.toContain("Deus:");
+  expect(waiting).toContain("Answers from the bots you asked");
+  expect(waiting).toContain("Is the rounding right?");
+  // Deus's words are not the person's to edit; they can still be removed.
+  const labels = button.mock.calls.map(([props]) => props["aria-label"]);
+  expect(labels.filter((label) => label === "Remove queued message")).toHaveLength(2);
+  expect(labels).not.toContain("Edit queued message");
+
+  // Anyone else's message keeps its own words and its Edit.
+  button.mockClear();
+  expect(render({ paused: null, items: [{ ...item, text: answers }] })).toContain("Deus:");
+  expect(button.mock.calls.map(([props]) => props["aria-label"])).toContain("Edit queued message");
 });

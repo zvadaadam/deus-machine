@@ -1,0 +1,150 @@
+// A bot's home: a workspace of kind `home` on the bot's own folder, where the person talks to it.
+// Its folder is a git repository, and each turn of the bot's chats that changed it is one commit.
+import fs from "fs";
+import path from "path";
+import { uuidv7 } from "@shared/lib/uuid";
+import { getWorkspaceDisplayName } from "@shared/lib/workspace-name";
+import { runGit } from "@shared/lib/git-process";
+import { getDatabase } from "../../lib/database";
+import { ConflictError, NotFoundError } from "../../lib/errors";
+import type { TurnWatch } from "../agent/chat-turn";
+import { invalidate } from "../query-engine";
+import { unarchiveWorkspace } from "../workspace-archive.service";
+import { insertHomeWorkspace } from "../workspace-lifecycle";
+import { botChatIn } from "./seats";
+import { botFolder, botsEnabled, botsFolder, listBots, memoryFolder } from "./store";
+
+// Commits are Deus's: never the person's identity, signing or hooks (global, template or the
+// repository's own). A large file a bot writes is committed like any other; nothing limits it.
+const AS_DEUS = [
+  "-c",
+  "user.name=Deus",
+  "-c",
+  "user.email=bots@deus.invalid",
+  "-c",
+  "commit.gpgsign=false",
+  "-c",
+  "core.hooksPath=/dev/null",
+];
+const STALE_LOCK_MS = 60_000;
+
+/** The bot's home workspace, whatever its state: a folder never gets a second home. */
+const homeOf = (slug: string) =>
+  getDatabase()
+    .prepare<
+      [string],
+      { id: string; state: string }
+    >("SELECT id, state FROM workspaces WHERE kind = 'home' AND slug = ?")
+    .get(slug);
+
+/**
+ * The bot's home and its chat: made the first time it is opened (its folder a git repository),
+ * restored when it was archived, its chat replaced by the bot's chat rule (`botChatIn`).
+ */
+export async function openHome(slug: string) {
+  if (!botsEnabled())
+    throw new ConflictError("Bots is off. Turn it on in Settings → Experimental.");
+  const bot = listBots().find((each) => each.slug === slug);
+  if (!bot) throw new NotFoundError("There is no such bot.");
+  let found = homeOf(slug);
+  if (found?.state === "archived") await unarchiveWorkspace(found.id);
+  if (!found) await initRepository(slug, bot.name);
+  const db = getDatabase();
+  const home = db.transaction(() => {
+    // Another open may have made it meanwhile.
+    found ??= homeOf(slug);
+    const workspaceId = found?.id ?? makeHome(slug, bot.name);
+    const chat = botChatIn(db, bot, workspaceId);
+    return { workspaceId, sessionId: chat.id, made: !found || chat.made };
+  })();
+  if (home.made) invalidate(["workspaces", "sessions"]);
+  return { workspaceId: home.workspaceId, sessionId: home.sessionId };
+}
+
+/** A home's workspace, under the one hidden "Bots" repository (made with the first home). */
+function makeHome(slug: string, name: string) {
+  const db = getDatabase();
+  const root = botsFolder();
+  const repository =
+    db
+      .prepare<[string], { id: string }>("SELECT id FROM repositories WHERE root_path = ?")
+      .get(root)?.id ?? uuidv7();
+  db.prepare(
+    `INSERT INTO repositories (id, name, root_path, git_default_branch, sort_order)
+     VALUES (?, 'Bots', ?, 'main', -1) ON CONFLICT (id) DO NOTHING`
+  ).run(repository, root);
+  const workspaceId = uuidv7();
+  insertHomeWorkspace({ id: workspaceId, repository_id: repository, slug, title: name });
+  return workspaceId;
+}
+
+/**
+ * The bot's folder as a git repository on `main`, with its notebook, once: before its home opens
+ * or its first ask runs, so every change a chat makes is its own commit. In the bot's commit order.
+ */
+export function initRepository(slug: string, name: string) {
+  const next = (chains.get(slug) ?? Promise.resolve()).then(() => makeRepository(slug, name));
+  chains.set(
+    slug,
+    next.catch(() => {})
+  );
+  return next;
+}
+
+async function makeRepository(slug: string, name: string) {
+  const cwd = botFolder(slug);
+  fs.mkdirSync(memoryFolder(slug), { recursive: true });
+  if (fs.existsSync(path.join(cwd, ".git"))) return;
+  fs.writeFileSync(path.join(memoryFolder(slug), ".gitkeep"), "");
+  await runGit(["init", "-b", "main"], { cwd });
+  await commit(cwd, `${name} created`);
+}
+
+/** One commit of everything in the folder, when anything changed. */
+async function commit(cwd: string, message: string) {
+  // A git cut short (a timeout stops its group) leaves its lock, which would refuse every commit.
+  const lock = path.join(cwd, ".git", "index.lock");
+  const stat = fs.statSync(lock, { throwIfNoEntry: false });
+  if (stat && Date.now() - stat.mtimeMs > STALE_LOCK_MS) {
+    console.warn(`[Bots] Removed a stale git lock in ${cwd}`);
+    fs.rmSync(lock, { force: true });
+  }
+  await runGit(["add", "-A"], { cwd });
+  if (!(await runGit(["status", "--porcelain"], { cwd })).trim()) return;
+  await runGit([...AS_DEUS, "commit", "-q", "-m", message], { cwd });
+}
+
+/** Commits run one at a time per bot, in the order the turns ended. */
+const chains = new Map<string, Promise<void>>();
+
+/** After each turn of a bot's chats, home or in a workspace, what it changed in its folder is one commit. */
+export const homeWatch: TurnWatch = {
+  released(sessionId) {
+    if (!botsEnabled()) return;
+    const chat = getDatabase()
+      .prepare<
+        [string],
+        { slug: string; kind: string; title: string | null; ws: string; git_branch: string | null }
+      >(
+        `SELECT s.bot_id AS slug, w.kind, w.title, w.slug AS ws, w.git_branch FROM sessions s
+         JOIN workspaces w ON w.id = s.workspace_id WHERE s.id = ? AND s.bot_id IS NOT NULL`
+      )
+      .get(sessionId);
+    if (!chat) return;
+    const cwd = botFolder(chat.slug);
+    if (!fs.existsSync(path.join(cwd, ".git"))) return;
+    const name = listBots().find((bot) => bot.slug === chat.slug)?.name ?? chat.slug;
+    const message =
+      chat.kind === "home"
+        ? `${name} at home`
+        : `${name} in ${getWorkspaceDisplayName({ title: chat.title, slug: chat.ws, git_branch: chat.git_branch })}`;
+    const next = (chains.get(chat.slug) ?? Promise.resolve())
+      .then(() => commit(cwd, message))
+      .catch((error: unknown) => console.warn(`[Bots] Could not commit ${chat.slug}:`, error));
+    chains.set(chat.slug, next);
+  },
+  asked() {},
+};
+
+/** Tests only: the commits still running. */
+export const _commitsDone = () => Promise.all(chains.values());

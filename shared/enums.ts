@@ -37,7 +37,8 @@ export type MessageRole = "user" | "assistant";
  * {repo}/.deus/{slug}; `cloud` = an agnt-managed sandbox (files remote,
  * provider ids on the row).
  */
-export const WorkspaceKindSchema = z.enum(["worktree", "cloud"]);
+/** `home`: a bot's own folder, where the person talks to it (Experimental: Bots). */
+export const WorkspaceKindSchema = z.enum(["worktree", "cloud", "home"]);
 export type WorkspaceKind = z.infer<typeof WorkspaceKindSchema>;
 
 /** Workspace lifecycle states (git worktree). */

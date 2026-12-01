@@ -1,5 +1,6 @@
 import { pruneBoardAttachments } from "./services/boards/attachments";
 import { initDatabase, closeDatabase, DB_PATH } from "./lib/database";
+import { IS_PROJECT } from "./db";
 import * as Sentry from "@sentry/node";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app";
@@ -14,7 +15,9 @@ import { syncKeepAwake } from "./services/keep-awake.service";
 import { notifyDevicesChanged } from "./services/remote-auth.service";
 import { reconcileRelay, disconnectFromRelay } from "./services/relay.service";
 import { sessionTools } from "./services/session-tools";
-import { turnWatch } from "./services/boards/coordinator-wake";
+import { turnWatch as coordinatorWatch } from "./services/boards/coordinator-wake";
+import { botSettings, startBots, turnWatch as botWatch } from "./services/bots";
+import { watchAll } from "./services/agent/chat-turn";
 import * as agentService from "./services/agent";
 import { destroyAllPtySessions } from "./services/pty.service";
 import { deviceHub } from "./services/device-hub";
@@ -74,9 +77,10 @@ async function backfillGitOriginUrls(): Promise<void> {
 
   try {
     const nullUrlRepos = db
-      // A project with no folder here has nothing for git to read.
+      // A project with no folder here has nothing for git to read; the bots' folder is no project.
       .prepare(
-        "SELECT id, root_path FROM repositories WHERE git_origin_url IS NULL AND root_path IS NOT NULL"
+        `SELECT id, root_path FROM repositories r
+         WHERE git_origin_url IS NULL AND root_path IS NOT NULL AND ${IS_PROJECT}`
       )
       .all() as { id: string; root_path: string }[];
     if (nullUrlRepos.length === 0) return;
@@ -128,7 +132,14 @@ async function onListening(port: number): Promise<void> {
   // Customize: app sign-ins return here, and agents reach apps through its app proxy.
   void startIntegrations(port);
 
-  await agentService.init({ agentless: allowAgentless, sessionTools, turnWatch });
+  await agentService.init({
+    agentless: allowAgentless,
+    sessionTools,
+    settings: botSettings,
+    turnWatch: watchAll(coordinatorWatch, botWatch),
+  });
+  // After interrupted chats are settled: chats still owed their bots' answers get them.
+  startBots();
 
   // CRITICAL: Machine-readable port output for Electron main process and dev.
   // Emitted after the engine starts so launchers see a fully wired runtime.

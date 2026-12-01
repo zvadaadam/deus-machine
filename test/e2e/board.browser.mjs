@@ -1,4 +1,4 @@
-/* global window, document, getComputedStyle, requestAnimationFrame, DataTransfer, ClipboardEvent, DragEvent */
+/* global window, document, getComputedStyle, requestAnimationFrame, requestIdleCallback, DataTransfer, ClipboardEvent, DragEvent */
 // A person creates a local coordinator on Home. The engine’s scripted harness calls its actual host tools.
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
@@ -187,10 +187,15 @@ async function checkComposerFocus(textarea) {
   assert.equal(await ring(), resting, "Focusing the composer leaves its surface unchanged");
 }
 
-// Radix makes a newly opened layer the top one a render after it mounts. Let that render land.
+// Radix makes a newly opened layer the top one in a render after it mounts, and ignores Escape
+// until then. Press it once the page is idle: after two frames, about one press in four was
+// ignored. Every Escape that closes a layer goes through here.
 async function dismiss(client, layer) {
   await client.evaluate(
-    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestIdleCallback(resolve, { timeout: 1000 }))
+      )
   );
   await client.keyboard.press("Escape");
   await layer.waitFor({ state: "detached" });
@@ -433,8 +438,7 @@ async function run() {
     await box.getByText("1 / 3").waitFor();
     await box.getByRole("button", { name: "Next media" }).click();
     await box.locator("video").waitFor();
-    await page.keyboard.press("Escape");
-    await box.waitFor({ state: "detached" });
+    await dismiss(page, box);
     await rootRow.getByRole("button", { name: "Enlarge walkthrough.webm" }).click();
     await box.getByText("2 / 3").waitFor();
     await box.getByRole("button", { name: "Show desktop.jpg" }).click();
@@ -453,16 +457,14 @@ async function run() {
     await box.getByRole("button", { name: "Fit image" }).waitFor();
     await page.keyboard.press("ArrowRight");
     await box.getByRole("button", { name: "View at 100%" }).waitFor();
-    await page.keyboard.press("Escape");
-    await box.waitFor({ state: "detached" });
+    await dismiss(page, box);
     await openThumb.click();
     await page.waitForFunction(() => document.activeElement?.closest('[role="dialog"]'));
     await page
       .getByRole("dialog")
       .getByRole("img", { name: "setup-guide.png" })
       .evaluate((el) => el.decode());
-    await page.keyboard.press("Escape");
-    await page.getByRole("dialog").waitFor({ state: "detached" });
+    await dismiss(page, page.getByRole("dialog"));
     if (process.env.DEUS_BOARD_SCREENSHOTS) {
       for (const colorScheme of ["dark", "light"]) {
         await page.emulateMedia({ colorScheme });
@@ -598,8 +600,7 @@ async function run() {
     await page.mouse.click(5, 5);
     await desktopFile.waitFor({ state: "detached" });
     await openBoardReport(page, reportTitle);
-    await page.keyboard.press("Escape");
-    await desktopFile.waitFor({ state: "detached" });
+    await dismiss(page, desktopFile);
     await openBoardReport(page, reportTitle);
     const bounds = await desktopFile.boundingBox();
     assert.ok(
@@ -716,8 +717,7 @@ async function run() {
     await page.keyboard.press("Backspace");
     await page.keyboard.press("Backspace");
     await option.waitFor();
-    await page.keyboard.press("Escape");
-    await tags.waitFor({ state: "detached" });
+    await dismiss(page, tags);
     assert.equal(await channel.inputValue(), "@");
     // The next edit reopens it, and a later one does not close it again.
     await page.keyboard.type("M");

@@ -6,7 +6,7 @@ import { localFolder, openableFolder } from "@/features/workspace/lib/reach";
 import { useCallback, useMemo } from "react";
 import { wakeCloudWorkspace } from "@/features/workspace/api/wakeCloudWorkspace";
 import { cloudPresence } from "@/features/workspace/lib/cloudPresence";
-import { failedToStart, hasCheckout } from "@/features/workspace/lib/startState";
+import { failedToStart, offersPullRequest } from "@/features/workspace/lib/startState";
 import type { ThinkingLevel } from "@/shared/agents";
 import { HomeView, type Repository } from "@/features/repository";
 import { useWorkspacePanelMode } from "@/features/workspace";
@@ -197,7 +197,7 @@ export function MainContent({
   }, [selectedWorkspaceId]);
 
   // A pull request needs a branch, and a branch needs the checkout.
-  const prActions = selectedWorkspace && hasCheckout(selectedWorkspace) && (
+  const prActions = selectedWorkspace && offersPullRequest(selectedWorkspace) && (
     <PRActions
       state={prState}
       onCreatePR={createPRHandler ? handleCreatePR : undefined}

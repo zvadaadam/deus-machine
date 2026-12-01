@@ -1,4 +1,9 @@
 import { useSettings } from "@/features/settings/api/settings.queries";
+import { asksBy, useChatBots } from "@/features/bots/api";
+import { BotAnswersRow } from "@/features/bots/BotLines";
+import { ASKING_TOOLS } from "../lib/assistantTurnContent";
+import { toolCardName } from "@shared/mcp-servers";
+import { useSession } from "../api/session.queries";
 import { echoMessageId } from "@zvada/agent-server/protocol/factories";
 import { chatView } from "@/features/settings/lib/chatView";
 import { tempo } from "@/shared/lib/tempo";
@@ -127,6 +132,7 @@ export function Chat({
   // Cloud setup story — spliced into the timeline chronologically (after the
   // send that triggered it, before the reply). Empty for local workspaces.
   const cloudEnvEntries = useCloudEnvEntries(workspaceId);
+  const botId = useSession(sessionId).data?.bot_id;
 
   // Everything derived from the rows: which ones render, the turns they group
   // into, the compaction markers between them, each slot's padding, and what
@@ -142,6 +148,21 @@ export function Chat({
     () => buildChatTimeline(messages, compactions, active, cloudEnvEntries, turns, workspaceStart),
     [messages, compactions, active, cloudEnvEntries, turns, workspaceStart]
   );
+  // The chat's bot asks, followed only when its transcript has an asking call or an answers
+  // message, whatever the setting: an answers line's chips, and each asking turn's "Asked" chips.
+  const touchesBots = useMemo(
+    () =>
+      timeline.some((item) => item.type === "botAnswers") ||
+      messages.some((message) =>
+        message.parts?.some(
+          (part) => !("raw" in part) && part.type === "tool" && ASKING_TOOLS.has(toolCardName(part))
+        )
+      ),
+    [timeline, messages]
+  );
+  const asks = useChatBots(sessionId, touchesBots)?.asks;
+  const answers = useMemo(() => asksBy(asks, "answersTurnId"), [asks]);
+  const asked = useMemo(() => asksBy(asks, "askerTurnId"), [asks]);
   // Advance maxAnimatedTurnIndex after commit (useEffect runs once per commit,
   // not twice in StrictMode). During render, shouldAnimate reads the ref purely.
   // Without this separation, StrictMode double-render advances the counter on the
@@ -182,6 +203,7 @@ export function Chat({
       if (turn.type === "compaction") return 36;
       if (turn.type === "cloudEnv" || turn.type === "start") return 32; // collapsed one-liner
       if (turn.type === "user") return 60;
+      if (turn.type === "botAnswers") return 32;
       // Scale estimate with message count — collapsed turns with many hidden
       // messages show a compact header + summary, while expanded turns (latest)
       // need more space. Prevents positioning glitches during scroll.
@@ -200,7 +222,7 @@ export function Chat({
       if (item.type === "compaction") return `compaction:${item.compaction.compaction_id}`;
       if (item.type === "cloudEnv") return `cloudEnv:${item.entries[0]?.id ?? index}`;
       if (item.type === "start") return "start";
-      if (item.type === "user") return item.message.id;
+      if (item.type === "user" || item.type === "botAnswers") return item.message.id;
       return item.turnId
         ? `reply:${item.afterUserId ?? echoMessageId(item.turnId)}`
         : item.messages[0].id;
@@ -282,6 +304,7 @@ export function Chat({
             parentBranch={workspaceParentBranch}
             isFirstSession={isFirstSession}
             kind={workspaceKind}
+            bot={botId}
           />
         ) : (
           <>
@@ -343,6 +366,7 @@ export function Chat({
                     .with({ type: "compaction" }, () => undefined)
                     .with({ type: "cloudEnv" }, () => undefined)
                     .with({ type: "start" }, () => undefined)
+                    .with({ type: "botAnswers" }, (t) => t.message.id)
                     .exhaustive();
 
                   return (
@@ -371,6 +395,7 @@ export function Chat({
                           .with({ type: "user" }, (t) => (
                             <MessageItem
                               message={t.message}
+                              botChat={!!botId}
                               previous={timeline[turnIndex - 1]?.type === "user"}
                               next={timeline[turnIndex + 1]?.type === "user"}
                             />
@@ -388,8 +413,20 @@ export function Chat({
                               agentMessages={agentMessages && active && !t.ended}
                               progressSlot={t.isStreaming ? progressSlot : undefined}
                               startedAt={t.startedAt}
+                              asks={asked?.get(t.turnId)}
                             />
                           ))
+                          .with({ type: "botAnswers" }, ({ message }) => {
+                            // Nothing until the asks are read; then, naming no asks for it, an
+                            // ordinary bubble, so no text hides behind a line.
+                            if (!answers) return null;
+                            const carried = answers.get(message.turn_id ?? "");
+                            return !carried ? (
+                              <MessageItem message={message} />
+                            ) : (
+                              <BotAnswersRow asks={carried} atHome={workspaceKind === "home"} />
+                            );
+                          })
                           .with({ type: "compaction" }, (t) => (
                             <CompactionChip compaction={t.compaction} />
                           ))

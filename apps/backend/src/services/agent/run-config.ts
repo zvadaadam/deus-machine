@@ -94,6 +94,8 @@ export interface DeusTurnOptions {
   agentDeviceSession?: string;
   /** Who sent the message when not the person: set by the operator's host only, never a client. */
   origin?: Origin;
+  /** Folders beside `cwd` the agent may also edit (a bot's memory, in its chats in workspaces). */
+  additionalDirectories?: string[];
 }
 
 /** Assemble the wire params for one turn (ids are minted by the caller). */
@@ -136,6 +138,9 @@ export function buildTurnStartParams(
       // `elicitation.requested`), Claude's and Codex's alike.
       elicitation: true,
       resumeSessionId: options.resume,
+      ...(options.additionalDirectories?.length
+        ? { additionalDirectories: options.additionalDirectories }
+        : {}),
       ...(options.mcpServers && Object.keys(options.mcpServers).length
         ? { mcpServers: options.mcpServers }
         : {}),

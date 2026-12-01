@@ -1,6 +1,6 @@
 import type { Session } from "@shared/types/session";
 import type { Workspace } from "@shared/types/workspace";
-import { getWorkspaceDisplayName } from "@/features/sidebar/lib/utils";
+import { getWorkspaceDisplayName } from "@shared/lib/workspace-name";
 
 /** The name a person sees and whether the referenced chat can be opened. */
 export function chatReference(

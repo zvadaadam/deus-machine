@@ -1,6 +1,6 @@
 import { sentText } from "@shared/agent-message";
 import { toolCardName } from "@shared/mcp-servers";
-import type { Part, TextPart, UnknownPart } from "@shared/protocol-types";
+import type { Part, TextPart, ToolPart, UnknownPart } from "@shared/protocol-types";
 
 const QUESTION_AND_PLAN = new Set(["AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "plan"]);
 
@@ -23,15 +23,33 @@ function card(part: Part): "keep" | "card" | undefined {
   return undefined;
 }
 
+/** The tools that ask a bot: `ask_bot` from a chat, `work_in` from the bot's own home. */
+export const ASKING_TOOLS: ReadonlySet<string> = new Set(["ask_bot", "work_in"]);
+
+/** An asking call, pending or answered: a chip on its quiet line. A failed one stays a card. */
+const isAsk = (part: Part): part is ToolPart =>
+  part.type === "tool" &&
+  ASKING_TOOLS.has(toolCardName(part)) &&
+  part.state.status !== "failed" &&
+  part.state.status !== "cancelled";
+
 export type TurnBlock =
   | Part
+  | { type: "asks"; id: string; parts: ToolPart[] }
   | { type: "activity"; id: string; parts: Part[] }
   | { type: "typing"; id: string };
 type Parts = readonly (Part | UnknownPart)[];
 
-/** The rows never change order. Only a running chat with agent messages condenses native words. */
-export function assistantTurnContent(parts: Parts, condensed = false): TurnBlock[] {
+/**
+ * The rows never change order. Only a running chat with agent messages condenses native words.
+ * In bubbles (`asks`), each run of consecutive `ask_bot` calls is one "Asked" row.
+ */
+export function assistantTurnContent(
+  parts: Parts,
+  { condensed = false, asks = false }: { condensed?: boolean; asks?: boolean } = {}
+): TurnBlock[] {
   const rows: TurnBlock[] = [];
+  let run: Extract<TurnBlock, { type: "asks" }> | undefined;
   let work: Part[] = [];
   function finishWork() {
     if (!work.length) return;
@@ -47,6 +65,16 @@ export function assistantTurnContent(parts: Parts, condensed = false): TurnBlock
     if ("raw" in raw) continue;
     const send = sentText(raw);
     const part = send ?? raw;
+    if (asks && isAsk(part)) {
+      if (run) run.parts.push(part);
+      else {
+        finishWork();
+        run = { type: "asks", id: part.id, parts: [part] };
+        rows.push(run);
+      }
+      continue;
+    }
+    if (part.type !== "text" || part.text.trim()) run = undefined;
     if (part.type === "text" && !part.text.trim()) {
       if (!condensed) finishWork();
       else if (part.state === "streaming") work.push(part);
@@ -95,7 +123,51 @@ export function answerParts(parts: Parts): TextPart[] {
   return closing.length || !fallback ? closing : [fallback];
 }
 
+const SHORT_LINE = 160;
+
+/**
+ * A turn that only asked bots (at least one answered asking call, none refused or failed, no
+ * other tool but Claude's tool loading, `ToolSearch`) with at most one short line folds into its
+ * "Asked" line; longer words show as in any turn.
+ */
+export function onlyAskedBots(parts: Parts): boolean {
+  let asked = false;
+  const words: string[] = [];
+  for (const raw of parts) {
+    if ("raw" in raw || raw.type === "reasoning") continue;
+    const part = sentText(raw) ?? raw;
+    if (part.type === "text") {
+      if (part.text.trim()) words.push(part.text.trim());
+      continue;
+    }
+    if (part.type !== "tool") return false;
+    const name = toolCardName(part);
+    if (ASKING_TOOLS.has(name)) {
+      if (part.state.status !== "completed") return false;
+      asked = true;
+    } else if (name !== "ToolSearch") return false;
+  }
+  const said = words.join("\n");
+  return asked && !said.includes("\n") && said.length <= SHORT_LINE;
+}
+
+/**
+ * How an ended turn folds in bubbles: under "Worked", under its "Asked" line (a turn that only
+ * asked bots: that line opens to the asks, its words and its footer), or not at all.
+ */
+export function turnFold(
+  parts: Parts,
+  rows: readonly TurnBlock[],
+  stays: ReadonlySet<string> | null
+): "worked" | "asked" | undefined {
+  if (!stays) return undefined;
+  if (onlyAskedBots(parts)) return "asked";
+  return rows.some((row) => !stays.has(row.id)) ? "worked" : undefined;
+}
+
 export function staysAtEnd(parts: Parts): Set<string> {
+  // Folded under its "Asked" line, which is drawn from its asks row: nothing stays.
+  if (onlyAskedBots(parts)) return new Set();
   const words = answerParts(parts);
   const stays = new Set(words.map((part) => part.id));
   let lastCard: Part | undefined;
@@ -103,7 +175,7 @@ export function staysAtEnd(parts: Parts): Set<string> {
     if ("raw" in part) continue;
     const kind = card(sentText(part) ?? part);
     if (kind) lastCard = part;
-    if (kind === "keep") stays.add(part.id);
+    if (kind === "keep" || isAsk(part)) stays.add(part.id);
   }
   if (!words.length && lastCard) stays.add(lastCard.id);
   return stays;

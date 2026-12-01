@@ -25,7 +25,7 @@ import type { PRActionState } from "@/features/workspace/lib/prState";
 import type { WorkspaceStatus } from "@shared/enums";
 import type { ProjectTask } from "@shared/types/project-environment";
 import { cn } from "@/shared/lib/utils";
-import { failedToStart, hasCheckout } from "@/features/workspace/lib/startState";
+import { failedToStart, offersPullRequest } from "@/features/workspace/lib/startState";
 import { ChatArea } from "./ChatArea";
 import { MobileTabBar } from "./MobileTabBar";
 import type { MobileTab } from "./MobileTabBar";
@@ -137,11 +137,11 @@ export function MobileLayout({
         />
         {/* PRs are Mac-side (gh + the worktree): web-direct has neither, so the
             Create PR sheet and the status bar don't mount. */}
-        {!chatOnly && hasCheckout(workspace) && <MobilePRHeaderAction {...prBarProps} />}
+        {!chatOnly && offersPullRequest(workspace) && <MobilePRHeaderAction {...prBarProps} />}
       </div>
 
       {/* PR status bar -- only shown when a PR exists, 32px */}
-      {!chatOnly && hasCheckout(workspace) && <MobilePRStatusBar {...prBarProps} />}
+      {!chatOnly && offersPullRequest(workspace) && <MobilePRStatusBar {...prBarProps} />}
 
       {/* Content area -- both views always mounted, inactive hidden via display:none */}
       <div

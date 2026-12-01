@@ -10,6 +10,7 @@ import {
   steerMessageId,
 } from "@zvada/agent-server/protocol/factories";
 import { describe, expect, it, vi } from "vitest";
+import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
 import { foldEvent, messagesKey } from "@/features/session/lib/agentEventFold";
 import { useOpenChatStore } from "@/features/session/lib/openChat";
 import { queryKeys } from "@/shared/api/queryKeys";
@@ -288,6 +289,61 @@ it("folds a read steer between replies and finishes the same turn once", () => {
     const virtual = virtualization.mock.calls.at(-1)![0];
     const keys = Array.from({ length: virtual.count }, (_, index) => virtual.getItemKey(index));
     expect(new Set(keys).size).toBe(4);
+  } finally {
+    client.clear();
+  }
+});
+
+it("shows an ended turn that only asked bots as its closed Asked line, with no card, on a fresh mount", () => {
+  const client = new QueryClient();
+  const sessionId = "asked";
+  const turnId = "turn";
+  const ctx = {
+    queryClient: client,
+    activeSessionId: sessionId,
+    folds: new Map(),
+    requestRefetch: vi.fn(),
+    scheduleFlush: vi.fn(),
+  };
+  const feed = (event: LifecycleEvent) => foldEvent(ctx, sessionId, event);
+  const stamp = { sessionId, turnId, timestamp: 1000 };
+  function message(role: "user" | "assistant", outputIndex: number, messageId: string, part: Part) {
+    const address = { ...stamp, messageId, outputIndex, timestamp: stamp.timestamp + outputIndex };
+    feed({ type: "message.started", role, ...address });
+    feed({
+      type: "message.part",
+      ...address,
+      partIndex: 0,
+      part: { ...part, sessionId, messageId },
+    });
+    feed({ type: "message.ended", ...address });
+  }
+  try {
+    feed({ type: "turn.started", ...stamp });
+    message("user", 0, echoMessageId(turnId), createUserEchoParts("@Reviewer look", turnId)[0]);
+    message("assistant", 1, "asking", {
+      type: "tool",
+      id: "ask",
+      sessionId,
+      messageId: "asking",
+      toolCallId: "ask",
+      kind: "other",
+      toolName: `mcp__${DEUS_TOOLS_SERVER}__ask_bot`,
+      mcp: { server: DEUS_TOOLS_SERVER, tool: "ask_bot" },
+      state: {
+        status: "completed",
+        input: { bot: "Reviewer", message: "Check the migration order." },
+        output: "",
+        time: { start: 1, end: 2 },
+      },
+    } as Part);
+    feed({ type: "turn.ended", ...stamp, timestamp: 2000, stopReason: "end_turn" });
+    const page = client.getQueryData<PaginatedMessages>(messagesKey(sessionId))!;
+    const html = renderChat(client, { sessionId, ...page, loading: false, sessionStatus: "idle" });
+    expect(html).toContain("Expand activity, Asked");
+    // No row under the line until it opens: not the ask's card.
+    expect(html).not.toContain("ask_bot tool details");
+    expect(html).not.toContain("Check the migration order.");
   } finally {
     client.clear();
   }

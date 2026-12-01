@@ -39,7 +39,7 @@ export interface BaseToolRendererProps {
   // Content rendering (choose one)
   children?: ReactNode; // NEW API: Single children slot
   renderContent?: (props: { toolUse: ToolUseBlock; toolResult?: ToolResultBlock }) => ReactNode; // OLD API
-  renderSummary?: () => ReactNode; // Persistent context shown in header
+  renderSummary?: (state: { expanded: boolean }) => ReactNode; // Persistent context shown in header
   renderTrailing?: () => ReactNode; // Optional right-aligned header action (does not toggle expand)
 }
 
@@ -80,7 +80,11 @@ export function BaseToolRenderer({
       return <ToolError content={toolResult.content} />;
     return children ?? renderContent?.({ toolUse, toolResult });
   }
-  const summary = missingResult ? <ToolInputSummary input={toolUse.input} /> : renderSummary?.();
+  const summary = missingResult ? (
+    <ToolInputSummary input={toolUse.input} />
+  ) : (
+    renderSummary?.({ expanded: isExpanded })
+  );
 
   return (
     <div className="flex w-full min-w-0 flex-col gap-0.5">
