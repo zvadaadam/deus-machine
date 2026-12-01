@@ -210,7 +210,7 @@ export function useWindowPlace({
         .with({ kind: "cloud" }, (cloud) =>
           match(cloud.state)
             .with("ready", () => {
-              if (webCloudFallback && organizations?.available === false) {
+              if (webCloudFallback && organizations?.available !== true) {
                 navigateWebPath("/");
                 return;
               }

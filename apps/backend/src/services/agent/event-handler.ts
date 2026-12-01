@@ -395,7 +395,8 @@ export function createAgentEventHandler(): AgentEventHandler & {
             outcome?.error?.category ??
             (outcome?.status === "error" ? facts.reportedError?.category : undefined);
           if ((held || deferred) && gatewayCategory === "usage_limit") {
-            const retryAt = event.error?.retryAt ?? facts.reportedError?.retryAt;
+            const limitError = outcome?.error ? event.error : facts.reportedError;
+            const retryAt = limitError?.retryAt;
             ended.limit = retryAt === undefined ? {} : { resetsAt: retryAt };
           }
           if (held && event.error?.reason === "modelUnavailable")

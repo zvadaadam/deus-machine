@@ -35,6 +35,13 @@ export function writeCloudSessionBearer(bearer: string): void {
   try {
     localStorage.setItem(CLOUD_SESSION_KEY, bearer);
   } catch {
+    // Clear any older localStorage bearer before falling back to sessionStorage,
+    // since readCloudSessionBearer checks localStorage first.
+    try {
+      localStorage.removeItem(CLOUD_SESSION_KEY);
+    } catch {
+      /* ignore */
+    }
     // Fallback to sessionStorage if localStorage is blocked (e.g. strict privacy mode).
     try {
       sessionStorage.setItem(CLOUD_SESSION_KEY, bearer);

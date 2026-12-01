@@ -28,7 +28,6 @@ import { deviceHubStatus } from "@shared/api/device-hub";
 import { getRuntimeClient } from "@/platform/ws";
 import { workspaceLayoutActions, useWorkspaceLayoutStore } from "@/features/workspace/store/workspaceLayoutStore";
 import { useUIStore } from "@/shared/stores/uiStore";
-import { ConnectionIllustration } from "@/features/connection/ui/ConnectionIllustration";
 import { Check } from "lucide-react";
 import "@/global.css";
 const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
@@ -50,7 +49,7 @@ function App() {
    <aside data-fixture-sidebar className="bg-bg-base h-screen w-64 shrink-0 p-4">Deus</aside>
    <MainContent selectedWorkspace={current as any} prState={{type:"create_pr"}} workspaceChatPanelRef={chatRef}
      repos={[]} repoGroups={[]} onCreateWorkspace={()=>{}} onOpenProject={()=>{}} onCloneRepository={()=>{}} onStartNewProject={()=>{}} onStartWorkspace={()=>{}} onWorkspaceClick={()=>{}} />
-   <div hidden data-custom-icons><Check className="stroke-[2.5]" /><ConnectionIllustration /></div>
+   <div hidden data-custom-icons><Check className="stroke-[2.5]" /></div>
  </SidebarProvider></TooltipProvider></QueryClientProvider></ThemeProvider>;
 }
 createRoot(document.getElementById("root")!).render(<App />);

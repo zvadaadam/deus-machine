@@ -98,14 +98,11 @@ function AnimatedCheckmark() {
   );
 }
 
-/** Brand mark — simple text logo for the gate page. */
+/** Brand mark — matches WebSignInGate's crisp tile for a unified gate family. */
 function BrandMark() {
   return (
-    <div className="enter-step flex items-center gap-2 [--enter-y:-4px] [--step:0]">
-      <div className="bg-foreground flex size-7 items-center justify-center rounded-lg">
-        <span className="text-background text-xs font-bold">D</span>
-      </div>
-      <span className="text-muted-foreground text-sm font-medium tracking-wide">Deus</span>
+    <div className="enter-step bg-foreground flex size-11 items-center justify-center rounded-xl shadow-xs [--enter-y:-4px] [--step:0]">
+      <span className="text-background text-base font-bold tracking-tight">D</span>
     </div>
   );
 }
@@ -198,22 +195,24 @@ function ManualEntryView({
   return (
     <m.div
       key="manual"
-      className="w-full max-w-sm space-y-8"
+      className="w-full space-y-6"
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -8, transition: tempo.slow.exit }}
       transition={tempo.slow}
     >
       {/* Brand + heading */}
-      <div className="enter-step flex flex-col items-center gap-5 [--enter-y:8px] [--step:1]">
+      <div className="enter-step flex flex-col items-center gap-4 [--enter-y:8px] [--step:1]">
         <BrandMark />
-        <div className="text-center">
-          <h1 className="text-2xl font-bold tracking-tight">Approve this device</h1>
-          <p className="text-muted-foreground mt-2 text-sm">
+        <div className="space-y-2 text-center">
+          <h1 className="text-foreground text-xl font-semibold tracking-tight">
+            Approve this device
+          </h1>
+          <p className="text-muted-foreground mx-auto max-w-[316px] text-sm leading-relaxed">
             Enter the code from Deus on your computer, under Settings → Remote access.
           </p>
           {machine && (
-            <p className="text-muted-foreground mt-3 text-xs">
+            <p className="text-muted-foreground pt-1 text-xs">
               For <span className="text-foreground font-medium">{machine.name}</span>
               <span className="font-mono"> · {machineFingerprint(machine.id)}</span>, which Remote
               access shows beside the code.
@@ -223,7 +222,7 @@ function ManualEntryView({
       </div>
 
       {/* Code form */}
-      <form onSubmit={onSubmit} className="enter-step space-y-4 [--enter-y:8px] [--step:3]">
+      <form onSubmit={onSubmit} className="enter-step space-y-3 [--enter-y:8px] [--step:3]">
         <label htmlFor="connection-code" className="sr-only">
           Connection code
         </label>
@@ -238,7 +237,7 @@ function ManualEntryView({
           autoComplete="off"
           autoCapitalize="characters"
           spellCheck={false}
-          className="h-12 text-center font-mono text-lg tracking-wider uppercase"
+          className="h-11 text-center font-mono text-base tracking-wider uppercase"
           disabled={isPending}
           aria-invalid={Boolean(error)}
           aria-describedby={error ? "connection-code-error" : undefined}
@@ -257,7 +256,7 @@ function ManualEntryView({
           )}
         </AnimatePresence>
 
-        <Button type="submit" className="h-11 w-full" disabled={isPending || !codeIsValid}>
+        <Button type="submit" className="h-10 w-full" disabled={isPending || !codeIsValid}>
           {isPending ? (
             <span className="flex animate-[fadeIn_var(--tempo-fast)_var(--tempo-ease)] items-center gap-2">
               <PulsingDots />
@@ -270,11 +269,11 @@ function ManualEntryView({
       </form>
 
       {isRelayMode() && (
-        <div className="enter-step flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-1 [--step:4]">
+        <div className="enter-step border-border-subtle/70 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 border-t pt-4 [--step:4]">
           <button
             type="button"
             onClick={() => navigateWebPath("/connect")}
-            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs transition-colors"
+            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium transition-colors"
           >
             <Monitor className="size-3.5" />
             Your computers
@@ -283,7 +282,7 @@ function ManualEntryView({
             <button
               type="button"
               onClick={() => navigateWebPath("/")}
-              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs transition-colors"
+              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium transition-colors"
             >
               <Cloud className="size-3.5" />
               Deus Cloud
@@ -295,7 +294,7 @@ function ManualEntryView({
               await native.deusCloud.signOut();
               beginWebCloudLogin(`${window.location.pathname}${window.location.search}`);
             }}
-            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs transition-colors"
+            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium transition-colors"
           >
             <LogOut className="size-3.5" />
             Switch account
@@ -469,8 +468,10 @@ export function PairGatePage({ onPaired, serverId, account, machine }: PairGateP
   }
 
   return (
-    <div className="bg-background flex min-h-screen items-center justify-center p-4">
-      <AnimatePresence mode="wait">{renderContent()}</AnimatePresence>
+    <div className="bg-background flex min-h-dvh items-center justify-center p-4 sm:p-6">
+      <div className="border-border-subtle bg-bg-surface/90 flex w-full max-w-[392px] flex-col items-center rounded-2xl border px-6 py-8 shadow-sm sm:px-7">
+        <AnimatePresence mode="wait">{renderContent()}</AnimatePresence>
+      </div>
     </div>
   );
 }

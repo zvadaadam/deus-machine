@@ -28,7 +28,7 @@ interface GatewayConnection extends GatewayCatalog {
 }
 
 const problems = new Map<string, GatewayProblem>();
-const refreshes = new Map<string, Promise<void>>();
+const refreshes = new Map<string, { generation: number; promise: Promise<void> }>();
 const keyChecks = new Map<string, number>();
 function saved(): Saved[] {
   return getSetting("gateways") ?? [];
@@ -96,6 +96,9 @@ export function reportGatewayCredentialRefused(revision: string) {
 export function clearGatewayProblem(revision: string, kind?: GatewayProblem["kind"]) {
   const current = problems.get(revision);
   if (!current || (kind && current.kind !== kind)) return;
+  if (current.kind === "api_key") {
+    keyChecks.set(revision, (keyChecks.get(revision) ?? 0) + 1);
+  }
   problems.delete(revision);
   invalidate(["gateways"]);
 }
@@ -154,18 +157,23 @@ export async function connectGateway(input: ParsedInputOf<typeof api.connectGate
   const same = previous && formats.join() === previous.formats.join();
   const connection = { baseUrl, apiKey, preset, formats };
   const signal = AbortSignal.timeout(5000);
-  const attempt = same ? (keyChecks.get(previous.revision) ?? 0) + 1 : 0;
-  if (same) keyChecks.set(previous.revision, attempt);
+  const hasKeyCheck = Boolean(GATEWAY_PRESETS[preset].keyPath);
+  const attempt = same && hasKeyCheck ? (keyChecks.get(previous.revision) ?? 0) + 1 : 0;
+  if (same && attempt) keyChecks.set(previous.revision, attempt);
   try {
     await verifyGatewayKey(connection, signal);
   } catch (error) {
-    if (same && error instanceof GatewayError && keyChecks.get(previous.revision) === attempt) {
+    if (
+      same &&
+      error instanceof GatewayError &&
+      (!attempt || keyChecks.get(previous.revision) === attempt)
+    ) {
       reportGatewayProblem(previous.revision, error);
     }
     throw error;
   }
   if (same) {
-    if (keyChecks.get(previous.revision) === attempt && GATEWAY_PRESETS[preset].keyPath) {
+    if (attempt && keyChecks.get(previous.revision) === attempt) {
       clearGatewayProblem(previous.revision, "api_key");
     }
     return refreshGateway(previous.revision, signal);
@@ -206,29 +214,49 @@ export function disconnectGateway(revision: string) {
 }
 
 export function refreshGateway(revision: string, signal?: AbortSignal) {
+  const generation = keyChecks.get(revision) ?? 0;
   const pending = refreshes.get(revision);
-  if (pending) return pending;
-  const refresh = refreshCatalog(revision, signal).finally(() => refreshes.delete(revision));
-  refreshes.set(revision, refresh);
-  return refresh;
+  if (pending && pending.generation === generation) return pending.promise;
+  const entry = { generation, promise: Promise.resolve() };
+  entry.promise = refreshCatalog(revision, signal, (attempt) => {
+    entry.generation = attempt;
+  }).finally(() => {
+    if (refreshes.get(revision) === entry) refreshes.delete(revision);
+  });
+  refreshes.set(revision, entry);
+  return entry.promise;
 }
 
-async function refreshCatalog(revision: string, signal?: AbortSignal) {
+async function refreshCatalog(
+  revision: string,
+  signal?: AbortSignal,
+  onKeyCheckAttempt?: (attempt: number) => void
+) {
   const { baseUrl, apiKey, preset, formats } = await connectionFor(revision);
   const connection = { baseUrl, apiKey, preset, formats };
   const effectiveSignal = signal ?? AbortSignal.timeout(5000);
   const hadApiKeyProblem = problems.get(revision)?.kind === "api_key";
   const hasKeyCheck = Boolean(GATEWAY_PRESETS[preset].keyPath);
   const attempt = hadApiKeyProblem && hasKeyCheck ? (keyChecks.get(revision) ?? 0) + 1 : 0;
-  if (attempt) keyChecks.set(revision, attempt);
+  if (attempt) {
+    keyChecks.set(revision, attempt);
+    onKeyCheckAttempt?.(attempt);
+  }
+  let keyVerified = !hadApiKeyProblem || !hasKeyCheck;
   let models;
   try {
     if (hadApiKeyProblem && hasKeyCheck) {
       await verifyGatewayKey(connection, effectiveSignal);
+      keyVerified = true;
     }
     models = await checkCatalog(connection, effectiveSignal);
   } catch (error) {
-    if (error instanceof GatewayError && (!attempt || keyChecks.get(revision) === attempt)) {
+    const stillNeedsKeyCheck = !attempt && problems.get(revision)?.kind === "api_key";
+    if (
+      error instanceof GatewayError &&
+      (!attempt || keyChecks.get(revision) === attempt) &&
+      ((keyVerified && !stillNeedsKeyCheck) || error.details.kind === "api_key")
+    ) {
       reportGatewayProblem(revision, error);
     }
     throw error;

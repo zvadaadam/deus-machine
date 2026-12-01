@@ -635,3 +635,59 @@ it("does not let an older slow verifyGatewayKey failure overwrite a newer succes
     fetcher.mockRestore();
   }
 });
+
+it("preserves api_key on key-check timeout, ignores stale key checks after inference clears it, and avoids reusing a superseded failing refresh on save", async () => {
+  const { clearGatewayProblem, reportGatewayCredentialRefused } =
+    await import("../../../../src/services/gateways/connections");
+  const slowRefreshKey = Promise.withResolvers<Response>();
+  let keyCalls = 0;
+  const { fetch: realFetch } = globalThis;
+  const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname === "127.0.0.1") return realFetch(input, init);
+    if (url.pathname.endsWith("/key")) {
+      keyCalls += 1;
+      if (keyCalls === 1) return Response.json({ data: { label: "fixture" } });
+      if (keyCalls === 2) throw new TypeError("network timeout");
+      if (keyCalls === 3) return slowRefreshKey.promise;
+      return Response.json({ data: { label: "fixture" } });
+    }
+    if (url.pathname.endsWith("/models")) {
+      return Response.json({ data: [{ id: "anthropic/claude-sonnet-4-6" }] });
+    }
+    return new Response(null, { status: 404 });
+  });
+  try {
+    await run(api.connectGateway, {
+      preset: "openrouter",
+      baseUrl: "https://openrouter.ai/api",
+      apiKey: key,
+      revision: null,
+    });
+    const [router] = await run(api.gateways);
+    reportGatewayCredentialRefused(router!.revision);
+
+    // 1. Key-check network timeout must preserve the existing api_key warning (not replace it with unreachable)
+    await expect(run(api.refreshGateway, { revision: router!.revision })).rejects.toThrow();
+    expect((await run(api.gateways))[0]?.problem?.kind).toBe("api_key");
+
+    // 2. While a Refresh is waiting in /v1/key, a newer verified Save must NOT inherit the older failing refresh promise
+    const staleRefresh = run(api.refreshGateway, { revision: router!.revision });
+    await vi.waitFor(() => expect(keyCalls).toBe(3));
+    await run(api.connectGateway, {
+      preset: "openrouter",
+      baseUrl: "https://openrouter.ai/api",
+      revision: router!.revision,
+      apiKey: undefined,
+    });
+    expect((await run(api.gateways))[0]?.problem).toBeUndefined();
+
+    // 3. Also verify clearGatewayProblem advances keyChecks so an older 401 never re-asserts api_key
+    clearGatewayProblem(router!.revision, "api_key");
+    slowRefreshKey.resolve(Response.json({ error: "unauthorized" }, { status: 401 }));
+    await expect(staleRefresh).rejects.toThrow("rejected the API key");
+    expect((await run(api.gateways))[0]?.problem).toBeUndefined();
+  } finally {
+    fetcher.mockRestore();
+  }
+});

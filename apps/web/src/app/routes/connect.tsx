@@ -42,7 +42,7 @@ export function ConnectPage() {
     setRemoving(machine.id);
     try {
       await removeMachine(account, machine.id);
-      setConfirming(null);
+      setConfirming((cur) => (cur?.id === machine.id ? null : cur));
       await refetch();
       toast.success(`Removed "${machine.name}"`);
     } catch {
@@ -66,25 +66,30 @@ export function ConnectPage() {
     : null;
 
   return (
-    <div className="bg-background flex min-h-dvh items-center justify-center p-4">
-      <div className="w-full max-w-sm space-y-8">
-        <div className="text-center">
-          <h1 className="text-2xl font-bold tracking-tight">Your computers</h1>
-          <p className="text-muted-foreground mt-2 text-sm">
-            {account
-              ? "Computers signed in to this Deus account with Remote access on."
-              : "Sign in with the Deus account your computer uses."}
-          </p>
+    <div className="bg-background flex min-h-dvh items-center justify-center p-4 sm:p-6">
+      <div className="border-border-subtle bg-bg-surface/90 w-full max-w-[400px] space-y-6 rounded-2xl border px-6 py-8 shadow-sm sm:px-7">
+        <div className="flex flex-col items-center gap-4 text-center">
+          <div className="border-border-subtle bg-muted/70 flex size-11 items-center justify-center rounded-xl border shadow-xs">
+            <Monitor className="text-foreground/85 size-5" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-foreground text-xl font-semibold tracking-tight">Your computers</h1>
+            <p className="text-muted-foreground max-w-[316px] text-sm leading-relaxed">
+              {account
+                ? "Computers signed in to this Deus account with Remote access on."
+                : "Sign in with the Deus account your computer uses."}
+            </p>
+          </div>
         </div>
 
         {!account ? (
-          <Button className="w-full" onClick={() => beginWebCloudLogin("/connect")}>
+          <Button className="h-10 w-full" onClick={() => beginWebCloudLogin("/connect")}>
             Continue with Deus
           </Button>
         ) : isLoading ? (
           <div className="space-y-2" aria-busy="true">
             {[0, 1].map((row) => (
-              <div key={row} className="bg-muted/40 h-14 animate-pulse rounded-lg" />
+              <div key={row} className="bg-muted/40 h-14 animate-pulse rounded-xl" />
             ))}
           </div>
         ) : isError ? (
@@ -97,30 +102,30 @@ export function ConnectPage() {
             </Button>
           </div>
         ) : machines.length === 0 ? (
-          <p className="text-muted-foreground bg-muted/30 rounded-lg px-4 py-3 text-center text-sm">
+          <p className="text-muted-foreground border-border-subtle/70 bg-muted/25 rounded-xl border px-4 py-3.5 text-center text-sm leading-relaxed">
             No computers yet. In Deus on your computer, open Settings → Remote access and turn it
             on.
           </p>
         ) : (
-          <ul className="space-y-1.5">
+          <ul className="space-y-2">
             {machines.map((machine) => (
               <li
                 key={machine.id}
-                className="bg-muted/30 hover:bg-muted/50 flex items-center gap-1 rounded-lg pr-2 transition-colors"
+                className="border-border-subtle/70 bg-muted/25 hover:bg-muted/50 flex items-center gap-1 rounded-xl border pr-2 transition-colors"
               >
                 <button
                   type="button"
-                  className="flex min-w-0 flex-1 items-center gap-3 px-4 py-2.5 text-left"
+                  className="flex min-w-0 flex-1 items-center gap-3 px-3.5 py-2.5 text-left"
                   onClick={() => navigate({ to: "/s/$serverId", params: { serverId: machine.id } })}
                 >
-                  <span className="relative flex shrink-0">
+                  <span className="border-border-subtle/70 bg-bg-surface relative flex size-8 shrink-0 items-center justify-center rounded-lg border">
                     <Monitor className="text-muted-foreground size-4" />
                     {machine.online !== null && (
                       <span
                         data-slot="connect-machine-dot"
                         data-online={machine.online ? "true" : "false"}
                         className={cn(
-                          "ring-background absolute -right-1 -bottom-0.5 size-2 rounded-full ring-2",
+                          "ring-bg-surface absolute -right-1 -bottom-0.5 size-2.5 rounded-full ring-2",
                           machine.online ? "bg-success" : "bg-text-muted/40"
                         )}
                       />
@@ -158,14 +163,14 @@ export function ConnectPage() {
           </ul>
         )}
 
-        <div className="flex flex-col items-center gap-3 pt-1">
+        <div className="border-border-subtle/70 flex flex-col items-center gap-3 border-t pt-4">
           {servesCloudAtRoot() && (
             <Link
               to="/"
-              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-sm transition-colors"
+              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium transition-colors"
             >
               <Cloud className="size-3.5" />
-              Deus Cloud
+              Open Deus Cloud
             </Link>
           )}
           {account && (

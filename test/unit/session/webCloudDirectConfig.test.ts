@@ -102,6 +102,23 @@ describe("login loop guard", () => {
     expect(await readWebCloudSessionBearer()).toBeNull();
     expect(win().location.href).toContain("/auth/login?client=deus-web");
   });
+
+  it("clears a stale localStorage bearer before falling back to sessionStorage when localStorage.setItem throws", async () => {
+    const { writeCloudSessionBearer, readCloudSessionBearer } =
+      await import("@/platform/ws/cloud-session");
+    localStorage.setItem("deus_cloud_session", "stale.local.jwt");
+    const setItem = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("QuotaExceededError", "QuotaExceededError");
+    });
+    try {
+      writeCloudSessionBearer("fresh.session.jwt");
+      expect(localStorage.getItem("deus_cloud_session")).toBeNull();
+      expect(sessionStorage.getItem("deus_cloud_session")).toBe("fresh.session.jwt");
+      expect(readCloudSessionBearer()).toBe("fresh.session.jwt");
+    } finally {
+      setItem.mockRestore();
+    }
+  });
 });
 
 describe("the browser's Deus Cloud account in Settings", () => {

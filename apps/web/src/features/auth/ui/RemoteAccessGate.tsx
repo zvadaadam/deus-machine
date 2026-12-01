@@ -3,43 +3,42 @@
  * remote computer workspaces, plus recovery actions when a computer is missing.
  */
 import { useEffect } from "react";
-import { ArrowRight, Cloud, LogOut, Monitor } from "lucide-react";
+import { ArrowRight, Cloud, LogOut, Monitor, MonitorOff, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ConnectionIllustration } from "@/features/connection/ui/ConnectionIllustration";
 import { beginWebCloudLogin } from "@/features/session/cloud/webCloudDirectConfig";
 import { servesCloudAtRoot } from "@/shared/config/webDirectMode";
 import { navigateWebPath } from "@/shared/lib/appHistory";
 import { native } from "@/platform";
 import { stashPairCode } from "../lib/pairing-link";
 
-function GateLayout({
+function GateCard({
+  icon,
   heading,
   body,
   children,
   footer,
 }: {
+  icon: React.ReactNode;
   heading: string;
   body: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
 }) {
   return (
-    <div className="bg-background flex min-h-dvh w-full items-center justify-center p-6">
-      <div className="flex w-full max-w-[380px] flex-col items-center gap-6 text-center [--enter-y:12px]">
-        <div className="enter-step">
-          <ConnectionIllustration className="w-[240px] opacity-80" />
+    <div className="bg-background flex min-h-dvh w-full items-center justify-center p-4 sm:p-6">
+      <div className="border-border-subtle bg-bg-surface/90 flex w-full max-w-[392px] flex-col items-center gap-6 rounded-2xl border px-6 py-8 text-center shadow-sm [--enter-y:10px] sm:px-7">
+        <div className="enter-step flex flex-col items-center gap-4 [--step:0]">
+          {icon}
+          <div className="space-y-2">
+            <h1 className="text-foreground text-xl font-semibold tracking-tight">{heading}</h1>
+            <p className="text-muted-foreground mx-auto max-w-[316px] text-sm leading-relaxed">
+              {body}
+            </p>
+          </div>
         </div>
-        <div className="enter-step space-y-2 [--step:1]">
-          <h1 className="text-foreground text-xl font-semibold tracking-tight">{heading}</h1>
-          <p className="text-muted-foreground mx-auto max-w-[340px] text-sm leading-relaxed">
-            {body}
-          </p>
-        </div>
-        <div className="enter-step flex flex-wrap items-center justify-center gap-2 [--step:2]">
-          {children}
-        </div>
+        <div className="enter-step flex w-full flex-col gap-2 [--step:1]">{children}</div>
         {footer && (
-          <div className="enter-step flex flex-wrap items-center justify-center gap-4 pt-1 [--step:3]">
+          <div className="enter-step border-border-subtle/70 flex w-full flex-wrap items-center justify-center gap-x-5 gap-y-2 border-t pt-4 [--step:2]">
             {footer}
           </div>
         )}
@@ -68,42 +67,35 @@ export function WebSignInGate({ serverId }: { serverId?: string }) {
     : "Access your cloud workspaces and connected computers from any browser.";
 
   return (
-    <div className="bg-background flex min-h-dvh w-full items-center justify-center p-6">
-      <div className="border-border-subtle bg-bg-surface/80 flex w-full max-w-[400px] flex-col items-center gap-7 rounded-2xl border px-7 py-9 text-center shadow-sm [--enter-y:10px]">
-        <div className="enter-step flex flex-col items-center gap-4 [--step:0]">
-          <div className="bg-foreground flex size-11 items-center justify-center rounded-xl shadow-xs">
-            <span className="text-background text-base font-bold tracking-tight">D</span>
-          </div>
-          <div className="space-y-2">
-            <h1 className="text-foreground text-xl font-semibold tracking-tight">{heading}</h1>
-            <p className="text-muted-foreground text-sm leading-relaxed">{body}</p>
-          </div>
+    <GateCard
+      icon={
+        <div className="bg-foreground flex size-11 items-center justify-center rounded-xl shadow-xs">
+          <span className="text-background text-base font-bold tracking-tight">D</span>
         </div>
-
-        <div className="enter-step w-full space-y-3 [--step:1]">
-          <Button className="h-10 w-full gap-2" onClick={() => beginWebCloudLogin(returnPath())}>
-            Continue with Deus
-            <ArrowRight className="size-4" />
-          </Button>
-          <p className="text-text-muted text-xs">
-            Your session stays signed in across tabs in this browser.
-          </p>
-        </div>
-
-        {isComputer && servesCloudAtRoot() && (
-          <div className="enter-step border-border-subtle/70 flex w-full items-center justify-center gap-4 border-t pt-4 [--step:2]">
-            <button
-              type="button"
-              onClick={() => navigateWebPath("/")}
-              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs transition-colors"
-            >
-              <Cloud className="size-3.5" />
-              Deus Cloud
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
+      }
+      heading={heading}
+      body={body}
+      footer={
+        isComputer && servesCloudAtRoot() ? (
+          <button
+            type="button"
+            onClick={() => navigateWebPath("/")}
+            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium transition-colors"
+          >
+            <Cloud className="size-3.5" />
+            Deus Cloud
+          </button>
+        ) : undefined
+      }
+    >
+      <Button className="h-10 w-full gap-2" onClick={() => beginWebCloudLogin(returnPath())}>
+        Continue with Deus
+        <ArrowRight className="size-4" />
+      </Button>
+      <p className="text-text-muted pt-1 text-xs">
+        Your session stays signed in across tabs in this browser.
+      </p>
+    </GateCard>
   );
 }
 
@@ -120,16 +112,21 @@ export function MachineUnavailablePage({ onRetry }: { onRetry: () => void }) {
   }
 
   return (
-    <GateLayout
+    <GateCard
+      icon={
+        <div className="border-border-subtle bg-muted/70 flex size-12 items-center justify-center rounded-xl border shadow-xs">
+          <MonitorOff className="text-foreground/85 size-5" />
+        </div>
+      }
       heading="This computer isn't on your account"
-      body="It may have been removed, or it is signed in to a different Deus account. Turn on Remote access in Deus on that computer, signed in to this account."
+      body="It may have been removed, or it's signed in to a different Deus account. Turn on Remote access in Deus on that computer, signed in to this account."
       footer={
         <>
           {servesCloudAtRoot() && (
             <button
               type="button"
               onClick={() => navigateWebPath("/")}
-              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs transition-colors"
+              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium transition-colors"
             >
               <Cloud className="size-3.5" />
               Deus Cloud
@@ -138,7 +135,7 @@ export function MachineUnavailablePage({ onRetry }: { onRetry: () => void }) {
           <button
             type="button"
             onClick={() => void handleSwitchAccount()}
-            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs transition-colors"
+            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium transition-colors"
           >
             <LogOut className="size-3.5" />
             Switch account
@@ -146,13 +143,14 @@ export function MachineUnavailablePage({ onRetry }: { onRetry: () => void }) {
         </>
       }
     >
-      <Button size="sm" onClick={() => navigateWebPath("/connect")}>
-        <Monitor className="mr-1.5 size-3.5" />
+      <Button className="h-10 w-full gap-2" onClick={() => navigateWebPath("/connect")}>
+        <Monitor className="size-4" />
         Your computers
       </Button>
-      <Button variant="outline" size="sm" onClick={onRetry}>
+      <Button variant="outline" className="h-10 w-full gap-2" onClick={onRetry}>
+        <RefreshCw className="size-4" />
         Try again
       </Button>
-    </GateLayout>
+    </GateCard>
   );
 }
