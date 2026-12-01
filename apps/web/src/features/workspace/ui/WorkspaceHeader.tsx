@@ -1,6 +1,6 @@
 import type { CloudPresence } from "../lib/cloudPresence";
 import { locationOf } from "@/features/sidebar/lib/location";
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { useState, useEffect, useMemo, useRef, type ReactNode } from "react";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -35,13 +35,18 @@ import type { ProjectTask } from "@shared/types/project-environment";
 import { CoordinatorMark } from "./CoordinatorRole";
 import { HeaderRunButton } from "./HeaderRunButton";
 import { WorkspaceSetupStatus } from "./WorkspaceSetupStatus";
+import { useUnreadStore } from "@/features/session/store/unreadStore";
+import { WORKFLOW_STATUS_CONFIG, workspaceRowStatus } from "@/features/sidebar/lib/status";
 import { WorkflowStatusIcon } from "@/features/sidebar/ui/WorkflowStatusIcon";
+import { WorkspaceGitIcon, workspaceGitTooltip } from "@/features/sidebar/ui/WorkspaceGitIcon";
 import { WorkspaceStatusMenu } from "@/features/sidebar/ui/WorkspaceStatusMenu";
+import type { Workspace } from "../types";
 import { AppIcon, groupAppsByCategory } from "@/shared/lib/appIcons";
 import { useLastOpenInApp } from "@/shared/hooks/useLastOpenInApp";
 import { uiActions } from "@/shared/stores/uiStore";
 
 interface WorkspaceHeaderProps {
+  workspace: Workspace;
   workspaceId: string;
   repositoryId: string;
   trailingActions?: ReactNode;
@@ -78,6 +83,7 @@ interface WorkspaceHeaderProps {
  * The 44px bar keeps Open, run and layout actions beside the workspace identity.
  */
 export function WorkspaceHeader({
+  workspace,
   workspaceId,
   repositoryId,
   trailingActions,
@@ -105,6 +111,11 @@ export function WorkspaceHeader({
   const sidebarCollapsed = sidebarState === "collapsed";
   const showSidebarToggle = sidebarCollapsed || mobile;
 
+  const unread = useUnreadStore((s) => s.unreadSessionIds);
+  const activity = useMemo(() => workspaceRowStatus(workspace, unread), [workspace, unread]);
+  const gitTooltip = workspaceGitTooltip(workspace, activity);
+  const effectiveStatus = workspaceStatus ?? workspace.status;
+
   const cloudPending = cloudPresence === "waking" || cloudPresence === "provisioning";
   const cloudUnavailable = cloudPresence === "unavailable";
   const cloudFailed = cloudPresence === "error";
@@ -114,11 +125,11 @@ export function WorkspaceHeader({
     <div
       data-slot="workspace-header"
       className={cn(
-        "drag-region flex h-11 items-center justify-between px-4",
+        "group/header drag-region flex h-11 items-center justify-between px-4",
         mobile ? "min-w-0 gap-2" : "flex-shrink-0 gap-4"
       )}
     >
-      {/* Left: sidebar toggle + title + repo/branch */}
+      {/* Left: sidebar toggle + icon + title + repo/branch */}
       <div className="flex min-w-0 items-center gap-[5px] overflow-hidden">
         {showSidebarToggle && (
           <Tooltip delayDuration={200}>
@@ -138,16 +149,25 @@ export function WorkspaceHeader({
           </Tooltip>
         )}
 
-        {workspaceStatus && onStatusChange && (
-          <WorkspaceStatusMenu currentStatus={workspaceStatus} onStatusChange={onStatusChange}>
-            <button
-              type="button"
-              className="control-interaction text-text-muted hover:text-text-secondary mr-1 flex items-center gap-1 rounded-lg px-1 py-0.5"
+        <Tooltip delayDuration={200}>
+          <TooltipTrigger asChild>
+            <span
+              data-slot="workspace-header-icon"
+              aria-label={gitTooltip}
+              className="mr-0.5 flex h-5 w-4 shrink-0 items-center justify-center"
             >
-              <WorkflowStatusIcon status={workspaceStatus} size={14} />
-            </button>
-          </WorkspaceStatusMenu>
-        )}
+              <WorkspaceGitIcon
+                workspace={workspace}
+                displayStatus={activity.status}
+                working={activity.working}
+                size={14}
+              />
+            </span>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">
+            <p className="text-xs">{gitTooltip}</p>
+          </TooltipContent>
+        </Tooltip>
 
         {title && (
           <span
@@ -289,6 +309,32 @@ export function WorkspaceHeader({
           setupErrorDetail={setupErrorDetail}
           onSendAgentMessage={onSendAgentMessage}
         />
+
+        {onStatusChange && (!mobile || effectiveStatus !== "in-progress") && (
+          <WorkspaceStatusMenu currentStatus={effectiveStatus} onStatusChange={onStatusChange}>
+            <button
+              type="button"
+              data-slot="workspace-status-trigger"
+              aria-label={`Task status: ${WORKFLOW_STATUS_CONFIG[effectiveStatus].label}`}
+              className={cn(
+                "control-interaction border-border-secondary text-text-tertiary hover:text-text-secondary hover:bg-control-hover active:bg-control-pressed flex shrink-0 cursor-pointer items-center gap-1 rounded-full text-[11px] font-medium transition-opacity",
+                effectiveStatus === "in-progress"
+                  ? "pointer-events-none ml-0 w-0 overflow-hidden border-0 px-0 py-px opacity-0 group-hover/header:pointer-events-auto group-hover/header:ml-0.5 group-hover/header:w-auto group-hover/header:border group-hover/header:px-1.5 group-hover/header:opacity-100 focus-visible:pointer-events-auto focus-visible:ml-0.5 focus-visible:w-auto focus-visible:border focus-visible:px-1.5 focus-visible:opacity-100 data-[state=open]:pointer-events-auto data-[state=open]:ml-0.5 data-[state=open]:w-auto data-[state=open]:border data-[state=open]:px-1.5 data-[state=open]:opacity-100"
+                  : "ml-0.5 border px-1.5 py-px"
+              )}
+            >
+              {effectiveStatus !== "in-progress" && (
+                <WorkflowStatusIcon status={effectiveStatus} size={11} />
+              )}
+              <span>
+                {effectiveStatus === "in-progress"
+                  ? "Status"
+                  : WORKFLOW_STATUS_CONFIG[effectiveStatus].label}
+              </span>
+              <ChevronDown className="text-text-muted h-2.5 w-2.5" />
+            </button>
+          </WorkspaceStatusMenu>
+        )}
       </div>
 
       {/* Right: Run + Open buttons (desktop only) */}

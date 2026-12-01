@@ -279,6 +279,7 @@ export function MainContent({
                 chat={
                   <>
                     <WorkspaceHeader
+                      workspace={selectedWorkspace}
                       workspaceId={selectedWorkspace.id}
                       repositoryId={selectedWorkspace.repository_id}
                       title={selectedWorkspace.title ?? undefined}
