@@ -153,8 +153,9 @@ export function WorkspaceHeader({
           <TooltipTrigger asChild>
             <span
               data-slot="workspace-header-icon"
+              tabIndex={0}
               aria-label={gitTooltip}
-              className="mr-0.5 flex h-5 w-4 shrink-0 items-center justify-center"
+              className="focus-visible:ring-ring mr-0.5 flex h-5 w-4 shrink-0 items-center justify-center rounded-sm focus-visible:ring-2 focus-visible:outline-none"
             >
               <WorkspaceGitIcon
                 workspace={workspace}

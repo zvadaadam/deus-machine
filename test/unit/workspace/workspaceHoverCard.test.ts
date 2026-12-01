@@ -215,4 +215,51 @@ describe("WorkspaceHoverCard single-open guard", () => {
       client.clear();
     }
   });
+
+  it("keeps ownership intact across hidePreview close and reopen so a later card still closes it", () => {
+    const client = new QueryClient();
+    const root = setupDomRoot();
+    const wsA = makeWorkspace("alpha", "Alpha Workspace");
+    const wsB = makeWorkspace("beta", "Beta Workspace");
+
+    const renderCards = (hideA: boolean) =>
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(CardSlot, { id: "a", workspace: wsA, hidePreview: hideA }),
+        createElement(CardSlot, { id: "b", workspace: wsB })
+      );
+
+    try {
+      act(() => root.render(renderCards(false)));
+
+      // Open A, force-close via hidePreview, restore hidePreview and reopen A
+      act(() => {
+        handles.get("a")?.onPointerEnter?.();
+        handles.get("a")?.onOpenChange?.(true);
+      });
+      expect(handles.get("a")?.open).toBe(true);
+
+      act(() => root.render(renderCards(true)));
+      expect(handles.get("a")?.open).toBe(false);
+
+      act(() => root.render(renderCards(false)));
+      act(() => {
+        handles.get("a")?.onPointerEnter?.();
+        handles.get("a")?.onOpenChange?.(true);
+      });
+      expect(handles.get("a")?.open).toBe(true);
+
+      // Opening B must still close A (A's new claim was not cleared by its earlier close)
+      act(() => {
+        handles.get("b")?.onPointerEnter?.();
+        handles.get("b")?.onOpenChange?.(true);
+      });
+      expect(handles.get("a")?.open).toBe(false);
+      expect(handles.get("b")?.open).toBe(true);
+    } finally {
+      act(() => root.unmount());
+      client.clear();
+    }
+  });
 });

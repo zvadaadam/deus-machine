@@ -356,6 +356,7 @@ describe("WorkspaceHeader unified icon & quiet manual task status menu", () => {
     const html = renderHeader(ws);
 
     expect(html).toContain('data-slot="workspace-header-icon"');
+    expect(html).toContain('tabindex="0"');
     expect(html).toContain('aria-label="Local branch"');
     expect(html).toContain("text-text-muted");
     // No fake yellow half-circle in the header

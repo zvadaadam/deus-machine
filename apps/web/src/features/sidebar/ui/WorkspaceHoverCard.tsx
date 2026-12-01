@@ -127,18 +127,24 @@ interface WorkspaceHoverCardProps {
 }
 
 /** At most one workspace hover card may be open at a time. */
-let closeActiveHoverCard: (() => void) | null = null;
+let activeHoverCard: { token: symbol; close: () => void } | null = null;
 
-function claimActiveHoverCard(close: () => void) {
-  if (closeActiveHoverCard && closeActiveHoverCard !== close) {
-    closeActiveHoverCard();
+function closeOtherHoverCards(close: () => void) {
+  if (activeHoverCard && activeHoverCard.close !== close) {
+    activeHoverCard.close();
   }
-  closeActiveHoverCard = close;
 }
 
-function releaseActiveHoverCard(close: () => void) {
-  if (closeActiveHoverCard === close) {
-    closeActiveHoverCard = null;
+function claimActiveHoverCard(close: () => void): symbol {
+  closeOtherHoverCards(close);
+  const token = Symbol("workspace-hover-card");
+  activeHoverCard = { token, close };
+  return token;
+}
+
+function releaseActiveHoverCard(token: symbol) {
+  if (activeHoverCard?.token === token) {
+    activeHoverCard = null;
   }
 }
 
@@ -171,11 +177,6 @@ export function WorkspaceHoverCard({
     setOpen(false);
   }, []);
 
-  const closeCard = useCallback(() => {
-    releaseActiveHoverCard(closeSelf);
-    setOpen(false);
-  }, [closeSelf]);
-
   if (hidePreview !== prevHidePreview) {
     setPrevHidePreview(hidePreview);
     if (hidePreview) setOpen(false);
@@ -193,33 +194,33 @@ export function WorkspaceHoverCard({
     wasActiveRef.current = isActive;
   }, [isActive]);
 
-  useEffect(() => {
-    if (!open || hidePreview) {
-      releaseActiveHoverCard(closeSelf);
-    }
-  }, [open, hidePreview, closeSelf]);
+  const isOpen = open && !hidePreview;
 
-  useEffect(() => () => releaseActiveHoverCard(closeSelf), [closeSelf]);
+  useEffect(() => {
+    if (!isOpen) return;
+    const token = claimActiveHoverCard(closeSelf);
+    return () => releaseActiveHoverCard(token);
+  }, [isOpen, closeSelf]);
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
       if (hidePreview || suppressedUntilLeaveRef.current || !pointerInsideRef.current) return;
-      claimActiveHoverCard(closeSelf);
+      closeOtherHoverCards(closeSelf);
       setOpen(true);
       return;
     }
-    closeCard();
+    setOpen(false);
   };
 
   const dismissOnPointerDown = () => {
     pointerInsideRef.current = true;
     suppressedUntilLeaveRef.current = true;
-    closeCard();
+    setOpen(false);
   };
 
   const dismissOnClick = () => {
     if (pointerInsideRef.current) suppressedUntilLeaveRef.current = true;
-    closeCard();
+    setOpen(false);
   };
 
   const displayName = getWorkspaceDisplayName(workspace);
@@ -243,12 +244,7 @@ export function WorkspaceHoverCard({
   const timeText = workingDuration ?? formatTimeAgo(workspace.updated_at);
 
   return (
-    <HoverCard
-      open={open && !hidePreview}
-      onOpenChange={handleOpenChange}
-      openDelay={500}
-      closeDelay={100}
-    >
+    <HoverCard open={isOpen} onOpenChange={handleOpenChange} openDelay={500} closeDelay={100}>
       <HoverCardTrigger
         asChild
         onPointerEnter={() => {
