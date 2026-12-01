@@ -828,25 +828,68 @@ async function run() {
     await thread.getByRole("button", { name: "Preview image review.png" }).waitFor();
     await reply.fill(question);
     await reply.press("Enter");
-    await thread.getByRole("link", { name: "Queued for Coordinator · Release room" }).waitFor();
+    const queuedReceipt = thread.getByRole("link", {
+      name: "Queued for Coordinator · Release room",
+    });
+    await queuedReceipt.waitFor();
     // Losing a queued send leaves the board copy. Only the person's explicit retry delivers it.
     assert.equal(
       await thread.locator("article[data-seq='2'] [data-slot=avatar].rounded-full").count(),
       1
     );
     assert.equal(await thread.locator("article[data-seq='1'] [data-board-avatar=bot]").count(), 1);
-    assert.equal(await thread.getByRole("status").locator("[data-board-avatar=bot]").count(), 1);
+    await queuedReceipt.hover();
+    await page.getByRole("tooltip", { name: "Queued for Coordinator · Release room" }).waitFor();
+    assert.equal(
+      await page.locator('[data-slot="tooltip-content"] > [data-board-avatar="bot"]').count(),
+      1
+    );
+    if (process.env.DEUS_BOARD_SCREENSHOTS) {
+      for (const theme of ["dark", "light"]) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.locator("html." + theme).waitFor();
+        await queuedReceipt.hover();
+        await page
+          .getByRole("tooltip", { name: "Queued for Coordinator · Release room" })
+          .waitFor();
+        await page.screenshot({
+          path: path.join(process.env.DEUS_BOARD_SCREENSHOTS, "queued-tooltip-" + theme + ".png"),
+          animations: "disabled",
+        });
+      }
+      await page.emulateMedia({ colorScheme: "dark" });
+    }
+    await page.mouse.move(10, 10, { steps: 3 });
     const queued = (await host.read("queuedMessages", { sessionId: sid })).items[0];
     await host.write("removeQueuedMessage", { sessionId: sid, id: queued.id });
     await thread.getByRole("status").filter({ hasText: "Not delivered:" }).waitFor();
+    if (process.env.DEUS_BOARD_SCREENSHOTS) {
+      for (const theme of ["dark", "light"]) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.locator("html." + theme).waitFor();
+        await page.screenshot({
+          path: path.join(
+            process.env.DEUS_BOARD_SCREENSHOTS,
+            "not-delivered-thread-" + theme + ".png"
+          ),
+          animations: "disabled",
+        });
+      }
+      await page.emulateMedia({ colorScheme: "dark" });
+    }
     await thread.getByRole("button", { name: "Send again" }).click();
     await thread.getByRole("link", { name: "Queued for Coordinator · Release room" }).waitFor();
     child.send("release");
-    await thread.getByRole("link", { name: "Sent to Coordinator · Release room" }).waitFor();
+    const sentReceipt = thread.getByRole("link", { name: "Sent to Coordinator · Release room" });
+    await sentReceipt.waitFor();
     await thread.getByText(/The release captain can review it today/).waitFor();
     await thread.locator("span.rounded-full").filter({ hasText: /^@/ }).waitFor();
     const delivered = thread.locator("article[data-seq='2']");
     await delivered.getByRole("button", { name: "Eyes, 1 reaction · Coordinator" }).waitFor();
+    // Clicking plain body text inside the Thread pane must not hijack or close the open thread.
+    const threadUrlBeforeClick = page.url();
+    await delivered.locator(".markdown-content p").first().click();
+    assert.equal(page.url(), threadUrlBeforeClick);
     const trigger = rootRow.getByRole("button", { name: "Add reaction" });
     await trigger.focus();
     await page.keyboard.press("Enter");
@@ -859,6 +902,21 @@ async function run() {
     await page.getByRole("tooltip", { name: "2 reactions · You, Coordinator" }).waitFor();
     assert.equal(await pill.textContent(), "👍2");
     if (process.env.DEUS_BOARD_SCREENSHOTS) {
+      await page.mouse.move(10, 10, { steps: 3 });
+      await page
+        .getByRole("tooltip", { name: "2 reactions · You, Coordinator" })
+        .waitFor({ state: "detached" });
+      for (const theme of ["dark", "light"]) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.locator("html." + theme).waitFor();
+        await sentReceipt.hover();
+        await page.getByRole("tooltip", { name: "Sent to Coordinator · Release room" }).waitFor();
+        await page.screenshot({
+          path: path.join(process.env.DEUS_BOARD_SCREENSHOTS, "sent-tooltip-" + theme + ".png"),
+          animations: "disabled",
+        });
+      }
+      await page.mouse.move(10, 10, { steps: 3 });
       await trigger.click();
       for (const theme of ["dark", "light"]) {
         await page.emulateMedia({ colorScheme: theme });
@@ -1057,10 +1115,27 @@ async function run() {
     const refused = feed.locator("article[data-seq]").filter({ hasText: handoff });
     await refused.locator("span.rounded-full", { hasText: "@Mobile verification" }).waitFor();
     await refused.getByText(/Turn Plan off there with \/plan.*then choose Send again/).waitFor();
+    if (process.env.DEUS_BOARD_SCREENSHOTS) {
+      await rootRow.hover();
+      for (const theme of ["dark", "light"]) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.locator("html." + theme).waitFor();
+        await rootRow.hover();
+        await page.screenshot({
+          path: path.join(
+            process.env.DEUS_BOARD_SCREENSHOTS,
+            "not-delivered-channel-" + theme + ".png"
+          ),
+          animations: "disabled",
+        });
+      }
+      await page.emulateMedia({ colorScheme: "dark" });
+    }
     assert.equal((await host.read("queuedMessages", { sessionId: sid })).items.length, 0);
     child.send("finish-plan");
     await idle();
-    await rootRow.getByRole("button", { name: "2 replies" }).click();
+    // Clicking plain body text on a channel row opens its thread.
+    await rootRow.locator(".markdown-content p").first().click();
     await thread.getByRole("link", { name: "Sent to Coordinator · Release room" }).click();
     const planChip = page.getByRole("button", { name: "Exit plan mode", exact: true });
     await planChip.waitFor();

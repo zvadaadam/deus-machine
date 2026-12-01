@@ -1,44 +1,135 @@
+import { AlertCircle, Check, CheckCheck } from "lucide-react";
 import type { Board, BoardRow } from "@shared/boards";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "@shared/api";
 import { getErrorMessage } from "@shared/lib/errors";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { openChat } from "@/features/session/lib/openChat";
 import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
+import { cn } from "@/shared/lib/utils";
 import { BoardAvatar } from "./BoardAvatar";
-import { BoardChatLink } from "./BoardChatLink";
+import { boardChatTarget } from "./chatLink";
 
-export function BoardReceipt({ board, post }: { board: Board; post: BoardRow }) {
+function HeaderReceipt({ board, post }: { board: Board; post: BoardRow }) {
+  if (!post.delivery) return null;
+  if (post.delivery === "not_delivered") {
+    return (
+      <Tooltip key="not_delivered">
+        <TooltipTrigger asChild>
+          <span
+            tabIndex={0}
+            role="img"
+            aria-label="Not delivered"
+            data-no-thread-open
+            className="control-interaction text-destructive inline-flex size-5 cursor-default items-center justify-center rounded-sm"
+          >
+            <AlertCircle size={13.5} aria-hidden />
+          </span>
+        </TooltipTrigger>
+        <TooltipContent>Not delivered</TooltipContent>
+      </Tooltip>
+    );
+  }
+  const waiting = post.delivery === "waiting";
+  const { label, chat, href } = boardChatTarget(
+    board,
+    post,
+    `${waiting ? "Queued for" : "Sent to"} Coordinator · `
+  );
+  const icon = waiting ? <Check size={13} aria-hidden /> : <CheckCheck size={14} aria-hidden />;
+  return (
+    <Tooltip key={`${post.delivery}-${chat ? "link" : "status"}`}>
+      <TooltipTrigger asChild>
+        {chat && href ? (
+          <a
+            href={href}
+            aria-label={label}
+            className={cn(
+              "control-interaction hover:bg-control-hover hover:text-foreground focus-visible:text-foreground inline-flex size-5 items-center justify-center rounded-sm",
+              waiting ? "text-text-muted/80" : "text-text-muted"
+            )}
+            onClick={(event) => {
+              if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)
+                return;
+              event.preventDefault();
+              openChat(board.workspace_id, chat);
+            }}
+          >
+            {icon}
+          </a>
+        ) : (
+          <span
+            tabIndex={0}
+            role="status"
+            aria-label={label}
+            data-no-thread-open
+            className={cn(
+              "control-interaction hover:text-text-secondary focus-visible:text-text-secondary inline-flex size-5 cursor-default items-center justify-center rounded-sm",
+              waiting ? "text-text-muted/80" : "text-text-muted"
+            )}
+          >
+            {icon}
+          </span>
+        )}
+      </TooltipTrigger>
+      <TooltipContent className="flex items-center gap-1.5">
+        <BoardAvatar kind="bot" board={board} className="size-3.5" />
+        <span>{label}</span>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function FailedDeliveryCallout({ board, post }: { board: Board; post: BoardRow }) {
   const runtime = useRuntimeClient();
   const retry = useMutation({
     mutationFn: () => runtime.call(api.retryBoardMessage, { boardId: board.id, seq: post.seq }),
   });
-  if (!post.delivery) return null;
-  if (post.delivery === "not_delivered")
-    return (
-      <div role="status" className="text-text-muted mt-1.5 text-xs">
-        {post.delivery_refusal
-          ? "Not delivered: " + post.delivery_refusal
-          : "Not delivered: the coordinator chat didn't get this."}
-        {!board.read_only && (
-          <button
-            type="button"
-            className="text-foreground ml-2 underline underline-offset-2"
-            disabled={retry.isPending}
-            onClick={() => retry.mutate()}
-          >
-            Send again
-          </button>
-        )}
-        {retry.error && <span role="alert"> {getErrorMessage(retry.error)}</span>}
-      </div>
-    );
+  const reason = post.delivery_refusal ?? "the coordinator chat didn't get this.";
   return (
-    <div role="status" className="text-text-muted mt-1.5 flex items-center gap-1.5 text-xs">
-      <BoardAvatar kind="bot" board={board} className="size-3.5" />
-      <BoardChatLink
-        board={board}
-        recipient={post}
-        prefix={`${post.delivery === "waiting" ? "Queued for" : "Sent to"} Coordinator · `}
-      />
+    <div
+      role="status"
+      data-no-thread-open
+      className="border-destructive/30 bg-destructive-tint mt-2 flex w-fit max-w-full flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border px-2.5 py-2 text-xs"
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        <AlertCircle size={14} className="text-destructive mt-0.5 shrink-0" aria-hidden />
+        <div className="min-w-0 leading-relaxed">
+          <p className="text-foreground wrap-anywhere">
+            <span className="text-destructive font-medium">Not delivered:</span> {reason}
+          </p>
+          {retry.error && (
+            <p role="alert" className="text-destructive mt-0.5 font-medium">
+              {getErrorMessage(retry.error)}
+            </p>
+          )}
+        </div>
+      </div>
+      {!board.read_only && (
+        <button
+          type="button"
+          className="control-interaction bg-destructive-surface text-destructive-foreground hover:bg-destructive/90 active:bg-destructive/80 focus-visible:ring-destructive-ring inline-flex h-6 shrink-0 items-center rounded-md px-2.5 text-xs font-medium pointer-coarse:min-h-8"
+          disabled={retry.isPending}
+          onClick={() => retry.mutate()}
+        >
+          Send again
+        </button>
+      )}
     </div>
   );
+}
+
+export function BoardReceipt({
+  board,
+  post,
+  placement = "body",
+}: {
+  board: Board;
+  post: BoardRow;
+  placement?: "header" | "body";
+}) {
+  if (!post.delivery) return null;
+  if (placement === "header") return <HeaderReceipt board={board} post={post} />;
+  if (post.delivery !== "not_delivered") return null;
+  return <FailedDeliveryCallout board={board} post={post} />;
 }

@@ -1,4 +1,5 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
 import { postFileWorkspace, type BoardDetail, type BoardRow } from "@shared/boards";
 import { boardOptions } from "./options";
 import { BoardReactions } from "./BoardReactions";
@@ -16,6 +17,7 @@ import { BoardReceipt } from "./BoardReceipt";
 import { CopyThreadLinkButton } from "./CopyThreadLink";
 import { WorkspaceChip } from "./WorkspaceChip";
 import { boardMentions, workspaceMentions } from "./mentions";
+import { shouldOpenThreadOnClick } from "./threadClick";
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 function localDate(stamp: string) {
@@ -49,11 +51,12 @@ export function BoardRows({
   previousDate?: string;
 }) {
   const [initialSeq] = useState(() => posts.at(-1)?.seq ?? 0);
-  let day = previousDate && localDate(previousDate).toDateString();
-  return posts.map((post) => {
+  const initialDay = previousDate && localDate(previousDate).toDateString();
+  return posts.map((post, index) => {
     const date = localDate(post.created_at);
-    const showDay = day !== date.toDateString();
-    day = date.toDateString();
+    const prevDay =
+      index === 0 ? initialDay : localDate(posts[index - 1]!.created_at).toDateString();
+    const showDay = prevDay !== date.toDateString();
     return (
       <Fragment key={post.id}>
         {showDay && (
@@ -73,12 +76,17 @@ export function BoardRows({
               aria-expanded={post.seq === selected}
               onClick={() => openBoard(board.id, post.seq)}
               className={cn(
-                "text-accent-blue mt-1.5 rounded-sm py-0.5 text-xs font-medium hover:underline pointer-coarse:min-h-9",
+                "group/replies text-accent-blue mt-1.5 inline-flex items-center gap-0.5 rounded-sm py-0.5 text-xs font-medium hover:underline pointer-coarse:min-h-9",
                 !post.reply_count &&
                   "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
               )}
             >
-              {post.reply_count ? replyCount(post.reply_count) : "Reply in thread"}
+              <span>{post.reply_count ? replyCount(post.reply_count) : "Reply in thread"}</span>
+              <ChevronRight
+                size={13}
+                aria-hidden
+                className="transition-transform group-hover/replies:translate-x-0.5"
+              />
             </button>
           )}
         </BoardMessage>
@@ -135,23 +143,36 @@ function BoardMessage({
       </BoardMarkdown>
     );
   const time = localDate(post.created_at);
+  const hasReactions = (post.reactions?.length ?? 0) > 0;
+  const headerRightPadding = channel
+    ? !board.read_only && !hasReactions
+      ? "pr-16"
+      : "pr-9"
+    : !board.read_only && !hasReactions
+      ? "pr-9"
+      : undefined;
   return (
     <article
       data-message={post.id}
       data-seq={post.seq}
+      onClick={
+        channel
+          ? (event) => {
+              if (shouldOpenThreadOnClick(event)) openBoard(board.id, post.seq);
+            }
+          : undefined
+      }
       className={cn(
-        "group relative grid grid-cols-[32px_minmax(0,1fr)] items-start gap-x-3 px-3 py-3 md:px-4",
+        "group relative grid grid-cols-[32px_minmax(0,1fr)] items-start gap-x-3 px-3 py-3 transition-colors md:px-4",
+        channel && "cursor-pointer",
         entering && "chat-item-enter",
-        selected && "bg-bg-raised"
+        selected ? "bg-bg-raised" : "hover:bg-bg-raised/50"
       )}
     >
       <BoardAvatar kind={post.author_kind} board={board} profile={profile} />
       <div className="min-w-0">
         <div
-          className={cn(
-            "mb-1.5 flex min-h-5 flex-wrap items-center gap-x-2",
-            channel ? "pr-16" : "pr-8"
-          )}
+          className={cn("mb-1.5 flex min-h-5 flex-wrap items-center gap-x-2", headerRightPadding)}
         >
           <strong className="text-foreground text-base font-semibold wrap-anywhere">
             {coordinator ? "Coordinator" : person}
@@ -163,13 +184,16 @@ function BoardMessage({
               archived={subject.archived}
             />
           )}
-          <time
-            className="text-text-muted text-xs tabular-nums"
-            dateTime={time.toISOString()}
-            title={time.toLocaleString()}
-          >
-            {clock.format(time)}
-          </time>
+          <span className="inline-flex items-center gap-1">
+            <time
+              className="text-text-muted text-xs tabular-nums"
+              dateTime={time.toISOString()}
+              title={time.toLocaleString()}
+            >
+              {clock.format(time)}
+            </time>
+            {!coordinator && <BoardReceipt board={board} post={post} placement="header" />}
+          </span>
         </div>
         {choices ? (
           <>
@@ -187,6 +211,7 @@ function BoardMessage({
           active={activeArtifact}
           select={setActiveArtifact}
         />
+        {!coordinator && <BoardReceipt board={board} post={post} placement="body" />}
         <BoardReactions
           board={board}
           post={post}
@@ -200,7 +225,6 @@ function BoardMessage({
             ) : undefined
           }
         />
-        {!coordinator && <BoardReceipt board={board} post={post} />}
         {children}
       </div>
     </article>
