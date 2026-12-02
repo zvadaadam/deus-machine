@@ -1269,6 +1269,7 @@ async function run() {
     await desktopFile.getByRole("button", { name: "Close", exact: true }).click();
     assert.match(phone.url(), /\/s\/local\/b\/[^?]+\?thread=1/);
     await phone.getByRole("button", { name: "Back to channel" }).click();
+    await phone.getByRole("button", { name: /2 replies.*Last reply/ }).waitFor();
     await phone.getByRole("button", { name: /2 replies/ }).click();
     await phone.getByRole("complementary", { name: "Thread" }).waitFor();
     await phone.goBack();
@@ -1278,6 +1279,13 @@ async function run() {
     await phone
       .getByRole("complementary", { name: "Thread", includeHidden: true })
       .waitFor({ state: "detached" });
+    if (process.env.DEUS_BOARD_SCREENSHOTS) {
+      await phone.screenshot({
+        style: ".tsqd-parent-container{visibility:hidden!important}",
+        path: path.join(process.env.DEUS_BOARD_SCREENSHOTS, "board-mobile-channel.png"),
+        animations: "disabled",
+      });
+    }
     // On a phone a tap on the board's name opens its details. The name takes 44px of touch
     // without moving anything, and the coordinator chip under it keeps its own centre.
     const phoneTitle = phone.getByRole("heading", { level: 1 }).getByRole("button");

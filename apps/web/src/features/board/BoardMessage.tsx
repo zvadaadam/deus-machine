@@ -1,6 +1,11 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import { postFileWorkspace, type BoardDetail, type BoardRow } from "@shared/boards";
+import {
+  postFileWorkspace,
+  type BoardDetail,
+  type BoardRow,
+  type BoardThread,
+} from "@shared/boards";
 import { boardOptions } from "./options";
 import { BoardReactions } from "./BoardReactions";
 import { BoardOptions } from "./BoardOptions";
@@ -18,24 +23,12 @@ import { CopyThreadLinkButton } from "./CopyThreadLink";
 import { WorkspaceChip } from "./WorkspaceChip";
 import { boardMentions, workspaceMentions } from "./mentions";
 import { shouldOpenThreadOnClick } from "./threadClick";
-
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-function localDate(stamp: string) {
-  return new Date(stamp.includes("T") ? stamp : stamp.replace(" ", "T") + "Z");
-}
-
-function dayLabel(date: Date) {
-  const today = new Date();
-  if (date.toDateString() === today.toDateString()) return "Today";
-  today.setDate(today.getDate() - 1);
-  return date.toDateString() === today.toDateString()
-    ? "Yesterday"
-    : date.toLocaleDateString(undefined, { dateStyle: "medium" });
-}
+import { dayLabel, formatClock, lastReplyLabel, localDate } from "./timestamps";
 
 export const replyCount = (count: number) => count + (count === 1 ? " reply" : " replies");
 
-type MessageProps = { board: BoardDetail; profile: SidebarProfile; post: BoardRow };
+type BoardMessageRow = BoardRow | BoardRow<BoardThread>;
+type MessageProps = { board: BoardDetail; profile: SidebarProfile; post: BoardMessageRow };
 
 export function BoardRows({
   board,
@@ -45,7 +38,7 @@ export function BoardRows({
   selected,
   previousDate,
 }: Omit<MessageProps, "post"> & {
-  posts: BoardRow[];
+  posts: BoardMessageRow[];
   channel?: boolean;
   selected?: number;
   previousDate?: string;
@@ -57,6 +50,10 @@ export function BoardRows({
     const prevDay =
       index === 0 ? initialDay : localDate(posts[index - 1]!.created_at).toDateString();
     const showDay = prevDay !== date.toDateString();
+    const lastReplyAt = "last_reply_at" in post ? post.last_reply_at : null;
+    const lastReply =
+      channel && post.reply_count > 0 && lastReplyAt ? localDate(lastReplyAt) : null;
+    const lastReplyText = lastReply ? lastReplyLabel(lastReply) : null;
     return (
       <Fragment key={post.id}>
         {showDay && (
@@ -76,17 +73,38 @@ export function BoardRows({
               aria-expanded={post.seq === selected}
               onClick={() => openBoard(board.id, post.seq)}
               className={cn(
-                "group/replies text-accent-blue mt-1.5 inline-flex items-center gap-0.5 rounded-sm py-0.5 text-xs font-medium hover:underline pointer-coarse:min-h-9",
+                "group/replies text-accent-blue mt-1.5 inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-sm py-0.5 text-left text-xs font-medium pointer-coarse:min-h-9",
                 !post.reply_count &&
                   "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
               )}
             >
-              <span>{post.reply_count ? replyCount(post.reply_count) : "Reply in thread"}</span>
-              <ChevronRight
-                size={13}
-                aria-hidden
-                className="transition-transform group-hover/replies:translate-x-0.5"
-              />
+              <span className="inline-flex shrink-0 items-center gap-0.5 group-hover/replies:underline">
+                <span>{post.reply_count ? replyCount(post.reply_count) : "Reply in thread"}</span>
+                {!lastReplyText && (
+                  <ChevronRight
+                    size={13}
+                    aria-hidden
+                    className="transition-transform group-hover/replies:translate-x-0.5"
+                  />
+                )}
+              </span>
+              {lastReply && lastReplyText && (
+                <span className="text-text-muted inline-flex min-w-0 items-center gap-0.5 font-normal tabular-nums">
+                  <span className="sr-only">, </span>
+                  <time
+                    dateTime={lastReply.toISOString()}
+                    title={lastReply.toLocaleString()}
+                    className="truncate"
+                  >
+                    {lastReplyText}
+                  </time>
+                  <ChevronRight
+                    size={13}
+                    aria-hidden
+                    className="text-text-muted/80 group-hover/replies:text-accent-blue shrink-0 transition-transform group-hover/replies:translate-x-0.5"
+                  />
+                </span>
+              )}
             </button>
           )}
         </BoardMessage>
@@ -190,7 +208,7 @@ function BoardMessage({
               dateTime={time.toISOString()}
               title={time.toLocaleString()}
             >
-              {clock.format(time)}
+              {formatClock(time)}
             </time>
             {!coordinator && <BoardReceipt board={board} post={post} placement="header" />}
           </span>
