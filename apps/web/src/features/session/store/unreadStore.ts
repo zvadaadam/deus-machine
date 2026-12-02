@@ -13,6 +13,9 @@ interface UnreadStore {
   seenBoards: Record<string, number>;
   seeBoard: (id: string, seq: number) => void;
 
+  seenBoardThreads: Record<string, number>;
+  seeBoardThread: (key: string, seq: number) => void;
+
   /** Mark a session as having unseen activity */
   markUnread: (sessionId: string) => void;
 
@@ -34,6 +37,17 @@ export const useUnreadStore = create<UnreadStore>()(
                   seenBoards: { ...state.seenBoards, [id]: seq },
                 }
           ),
+
+        seenBoardThreads: {},
+        seeBoardThread: (key, seq) =>
+          set((state) => {
+            const current = state.seenBoardThreads ?? {};
+            return (current[key] ?? 0) >= seq
+              ? state
+              : {
+                  seenBoardThreads: { ...current, [key]: seq },
+                };
+          }),
 
         markUnread: (sessionId) =>
           set(

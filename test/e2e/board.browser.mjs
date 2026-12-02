@@ -1147,6 +1147,29 @@ async function run() {
     await card.click();
     await refused.getByRole("button", { name: "Send again" }).click();
     await refused.getByRole("link", { name: "Sent to Coordinator · Release room" }).waitFor();
+    await refused.getByRole("button", { name: /1 reply/ }).waitFor();
+    // Unopened thread with a new reply shows the unread dot; already-viewed thread #1 does not.
+    await refused.locator("[aria-label='Unread replies']").waitFor();
+    assert.equal(await rootRow.locator("[aria-label='Unread replies']").count(), 0);
+    if (process.env.DEUS_BOARD_SCREENSHOTS) {
+      for (const theme of ["dark", "light"]) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.locator("html." + theme).waitFor();
+        await page.screenshot({
+          style: ".tsqd-parent-container{visibility:hidden!important}",
+          path: path.join(process.env.DEUS_BOARD_SCREENSHOTS, "unread-reply-" + theme + ".png"),
+          animations: "disabled",
+        });
+      }
+      await page.emulateMedia({ colorScheme: "dark" });
+    }
+    await refused.getByRole("button", { name: /1 reply/ }).click();
+    await thread.getByText("The handoff is ready.", { exact: true }).waitFor();
+    assert.equal(await refused.locator("[aria-label='Unread replies']").count(), 0);
+    // Closing the thread keeps it seen.
+    await page.getByRole("button", { name: "Close thread" }).click();
+    await thread.waitFor({ state: "detached" });
+    assert.equal(await refused.locator("[aria-label='Unread replies']").count(), 0);
     await refused.getByRole("button", { name: /1 reply/ }).click();
     await thread.getByText("The handoff is ready.", { exact: true }).waitFor();
 

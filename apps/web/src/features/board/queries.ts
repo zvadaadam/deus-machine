@@ -11,6 +11,9 @@ export function useBoardSeenScope() {
   return JSON.stringify([identity.host, identity.account]) + ":";
 }
 
+export const boardThreadSeenKey = (scope: string, boardId: string, threadSeq: number) =>
+  `${scope}${boardId}:${threadSeq}`;
+
 type BoardRead = typeof api.boards | typeof api.boardChannel | typeof api.boardThread;
 
 function useBoardRead<O extends BoardRead>(op: O, ...args: CallArgs<O>) {

@@ -15,6 +15,7 @@ import { BoardMedia } from "./BoardMedia";
 import { BoardMarkdown } from "./BoardMarkdown";
 import type { SidebarProfile } from "@/features/sidebar/model/types";
 import { profileName } from "@/features/sidebar/ui/ProfileAvatar";
+import { useUnreadStore } from "@/features/session/store/unreadStore";
 import { cn } from "@/shared/lib/utils";
 import { openBoard } from "./address";
 import { BoardAvatar } from "./BoardAvatar";
@@ -22,8 +23,11 @@ import { BoardReceipt } from "./BoardReceipt";
 import { CopyThreadLinkButton } from "./CopyThreadLink";
 import { WorkspaceChip } from "./WorkspaceChip";
 import { boardMentions, workspaceMentions } from "./mentions";
+import { boardThreadSeenKey } from "./queries";
 import { shouldOpenThreadOnClick } from "./threadClick";
 import { dayLabel, formatClock, lastReplyLabel, localDate } from "./timestamps";
+
+const emptySeenThreads: Record<string, number> = {};
 
 export const replyCount = (count: number) => count + (count === 1 ? " reply" : " replies");
 
@@ -36,24 +40,35 @@ export function BoardRows({
   posts,
   channel,
   selected,
+  seenScope = "",
   previousDate,
 }: Omit<MessageProps, "post"> & {
   posts: BoardMessageRow[];
   channel?: boolean;
   selected?: number;
+  seenScope?: string;
   previousDate?: string;
 }) {
   const [initialSeq] = useState(() => posts.at(-1)?.seq ?? 0);
+  const seenThreads = useUnreadStore((s) => s.seenBoardThreads ?? emptySeenThreads);
   const initialDay = previousDate && localDate(previousDate).toDateString();
   return posts.map((post, index) => {
     const date = localDate(post.created_at);
     const prevDay =
       index === 0 ? initialDay : localDate(posts[index - 1]!.created_at).toDateString();
     const showDay = prevDay !== date.toDateString();
+    const isSelected = post.seq === selected;
     const lastReplyAt = "last_reply_at" in post ? post.last_reply_at : null;
     const lastReply =
       channel && post.reply_count > 0 && lastReplyAt ? localDate(lastReplyAt) : null;
     const lastReplyText = lastReply ? lastReplyLabel(lastReply) : null;
+    const lastSeq = "last_seq" in post ? post.last_seq : undefined;
+    const hasUnreadReplies =
+      !!channel &&
+      post.reply_count > 0 &&
+      !isSelected &&
+      typeof lastSeq === "number" &&
+      lastSeq > (seenThreads[boardThreadSeenKey(seenScope, board.id, post.seq)] ?? 0);
     return (
       <Fragment key={post.id}>
         {showDay && (
@@ -64,13 +79,13 @@ export function BoardRows({
           profile={profile}
           post={post}
           channel={channel}
-          selected={post.seq === selected}
+          selected={isSelected}
           entering={post.seq > initialSeq}
         >
           {channel && (
             <button
               type="button"
-              aria-expanded={post.seq === selected}
+              aria-expanded={isSelected}
               onClick={() => openBoard(board.id, post.seq)}
               className={cn(
                 "group/replies text-accent-blue mt-1.5 inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-sm py-0.5 text-left text-xs font-medium pointer-coarse:min-h-9",
@@ -80,7 +95,7 @@ export function BoardRows({
             >
               <span className="inline-flex shrink-0 items-center gap-0.5 group-hover/replies:underline">
                 <span>{post.reply_count ? replyCount(post.reply_count) : "Reply in thread"}</span>
-                {!lastReplyText && (
+                {!lastReplyText && !hasUnreadReplies && (
                   <ChevronRight
                     size={13}
                     aria-hidden
@@ -88,7 +103,15 @@ export function BoardRows({
                   />
                 )}
               </span>
-              {lastReply && lastReplyText && (
+              {hasUnreadReplies && (
+                <span
+                  role="img"
+                  aria-label="Unread replies"
+                  title="Unread replies"
+                  className="bg-accent-gold size-1.5 shrink-0 rounded-full"
+                />
+              )}
+              {lastReply && lastReplyText ? (
                 <span className="text-text-muted inline-flex min-w-0 items-center gap-0.5 font-normal tabular-nums">
                   <span className="sr-only">, </span>
                   <time
@@ -104,6 +127,14 @@ export function BoardRows({
                     className="text-text-muted/80 group-hover/replies:text-accent-blue shrink-0 transition-transform group-hover/replies:translate-x-0.5"
                   />
                 </span>
+              ) : (
+                hasUnreadReplies && (
+                  <ChevronRight
+                    size={13}
+                    aria-hidden
+                    className="shrink-0 transition-transform group-hover/replies:translate-x-0.5"
+                  />
+                )
               )}
             </button>
           )}
