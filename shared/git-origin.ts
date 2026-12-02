@@ -84,3 +84,97 @@ export function projectForRepository<T extends { git_origin_url?: string | null 
       !!project.git_origin_url && normalizeRepoRef(httpsOrigin(project.git_origin_url)) === key
   );
 }
+
+export interface ParsedGitRepoRef {
+  /** Normalized grouping key, stable across scheme, `.git`, trailing slashes, and case. */
+  key: string;
+  /** Short repository name (e.g. `"deus-machine"`, `"my-app"`). */
+  shortName: string;
+  /** Namespace-qualified name when available (e.g. `"zvadaadam/deus-machine"`, `"org/sub/my-app"`). */
+  qualifiedName: string | null;
+  /** Host-qualified name when parsed from a URL or SCP remote (e.g. `"github.com/zvadaadam/deus-machine"`). */
+  hostQualifiedName: string | null;
+}
+
+const SCP_REMOTE = /^[A-Za-z0-9_.-]+@([^:/\s]+):(.+)$/;
+const GIT_URL_SCHEME = /^(?:https?|ssh|git):\/\//i;
+
+function stripGitSuffix(segment: string): string {
+  const stripped = segment.replace(/\.git$/i, "");
+  return stripped || segment;
+}
+
+/**
+ * Parse a git repository reference — GitHub/GitLab/Bitbucket/custom HTTPS, HTTP,
+ * SSH, git://, SCP-style (`git@host:owner/repo.git`), `owner/repo`, or bare name —
+ * into a normalized grouping key and clean display components.
+ */
+export function parseGitRepoRef(raw: string): ParsedGitRepoRef | null {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return null;
+
+  const ghSlug = githubRepoSlug(trimmed);
+  if (ghSlug) {
+    const [owner, rawRepo] = ghSlug.split("/");
+    const shortName = stripGitSuffix(rawRepo!);
+    const qualifiedName = `${owner}/${shortName}`;
+    return {
+      key: normalizeRepoRef(`https://github.com/${qualifiedName}`),
+      shortName,
+      qualifiedName,
+      hostQualifiedName: `github.com/${qualifiedName}`,
+    };
+  }
+
+  let urlCandidate: string | null = null;
+  const scp = SCP_REMOTE.exec(trimmed);
+  if (scp) {
+    urlCandidate = `https://${scp[1]}/${scp[2]!.replace(/^\/+/, "")}`;
+  } else if (GIT_URL_SCHEME.test(trimmed)) {
+    urlCandidate = httpsOrigin(trimmed);
+  }
+
+  if (urlCandidate) {
+    try {
+      const url = new URL(urlCandidate);
+      const rawSegments = url.pathname.split("/").filter(Boolean);
+      const host = url.host.toLowerCase();
+      if (rawSegments.length === 0) {
+        return {
+          key: normalizeRepoRef(trimmed),
+          shortName: host,
+          qualifiedName: null,
+          hostQualifiedName: null,
+        };
+      }
+      const segments = rawSegments.map((seg, i) =>
+        i === rawSegments.length - 1 ? stripGitSuffix(seg) : seg
+      );
+      const shortName = segments[segments.length - 1]!;
+      const qualifiedName = segments.length >= 2 ? segments.join("/") : null;
+      const normalizedUrl = `https://${host}/${segments.join("/")}`;
+      return {
+        key: normalizeRepoRef(normalizedUrl),
+        shortName,
+        qualifiedName,
+        hostQualifiedName: `${host}/${segments.join("/")}`,
+      };
+    } catch {
+      // Malformed URL — fall through to plain path handling.
+    }
+  }
+
+  const rawSegments = trimmed.split("/").filter(Boolean);
+  if (rawSegments.length === 0) return null;
+  const segments = rawSegments.map((seg, i) =>
+    i === rawSegments.length - 1 ? stripGitSuffix(seg) : seg
+  );
+  const shortName = segments[segments.length - 1]!;
+  const qualifiedName = segments.length >= 2 ? segments.join("/") : null;
+  return {
+    key: normalizeRepoRef(segments.join("/")),
+    shortName,
+    qualifiedName,
+    hostQualifiedName: null,
+  };
+}

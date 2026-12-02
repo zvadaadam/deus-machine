@@ -5,19 +5,24 @@ import { api } from "@shared/api";
 import { uuidv7 } from "@shared/lib/uuid";
 import { getErrorMessage } from "@shared/lib/errors";
 import { Button } from "@/components/ui/button";
+import { useUnreadStore } from "@/features/session/store/unreadStore";
 import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
 import type { boardOptions } from "./options";
+import { boardThreadSeenKey } from "./queries";
 
 export function BoardOptions({
   boardId,
   post,
   choices,
+  seenScope,
 }: {
   boardId: string;
   post: BoardPost;
   choices: NonNullable<ReturnType<typeof boardOptions>>;
+  seenScope?: string;
 }) {
   const runtime = useRuntimeClient();
+  const threadSeq = post.thread_seq ?? post.seq;
   const mutationKey = [api.postBoardMessage.name, post.id];
   // The channel and open thread can show the same question until its live update arrives.
   const submitted = useMutationState({
@@ -29,10 +34,20 @@ export function BoardOptions({
     mutationFn: (body: string) =>
       runtime.call(api.postBoardMessage, {
         boardId,
-        thread: post.thread_seq ?? post.seq,
+        thread: threadSeq,
         postId: uuidv7(),
         body,
       }),
+    onSuccess: (result) => {
+      const scope =
+        seenScope ??
+        (runtime.identity
+          ? JSON.stringify([runtime.identity.host, runtime.identity.account]) + ":"
+          : "");
+      useUnreadStore
+        .getState()
+        .seeBoardThread(boardThreadSeenKey(scope, boardId, threadSeq), result.seq);
+    },
   });
   return (
     <div className="my-2 grid w-full max-w-lg gap-1.5">

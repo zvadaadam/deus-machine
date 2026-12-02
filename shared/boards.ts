@@ -33,6 +33,68 @@ export interface BoardAttachment {
   mimeType: string;
 }
 
+export interface BoardAttachmentText {
+  id: string;
+  name: string;
+  title: string;
+  content: string;
+  sizeBytes: number;
+}
+
+export const BOARD_HTML_MAX_BYTES = 2 * 1024 * 1024;
+
+export const SANDBOXED_HTML_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none';";
+
+export const SANDBOXED_HTML_HTTP_CSP = `sandbox allow-scripts; ${SANDBOXED_HTML_CSP}`;
+
+export function isHtmlAttachment(file: Pick<BoardAttachment, "mimeType">): boolean {
+  return file.mimeType === "text/html" || file.mimeType.startsWith("text/html;");
+}
+
+const HTML_TITLE_MAX_CHARS = 120;
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+};
+
+function decodeHtmlEntities(input: string): string {
+  return input.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (match, entity: string) => {
+    const lower = entity.toLowerCase();
+    if (Object.hasOwn(NAMED_HTML_ENTITIES, lower)) return NAMED_HTML_ENTITIES[lower]!;
+    if (lower.startsWith("#x")) {
+      const code = Number.parseInt(lower.slice(2), 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match;
+    }
+    if (lower.startsWith("#")) {
+      const code = Number.parseInt(lower.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match;
+    }
+    return match;
+  });
+}
+
+/** Extract a safe, single-line plain-text `<title>` from HTML, falling back to `fallbackName`. */
+export function extractHtmlTitle(html: string, fallbackName: string): string {
+  const match = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+  if (!match) return fallbackName;
+  const plain = decodeHtmlEntities(match[1]!.replace(/<[^>]*>/g, " "))
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!plain) return fallbackName;
+  if (plain.length <= HTML_TITLE_MAX_CHARS) return plain;
+  return plain.slice(0, HTML_TITLE_MAX_CHARS - 1).trimEnd() + "…";
+}
+
 export const BOARD_ATTACHMENT_LIMIT = 8;
 const BOARD_IMAGE_BYTES = 6 * 1024 * 1024;
 // The complete base64 message and its relay envelope must fit in one socket frame.

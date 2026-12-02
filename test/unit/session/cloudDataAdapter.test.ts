@@ -74,15 +74,17 @@ describe("mapToRepoGroups", () => {
       agntSession({ id: "c", repo: "acme/api" }),
     ] as never);
     expect(groups).toHaveLength(2);
-    const app = groups.find((g) => g.repo_name === "acme/app")!;
+    const app = groups.find((g) => g.repo_name === "app")!;
+    expect(app.repo_id).toBe("acme/app");
     expect(app.workspaces.map((w) => w.id)).toEqual(["a", "b"]);
     const w = app.workspaces[0];
     expect(w).toMatchObject({
       id: "a",
       kind: "cloud",
+      repository_id: "acme/app",
       current_session_id: "a", // opening the item opens this session
       provider_workspace_id: "ws_1",
-      repo_name: "acme/app",
+      repo_name: "app",
       chats: [
         {
           id: "a",
@@ -95,9 +97,137 @@ describe("mapToRepoGroups", () => {
     });
   });
 
-  it("falls back to a 'Cloud' group when the workspace has no repo", () => {
-    const groups = mapToRepoGroups([agntSession({ repo: null })] as never);
+  it("extracts a clean repo name from GitHub URLs", () => {
+    const groups = mapToRepoGroups([
+      agntSession({ id: "a", repo: "https://github.com/zvadaadam/deus-machine" }),
+    ] as never);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].repo_id).toBe("https://github.com/zvadaadam/deus-machine");
+    expect(groups[0].repo_name).toBe("deus-machine");
+    expect(groups[0].repo_name_disambiguated).toBeUndefined();
+    expect(groups[0].workspaces[0].repo_name).toBe("deus-machine");
+    expect(groups[0].workspaces[0].repository_id).toBe("https://github.com/zvadaadam/deus-machine");
+  });
+
+  it("merges HTTPS, HTTP, .git, SSH, trailing-slash and casing variants into one normalized group", () => {
+    const groups = mapToRepoGroups([
+      agntSession({ id: "1", repo: "https://github.com/zvadaadam/agent-server.git" }),
+      agntSession({ id: "2", repo: "https://github.com/zvadaadam/agent-server" }),
+      agntSession({ id: "3", repo: "git@github.com:zvadaadam/agent-server.git" }),
+      agntSession({ id: "4", repo: "ssh://git@github.com/zvadaadam/agent-server.git/" }),
+      agntSession({ id: "5", repo: "HTTPS://GITHUB.COM/ZVADAADAM/AGENT-SERVER.GIT/" }),
+      agntSession({ id: "6", repo: "http://github.com/zvadaadam/agent-server.git" }),
+    ] as never);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].repo_id).toBe("https://github.com/zvadaadam/agent-server");
+    expect(groups[0].repo_name).toBe("agent-server");
+    expect(groups[0].workspaces.map((w) => w.id)).toEqual(["1", "2", "3", "4", "5", "6"]);
+    expect(groups[0].workspaces.every((w) => w.repo_name === "agent-server")).toBe(true);
+  });
+
+  it("parses and merges non-GitHub git URLs (GitLab, Bitbucket, custom hosts)", () => {
+    const groups = mapToRepoGroups([
+      agntSession({ id: "1", repo: "https://gitlab.com/org/sub/my-app.git" }),
+      agntSession({ id: "2", repo: "git@gitlab.com:org/sub/my-app.git" }),
+      agntSession({ id: "3", repo: "https://bitbucket.org/team/service.git/" }),
+      agntSession({ id: "4", repo: "https://git.example.com:8443/team/project.git" }),
+    ] as never);
+    expect(groups.map((g) => ({ id: g.repo_id, name: g.repo_name }))).toEqual([
+      { id: "https://gitlab.com/org/sub/my-app", name: "my-app" },
+      { id: "https://bitbucket.org/team/service", name: "service" },
+      { id: "https://git.example.com:8443/team/project", name: "project" },
+    ]);
+    expect(groups[0].workspaces.map((w) => w.id)).toEqual(["1", "2"]);
+  });
+
+  it("disambiguates distinct repos sharing a short name (case-insensitively) without affecting others", () => {
+    const groups = mapToRepoGroups([
+      agntSession({ id: "1", repo: "https://github.com/zvadaadam/demo" }),
+      agntSession({ id: "2", repo: "https://github.com/octocat/Demo.git" }),
+      agntSession({ id: "3", repo: "https://github.com/zvadaadam/deus-machine" }),
+    ] as never);
+    expect(
+      groups.map((g) => ({
+        id: g.repo_id,
+        name: g.repo_name,
+        disambiguated: g.repo_name_disambiguated ?? false,
+        wsRepoName: g.workspaces[0].repo_name,
+      }))
+    ).toEqual([
+      {
+        id: "https://github.com/zvadaadam/demo",
+        name: "zvadaadam/demo",
+        disambiguated: true,
+        wsRepoName: "zvadaadam/demo",
+      },
+      {
+        id: "https://github.com/octocat/demo",
+        name: "octocat/Demo",
+        disambiguated: true,
+        wsRepoName: "octocat/Demo",
+      },
+      {
+        id: "https://github.com/zvadaadam/deus-machine",
+        name: "deus-machine",
+        disambiguated: false,
+        wsRepoName: "deus-machine",
+      },
+    ]);
+  });
+
+  it("includes host when colliding repos share the same owner/repo across different hosts", () => {
+    const groups = mapToRepoGroups([
+      agntSession({ id: "1", repo: "https://github.com/acme/demo" }),
+      agntSession({ id: "2", repo: "https://gitlab.com/acme/demo.git" }),
+    ] as never);
+    expect(groups.map((g) => g.repo_name)).toEqual([
+      "github.com/acme/demo",
+      "gitlab.com/acme/demo",
+    ]);
+    expect(groups.every((g) => g.repo_name_disambiguated === true)).toBe(true);
+  });
+
+  it("includes host when colliding single-segment URLs lack an owner namespace", () => {
+    const groups = mapToRepoGroups([
+      agntSession({ id: "1", repo: "https://one.example/demo.git" }),
+      agntSession({ id: "2", repo: "https://two.example/demo.git" }),
+    ] as never);
+    expect(groups.map((g) => g.repo_name)).toEqual(["one.example/demo", "two.example/demo"]);
+    expect(groups.every((g) => g.repo_name_disambiguated === true)).toBe(true);
+  });
+
+  it("checks host fallback labels against namespace-qualified labels to prevent collisions", () => {
+    const groups = mapToRepoGroups([
+      agntSession({ id: "1", repo: "https://one.example/demo.git" }),
+      agntSession({ id: "2", repo: "https://other.example/one.example/demo.git" }),
+    ] as never);
+    expect(groups.map((g) => g.repo_name)).toEqual([
+      "one.example/demo",
+      "other.example/one.example/demo",
+    ]);
+    expect(groups.every((g) => g.repo_name_disambiguated === true)).toBe(true);
+  });
+
+  it("falls back to a 'Cloud' group when the workspace has a null or empty repo", () => {
+    const groups = mapToRepoGroups([
+      agntSession({ id: "1", repo: null }),
+      agntSession({ id: "2", repo: "" }),
+      agntSession({ id: "3", repo: "   " }),
+    ] as never);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].repo_id).toBe("Cloud");
     expect(groups[0].repo_name).toBe("Cloud");
+    expect(groups[0].workspaces.map((w) => w.id)).toEqual(["1", "2", "3"]);
+  });
+
+  it("disambiguates a repo literally named 'cloud' when a null-repo Cloud group also exists", () => {
+    const groups = mapToRepoGroups([
+      agntSession({ id: "1", repo: null }),
+      agntSession({ id: "2", repo: "https://github.com/acme/cloud" }),
+    ] as never);
+    expect(groups.map((g) => g.repo_name)).toEqual(["Cloud", "acme/cloud"]);
+    expect(groups[0].repo_name_disambiguated).toBeUndefined();
+    expect(groups[1].repo_name_disambiguated).toBe(true);
   });
 
   it("does not echo the title into the slug (the sidebar's secondary line)", () => {
@@ -197,7 +327,8 @@ describe("cloudDataRequestInterceptor", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const groups = (await cloudDataRequestInterceptor("workspaces")) as Groups;
-    expect(groups[0].repo_name).toBe("acme/app");
+    expect(groups[0].repo_id).toBe("acme/app");
+    expect(groups[0].repo_name).toBe("app");
     expect(groups[0].workspaces[0].id).toBe("s1");
     // Bearer rode the request.
     expect(fetchMock.mock.calls[0][1].headers.authorization).toBe("Bearer the.bearer.jwt");

@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { renameBoard as renameBoardOp } from "@shared/api/boards";
+import {
+  boardAttachmentText as boardAttachmentTextOp,
+  renameBoard as renameBoardOp,
+} from "@shared/api/boards";
+import { BOARD_HTML_MAX_BYTES } from "@shared/boards";
 import { SCHEMA_SQL } from "@shared/schema";
 import boardsApi from "../../../src/api/boards";
 import { createChat } from "../../../src/db";
@@ -13,7 +17,12 @@ import { boardSource } from "../../../src/services/boards/tools";
 import * as store from "../../../src/services/boards/store";
 import { operations } from "../../helpers";
 
-import { withAttachments, pruneBoardAttachments } from "../../../src/services/boards/attachments";
+import {
+  attachmentImageParts,
+  pruneBoardAttachments,
+  readBoardAttachmentText,
+  withAttachments,
+} from "../../../src/services/boards/attachments";
 import { resolveBrowserFile } from "../../../src/services/browser-files";
 
 let db: Database.Database;
@@ -571,4 +580,90 @@ it("renames writable boards through the store, API and coordinator tool while re
   await expect(
     runBoardOp(renameBoardOp, { boardId: first.id, name: "After archive" })
   ).rejects.toMatchObject({ statusCode: 409 });
+});
+
+it("stages standalone HTML artifacts, validates safety limits, skips them in image delivery, and serves them via boardAttachmentText", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "board-html-artifacts-"));
+  dbFile = path.join(dir, "deus.db");
+  const checkout = path.join(dir, ".deus", "lead");
+  const runBoardOp = operations(boardsApi);
+  const pngBytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRZkAAAAASUVORK5CYII=",
+    "base64"
+  );
+  const htmlDoc =
+    "<!DOCTYPE html><html><head><title>  Audit &amp; Metrics  </title></head><body><h1>Dashboard</h1></body></html>";
+
+  try {
+    await mkdir(checkout, { recursive: true });
+    db.prepare("UPDATE repositories SET root_path = ? WHERE id = 'r'").run(dir);
+    const board = store.createBoard("s", "Artifacts").id;
+    const otherBoard = store.createBoard("s", "Other").id;
+
+    await writeFile(path.join(checkout, "dashboard.html"), htmlDoc, "utf8");
+    await writeFile(path.join(checkout, "shot.png"), pngBytes);
+    await writeFile(path.join(checkout, "empty.html"), "");
+    await writeFile(path.join(checkout, "plain.html"), "Just plain text without any markup.");
+    await writeFile(path.join(checkout, "nul.html"), Buffer.from("<div>hi\x00there</div>"));
+    await writeFile(
+      path.join(checkout, "bad-utf8.html"),
+      Buffer.from([0x3c, 0x70, 0x3e, 0xff, 0xfe])
+    );
+    await writeFile(
+      path.join(checkout, "huge.html"),
+      "<div>" + "x".repeat(BOARD_HTML_MAX_BYTES + 32) + "</div>"
+    );
+
+    // Reject empty, plain text, NUL bytes, invalid UTF-8, and oversized HTML
+    for (const bad of ["empty.html", "plain.html", "nul.html", "bad-utf8.html", "huge.html"]) {
+      await expect(
+        withAttachments({ workspaceId: "w", paths: [bad] }, (files) =>
+          store.savePost(board, { body: "Bad" }, { kind: "bot" }, files)
+        )
+      ).rejects.toThrow(ValidationError);
+    }
+
+    // Attach valid HTML + PNG together
+    const { post } = await withAttachments(
+      { workspaceId: "w", paths: ["dashboard.html", "shot.png"] },
+      (files) => store.savePost(board, { body: "Matrix ready." }, { kind: "bot" }, files)
+    );
+    const htmlAtt = post.attachments!.find((a) => a.name === "dashboard.html")!;
+    const pngAtt = post.attachments!.find((a) => a.name === "shot.png")!;
+    expect(htmlAtt.mimeType).toBe("text/html");
+    expect(pngAtt.mimeType).toBe("image/png");
+
+    // attachmentImageParts only includes image/* attachments, never text/html
+    const imageParts = await attachmentImageParts(post.attachments!);
+    expect(imageParts).toHaveLength(1);
+    expect(imageParts[0]!.mimeType).toBe("image/png");
+
+    // Remove the original checkout file — snapshot still loads via boardAttachmentText (archival-safe!)
+    await rm(path.join(checkout, "dashboard.html"));
+    const fetched = await runBoardOp(boardAttachmentTextOp, {
+      boardId: board,
+      attachmentId: htmlAtt.id,
+    });
+    expect(fetched).toEqual({
+      id: htmlAtt.id,
+      name: "dashboard.html",
+      title: "Audit & Metrics",
+      content: htmlDoc,
+      sizeBytes: Buffer.byteLength(htmlDoc, "utf8"),
+    });
+
+    // Rejects non-HTML attachments, wrong boardId, and missing attachmentId
+    await expect(readBoardAttachmentText(board, pngAtt.id)).rejects.toThrow(ValidationError);
+    await expect(
+      runBoardOp(boardAttachmentTextOp, { boardId: otherBoard, attachmentId: htmlAtt.id })
+    ).rejects.toMatchObject({ statusCode: 404 });
+    await expect(
+      runBoardOp(boardAttachmentTextOp, {
+        boardId: board,
+        attachmentId: "00000000-0000-4000-8000-000000000000",
+      })
+    ).rejects.toMatchObject({ statusCode: 404 });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

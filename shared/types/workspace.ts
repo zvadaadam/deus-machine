@@ -102,6 +102,8 @@ export type ArchivedWorkspace = Pick<
 export interface RepoGroup {
   repo_id: string;
   repo_name: string;
+  /** True when `repo_name` intentionally includes its owner/namespace to disambiguate a short-name collision. */
+  repo_name_disambiguated?: boolean;
   sort_order: number;
   git_origin_url?: string | null;
   /**

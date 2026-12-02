@@ -6,23 +6,52 @@
  * @see status.ts
  */
 
-import type { Workspace } from "@/features/workspace/types";
+import type { RepoGroup, Workspace } from "@/features/workspace/types";
+import { parseGitRepoRef } from "@shared/git-origin";
 import { getWorkspaceActivity } from "./status";
 
+export interface CleanRepoNameOptions {
+  /** Keep an `owner/repo` (or namespace) prefix when intentionally disambiguated. */
+  preserveOwner?: boolean;
+}
+
 /**
- * Clean repository display name by removing username prefix
- * @param repoName - Full repository name (e.g., "zvadaadam/overlay" or "deus-machine")
- * @returns Clean display name (e.g., "overlay" or "deus-machine")
+ * Clean repository display name by stripping git URLs, trailing slashes, `.git`
+ * suffixes, and (unless `preserveOwner` is set) any `owner/` or nested namespace prefix.
+ * @param repoName - Raw repository name or URL (e.g. `"https://github.com/zvadaadam/deus-machine.git"`, `"zvadaadam/overlay"`, `"org/sub/my-app"`, or `"deus-machine"`)
+ * @returns Clean display name (e.g. `"deus-machine"`, `"overlay"`, `"my-app"`)
  */
-export function getCleanRepoName(repoName: string): string {
-  // Check if repo name contains username prefix (format: "username/repo")
-  const parts = repoName.split("/");
-  if (parts.length === 2) {
-    // Return just the repo name without username
-    return parts[1];
+export function getCleanRepoName(repoName: string, options?: CleanRepoNameOptions): string {
+  const parsed = parseGitRepoRef(repoName);
+  if (!parsed) return repoName;
+  return options?.preserveOwner ? (parsed.qualifiedName ?? parsed.shortName) : parsed.shortName;
+}
+
+/**
+ * Full clean tooltip label for a sidebar repository header — prefers `owner/repo`
+ * (or namespace/repo) when available, falling back to the cleaned display name.
+ */
+export function getRepoDisplayTitle(
+  repository: Pick<
+    RepoGroup,
+    "repo_id" | "repo_name" | "git_origin_url" | "repo_name_disambiguated"
+  >,
+  fallback = getCleanRepoName(repository.repo_name, {
+    preserveOwner: repository.repo_name_disambiguated,
+  })
+): string {
+  if (repository.repo_name_disambiguated) {
+    return fallback;
   }
-  // Return as-is if no prefix
-  return repoName;
+  if (repository.git_origin_url) {
+    const fromOrigin = parseGitRepoRef(repository.git_origin_url)?.qualifiedName;
+    if (fromOrigin) return fromOrigin;
+  }
+  const fromName = parseGitRepoRef(repository.repo_name)?.qualifiedName;
+  if (fromName) return fromName;
+  const fromId = parseGitRepoRef(repository.repo_id)?.qualifiedName;
+  if (fromId) return fromId;
+  return fallback;
 }
 
 /**
