@@ -94,8 +94,6 @@ export interface ParsedGitRepoRef {
   qualifiedName: string | null;
   /** Host-qualified name when parsed from a URL or SCP remote (e.g. `"github.com/zvadaadam/deus-machine"`). */
   hostQualifiedName: string | null;
-  /** True when the input was a git URL or SCP remote (`https://`, `http://`, `ssh://`, `git://`, `user@host:path`). */
-  isUrl: boolean;
 }
 
 const SCP_REMOTE = /^[A-Za-z0-9_.-]+@([^:/\s]+):(.+)$/;
@@ -125,7 +123,6 @@ export function parseGitRepoRef(raw: string): ParsedGitRepoRef | null {
       shortName,
       qualifiedName,
       hostQualifiedName: `github.com/${qualifiedName}`,
-      isUrl: true,
     };
   }
 
@@ -148,7 +145,6 @@ export function parseGitRepoRef(raw: string): ParsedGitRepoRef | null {
           shortName: host,
           qualifiedName: null,
           hostQualifiedName: null,
-          isUrl: true,
         };
       }
       const segments = rawSegments.map((seg, i) =>
@@ -163,7 +159,6 @@ export function parseGitRepoRef(raw: string): ParsedGitRepoRef | null {
         shortName,
         qualifiedName,
         hostQualifiedName: `${host}/${segments.join("/")}`,
-        isUrl: true,
       };
     } catch {
       // Malformed URL — fall through to plain path handling.
@@ -182,6 +177,5 @@ export function parseGitRepoRef(raw: string): ParsedGitRepoRef | null {
     shortName,
     qualifiedName,
     hostQualifiedName: null,
-    isUrl: false,
   };
 }

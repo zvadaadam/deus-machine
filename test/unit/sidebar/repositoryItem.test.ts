@@ -53,6 +53,8 @@ describe("getCleanRepoName", () => {
     ["zvadaadam/overlay.git", "overlay"],
     ["zvadaadam/overlay/", "overlay"],
     ["zvadaadam/overlay.git/", "overlay"],
+    ["org/sub/my-app", "my-app"],
+    ["org/sub/my-app.git/", "my-app"],
     ["https://github.com/zvadaadam/deus-machine", "deus-machine"],
     ["https://github.com/zvadaadam/agent-server.git", "agent-server"],
     ["https://github.com/zvadaadam/agent-server/", "agent-server"],

@@ -15,41 +15,16 @@ export interface CleanRepoNameOptions {
   preserveOwner?: boolean;
 }
 
-function stripGitSuffix(segment: string): string {
-  const stripped = segment.replace(/\.git$/i, "");
-  return stripped || segment;
-}
-
 /**
  * Clean repository display name by stripping git URLs, trailing slashes, `.git`
- * suffixes, and (unless `preserveOwner` is set) a 2-segment `owner/repo` prefix.
- * @param repoName - Raw repository name or URL (e.g. `"https://github.com/zvadaadam/deus-machine.git"`, `"zvadaadam/overlay"`, or `"deus-machine"`)
- * @returns Clean display name (e.g. `"deus-machine"`, `"overlay"`)
+ * suffixes, and (unless `preserveOwner` is set) any `owner/` or nested namespace prefix.
+ * @param repoName - Raw repository name or URL (e.g. `"https://github.com/zvadaadam/deus-machine.git"`, `"zvadaadam/overlay"`, `"org/sub/my-app"`, or `"deus-machine"`)
+ * @returns Clean display name (e.g. `"deus-machine"`, `"overlay"`, `"my-app"`)
  */
 export function getCleanRepoName(repoName: string, options?: CleanRepoNameOptions): string {
-  const trimmed = repoName.trim();
-  if (!trimmed) return repoName;
-
-  const parsed = parseGitRepoRef(trimmed);
-  if (parsed?.isUrl) {
-    return options?.preserveOwner ? (parsed.qualifiedName ?? parsed.shortName) : parsed.shortName;
-  }
-
-  const withoutTrailing = trimmed.replace(/\/+$/, "");
-  if (!withoutTrailing) return repoName;
-
-  if (options?.preserveOwner) {
-    const parts = withoutTrailing.split("/");
-    parts[parts.length - 1] = stripGitSuffix(parts[parts.length - 1]!);
-    return parts.join("/");
-  }
-
-  // Strip a 2-segment `username/repo` prefix (including optional `.git`).
-  const parts = withoutTrailing.split("/");
-  if (parts.length === 2 && parts[0] && parts[1]) {
-    return stripGitSuffix(parts[1]);
-  }
-  return stripGitSuffix(withoutTrailing);
+  const parsed = parseGitRepoRef(repoName);
+  if (!parsed) return repoName;
+  return options?.preserveOwner ? (parsed.qualifiedName ?? parsed.shortName) : parsed.shortName;
 }
 
 /**
