@@ -25,7 +25,7 @@ function buildFrameSrcDoc(
   thumbnail: boolean
 ): string {
   const inner = buildSandboxedHtml(html, theme, readDeusThemeTokens(theme), { thumbnail });
-  return thumbnail ? inner : buildSandboxedFrameHost(inner, title);
+  return buildSandboxedFrameHost(inner, title, { thumbnail });
 }
 
 /**

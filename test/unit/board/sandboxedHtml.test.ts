@@ -104,6 +104,11 @@ describe("buildSandboxedHtml", () => {
     expect(host).toContain('sandbox="allow-scripts"');
     expect(host).toContain('e.source===window.parent&&e.data&&e.data.type==="deus:theme"');
     expect(host).toContain('e.source===frame.contentWindow&&e.data&&e.data.type==="deus:escape"');
+
+    const thumbHost = buildSandboxedFrameHost(inner, "Thumb", { thumbnail: true });
+    expect(thumbHost).toContain(`content="${SANDBOXED_HTML_CSP}"`);
+    expect(thumbHost).toContain('sandbox=""');
+    expect(thumbHost).not.toContain("<script>");
   });
 
   it("returns safe dark and light fallback tokens when no DOM is present", () => {

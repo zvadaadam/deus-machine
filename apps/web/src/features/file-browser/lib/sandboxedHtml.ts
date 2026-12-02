@@ -88,8 +88,8 @@ function buildThemeCss(theme: DeusThemeMode, tokens: DeusThemeTokens, thumbnail 
   );
 }
 
-const THEME_BRIDGE_SCRIPT =
-  `<script>(function(){` +
+const THEME_BRIDGE_BODY =
+  `(function(){` +
   `window.addEventListener("message",function(e){` +
   `if(e.source!==window.parent)return;` +
   `var d=e&&e.data;if(!d||d.type!=="deus:theme")return;` +
@@ -102,13 +102,15 @@ const THEME_BRIDGE_SCRIPT =
   `window.addEventListener("keydown",function(e){` +
   `if(e.key==="Escape"&&!e.defaultPrevented&&window.parent){window.parent.postMessage({type:"deus:escape"},"*");}` +
   `});` +
-  `})();</script>`;
+  `})();`;
+
+const THEME_BRIDGE_SCRIPT = `<script>${THEME_BRIDGE_BODY}</script>`;
 
 const META_REFRESH_TAG =
   /<meta\b[^>]*\bhttp-equiv\s*=\s*(?:"\s*refresh\s*"|'\s*refresh\s*'|refresh\b)[^>]*\/?>/gi;
 const RAW_TEXT_ELEMENT = /<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi;
 
-function stripBlockedTagsOutsideRawText(html: string): string {
+function stripBlockedTagsRegexFallback(html: string): string {
   let out = "";
   let lastIndex = 0;
   for (const match of html.matchAll(RAW_TEXT_ELEMENT)) {
@@ -128,8 +130,58 @@ function stripBlockedTagsOutsideRawText(html: string): string {
 }
 
 /**
- * Prepends our strict offline CSP, Deus theme tokens, and theme/Escape bridge at byte 0
- * BEFORE any untrusted HTML bytes so comments (e.g. `<!-- <head> -->`) can never bypass CSP.
+ * Removes `<base>` and `<meta http-equiv="refresh">` elements using the browser's
+ * HTML5 parser (`DOMParser`, which does not execute scripts or fetch resources) so
+ * comments, character references (`re&#102;resh`), quoted `>` in attributes, and
+ * `<script>` string literals are all handled accurately. Falls back to raw-text-aware
+ * stripping in non-DOM environments.
+ */
+function sanitizeWithDomParser(
+  rawHtml: string,
+  theme: DeusThemeMode,
+  tokens: DeusThemeTokens,
+  thumbnail: boolean
+): string | null {
+  if (typeof DOMParser === "undefined") return null;
+  try {
+    const doc = new DOMParser().parseFromString(rawHtml.replace(/^\uFEFF/, ""), "text/html");
+    for (const el of Array.from(doc.querySelectorAll("base"))) {
+      el.remove();
+    }
+    for (const el of Array.from(doc.querySelectorAll("meta[http-equiv]"))) {
+      if (el.getAttribute("http-equiv")?.trim().toLowerCase() === "refresh") {
+        el.remove();
+      }
+    }
+    doc.documentElement.setAttribute("data-theme", theme);
+
+    const csp = doc.createElement("meta");
+    csp.setAttribute("http-equiv", "Content-Security-Policy");
+    csp.setAttribute("content", SANDBOXED_HTML_CSP);
+
+    const style = doc.createElement("style");
+    style.id = "deus-theme";
+    style.textContent = buildThemeCss(theme, tokens, thumbnail);
+
+    const head = doc.head;
+    const first = head.firstChild;
+    head.insertBefore(csp, first);
+    head.insertBefore(style, first);
+    if (!thumbnail) {
+      const bridge = doc.createElement("script");
+      bridge.textContent = THEME_BRIDGE_BODY;
+      head.insertBefore(bridge, first);
+    }
+    return `<!DOCTYPE html>${doc.documentElement.outerHTML}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Produces a standalone HTML document with strict offline CSP, Deus theme tokens,
+ * and (in interactive mode) the theme/Escape bridge placed first in `<head>` before
+ * any untrusted elements so comments (`<!-- <head> -->`) or HTML quirks can never bypass CSP.
  */
 export function buildSandboxedHtml(
   rawHtml: string,
@@ -137,20 +189,21 @@ export function buildSandboxedHtml(
   tokens: DeusThemeTokens = FALLBACK_TOKENS[theme],
   options?: { thumbnail?: boolean }
 ): string {
-  // Strip BOM, leading whitespace/DOCTYPE, and blocked <base>/<meta http-equiv="refresh"> tags
-  // outside <script>/<style> raw-text blocks so inline JS/CSS string literals are never altered.
-  const cleaned = stripBlockedTagsOutsideRawText(
+  const thumbnail = Boolean(options?.thumbnail);
+  const parsed = sanitizeWithDomParser(rawHtml, theme, tokens, thumbnail);
+  if (parsed) return parsed;
+
+  // Non-DOM fallback (SSR / Node unit tests without DOMParser): strip blocked tags outside
+  // <script>/<style> and prepend our byte-0 CSP header before any untrusted bytes.
+  const cleaned = stripBlockedTagsRegexFallback(
     rawHtml.replace(/^\uFEFF/, "").replace(/^\s*(?:<!doctype\b[^>]*>\s*)?/i, "")
   );
 
   const preamble =
     `<meta http-equiv="Content-Security-Policy" content="${SANDBOXED_HTML_CSP}">` +
-    `<style id="deus-theme">${buildThemeCss(theme, tokens, options?.thumbnail)}</style>` +
-    (options?.thumbnail ? "" : THEME_BRIDGE_SCRIPT);
+    `<style id="deus-theme">${buildThemeCss(theme, tokens, thumbnail)}</style>` +
+    (thumbnail ? "" : THEME_BRIDGE_SCRIPT);
 
-  // Byte-0 prefix: HTML5 tree construction parses our <head> CSP first, merges any
-  // non-conflicting attributes from a subsequent <html> tag without overriding data-theme,
-  // and applies subsequent <style>/<title>/<body> elements cleanly.
   return `<!DOCTYPE html><html data-theme="${theme}"><head>${preamble}</head>${cleaned}`;
 }
 
@@ -171,20 +224,28 @@ const HOST_BRIDGE_SCRIPT =
   `})();</script>`;
 
 /**
- * Wraps an interactive sandboxed artifact srcDoc in an outer srcDoc boundary with
- * `frame-src 'none'`, blocking self-navigation (`location.replace`, `location.href`, links)
- * at the browser CSP layer before any network request can leave the browser.
+ * Wraps a sandboxed artifact srcDoc in an outer srcDoc boundary carrying `SANDBOXED_HTML_CSP`
+ * (`frame-src 'none'` plus offline `data:`/`blob:` image/font/media allowances), blocking
+ * self-navigation (`location.replace`, `location.href`, links, `<meta refresh>`) at the
+ * browser CSP layer before any network request can leave the browser.
+ * In thumbnail mode both frames use `sandbox=""` (zero script execution).
  */
-export function buildSandboxedFrameHost(innerSrcDoc: string, title: string): string {
+export function buildSandboxedFrameHost(
+  innerSrcDoc: string,
+  title: string,
+  options?: { thumbnail?: boolean }
+): string {
+  const thumbnail = Boolean(options?.thumbnail);
   const safeTitle = escapeHtmlAttr(title);
   const safeSrcDoc = escapeHtmlAttr(innerSrcDoc);
+  const sandboxAttr = thumbnail ? "" : "allow-scripts";
   return (
     `<!DOCTYPE html><html><head>` +
     `<meta http-equiv="Content-Security-Policy" content="${SANDBOXED_HTML_CSP}">` +
     `<style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;overflow:hidden;display:block;}</style>` +
     `</head><body>` +
-    `<iframe id="deus-artifact" title="${safeTitle}" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${safeSrcDoc}"></iframe>` +
-    HOST_BRIDGE_SCRIPT +
+    `<iframe id="deus-artifact" title="${safeTitle}" sandbox="${sandboxAttr}" referrerpolicy="no-referrer" srcdoc="${safeSrcDoc}"></iframe>` +
+    (thumbnail ? "" : HOST_BRIDGE_SCRIPT) +
     `</body></html>`
   );
 }

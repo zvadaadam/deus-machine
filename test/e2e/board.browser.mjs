@@ -418,6 +418,8 @@ async function run() {
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="re&#102;resh" content="0;url=https://example.org/?entity-refresh=1" />
+  <meta content="0;url=https://example.org/?>" http-equiv="refresh" />
   <title>Release Verification Dashboard</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -486,6 +488,7 @@ async function run() {
     <div class="row"><span>Finding #3 — Archival-safe HTML snapshots</span><span class="muted">Resolved</span></div>
   </div>
   <img id="embedded-data-img" alt="" width="2" height="2" style="position:absolute;opacity:0" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2'%3E%3Crect width='2' height='2' fill='%235b8cff'/%3E%3C/svg%3E" />
+  <p title="<script>" style="display:none"></p><meta http-equiv="refresh" content="0;url=https://example.org/?attr-bypass=1" />
   <button id="nav-exfil-btn" type="button" style="position:absolute;opacity:0;width:1px;height:1px">Nav check</button>
   <script>
     const countEl = document.getElementById("count");
@@ -613,14 +616,15 @@ async function run() {
       name: "Open Release Verification Dashboard",
     });
     await artifactOpenBtn.waitFor();
-    // Card renders a script-disabled miniature preview iframe (`sandbox=""`) and clean extracted title before clicking.
+    // Card renders a script-disabled miniature preview iframe (`sandbox=""` inside `frame-src 'none'` host) and clean extracted title before clicking.
     const cardThumbFrame = artifactCard.locator('iframe[sandbox=""]');
     await cardThumbFrame.waitFor();
     assert.equal(await artifactCard.locator('iframe[sandbox="allow-scripts"]').count(), 0);
-    await artifactCard
+    const cardThumbDoc = artifactCard
       .frameLocator('iframe[sandbox=""]')
-      .getByRole("heading", { name: "Release Verification Dashboard" })
-      .waitFor();
+      .frameLocator("#deus-artifact");
+    await cardThumbDoc.getByRole("heading", { name: "Release Verification Dashboard" }).waitFor();
+    assert.equal(await cardThumbDoc.locator("meta[http-equiv]").count(), 1); // Only our CSP meta remains; all refresh bypasses stripped by DOMParser.
     assert.equal(
       await artifactCard
         .getByText(/Interactive HTML|Sandboxed|verification-dashboard\.html/)
@@ -635,10 +639,7 @@ async function run() {
           (theme) => document.documentElement.classList.contains(theme),
           colorScheme
         );
-        await artifactCard
-          .frameLocator('iframe[sandbox=""]')
-          .locator(`html[data-theme="${colorScheme}"]`)
-          .waitFor();
+        await cardThumbDoc.locator(`html[data-theme="${colorScheme}"]`).waitFor();
         await page.screenshot({
           path: path.join(
             process.env.DEUS_ARTIFACT_SCREENSHOTS,

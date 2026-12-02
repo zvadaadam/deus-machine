@@ -308,13 +308,16 @@ export function mapToRepoGroups(
     shortNameCounts.set(shortKey, (shortNameCounts.get(shortKey) ?? 0) + 1);
   }
 
-  const qualifiedNameCounts = new Map<string, number>();
+  const candidateCounts = new Map<string, number>();
   for (const bucket of buckets.values()) {
-    if (!bucket.parsed?.qualifiedName) continue;
+    if (!bucket.parsed) continue;
     const shortKey = bucket.parsed.shortName.toLowerCase();
     if ((shortNameCounts.get(shortKey) ?? 0) > 1) {
-      const qualifiedKey = bucket.parsed.qualifiedName.toLowerCase();
-      qualifiedNameCounts.set(qualifiedKey, (qualifiedNameCounts.get(qualifiedKey) ?? 0) + 1);
+      const candidate = bucket.parsed.qualifiedName ?? bucket.parsed.hostQualifiedName;
+      if (candidate) {
+        const candidateKey = candidate.toLowerCase();
+        candidateCounts.set(candidateKey, (candidateCounts.get(candidateKey) ?? 0) + 1);
+      }
     }
   }
 
@@ -326,10 +329,10 @@ export function mapToRepoGroups(
     if (parsed) {
       const shortCollides = (shortNameCounts.get(parsed.shortName.toLowerCase()) ?? 0) > 1;
       if (shortCollides && parsed.qualifiedName) {
-        const qualifiedCollides =
-          (qualifiedNameCounts.get(parsed.qualifiedName.toLowerCase()) ?? 0) > 1;
+        const candidateCollides =
+          (candidateCounts.get(parsed.qualifiedName.toLowerCase()) ?? 0) > 1;
         repoName =
-          qualifiedCollides && parsed.hostQualifiedName
+          candidateCollides && parsed.hostQualifiedName
             ? parsed.hostQualifiedName
             : parsed.qualifiedName;
         disambiguated = true;

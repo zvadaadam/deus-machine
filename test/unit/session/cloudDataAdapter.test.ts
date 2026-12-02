@@ -196,6 +196,18 @@ describe("mapToRepoGroups", () => {
     expect(groups.every((g) => g.repo_name_disambiguated === true)).toBe(true);
   });
 
+  it("checks host fallback labels against namespace-qualified labels to prevent collisions", () => {
+    const groups = mapToRepoGroups([
+      agntSession({ id: "1", repo: "https://one.example/demo.git" }),
+      agntSession({ id: "2", repo: "https://other.example/one.example/demo.git" }),
+    ] as never);
+    expect(groups.map((g) => g.repo_name)).toEqual([
+      "one.example/demo",
+      "other.example/one.example/demo",
+    ]);
+    expect(groups.every((g) => g.repo_name_disambiguated === true)).toBe(true);
+  });
+
   it("falls back to a 'Cloud' group when the workspace has a null or empty repo", () => {
     const groups = mapToRepoGroups([
       agntSession({ id: "1", repo: null }),
