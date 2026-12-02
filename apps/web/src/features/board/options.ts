@@ -10,7 +10,8 @@ function lastMentionLine(tree: Root): number | null {
       node.type === "code" ||
       node.type === "inlineCode" ||
       node.type === "link" ||
-      node.type === "linkReference"
+      node.type === "linkReference" ||
+      node.type === "listItem"
     )
       return;
     if (node.type === "text") {
@@ -48,33 +49,32 @@ function parseOptionRun(run: ListItem[], lines: string[]): OptionRun | null {
 
 /**
  * Picks the actionable consecutive single-line ordered list in a board post.
- * Skips invalid/multi-line numbered lists (e.g., summary lists above options),
- * prefers the first valid run following the last `@you` mention when present,
- * and otherwise scans valid runs from last to first.
+ * Processes each ordered list block independently (so delimiter switches like `1.` -> `1)`
+ * are never flattened together), skips invalid/multi-line numbered lists, prefers the last
+ * valid run following the last prose `@you` mention when present, and otherwise scans
+ * valid runs from last to first.
  */
 export function boardOptions(body: string) {
   const lines = body.split(/\r\n?|\n/);
   const tree = fromMarkdown(body);
-  const items: ListItem[] = [];
+  const runs: ListItem[][] = [];
   const definitions: string[] = [];
+
   for (const block of tree.children) {
     if (block.type === "definition") {
       definitions.push(body.slice(block.position!.start.offset, block.position!.end.offset));
     } else if (block.type === "list" && block.ordered) {
+      let current: ListItem[] | undefined;
       for (const item of block.children) {
-        if (item.children.length) items.push(item);
+        if (!item.children.length) continue;
+        const previous = current?.at(-1);
+        if (previous && item.position!.start.line === previous.position!.end.line + 1) {
+          current!.push(item);
+        } else {
+          current = [item];
+          runs.push(current);
+        }
       }
-    }
-  }
-
-  const runs: ListItem[][] = [];
-  for (const item of items) {
-    const current = runs.at(-1);
-    const previous = current?.at(-1);
-    if (previous && item.position!.start.line === previous.position!.end.line + 1) {
-      current!.push(item);
-    } else {
-      runs.push([item]);
     }
   }
 
@@ -86,8 +86,15 @@ export function boardOptions(body: string) {
   if (!validRuns.length) return null;
 
   const mentionLine = lastMentionLine(tree);
-  const afterMention =
-    mentionLine !== null ? validRuns.find((run) => run.startLine > mentionLine) : undefined;
+  let afterMention: OptionRun | undefined;
+  if (mentionLine !== null) {
+    for (let i = validRuns.length - 1; i >= 0; i--) {
+      if (validRuns[i]!.startLine > mentionLine) {
+        afterMention = validRuns[i];
+        break;
+      }
+    }
+  }
   const chosen = afterMention ?? validRuns.at(-1)!;
 
   const start = chosen.startLine - 1;

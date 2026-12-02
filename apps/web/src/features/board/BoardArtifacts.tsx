@@ -57,24 +57,27 @@ function BoardArtifactCard({
 }) {
   const runtime = useRuntimeClient();
   const stageRef = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+  const noObserver = typeof IntersectionObserver === "undefined";
+  const [hasEntered, setHasEntered] = useState(noObserver);
+  const [inView, setInView] = useState(noObserver);
   const [stageSize, setStageSize] = useState(DEFAULT_STAGE_SIZE);
 
+  // Keep IntersectionObserver active so offscreen cards unmount their live iframe
+  // while keeping the fetched HTML cached in TanStack Query once entered.
   useEffect(() => {
     const el = stageRef.current;
-    if (!el || visible || typeof IntersectionObserver === "undefined") return;
+    if (!el || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setVisible(true);
-          observer.disconnect();
-        }
+        const intersecting = entries.some((entry) => entry.isIntersecting);
+        setInView(intersecting);
+        if (intersecting) setHasEntered(true);
       },
-      { rootMargin: "200px" }
+      { rootMargin: "400px" }
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [visible]);
+  }, []);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -98,7 +101,7 @@ function BoardArtifactCard({
   const { data, isLoading, error } = useQuery({
     queryKey: [api.boardAttachmentText.name, boardId, artifact.id],
     queryFn: () => runtime.call(api.boardAttachmentText, { boardId, attachmentId: artifact.id }),
-    enabled: visible,
+    enabled: hasEntered,
     staleTime: Infinity,
   });
 
@@ -107,24 +110,25 @@ function BoardArtifactCard({
   const virtualHeight = Math.ceil(stageSize.height / scale);
 
   return (
-    <button
-      type="button"
+    <div
       data-no-thread-open="true"
-      onClick={onOpen}
-      aria-label={`Open ${displayTitle}`}
       className={cn(
-        "control-interaction group/artifact bg-bg-surface border-border-subtle hover:border-border-default flex w-full flex-col overflow-hidden rounded-xl border text-left transition-colors",
+        "group/artifact bg-bg-surface border-border-subtle hover:border-border-default has-[:focus-visible]:ring-ring/60 relative flex w-full flex-col overflow-hidden rounded-xl border text-left transition-colors has-[:focus-visible]:ring-2",
         isOpen && "border-border-strong"
       )}
     >
-      <div ref={stageRef} className="bg-bg-base relative h-[210px] w-full overflow-hidden">
-        {!visible || isLoading ? (
+      <div
+        ref={stageRef}
+        aria-hidden
+        className="bg-bg-base pointer-events-none relative h-[210px] w-full overflow-hidden select-none"
+      >
+        {!hasEntered || isLoading ? (
           <Skeleton className="h-full w-full rounded-none" />
         ) : error || !data ? (
           <div className="text-text-muted flex h-full items-center justify-center px-4 text-xs">
             Preview unavailable
           </div>
-        ) : (
+        ) : inView ? (
           <>
             <div
               className="pointer-events-none absolute top-0 left-0 origin-top-left select-none"
@@ -136,24 +140,26 @@ function BoardArtifactCard({
             >
               <SandboxedHtmlFrame html={data.content} title={displayTitle} thumbnail />
             </div>
-            <div
-              aria-hidden
-              className="from-bg-surface/90 via-bg-surface/20 pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t to-transparent"
-            />
+            <div className="from-bg-surface/90 via-bg-surface/20 pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t to-transparent" />
           </>
-        )}
+        ) : null}
       </div>
 
       <div className="border-border-subtle bg-bg-surface flex items-center justify-between gap-2.5 border-t px-3.5 py-2.5">
-        <span className="text-foreground min-w-0 flex-1 truncate text-sm font-medium">
+        <button
+          type="button"
+          onClick={onOpen}
+          aria-label={`Open ${displayTitle}`}
+          className="text-foreground min-w-0 flex-1 cursor-pointer truncate text-left text-sm font-medium outline-none after:absolute after:inset-0 after:content-['']"
+        >
           {displayTitle}
-        </span>
+        </button>
         <Maximize2
           size={14}
           aria-hidden
-          className="text-text-muted group-hover/artifact:text-foreground shrink-0 transition-colors"
+          className="text-text-muted group-hover/artifact:text-foreground pointer-events-none shrink-0 transition-colors"
         />
       </div>
-    </button>
+    </div>
   );
 }

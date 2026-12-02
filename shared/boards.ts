@@ -43,6 +43,11 @@ export interface BoardAttachmentText {
 
 export const BOARD_HTML_MAX_BYTES = 2 * 1024 * 1024;
 
+export const SANDBOXED_HTML_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none';";
+
+export const SANDBOXED_HTML_HTTP_CSP = `sandbox allow-scripts; ${SANDBOXED_HTML_CSP}`;
+
 export function isHtmlAttachment(file: Pick<BoardAttachment, "mimeType">): boolean {
   return file.mimeType === "text/html" || file.mimeType.startsWith("text/html;");
 }
@@ -61,7 +66,7 @@ const NAMED_HTML_ENTITIES: Record<string, string> = {
 function decodeHtmlEntities(input: string): string {
   return input.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (match, entity: string) => {
     const lower = entity.toLowerCase();
-    if (lower in NAMED_HTML_ENTITIES) return NAMED_HTML_ENTITIES[lower]!;
+    if (Object.hasOwn(NAMED_HTML_ENTITIES, lower)) return NAMED_HTML_ENTITIES[lower]!;
     if (lower.startsWith("#x")) {
       const code = Number.parseInt(lower.slice(2), 16);
       return Number.isFinite(code) && code > 0 && code <= 0x10ffff

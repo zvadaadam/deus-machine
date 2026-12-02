@@ -143,7 +143,12 @@ function Channel({
   useEffect(() => {
     if (!thread) return;
     const close = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) openBoard(boardId);
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !document.querySelector('[role="dialog"]')
+      )
+        openBoard(boardId);
     };
     document.addEventListener("keydown", close);
     return () => document.removeEventListener("keydown", close);

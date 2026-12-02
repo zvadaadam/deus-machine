@@ -413,7 +413,8 @@ async function run() {
     );
     await writeFile(
       path.join(workspace.workspace_path, ".context/verification-dashboard.html"),
-      `<!DOCTYPE html>
+      `<!-- <head> -->
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -590,10 +591,11 @@ async function run() {
     await page.getByRole("dialog").waitFor({ state: "detached" });
 
     // Interactive HTML Artifact visual preview card -> clean centered modal, live JS + sandbox isolation, Fullscreen, and Mobile Sheet.
-    const artifactCard = rootRow.getByRole("button", {
+    const artifactCard = rootRow.locator('[data-no-thread-open="true"]');
+    const artifactOpenBtn = rootRow.getByRole("button", {
       name: "Open Release Verification Dashboard",
     });
-    await artifactCard.waitFor();
+    await artifactOpenBtn.waitFor();
     // Card renders a live miniature preview iframe and clean extracted title before clicking.
     const cardThumbFrame = artifactCard.locator('iframe[sandbox="allow-scripts"]');
     await cardThumbFrame.waitFor();
@@ -632,7 +634,7 @@ async function run() {
       await page.emulateMedia({ colorScheme: "dark" });
       await page.waitForFunction(() => document.documentElement.classList.contains("dark"));
     }
-    await artifactCard.click();
+    await artifactOpenBtn.click();
     const artifactDialog = page.getByRole("dialog");
     await artifactDialog.getByRole("heading", { name: "Release Verification Dashboard" }).waitFor();
     // Preview-only modal has no Source tab, Copy HTML, or dev metadata jargon.
@@ -700,22 +702,34 @@ async function run() {
       4000,
       "artifact modal fullscreen restore"
     );
+    // Pressing Escape while focus is inside the sandboxed iframe closes the modal cleanly.
+    await frame.locator("#inc-btn").focus();
     await page.keyboard.press("Escape");
     await artifactDialog.waitFor({ state: "detached" });
 
     // Mobile Sheet check for HTML Artifact
     await page.setViewportSize({ width: 390, height: 844 });
-    await artifactCard.click();
+    await artifactOpenBtn.click();
     const mobileSheet = page.getByRole("dialog");
     await mobileSheet.getByRole("heading", { name: "Release Verification Dashboard" }).waitFor();
     assert.equal(await mobileSheet.getByRole("button", { name: "Fullscreen" }).count(), 0);
     assert.equal(await mobileSheet.getByRole("button", { name: "Source" }).count(), 0);
+    const mobileFrame = mobileSheet.locator('iframe[sandbox="allow-scripts"]');
     await mobileSheet
       .frameLocator('iframe[sandbox="allow-scripts"]')
       .locator("#sandbox-check")
       .filter({ hasText: "opaque-origin:ok" })
       .waitFor();
+    const mobileFrameBox = await mobileFrame.boundingBox();
+    assert.ok(
+      mobileFrameBox && mobileFrameBox.width >= 380 && mobileFrameBox.height > 400,
+      `Mobile sheet iframe fills viewport (got ${JSON.stringify(mobileFrameBox)})`
+    );
     if (process.env.DEUS_ARTIFACT_SCREENSHOTS) {
+      await mobileSheet.evaluate(async (el) => {
+        await Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {})));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      });
       await page.screenshot({
         path: path.join(process.env.DEUS_ARTIFACT_SCREENSHOTS, "artifact-sheet-mobile.png"),
         animations: "disabled",
@@ -725,6 +739,16 @@ async function run() {
     await mobileSheet.getByRole("button", { name: "Close", exact: true }).click();
     await mobileSheet.waitFor({ state: "detached" });
     await page.setViewportSize({ width: 1440, height: 900 });
+    await until(
+      async () =>
+        (await page
+          .locator("main")
+          .filter({ has: feed })
+          .last()
+          .evaluate((el) => Math.round(el.getBoundingClientRect().width))) === 880,
+      4000,
+      "desktop layout restored after mobile sheet check"
+    );
 
     if (process.env.DEUS_BOARD_SCREENSHOTS) {
       for (const colorScheme of ["dark", "light"]) {
@@ -760,6 +784,15 @@ async function run() {
     await rootRow.hover();
     await rootRow.getByRole("button", { name: "Reply in thread" }).click();
     const thread = page.getByRole("complementary", { name: "Thread" });
+    // Opening an artifact modal from inside the thread and pressing Escape closes only the modal, not the thread pane.
+    await thread.getByRole("button", { name: "Open Release Verification Dashboard" }).click();
+    const threadArtifactDialog = page.getByRole("dialog");
+    await threadArtifactDialog
+      .getByRole("heading", { name: "Release Verification Dashboard" })
+      .waitFor();
+    await page.keyboard.press("Escape");
+    await threadArtifactDialog.waitFor({ state: "detached" });
+    assert.equal(await thread.count(), 1, "Escape on artifact modal keeps ThreadPane open");
     const reply = thread.getByRole("textbox", { name: "Reply…" });
     await checkComposerFocus(reply);
     const divider = page.getByRole("separator").and(page.locator("[data-slot=resizable-handle]"));

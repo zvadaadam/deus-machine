@@ -5,6 +5,7 @@ import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { highlightFileLines } from "@/shared/lib/syntaxHighlighter";
 import { detectLanguageFromPath } from "@/features/session/ui/tools/utils/detectLanguage";
 import { MarkdownRenderer } from "@/components/markdown/MarkdownRenderer";
+import { BOARD_HTML_MAX_BYTES } from "@shared/boards";
 import { WORKSPACE_FILES_GONE } from "@shared/types/files";
 import { cn } from "@/shared/lib/utils";
 import { getErrorMessage } from "@shared/lib/errors";
@@ -69,7 +70,8 @@ export function FileViewer({
   const isMarkdown = isMarkdownFile(filePath);
   const isHtml = isHtmlFile(filePath);
   const [showRawMarkdown, setShowRawMarkdown] = useState(false);
-  const [showRawHtml, setShowRawHtml] = useState(false);
+  // Default workspace HTML files (e.g. Vite index.html) to Source; Preview resets on file change.
+  const [previewHtmlPath, setPreviewHtmlPath] = useState<string | null>(null);
 
   // Use app theme provider for syntax highlighting
   const { actualTheme } = useTheme();
@@ -100,7 +102,8 @@ export function FileViewer({
     error,
   } = useFileContent(hosted ? null : workspaceId, filePath, !!header);
 
-  const showingHtmlPreview = isHtml && !showRawHtml;
+  const canPreviewHtml = isHtml && !!content && content.length <= BOARD_HTML_MAX_BYTES;
+  const showingHtmlPreview = canPreviewHtml && previewHtmlPath === filePath;
 
   // Highlight entire file at once (single Shiki call instead of per-line)
   const { data: highlightedLines, isLoading: isHighlighting } = useQuery({
@@ -146,7 +149,7 @@ export function FileViewer({
   const tools = (
     <div className="flex items-center gap-1">
       {/* HTML interactive preview / source toggle */}
-      {isHtml && !isContentLoading && !error && content && (
+      {canPreviewHtml && !isContentLoading && !error && (
         <div
           role="group"
           aria-label="HTML view mode"
@@ -154,11 +157,11 @@ export function FileViewer({
         >
           <button
             type="button"
-            aria-pressed={!showRawHtml}
-            onClick={() => setShowRawHtml(false)}
+            aria-pressed={showingHtmlPreview}
+            onClick={() => setPreviewHtmlPath(filePath)}
             className={cn(
               "control-interaction inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium",
-              !showRawHtml
+              showingHtmlPreview
                 ? "bg-bg-elevated text-foreground"
                 : "text-muted-foreground hover:text-foreground"
             )}
@@ -168,11 +171,11 @@ export function FileViewer({
           </button>
           <button
             type="button"
-            aria-pressed={showRawHtml}
-            onClick={() => setShowRawHtml(true)}
+            aria-pressed={!showingHtmlPreview}
+            onClick={() => setPreviewHtmlPath(null)}
             className={cn(
               "control-interaction inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium",
-              showRawHtml
+              !showingHtmlPreview
                 ? "bg-bg-elevated text-foreground"
                 : "text-muted-foreground hover:text-foreground"
             )}

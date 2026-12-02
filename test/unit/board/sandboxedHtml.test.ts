@@ -7,12 +7,13 @@ import {
 } from "@/features/file-browser/lib/sandboxedHtml";
 
 describe("buildSandboxedHtml", () => {
-  it("injects strict offline CSP as the first tag inside <head> and strips <base> tags", () => {
+  it("prepends strict offline CSP at byte 0 before untrusted bytes and strips <base> and meta refresh", () => {
     const raw = [
-      "<!DOCTYPE html>",
-      "<html>",
+      "\uFEFF<!DOCTYPE html>",
+      '<html lang="en" data-theme="light">',
       "<head>",
       '<base href="https://evil.example/">',
+      '<meta http-equiv="refresh" content="0;url=https://evil.example/">',
       "<title>Audit Dashboard</title>",
       '<base target="_top" />',
       "</head>",
@@ -21,37 +22,41 @@ describe("buildSandboxedHtml", () => {
     ].join("");
 
     const wrapped = buildSandboxedHtml(raw, "dark");
-    expect(wrapped).toContain(
-      `<head><meta http-equiv="Content-Security-Policy" content="${SANDBOXED_HTML_CSP}">`
-    );
+    expect(
+      wrapped.startsWith(
+        `<!DOCTYPE html><html data-theme="dark"><head><meta http-equiv="Content-Security-Policy" content="${SANDBOXED_HTML_CSP}">`
+      )
+    ).toBe(true);
     expect(wrapped).not.toMatch(/<base\b/i);
-    expect(wrapped).toContain('<html data-theme="dark">');
+    expect(wrapped).not.toMatch(/http-equiv\s*=\s*["']?refresh/i);
     expect(wrapped).toContain('id="deus-theme"');
     expect(wrapped).toContain("--deus-bg:");
     expect(wrapped).toContain("--deus-accent:");
-    expect(wrapped).toContain('d.type!=="deus:theme"');
+    expect(wrapped).toContain("if(e.source!==window.parent)return;");
+    expect(wrapped).toContain('type:"deus:escape"');
   });
 
-  it("synthesizes <head> when <html> exists without a <head>", () => {
-    const raw = '<html lang="en"><body><p>Body only</p></body></html>';
-    const wrapped = buildSandboxedHtml(raw, "light");
+  it("cannot be bypassed by a leading <!-- <head> --> comment", () => {
+    const malicious =
+      '<!-- <head> --><html><head><title>Trick</title></head><body><script>fetch("https://evil.example")</script></body></html>';
+    const wrapped = buildSandboxedHtml(malicious, "dark");
 
+    const cspIndex = wrapped.indexOf(`content="${SANDBOXED_HTML_CSP}"`);
+    const commentIndex = wrapped.indexOf("<!-- <head> -->");
+    expect(cspIndex).toBeGreaterThan(0);
+    expect(commentIndex).toBeGreaterThan(cspIndex);
+  });
+
+  it("wraps bare HTML fragments with the same byte-0 CSP header", () => {
+    const wrapped = buildSandboxedHtml('<div id="app">Fragment</div>', "light");
     expect(wrapped).toMatch(
-      /^<html lang="en" data-theme="light"><head><meta http-equiv="Content-Security-Policy"/
+      /^<!DOCTYPE html><html data-theme="light"><head><meta http-equiv="Content-Security-Policy"/
     );
     expect(wrapped).toContain("color-scheme:light;");
-    expect(wrapped).toContain("<body><p>Body only</p></body>");
+    expect(wrapped.endsWith('<div id="app">Fragment</div>')).toBe(true);
   });
 
-  it("wraps bare HTML fragments in a complete themed document", () => {
-    const wrapped = buildSandboxedHtml('<div id="app">Fragment</div>', "dark");
-    expect(wrapped).toMatch(
-      /^<!DOCTYPE html><html lang="en" data-theme="dark"><head><meta http-equiv="Content-Security-Policy"/
-    );
-    expect(wrapped).toContain('<body><div id="app">Fragment</div></body></html>');
-  });
-
-  it("replaces an existing data-theme attribute and sanitizes unsafe CSS token values", () => {
+  it("sanitizes unsafe CSS token values", () => {
     const raw = '<html data-theme="light"><head></head><body>Hi</body></html>';
     const wrapped = buildSandboxedHtml(raw, "dark", {
       bg: "#111; } </style><script>alert(1)</script>",
@@ -62,7 +67,7 @@ describe("buildSandboxedHtml", () => {
       accent: "#5b8cff",
     });
 
-    expect(wrapped).toContain('<html data-theme="dark">');
+    expect(wrapped).toMatch(/^<!DOCTYPE html><html data-theme="dark">/);
     expect(wrapped).not.toContain("alert(1)");
     expect(wrapped).toContain("--deus-bg:#0d0d0f;");
     expect(wrapped).toContain("--deus-surface:#141417;");
@@ -90,6 +95,13 @@ describe("extractHtmlTitle", () => {
     const html =
       "<html><head><title>  Q4 &amp; Q1\n  <b>Audit</b> &#8212; Results  </title></head></html>";
     expect(extractHtmlTitle(html, "audit.html")).toBe("Q4 & Q1 Audit — Results");
+  });
+
+  it("ignores Object.prototype property names in named HTML entities", () => {
+    const html = "<title>&constructor; &toString; &hasOwnProperty; &amp; ok</title>";
+    expect(extractHtmlTitle(html, "fallback.html")).toBe(
+      "&constructor; &toString; &hasOwnProperty; & ok"
+    );
   });
 
   it("truncates titles longer than 120 characters", () => {

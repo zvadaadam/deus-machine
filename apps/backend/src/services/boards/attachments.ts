@@ -53,7 +53,7 @@ export function pruneBoardAttachments() {
   void prune().catch((error) => console.warn("[Boards] Could not clean up attachments", error));
 }
 
-function mediaType(data: Buffer) {
+function mediaType(data: Buffer, imageOnly = false) {
   const tag = (start: number, end: number) => data.toString("latin1", start, end);
   if (data.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) return "image/png";
   if (tag(0, 3) === "\xff\xd8\xff") return "image/jpeg";
@@ -65,12 +65,16 @@ function mediaType(data: Buffer) {
     if (/^(iso[m2-9a-d]|mp4[12]|avc1|M4V |dash|MSNV|msnv)$/.test(brand)) return "video/mp4";
   }
   if (data.readUInt32BE(0) === 0x1a45dfa3) return "video/webm";
-  throw new ValidationError("Attach a PNG, JPEG, GIF, WebP, AVIF, MP4, WebM, or HTML file.");
+  throw new ValidationError(
+    imageOnly
+      ? "Attach a PNG, JPEG, GIF, or WebP image."
+      : "Attach a PNG, JPEG, GIF, WebP, AVIF, MP4, WebM, or HTML file."
+  );
 }
 
 const utf8Fatal = new TextDecoder("utf-8", { fatal: true });
 
-function validateHtmlAttachment(data: Buffer): "text/html" {
+function validateHtmlAttachment(data: Buffer): string {
   if (data.length === 0) throw new ValidationError("HTML artifact is empty.");
   if (data.length > BOARD_HTML_MAX_BYTES)
     throw new ValidationError("HTML artifacts must be 2 MiB or smaller.");
@@ -83,7 +87,7 @@ function validateHtmlAttachment(data: Buffer): "text/html" {
   }
   if (!/<[a-z!/][^>]*>/i.test(text))
     throw new ValidationError("HTML artifacts must contain valid HTML markup.");
-  return "text/html";
+  return text;
 }
 
 async function workspaceMedia(workspaceId: string, relative: string) {
@@ -97,7 +101,12 @@ async function workspaceMedia(workspaceId: string, relative: string) {
   );
   try {
     const info = await handle.stat();
-    if (!info.isFile() || info.size > 64 * 1024 * 1024)
+    if (!info.isFile())
+      throw new ValidationError("Each attachment must be a file of at most 64 MB.");
+    const isHtml = /\.html?$/i.test(relative);
+    if (isHtml && info.size > BOARD_HTML_MAX_BYTES)
+      throw new ValidationError("HTML artifacts must be 2 MiB or smaller.");
+    if (info.size > 64 * 1024 * 1024)
       throw new ValidationError("Each attachment must be a file of at most 64 MB.");
     // Bound the copy even if a recording is still being written.
     const data = Buffer.alloc(info.size);
@@ -127,10 +136,11 @@ export async function withAttachments<T extends { created: boolean }>(
       const isHtmlFile = !expectedType && /\.html?$/i.test(name);
       let mimeType: string;
       if (isHtmlFile) {
-        mimeType = validateHtmlAttachment(data);
+        validateHtmlAttachment(data);
+        mimeType = "text/html";
       } else {
         if (data.length < 12) throw new ValidationError("Invalid media file.");
-        mimeType = mediaType(data);
+        mimeType = mediaType(data, Boolean(expectedType));
         if (expectedType && mimeType !== expectedType)
           throw new ValidationError("The image does not match its declared format.");
       }
@@ -197,8 +207,7 @@ export async function readBoardAttachmentText(
   if (!info.isFile() || info.size > BOARD_HTML_MAX_BYTES)
     throw new ValidationError("HTML artifacts must be 2 MiB or smaller.");
   const data = await readFile(realPath);
-  validateHtmlAttachment(data);
-  const content = utf8Fatal.decode(data);
+  const content = validateHtmlAttachment(data);
   return {
     id: row.id,
     name: row.name,

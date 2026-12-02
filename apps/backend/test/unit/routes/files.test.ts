@@ -1,6 +1,7 @@
 import { vi, describe, it, expect, beforeEach } from "vitest";
 import { Hono } from "hono";
 import { Readable } from "stream";
+import { SANDBOXED_HTML_HTTP_CSP } from "@shared/boards";
 import { errorHandler } from "../../../src/middleware/error-handler";
 import { NotFoundError } from "../../../src/lib/errors";
 
@@ -17,6 +18,7 @@ vi.mock("../../../src/middleware/workspace-loader", () => ({ loadWorkspace }));
 
 vi.mock("../../../src/lib/database", () => ({
   getDatabase: vi.fn(),
+  canonicalDatabaseFile: () => ":memory:",
 }));
 
 vi.mock("../../../src/db", () => ({
@@ -93,7 +95,7 @@ describe("GET /workspaces/:id/file-preview", () => {
       "cache-control": "private, max-age=60",
       "content-disposition": 'inline; filename="index.html"',
       "content-length": "7",
-      "content-security-policy": "sandbox allow-scripts",
+      "content-security-policy": SANDBOXED_HTML_HTTP_CSP,
       "content-type": "text/html; charset=utf-8",
     });
     expect(res.body).toBeNull();
@@ -104,7 +106,7 @@ describe("GET /workspaces/:id/file-preview", () => {
     const res = await app.request("/workspaces/ws-123/file-preview?path=site/index.html");
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
-    expect(res.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+    expect(res.headers.get("content-security-policy")).toBe(SANDBOXED_HTML_HTTP_CSP);
 
     const image = await app.request("/workspaces/ws-123/file-preview?path=assets/icon.png");
     expect(image.headers.get("content-security-policy")).toBeNull();
@@ -191,5 +193,20 @@ describe("file containment and recording ranges", () => {
     expect(head.headers.has("content-range")).toBe(false);
     expect(head.body).toBeNull();
     expect(mockCreateReadStream).not.toHaveBeenCalled();
+  });
+
+  it("sandboxes direct HTTP HTML board attachments with strict CSP and UTF-8 charset", async () => {
+    const { getDatabase } = await import("../../../src/lib/database");
+    vi.mocked(getDatabase).mockReturnValue({
+      prepare: () => ({
+        get: () => ({ mime_type: "text/html" }),
+      }),
+    } as never);
+    const res = await app.request(
+      "/files/board-attachment?path=11111111-1111-4111-8111-111111111111"
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(res.headers.get("content-security-policy")).toBe(SANDBOXED_HTML_HTTP_CSP);
   });
 });

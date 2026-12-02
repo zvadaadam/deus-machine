@@ -10,6 +10,8 @@ interface SandboxedHtmlFrameProps {
   style?: CSSProperties;
   /** Non-interactive miniature preview mode: disables focus/pointer input and hides scrollbars. */
   thumbnail?: boolean;
+  /** Called when the user presses Escape while focus is inside the sandboxed iframe. */
+  onEscape?: () => void;
 }
 
 /**
@@ -23,6 +25,7 @@ export function SandboxedHtmlFrame({
   className,
   style,
   thumbnail = false,
+  onEscape,
 }: SandboxedHtmlFrameProps) {
   const { actualTheme } = useTheme();
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -58,6 +61,22 @@ export function SandboxedHtmlFrame({
   useEffect(() => {
     syncTheme();
   }, [syncTheme]);
+
+  useEffect(() => {
+    if (!onEscape || thumbnail) return;
+    const handleMessage = (event: MessageEvent) => {
+      if (
+        event.source === iframeRef.current?.contentWindow &&
+        event.data &&
+        typeof event.data === "object" &&
+        (event.data as { type?: unknown }).type === "deus:escape"
+      ) {
+        onEscape();
+      }
+    };
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+  }, [onEscape, thumbnail]);
 
   return (
     <iframe

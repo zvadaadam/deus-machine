@@ -1,5 +1,6 @@
-export const SANDBOXED_HTML_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none';";
+import { SANDBOXED_HTML_CSP } from "@shared/boards";
+
+export { SANDBOXED_HTML_CSP };
 
 export type DeusThemeMode = "dark" | "light";
 
@@ -88,27 +89,27 @@ function buildThemeCss(theme: DeusThemeMode, tokens: DeusThemeTokens, thumbnail 
 }
 
 const THEME_BRIDGE_SCRIPT =
-  `<script>(function(){window.addEventListener("message",function(e){` +
+  `<script>(function(){` +
+  `window.addEventListener("message",function(e){` +
+  `if(e.source!==window.parent)return;` +
   `var d=e&&e.data;if(!d||d.type!=="deus:theme")return;` +
   `var r=document.documentElement;if(d.theme==="dark"||d.theme==="light"){` +
   `r.setAttribute("data-theme",d.theme);r.style.colorScheme=d.theme;}` +
   `var t=d.tokens;if(!t||typeof t!=="object")return;` +
   `var map={bg:"--deus-bg",surface:"--deus-surface",border:"--deus-border",text:"--deus-text",textMuted:"--deus-text-muted",accent:"--deus-accent"};` +
   `for(var k in map){if(typeof t[k]==="string")r.style.setProperty(map[k],t[k]);}` +
-  `});})();</script>`;
+  `});` +
+  `window.addEventListener("keydown",function(e){` +
+  `if(e.key==="Escape"&&!e.defaultPrevented&&window.parent){window.parent.postMessage({type:"deus:escape"},"*");}` +
+  `});` +
+  `})();</script>`;
 
-function setHtmlThemeAttribute(html: string, theme: DeusThemeMode): string {
-  return html.replace(/<html\b([^>]*)>/i, (full, attrs: string) => {
-    if (/\bdata-theme\s*=/i.test(attrs)) {
-      return `<html${attrs.replace(/\bdata-theme\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, `data-theme="${theme}"`)}>`;
-    }
-    return `<html${attrs} data-theme="${theme}">`;
-  });
-}
+const META_REFRESH_TAG =
+  /<meta\b[^>]*\bhttp-equiv\s*=\s*(?:"\s*refresh\s*"|'\s*refresh\s*'|refresh\b)[^>]*\/?>/gi;
 
 /**
- * Wraps standalone HTML with a strict offline CSP, stripped `<base>` tags,
- * Deus theme CSS variables, and a live `postMessage` theme listener.
+ * Prepends our strict offline CSP, Deus theme tokens, and theme/Escape bridge at byte 0
+ * BEFORE any untrusted HTML bytes so comments (e.g. `<!-- <head> -->`) can never bypass CSP.
  */
 export function buildSandboxedHtml(
   rawHtml: string,
@@ -116,22 +117,20 @@ export function buildSandboxedHtml(
   tokens: DeusThemeTokens = FALLBACK_TOKENS[theme],
   options?: { thumbnail?: boolean }
 ): string {
-  // Strip any <base> tags so relative links cannot redirect requests.
-  const withoutBase = rawHtml.replace(/<base\b[^>]*\/?>/gi, "");
+  // Strip BOM, leading whitespace/DOCTYPE, <base> tags, and <meta http-equiv="refresh">.
+  const cleaned = rawHtml
+    .replace(/^\uFEFF/, "")
+    .replace(/^\s*(?:<!doctype\b[^>]*>\s*)?/i, "")
+    .replace(/<base\b[^>]*\/?>/gi, "")
+    .replace(META_REFRESH_TAG, "");
+
   const preamble =
     `<meta http-equiv="Content-Security-Policy" content="${SANDBOXED_HTML_CSP}">` +
     `<style id="deus-theme">${buildThemeCss(theme, tokens, options?.thumbnail)}</style>` +
     THEME_BRIDGE_SCRIPT;
 
-  if (/<head\b[^>]*>/i.test(withoutBase)) {
-    const themed = setHtmlThemeAttribute(withoutBase, theme);
-    return themed.replace(/<head\b[^>]*>/i, (match) => `${match}${preamble}`);
-  }
-
-  if (/<html\b[^>]*>/i.test(withoutBase)) {
-    const themed = setHtmlThemeAttribute(withoutBase, theme);
-    return themed.replace(/<html\b[^>]*>/i, (match) => `${match}<head>${preamble}</head>`);
-  }
-
-  return `<!DOCTYPE html><html lang="en" data-theme="${theme}"><head>${preamble}</head><body>${withoutBase}</body></html>`;
+  // Byte-0 prefix: HTML5 tree construction parses our <head> CSP first, merges any
+  // non-conflicting attributes from a subsequent <html> tag without overriding data-theme,
+  // and applies subsequent <style>/<title>/<body> elements cleanly.
+  return `<!DOCTYPE html><html data-theme="${theme}"><head>${preamble}</head>${cleaned}`;
 }

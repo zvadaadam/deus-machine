@@ -21,9 +21,9 @@ it.each([
   expect(boardOptions(body)).toBeNull();
 });
 
-it("keeps the text on either side, including a second run of numbered lines", () => {
-  const before = "@you Choose a shipment.";
-  const after = "\nEverything else continues.\n\n1. Check the logs\n2. File the report";
+it("keeps the text on either side and picks the last valid numbered run after @you", () => {
+  const before = "@you Summary:\n1. Check the logs\n2. File the report\n\nChoose a shipment.";
+  const after = "\nEverything else continues.";
   expect(boardOptions([before, "1) Retail", "2) Bulk", after].join("\n"))).toEqual({
     before,
     references: "",
@@ -112,4 +112,24 @@ it("still returns null when all numbered lists in a decision post are multi-line
   ].join("\n");
 
   expect(boardOptions(body)).toBeNull();
+});
+
+it("does not flatten adjacent delimiter-switched lists (1. followed by 1))", () => {
+  const body = ["1. Summary note", "1) Ship now", "2) Hold"].join("\n");
+  expect(boardOptions(body)?.options).toEqual([
+    { number: "1", text: "Ship now" },
+    { number: "2", text: "Hold" },
+  ]);
+});
+
+it("ignores @you inside a list item when locating the prose mention line", () => {
+  const body = [
+    "@you Choose next step:",
+    "1. Wait for @you to confirm",
+    "2. Merge immediately",
+  ].join("\n");
+  expect(boardOptions(body)?.options).toEqual([
+    { number: "1", text: "Wait for @you to confirm" },
+    { number: "2", text: "Merge immediately" },
+  ]);
 });

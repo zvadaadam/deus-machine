@@ -244,6 +244,68 @@ describe("BoardArtifacts & BoardArtifactModal", () => {
     expect(html).not.toContain("Interactive HTML");
     expect(html).not.toContain("Sandboxed");
     expect(html).not.toContain("42 KB");
+    // Valid HTML5: <iframe> is a sibling of <button>, never nested inside <button>.
+    expect(html).not.toMatch(/<button\b[^>]*>[\s\S]*<iframe\b/);
+  });
+
+  it("unmounts offscreen thumbnail iframes while keeping cached data via IntersectionObserver", async () => {
+    const dom = createFakeDom();
+    let observerCallback: ((entries: Array<{ isIntersecting: boolean }>) => void) | null = null;
+    class FakeIntersectionObserver {
+      constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
+        observerCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+    }
+
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { HTMLIFrameElement: class {} }));
+    vi.stubGlobal("document", dom.fakeDocument);
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+
+    root = createRoot(dom.container as unknown as Element);
+    await act(async () => {
+      root!.render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(BoardArtifacts, {
+            boardId: "board-1",
+            artifacts: [sampleArtifact],
+            active: null,
+            select: vi.fn(),
+          })
+        )
+      );
+    });
+    // Before entering viewport: no fetch, no iframe
+    expect(mocks.runtimeCall).not.toHaveBeenCalled();
+    expect(dom.walk(dom.container, (n) => n.tagName === "IFRAME")).toHaveLength(0);
+
+    // Enters viewport -> fetches once and mounts thumbnail iframe
+    await act(async () => {
+      observerCallback?.([{ isIntersecting: true }]);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(mocks.runtimeCall).toHaveBeenCalledTimes(1);
+    expect(dom.walk(dom.container, (n) => n.tagName === "IFRAME")).toHaveLength(1);
+
+    // Scrolls offscreen -> unmounts live iframe, keeps data cached
+    await act(async () => {
+      observerCallback?.([{ isIntersecting: false }]);
+    });
+    expect(dom.walk(dom.container, (n) => n.tagName === "IFRAME")).toHaveLength(0);
+    expect(dom.textOf(dom.container)).toContain("Formal Verification Matrix");
+
+    // Scrolls back into view -> remounts iframe without refetching
+    await act(async () => {
+      observerCallback?.([{ isIntersecting: true }]);
+    });
+    expect(dom.walk(dom.container, (n) => n.tagName === "IFRAME")).toHaveLength(1);
+    expect(mocks.runtimeCall).toHaveBeenCalledTimes(1);
   });
 
   it("renders clean preview-only mobile Sheet without Source tab or desktop Fullscreen button", () => {
@@ -329,8 +391,33 @@ describe("BoardArtifacts & BoardArtifactModal", () => {
     });
     expect(String(dialog().className)).toContain("h-[96dvh] w-[98vw]");
 
+    // Closing while fullscreen resets fullscreen state when reopened
+    const onClose = vi.fn();
     await act(async () => {
-      dom.click(buttonByLabel("Exit fullscreen"));
+      root!.render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(BoardArtifactModal, {
+            boardId: "board-1",
+            artifact: null,
+            close: onClose,
+          })
+        )
+      );
+    });
+    await act(async () => {
+      root!.render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(BoardArtifactModal, {
+            boardId: "board-1",
+            artifact: sampleArtifact,
+            close: onClose,
+          })
+        )
+      );
     });
     expect(String(dialog().className)).toContain("h-[min(88dvh,58rem)] w-[min(92vw,72rem)]");
   });

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Download, Loader2, Maximize2, Minimize2, X } from "lucide-react";
 import { toast } from "sonner";
@@ -35,6 +35,15 @@ export function BoardArtifactModal({
     setLast(artifact);
     setFullscreen(false);
   }
+  if (!artifact && fullscreen) {
+    setFullscreen(false);
+  }
+
+  const handleClose = useCallback(() => {
+    setFullscreen(false);
+    close();
+  }, [close]);
+
   const shown = artifact ?? last;
   if (!shown) return null;
 
@@ -42,7 +51,7 @@ export function BoardArtifactModal({
     <Container
       open={!!artifact}
       onOpenChange={(open) => {
-        if (!open) close();
+        if (!open) handleClose();
       }}
     >
       <Content
@@ -73,7 +82,7 @@ export function BoardArtifactModal({
           mobile={mobile}
           fullscreen={fullscreen}
           setFullscreen={setFullscreen}
-          close={close}
+          close={handleClose}
         />
       </Content>
     </Container>
@@ -181,7 +190,7 @@ function ArtifactModalBody({
             <p className="max-w-sm text-sm">{getErrorMessage(error)}</p>
           </div>
         ) : data ? (
-          <SandboxedHtmlFrame html={data.content} title={title} />
+          <SandboxedHtmlFrame html={data.content} title={title} onEscape={close} />
         ) : null}
       </div>
     </div>
