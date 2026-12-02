@@ -6,23 +6,77 @@
  * @see status.ts
  */
 
-import type { Workspace } from "@/features/workspace/types";
+import type { RepoGroup, Workspace } from "@/features/workspace/types";
+import { parseGitRepoRef } from "@shared/git-origin";
 import { getWorkspaceActivity } from "./status";
 
+export interface CleanRepoNameOptions {
+  /** Keep an `owner/repo` (or namespace) prefix when intentionally disambiguated. */
+  preserveOwner?: boolean;
+}
+
+function stripGitSuffix(segment: string): string {
+  const stripped = segment.replace(/\.git$/i, "");
+  return stripped || segment;
+}
+
 /**
- * Clean repository display name by removing username prefix
- * @param repoName - Full repository name (e.g., "zvadaadam/overlay" or "deus-machine")
- * @returns Clean display name (e.g., "overlay" or "deus-machine")
+ * Clean repository display name by stripping git URLs, trailing slashes, `.git`
+ * suffixes, and (unless `preserveOwner` is set) a 2-segment `owner/repo` prefix.
+ * @param repoName - Raw repository name or URL (e.g. `"https://github.com/zvadaadam/deus-machine.git"`, `"zvadaadam/overlay"`, or `"deus-machine"`)
+ * @returns Clean display name (e.g. `"deus-machine"`, `"overlay"`)
  */
-export function getCleanRepoName(repoName: string): string {
-  // Check if repo name contains username prefix (format: "username/repo")
-  const parts = repoName.split("/");
-  if (parts.length === 2) {
-    // Return just the repo name without username
-    return parts[1];
+export function getCleanRepoName(repoName: string, options?: CleanRepoNameOptions): string {
+  const trimmed = repoName.trim();
+  if (!trimmed) return repoName;
+
+  const parsed = parseGitRepoRef(trimmed);
+  if (parsed?.isUrl) {
+    return options?.preserveOwner ? (parsed.qualifiedName ?? parsed.shortName) : parsed.shortName;
   }
-  // Return as-is if no prefix
-  return repoName;
+
+  const withoutTrailing = trimmed.replace(/\/+$/, "");
+  if (!withoutTrailing) return repoName;
+
+  if (options?.preserveOwner) {
+    const parts = withoutTrailing.split("/");
+    parts[parts.length - 1] = stripGitSuffix(parts[parts.length - 1]!);
+    return parts.join("/");
+  }
+
+  // Strip a 2-segment `username/repo` prefix (including optional `.git`).
+  const parts = withoutTrailing.split("/");
+  if (parts.length === 2 && parts[0] && parts[1]) {
+    return stripGitSuffix(parts[1]);
+  }
+  return stripGitSuffix(withoutTrailing);
+}
+
+/**
+ * Full clean tooltip label for a sidebar repository header — prefers `owner/repo`
+ * (or namespace/repo) when available, falling back to the cleaned display name.
+ */
+export function getRepoDisplayTitle(
+  repository: Pick<
+    RepoGroup,
+    "repo_id" | "repo_name" | "git_origin_url" | "repo_name_disambiguated"
+  >,
+  fallback = getCleanRepoName(repository.repo_name, {
+    preserveOwner: repository.repo_name_disambiguated,
+  })
+): string {
+  if (repository.repo_name_disambiguated) {
+    return fallback;
+  }
+  if (repository.git_origin_url) {
+    const fromOrigin = parseGitRepoRef(repository.git_origin_url)?.qualifiedName;
+    if (fromOrigin) return fromOrigin;
+  }
+  const fromName = parseGitRepoRef(repository.repo_name)?.qualifiedName;
+  if (fromName) return fromName;
+  const fromId = parseGitRepoRef(repository.repo_id)?.qualifiedName;
+  if (fromId) return fromId;
+  return fallback;
 }
 
 /**

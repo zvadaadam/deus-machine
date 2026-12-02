@@ -16,6 +16,7 @@ import type { RepoGroup, Workspace } from "@shared/types/workspace";
 import type { Session } from "@shared/types/session";
 import type { CloudOrganizations } from "@shared/types/environment-secrets";
 import type { AgentHarness, SessionStatus, WorkspaceState } from "@shared/enums";
+import { parseGitRepoRef, type ParsedGitRepoRef } from "@shared/git-origin";
 import { CLOUD_HARNESSES } from "@shared/harnesses";
 import { DEFAULT_AGENT_HARNESS } from "@shared/models";
 import { toast } from "sonner";
@@ -213,8 +214,12 @@ function mapWorkspaceState(agnt: string): WorkspaceState {
   return "ready";
 }
 
-function repoLabel(repo: string | null): string {
-  return repo ?? "Cloud";
+const CLOUD_FALLBACK_REPO = "Cloud";
+
+interface CloudRepoBucket {
+  repoId: string;
+  parsed: ParsedGitRepoRef | null;
+  sessions: AgntSession[];
 }
 
 /**
@@ -242,11 +247,16 @@ function sessionStatus(s: AgntSession, owner: QueryClient): SessionStatus {
  * connects to). Worktree-only fields (root_path, git worktree, PR) are
  * nulled/empty: a cloud sandbox has no local checkout.
  */
-function toWorkspace(s: AgntSession, owner: QueryClient): Workspace {
+function toWorkspace(
+  s: AgntSession,
+  owner: QueryClient,
+  repoId: string,
+  repoName: string
+): Workspace {
   const status = sessionStatus(s, owner);
   return {
     id: s.id,
-    repository_id: repoLabel(s.repo),
+    repository_id: repoId,
     // Not the title: under a titled row the sidebar shows `slug` as the
     // secondary line, where it would just repeat the title. The branch is
     // real context; the id prefix keeps untitled rows labelled.
@@ -267,7 +277,7 @@ function toWorkspace(s: AgntSession, owner: QueryClient): Workspace {
     session_status: status,
     latest_message_sent_at: s.updated_at,
     updated_at: s.updated_at,
-    repo_name: repoLabel(s.repo),
+    repo_name: repoName,
     root_path: "",
     workspace_path: "",
     setup_status: "completed",
@@ -280,22 +290,62 @@ export function mapToRepoGroups(
   agntSessions: AgntSession[],
   owner: QueryClient = queryClient
 ): RepoGroup[] {
-  const byRepo = new Map<string, Workspace[]>();
+  const buckets = new Map<string, CloudRepoBucket>();
   for (const s of agntSessions) {
-    const repo = repoLabel(s.repo);
-    let group = byRepo.get(repo);
-    if (!group) {
-      group = [];
-      byRepo.set(repo, group);
+    const parsed = s.repo ? parseGitRepoRef(s.repo) : null;
+    const repoId = parsed ? parsed.key : CLOUD_FALLBACK_REPO;
+    let bucket = buckets.get(repoId);
+    if (!bucket) {
+      bucket = { repoId, parsed, sessions: [] };
+      buckets.set(repoId, bucket);
     }
-    group.push(toWorkspace(s, owner));
+    bucket.sessions.push(s);
   }
-  return [...byRepo.entries()].map(([repo, workspaces], index) => ({
-    repo_id: repo,
-    repo_name: repo,
-    sort_order: index,
-    workspaces,
-  }));
+
+  const shortNameCounts = new Map<string, number>();
+  for (const bucket of buckets.values()) {
+    const shortKey = (bucket.parsed?.shortName ?? CLOUD_FALLBACK_REPO).toLowerCase();
+    shortNameCounts.set(shortKey, (shortNameCounts.get(shortKey) ?? 0) + 1);
+  }
+
+  const qualifiedNameCounts = new Map<string, number>();
+  for (const bucket of buckets.values()) {
+    if (!bucket.parsed?.qualifiedName) continue;
+    const shortKey = bucket.parsed.shortName.toLowerCase();
+    if ((shortNameCounts.get(shortKey) ?? 0) > 1) {
+      const qualifiedKey = bucket.parsed.qualifiedName.toLowerCase();
+      qualifiedNameCounts.set(qualifiedKey, (qualifiedNameCounts.get(qualifiedKey) ?? 0) + 1);
+    }
+  }
+
+  return [...buckets.values()].map((bucket, index) => {
+    const { repoId, parsed, sessions } = bucket;
+    let repoName = CLOUD_FALLBACK_REPO;
+    let disambiguated = false;
+
+    if (parsed) {
+      const shortCollides = (shortNameCounts.get(parsed.shortName.toLowerCase()) ?? 0) > 1;
+      if (shortCollides && parsed.qualifiedName) {
+        const qualifiedCollides =
+          (qualifiedNameCounts.get(parsed.qualifiedName.toLowerCase()) ?? 0) > 1;
+        repoName =
+          qualifiedCollides && parsed.hostQualifiedName
+            ? parsed.hostQualifiedName
+            : parsed.qualifiedName;
+        disambiguated = true;
+      } else {
+        repoName = parsed.shortName;
+      }
+    }
+
+    return {
+      repo_id: repoId,
+      repo_name: repoName,
+      ...(disambiguated ? { repo_name_disambiguated: true } : {}),
+      sort_order: index,
+      workspaces: sessions.map((s) => toWorkspace(s, owner, repoId, repoName)),
+    };
+  });
 }
 
 /** The session-detail shape the direct lane + header read (drives useIsDirectSession). */

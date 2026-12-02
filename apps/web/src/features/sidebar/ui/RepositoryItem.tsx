@@ -10,7 +10,7 @@ import { cn } from "@/shared/lib/utils";
 import { CLOUD_PROJECT_REMOVAL_REASON } from "@shared/types/repository";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { useUnreadStore } from "@/features/session/store/unreadStore";
-import { getCleanRepoName, splitByRecency } from "../lib/utils";
+import { getCleanRepoName, getRepoDisplayTitle, splitByRecency } from "../lib/utils";
 import { sortByStatusPriority } from "../lib/status";
 import { useSidebarStore } from "../store/sidebarStore";
 import type { RepositoryItemProps } from "../model/types";
@@ -48,13 +48,17 @@ export function RepositoryItem({
   diffStatsMap,
   sidebarExpanded,
 }: RepositoryItemProps & { dragHandle: ComponentPropsWithRef<"div"> }) {
-  const repoName = getCleanRepoName(repository.repo_name);
+  const cleanRepoName = getCleanRepoName(repository.repo_name);
+  const repoName = repository.repo_name_disambiguated
+    ? getCleanRepoName(repository.repo_name, { preserveOwner: true })
+    : cleanRepoName;
+  const repoTitle = getRepoDisplayTitle(repository, repoName);
   // Web-direct can't create workspaces (no Mac backend) — the hover actions
   // would only open a picker with nothing in it.
   const canCreate = !isCloudDirectWebMode();
 
   // Detect the deus repo by clean name
-  const isDeus = repoName === "deus";
+  const isDeus = cleanRepoName === "deus";
   const workspaceCount = repository.workspaces.filter((w) => w.state !== "archived").length;
 
   return (
@@ -77,7 +81,10 @@ export function RepositoryItem({
             className="cursor-grab"
           >
             <SidebarRowMain className="gap-1.5">
-              <span className="text-text-muted truncate text-xs font-medium tracking-tighter uppercase">
+              <span
+                title={repoTitle}
+                className="text-text-muted truncate text-xs font-medium tracking-tighter uppercase"
+              >
                 {repoName}
               </span>
               <div className="relative flex h-4 w-4 shrink-0 items-center justify-center">
