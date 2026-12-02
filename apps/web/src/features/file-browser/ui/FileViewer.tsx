@@ -38,6 +38,8 @@ interface FileViewerProps {
   filePath: string;
   /** Optional close handler — renders a close button in the header */
   onClose?: () => void;
+  /** Optional Escape handler forwarded from sandboxed HTML previews (e.g. when hosted in a modal/sheet) */
+  onEscape?: () => void;
   /** Reveal this file inside the Files explorer tree tab */
   onRevealInFiles?: () => void;
   /** Open this file in its own dedicated workspace tab */
@@ -63,6 +65,7 @@ export function FileViewer({
   onPreviewBinary,
   filePath,
   onClose,
+  onEscape,
   onRevealInFiles,
   onOpenInNewTab,
 }: FileViewerProps) {
@@ -322,7 +325,11 @@ export function FileViewer({
             <p className="text-sm">Empty file</p>
           </div>
         ) : showingHtmlPreview ? (
-          <SandboxedHtmlFrame html={content!} title={filename || "HTML preview"} />
+          <SandboxedHtmlFrame
+            html={content!}
+            title={filename || "HTML preview"}
+            onEscape={onEscape ?? onClose}
+          />
         ) : isMarkdown && !showRawMarkdown ? (
           <div
             className={cn(
