@@ -1,5 +1,5 @@
 import { useState, useMemo, type ReactNode } from "react";
-import { Loader2, X, Code, BookOpen, FolderOpen, ArrowUpRight } from "lucide-react";
+import { Loader2, X, Code, BookOpen, Eye, FolderOpen, ArrowUpRight } from "lucide-react";
 import { CopyIcon } from "@/components/ui/copy-icon";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { highlightFileLines } from "@/shared/lib/syntaxHighlighter";
@@ -13,10 +13,15 @@ import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { CLOUD_FILE_UNSHOWN } from "@/features/workspace/lib/reach";
 import { useFileContent } from "../api/useFileContent";
 import { PierreFileIcon } from "../lib/pierreIcons";
+import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
 import { useQuery } from "@tanstack/react-query";
 
 function isMarkdownFile(filePath: string): boolean {
   return /\.(md|markdown|mdx)$/i.test(filePath);
+}
+
+function isHtmlFile(filePath: string): boolean {
+  return /\.html?$/i.test(filePath);
 }
 
 interface FileViewerProps {
@@ -62,7 +67,9 @@ export function FileViewer({
 }: FileViewerProps) {
   const { copy, copied } = useCopyToClipboard();
   const isMarkdown = isMarkdownFile(filePath);
+  const isHtml = isHtmlFile(filePath);
   const [showRawMarkdown, setShowRawMarkdown] = useState(false);
+  const [showRawHtml, setShowRawHtml] = useState(false);
 
   // Use app theme provider for syntax highlighting
   const { actualTheme } = useTheme();
@@ -93,11 +100,13 @@ export function FileViewer({
     error,
   } = useFileContent(hosted ? null : workspaceId, filePath, !!header);
 
+  const showingHtmlPreview = isHtml && !showRawHtml;
+
   // Highlight entire file at once (single Shiki call instead of per-line)
   const { data: highlightedLines, isLoading: isHighlighting } = useQuery({
     queryKey: ["file-highlight", filePath, content, shikiTheme],
     queryFn: () => highlightFileLines(content!, language, shikiTheme),
-    enabled: !!content && !error,
+    enabled: !!content && !error && !showingHtmlPreview,
     staleTime: Infinity, // Don't refetch highlighting for same content
   });
 
@@ -113,7 +122,7 @@ export function FileViewer({
         : failure;
   const isEmpty = content != null && content.length === 0;
   const lines = content?.split("\n") || [];
-  const isLoading = isContentLoading || isHighlighting;
+  const isLoading = isContentLoading || (!showingHtmlPreview && isHighlighting);
 
   /**
    * Render a single line with line number
@@ -136,6 +145,44 @@ export function FileViewer({
 
   const tools = (
     <div className="flex items-center gap-1">
+      {/* HTML interactive preview / source toggle */}
+      {isHtml && !isContentLoading && !error && content && (
+        <div
+          role="group"
+          aria-label="HTML view mode"
+          className="bg-bg-base border-border-subtle inline-flex items-center rounded-md border p-0.5"
+        >
+          <button
+            type="button"
+            aria-pressed={!showRawHtml}
+            onClick={() => setShowRawHtml(false)}
+            className={cn(
+              "control-interaction inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium",
+              !showRawHtml
+                ? "bg-bg-elevated text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            <Eye className="h-3 w-3" aria-hidden />
+            <span>Preview</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={showRawHtml}
+            onClick={() => setShowRawHtml(true)}
+            className={cn(
+              "control-interaction inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium",
+              showRawHtml
+                ? "bg-bg-elevated text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            <Code className="h-3 w-3" aria-hidden />
+            <span>Source</span>
+          </button>
+        </div>
+      )}
+
       {/* Markdown preview/raw toggle */}
       {isMarkdown && !isLoading && !error && content && (
         <button
@@ -237,7 +284,14 @@ export function FileViewer({
         </div>
       )}
       {/* File content - Scrollable */}
-      <div className="relative min-h-0 flex-1 overflow-auto scroll-smooth motion-reduce:scroll-auto">
+      <div
+        className={cn(
+          "relative min-h-0 flex-1",
+          showingHtmlPreview
+            ? "overflow-hidden"
+            : "overflow-auto scroll-smooth motion-reduce:scroll-auto"
+        )}
+      >
         {isLoading ? (
           <div className="text-muted-foreground/60 flex h-64 items-center justify-center">
             <div className="flex flex-col items-center gap-3">
@@ -264,6 +318,8 @@ export function FileViewer({
           <div className="text-muted-foreground/60 flex h-64 items-center justify-center">
             <p className="text-sm">Empty file</p>
           </div>
+        ) : showingHtmlPreview ? (
+          <SandboxedHtmlFrame html={content!} title={filename || "HTML preview"} />
         ) : isMarkdown && !showRawMarkdown ? (
           <div
             className={cn(

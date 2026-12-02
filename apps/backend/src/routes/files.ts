@@ -51,6 +51,7 @@ async function serveFile(c: Context, input: Parameters<typeof resolveBrowserFile
       "X-Content-Type-Options": "nosniff",
       "Accept-Ranges": "bytes",
       "Cache-Control": "private, max-age=3600",
+      ...(type.startsWith("text/html") && { "Content-Security-Policy": "sandbox allow-scripts" }),
     },
   };
   return fileResponse(c.req.method, init, () =>

@@ -1,4 +1,5 @@
 import * as api from "@shared/api/boards";
+import { readBoardAttachmentText } from "../services/boards/attachments";
 import {
   postBoardImages,
   postBoardMessage,
@@ -29,4 +30,7 @@ export default [
   ),
   handle(api.retryBoardMessage, ({ boardId, seq }) => retryBoardMessage(boardId, seq)),
   handle(api.renameBoard, ({ boardId, name }) => store.renameBoard(boardId, name)),
+  handle(api.boardAttachmentText, ({ boardId, attachmentId }) =>
+    readBoardAttachmentText(boardId, attachmentId)
+  ),
 ];

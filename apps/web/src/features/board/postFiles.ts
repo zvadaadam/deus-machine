@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { BoardPost } from "@shared/boards";
+import { isHtmlAttachment, type BoardAttachment, type BoardPost } from "@shared/boards";
 import { mediaKind, type FileLocation } from "@/features/file-browser/api/fileUrl";
 import { extractMarkdownLinkDestinations } from "@/features/session/lib/chatResources";
 import { useWorkspaceLinks } from "@/features/workspace/lib/useWorkspaceLinks";
@@ -9,6 +9,14 @@ export interface BoardPreview {
   name: string;
   kind: "image" | "video";
   file: FileLocation;
+}
+
+export type BoardArtifact = BoardAttachment;
+
+export function formatArtifactBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 // Chip labels share the shortest unique suffix of each file's parent directory.
@@ -43,11 +51,19 @@ function distinguishingParents(paths: Set<string>) {
 export function usePostFiles(post: Pick<BoardPost, "body" | "attachments">, workspaceId: string) {
   const { resolveFileLink } = useWorkspaceLinks(workspaceId);
   return useMemo(() => {
-    const media: BoardPreview[] = (post.attachments ?? []).map((file) => ({
-      file: ["boardAttachment", file.id],
-      name: file.name,
-      kind: file.mimeType.startsWith("video/") ? "video" : "image",
-    }));
+    const media: BoardPreview[] = [];
+    const artifacts: BoardArtifact[] = [];
+    for (const file of post.attachments ?? []) {
+      if (isHtmlAttachment(file)) {
+        artifacts.push(file);
+      } else {
+        media.push({
+          file: ["boardAttachment", file.id],
+          name: file.name,
+          kind: file.mimeType.startsWith("video/") ? "video" : "image",
+        });
+      }
+    }
     const paths = new Set<string>();
     const mediaIndex = new Map<string, number>();
     for (const href of extractMarkdownLinkDestinations(post.body, true)) {
@@ -64,6 +80,6 @@ export function usePostFiles(post: Pick<BoardPost, "body" | "attachments">, work
         kind,
       });
     }
-    return { media, mediaIndex, parents: distinguishingParents(paths) };
+    return { media, artifacts, mediaIndex, parents: distinguishingParents(paths) };
   }, [post.body, post.attachments, workspaceId, resolveFileLink]);
 }

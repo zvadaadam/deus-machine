@@ -3,7 +3,8 @@ import { postFileWorkspace, type BoardDetail, type BoardRow } from "@shared/boar
 import { boardOptions } from "./options";
 import { BoardReactions } from "./BoardReactions";
 import { BoardOptions } from "./BoardOptions";
-import { usePostFiles } from "./postFiles";
+import { usePostFiles, type BoardArtifact } from "./postFiles";
+import { BoardArtifacts } from "./BoardArtifacts";
 import { BoardMedia } from "./BoardMedia";
 import { BoardMarkdown } from "./BoardMarkdown";
 import type { SidebarProfile } from "@/features/sidebar/model/types";
@@ -119,6 +120,7 @@ function BoardMessage({
   const workspaceId = postFileWorkspace(post, board);
   const files = usePostFiles(post, workspaceId);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [activeArtifact, setActiveArtifact] = useState<BoardArtifact | null>(null);
   const markdown = (text: string) =>
     text && (
       <BoardMarkdown
@@ -179,6 +181,12 @@ function BoardMessage({
           markdown(post.body)
         )}
         <BoardMedia media={files.media} activeIndex={activeIndex} select={setActiveIndex} />
+        <BoardArtifacts
+          boardId={board.id}
+          artifacts={files.artifacts}
+          active={activeArtifact}
+          select={setActiveArtifact}
+        />
         <BoardReactions
           board={board}
           post={post}

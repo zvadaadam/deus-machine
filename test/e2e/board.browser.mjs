@@ -79,7 +79,11 @@ async function backendProcess() {
       const { own } = await startPosts.promise;
       yield call("post_to_board", {
         workspace: own,
-        attachments: ["setup-guide.png", "walkthrough.webm"],
+        attachments: [
+          "setup-guide.png",
+          "walkthrough.webm",
+          ".context/verification-dashboard.html",
+        ],
         body: "Release checklist\n\nThe build is ready for review. See the [release checklist](.context/release.md) and [desktop preview](desktop.jpg).\n\n![Desktop and mobile](desktop.jpg)",
       });
       yield call("react_to_board", { seq: 1, emoji: "👍" });
@@ -407,12 +411,133 @@ async function run() {
       path.join(root, "assets/deus-desktop-mobile.jpg"),
       path.join(workspace.workspace_path, "desktop.jpg")
     );
+    await writeFile(
+      path.join(workspace.workspace_path, ".context/verification-dashboard.html"),
+      `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Release Verification Dashboard</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+      background: var(--deus-bg);
+      color: var(--deus-text);
+      padding: 24px;
+      line-height: 1.5;
+    }
+    .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
+    h1 { font-size: 18px; font-weight: 650; }
+    .tabs { display: flex; gap: 6px; }
+    button {
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--deus-border);
+      background: var(--deus-surface);
+      color: var(--deus-text);
+      cursor: pointer;
+    }
+    button.active {
+      border-color: var(--deus-accent);
+      background: var(--deus-accent);
+      color: #fff;
+    }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .card { background: var(--deus-surface); border: 1px solid var(--deus-border); border-radius: 10px; padding: 14px; }
+    .label { font-size: 11px; color: var(--deus-text-muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .value { font-size: 24px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .panel { background: var(--deus-surface); border: 1px solid var(--deus-border); border-radius: 10px; padding: 16px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--deus-border); font-size: 13px; }
+    .row:last-child { border-bottom: none; }
+    .muted { color: var(--deus-text-muted); font-size: 12px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>Release Verification Dashboard</h1>
+      <p class="muted">Interactive standalone HTML artifact synced to Deus theme tokens</p>
+    </div>
+    <div class="tabs">
+      <button id="tab-overview" class="active" type="button">Overview</button>
+      <button id="tab-findings" type="button">Findings (3)</button>
+      <button id="inc-btn" type="button">+1 Check (<span id="count">0</span>)</button>
+    </div>
+  </div>
+  <div class="grid">
+    <div class="card"><div class="label">Checks Passing</div><div class="value">42 / 42</div></div>
+    <div class="card"><div class="label">P0 Blockers</div><div class="value">0</div></div>
+    <div class="card"><div class="label">Theme Mode</div><div class="value" id="theme-readout">init</div></div>
+  </div>
+  <div id="panel-overview" class="panel">
+    <div class="row"><span>Desktop macOS build</span><span class="muted">Verified</span></div>
+    <div class="row"><span>Hosted Web &amp; Relay</span><span class="muted">Verified</span></div>
+    <div class="row"><span>Sandbox Isolation</span><span class="muted" id="sandbox-check">checking...</span></div>
+  </div>
+  <div id="panel-findings" class="panel hidden">
+    <div class="row"><span>Finding #1 — boardOptions() multi-list fix</span><span class="muted">Resolved</span></div>
+    <div class="row"><span>Finding #2 — COORDINATOR_GUIDE brevity</span><span class="muted">Resolved</span></div>
+    <div class="row"><span>Finding #3 — Archival-safe HTML snapshots</span><span class="muted">Resolved</span></div>
+  </div>
+  <script>
+    const countEl = document.getElementById("count");
+    document.getElementById("inc-btn").addEventListener("click", () => {
+      countEl.textContent = String(Number(countEl.textContent) + 1);
+    });
+    const tabOv = document.getElementById("tab-overview");
+    const tabFn = document.getElementById("tab-findings");
+    const panOv = document.getElementById("panel-overview");
+    const panFn = document.getElementById("panel-findings");
+    tabOv.addEventListener("click", () => {
+      tabOv.classList.add("active"); tabFn.classList.remove("active");
+      panOv.classList.remove("hidden"); panFn.classList.add("hidden");
+    });
+    tabFn.addEventListener("click", () => {
+      tabFn.classList.add("active"); tabOv.classList.remove("active");
+      panFn.classList.remove("hidden"); panOv.classList.add("hidden");
+    });
+    const themeEl = document.getElementById("theme-readout");
+    const syncThemeReadout = () => {
+      themeEl.textContent = document.documentElement.getAttribute("data-theme") || "unknown";
+    };
+    syncThemeReadout();
+    window.addEventListener("message", (e) => {
+      if (e.data && e.data.type === "deus:theme") setTimeout(syncThemeReadout, 0);
+    });
+    (async () => {
+      const checks = [];
+      checks.push(window.origin === "null" ? "opaque-origin:ok" : "opaque-origin:fail:" + window.origin);
+      try {
+        void window.parent.document.title;
+        checks.push("parent-blocked:fail");
+      } catch {
+        checks.push("parent-blocked:ok");
+      }
+      try {
+        await fetch("https://example.org/");
+        checks.push("fetch-blocked:fail");
+      } catch {
+        checks.push("fetch-blocked:ok");
+      }
+      document.getElementById("sandbox-check").textContent = checks.join(" · ");
+    })();
+  </script>
+</body>
+</html>`,
+      "utf8"
+    );
     child.send({ workspace: subject.slug, own: workspace.slug, previewUrl: base });
     const rootRow = feed.locator("article[data-seq='1']");
     await rootRow.getByText("Coordinator", { exact: true }).waitFor();
     const thumb = rootRow.getByRole("img", { name: "setup-guide.png" });
     await thumb.evaluate((el) => el.decode());
     await rm(path.join(workspace.workspace_path, "setup-guide.png"));
+    await rm(path.join(workspace.workspace_path, ".context/verification-dashboard.html"));
     const clip = rootRow.locator("video");
     await clip.evaluate(async (el) => {
       await el.play();
@@ -463,6 +588,115 @@ async function run() {
       .evaluate((el) => el.decode());
     await page.keyboard.press("Escape");
     await page.getByRole("dialog").waitFor({ state: "detached" });
+
+    // Interactive HTML Artifact card -> centered modal, live JS + sandbox isolation, Preview/Source, Fullscreen, and Mobile Sheet.
+    const artifactCard = rootRow.getByRole("button", { name: /Open HTML artifact/ });
+    await artifactCard.waitFor();
+    if (process.env.DEUS_ARTIFACT_SCREENSHOTS) {
+      await mkdir(process.env.DEUS_ARTIFACT_SCREENSHOTS, { recursive: true });
+      await page.screenshot({
+        path: path.join(process.env.DEUS_ARTIFACT_SCREENSHOTS, "board-card-dark.png"),
+        animations: "disabled",
+        style: ".tsqd-parent-container{visibility:hidden!important}",
+      });
+    }
+    await artifactCard.click();
+    const artifactDialog = page.getByRole("dialog");
+    await artifactDialog.getByRole("heading", { name: "Release Verification Dashboard" }).waitFor();
+    const artifactIframe = artifactDialog.locator('iframe[sandbox="allow-scripts"]');
+    await artifactIframe.waitFor();
+    const frame = artifactDialog.frameLocator('iframe[sandbox="allow-scripts"]');
+    await frame
+      .locator("#sandbox-check")
+      .filter({ hasText: "opaque-origin:ok · parent-blocked:ok · fetch-blocked:ok" })
+      .waitFor();
+    // Measure centered geometry after the dialog entrance animation settles.
+    await artifactDialog.evaluate((el) =>
+      Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {})))
+    );
+    const normalDialogBox = await artifactDialog.boundingBox();
+    assert.ok(
+      normalDialogBox.x > 0 &&
+        Math.abs(2 * normalDialogBox.x + normalDialogBox.width - page.viewportSize().width) < 2,
+      "Desktop artifact modal is centered"
+    );
+    await frame.locator("#inc-btn").click();
+    assert.equal(await frame.locator("#count").textContent(), "1");
+    await frame.locator("#tab-findings").click();
+    await frame.locator("#panel-findings").getByText("Finding #1").waitFor();
+    await frame.locator("#tab-overview").click();
+    if (process.env.DEUS_ARTIFACT_SCREENSHOTS) {
+      await page.screenshot({
+        path: path.join(process.env.DEUS_ARTIFACT_SCREENSHOTS, "artifact-modal-dark.png"),
+        animations: "disabled",
+        style: ".tsqd-parent-container{visibility:hidden!important}",
+      });
+    }
+    // Theme switch updates iframe live via postMessage without resetting JS counter state.
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.waitForFunction(() => document.documentElement.classList.contains("light"));
+    await frame.locator("#theme-readout").filter({ hasText: "light" }).waitFor();
+    assert.equal(await frame.locator("#count").textContent(), "1");
+    if (process.env.DEUS_ARTIFACT_SCREENSHOTS) {
+      await page.screenshot({
+        path: path.join(process.env.DEUS_ARTIFACT_SCREENSHOTS, "artifact-modal-light.png"),
+        animations: "disabled",
+        style: ".tsqd-parent-container{visibility:hidden!important}",
+      });
+    }
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForFunction(() => document.documentElement.classList.contains("dark"));
+    // Preview | Source toggle
+    await artifactDialog.getByRole("button", { name: "Source", exact: true }).click();
+    await artifactIframe.waitFor({ state: "detached" });
+    await artifactDialog.getByText("Release Verification Dashboard").first().waitFor();
+    if (process.env.DEUS_ARTIFACT_SCREENSHOTS) {
+      await page.screenshot({
+        path: path.join(process.env.DEUS_ARTIFACT_SCREENSHOTS, "artifact-modal-source.png"),
+        animations: "disabled",
+        style: ".tsqd-parent-container{visibility:hidden!important}",
+      });
+    }
+    await artifactDialog.getByRole("button", { name: "Preview", exact: true }).click();
+    await artifactIframe.waitFor();
+    // Fullscreen toggle expands and restores the modal
+    await artifactDialog.getByRole("button", { name: "Fullscreen", exact: true }).click();
+    await until(
+      async () => (await artifactDialog.boundingBox()).width > normalDialogBox.width + 100,
+      4000,
+      "artifact modal fullscreen expand"
+    );
+    await artifactDialog.getByRole("button", { name: "Exit fullscreen", exact: true }).click();
+    await until(
+      async () => Math.abs((await artifactDialog.boundingBox()).width - normalDialogBox.width) < 4,
+      4000,
+      "artifact modal fullscreen restore"
+    );
+    await page.keyboard.press("Escape");
+    await artifactDialog.waitFor({ state: "detached" });
+
+    // Mobile Sheet check for HTML Artifact
+    await page.setViewportSize({ width: 390, height: 844 });
+    await artifactCard.click();
+    const mobileSheet = page.getByRole("dialog");
+    await mobileSheet.getByRole("heading", { name: "Release Verification Dashboard" }).waitFor();
+    assert.equal(await mobileSheet.getByRole("button", { name: "Fullscreen" }).count(), 0);
+    await mobileSheet
+      .frameLocator('iframe[sandbox="allow-scripts"]')
+      .locator("#sandbox-check")
+      .filter({ hasText: "opaque-origin:ok" })
+      .waitFor();
+    if (process.env.DEUS_ARTIFACT_SCREENSHOTS) {
+      await page.screenshot({
+        path: path.join(process.env.DEUS_ARTIFACT_SCREENSHOTS, "artifact-sheet-mobile.png"),
+        animations: "disabled",
+        style: ".tsqd-parent-container{visibility:hidden!important}",
+      });
+    }
+    await mobileSheet.getByRole("button", { name: "Close", exact: true }).click();
+    await mobileSheet.waitFor({ state: "detached" });
+    await page.setViewportSize({ width: 1440, height: 900 });
+
     if (process.env.DEUS_BOARD_SCREENSHOTS) {
       for (const colorScheme of ["dark", "light"]) {
         await page.emulateMedia({ colorScheme });

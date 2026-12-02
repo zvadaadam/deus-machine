@@ -6,10 +6,11 @@ import {
   BOARD_ATTACHMENT_LIMIT,
   boardImageIssue,
   type Board,
+  type BoardAttachmentText,
   type BoardChannelPage,
   type BoardThreadPage,
 } from "../boards";
-import { live, out, write } from "./op";
+import { live, out, read, write } from "./op";
 import { TitleSchema } from "../title";
 
 const board = z.object({ boardId: z.string().min(1) });
@@ -63,4 +64,9 @@ export const renameBoard = write({
   name: "renameBoard",
   input: board.extend({ name: TitleSchema }),
   output: out<Board>(),
+});
+export const boardAttachmentText = read({
+  name: "boardAttachmentText",
+  input: board.extend({ attachmentId: z.uuid() }),
+  output: out<BoardAttachmentText>(),
 });
