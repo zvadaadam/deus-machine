@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { extractHtmlTitle } from "@shared/boards";
 import {
+  buildSandboxedFrameHost,
   buildSandboxedHtml,
   readDeusThemeTokens,
   SANDBOXED_HTML_CSP,
@@ -82,13 +83,26 @@ describe("buildSandboxedHtml", () => {
     expect(wrapped).toContain("--deus-surface:#141417;");
   });
 
-  it("injects non-interactive overflow-hidden rules in thumbnail mode", () => {
+  it("injects non-interactive overflow-hidden rules and omits bridge script in thumbnail mode", () => {
     const wrapped = buildSandboxedHtml("<div>Preview</div>", "dark", undefined, {
       thumbnail: true,
     });
     expect(wrapped).toContain(
       "html,body{overflow:hidden!important;pointer-events:none!important;user-select:none!important;}"
     );
+    expect(wrapped).not.toContain("<script>");
+  });
+
+  it("wraps interactive artifacts in an outer frame-src 'none' host that blocks self-navigation", () => {
+    const inner = buildSandboxedHtml('<h1>"Quoted" & <Report></h1>', "dark");
+    const host = buildSandboxedFrameHost(inner, 'Audit "Q4"');
+    expect(host).toContain(
+      `content="default-src 'none'; frame-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"`
+    );
+    expect(host).toContain('<iframe id="deus-artifact" title="Audit &quot;Q4&quot;"');
+    expect(host).toContain('sandbox="allow-scripts"');
+    expect(host).toContain('e.source===window.parent&&e.data&&e.data.type==="deus:theme"');
+    expect(host).toContain('e.source===frame.contentWindow&&e.data&&e.data.type==="deus:escape"');
   });
 
   it("returns safe dark and light fallback tokens when no DOM is present", () => {

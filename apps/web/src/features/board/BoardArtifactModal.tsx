@@ -69,7 +69,7 @@ export function BoardArtifactModal({
           mobile
             ? "w-full gap-0 border-0 p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:max-w-none"
             : cn(
-                "border-border-subtle bg-background tempo-moderate flex max-w-none flex-col gap-0 overflow-hidden rounded-xl p-0 shadow-2xl transition-[width,height] sm:max-w-none",
+                "border-border-subtle bg-background tempo-slow ease-move flex max-w-none flex-col gap-0 overflow-hidden rounded-xl p-0 shadow-2xl transition-[width,height] sm:max-w-none",
                 fullscreen ? "h-[96dvh] w-[98vw]" : "h-[min(88dvh,58rem)] w-[min(92vw,72rem)]"
               )
         }

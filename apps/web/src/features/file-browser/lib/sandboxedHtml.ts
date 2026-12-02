@@ -146,10 +146,45 @@ export function buildSandboxedHtml(
   const preamble =
     `<meta http-equiv="Content-Security-Policy" content="${SANDBOXED_HTML_CSP}">` +
     `<style id="deus-theme">${buildThemeCss(theme, tokens, options?.thumbnail)}</style>` +
-    THEME_BRIDGE_SCRIPT;
+    (options?.thumbnail ? "" : THEME_BRIDGE_SCRIPT);
 
   // Byte-0 prefix: HTML5 tree construction parses our <head> CSP first, merges any
   // non-conflicting attributes from a subsequent <html> tag without overriding data-theme,
   // and applies subsequent <style>/<title>/<body> elements cleanly.
   return `<!DOCTYPE html><html data-theme="${theme}"><head>${preamble}</head>${cleaned}`;
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+}
+
+const HOST_BRIDGE_SCRIPT =
+  `<script>(function(){` +
+  `var frame=document.getElementById("deus-artifact");` +
+  `var pendingTheme=null;` +
+  `function flushTheme(){if(pendingTheme&&frame&&frame.contentWindow){frame.contentWindow.postMessage(pendingTheme,"*");}}` +
+  `if(frame)frame.addEventListener("load",flushTheme);` +
+  `window.addEventListener("message",function(e){` +
+  `if(e.source===window.parent&&e.data&&e.data.type==="deus:theme"){pendingTheme=e.data;flushTheme();}` +
+  `else if(frame&&e.source===frame.contentWindow&&e.data&&e.data.type==="deus:escape"){window.parent.postMessage({type:"deus:escape"},"*");}` +
+  `});` +
+  `})();</script>`;
+
+/**
+ * Wraps an interactive sandboxed artifact srcDoc in an outer srcDoc boundary with
+ * `frame-src 'none'`, blocking self-navigation (`location.replace`, `location.href`, links)
+ * at the browser CSP layer before any network request can leave the browser.
+ */
+export function buildSandboxedFrameHost(innerSrcDoc: string, title: string): string {
+  const safeTitle = escapeHtmlAttr(title);
+  const safeSrcDoc = escapeHtmlAttr(innerSrcDoc);
+  return (
+    `<!DOCTYPE html><html><head>` +
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">` +
+    `<style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;overflow:hidden;display:block;}</style>` +
+    `</head><body>` +
+    `<iframe id="deus-artifact" title="${safeTitle}" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${safeSrcDoc}"></iframe>` +
+    HOST_BRIDGE_SCRIPT +
+    `</body></html>`
+  );
 }
