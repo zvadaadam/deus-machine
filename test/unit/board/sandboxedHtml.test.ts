@@ -93,12 +93,13 @@ describe("buildSandboxedHtml", () => {
     expect(wrapped).not.toContain("<script>");
   });
 
-  it("wraps interactive artifacts in an outer frame-src 'none' host that blocks self-navigation", () => {
+  it("wraps interactive artifacts in an outer host carrying SANDBOXED_HTML_CSP (frame-src 'none' + offline data/blob assets)", () => {
     const inner = buildSandboxedHtml('<h1>"Quoted" & <Report></h1>', "dark");
     const host = buildSandboxedFrameHost(inner, 'Audit "Q4"');
-    expect(host).toContain(
-      `content="default-src 'none'; frame-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"`
-    );
+    expect(host).toContain(`content="${SANDBOXED_HTML_CSP}"`);
+    expect(host).toContain("frame-src 'none'");
+    expect(host).toContain("img-src data: blob:");
+    expect(host).toContain("font-src data:");
     expect(host).toContain('<iframe id="deus-artifact" title="Audit &quot;Q4&quot;"');
     expect(host).toContain('sandbox="allow-scripts"');
     expect(host).toContain('e.source===window.parent&&e.data&&e.data.type==="deus:theme"');

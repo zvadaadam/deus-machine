@@ -485,6 +485,7 @@ async function run() {
     <div class="row"><span>Finding #2 — COORDINATOR_GUIDE brevity</span><span class="muted">Resolved</span></div>
     <div class="row"><span>Finding #3 — Archival-safe HTML snapshots</span><span class="muted">Resolved</span></div>
   </div>
+  <img id="embedded-data-img" alt="" width="2" height="2" style="position:absolute;opacity:0" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2'%3E%3Crect width='2' height='2' fill='%235b8cff'/%3E%3C/svg%3E" />
   <button id="nav-exfil-btn" type="button" style="position:absolute;opacity:0;width:1px;height:1px">Nav check</button>
   <script>
     const countEl = document.getElementById("count");
@@ -671,6 +672,14 @@ async function run() {
       .locator("#sandbox-check")
       .filter({ hasText: "opaque-origin:ok · parent-blocked:ok · fetch-blocked:ok" })
       .waitFor();
+    // Embedded offline data-URL image renders inside the nested interactive host CSP.
+    assert.equal(
+      await frame
+        .locator("#embedded-data-img")
+        .evaluate((img) => img.complete && img.naturalWidth > 0),
+      true,
+      "Embedded data-URL image loads inside interactive artifact frame"
+    );
     // Measure centered geometry after the dialog entrance animation settles.
     await artifactDialog.evaluate((el) =>
       Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {})))

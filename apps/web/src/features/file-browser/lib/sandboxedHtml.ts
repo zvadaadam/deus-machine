@@ -180,7 +180,7 @@ export function buildSandboxedFrameHost(innerSrcDoc: string, title: string): str
   const safeSrcDoc = escapeHtmlAttr(innerSrcDoc);
   return (
     `<!DOCTYPE html><html><head>` +
-    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">` +
+    `<meta http-equiv="Content-Security-Policy" content="${SANDBOXED_HTML_CSP}">` +
     `<style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;overflow:hidden;display:block;}</style>` +
     `</head><body>` +
     `<iframe id="deus-artifact" title="${safeTitle}" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${safeSrcDoc}"></iframe>` +
