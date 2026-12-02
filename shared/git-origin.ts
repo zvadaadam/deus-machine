@@ -152,8 +152,7 @@ export function parseGitRepoRef(raw: string): ParsedGitRepoRef | null {
       );
       const shortName = segments[segments.length - 1]!;
       const qualifiedName = segments.length >= 2 ? segments.join("/") : null;
-      const protocol = url.protocol === "http:" ? "http:" : "https:";
-      const normalizedUrl = `${protocol}//${host}/${segments.join("/")}`;
+      const normalizedUrl = `https://${host}/${segments.join("/")}`;
       return {
         key: normalizeRepoRef(normalizedUrl),
         shortName,

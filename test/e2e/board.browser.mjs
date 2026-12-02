@@ -519,11 +519,23 @@ async function run() {
       } catch {
         checks.push("parent-blocked:ok");
       }
+      let cspBlockedConnect = false;
+      const onViolation = (e) => {
+        const directive = e.effectiveDirective || e.violatedDirective || "";
+        if (directive.startsWith("connect-src") && String(e.blockedURI || "").includes("example.org")) {
+          cspBlockedConnect = true;
+        }
+      };
+      document.addEventListener("securitypolicyviolation", onViolation);
       try {
         await fetch("https://example.org/");
         checks.push("fetch-blocked:fail");
       } catch {
-        checks.push("fetch-blocked:ok");
+        // Yield one tick so Chromium delivers the queued securitypolicyviolation event.
+        await new Promise((r) => setTimeout(r, 0));
+        checks.push(cspBlockedConnect ? "fetch-blocked:ok" : "fetch-blocked:network-only");
+      } finally {
+        document.removeEventListener("securitypolicyviolation", onViolation);
       }
       document.getElementById("sandbox-check").textContent = checks.join(" · ");
     })();
@@ -739,6 +751,7 @@ async function run() {
     await mobileSheet.getByRole("button", { name: "Close", exact: true }).click();
     await mobileSheet.waitFor({ state: "detached" });
     await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('[data-panel-group-direction="horizontal"]').waitFor();
     await until(
       async () =>
         (await page
@@ -789,6 +802,11 @@ async function run() {
     const threadArtifactDialog = page.getByRole("dialog");
     await threadArtifactDialog
       .getByRole("heading", { name: "Release Verification Dashboard" })
+      .waitFor();
+    await threadArtifactDialog
+      .frameLocator('iframe[sandbox="allow-scripts"]')
+      .locator("#sandbox-check")
+      .filter({ hasText: "fetch-blocked:ok" })
       .waitFor();
     await page.keyboard.press("Escape");
     await threadArtifactDialog.waitFor({ state: "detached" });

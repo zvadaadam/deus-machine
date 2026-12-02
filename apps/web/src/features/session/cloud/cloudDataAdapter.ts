@@ -333,6 +333,9 @@ export function mapToRepoGroups(
             ? parsed.hostQualifiedName
             : parsed.qualifiedName;
         disambiguated = true;
+      } else if (shortCollides && parsed.hostQualifiedName) {
+        repoName = parsed.hostQualifiedName;
+        disambiguated = true;
       } else {
         repoName = parsed.shortName;
       }

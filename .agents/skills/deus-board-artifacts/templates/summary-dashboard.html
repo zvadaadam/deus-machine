@@ -170,14 +170,30 @@
     </div>
 
     <script>
-      const tabs = document.querySelectorAll(".tab");
-      tabs.forEach((tab) => {
-        tab.addEventListener("click", () => {
-          const target = tab.dataset.panel;
-          tabs.forEach((t) => t.setAttribute("aria-selected", String(t === tab)));
-          document.querySelectorAll("section.panel").forEach((panel) => {
-            panel.classList.toggle("hidden", panel.id !== "panel-" + target);
-          });
+      const tabs = Array.from(document.querySelectorAll('.tab[role="tab"]'));
+      function activateTab(tab) {
+        const target = tab.dataset.panel;
+        tabs.forEach((t) => {
+          const selected = t === tab;
+          t.setAttribute("aria-selected", String(selected));
+          t.tabIndex = selected ? 0 : -1;
+        });
+        document.querySelectorAll("section.panel").forEach((panel) => {
+          panel.classList.toggle("hidden", panel.id !== "panel-" + target);
+        });
+      }
+      tabs.forEach((tab, index) => {
+        tab.tabIndex = tab.getAttribute("aria-selected") === "true" ? 0 : -1;
+        tab.addEventListener("click", () => activateTab(tab));
+        tab.addEventListener("keydown", (event) => {
+          if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+          event.preventDefault();
+          const delta = event.key === "ArrowRight" ? 1 : -1;
+          const next = tabs[(index + delta + tabs.length) % tabs.length];
+          if (next) {
+            next.focus();
+            activateTab(next);
+          }
         });
       });
     </script>

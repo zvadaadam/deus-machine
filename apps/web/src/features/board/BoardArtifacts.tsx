@@ -113,7 +113,7 @@ function BoardArtifactCard({
     <div
       data-no-thread-open="true"
       className={cn(
-        "group/artifact bg-bg-surface border-border-subtle hover:border-border-default has-[:focus-visible]:ring-ring/60 relative flex w-full flex-col overflow-hidden rounded-xl border text-left transition-colors has-[:focus-visible]:ring-2",
+        "group/artifact bg-bg-surface border-border-subtle hover:border-border-default relative flex w-full flex-col overflow-hidden rounded-xl border text-left transition-colors",
         isOpen && "border-border-strong"
       )}
     >
@@ -150,7 +150,7 @@ function BoardArtifactCard({
           type="button"
           onClick={onOpen}
           aria-label={`Open ${displayTitle}`}
-          className="text-foreground min-w-0 flex-1 cursor-pointer truncate text-left text-sm font-medium outline-none after:absolute after:inset-0 after:content-['']"
+          className="text-foreground focus-visible:after:ring-ring/60 min-w-0 flex-1 cursor-pointer truncate text-left text-sm font-medium outline-none after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset"
         >
           {displayTitle}
         </button>

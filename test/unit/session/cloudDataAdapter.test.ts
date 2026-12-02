@@ -109,18 +109,19 @@ describe("mapToRepoGroups", () => {
     expect(groups[0].workspaces[0].repository_id).toBe("https://github.com/zvadaadam/deus-machine");
   });
 
-  it("merges HTTPS, .git, SSH, trailing-slash and casing variants into one normalized group", () => {
+  it("merges HTTPS, HTTP, .git, SSH, trailing-slash and casing variants into one normalized group", () => {
     const groups = mapToRepoGroups([
       agntSession({ id: "1", repo: "https://github.com/zvadaadam/agent-server.git" }),
       agntSession({ id: "2", repo: "https://github.com/zvadaadam/agent-server" }),
       agntSession({ id: "3", repo: "git@github.com:zvadaadam/agent-server.git" }),
       agntSession({ id: "4", repo: "ssh://git@github.com/zvadaadam/agent-server.git/" }),
       agntSession({ id: "5", repo: "HTTPS://GITHUB.COM/ZVADAADAM/AGENT-SERVER.GIT/" }),
+      agntSession({ id: "6", repo: "http://github.com/zvadaadam/agent-server.git" }),
     ] as never);
     expect(groups).toHaveLength(1);
     expect(groups[0].repo_id).toBe("https://github.com/zvadaadam/agent-server");
     expect(groups[0].repo_name).toBe("agent-server");
-    expect(groups[0].workspaces.map((w) => w.id)).toEqual(["1", "2", "3", "4", "5"]);
+    expect(groups[0].workspaces.map((w) => w.id)).toEqual(["1", "2", "3", "4", "5", "6"]);
     expect(groups[0].workspaces.every((w) => w.repo_name === "agent-server")).toBe(true);
   });
 
@@ -183,6 +184,15 @@ describe("mapToRepoGroups", () => {
       "github.com/acme/demo",
       "gitlab.com/acme/demo",
     ]);
+    expect(groups.every((g) => g.repo_name_disambiguated === true)).toBe(true);
+  });
+
+  it("includes host when colliding single-segment URLs lack an owner namespace", () => {
+    const groups = mapToRepoGroups([
+      agntSession({ id: "1", repo: "https://one.example/demo.git" }),
+      agntSession({ id: "2", repo: "https://two.example/demo.git" }),
+    ] as never);
+    expect(groups.map((g) => g.repo_name)).toEqual(["one.example/demo", "two.example/demo"]);
     expect(groups.every((g) => g.repo_name_disambiguated === true)).toBe(true);
   });
 

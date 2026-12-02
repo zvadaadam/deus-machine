@@ -78,13 +78,18 @@ export const useUnreadStore = create<UnreadStore>()(
         seeBoardThread: (key, seq) =>
           set((state) => {
             const current = state.seenBoardThreads ?? {};
-            if ((current[key] ?? 0) >= seq) return state;
+            const stored = current[key];
+            const nextSeq = stored !== undefined ? Math.max(stored, seq) : seq;
+            const keys = Object.keys(current);
+            if (stored !== undefined && stored >= nextSeq && keys[keys.length - 1] === key) {
+              return state;
+            }
             const entries = Object.entries(current).filter(([k]) => k !== key);
             const excess = entries.length + 1 - MAX_SEEN_BOARD_THREADS;
             const kept = excess > 0 ? entries.slice(excess) : entries;
             const next: Record<string, number> = {};
             for (const [k, v] of kept) next[k] = v;
-            next[key] = seq;
+            next[key] = nextSeq;
             return { seenBoardThreads: next };
           }),
 

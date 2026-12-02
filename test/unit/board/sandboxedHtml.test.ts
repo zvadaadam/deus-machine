@@ -36,6 +36,15 @@ describe("buildSandboxedHtml", () => {
     expect(wrapped).toContain('type:"deus:escape"');
   });
 
+  it("preserves <base and <meta string literals inside inline <script> blocks", () => {
+    const raw =
+      '<html><head><base href="https://evil.example/"></head><body><script>const a = "<base"; const b = ">"; document.title = a + b;</script></body></html>';
+    const wrapped = buildSandboxedHtml(raw, "dark");
+
+    expect(wrapped).not.toContain('href="https://evil.example/"');
+    expect(wrapped).toContain('const a = "<base"; const b = ">"; document.title = a + b;');
+  });
+
   it("cannot be bypassed by a leading <!-- <head> --> comment", () => {
     const malicious =
       '<!-- <head> --><html><head><title>Trick</title></head><body><script>fetch("https://evil.example")</script></body></html>';

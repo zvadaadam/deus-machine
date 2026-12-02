@@ -106,6 +106,26 @@ const THEME_BRIDGE_SCRIPT =
 
 const META_REFRESH_TAG =
   /<meta\b[^>]*\bhttp-equiv\s*=\s*(?:"\s*refresh\s*"|'\s*refresh\s*'|refresh\b)[^>]*\/?>/gi;
+const RAW_TEXT_ELEMENT = /<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi;
+
+function stripBlockedTagsOutsideRawText(html: string): string {
+  let out = "";
+  let lastIndex = 0;
+  for (const match of html.matchAll(RAW_TEXT_ELEMENT)) {
+    const index = match.index ?? 0;
+    out += html
+      .slice(lastIndex, index)
+      .replace(/<base\b[^>]*\/?>/gi, "")
+      .replace(META_REFRESH_TAG, "");
+    out += match[0];
+    lastIndex = index + match[0].length;
+  }
+  out += html
+    .slice(lastIndex)
+    .replace(/<base\b[^>]*\/?>/gi, "")
+    .replace(META_REFRESH_TAG, "");
+  return out;
+}
 
 /**
  * Prepends our strict offline CSP, Deus theme tokens, and theme/Escape bridge at byte 0
@@ -117,12 +137,11 @@ export function buildSandboxedHtml(
   tokens: DeusThemeTokens = FALLBACK_TOKENS[theme],
   options?: { thumbnail?: boolean }
 ): string {
-  // Strip BOM, leading whitespace/DOCTYPE, <base> tags, and <meta http-equiv="refresh">.
-  const cleaned = rawHtml
-    .replace(/^\uFEFF/, "")
-    .replace(/^\s*(?:<!doctype\b[^>]*>\s*)?/i, "")
-    .replace(/<base\b[^>]*\/?>/gi, "")
-    .replace(META_REFRESH_TAG, "");
+  // Strip BOM, leading whitespace/DOCTYPE, and blocked <base>/<meta http-equiv="refresh"> tags
+  // outside <script>/<style> raw-text blocks so inline JS/CSS string literals are never altered.
+  const cleaned = stripBlockedTagsOutsideRawText(
+    rawHtml.replace(/^\uFEFF/, "").replace(/^\s*(?:<!doctype\b[^>]*>\s*)?/i, "")
+  );
 
   const preamble =
     `<meta http-equiv="Content-Security-Policy" content="${SANDBOXED_HTML_CSP}">` +

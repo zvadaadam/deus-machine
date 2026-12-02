@@ -143,8 +143,11 @@ describe("seeBoardThread store & migration", () => {
       MAX_SEEN_BOARD_THREADS
     );
 
-    // Refresh thread #1 so it moves to the MRU end and survives eviction.
+    // Refresh thread #1 (advancing seq) and thread #2 (equal-seq revisit) so both survive eviction.
     seeBoardThread(boardThreadSeenKey(scope, board.id, 1), 2);
+    seeBoardThread(boardThreadSeenKey(scope, board.id, 2), 1);
+    // Older seq must not rewind while refreshing recency.
+    seeBoardThread(boardThreadSeenKey(scope, board.id, 1), 1);
     for (let i = MAX_SEEN_BOARD_THREADS + 1; i <= MAX_SEEN_BOARD_THREADS + 5; i++) {
       seeBoardThread(boardThreadSeenKey(scope, board.id, i), 1);
     }
@@ -152,11 +155,12 @@ describe("seeBoardThread store & migration", () => {
     const stored = useUnreadStore.getState().seenBoardThreads;
     expect(Object.keys(stored)).toHaveLength(MAX_SEEN_BOARD_THREADS);
     expect(stored[boardThreadSeenKey(scope, board.id, 1)]).toBe(2);
-    // Threads 2..6 were the oldest and should be evicted.
-    for (let i = 2; i <= 6; i++) {
+    expect(stored[boardThreadSeenKey(scope, board.id, 2)]).toBe(1);
+    // Threads 3..7 were the oldest and should be evicted.
+    for (let i = 3; i <= 7; i++) {
       expect(stored[boardThreadSeenKey(scope, board.id, i)]).toBeUndefined();
     }
-    expect(stored[boardThreadSeenKey(scope, board.id, 7)]).toBe(1);
+    expect(stored[boardThreadSeenKey(scope, board.id, 8)]).toBe(1);
     expect(stored[boardThreadSeenKey(scope, board.id, MAX_SEEN_BOARD_THREADS + 5)]).toBe(1);
   });
 
