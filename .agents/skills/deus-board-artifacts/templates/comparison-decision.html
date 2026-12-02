@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Design Options Comparison</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+        background: var(--deus-bg, #0d0d0f);
+        color: var(--deus-text, #f3f4f6);
+        line-height: 1.5;
+        padding: 28px 32px;
+        -webkit-font-smoothing: antialiased;
+      }
+      .wrap {
+        max-width: 960px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+      }
+      h1 {
+        font-size: 22px;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+      }
+      .subtitle {
+        font-size: 13px;
+        color: var(--deus-text-muted, #9ca3af);
+        margin-top: 4px;
+      }
+      .options {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 14px;
+      }
+      .card {
+        background: var(--deus-surface, #141417);
+        border: 1px solid var(--deus-border, #24242a);
+        border-radius: 12px;
+        padding: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .card.recommended {
+        border-color: var(--deus-accent, #5b8cff);
+        background: color-mix(
+          in srgb,
+          var(--deus-accent, #5b8cff) 7%,
+          var(--deus-surface, #141417)
+        );
+      }
+      .card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .card-title {
+        font-size: 15px;
+        font-weight: 650;
+      }
+      .pill {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--deus-accent, #5b8cff) 18%, transparent);
+        color: var(--deus-accent, #5b8cff);
+      }
+      .card p {
+        font-size: 13px;
+        color: var(--deus-text-muted, #9ca3af);
+      }
+      ul {
+        padding-left: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        font-size: 13px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        background: var(--deus-surface, #141417);
+        border: 1px solid var(--deus-border, #24242a);
+        border-radius: 12px;
+        overflow: hidden;
+        font-size: 13px;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 11px 14px;
+        border-bottom: 1px solid var(--deus-border, #24242a);
+      }
+      th {
+        font-size: 11.5px;
+        color: var(--deus-text-muted, #9ca3af);
+        font-weight: 600;
+      }
+      tr:last-child td {
+        border-bottom: none;
+      }
+      @media (max-width: 600px) {
+        body {
+          padding: 18px 16px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <h1>Design Options Comparison</h1>
+        <p class="subtitle">Side-by-side trade-offs to support the board decision</p>
+      </header>
+
+      <section class="options">
+        <article class="card recommended">
+          <div class="card-head">
+            <span class="card-title">1. Centered Modal</span>
+            <span class="pill">Recommended</span>
+          </div>
+          <p>Focused full-bleed viewing without shrinking the board feed.</p>
+          <ul>
+            <li>Works identically across desktop and mobile sheets</li>
+            <li>Instant fullscreen toggle for wide dashboards</li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <span class="card-title">2. Right-Hand Drawer</span>
+          </div>
+          <p>Keeps the board visible alongside the preview on wide monitors.</p>
+          <ul>
+            <li>Competes for width when a thread pane is already open</li>
+            <li>Requires extra panel state management</li>
+          </ul>
+        </article>
+      </section>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Criterion</th>
+            <th>Option 1 · Centered Modal</th>
+            <th>Option 2 · Right Drawer</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Visual focus</td>
+            <td>High — generous canvas</td>
+            <td>Medium — split width</td>
+          </tr>
+          <tr>
+            <td>Thread coexistence</td>
+            <td>Clean — no triple-split</td>
+            <td>Cramped at 1280px</td>
+          </tr>
+          <tr>
+            <td>Mobile parity</td>
+            <td>Direct sheet mapping</td>
+            <td>Different layout</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </body>
+</html>

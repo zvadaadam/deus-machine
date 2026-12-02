@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { useTheme } from "@/app/providers";
 import { cn } from "@/shared/lib/utils";
 import { buildSandboxedHtml, readDeusThemeTokens } from "../lib/sandboxedHtml";
@@ -7,6 +7,9 @@ interface SandboxedHtmlFrameProps {
   html: string;
   title: string;
   className?: string;
+  style?: CSSProperties;
+  /** Non-interactive miniature preview mode: disables focus/pointer input and hides scrollbars. */
+  thumbnail?: boolean;
 }
 
 /**
@@ -14,18 +17,28 @@ interface SandboxedHtmlFrameProps {
  * (`sandbox="allow-scripts"`, no `allow-same-origin`, strict offline CSP)
  * while syncing Deus theme tokens live via `postMessage`.
  */
-export function SandboxedHtmlFrame({ html, title, className }: SandboxedHtmlFrameProps) {
+export function SandboxedHtmlFrame({
+  html,
+  title,
+  className,
+  style,
+  thumbnail = false,
+}: SandboxedHtmlFrameProps) {
   const { actualTheme } = useTheme();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [snapshot, setSnapshot] = useState(() => ({
     html,
-    srcDoc: buildSandboxedHtml(html, actualTheme, readDeusThemeTokens(actualTheme)),
+    thumbnail,
+    srcDoc: buildSandboxedHtml(html, actualTheme, readDeusThemeTokens(actualTheme), { thumbnail }),
   }));
 
-  if (snapshot.html !== html) {
+  if (snapshot.html !== html || snapshot.thumbnail !== thumbnail) {
     setSnapshot({
       html,
-      srcDoc: buildSandboxedHtml(html, actualTheme, readDeusThemeTokens(actualTheme)),
+      thumbnail,
+      srcDoc: buildSandboxedHtml(html, actualTheme, readDeusThemeTokens(actualTheme), {
+        thumbnail,
+      }),
     });
   }
 
@@ -54,7 +67,14 @@ export function SandboxedHtmlFrame({ html, title, className }: SandboxedHtmlFram
       referrerPolicy="no-referrer"
       srcDoc={snapshot.srcDoc}
       onLoad={syncTheme}
-      className={cn("bg-background h-full w-full border-0", className)}
+      tabIndex={thumbnail ? -1 : undefined}
+      aria-hidden={thumbnail ? true : undefined}
+      style={style}
+      className={cn(
+        "bg-background h-full w-full border-0",
+        thumbnail && "pointer-events-none select-none",
+        className
+      )}
     />
   );
 }

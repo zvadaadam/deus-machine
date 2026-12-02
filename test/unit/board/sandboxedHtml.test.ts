@@ -68,6 +68,15 @@ describe("buildSandboxedHtml", () => {
     expect(wrapped).toContain("--deus-surface:#141417;");
   });
 
+  it("injects non-interactive overflow-hidden rules in thumbnail mode", () => {
+    const wrapped = buildSandboxedHtml("<div>Preview</div>", "dark", undefined, {
+      thumbnail: true,
+    });
+    expect(wrapped).toContain(
+      "html,body{overflow:hidden!important;pointer-events:none!important;user-select:none!important;}"
+    );
+  });
+
   it("returns safe dark and light fallback tokens when no DOM is present", () => {
     const dark = readDeusThemeTokens("dark", undefined);
     const light = readDeusThemeTokens("light", undefined);

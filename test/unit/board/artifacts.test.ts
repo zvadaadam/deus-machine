@@ -7,12 +7,11 @@ import { api } from "@shared/api";
 import type { BoardAttachmentText } from "@shared/boards";
 import { BoardArtifacts } from "@/features/board/BoardArtifacts";
 import { BoardArtifactModal } from "@/features/board/BoardArtifactModal";
-import { formatArtifactBytes, usePostFiles, type BoardArtifact } from "@/features/board/postFiles";
+import { humanizeArtifactName, usePostFiles, type BoardArtifact } from "@/features/board/postFiles";
 
 const mocks = vi.hoisted(() => ({
   runtimeCall: vi.fn(),
   isMobile: false,
-  theme: "dark" as "dark" | "light",
 }));
 
 vi.mock("@/platform/ws/useRuntimeClient", () => ({
@@ -21,15 +20,6 @@ vi.mock("@/platform/ws/useRuntimeClient", () => ({
 
 vi.mock("@/shared/hooks/use-mobile", () => ({
   useIsMobile: () => mocks.isMobile,
-}));
-
-vi.mock("@/app/providers", () => ({
-  useTheme: () => ({ actualTheme: mocks.theme }),
-}));
-
-vi.mock("@/shared/lib/syntaxHighlighter", () => ({
-  highlightFileLines: async (content: string) =>
-    content.split("\n").map((line) => line.replace(/</g, "&lt;")),
 }));
 
 vi.mock("@/components/ui/dialog", () => ({
@@ -52,6 +42,7 @@ vi.mock("@/features/file-browser/ui/SandboxedHtmlFrame", () => ({
   SandboxedHtmlFrame: (props: Record<string, unknown>) =>
     createElement("iframe", {
       "data-mock-sandbox": "true",
+      "data-thumbnail": props.thumbnail ? "true" : "false",
       sandbox: "allow-scripts",
       title: props.title,
     }),
@@ -87,6 +78,8 @@ function createFakeDom() {
       style: {} as Record<string, string>,
       parentNode: null as FakeNode | null,
       ownerDocument: null as unknown,
+      clientWidth: 440,
+      clientHeight: 210,
       appendChild(child: FakeNode) {
         (this.childNodes as FakeNode[]).push(child);
         if (child.nodeType === 1) (this.children as FakeNode[]).push(child);
@@ -202,6 +195,8 @@ describe("usePostFiles attachment partitioning", () => {
       ["demo.mp4", "video"],
     ]);
     expect(result?.artifacts).toEqual([{ id: "a2", name: "matrix.html", mimeType: "text/html" }]);
+    expect(humanizeArtifactName("verification-matrix.html")).toBe("Verification Matrix");
+    expect(humanizeArtifactName("q4_audit_report.htm")).toBe("Q4 Audit Report");
   });
 });
 
@@ -213,7 +208,6 @@ describe("BoardArtifacts & BoardArtifactModal", () => {
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     mocks.runtimeCall.mockReset().mockResolvedValue(samplePayload);
     mocks.isMobile = false;
-    mocks.theme = "dark";
     root = undefined;
   });
 
@@ -223,7 +217,7 @@ describe("BoardArtifacts & BoardArtifactModal", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders a clickable Artifact Card with data-no-thread-open and cached metadata", () => {
+  it("renders a visual miniature preview card with clean title and zero developer jargon", () => {
     client.setQueryData(
       [api.boardAttachmentText.name, "board-1", sampleArtifact.id],
       samplePayload
@@ -243,16 +237,16 @@ describe("BoardArtifacts & BoardArtifactModal", () => {
     );
 
     expect(html).toContain('data-no-thread-open="true"');
+    expect(html).toContain('data-mock-sandbox="true"');
+    expect(html).toContain('data-thumbnail="true"');
     expect(html).toContain("Formal Verification Matrix");
-    expect(html).toContain("verification-matrix.html");
-    expect(html).toContain("42 KB");
-    expect(html).toContain("Interactive HTML");
-    expect(formatArtifactBytes(512)).toBe("512 B");
-    expect(formatArtifactBytes(2048)).toBe("2.0 KB");
-    expect(formatArtifactBytes(1.5 * 1024 * 1024)).toBe("1.5 MB");
+    expect(html).not.toContain("verification-matrix.html");
+    expect(html).not.toContain("Interactive HTML");
+    expect(html).not.toContain("Sandboxed");
+    expect(html).not.toContain("42 KB");
   });
 
-  it("renders mobile Sheet without desktop Fullscreen button", () => {
+  it("renders clean preview-only mobile Sheet without Source tab or desktop Fullscreen button", () => {
     mocks.isMobile = true;
     client.setQueryData(
       [api.boardAttachmentText.name, "board-1", sampleArtifact.id],
@@ -272,12 +266,16 @@ describe("BoardArtifacts & BoardArtifactModal", () => {
     );
 
     expect(mobileMarkup).toContain('data-mock-sheet="true"');
+    expect(mobileMarkup).toContain("Formal Verification Matrix");
+    expect(mobileMarkup).toContain('data-mock-sandbox="true"');
+    expect(mobileMarkup).toContain('aria-label="Download"');
     expect(mobileMarkup).not.toContain('aria-label="Fullscreen"');
-    expect(mobileMarkup).toContain("Preview");
-    expect(mobileMarkup).toContain("Source");
+    expect(mobileMarkup).not.toContain("Source");
+    expect(mobileMarkup).not.toContain("Sandboxed");
+    expect(mobileMarkup).not.toContain("verification-matrix.html");
   });
 
-  it("fetches artifact via WS RPC and toggles Preview/Source and Fullscreen on desktop", async () => {
+  it("fetches artifact via WS RPC and toggles Fullscreen on desktop preview-only modal", async () => {
     const dom = createFakeDom();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("window", Object.assign(new EventTarget(), { HTMLIFrameElement: class {} }));
@@ -319,25 +317,11 @@ describe("BoardArtifacts & BoardArtifactModal", () => {
           dom.textOf(b).trim() === label
       )!;
 
-    // Starts in centered Preview mode with sandboxed iframe
+    // Centered modal with sandboxed preview iframe and no Source / Copy HTML buttons
     expect(String(dialog().className)).toContain("h-[min(88dvh,58rem)] w-[min(92vw,72rem)]");
     expect(dom.walk(dom.container, (n) => n.tagName === "IFRAME")).toHaveLength(1);
-
-    // Toggle to Source mode -> iframe unmounts and highlighted HTML renders
-    await act(async () => {
-      dom.click(buttonByLabel("Source"));
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(dom.walk(dom.container, (n) => n.tagName === "IFRAME")).toHaveLength(0);
-    expect(dom.textOf(dom.container)).toContain("&lt;!DOCTYPE html>");
-
-    // Toggle back to Preview -> sandboxed iframe mounts again
-    await act(async () => {
-      dom.click(buttonByLabel("Preview"));
-    });
-    expect(dom.walk(dom.container, (n) => n.tagName === "IFRAME")).toHaveLength(1);
+    expect(buttonByLabel("Source")).toBeUndefined();
+    expect(buttonByLabel("Copy HTML")).toBeUndefined();
 
     // Toggle Fullscreen -> dialog expands to 96dvh x 98vw, then restores
     await act(async () => {

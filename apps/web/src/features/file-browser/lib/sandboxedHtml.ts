@@ -67,7 +67,7 @@ export function readDeusThemeTokens(
   };
 }
 
-function buildThemeCss(theme: DeusThemeMode, tokens: DeusThemeTokens): string {
+function buildThemeCss(theme: DeusThemeMode, tokens: DeusThemeTokens, thumbnail = false): string {
   const fallback = FALLBACK_TOKENS[theme];
   const bg = sanitizeCssValue(tokens.bg, fallback.bg);
   const surface = sanitizeCssValue(tokens.surface, fallback.surface);
@@ -75,11 +75,15 @@ function buildThemeCss(theme: DeusThemeMode, tokens: DeusThemeTokens): string {
   const text = sanitizeCssValue(tokens.text, fallback.text);
   const textMuted = sanitizeCssValue(tokens.textMuted, fallback.textMuted);
   const accent = sanitizeCssValue(tokens.accent, fallback.accent);
+  const thumbnailCss = thumbnail
+    ? "html,body{overflow:hidden!important;pointer-events:none!important;user-select:none!important;}"
+    : "";
   return (
     `:root{color-scheme:${theme};` +
     `--deus-bg:${bg};--deus-surface:${surface};--deus-border:${border};` +
     `--deus-text:${text};--deus-text-muted:${textMuted};--deus-accent:${accent};}` +
-    `:where(html,body){background:var(--deus-bg);color:var(--deus-text);}`
+    `:where(html,body){background:var(--deus-bg);color:var(--deus-text);}` +
+    thumbnailCss
   );
 }
 
@@ -109,13 +113,14 @@ function setHtmlThemeAttribute(html: string, theme: DeusThemeMode): string {
 export function buildSandboxedHtml(
   rawHtml: string,
   theme: DeusThemeMode,
-  tokens: DeusThemeTokens = FALLBACK_TOKENS[theme]
+  tokens: DeusThemeTokens = FALLBACK_TOKENS[theme],
+  options?: { thumbnail?: boolean }
 ): string {
   // Strip any <base> tags so relative links cannot redirect requests.
   const withoutBase = rawHtml.replace(/<base\b[^>]*\/?>/gi, "");
   const preamble =
     `<meta http-equiv="Content-Security-Policy" content="${SANDBOXED_HTML_CSP}">` +
-    `<style id="deus-theme">${buildThemeCss(theme, tokens)}</style>` +
+    `<style id="deus-theme">${buildThemeCss(theme, tokens, options?.thumbnail)}</style>` +
     THEME_BRIDGE_SCRIPT;
 
   if (/<head\b[^>]*>/i.test(withoutBase)) {

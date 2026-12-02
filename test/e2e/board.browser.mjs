@@ -589,20 +589,61 @@ async function run() {
     await page.keyboard.press("Escape");
     await page.getByRole("dialog").waitFor({ state: "detached" });
 
-    // Interactive HTML Artifact card -> centered modal, live JS + sandbox isolation, Preview/Source, Fullscreen, and Mobile Sheet.
-    const artifactCard = rootRow.getByRole("button", { name: /Open HTML artifact/ });
+    // Interactive HTML Artifact visual preview card -> clean centered modal, live JS + sandbox isolation, Fullscreen, and Mobile Sheet.
+    const artifactCard = rootRow.getByRole("button", {
+      name: "Open Release Verification Dashboard",
+    });
     await artifactCard.waitFor();
+    // Card renders a live miniature preview iframe and clean extracted title before clicking.
+    const cardThumbFrame = artifactCard.locator('iframe[sandbox="allow-scripts"]');
+    await cardThumbFrame.waitFor();
+    await artifactCard
+      .frameLocator('iframe[sandbox="allow-scripts"]')
+      .getByRole("heading", { name: "Release Verification Dashboard" })
+      .waitFor();
+    assert.equal(
+      await artifactCard
+        .getByText(/Interactive HTML|Sandboxed|verification-dashboard\.html/)
+        .count(),
+      0
+    );
     if (process.env.DEUS_ARTIFACT_SCREENSHOTS) {
       await mkdir(process.env.DEUS_ARTIFACT_SCREENSHOTS, { recursive: true });
-      await page.screenshot({
-        path: path.join(process.env.DEUS_ARTIFACT_SCREENSHOTS, "board-card-dark.png"),
-        animations: "disabled",
-        style: ".tsqd-parent-container{visibility:hidden!important}",
-      });
+      for (const colorScheme of ["dark", "light"]) {
+        await page.emulateMedia({ colorScheme });
+        await page.waitForFunction(
+          (theme) => document.documentElement.classList.contains(theme),
+          colorScheme
+        );
+        await artifactCard
+          .frameLocator('iframe[sandbox="allow-scripts"]')
+          .locator("#theme-readout")
+          .filter({ hasText: colorScheme })
+          .waitFor();
+        await page.screenshot({
+          path: path.join(
+            process.env.DEUS_ARTIFACT_SCREENSHOTS,
+            "board-card-" + colorScheme + ".png"
+          ),
+          animations: "disabled",
+          style: ".tsqd-parent-container{visibility:hidden!important}",
+        });
+      }
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.waitForFunction(() => document.documentElement.classList.contains("dark"));
     }
     await artifactCard.click();
     const artifactDialog = page.getByRole("dialog");
     await artifactDialog.getByRole("heading", { name: "Release Verification Dashboard" }).waitFor();
+    // Preview-only modal has no Source tab, Copy HTML, or dev metadata jargon.
+    assert.equal(
+      await artifactDialog.getByRole("button", { name: "Source", exact: true }).count(),
+      0
+    );
+    assert.equal(
+      await artifactDialog.getByText(/Sandboxed|verification-dashboard\.html/).count(),
+      0
+    );
     const artifactIframe = artifactDialog.locator('iframe[sandbox="allow-scripts"]');
     await artifactIframe.waitFor();
     const frame = artifactDialog.frameLocator('iframe[sandbox="allow-scripts"]');
@@ -646,19 +687,6 @@ async function run() {
     }
     await page.emulateMedia({ colorScheme: "dark" });
     await page.waitForFunction(() => document.documentElement.classList.contains("dark"));
-    // Preview | Source toggle
-    await artifactDialog.getByRole("button", { name: "Source", exact: true }).click();
-    await artifactIframe.waitFor({ state: "detached" });
-    await artifactDialog.getByText("Release Verification Dashboard").first().waitFor();
-    if (process.env.DEUS_ARTIFACT_SCREENSHOTS) {
-      await page.screenshot({
-        path: path.join(process.env.DEUS_ARTIFACT_SCREENSHOTS, "artifact-modal-source.png"),
-        animations: "disabled",
-        style: ".tsqd-parent-container{visibility:hidden!important}",
-      });
-    }
-    await artifactDialog.getByRole("button", { name: "Preview", exact: true }).click();
-    await artifactIframe.waitFor();
     // Fullscreen toggle expands and restores the modal
     await artifactDialog.getByRole("button", { name: "Fullscreen", exact: true }).click();
     await until(
@@ -681,6 +709,7 @@ async function run() {
     const mobileSheet = page.getByRole("dialog");
     await mobileSheet.getByRole("heading", { name: "Release Verification Dashboard" }).waitFor();
     assert.equal(await mobileSheet.getByRole("button", { name: "Fullscreen" }).count(), 0);
+    assert.equal(await mobileSheet.getByRole("button", { name: "Source" }).count(), 0);
     await mobileSheet
       .frameLocator('iframe[sandbox="allow-scripts"]')
       .locator("#sandbox-check")

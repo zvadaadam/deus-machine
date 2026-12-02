@@ -1,10 +1,16 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, Code2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Maximize2 } from "lucide-react";
 import { api } from "@shared/api";
-import type { BoardAttachmentText } from "@shared/boards";
+import { Skeleton } from "@/components/ui/skeleton";
+import { SandboxedHtmlFrame } from "@/features/file-browser/ui/SandboxedHtmlFrame";
+import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
 import { cn } from "@/shared/lib/utils";
-import { formatArtifactBytes, type BoardArtifact } from "./postFiles";
+import { humanizeArtifactName, type BoardArtifact } from "./postFiles";
 import { BoardArtifactModal } from "./BoardArtifactModal";
+
+const VIRTUAL_PREVIEW_WIDTH = 960;
+const DEFAULT_STAGE_SIZE = { width: 440, height: 210 };
 
 export function BoardArtifacts({
   boardId,
@@ -21,7 +27,7 @@ export function BoardArtifacts({
 
   return (
     <>
-      <div className="mt-2 flex max-w-xl flex-col gap-2">
+      <div className="mt-2.5 flex max-w-[440px] flex-col gap-2.5">
         {artifacts.map((artifact) => (
           <BoardArtifactCard
             key={artifact.id}
@@ -49,45 +55,105 @@ function BoardArtifactCard({
   isOpen: boolean;
   onOpen: () => void;
 }) {
-  const queryClient = useQueryClient();
-  const cached = queryClient.getQueryData<BoardAttachmentText>([
-    api.boardAttachmentText.name,
-    boardId,
-    artifact.id,
-  ]);
-  const displayTitle = cached?.title || artifact.name;
+  const runtime = useRuntimeClient();
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+  const [stageSize, setStageSize] = useState(DEFAULT_STAGE_SIZE);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || visible || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "200px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
+        setStageSize((prev) =>
+          prev.width === el.clientWidth && prev.height === el.clientHeight
+            ? prev
+            : { width: el.clientWidth, height: el.clientHeight }
+        );
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const { data, isLoading, error } = useQuery({
+    queryKey: [api.boardAttachmentText.name, boardId, artifact.id],
+    queryFn: () => runtime.call(api.boardAttachmentText, { boardId, attachmentId: artifact.id }),
+    enabled: visible,
+    staleTime: Infinity,
+  });
+
+  const displayTitle = data?.title || humanizeArtifactName(artifact.name);
+  const scale = stageSize.width / VIRTUAL_PREVIEW_WIDTH;
+  const virtualHeight = Math.ceil(stageSize.height / scale);
+
   return (
     <button
       type="button"
       data-no-thread-open="true"
       onClick={onOpen}
-      aria-label={`Open HTML artifact ${displayTitle}`}
+      aria-label={`Open ${displayTitle}`}
       className={cn(
-        "control-interaction group/artifact bg-bg-elevated/80 border-border-default hover:border-border-strong hover:bg-bg-raised flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors",
-        isOpen && "border-accent-blue/60 bg-bg-raised"
+        "control-interaction group/artifact bg-bg-surface border-border-subtle hover:border-border-default flex w-full flex-col overflow-hidden rounded-xl border text-left transition-colors",
+        isOpen && "border-border-strong"
       )}
     >
-      <span className="bg-accent-blue-surface text-accent-blue border-accent-blue/25 flex size-9 shrink-0 items-center justify-center rounded-lg border">
-        <Code2 className="size-4" aria-hidden />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="text-foreground block truncate text-sm font-medium">{displayTitle}</span>
-        <span className="text-text-muted flex items-center gap-1.5 text-xs">
-          <span className="truncate">{artifact.name}</span>
-          {cached && (
-            <>
-              <span aria-hidden>·</span>
-              <span className="shrink-0 tabular-nums">{formatArtifactBytes(cached.sizeBytes)}</span>
-            </>
-          )}
-          <span aria-hidden>·</span>
-          <span className="text-accent-blue shrink-0 font-medium">Interactive HTML</span>
+      <div ref={stageRef} className="bg-bg-base relative h-[210px] w-full overflow-hidden">
+        {!visible || isLoading ? (
+          <Skeleton className="h-full w-full rounded-none" />
+        ) : error || !data ? (
+          <div className="text-text-muted flex h-full items-center justify-center px-4 text-xs">
+            Preview unavailable
+          </div>
+        ) : (
+          <>
+            <div
+              className="pointer-events-none absolute top-0 left-0 origin-top-left select-none"
+              style={{
+                width: `${VIRTUAL_PREVIEW_WIDTH}px`,
+                height: `${virtualHeight}px`,
+                transform: `scale(${scale})`,
+              }}
+            >
+              <SandboxedHtmlFrame html={data.content} title={displayTitle} thumbnail />
+            </div>
+            <div
+              aria-hidden
+              className="from-bg-surface/90 via-bg-surface/20 pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t to-transparent"
+            />
+          </>
+        )}
+      </div>
+
+      <div className="border-border-subtle bg-bg-surface flex items-center justify-between gap-2.5 border-t px-3.5 py-2.5">
+        <span className="text-foreground min-w-0 flex-1 truncate text-sm font-medium">
+          {displayTitle}
         </span>
-      </span>
-      <span className="text-text-muted group-hover/artifact:text-foreground bg-bg-surface border-border-subtle inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium">
-        <span>Open</span>
-        <ArrowUpRight className="size-3.5" aria-hidden />
-      </span>
+        <Maximize2
+          size={14}
+          aria-hidden
+          className="text-text-muted group-hover/artifact:text-foreground shrink-0 transition-colors"
+        />
+      </div>
     </button>
   );
 }

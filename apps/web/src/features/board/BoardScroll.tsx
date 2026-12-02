@@ -37,11 +37,16 @@ export function BoardScroll({
   });
   useLayoutEffect(() => {
     const el = container.current;
-    if (el)
+    if (!el) return;
+    if (before) {
       preserveScrollPosition(() => {
-        el.scrollTop = before ? 0 : el.scrollHeight;
+        el.scrollTop = 0;
       });
-  }, [before, preserveScrollPosition]);
+    } else {
+      el.scrollTop = el.scrollHeight;
+      handleScrollToBottomClick();
+    }
+  }, [before, preserveScrollPosition, handleScrollToBottomClick]);
   return (
     // Its own layer: the jump button stays under the composer's @ list, which overlaps the feed.
     <div className="relative isolate min-h-0 flex-1">

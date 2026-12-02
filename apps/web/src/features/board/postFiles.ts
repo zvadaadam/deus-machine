@@ -13,10 +13,15 @@ export interface BoardPreview {
 
 export type BoardArtifact = BoardAttachment;
 
-export function formatArtifactBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+/** Turn a kebab/snake `.html` filename into a clean readable fallback title before `<title>` loads. */
+export function humanizeArtifactName(filename: string): string {
+  const base = filename
+    .replace(/\.html?$/i, "")
+    .replace(/[-_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!base) return filename;
+  return base.replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
 }
 
 // Chip labels share the shortest unique suffix of each file's parent directory.
