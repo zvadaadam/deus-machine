@@ -6,6 +6,8 @@
 import { create } from "zustand";
 import { devtools, persist } from "zustand/middleware";
 
+export const MAX_SEEN_BOARD_THREADS = 500;
+
 interface UnreadStore {
   /** Set of session IDs with unseen activity */
   unreadSessionIds: Record<string, true>;
@@ -14,6 +16,8 @@ interface UnreadStore {
   seeBoard: (id: string, seq: number) => void;
 
   seenBoardThreads: Record<string, number>;
+  /** Per-board seq floor captured on v1→v2 upgrade so already-read boards don't flood with unread dots. */
+  seenBoardThreadsFloor: Record<string, number>;
   seeBoardThread: (key: string, seq: number) => void;
 
   /** Mark a session as having unseen activity */
@@ -21,6 +25,37 @@ interface UnreadStore {
 
   /** Mark a session as read (user viewed it) */
   markRead: (sessionId: string) => void;
+}
+
+function numericRecord(value: unknown): Record<string, number> {
+  if (!value || typeof value !== "object") return {};
+  const result: Record<string, number> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === "number" && Number.isFinite(v)) result[k] = v;
+  }
+  return result;
+}
+
+export function migrateUnreadStore(persistedState: unknown, version: number): Partial<UnreadStore> {
+  if (!persistedState || typeof persistedState !== "object") return {};
+  const state = persistedState as Record<string, unknown>;
+  const seenBoards = numericRecord(state.seenBoards);
+  const seenBoardThreads = numericRecord(state.seenBoardThreads);
+  const existingFloor = numericRecord(state.seenBoardThreadsFloor);
+  if (version < 2) {
+    return {
+      ...state,
+      seenBoards,
+      seenBoardThreads,
+      seenBoardThreadsFloor: { ...seenBoards, ...existingFloor },
+    };
+  }
+  return {
+    ...state,
+    seenBoards,
+    seenBoardThreads,
+    seenBoardThreadsFloor: existingFloor,
+  };
 }
 
 export const useUnreadStore = create<UnreadStore>()(
@@ -39,14 +74,18 @@ export const useUnreadStore = create<UnreadStore>()(
           ),
 
         seenBoardThreads: {},
+        seenBoardThreadsFloor: {},
         seeBoardThread: (key, seq) =>
           set((state) => {
             const current = state.seenBoardThreads ?? {};
-            return (current[key] ?? 0) >= seq
-              ? state
-              : {
-                  seenBoardThreads: { ...current, [key]: seq },
-                };
+            if ((current[key] ?? 0) >= seq) return state;
+            const entries = Object.entries(current).filter(([k]) => k !== key);
+            const excess = entries.length + 1 - MAX_SEEN_BOARD_THREADS;
+            const kept = excess > 0 ? entries.slice(excess) : entries;
+            const next: Record<string, number> = {};
+            for (const [k, v] of kept) next[k] = v;
+            next[key] = seq;
+            return { seenBoardThreads: next };
           }),
 
         markUnread: (sessionId) =>
@@ -71,7 +110,8 @@ export const useUnreadStore = create<UnreadStore>()(
       }),
       {
         name: "unread-sessions-store",
-        version: 1,
+        version: 2,
+        migrate: migrateUnreadStore,
       }
     ),
     {

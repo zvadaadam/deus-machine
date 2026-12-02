@@ -1,4 +1,6 @@
+import type { MouseEvent } from "react";
 import type { Board, BoardPost } from "@shared/boards";
+import { openChat } from "@/features/session/lib/openChat";
 import { chatTabLabel } from "@/features/session/ui/tabs/types";
 import { linkToWorkspace } from "@/features/workspace/lib/workspaceAddress";
 
@@ -25,4 +27,14 @@ export function boardChatTarget(board: Board, recipient: BoardChatRecipient, pre
     chat,
     href: linkToWorkspace({ workspaceId: board.workspace_id, sessionId: chat }),
   };
+}
+
+export function openChatOnPlainClick(
+  event: MouseEvent<HTMLAnchorElement>,
+  workspaceId: string,
+  chatId: string
+) {
+  if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  event.preventDefault();
+  openChat(workspaceId, chatId);
 }

@@ -27,7 +27,7 @@ import { boardThreadSeenKey } from "./queries";
 import { shouldOpenThreadOnClick } from "./threadClick";
 import { dayLabel, formatClock, lastReplyLabel, localDate } from "./timestamps";
 
-const emptySeenThreads: Record<string, number> = {};
+const emptySeen: Record<string, number> = {};
 
 export const replyCount = (count: number) => count + (count === 1 ? " reply" : " replies");
 
@@ -50,7 +50,13 @@ export function BoardRows({
   previousDate?: string;
 }) {
   const [initialSeq] = useState(() => posts.at(-1)?.seq ?? 0);
-  const seenThreads = useUnreadStore((s) => s.seenBoardThreads ?? emptySeenThreads);
+  const seenThreads = useUnreadStore((s) =>
+    channel ? (s.seenBoardThreads ?? emptySeen) : emptySeen
+  );
+  const seenFloor = useUnreadStore((s) =>
+    channel ? (s.seenBoardThreadsFloor ?? emptySeen) : emptySeen
+  );
+  const boardFloor = seenFloor[seenScope + board.id] ?? 0;
   const initialDay = previousDate && localDate(previousDate).toDateString();
   return posts.map((post, index) => {
     const date = localDate(post.created_at);
@@ -63,12 +69,17 @@ export function BoardRows({
       channel && post.reply_count > 0 && lastReplyAt ? localDate(lastReplyAt) : null;
     const lastReplyText = lastReply ? lastReplyLabel(lastReply) : null;
     const lastSeq = "last_seq" in post ? post.last_seq : undefined;
+    const seenSeq = Math.max(
+      seenThreads[boardThreadSeenKey(seenScope, board.id, post.seq)] ?? 0,
+      boardFloor
+    );
     const hasUnreadReplies =
       !!channel &&
+      !board.read_only &&
       post.reply_count > 0 &&
       !isSelected &&
       typeof lastSeq === "number" &&
-      lastSeq > (seenThreads[boardThreadSeenKey(seenScope, board.id, post.seq)] ?? 0);
+      lastSeq > seenSeq;
     return (
       <Fragment key={post.id}>
         {showDay && (
@@ -80,6 +91,7 @@ export function BoardRows({
           post={post}
           channel={channel}
           selected={isSelected}
+          seenScope={seenScope}
           entering={post.seq > initialSeq}
         >
           {channel && (
@@ -93,15 +105,8 @@ export function BoardRows({
                   "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
               )}
             >
-              <span className="inline-flex shrink-0 items-center gap-0.5 group-hover/replies:underline">
-                <span>{post.reply_count ? replyCount(post.reply_count) : "Reply in thread"}</span>
-                {!lastReplyText && !hasUnreadReplies && (
-                  <ChevronRight
-                    size={13}
-                    aria-hidden
-                    className="transition-transform group-hover/replies:translate-x-0.5"
-                  />
-                )}
+              <span className="shrink-0 group-hover/replies:underline">
+                {post.reply_count ? replyCount(post.reply_count) : "Reply in thread"}
               </span>
               {hasUnreadReplies && (
                 <span
@@ -111,31 +116,23 @@ export function BoardRows({
                   className="bg-accent-gold size-1.5 shrink-0 rounded-full"
                 />
               )}
-              {lastReply && lastReplyText ? (
-                <span className="text-text-muted inline-flex min-w-0 items-center gap-0.5 font-normal tabular-nums">
+              {lastReply && lastReplyText && (
+                <span className="text-text-muted min-w-0 truncate font-normal tabular-nums">
                   <span className="sr-only">, </span>
-                  <time
-                    dateTime={lastReply.toISOString()}
-                    title={lastReply.toLocaleString()}
-                    className="truncate"
-                  >
+                  <time dateTime={lastReply.toISOString()} title={lastReply.toLocaleString()}>
                     {lastReplyText}
                   </time>
-                  <ChevronRight
-                    size={13}
-                    aria-hidden
-                    className="text-text-muted/80 group-hover/replies:text-accent-blue shrink-0 transition-transform group-hover/replies:translate-x-0.5"
-                  />
                 </span>
-              ) : (
-                hasUnreadReplies && (
-                  <ChevronRight
-                    size={13}
-                    aria-hidden
-                    className="shrink-0 transition-transform group-hover/replies:translate-x-0.5"
-                  />
-                )
               )}
+              <ChevronRight
+                size={13}
+                aria-hidden
+                className={cn(
+                  "shrink-0 transition-transform group-hover/replies:translate-x-0.5",
+                  (!hasUnreadReplies || lastReplyText) && "-ml-1",
+                  lastReplyText && "text-text-muted/80 group-hover/replies:text-accent-blue"
+                )}
+              />
             </button>
           )}
         </BoardMessage>
@@ -150,12 +147,14 @@ function BoardMessage({
   post,
   channel,
   selected,
+  seenScope,
   entering,
   children,
 }: MessageProps & {
   channel?: boolean;
   entering: boolean;
   selected?: boolean;
+  seenScope?: string;
   children?: ReactNode;
 }) {
   const coordinator = post.author_kind === "bot";
@@ -195,10 +194,10 @@ function BoardMessage({
   const hasReactions = (post.reactions?.length ?? 0) > 0;
   const headerRightPadding = channel
     ? !board.read_only && !hasReactions
-      ? "pr-16"
-      : "pr-9"
+      ? "pr-16 pointer-coarse:pr-24"
+      : "pr-9 pointer-coarse:pr-12"
     : !board.read_only && !hasReactions
-      ? "pr-9"
+      ? "pr-9 pointer-coarse:pr-12"
       : undefined;
   return (
     <article
@@ -213,7 +212,7 @@ function BoardMessage({
       }
       className={cn(
         "group relative grid grid-cols-[32px_minmax(0,1fr)] items-start gap-x-3 px-3 py-3 transition-colors md:px-4",
-        channel && "cursor-pointer",
+        channel && !selected && "cursor-pointer",
         entering && "chat-item-enter",
         selected ? "bg-bg-raised" : "hover:bg-bg-raised/50"
       )}
@@ -247,7 +246,7 @@ function BoardMessage({
         {choices ? (
           <>
             {markdown(choices.before)}
-            <BoardOptions boardId={board.id} post={post} choices={choices} />
+            <BoardOptions boardId={board.id} post={post} choices={choices} seenScope={seenScope} />
             {markdown(choices.after)}
           </>
         ) : (

@@ -106,7 +106,7 @@ function ThreadPane({
             page={page}
             earlier={data.hasEarlier ? data.replies[0]?.seq : undefined}
           >
-            <BoardRows board={board} profile={profile} posts={[data.root]} />
+            <BoardRows board={board} profile={profile} posts={[data.root]} seenScope={seenScope} />
             <p className="text-text-muted px-4 pt-4 text-xs font-medium">
               {replyCount(data.root.reply_count)}
             </p>
@@ -115,6 +115,7 @@ function ThreadPane({
               board={board}
               profile={profile}
               posts={data.replies}
+              seenScope={seenScope}
               previousDate={data.root.created_at}
             />
           </BoardScroll>

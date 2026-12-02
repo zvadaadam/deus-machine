@@ -147,6 +147,7 @@ describe("BoardRows presentation", () => {
     );
     expect(selectedHtml).toContain("bg-bg-raised");
     expect(selectedHtml).not.toContain("hover:bg-bg-raised/50");
+    expect(selectedHtml).not.toContain("cursor-pointer");
 
     const threadHtml = renderToStaticMarkup(
       createElement(BoardRows, { board, profile: { displayName: "Ada" }, posts: [post] })

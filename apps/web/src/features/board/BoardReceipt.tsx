@@ -4,11 +4,10 @@ import { useMutation } from "@tanstack/react-query";
 import { api } from "@shared/api";
 import { getErrorMessage } from "@shared/lib/errors";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { openChat } from "@/features/session/lib/openChat";
 import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
 import { cn } from "@/shared/lib/utils";
 import { BoardAvatar } from "./BoardAvatar";
-import { boardChatTarget } from "./chatLink";
+import { boardChatTarget, openChatOnPlainClick } from "./chatLink";
 
 function HeaderReceipt({ board, post }: { board: Board; post: BoardRow }) {
   if (!post.delivery) return null;
@@ -45,15 +44,10 @@ function HeaderReceipt({ board, post }: { board: Board; post: BoardRow }) {
             href={href}
             aria-label={label}
             className={cn(
-              "control-interaction hover:bg-control-hover hover:text-foreground focus-visible:text-foreground inline-flex size-5 items-center justify-center rounded-sm",
+              "control-interaction hover:bg-control-hover hover:text-foreground focus-visible:text-foreground relative inline-flex size-5 items-center justify-center rounded-sm pointer-coarse:after:absolute pointer-coarse:after:-inset-2",
               waiting ? "text-text-muted/80" : "text-text-muted"
             )}
-            onClick={(event) => {
-              if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)
-                return;
-              event.preventDefault();
-              openChat(board.workspace_id, chat);
-            }}
+            onClick={(event) => openChatOnPlainClick(event, board.workspace_id, chat)}
           >
             {icon}
           </a>
