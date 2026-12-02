@@ -1,11 +1,14 @@
+import { useState } from "react";
 import { match } from "ts-pattern";
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   Cloud,
   Monitor,
   PanelLeftClose,
   Settings,
+  SlidersHorizontal,
   type LucideIcon,
 } from "lucide-react";
 import { SidebarHeader as SidebarHeaderUI, useSidebar } from "@/components/ui/sidebar";
@@ -23,8 +26,10 @@ import { capabilities } from "@/platform/capabilities";
 import { getServerIdFromUrl, isRelayMode } from "@/shared/config/backend.config";
 import { isCloudDirectWebMode, servesCloudAtRoot } from "@/shared/config/webDirectMode";
 import { useDeusCloudSession } from "@/shared/hooks/useDeusCloudSession";
-import { useRemoteMachines } from "@/shared/hooks/useRemoteMachines";
+import { useRemoteMachines, type RemoteMachineWithStatus } from "@/shared/hooks/useRemoteMachines";
 import { navigateWebPath } from "@/shared/lib/appHistory";
+import { formatTimeAgo } from "@/shared/lib/formatters";
+import { machineLastSeenIso, partitionRemoteMachines } from "@/shared/lib/remoteMachines";
 import { useComputerName } from "@/features/settings/api/auth.queries";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -32,9 +37,11 @@ import {
   CLOUD_LABEL,
   organizationRowHint,
   rowSwitches,
+  THIS_COMPUTER,
   type PlaceActivity,
   type PlaceRow,
 } from "../lib/location";
+import { useSidebarStore } from "../store/sidebarStore";
 import { OrganizationTile } from "./OrganizationTile";
 import type { SidebarHeaderProps, SidebarProfile } from "../model/types";
 
@@ -55,9 +62,8 @@ function CloudGlyph({ className }: { className?: string }) {
  * SidebarHeader — where this window's workspaces run.
  *
  * The trigger names the window's place (this computer, an organization, or the one
- * cloud); the menu lists each place (⌃1…⌃9), or signs in or sets up when a place
- * cannot be reached yet, leads to the account's computers on the web, and opens
- * Settings.
+ * cloud); the menu always renders two stable sections — `Computers` then `Cloud` —
+ * across Desktop, Web Relay, and Hosted Web, followed by Settings.
  */
 export function SidebarHeader({
   profile,
@@ -67,8 +73,11 @@ export function SidebarHeader({
   isExpanded,
 }: SidebarHeaderProps) {
   const { isMobile, setOpenMobile } = useSidebar();
-  const withComputer = places.rows.some((row) => row.kind === "local");
-  const computerName = useComputerName(withComputer).data;
+  const [offlineExpanded, setOfflineExpanded] = useState(false);
+
+  const localRow = places.rows.find((row) => row.kind === "local");
+  const cloudRows = places.rows.filter((row) => row.kind !== "local");
+  const computerName = useComputerName(Boolean(localRow)).data;
 
   const isMac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
   const modKey = isMac ? "⌘" : "Ctrl+";
@@ -79,10 +88,20 @@ export function SidebarHeader({
   // Work the sidebar does not list: a place other than this one has it.
   const elsewhere = activityElsewhere(places.activity, places.current);
   const hereMark = placeMark(here);
+  const showLocalOnlineDot = !capabilities.isDesktop && isRelayMode();
+
+  function handleOpenChange(open: boolean) {
+    if (!open) setOfflineExpanded(false);
+  }
+
+  function handleChoose(row: PlaceRow) {
+    if (isMobile && rowSwitches(row)) setOpenMobile(false);
+    places.choose(row);
+  }
 
   return (
     <SidebarHeaderUI className="drag-region flex-row items-center justify-between gap-1 px-1.5 py-1.5">
-      <DropdownMenu>
+      <DropdownMenu onOpenChange={handleOpenChange}>
         <DropdownMenuTrigger asChild>
           <button
             type="button"
@@ -109,7 +128,35 @@ export function SidebarHeader({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-64">
           <AccountEmail />
-          {places.rows.map((row) => (
+          <DropdownMenuLabel className="text-text-muted px-2 py-1 text-xs font-normal">
+            Computers
+          </DropdownMenuLabel>
+          {localRow && (
+            <PlaceItem
+              key={localRow.key}
+              row={localRow}
+              label={localLabel}
+              current={localRow.key === places.current && rowSwitches(localRow)}
+              activity={places.activity[localRow.key] ?? null}
+              profile={profile}
+              showShortcut={isMac}
+              showOnlineDot={showLocalOnlineDot}
+              onChoose={handleChoose}
+            />
+          )}
+          {!capabilities.isDesktop && (
+            <WebRemoteComputersItems
+              hasLocalRow={Boolean(localRow)}
+              offlineExpanded={offlineExpanded}
+              onToggleOffline={() => setOfflineExpanded((prev) => !prev)}
+              onNavigate={() => isMobile && setOpenMobile(false)}
+            />
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel className="text-text-muted px-2 py-1 text-xs font-normal">
+            Cloud
+          </DropdownMenuLabel>
+          {cloudRows.map((row) => (
             <PlaceItem
               key={row.key}
               row={row}
@@ -118,12 +165,9 @@ export function SidebarHeader({
               activity={places.activity[row.key] ?? null}
               profile={profile}
               showShortcut={isMac}
-              onChoose={places.choose}
+              onChoose={handleChoose}
             />
           ))}
-          {!capabilities.isDesktop && (
-            <WebComputersMenuSection onNavigate={() => isMobile && setOpenMobile(false)} />
-          )}
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={onOpenSettings}>
             <Settings />
@@ -157,13 +201,13 @@ function rowLabel(row: PlaceRow, localLabel: string): string {
 }
 
 /**
- * What kind of place a row is, shown after its name in the cloud workspace row's
- * convention (a small muted icon): this computer, or an organization in the cloud. The
- * nameless "Deus Cloud" row has none: its glyph is the cloud already.
+ * What kind of place the closed trigger represents: this computer, or an
+ * organization in the cloud. Inside the open dropdown, the `Computers` and
+ * `Cloud` section labels carry that context so rows stay uncluttered.
  */
 interface PlaceMark {
   Icon: LucideIcon;
-  /** The mark in words, for the row's accessible name. */
+  /** The mark in words, for accessible names. */
   words: string;
 }
 
@@ -232,6 +276,7 @@ function PlaceItem({
   activity,
   profile,
   showShortcut,
+  showOnlineDot = false,
   onChoose,
 }: {
   row: PlaceRow;
@@ -240,6 +285,7 @@ function PlaceItem({
   activity: PlaceActivity | null;
   profile?: SidebarProfile;
   showShortcut: boolean;
+  showOnlineDot?: boolean;
   onChoose: (row: PlaceRow) => void;
 }) {
   const hint = rowHint(row);
@@ -253,11 +299,17 @@ function PlaceItem({
       aria-current={current ? "true" : undefined}
       aria-label={spoken(label, mark?.words, activity && activityWords(activity), hint)}
     >
-      <RowGlyph row={row} label={label} profile={profile} className="h-5 w-5" />
-      <span className="flex min-w-0 flex-1 items-center gap-1.5">
-        <span className="min-w-0 truncate">{label}</span>
-        <PlaceMarkIcon mark={mark} />
+      <span className="relative flex shrink-0">
+        <RowGlyph row={row} label={label} profile={profile} className="h-5 w-5" />
+        {showOnlineDot && (
+          <span
+            data-slot="machine-status-dot"
+            data-online="true"
+            className="bg-success ring-popover absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2"
+          />
+        )}
       </span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
       {activity && <ActivityDot activity={activity} />}
       {hint ? (
         <span className="text-text-muted shrink-0 text-xs">{hint}</span>
@@ -312,84 +364,155 @@ function AccountEmail() {
 }
 
 /**
- * Account-tied computers listed directly in the Place Switcher on web, with
- * live online/offline status and zero-reload SPA switching between Cloud and Macs.
+ * Account-tied remote computers rendered inside the `Computers` section on web
+ * (both Hosted Web and Web Relay), with live status dots and smart inline
+ * offline collapse (0 = none, 1 = inline, 2+ = expandable disclosure).
  */
-function WebComputersMenuSection({ onNavigate }: { onNavigate: () => void }) {
+function WebRemoteComputersItems({
+  hasLocalRow,
+  offlineExpanded,
+  onToggleOffline,
+  onNavigate,
+}: {
+  hasLocalRow: boolean;
+  offlineExpanded: boolean;
+  onToggleOffline: () => void;
+  onNavigate: () => void;
+}) {
   const relay = isRelayMode();
   const webRemote = isCloudDirectWebMode() || relay || servesCloudAtRoot();
   const { machines } = useRemoteMachines({ enabled: webRemote });
   if (!webRemote) return null;
 
   const currentServerId = relay ? getServerIdFromUrl() : null;
-  // In relay mode, the connected computer is already shown as the top `local` place row.
-  const listed = currentServerId
-    ? machines.filter((machine) => machine.id !== currentServerId)
-    : machines;
+  const { inline, collapsedOffline } = partitionRemoteMachines(machines, {
+    excludeId: currentServerId,
+  });
 
-  function go(path: string) {
+  function openMachine(machineId: string) {
+    useSidebarStore.getState().setPlace(THIS_COMPUTER);
     onNavigate();
-    navigateWebPath(path);
+    navigateWebPath(`/s/${encodeURIComponent(machineId)}`);
+  }
+
+  function openConnect() {
+    onNavigate();
+    navigateWebPath("/connect");
+  }
+
+  if (!hasLocalRow && machines.length === 0) {
+    return (
+      <DropdownMenuItem onSelect={openConnect}>
+        <span className="bg-muted text-text-secondary flex h-5 w-5 shrink-0 items-center justify-center rounded-md">
+          <Monitor className="size-3.5" />
+        </span>
+        <span className="min-w-0 flex-1 truncate">Connect a computer</span>
+      </DropdownMenuItem>
+    );
   }
 
   return (
     <>
-      {relay && servesCloudAtRoot() && (
-        <DropdownMenuItem onSelect={() => go("/")}>
-          <CloudGlyph className="h-5 w-5" />
-          <span className="min-w-0 flex-1 truncate">Deus Cloud</span>
-        </DropdownMenuItem>
-      )}
-      {listed.length > 0 ? (
+      {inline.map((machine) => (
+        <RemoteMachineMenuItem
+          key={machine.id}
+          machine={machine}
+          onSelect={() => openMachine(machine.id)}
+        />
+      ))}
+      {collapsedOffline.length > 0 && (
         <>
-          <DropdownMenuSeparator />
-          <DropdownMenuLabel className="text-text-muted text-xs font-normal">
-            {relay ? "Other computers" : "Your computers"}
-          </DropdownMenuLabel>
-          {listed.map((machine) => (
-            <DropdownMenuItem
-              key={machine.id}
-              onSelect={() => go(`/s/${encodeURIComponent(machine.id)}`)}
-              aria-label={spoken(
-                machine.name,
-                machine.online === true
-                  ? "online"
-                  : machine.online === false
-                    ? "offline"
-                    : undefined
-              )}
-            >
-              <span className="bg-muted text-text-secondary relative flex h-5 w-5 shrink-0 items-center justify-center rounded-md">
-                <Monitor className="size-3.5" />
-                {machine.online !== null && (
-                  <span
-                    data-slot="machine-status-dot"
-                    data-online={machine.online ? "true" : "false"}
-                    className={cn(
-                      "ring-popover absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2",
-                      machine.online ? "bg-success" : "bg-text-muted/40"
-                    )}
-                  />
-                )}
-              </span>
-              <span className="min-w-0 flex-1 truncate">{machine.name}</span>
-              {machine.online === false && (
-                <span className="text-text-muted shrink-0 text-xs">Offline</span>
-              )}
-            </DropdownMenuItem>
-          ))}
+          <DropdownMenuItem
+            data-slot="offline-computers-toggle"
+            aria-expanded={offlineExpanded}
+            onSelect={(event) => {
+              event.preventDefault();
+              onToggleOffline();
+            }}
+          >
+            {offlineExpanded ? (
+              <ChevronDown className="text-text-muted size-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="text-text-muted size-3.5 shrink-0" />
+            )}
+            <span className="text-text-secondary min-w-0 flex-1 truncate">Offline computers</span>
+            <span className="text-text-muted shrink-0 text-xs tabular-nums">
+              {collapsedOffline.length}
+            </span>
+          </DropdownMenuItem>
+          {offlineExpanded && (
+            <>
+              {collapsedOffline.map((machine) => (
+                <RemoteMachineMenuItem
+                  key={machine.id}
+                  machine={machine}
+                  inset
+                  onSelect={() => openMachine(machine.id)}
+                />
+              ))}
+              <DropdownMenuItem
+                data-slot="manage-computers-item"
+                className="text-text-muted pl-3 text-xs"
+                onSelect={openConnect}
+              >
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+                  <SlidersHorizontal className="size-3.5" />
+                </span>
+                <span className="min-w-0 flex-1 truncate">Manage computers…</span>
+              </DropdownMenuItem>
+            </>
+          )}
         </>
-      ) : (
-        !relay && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => go("/connect")}>
-              <Monitor />
-              <span className="min-w-0 flex-1 truncate">Your computers</span>
-            </DropdownMenuItem>
-          </>
-        )
       )}
     </>
+  );
+}
+
+function RemoteMachineMenuItem({
+  machine,
+  inset = false,
+  onSelect,
+}: {
+  machine: RemoteMachineWithStatus;
+  inset?: boolean;
+  onSelect: () => void;
+}) {
+  const isOffline = machine.online === false;
+  const lastSeen = isOffline ? machineLastSeenIso(machine) : null;
+  const offlineMeta = lastSeen ? formatTimeAgo(lastSeen) : "Offline";
+
+  return (
+    <DropdownMenuItem
+      className={cn(inset && "pl-3")}
+      onSelect={onSelect}
+      aria-label={spoken(
+        machine.name,
+        machine.online === true
+          ? "online"
+          : isOffline
+            ? lastSeen
+              ? `offline, last seen ${formatTimeAgo(lastSeen)}`
+              : "offline"
+            : undefined
+      )}
+    >
+      <span className="bg-muted text-text-secondary relative flex h-5 w-5 shrink-0 items-center justify-center rounded-md">
+        <Monitor className="size-3.5" />
+        {machine.online !== null && (
+          <span
+            data-slot="machine-status-dot"
+            data-online={machine.online ? "true" : "false"}
+            className={cn(
+              "ring-popover absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2",
+              machine.online ? "bg-success" : "bg-text-muted/40"
+            )}
+          />
+        )}
+      </span>
+      <span className={cn("min-w-0 flex-1 truncate", isOffline && "text-text-secondary")}>
+        {machine.name}
+      </span>
+      {isOffline && <span className="text-text-muted shrink-0 text-xs">{offlineMeta}</span>}
+    </DropdownMenuItem>
   );
 }

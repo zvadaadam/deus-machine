@@ -104,8 +104,10 @@ export function useWindowPlace({
   });
   const organizationRow = useCallback(
     (org: { ready: boolean }) =>
-      organizationRowState({ ready: org.ready, session, retrying, canSetUp }),
-    [session, retrying, canSetUp]
+      webCloudFallback
+        ? "ready"
+        : organizationRowState({ ready: org.ready, session, retrying, canSetUp }),
+    [webCloudFallback, session, retrying, canSetUp]
   );
   const rows = useMemo(
     () => placeRows({ organizations, withComputer: !webDirect, cloudRow, organizationRow }),
@@ -210,7 +212,9 @@ export function useWindowPlace({
         .with({ kind: "cloud" }, (cloud) =>
           match(cloud.state)
             .with("ready", () => {
-              if (webCloudFallback && organizations?.available !== true) {
+              if (webCloudFallback) {
+                useSidebarStore.getState().setPlace(cloud.place);
+                leaveBoard();
                 navigateWebPath("/");
                 return;
               }
@@ -223,13 +227,21 @@ export function useWindowPlace({
         )
         .with({ kind: "organization" }, (org) =>
           match(org.state)
-            .with("ready", () => switchTo(org.place))
+            .with("ready", () => {
+              if (webCloudFallback) {
+                useSidebarStore.getState().setPlace(org.place);
+                leaveBoard();
+                navigateWebPath("/");
+                return;
+              }
+              switchTo(org.place);
+            })
             .with("set-up", () => setUp(org.place.organizationId))
             .with("unavailable", "setting-up", () => undefined)
             .exhaustive()
         )
         .exhaustive(),
-    [switchTo, startSignIn, setUp, webCloudFallback, organizations?.available]
+    [switchTo, startSignIn, setUp, webCloudFallback]
   );
   const rowsRef = useRef(rows);
   useEffect(() => {

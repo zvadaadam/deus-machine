@@ -276,7 +276,8 @@ try {
     items.some(([lines]) => lines.includes(ORG_NAME)),
     "the cloud row names the org"
   );
-  assert.ok(items.some(([lines]) => lines.includes("Your computers")));
+  assert.ok(await menu.getByText("Computers", { exact: true }).isVisible());
+  assert.ok(await menu.getByText("Cloud", { exact: true }).isVisible());
   assert.ok(items.some(([lines]) => lines.includes("Settings")));
   assert.equal(await menu.getByText("Not signed in").count(), 0, "signed in to Deus Cloud");
   await settled();
