@@ -343,7 +343,7 @@ describe("buildChatTimeline", () => {
         turn_id: `turn-${id}`,
         role: "user",
         sent_at: "2026-08-14T10:00:10.000Z",
-        origin: { kind: "session", sessionId: "seat" },
+        origin: { kind: "session", sessionId: "bot-chat" },
       });
       return { ...row, parts: [{ ...row.parts![0]!, text }] } as Message;
     };

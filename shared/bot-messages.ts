@@ -32,7 +32,7 @@ export function composeAsk(
   ].join("\n");
 }
 
-/** The ask a seat's message carries; undefined for any other text. */
+/** The ask a message to a bot's chat carries; undefined for any other text. */
 export function readAsk(text: string): BotAsk | undefined {
   const lines = text.split("\n");
   const header = HEADER.exec(lines[0] ?? "");

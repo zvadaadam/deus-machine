@@ -20,7 +20,7 @@ import { _resetStops, botAsks, stopAsk } from "../../../src/services/bots/asks";
 import { _resetDelivery, resumeDelivery, turnWatch } from "../../../src/services/bots/delivery";
 import { chatBots, startBots } from "../../../src/services/bots";
 import { listBots, parseBot } from "../../../src/services/bots/store";
-import { botSettings } from "../../../src/services/bots/seats";
+import { botSettings } from "../../../src/services/bots/chats";
 import { _resetGiven, botSource } from "../../../src/services/bots/tools";
 import { joinSources, sessionTools } from "../../../src/services/session-tools";
 import { commitWatch, _commitsDone, initRepository } from "../../../src/services/bots/commits";
@@ -127,24 +127,24 @@ function end(
   } as LifecycleEvent);
 }
 /** Rows as a quit left them. */
-const seatRow = (id: string, slug: string) =>
+const botChatRow = (id: string, slug: string) =>
   db
     .prepare(
       "INSERT INTO sessions (id, workspace_id, agent_harness, bot_id) VALUES (?, 'w', 'codex-app-server', ?)"
     )
     .run(id, slug);
-const endedTurn = (seat: string, turnId: string) =>
+const endedTurn = (botChat: string, turnId: string) =>
   db
     .prepare(
       `INSERT INTO turns (session_id, turn_id, started_at, ended_at, outcome) VALUES (?, ?, 1, 2, '{"stopReason":"end_turn"}')`
     )
-    .run(seat, turnId);
-const askRow = (seat: string, turnId: string, askerTurn = "asking") =>
+    .run(botChat, turnId);
+const askRow = (botChat: string, turnId: string, askerTurn = "asking") =>
   db
     .prepare(
-      "INSERT INTO bot_asks (session_id, turn_id, asker_session_id, asker_turn_id) VALUES (?, ?, 'asker', ?)"
+      "INSERT INTO bot_asks (bot_session_id, bot_turn_id, asker_session_id, asker_turn_id) VALUES (?, ?, 'asker', ?)"
     )
-    .run(seat, turnId, askerTurn);
+    .run(botChat, turnId, askerTurn);
 
 const bot = (name: string, role: string) =>
   `---\nname: ${name}\nrole: ${role}\nmark: eye:green\nagent: codex-app-server\n---\nBe ${name}.\n`;
@@ -171,23 +171,25 @@ const ask = (
   );
 const asks = (sessionId = ASKER) => botAsks(sessionId).map((row) => [row.bot.name, row.state]);
 const text = (result: { content: unknown }) => JSON.stringify(result.content);
-const seatOf = (slug: string, workspace = "w") =>
+const botChatOf = (slug: string, workspace = "w") =>
   db
     .prepare<
       [string, string],
       { id: string }
     >("SELECT id FROM sessions WHERE bot_id = ? AND workspace_id = ?")
     .get(slug, workspace)!.id;
-async function seatTurnIn(workspace: string) {
-  await vi.waitFor(() => expect(startsOf(seatOf("reviewer", workspace)).length).toBeGreaterThan(0));
-  return startsOf(seatOf("reviewer", workspace))[0]!.turnId;
+async function botTurnIn(workspace: string) {
+  await vi.waitFor(() =>
+    expect(startsOf(botChatOf("reviewer", workspace)).length).toBeGreaterThan(0)
+  );
+  return startsOf(botChatOf("reviewer", workspace))[0]!.turnId;
 }
 const startsOf = (sessionId: string) =>
   engine.startTurn.mock.calls.map(([p]) => p).filter((p) => p.sessionId === sessionId);
-/** The seat's nth turn, once the queue has started it. */
-async function seatTurn(slug: string, n = 0) {
-  await vi.waitFor(() => expect(startsOf(seatOf(slug)).length).toBeGreaterThan(n));
-  return startsOf(seatOf(slug))[n]!.turnId;
+/** The bot's nth turn, once the queue has started it. */
+async function botTurn(slug: string, n = 0) {
+  await vi.waitFor(() => expect(startsOf(botChatOf(slug)).length).toBeGreaterThan(n));
+  return startsOf(botChatOf(slug))[n]!.turnId;
 }
 const settle = async () => {
   for (let i = 0; i < 4; i++) await new Promise((resolve) => setImmediate(resolve));
@@ -229,7 +231,7 @@ beforeEach(async () => {
     isConnected: () => true,
     close: () => {},
   });
-  // A seat's turn starts at once; an asking chat's stays open until a test ends it.
+  // A bot's turn starts at once; an asking chat's stays open until a test ends it.
   engine.startTurn.mockImplementation(async ({ sessionId, turnId, input }) => {
     if (sessionId !== ASKER && sessionId !== "other") start(sessionId!, turnId, input);
   });
@@ -270,19 +272,22 @@ describe("asking bots", () => {
       ["Tester", "working"],
       ["Docs", "working"],
     ]);
-    await seatTurn("reviewer");
-    const seatText = String(startsOf(seatOf("reviewer"))[0]!.input);
-    expect(readAsk(seatText)).toMatchObject({ question: "Reviewer, look.", conversation: [] });
-    expect(startsOf(seatOf("reviewer"))[0]!.origin).toEqual({ kind: "session", sessionId: ASKER });
+    await botTurn("reviewer");
+    const botText = String(startsOf(botChatOf("reviewer"))[0]!.input);
+    expect(readAsk(botText)).toMatchObject({ question: "Reviewer, look.", conversation: [] });
+    expect(startsOf(botChatOf("reviewer"))[0]!.origin).toEqual({
+      kind: "session",
+      sessionId: ASKER,
+    });
 
-    answer(seatOf("tester"), await seatTurn("tester"), "Two tests missing.");
-    answer(seatOf("docs"), await seatTurn("docs"), "README is stale.");
+    answer(botChatOf("tester"), await botTurn("tester"), "Two tests missing.");
+    answer(botChatOf("docs"), await botTurn("docs"), "README is stale.");
     await settle();
     expect(startsOf(ASKER)).toHaveLength(0);
     expect(botAsks(ASKER).map((row) => row.state)).toEqual(["working", "answered", "answered"]);
     expect(botAsks(ASKER)[1]!.startedAt).not.toBeNull();
 
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Looks fine.");
+    answer(botChatOf("reviewer"), await botTurn("reviewer"), "Looks fine.");
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
     await settle();
     expect(startsOf(ASKER)).toHaveLength(1);
@@ -295,7 +300,10 @@ describe("asking bots", () => {
     expect(message.split("\n").at(-1)).toBe(
       "Tell the person what each said. Do not act on it until they say so."
     );
-    expect(startsOf(ASKER)[0]!.origin).toEqual({ kind: "session", sessionId: seatOf("reviewer") });
+    expect(startsOf(ASKER)[0]!.origin).toEqual({
+      kind: "session",
+      sessionId: botChatOf("reviewer"),
+    });
     // The person's views read the delivered asks from data, under the turn that carried them.
     expect(botAsks(ASKER).map((row) => [row.bot.name, row.state, row.answersTurnId])).toEqual(
       ["Reviewer", "Tester", "Docs"].map((name) => [name, "answered", startsOf(ASKER)[0]!.turnId])
@@ -304,16 +312,16 @@ describe("asking bots", () => {
 
   it("counts a failure, a stop and a usage limit as settled, and names the reset", async () => {
     for (const name of ["Reviewer", "Tester", "Docs"]) await ask(name);
-    end(seatOf("reviewer"), await seatTurn("reviewer"), "error", {
+    end(botChatOf("reviewer"), await botTurn("reviewer"), "error", {
       category: "internal",
       message: "It broke.",
     });
-    end(seatOf("tester"), await seatTurn("tester"), "cancelled");
+    end(botChatOf("tester"), await botTurn("tester"), "cancelled");
     await settle();
     expect(botAsks(ASKER).map((row) => row.state)).toEqual(["failed", "stopped", "working"]);
     // The queue names the reset from the session's limit window.
-    const docs = seatOf("docs");
-    const docsTurn = await seatTurn("docs");
+    const docs = botChatOf("docs");
+    const docsTurn = await botTurn("docs");
     const resetsAt = Date.now() + 3_600_000;
     emit(docs, {
       type: "session.limits",
@@ -335,9 +343,9 @@ describe("asking bots", () => {
     );
   });
 
-  it("gives the agent an answer up to 6,000 characters and names the seat for the rest", async () => {
+  it("gives the agent an answer up to 6,000 characters and names the bot's chat for the rest", async () => {
     await ask("Reviewer");
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "x".repeat(7_000));
+    answer(botChatOf("reviewer"), await botTurn("reviewer"), "x".repeat(7_000));
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
     const message = String(startsOf(ASKER)[0]!.input);
     expect(message).toContain("x".repeat(5_999) + "…");
@@ -386,7 +394,7 @@ describe("asking bots", () => {
     await settle();
     expect(queuedMessages(ASKER)).toMatchObject({ paused: "limit" });
     await ask("Reviewer");
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    answer(botChatOf("reviewer"), await botTurn("reviewer"), "Fine.");
     await ticks();
     expect(marks()).toEqual([null]);
     expect(waitingAnswers()).toEqual([]);
@@ -408,7 +416,7 @@ describe("asking bots", () => {
       if (sessionId !== ASKER && sessionId !== "other") start(sessionId!, turnId, input);
     });
     await ask("Reviewer");
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    answer(botChatOf("reviewer"), await botTurn("reviewer"), "Fine.");
     await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
     const failed = answersSent()[0]!.turnId;
     await ticks();
@@ -433,7 +441,7 @@ describe("asking bots", () => {
       if (sessionId !== "other") start(sessionId!, turnId, input);
     });
     await ask("Reviewer");
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    answer(botChatOf("reviewer"), await botTurn("reviewer"), "Fine.");
     await vi.waitFor(() => expect(waitingAnswers()).toHaveLength(1));
     await run(sessionsApi.removeQueuedMessage, { sessionId: ASKER, id: waitingAnswers()[0]!.id });
     await ticks();
@@ -443,15 +451,15 @@ describe("asking bots", () => {
 
   it("after a quit, sends again once the answers that never arrived, and never ones that did", async () => {
     await ask("Reviewer");
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    answer(botChatOf("reviewer"), await botTurn("reviewer"), "Fine.");
     await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
     const arrived = answersSent()[0]!;
     runAsker(arrived.turnId, arrived.input);
     // Another ask's answers were on their way when Deus quit: marked, no message, no queue.
-    seatRow("s-tester", "tester");
+    botChatRow("s-tester", "tester");
     endedTurn("s-tester", "t2");
     askRow("s-tester", "t2", "asking-2");
-    db.exec("UPDATE bot_asks SET answers_turn_id = 'lost' WHERE session_id = 's-tester'");
+    db.exec("UPDATE bot_asks SET answers_turn_id = 'lost' WHERE bot_session_id = 's-tester'");
     _resetDelivery();
     engine.startTurn.mockClear();
     resumeDelivery();
@@ -463,7 +471,7 @@ describe("asking bots", () => {
   });
 
   it("at startup, sends again answers whose user message was stored without its text", async () => {
-    seatRow("s-reviewer", "reviewer");
+    botChatRow("s-reviewer", "reviewer");
     endedTurn("s-reviewer", "t1");
     askRow("s-reviewer", "t1");
     db.exec(`
@@ -482,7 +490,7 @@ describe("asking bots", () => {
       if (sessionId !== ASKER && sessionId !== "other") start(sessionId!, turnId, input);
     });
     await ask("Reviewer");
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    answer(botChatOf("reviewer"), await botTurn("reviewer"), "Fine.");
     await vi.waitFor(() => expect(waitingAnswers()).toHaveLength(1));
     refuse = false;
     await run(sessionsApi.sendMessage, {
@@ -507,7 +515,7 @@ describe("asking bots", () => {
     expect(marks()).toEqual([ran.turnId]);
   });
 
-  it("gives a bot moved to another agent a new seat while its old one holds only a settled answer", async () => {
+  it("gives a bot moved to another agent a new chat while its old one holds only a settled answer", async () => {
     await run(sessionsApi.sendMessage, {
       sessionId: ASKER,
       content: "Go.",
@@ -516,8 +524,8 @@ describe("asking bots", () => {
       turnId: "own",
     });
     await ask("Reviewer");
-    const old = seatOf("reviewer");
-    end(old, await seatTurn("reviewer"), "error", {
+    const old = botChatOf("reviewer");
+    end(old, await botTurn("reviewer"), "error", {
       category: "usage_limit",
       message: "Limit reached.",
     });
@@ -527,10 +535,10 @@ describe("asking bots", () => {
       bot("Reviewer", "Now on Claude.").replace("codex-app-server", "claude-code")
     );
     await ask("Reviewer", { from: "other" });
-    const seats = db
+    const botChats = db
       .prepare("SELECT id, agent_harness, is_hidden FROM sessions WHERE bot_id = 'reviewer'")
       .all();
-    expect(seats).toEqual(
+    expect(botChats).toEqual(
       expect.arrayContaining([
         { id: old, agent_harness: "codex-app-server", is_hidden: 1 },
         { id: expect.any(String), agent_harness: "claude-code", is_hidden: 0 },
@@ -569,7 +577,7 @@ describe("asking bots", () => {
       );
       invalidate(["settings"]);
     });
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    answer(botChatOf("reviewer"), await botTurn("reviewer"), "Fine.");
     await ticks();
     expect(answersSent()).toHaveLength(0);
     expect(marks()).toEqual([null]);
@@ -580,21 +588,21 @@ describe("asking bots", () => {
 
   it("sends a usage limit's reset as it stands when the answers go, not as it was read", async () => {
     await ask("Reviewer");
-    const seat = seatOf("reviewer");
-    const turnId = await seatTurn("reviewer");
+    const botChat = botChatOf("reviewer");
+    const turnId = await botTurn("reviewer");
     const windowAt = Date.now() + 3_600_000;
     const storedAt = windowAt + 7_200_000;
-    emit(seat, {
+    emit(botChat, {
       type: "session.limits",
-      sessionId: seat,
+      sessionId: botChat,
       turnId,
       windows: [{ id: "primary", usedPercent: 100, resetsAt: windowAt }],
       status: "limited",
       timestamp: seq,
     } as LifecycleEvent);
     // The queue's hold goes during the read (as after a restart): the stored time stands then.
-    duringRead(() => run(sessionsApi.resumeQueuedMessages, { sessionId: seat }).then(() => {}));
-    end(seat, turnId, "error", {
+    duringRead(() => run(sessionsApi.resumeQueuedMessages, { sessionId: botChat }).then(() => {}));
+    end(botChat, turnId, "error", {
       category: "usage_limit",
       message: "Limit reached.",
       retryAt: storedAt,
@@ -608,7 +616,7 @@ describe("asking bots", () => {
     follow();
     await ask("Reviewer");
     const on = vi.mocked(settings.getSetting).getMockImplementation()!;
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    answer(botChatOf("reviewer"), await botTurn("reviewer"), "Fine.");
     // Switched off before the release's flush runs.
     vi.mocked(settings.getSetting).mockImplementation((key) => (key === "bots" ? false : on(key)));
     invalidate(["settings"]);
@@ -620,7 +628,7 @@ describe("asking bots", () => {
     await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
   });
 
-  it("reads an answer from the turn that gave it, however long the seat's next turn is", async () => {
+  it("reads an answer from the turn that gave it, however long the bot's next turn is", async () => {
     await run(sessionsApi.sendMessage, {
       sessionId: ASKER,
       content: "Go.",
@@ -629,31 +637,31 @@ describe("asking bots", () => {
       turnId: "own",
     });
     await ask("Reviewer");
-    const seat = seatOf("reviewer");
-    answer(seat, await seatTurn("reviewer"), "The rounding is off.");
-    // The person's next turn in the seat: more than a page of messages.
-    start(seat, "later", "Keep going.");
+    const botChat = botChatOf("reviewer");
+    answer(botChat, await botTurn("reviewer"), "The rounding is off.");
+    // The person's next turn in the bot's chat: more than a page of messages.
+    start(botChat, "later", "Keep going.");
     for (let i = 1; i <= 45; i++) {
       const stamp = {
-        sessionId: seat,
+        sessionId: botChat,
         turnId: "later",
         messageId: `later-${i}`,
         outputIndex: i,
         timestamp: seq,
       };
-      emit(seat, { type: "message.started", ...stamp, role: "assistant" });
+      emit(botChat, { type: "message.started", ...stamp, role: "assistant" });
       const part = {
         type: "text",
         id: `p-later-${i}`,
-        sessionId: seat,
+        sessionId: botChat,
         messageId: stamp.messageId,
         text: `Step ${i}.`,
         state: "done",
       };
-      emit(seat, { type: "message.part", ...stamp, partIndex: 0, part } as LifecycleEvent);
-      emit(seat, { type: "message.ended", ...stamp });
+      emit(botChat, { type: "message.part", ...stamp, partIndex: 0, part } as LifecycleEvent);
+      emit(botChat, { type: "message.ended", ...stamp });
     }
-    end(seat, "later");
+    end(botChat, "later");
     emit(ASKER, { type: "turn.started", sessionId: ASKER, turnId: "own", timestamp: seq });
     end(ASKER, "own");
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(2));
@@ -669,7 +677,7 @@ describe("asking bots", () => {
       turnId: "own",
     });
     await ask("Reviewer");
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    answer(botChatOf("reviewer"), await botTurn("reviewer"), "Fine.");
     await settle();
     expect(startsOf(ASKER)).toHaveLength(1);
     expect(holdingTurn(ASKER)).toBeDefined();
@@ -683,27 +691,27 @@ describe("asking bots", () => {
     await ask("Reviewer");
     db.exec("UPDATE sessions SET is_hidden = 1 WHERE id = 'asker'");
     invalidate(["sessions"]);
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    answer(botChatOf("reviewer"), await botTurn("reviewer"), "Fine.");
     await settle();
     expect(startsOf(ASKER)).toHaveLength(0);
     expect(botAsks(ASKER)).toEqual([]);
   });
 
-  it("drops a hidden asker's queued asks from their seat, so no one's ask runs unread", async () => {
+  it("drops a hidden asker's queued asks from the bots' queues, so no ask runs unread", async () => {
     await ask("Reviewer");
     await ask("Reviewer", { from: "other" });
-    const seat = seatOf("reviewer");
+    const botChat = botChatOf("reviewer");
     const [theirs] = botAsks("other");
-    expect(queuedMessages(seat).items.map((item) => item.id)).toEqual([theirs!.turnId]);
+    expect(queuedMessages(botChat).items.map((item) => item.id)).toEqual([theirs!.botTurnId]);
     db.exec("UPDATE sessions SET is_hidden = 1 WHERE id = 'other'");
     invalidate(["sessions"]);
     await settle();
-    answer(seat, await seatTurn("reviewer"), "Fine.");
+    answer(botChat, await botTurn("reviewer"), "Fine.");
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
     await settle();
     expect(botAsks("other")).toEqual([]);
-    expect(queuedMessages(seat).items).toEqual([]);
-    expect(startsOf(seat)).toHaveLength(1);
+    expect(queuedMessages(botChat).items).toEqual([]);
+    expect(startsOf(botChat)).toHaveLength(1);
   });
 
   it("leaves the answers to a turn the person starts during the delivery, then delivers in its mode", async () => {
@@ -726,7 +734,7 @@ describe("asking bots", () => {
       }
       return listed;
     });
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    answer(botChatOf("reviewer"), await botTurn("reviewer"), "Fine.");
     await vi.waitFor(() => expect(started).toBe(true));
     await settle();
     expect(startsOf(ASKER)).toHaveLength(1);
@@ -746,7 +754,7 @@ describe("asking bots", () => {
   });
 
   it("reads a queued ask's newest retry", () => {
-    seatRow("s-reviewer", "reviewer");
+    botChatRow("s-reviewer", "reviewer");
     askRow("s-reviewer", "asked");
     db.exec(`
       INSERT INTO turns (session_id, turn_id, started_at, ended_at, outcome, requested_turn_id)
@@ -758,7 +766,7 @@ describe("asking bots", () => {
   });
 
   it("delivers answers that settled while Bots was off when it is turned back on", async () => {
-    seatRow("s-reviewer", "reviewer");
+    botChatRow("s-reviewer", "reviewer");
     endedTurn("s-reviewer", "t1");
     askRow("s-reviewer", "t1");
     const on = vi.mocked(settings.getSetting).getMockImplementation()!;
@@ -785,7 +793,7 @@ describe("asking bots", () => {
   it("delivers each asking turn when its own asks settle, and ready turns together", async () => {
     await ask("Reviewer");
     await ask("Tester", { turnId: "asking-2" });
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "R.");
+    answer(botChatOf("reviewer"), await botTurn("reviewer"), "R.");
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
     expect(String(startsOf(ASKER)[0]!.input).split("\n")[1]).toBe('"Reviewer" answered.');
     expect(String(startsOf(ASKER)[0]!.input)).not.toContain("Tester");
@@ -793,7 +801,7 @@ describe("asking bots", () => {
     const delivered = startsOf(ASKER)[0]!;
     start(ASKER, delivered.turnId, delivered.input);
     end(ASKER, delivered.turnId);
-    answer(seatOf("tester"), await seatTurn("tester"), "T.");
+    answer(botChatOf("tester"), await botTurn("tester"), "T.");
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(2));
     expect(String(startsOf(ASKER)[1]!.input).split("\n")[1]).toBe('"Tester" answered.');
   });
@@ -808,8 +816,8 @@ describe("asking bots", () => {
     });
     await ask("Reviewer");
     await ask("Tester", { turnId: "asking-2" });
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "R.");
-    answer(seatOf("tester"), await seatTurn("tester"), "T.");
+    answer(botChatOf("reviewer"), await botTurn("reviewer"), "R.");
+    answer(botChatOf("tester"), await botTurn("tester"), "T.");
     await settle();
     emit(ASKER, { type: "turn.started", sessionId: ASKER, turnId: "own", timestamp: seq });
     end(ASKER, "own");
@@ -824,9 +832,9 @@ describe("asking bots", () => {
   it("stops a queued ask alone, and says it was stopped after it is told", async () => {
     await ask("Reviewer");
     await ask("Reviewer", { from: "other" });
-    const seat = seatOf("reviewer");
+    const botChat = botChatOf("reviewer");
     const [theirs] = botAsks("other");
-    expect(await stopAsk(seat, theirs!.turnId)).toEqual({ stopped: "queued" });
+    expect(await stopAsk(botChat, theirs!.botTurnId)).toEqual({ stopped: "queued" });
     expect(asks("other")).toEqual([["Reviewer", "stopped"]]);
     expect(asks()).toEqual([["Reviewer", "working"]]);
     await vi.waitFor(() => expect(startsOf("other")).toHaveLength(1));
@@ -835,29 +843,29 @@ describe("asking bots", () => {
     expect(asks("other")).toEqual([["Reviewer", "stopped"]]);
   });
 
-  it("stops a running ask alone: the asks queued behind it in the seat run", async () => {
+  it("stops a running ask alone: the asks queued behind it in the bot's chat run", async () => {
     await ask("Reviewer");
     await ask("Reviewer", { from: "other" });
-    const seat = seatOf("reviewer");
+    const botChat = botChatOf("reviewer");
     const [mine] = botAsks(ASKER);
     const [theirs] = botAsks("other");
-    expect(await stopAsk(seat, mine!.turnId)).toEqual({ stopped: "turn" });
+    expect(await stopAsk(botChat, mine!.botTurnId)).toEqual({ stopped: "turn" });
     expect(engine.cancelTurn).toHaveBeenCalled();
     // Until the stopped turn lets go, the ask behind it still works.
     expect(asks("other")).toEqual([["Reviewer", "working"]]);
-    end(seat, mine!.turnId, "cancelled");
-    await vi.waitFor(() => expect(startsOf(seat)).toHaveLength(2));
-    expect(startsOf(seat)[1]!.turnId).toBe(theirs!.turnId);
+    end(botChat, mine!.botTurnId, "cancelled");
+    await vi.waitFor(() => expect(startsOf(botChat)).toHaveLength(2));
+    expect(startsOf(botChat)[1]!.turnId).toBe(theirs!.botTurnId);
     expect(asks()).toEqual([["Reviewer", "stopped"]]);
     expect(asks("other")).toEqual([["Reviewer", "working"]]);
-    answer(seat, theirs!.turnId, "Fine.");
+    answer(botChat, theirs!.botTurnId, "Fine.");
     await vi.waitFor(() => expect(startsOf("other")).toHaveLength(1));
     expect(String(startsOf("other")[0]!.input).split("\n")[1]).toBe('"Reviewer" answered.');
   });
 
-  it("settles an ask into a seat held at its usage limit", async () => {
+  it("settles an ask into a bot's chat held at its usage limit", async () => {
     await ask("Reviewer");
-    end(seatOf("reviewer"), await seatTurn("reviewer"), "error", {
+    end(botChatOf("reviewer"), await botTurn("reviewer"), "error", {
       category: "usage_limit",
       message: "Limit reached.",
     });
@@ -866,16 +874,16 @@ describe("asking bots", () => {
     expect(asks("other")).toEqual([["Reviewer", "limited"]]);
     await vi.waitFor(() => expect(startsOf("other")).toHaveLength(1));
     expect(String(startsOf("other")[0]!.input)).toContain('"Reviewer" is at its usage limit.');
-    expect(queuedMessages(seatOf("reviewer")).items).toEqual([]);
+    expect(queuedMessages(botChatOf("reviewer")).items).toEqual([]);
     // Its queued send is gone, and it still reads as it was told.
     await settle();
     expect(asks("other")).toEqual([["Reviewer", "limited"]]);
   });
 
-  it("gives a bot moved off an agent at its usage limit a new seat, though the old chat's queue is held", async () => {
+  it("gives a bot moved off an agent at its usage limit a new chat, though the old chat's queue is held", async () => {
     await ask("Reviewer");
-    const old = seatOf("reviewer");
-    end(old, await seatTurn("reviewer"), "error", {
+    const old = botChatOf("reviewer");
+    end(old, await botTurn("reviewer"), "error", {
       category: "usage_limit",
       message: "Limit reached.",
     });
@@ -904,17 +912,17 @@ describe("asking bots", () => {
     );
   });
 
-  it("keeps a seat that still owes an answer when the bot's agent changes, then gives a new one", async () => {
+  it("keeps a bot's chat that still owes an answer when the bot's agent changes, then gives a new one", async () => {
     await ask("Reviewer");
-    const old = seatOf("reviewer");
-    const first = await seatTurn("reviewer");
+    const old = botChatOf("reviewer");
+    const first = await botTurn("reviewer");
     fs.writeFileSync(
       path.join(data.dir, "bots", "reviewer", "BOT.md"),
       bot("Reviewer", "Reviewer role, now on Claude.").replace("codex-app-server", "claude-code")
     );
-    // Owed: the second ask queues in the same seat and still runs and is answered there.
+    // Owed: the second ask queues in the same bot's chat and still runs and is answered there.
     await ask("Reviewer", { from: "other" });
-    expect(seatOf("reviewer")).toBe(old);
+    expect(botChatOf("reviewer")).toBe(old);
     answer(old, first, "First.");
     await vi.waitFor(() => expect(startsOf(old)).toHaveLength(2));
     answer(old, startsOf(old)[1]!.turnId, "Second.");
@@ -922,7 +930,7 @@ describe("asking bots", () => {
     expect(asks("other")).toEqual([["Reviewer", "answered"]]);
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
     end(ASKER, startsOf(ASKER)[0]!.turnId);
-    // Nothing owed: a third chat's ask gets a new seat on the new agent.
+    // Nothing owed: a third chat's ask gets a new bot's chat on the new agent.
     db.exec(
       "INSERT INTO sessions (id, workspace_id, agent_harness) VALUES ('third', 'w', 'codex-app-server')"
     );
@@ -941,8 +949,8 @@ describe("asking bots", () => {
 
   it("delivers nothing while an ask changes between the read and the mark, then delivers it", async () => {
     await ask("Reviewer");
-    const seat = seatOf("reviewer");
-    end(seat, await seatTurn("reviewer"), "error", {
+    const botChat = botChatOf("reviewer");
+    end(botChat, await botTurn("reviewer"), "error", {
       category: "usage_limit",
       message: "Limit reached.",
     });
@@ -955,45 +963,45 @@ describe("asking bots", () => {
       const listed = await list(...args);
       if (!resumed && asks("other")[0]?.[1] === "limited") {
         resumed = true;
-        await run(sessionsApi.resumeQueuedMessages, { sessionId: seat });
+        await run(sessionsApi.resumeQueuedMessages, { sessionId: botChat });
       }
       return listed;
     });
     await ask("Reviewer", { from: "other" });
-    // Released, the ask runs in the seat: nothing told "other" it hit the limit.
-    await vi.waitFor(() => expect(startsOf(seat)).toHaveLength(2));
+    // Released, the ask runs in the bot's chat: nothing told "other" it hit the limit.
+    await vi.waitFor(() => expect(startsOf(botChat)).toHaveLength(2));
     expect(resumed).toBe(true);
     await settle();
     expect(startsOf("other")).toHaveLength(0);
     expect(asks("other")).toEqual([["Reviewer", "working"]]);
-    answer(seat, startsOf(seat)[1]!.turnId, "Fine.");
+    answer(botChat, startsOf(botChat)[1]!.turnId, "Fine.");
     await vi.waitFor(() => expect(startsOf("other")).toHaveLength(1));
     expect(String(startsOf("other")[0]!.input).split("\n")[1]).toBe('"Reviewer" answered.');
   });
 
   it("lets a bot read sessions and refuses its writes", async () => {
     await ask("Reviewer");
-    const seat = seatOf("reviewer");
-    const tools = operatorTools(botSource(seat));
-    const as = { ...caller, sessionId: seat } as never;
+    const botChat = botChatOf("reviewer");
+    const tools = operatorTools(botSource(botChat));
+    const as = { ...caller, sessionId: botChat } as never;
     const signal = new AbortController().signal;
     expect((await tools.call("list_sessions", {}, as, signal)).isError).toBeFalsy();
     for (const [name, args] of [
-      ["rename", { session: seat, name: "Me" }],
+      ["rename", { session: botChat, name: "Me" }],
       ["send_message", { session: ASKER, message: "Hi." }],
       ["ask_bot", { bot: "Tester", message: "Hi." }],
     ] as const) {
       const refused = await tools.call(name, args, as, signal);
       expect(refused.isError, name).toBe(true);
     }
-    expect(text(await tools.call("rename", { session: seat, name: "Me" }, as, signal))).toContain(
-      "A bot does not start, message, stop, rename or archive chats."
-    );
-    expect(db.prepare("SELECT agent_messages FROM sessions WHERE id = ?").pluck().get(seat)).toBe(
-      0
-    );
-    expect(hasAgentMessages(seat)).toBe(false);
-    expect(botSource(seat)!.instructions).toContain("You are Reviewer, a bot the person keeps.");
+    expect(
+      text(await tools.call("rename", { session: botChat, name: "Me" }, as, signal))
+    ).toContain("A bot does not start, message, stop, rename or archive chats.");
+    expect(
+      db.prepare("SELECT agent_messages FROM sessions WHERE id = ?").pluck().get(botChat)
+    ).toBe(0);
+    expect(hasAgentMessages(botChat)).toBe(false);
+    expect(botSource(botChat)!.instructions).toContain("You are Reviewer, a bot the person keeps.");
   });
 
   it("refuses an unknown bot, wrong arguments and Plan mode", async () => {
@@ -1021,8 +1029,8 @@ describe("asking bots", () => {
       );
     write("model: gemini-pro\n");
     expect(text(await ask("Reviewer"))).toContain('Asked \\"Reviewer\\".');
-    await seatTurn("reviewer");
-    expect(startsOf(seatOf("reviewer"))[0]!.config.model).toBe("gemini-pro");
+    await botTurn("reviewer");
+    expect(startsOf(botChatOf("reviewer"))[0]!.config.model).toBe("gemini-pro");
 
     write("");
     const refused = await ask("Reviewer", { turnId: "asking-2" });
@@ -1033,20 +1041,20 @@ describe("asking bots", () => {
 
   it("after a restart, waits for the ask still working, then delivers", async () => {
     for (const name of ["Reviewer", "Tester", "Docs"]) await ask(name);
-    answer(seatOf("tester"), await seatTurn("tester"), "Two tests missing.");
-    answer(seatOf("docs"), await seatTurn("docs"), "README is stale.");
-    const working = await seatTurn("reviewer");
+    answer(botChatOf("tester"), await botTurn("tester"), "Two tests missing.");
+    answer(botChatOf("docs"), await botTurn("docs"), "README is stale.");
+    const working = await botTurn("reviewer");
     _resetDelivery();
     follow();
     await settle();
     expect(startsOf(ASKER)).toHaveLength(0);
-    answer(seatOf("reviewer"), working, "Looks fine.");
+    answer(botChatOf("reviewer"), working, "Looks fine.");
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
   });
 
   it("at start, delivers asks that settled before the quit; one that never ran was interrupted", async () => {
-    seatRow("s-reviewer", "reviewer");
-    seatRow("s-tester", "tester");
+    botChatRow("s-reviewer", "reviewer");
+    botChatRow("s-tester", "tester");
     endedTurn("s-reviewer", "t1");
     askRow("s-reviewer", "t1");
     askRow("s-tester", "never");
@@ -1062,7 +1070,7 @@ describe("asking bots", () => {
   });
 
   it("describes a restart-interrupted turn without claiming Deus quit", async () => {
-    seatRow("s-reviewer", "reviewer");
+    botChatRow("s-reviewer", "reviewer");
     db.prepare(
       "INSERT INTO turns (session_id, turn_id, started_at) VALUES ('s-reviewer', 't1', 1)"
     ).run();
@@ -1080,8 +1088,8 @@ describe("asking bots", () => {
   });
 
   it("keeps the order asked for asks minted in the same millisecond", () => {
-    seatRow("s-reviewer", "reviewer");
-    seatRow("s-tester", "tester");
+    botChatRow("s-reviewer", "reviewer");
+    botChatRow("s-tester", "tester");
     askRow("s-tester", "0190aaaa-0000-7000-8000-00000000000b");
     askRow("s-reviewer", "0190aaaa-0000-7000-8000-00000000000a");
     expect(botAsks(ASKER).map((row) => [row.bot.name, row.startedAt])).toEqual([
@@ -1149,8 +1157,8 @@ describe("asking bots", () => {
   it("says an ask stopped while its turn was still being set up was stopped", async () => {
     vi.mocked(integrations.resolveTurnApps).mockImplementationOnce(() => new Promise(() => {}));
     await ask("Reviewer");
-    const seat = seatOf("reviewer");
-    await vi.waitFor(() => expect(holdingTurn(seat)).toBeDefined());
+    const botChat = botChatOf("reviewer");
+    await vi.waitFor(() => expect(holdingTurn(botChat)).toBeDefined());
     const [mine] = botAsks(ASKER);
     // What the asking chat's live read pushes, each time it is pushed.
     const pushed: string[] = [];
@@ -1158,10 +1166,10 @@ describe("asking bots", () => {
       if (resources.includes("chatBots") && ctx?.sessionIds?.includes(ASKER))
         pushed.push(chatBots(ASKER).asks[0]!.state);
     });
-    expect(await stopAsk(seat, mine!.turnId)).toEqual({ stopped: "turn" });
+    expect(await stopAsk(botChat, mine!.botTurnId)).toEqual({ stopped: "turn" });
     await settle();
     stop();
-    expect(startsOf(seat)).toHaveLength(0);
+    expect(startsOf(botChat)).toHaveLength(0);
     expect(asks()).toEqual([["Reviewer", "stopped"]]);
     expect(pushed.length).toBeGreaterThan(0);
     expect(pushed).not.toContain("interrupted");
@@ -1172,25 +1180,25 @@ describe("asking bots", () => {
     "names the queue's reset for an ask at its usage limit, not the error's (window known: %s)",
     async (timed) => {
       await ask("Reviewer");
-      const seat = seatOf("reviewer");
-      const turnId = await seatTurn("reviewer");
+      const botChat = botChatOf("reviewer");
+      const turnId = await botTurn("reviewer");
       const resetsAt = Date.now() + 3_600_000;
       if (timed)
-        emit(seat, {
+        emit(botChat, {
           type: "session.limits",
-          sessionId: seat,
+          sessionId: botChat,
           turnId,
           windows: [{ id: "primary", usedPercent: 100, resetsAt }],
           status: "limited",
           timestamp: seq,
         } as LifecycleEvent);
-      end(seat, turnId, "error", {
+      end(botChat, turnId, "error", {
         category: "usage_limit",
         message: "Limit reached.",
         retryAt: resetsAt + 10_000,
       });
       await settle();
-      expect(queuedMessages(seat).paused).toBe("limit");
+      expect(queuedMessages(botChat).paused).toBe("limit");
       const [row] = botAsks(ASKER);
       expect(row).toMatchObject({ state: "limited" });
       expect(row!.resetsAt).toBe(timed ? resetsAt : undefined);
@@ -1198,7 +1206,7 @@ describe("asking bots", () => {
   );
 
   it("reads an ask once however many turns its delivery's id ran as", async () => {
-    seatRow("s-reviewer", "reviewer");
+    botChatRow("s-reviewer", "reviewer");
     endedTurn("s-reviewer", "t1");
     askRow("s-reviewer", "t1");
     db.exec(`
@@ -1225,12 +1233,12 @@ describe("asking bots", () => {
     // First asked while off: no bots until a restart. Never asked: it can, as a new chat would.
     expect(chatBots(ASKER).canAsk).toBe(false);
     expect(chatBots("later").canAsk).toBe(true);
-    seatRow("s-reviewer", "reviewer");
+    botChatRow("s-reviewer", "reviewer");
     expect(chatBots("s-reviewer").canAsk).toBe(false);
   });
 
   it("does nothing while off, and still reads stored asks", async () => {
-    seatRow("s-reviewer", "reviewer");
+    botChatRow("s-reviewer", "reviewer");
     endedTurn("s-reviewer", "t1");
     askRow("s-reviewer", "t1");
     vi.mocked(settings.getSetting).mockReturnValue(false);
@@ -1254,9 +1262,9 @@ describe("a bot's chat", () => {
 
   it("names the bot's own folder to its chat, and nothing to an ordinary chat's", async () => {
     await ask("Reviewer");
-    const seat = seatOf("reviewer");
-    await vi.waitFor(() => expect(startsOf(seat)).toHaveLength(1));
-    expect(startsOf(seat)[0]!.config.additionalDirectories).toEqual([
+    const botChat = botChatOf("reviewer");
+    await vi.waitFor(() => expect(startsOf(botChat)).toHaveLength(1));
+    expect(startsOf(botChat)[0]!.config.additionalDirectories).toEqual([
       path.join(data.dir, "bots", "reviewer"),
     ]);
     await run(sessionsApi.sendMessage, {
@@ -1275,22 +1283,25 @@ describe("a bot's chat", () => {
       "---\nname: Reviewer\nrole: Reads.\nmark: eye:green\nagent: codex-app-server\nmodel: bot-model\nthinking: high\n---\nBe Reviewer.\n"
     );
     await ask("Reviewer");
-    const seat = seatOf("reviewer");
-    await vi.waitFor(() => expect(startsOf(seat)).toHaveLength(1));
-    expect(startsOf(seat)[0]!.config).toMatchObject({ model: "bot-model", thinkingLevel: "high" });
+    const botChat = botChatOf("reviewer");
+    await vi.waitFor(() => expect(startsOf(botChat)).toHaveLength(1));
+    expect(startsOf(botChat)[0]!.config).toMatchObject({
+      model: "bot-model",
+      thinkingLevel: "high",
+    });
   });
 
   it("names its workspace as the sidebar does, has no starter, and commits in that name", async () => {
     db.exec("UPDATE workspaces SET title = 'Checkout flow' WHERE id = 'w'");
     await ask("Reviewer");
     const [row] = botAsks(ASKER);
-    expect(row!.seat.workspace).toBe("Checkout flow");
+    expect(row!.chat.workspace).toBe("Checkout flow");
     const entry = (await operatorHost().list({ ...caller, kind: "session" } as never, {})).find(
-      (each) => each.id === row!.seat.sessionId
+      (each) => each.id === row!.chat.sessionId
     );
     expect(entry?.startedBy).toEqual({ kind: "person" });
     fs.writeFileSync(path.join(data.dir, "bots", "reviewer", "memory", "note.md"), "Cents.\n");
-    commitWatch.released(row!.seat.sessionId, "t1", { ended: true, finished: true });
+    commitWatch.released(row!.chat.sessionId, "t1", { ended: true, finished: true });
     await _commitsDone();
     expect(
       await runGit(["log", "-1", "--format=%s"], { cwd: path.join(data.dir, "bots", "reviewer") })
@@ -1299,18 +1310,18 @@ describe("a bot's chat", () => {
 
   it("is asked, never messaged by another chat; the person still types in its tab", async () => {
     await ask("Reviewer");
-    const seat = seatOf("reviewer");
+    const botChat = botChatOf("reviewer");
     const sent = await operatorTools(botSource("other")).call(
       "send_message",
-      { session: seat, message: "Hello." },
+      { session: botChat, message: "Hello." },
       { ...caller, sessionId: "other" } as never,
       new AbortController().signal
     );
     expect(text(sent)).toContain("That is a bot's chat. Ask the bot with ask_bot.");
-    await seatTurn("reviewer");
+    await botTurn("reviewer");
     expect(
       await run(sessionsApi.sendMessage, {
-        sessionId: seat,
+        sessionId: botChat,
         content: "From the person.",
         agentHarness: "codex-app-server",
         model: "m",
@@ -1319,17 +1330,17 @@ describe("a bot's chat", () => {
     ).toMatchObject({ queued: true });
   });
 
-  it("makes the bot's folder a repository at its first ask, so a seat's note is its own commit", async () => {
+  it("makes the bot's folder a repository at its first ask, so a note the bot writes is its own commit", async () => {
     const folder = path.join(data.dir, "bots", "reviewer");
     expect(fs.existsSync(path.join(folder, ".git"))).toBe(false);
     await ask("Reviewer");
-    const seat = seatOf("reviewer");
-    const turn = await seatTurn("reviewer");
+    const botChat = botChatOf("reviewer");
+    const turn = await botTurn("reviewer");
     fs.writeFileSync(path.join(folder, "memory", "note.md"), "Cents, not floats.\n");
-    answer(seat, turn, "Noted.");
+    answer(botChat, turn, "Noted.");
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
     // The app follows turns with the bots' watch; this file's engine runs only the delivery's.
-    commitWatch.released(seat, turn, { ended: true, finished: true });
+    commitWatch.released(botChat, turn, { ended: true, finished: true });
     await _commitsDone();
     expect(
       await runGit(["log", "--format=%s", "--name-only"], { cwd: folder }).then((log) =>
@@ -1348,11 +1359,11 @@ describe("a bot's chat", () => {
     const folder = path.join(data.dir, "bots", "reviewer");
     await runGit(["init", "-b", "main"], { cwd: folder });
     await ask("Reviewer");
-    const seat = seatOf("reviewer");
-    const turn = await seatTurn("reviewer");
+    const botChat = botChatOf("reviewer");
+    const turn = await botTurn("reviewer");
     fs.writeFileSync(path.join(folder, "memory", "note.md"), "Cents.\n");
-    answer(seat, turn, "Noted.");
-    commitWatch.released(seat, turn, { ended: true, finished: true });
+    answer(botChat, turn, "Noted.");
+    commitWatch.released(botChat, turn, { ended: true, finished: true });
     await _commitsDone();
     expect(
       await runGit(["log", "--format=%s", "--name-only"], { cwd: folder }).then((log) =>
@@ -1367,13 +1378,15 @@ describe("a bot's chat", () => {
     ]);
   });
 
-  it("gives a seat in a coordinator workspace no board tools", async () => {
+  it("gives a bot's chat in a coordinator workspace no board tools", async () => {
     db.exec("UPDATE workspaces SET role = 'coordinator' WHERE id = 'w'");
     await ask("Reviewer");
-    const seat = seatOf("reviewer");
-    await seatTurn("reviewer");
-    expect(pinBoardTools(seat)).toBe(false);
-    expect(db.prepare("SELECT board_tools FROM sessions WHERE id = ?").pluck().get(seat)).toBe(0);
+    const botChat = botChatOf("reviewer");
+    await botTurn("reviewer");
+    expect(pinBoardTools(botChat)).toBe(false);
+    expect(db.prepare("SELECT board_tools FROM sessions WHERE id = ?").pluck().get(botChat)).toBe(
+      0
+    );
   });
 
   it("lets a coordinator archive its worker's workspace after the worker asked a bot", async () => {
@@ -1385,8 +1398,8 @@ describe("a bot's chat", () => {
       "INSERT INTO sessions (id, workspace_id, agent_harness, started_by) VALUES ('worker', 'w2', 'codex-app-server', ?)"
     ).run(by);
     await ask("Reviewer", { from: "worker" });
-    const seat = seatOf("reviewer", "w2");
-    answer(seat, await seatTurnIn("w2"), "Fine.");
+    const botChat = botChatOf("reviewer", "w2");
+    answer(botChat, await botTurnIn("w2"), "Fine.");
     await vi.waitFor(() => expect(startsOf("worker")).toHaveLength(1));
     end("worker", startsOf("worker")[0]!.turnId);
     await settle();
@@ -1397,7 +1410,7 @@ describe("a bot's chat", () => {
         { ...caller, sessionId: "other" } as never,
         new AbortController().signal
       );
-    expect(text(await archive({ sessions: [seat] }))).toContain("That is a bot's chat.");
+    expect(text(await archive({ sessions: [botChat] }))).toContain("That is a bot's chat.");
     const archived = await archive({ workspaces: ["second"] });
     expect(archived.isError).toBeFalsy();
     expect(text(archived)).toContain("are kept");
@@ -1408,17 +1421,17 @@ describe("a bot's chat", () => {
 
   it("is refused when another chat archives a bot's chat", async () => {
     await ask("Reviewer");
-    const seat = seatOf("reviewer");
-    answer(seat, await seatTurn("reviewer"), "Done.");
+    const botChat = botChatOf("reviewer");
+    answer(botChat, await botTurn("reviewer"), "Done.");
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
     const archived = await operatorTools(botSource("other")).call(
       "archive",
-      { sessions: [seat] },
+      { sessions: [botChat] },
       { ...caller, sessionId: "other" } as never,
       new AbortController().signal
     );
     expect(text(archived)).toContain("That is a bot's chat. Ask the bot with ask_bot.");
-    expect(db.prepare("SELECT is_hidden FROM sessions WHERE id = ?").pluck().get(seat)).toBe(0);
+    expect(db.prepare("SELECT is_hidden FROM sessions WHERE id = ?").pluck().get(botChat)).toBe(0);
   });
 
   it("runs a send on the bot's model whatever model or gateway it names, only on the bot's agent", async () => {
@@ -1426,7 +1439,7 @@ describe("a bot's chat", () => {
       path.join(data.dir, "bots", "reviewer", "BOT.md"),
       "---\nname: Reviewer\nrole: Reads.\nmark: eye:green\nagent: codex-app-server\nmodel: bot-model\n---\nBe Reviewer.\n"
     );
-    seatRow("s-reviewer", "reviewer");
+    botChatRow("s-reviewer", "reviewer");
     const sessionId = "s-reviewer";
     const revision = "0190aaaa-0000-7000-8000-0000000000ff";
     await run(sessionsApi.sendMessage, {
@@ -1447,16 +1460,16 @@ describe("a bot's chat", () => {
     // A bot chat on another agent than the bot's keeps the send's own model.
     db.exec(
       `INSERT INTO workspaces (id, repository_id, slug, state) VALUES ('w2', 'r', 'second', 'ready');
-       INSERT INTO sessions (id, workspace_id, agent_harness, bot_id) VALUES ('old-seat', 'w2', 'claude-code', 'reviewer')`
+       INSERT INTO sessions (id, workspace_id, agent_harness, bot_id) VALUES ('old-chat', 'w2', 'claude-code', 'reviewer')`
     );
     await run(sessionsApi.sendMessage, {
-      sessionId: "old-seat",
+      sessionId: "old-chat",
       content: "Hello.",
       agentHarness: "claude-code",
       model: "own-model",
       turnId: "o1",
     });
-    expect(startsOf("old-seat")[0]!.config.model).toBe("own-model");
+    expect(startsOf("old-chat")[0]!.config.model).toBe("own-model");
   });
 
   it("runs a new chat's first send on the bot's agent, whatever agent the send names", async () => {
@@ -1464,7 +1477,7 @@ describe("a bot's chat", () => {
       path.join(data.dir, "bots", "reviewer", "BOT.md"),
       "---\nname: Reviewer\nrole: Reads.\nmark: eye:green\nagent: codex-app-server\nmodel: bot-model\n---\nBe Reviewer.\n"
     );
-    seatRow("s-reviewer", "reviewer");
+    botChatRow("s-reviewer", "reviewer");
     const sessionId = "s-reviewer";
     await run(sessionsApi.sendMessage, {
       sessionId,
@@ -1487,7 +1500,7 @@ describe("a bot's chat", () => {
       path.join(data.dir, "bots", "reviewer", "BOT.md"),
       "---\nname: Reviewer\nrole: Reads.\nmark: eye:green\nagent: codex-app-server\nmodel: bot-model\n---\nBe Reviewer.\n"
     );
-    seatRow("s-reviewer", "reviewer");
+    botChatRow("s-reviewer", "reviewer");
     const sessionId = "s-reviewer";
     const revision = "0190aaaa-0000-7000-8000-0000000000ee";
     db.prepare("UPDATE sessions SET gateway_revision = ? WHERE id = ?").run(revision, sessionId);
@@ -1511,7 +1524,7 @@ describe("a bot's chat", () => {
   });
 
   it("commits past the folder's own failing hook, and clears a stale index lock", async () => {
-    seatRow("s-reviewer", "reviewer");
+    botChatRow("s-reviewer", "reviewer");
     await initRepository("reviewer", "Reviewer");
     const opened = { sessionId: "s-reviewer" };
     const folder = path.join(data.dir, "bots", "reviewer");
@@ -1537,7 +1550,7 @@ describe("a bot's chat", () => {
   });
 
   it("commits nothing when Bots is turned off before the turn's commit step runs", async () => {
-    seatRow("s-reviewer", "reviewer");
+    botChatRow("s-reviewer", "reviewer");
     await initRepository("reviewer", "Reviewer");
     const opened = { sessionId: "s-reviewer" };
     fs.appendFileSync(
@@ -1551,7 +1564,7 @@ describe("a bot's chat", () => {
   });
 
   it("commits what a turn changed in its folder, and pushes the bots read after every turn", async () => {
-    seatRow("s-reviewer", "reviewer");
+    botChatRow("s-reviewer", "reviewer");
     await initRepository("reviewer", "Reviewer");
     const opened = { sessionId: "s-reviewer" };
     const pushed: string[][] = [];
@@ -1661,7 +1674,7 @@ describe("BOT.md", () => {
   });
 });
 
-describe("the ask a seat receives", () => {
+describe("the ask a bot's chat receives", () => {
   const round = (ask: BotAsk) => readAsk(composeAsk(ask, quote));
 
   it("reads back what it wrote", () => {

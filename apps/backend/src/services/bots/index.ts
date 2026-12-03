@@ -10,7 +10,7 @@ import { botsEnabled, writeExamples } from "./store";
 
 export { stopAsk } from "./asks";
 export { botsEnabled, listedBots } from "./store";
-export { botDirectories, botSettings } from "./seats";
+export { botDirectories, botSettings } from "./chats";
 export { botSource } from "./tools";
 
 /** What a chat's views read of bots: whether it can ask them, and its asks. */

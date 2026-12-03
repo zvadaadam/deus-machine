@@ -26,7 +26,7 @@ const AS_DEUS = [
 const STALE_LOCK_MS = 60_000;
 
 /**
- * The bot's folder as a git repository on `main`, with its notebook, once: before its first ask
+ * The bot's folder as a git repository on `main`, with its notes, once: before its first ask
  * runs, so every change a chat makes is its own commit. In the bot's commit order.
  */
 export function initRepository(slug: string, name: string) {

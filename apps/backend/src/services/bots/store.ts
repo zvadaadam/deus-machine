@@ -22,7 +22,7 @@ export const botsEnabled = () => getSetting("bots") === true;
 
 /** Where the bots live: beside the database. */
 const botsFolder = () => path.join(path.dirname(canonicalDatabaseFile()), "bots");
-/** A bot's own folder, and its notebook in it. */
+/** A bot's own folder, and its notes in it. */
 export const botFolder = (slug: string) => path.join(botsFolder(), slug);
 export const memoryFolder = (slug: string) => path.join(botFolder(slug), "memory");
 const NAME_LIMIT = 40;

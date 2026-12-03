@@ -58,7 +58,7 @@ export function botAgentLabel(
   return [harness && HARNESSES[harness].label, model].filter(Boolean).join(" · ");
 }
 
-/** Where one ask stands, derived from its seat's turn and queue. */
+/** Where one ask stands, derived from its bot's turn and queue. */
 export type BotAskState =
   | "working"
   | "waiting"

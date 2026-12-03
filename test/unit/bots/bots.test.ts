@@ -62,8 +62,8 @@ it("says who answered, one wording per state", () => {
 });
 
 it("groups a chat's asks by the turn that asked or carried them", () => {
-  const ask = (turnId: string, askerTurnId: string, answersTurnId: string | null) =>
-    ({ turnId, askerTurnId, answersTurnId }) as BotAskRow;
+  const ask = (botTurnId: string, askerTurnId: string, answersTurnId: string | null) =>
+    ({ botTurnId, askerTurnId, answersTurnId }) as BotAskRow;
   const asks = [ask("a", "t1", "x"), ask("b", "t1", null), ask("c", "t2", "x")];
   expect(asksBy(undefined, "askerTurnId")).toBeUndefined();
   expect(asksBy(asks, "askerTurnId")).toEqual(
@@ -87,7 +87,7 @@ it("never opens a bot's chat as a tab by itself", () => {
     }) as never;
   const opened = reconcileLive(
     { tabs: [createPendingTab()], closed: [] },
-    [chat("mine", null), chat("seat", "reviewer")],
+    [chat("mine", null), chat("bot-chat", "reviewer")],
     new Set()
   );
   expect(opened.tabs.map((tab) => ("sessionId" in tab ? tab.sessionId : tab.kind))).toEqual([

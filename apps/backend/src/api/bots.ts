@@ -6,5 +6,5 @@ import { handle } from "./registry";
 export default [
   handle(api.bots, listedBots),
   handle(api.chatBots, ({ sessionId }) => chatBots(sessionId)),
-  handle(api.stopAsk, ({ seatSessionId, turnId }) => stopAsk(seatSessionId, turnId)),
+  handle(api.stopAsk, ({ botSessionId, botTurnId }) => stopAsk(botSessionId, botTurnId)),
 ];

@@ -8,15 +8,15 @@ import { live, out, write } from "./op";
 export interface BotAskRow {
   bot: Pick<Bot, "slug" | "name" | "mark">;
   /** The bot's chat that answers it, and the workspace it is in. */
-  seat: { sessionId: string; workspaceId: string; workspace: string };
-  /** The seat's turn that answers it. */
-  turnId: string;
+  chat: { sessionId: string; workspaceId: string; workspace: string };
+  /** The bot's turn that answers it. */
+  botTurnId: string;
   /** The asking chat's turn that asked. */
   askerTurnId: string;
   /** The asking chat's turn that carried the answers to its agent; null until delivered. */
   answersTurnId: string | null;
   state: BotAskState;
-  /** When the seat started on it; null while it still waits in the seat's queue. */
+  /** When the bot's chat started on it; null while it still waits in the bot's queue. */
   startedAt: number | null;
   /** A usage limit's reset, when it was reported. */
   resetsAt?: number;
@@ -32,9 +32,9 @@ export const chatBots = live({
   output: out<{ canAsk: boolean; asks: BotAskRow[] }>(),
 });
 
-/** Stop one ask: its turn if the seat is running it, else its queued row; never another ask. */
+/** Stop one ask: its turn if the bot's chat is running it, else its queued row; never another ask. */
 export const stopAsk = write({
   name: "stopAsk",
-  input: z.object({ seatSessionId: z.string().min(1), turnId: z.string().min(1) }),
+  input: z.object({ botSessionId: z.string().min(1), botTurnId: z.string().min(1) }),
   output: out<{ stopped: "turn" | "queued" | null }>(),
 });

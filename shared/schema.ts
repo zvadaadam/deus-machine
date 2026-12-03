@@ -141,23 +141,23 @@ export const SCHEMA_SQL = `
     started_by TEXT,
     -- Its number in its workspace, from 1, in the order chats were made; never reused (trigger).
     chat INTEGER,
-    -- The bot whose seat this chat is (its folder's slug); NULL for an ordinary chat.
+    -- The bot whose chat this is (its folder's slug); NULL for an ordinary chat.
     bot_id TEXT,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
-  -- A chat's turn asked a bot: the seat's turn that answers, and the asking chat's turn that
+  -- A chat's turn asked a bot: the bot's turn that answers, and the asking chat's turn that
   -- carried the answers to its agent. A turn asks a bot once.
   CREATE TABLE IF NOT EXISTS bot_asks (
-    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    turn_id TEXT NOT NULL,
+    bot_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    bot_turn_id TEXT NOT NULL,
     asker_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     asker_turn_id TEXT NOT NULL,
     answers_turn_id TEXT,
     -- Why an ask that never ran ended: written by whoever removes its queued send.
     skipped TEXT CHECK (skipped IN ('stopped', 'limited', 'failed')),
-    PRIMARY KEY (session_id, turn_id),
-    UNIQUE (asker_session_id, asker_turn_id, session_id)
+    PRIMARY KEY (bot_session_id, bot_turn_id),
+    UNIQUE (asker_session_id, asker_turn_id, bot_session_id)
   );
 
   -- A board belongs to its workspace. Its UUID7 carries its creation time.
@@ -438,9 +438,9 @@ export const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_workspaces_state ON workspaces(state);
   CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id ON sessions(workspace_id);
   CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
-  -- One open seat per bot per workspace.
+  -- One open chat per bot per workspace.
   CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_bot ON sessions(bot_id, workspace_id) WHERE bot_id IS NOT NULL AND is_hidden = 0;
-  CREATE INDEX IF NOT EXISTS idx_bot_asks_pending ON bot_asks(session_id) WHERE answers_turn_id IS NULL;
+  CREATE INDEX IF NOT EXISTS idx_bot_asks_pending ON bot_asks(bot_session_id) WHERE answers_turn_id IS NULL;
   CREATE INDEX IF NOT EXISTS idx_messages_seq ON messages(session_id, seq DESC);
   CREATE INDEX IF NOT EXISTS idx_messages_sent_at ON messages(session_id, sent_at);
   CREATE INDEX IF NOT EXISTS idx_messages_session_role ON messages(session_id, role, id DESC);

@@ -1,4 +1,4 @@
-// A bot's chat in a workspace (its seat), beside the chats that ask it: where bots work at all (a
+// A bot's chat in a workspace, beside the chats that ask it: where bots work at all (a
 // visible chat of a ready local workspace), and what their turns run on.
 import type Database from "better-sqlite3";
 import { runsAsBot } from "@shared/bots";
@@ -10,7 +10,7 @@ import { queuedMessages } from "../agent/queue";
 import { getDatabase } from "../../lib/database";
 import { botFolder, botsEnabled, listBots, type BotDefinition } from "./store";
 
-/** A visible chat of a ready local workspace, with its workspace and the bot whose seat it is (if any). */
+/** A visible chat of a ready local workspace, with its workspace and the bot whose chat it is (if any). */
 export const activeLocalChat = (sessionId: string, db = getDatabase()) =>
   db
     .prepare<[string], { workspace_id: string; bot_id: string | null }>(

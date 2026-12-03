@@ -391,7 +391,7 @@ export function queueView(caller: Who, sessionId: string) {
 
 /**
  * Every write a session tool makes is checked here, just before it happens: an assistant's
- * access is read again, and a bot's seat only reads (it answers its asker; it never operates chats).
+ * access is read again, and a bot's chat only reads (it answers its asker; it never operates chats).
  */
 function mayWrite(caller: Who) {
   assertMayWrite(appCaller(caller));

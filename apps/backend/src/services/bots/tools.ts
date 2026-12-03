@@ -7,7 +7,7 @@ import { tool } from "@shared/host-tool";
 import { runTool } from "../assistants/operator";
 import { askBot } from "./asks";
 import { watchAsks } from "./delivery";
-import { activeLocalChat } from "./seats";
+import { activeLocalChat } from "./chats";
 import { getDatabase } from "../../lib/database";
 import { botFolder, botsEnabled, listBots, type BotDefinition } from "./store";
 
@@ -17,7 +17,7 @@ const ASK_RULES = [
   "When Deus brings their answers, tell the person what each bot said, by name, including what you disagree with or would rather not hear. Do not act on it until the person says so.",
 ].join("\n");
 
-const SEAT_RULES = (bot: BotDefinition) => [
+const BOT_RULES = (bot: BotDefinition) => [
   "You work in the workspace you were asked into, beside the chat that asked you.",
   `Your own folder is ${botFolder(bot.slug)}. BOT.md there is who you are: the lines between the --- markers are the person's, never change them; the text under them is your brief. memory/ there holds your notes. Read your notes before you start. To people, say "my brief" and "my notes", never their paths.`,
   "Add a short note only when you learn something you will need again.",
@@ -89,7 +89,7 @@ function botChatSource(sessionId: string): HostToolSource | undefined {
   return {
     name: "bots",
     tools: [],
-    instructions: instructions(bot, SEAT_RULES(bot)),
+    instructions: instructions(bot, BOT_RULES(bot)),
     call: noTool,
   };
 }

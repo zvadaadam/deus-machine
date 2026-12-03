@@ -7,7 +7,7 @@ interface BaseChatTab {
   agentHarness: string;
   hasStarted: boolean;
   initialModel?: string;
-  /** The bot whose seat this chat is (Experimental: Bots). */
+  /** The bot whose chat this is (Experimental: Bots). */
   botId?: string | null;
 }
 

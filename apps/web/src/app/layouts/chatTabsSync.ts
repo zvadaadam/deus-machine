@@ -19,7 +19,7 @@ import { isSessionChatTab } from "@/features/session/ui/tabs";
 import type { ChatTabSequenceEntry } from "@/features/workspace/store/workspaceLayoutStore";
 
 /** A bot's chat in a workspace never opens a tab by itself: the asking chat's tray and Reopen reach it. */
-const isSeat = (session: Session) => !!session.bot_id;
+const isBotChat = (session: Session) => !!session.bot_id;
 
 export type ChatTabSequenceMap = Record<string, ChatTabSequenceEntry>;
 
@@ -235,7 +235,7 @@ export function reconcileLive(
 ): TabsAndClosed {
   const live = new Map(sessions.map((s) => [s.id, s]));
   const gone = new Set([...seen].filter((id) => !live.has(id)));
-  const arrived = sessions.filter((s) => !seen.has(s.id) && !isSeat(s));
+  const arrived = sessions.filter((s) => !seen.has(s.id) && !isBotChat(s));
 
   const closed = current.closed.some((c) => gone.has(c.sessionId))
     ? current.closed.filter((c) => !gone.has(c.sessionId))
@@ -293,5 +293,5 @@ export function arrivedWhileAway(
 ): Session[] {
   if (known.length === 0) return [];
   const knew = new Set(known);
-  return sessions.filter((s) => !openIds.has(s.id) && !knew.has(s.id) && !isSeat(s));
+  return sessions.filter((s) => !openIds.has(s.id) && !knew.has(s.id) && !isBotChat(s));
 }

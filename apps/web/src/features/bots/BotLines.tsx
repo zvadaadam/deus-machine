@@ -11,13 +11,13 @@ import { cn } from "@/shared/lib/utils";
 import { useBots } from "./api";
 import { BotTile } from "./BotTile";
 
-type Seat = BotAskRow["seat"];
+type BotChat = BotAskRow["chat"];
 
 interface Chip {
   key: string;
   name: string;
   mark: string;
-  seat?: Seat;
+  chat?: BotChat;
 }
 
 /** A bot's chip, "Sent from"'s pill with a square tile; it opens the bot's chat where it is, once it has one. */
@@ -26,8 +26,8 @@ function BotChip({ chip }: { chip: Chip }) {
     <button
       type="button"
       title={`Open ${chip.name}`}
-      disabled={!chip.seat}
-      onClick={() => chip.seat && openChat(chip.seat.workspaceId, chip.seat.sessionId)}
+      disabled={!chip.chat}
+      onClick={() => chip.chat && openChat(chip.chat.workspaceId, chip.chat.sessionId)}
       className={cn(chipClass, "inline-flex items-center gap-1 disabled:cursor-default")}
     >
       <BotTile mark={chip.mark} className="size-4" />
@@ -69,18 +69,18 @@ export function AskLine({
   lead?: ReactNode;
 }) {
   const bots = useBots();
-  const seated = asks.map((ask) => ({ ...ask.bot, seat: ask.seat }));
+  const asked = asks.map((ask) => ({ ...ask.bot, chat: ask.chat }));
   const chips = new Map<string, Chip>();
   for (const part of parts) {
     const input = toolCardInput(part);
     if (typeof input.bot !== "string") continue;
-    const bot = findBot(seated, input.bot) ?? findBot(bots, input.bot);
+    const bot = findBot(asked, input.bot) ?? findBot(bots, input.bot);
     const key = bot?.slug ?? input.bot;
     chips.set(key, {
       key,
       name: bot?.name ?? input.bot,
       mark: bot?.mark ?? DEFAULT_MARK,
-      seat: bot && "seat" in bot ? bot.seat : undefined,
+      chat: bot && "chat" in bot ? bot.chat : undefined,
     });
   }
   return <BotLine lead={lead} words={lead ? undefined : "Asked"} chips={[...chips.values()]} />;
@@ -96,11 +96,11 @@ export function BotAnswersRow({
   const words = asks?.length
     ? whoAnswered(asks.map(({ bot, state }) => ({ name: bot.name, state })))
     : undefined;
-  const chips = (asks ?? []).map(({ bot, seat, turnId }) => ({
-    key: turnId,
+  const chips = (asks ?? []).map(({ bot, chat, botTurnId }) => ({
+    key: botTurnId,
     name: bot.name,
     mark: bot.mark,
-    seat,
+    chat,
   }));
   return <BotLine words={words} chips={chips} />;
 }

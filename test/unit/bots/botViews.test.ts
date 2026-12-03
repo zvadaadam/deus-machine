@@ -58,8 +58,8 @@ it("reads the bots again when the window comes back: BOT.md is edited in another
 it("shows no tray of asks once Bots is off, though their read is cached", () => {
   const ask = {
     bot: { slug: "reviewer", name: "Reviewer", mark: "eye:green" },
-    seat: { sessionId: "seat", workspaceId: "w", workspace: "checkout" },
-    turnId: "t",
+    chat: { sessionId: "bot-chat", workspaceId: "w", workspace: "checkout" },
+    botTurnId: "t",
     askerTurnId: "a",
     answersTurnId: null,
     state: "working",

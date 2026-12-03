@@ -385,7 +385,7 @@ it("draws an answers message as an ordinary message when the chat's bots read fa
     seq: 0,
     role: "user",
     sent_at: "2026-09-09T10:00:00.000Z",
-    origin: { kind: "session", sessionId: "seat" },
+    origin: { kind: "session", sessionId: "bot-chat" },
     parts: createUserEchoParts(`${ANSWERS_HEADER}\n"Reviewer" answered.`, "carried"),
   } as Message;
   const render = () =>

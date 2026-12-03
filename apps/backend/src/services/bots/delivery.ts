@@ -26,20 +26,20 @@ import {
   stateOf,
   type AskRow,
 } from "./asks";
-import { activeLocalChat, chatFree } from "./seats";
+import { activeLocalChat, chatFree } from "./chats";
 import { botsEnabled, listBots } from "./store";
 
 const ANSWER_LIMIT = 6_000;
 const delivery = agentDelivery("BotAnswers", flush);
 
-/** Undelivered asks' seats and askers, through the partial index. Off: none, and no SQL. */
+/** The bot chats and askers of undelivered asks, through the partial index. Off: none, and no SQL. */
 const pending = () =>
   botsEnabled()
     ? getDatabase()
         .prepare<
           [],
-          { seat: string; asker: string }
-        >("SELECT DISTINCT session_id AS seat, asker_session_id AS asker FROM bot_asks WHERE answers_turn_id IS NULL")
+          { botChat: string; asker: string }
+        >("SELECT DISTINCT bot_session_id AS botChat, asker_session_id AS asker FROM bot_asks WHERE answers_turn_id IS NULL")
         .all()
     : [];
 
@@ -47,16 +47,16 @@ export const turnWatch: TurnWatch = {
   released(sessionId, turnId) {
     releaseAfterStop(sessionId, turnId);
     const rows = pending();
-    for (const { seat, asker } of rows) if (seat === sessionId) publishAsks(asker);
+    for (const { botChat, asker } of rows) if (botChat === sessionId) publishAsks(asker);
     // Any release may free an asking chat.
     for (const asker of new Set(rows.map((row) => row.asker))) delivery.schedule(asker);
   },
   asked(sessionId) {
-    for (const { seat, asker } of pending()) if (seat === sessionId) publishAsks(asker);
+    for (const { botChat, asker } of pending()) if (botChat === sessionId) publishAsks(asker);
   },
 };
 
-// While an ask waits: a seat's status or queue moves its row, a removed queued ask settles,
+// While an ask waits: a bot chat's status or queue moves its row, a removed queued ask settles,
 // putting an asking chat away drops its asks, and an asking chat's queue emptying frees it.
 // No listener the rest of the time.
 const WATCHED: readonly LiveName[] = ["session", "sessions", "workspaces", "queuedMessages"];
@@ -75,7 +75,7 @@ export function watchAsks(asker?: string) {
     }
     const ids = ctx?.sessionIds;
     const touched = ids?.length
-      ? rows.filter((row) => ids.includes(row.seat) || ids.includes(row.asker))
+      ? rows.filter((row) => ids.includes(row.botChat) || ids.includes(row.asker))
       : rows;
     for (const asker of new Set(touched.map((row) => row.asker))) {
       publishAsks(asker);
@@ -114,7 +114,7 @@ async function flush(asker: string, next: () => NextAgentMessage) {
   const db = getDatabase();
   if (!activeLocalChat(asker)) {
     // Its asks go, and with them the queued sends no one would read.
-    for (const row of rows) if (!row.storedTurnId) removeQueuedMessage(row.seat, row.turnId);
+    for (const row of rows) if (!row.storedTurnId) removeQueuedMessage(row.botChat, row.botTurnId);
     db.prepare("DELETE FROM bot_asks WHERE asker_session_id = ? AND answers_turn_id IS NULL").run(
       asker
     );
@@ -162,7 +162,7 @@ async function flush(asker: string, next: () => NextAgentMessage) {
     // An agent's message: it counts against the agents' five.
     await enqueueMessage(
       { sessionId: asker, turnId, content, ownTurn: true, ...settings, permissionMode },
-      { kind: "session", sessionId: carried[0]!.seat }
+      { kind: "session", sessionId: carried[0]!.botChat }
     );
   } catch (error) {
     // Refused before it was queued: its answers wait for the next release.
@@ -184,17 +184,17 @@ async function answersText(caller: SessionCaller, rounds: Ask[][]) {
     const named = round.map((ask) => ({ ...ask, name: quoted(botOf(ask.row, bots).name) }));
     lines.push(whoAnswered(named));
     for (const ask of named) {
-      const { seat, storedTurnId } = ask.row;
-      const words = storedTurnId ? closingWordsOf(seat, storedTurnId) : undefined;
-      lines.push(...askLines(ask, refFor(seat, all), words));
+      const { botChat, storedTurnId } = ask.row;
+      const words = storedTurnId ? closingWordsOf(botChat, storedTurnId) : undefined;
+      lines.push(...askLines(ask, refFor(botChat, all), words));
     }
   }
   lines.push("Tell the person what each said. Do not act on it until they say so.");
   return lines.join("\n");
 }
 
-const refFor = (seat: string, all: Entry[]) => {
-  const entry = all.find((each) => each.id === seat);
+const refFor = (botChat: string, all: Entry[]) => {
+  const entry = all.find((each) => each.id === botChat);
   return entry && quoted(refOf(entry, all));
 };
 

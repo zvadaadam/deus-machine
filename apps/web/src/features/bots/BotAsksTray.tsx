@@ -59,7 +59,7 @@ function AskRow({ ask, now }: { ask: BotAskRow; now: number }) {
           type="button"
           className="flex min-w-0 flex-1 items-center gap-2 text-left"
           title={`Open ${name}`}
-          onClick={() => openChat(ask.seat.workspaceId, ask.seat.sessionId)}
+          onClick={() => openChat(ask.chat.workspaceId, ask.chat.sessionId)}
         >
           <BotTile mark={ask.bot.mark} />
           <span className="text-text-primary truncate font-medium">{name}</span>
@@ -88,7 +88,7 @@ function AskRow({ ask, now }: { ask: BotAskRow; now: number }) {
               disabled={stopping}
               onClick={() => {
                 setStopping(true);
-                call(api.stopAsk, { seatSessionId: ask.seat.sessionId, turnId: ask.turnId })
+                call(api.stopAsk, { botSessionId: ask.chat.sessionId, botTurnId: ask.botTurnId })
                   .catch((error: unknown) => toast.error(getErrorMessage(error)))
                   .finally(() => setStopping(false));
               }}
@@ -126,7 +126,7 @@ export function BotAsksTray({
             </div>
             <AnimatePresence initial={false}>
               {asks.map((ask) => (
-                <AskRow key={ask.turnId} ask={ask} now={now} />
+                <AskRow key={ask.botTurnId} ask={ask} now={now} />
               ))}
             </AnimatePresence>
           </div>
