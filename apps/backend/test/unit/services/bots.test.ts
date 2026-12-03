@@ -251,7 +251,12 @@ beforeEach(async () => {
   });
 });
 
+/** `startBots()` as the app calls it once; each test's calls are ended after it. */
+const followed: (() => void)[] = [];
+const follow = () => void followed.push(startBots());
+
 afterEach(async () => {
+  for (const stop of followed.splice(0)) stop();
   db.exec("DELETE FROM bot_asks");
   _resetDelivery();
   _resetStops();
@@ -548,8 +553,69 @@ describe("asking bots", () => {
     expect(message).toContain('"Reviewer" is at its usage limit.');
   });
 
+  /** Runs `during` once, while the delivery reads the chats it answers. */
+  function duringRead(during: () => Promise<void> | void) {
+    const host = operatorHost();
+    const list = host.list.bind(host);
+    let done = false;
+    vi.spyOn(host, "list").mockImplementation(async (...args) => {
+      const listed = await list(...args);
+      const [reader] = args;
+      if (!done && reader.kind === "session" && reader.sessionId === ASKER) {
+        done = true;
+        await during();
+      }
+      return listed;
+    });
+  }
+
+  it("sends nothing when Bots is turned off while the answers are being read", async () => {
+    follow();
+    const on = vi.mocked(settings.getSetting).getMockImplementation()!;
+    await ask("Reviewer");
+    duringRead(() => {
+      vi.mocked(settings.getSetting).mockImplementation((key) =>
+        key === "bots" ? false : on(key)
+      );
+      invalidate(["settings"]);
+    });
+    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    await ticks();
+    expect(answersSent()).toHaveLength(0);
+    expect(marks()).toEqual([null]);
+    vi.mocked(settings.getSetting).mockImplementation(on);
+    invalidate(["settings"]);
+    await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
+  });
+
+  it("sends a usage limit's reset as it stands when the answers go, not as it was read", async () => {
+    await ask("Reviewer");
+    const seat = seatOf("reviewer");
+    const turnId = await seatTurn("reviewer");
+    const windowAt = Date.now() + 3_600_000;
+    const storedAt = windowAt + 7_200_000;
+    emit(seat, {
+      type: "session.limits",
+      sessionId: seat,
+      turnId,
+      windows: [{ id: "primary", usedPercent: 100, resetsAt: windowAt }],
+      status: "limited",
+      timestamp: seq,
+    } as LifecycleEvent);
+    // The queue's hold goes during the read (as after a restart): the stored time stands then.
+    duringRead(() => run(sessionsApi.resumeQueuedMessages, { sessionId: seat }).then(() => {}));
+    end(seat, turnId, "error", {
+      category: "usage_limit",
+      message: "Limit reached.",
+      retryAt: storedAt,
+    });
+    await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
+    const at = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
+    expect(String(answersSent()[0]!.input)).toContain(`until ${at(storedAt)} UTC`);
+  });
+
   it("delivers nothing and marks nothing while Bots is off; turning it on delivers", async () => {
-    startBots();
+    follow();
     await ask("Reviewer");
     const on = vi.mocked(settings.getSetting).getMockImplementation()!;
     answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
@@ -707,7 +773,7 @@ describe("asking bots", () => {
     askRow("s-reviewer", "t1");
     const on = vi.mocked(settings.getSetting).getMockImplementation()!;
     vi.mocked(settings.getSetting).mockImplementation((key) => (key === "bots" ? false : on(key)));
-    startBots();
+    follow();
     await settle();
     expect(startsOf(ASKER)).toHaveLength(0);
     vi.mocked(settings.getSetting).mockImplementation(on);
@@ -981,7 +1047,7 @@ describe("asking bots", () => {
     answer(seatOf("docs"), await seatTurn("docs"), "README is stale.");
     const working = await seatTurn("reviewer");
     _resetDelivery();
-    startBots();
+    follow();
     await settle();
     expect(startsOf(ASKER)).toHaveLength(0);
     answer(seatOf("reviewer"), working, "Looks fine.");
@@ -998,7 +1064,7 @@ describe("asking bots", () => {
       ["Reviewer", "answered"],
       ["Tester", "interrupted"],
     ]);
-    startBots();
+    follow();
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
     expect(String(startsOf(ASKER)[0]!.input).split("\n")[1]).toBe(
       '"Reviewer" answered. "Tester" did not answer.'
@@ -1013,7 +1079,7 @@ describe("asking bots", () => {
     askRow("s-reviewer", "t1");
     expect(settleInterruptedSessions().ok).toBe(true);
     expect(asks()).toEqual([["Reviewer", "interrupted"]]);
-    startBots();
+    follow();
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
     const message = String(startsOf(ASKER)[0]!.input);
     expect(message.split("\n")[1]).toBe('"Reviewer" did not answer.');
@@ -1181,7 +1247,7 @@ describe("asking bots", () => {
     expect(botSource(ASKER)).toBeUndefined();
     const prepare = vi.spyOn(db, "prepare");
     turnWatch.released("s-reviewer", "t1", { ended: true, finished: true });
-    startBots();
+    follow();
     invalidate(["sessions"]);
     await settle();
     expect(prepare.mock.calls.some(([sql]) => String(sql).includes("bot_asks"))).toBe(false);
@@ -1598,6 +1664,11 @@ describe("a bot's home", () => {
     const hooks = path.join(folder, "my-hooks");
     fs.mkdirSync(hooks);
     fs.writeFileSync(path.join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    // Staging runs none of the person's hooks either.
+    const marker = path.join(home.dir, "staged-by-hook");
+    fs.writeFileSync(path.join(hooks, "post-index-change"), `#!/bin/sh\ntouch "${marker}"\n`, {
+      mode: 0o755,
+    });
     await runGit(["config", "core.hooksPath", hooks], { cwd: folder });
     const lock = path.join(folder, ".git", "index.lock");
     fs.writeFileSync(lock, "");
@@ -1608,6 +1679,19 @@ describe("a bot's home", () => {
     await _commitsDone();
     expect(await commits("reviewer")).toBe(2);
     expect(fs.existsSync(lock)).toBe(false);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it("commits nothing when Bots is turned off before the turn's commit step runs", async () => {
+    const opened = await openHome("reviewer");
+    fs.appendFileSync(
+      path.join(home.dir, "bots", "reviewer", "BOT.md"),
+      "Check migrations first.\n"
+    );
+    homeWatch.released(opened.sessionId, "t1", { ended: true, finished: true });
+    vi.mocked(settings.getSetting).mockReturnValue(false);
+    await _commitsDone();
+    expect(await commits("reviewer")).toBe(1);
   });
 
   it("runs a send on the bot's model whatever model or gateway it names, only on the bot's agent", async () => {
@@ -1795,7 +1879,7 @@ describe("a bot's home", () => {
     await openHome("reviewer");
     vi.mocked(settings.getSetting).mockReturnValue(false);
     const prepare = vi.spyOn(db, "prepare");
-    startBots();
+    follow();
     const reads = operations([...workspaceHandlers, ...repoHandlers]);
     const groups = await reads(workspacesApi.workspaces, {});
     expect(groups.flatMap((group) => group.workspaces).map((w) => w.kind)).not.toContain("home");
@@ -1835,6 +1919,9 @@ describe("BOT.md", () => {
     const bots = [parseBot("reviewer", bot("Reviewer", "Reads."))!];
     expect(findBot(bots, "@reviewer")?.slug).toBe("reviewer");
     expect(findBot(bots, "REVIEWER")?.slug).toBe("reviewer");
+    // A folder named with capitals is found by its folder name in any case; a name comes first.
+    const folder = [{ ...bots[0]!, slug: "CodeReview", name: "Reviewer" }];
+    expect(findBot(folder, "@codereview")?.slug).toBe("CodeReview");
   });
 
   it("skips a bot whose brief is over the limit, never cutting it", () => {

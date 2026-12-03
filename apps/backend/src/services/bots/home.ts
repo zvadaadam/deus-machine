@@ -16,8 +16,9 @@ import { insertHomeWorkspace } from "../workspace-lifecycle";
 import { botChatIn } from "./seats";
 import { botFolder, botsEnabled, botsFolder, listBots, memoryFolder, modelMissing } from "./store";
 
-// Commits are Deus's: never the person's identity, signing or hooks (global, template or the
-// repository's own). A large file a bot writes is committed like any other; nothing limits it.
+// Deus's staging and commits in a bot's folder are its own: never the person's identity, signing
+// or hooks (global, template or the repository's own). A large file a bot writes is committed like
+// any other; nothing limits it.
 const AS_DEUS = [
   "-c",
   "user.name=Deus",
@@ -137,8 +138,8 @@ async function commit(cwd: string, message: string) {
     console.warn(`[Bots] Removed a stale git lock in ${cwd}`);
     fs.rmSync(lock, { force: true });
   }
-  await runGit(["add", "-A"], { cwd });
-  if (!(await runGit(["status", "--porcelain"], { cwd })).trim()) return;
+  await runGit([...AS_DEUS, "add", "-A"], { cwd });
+  if (!(await runGit([...AS_DEUS, "status", "--porcelain"], { cwd })).trim()) return;
   await runGit([...AS_DEUS, "commit", "-q", "-m", message], { cwd });
 }
 
@@ -172,7 +173,8 @@ export const homeWatch: TurnWatch = {
     // Only into a repository with its first commit, which takes the bot as it was made.
     const next = (chains.get(chat.slug) ?? Promise.resolve())
       .then(async () => {
-        if (await born(cwd)) await commit(cwd, message);
+        // Bots may have been turned off while the step waited its turn.
+        if (botsEnabled() && (await born(cwd))) await commit(cwd, message);
       })
       .catch((error: unknown) => console.warn(`[Bots] Could not commit ${chat.slug}:`, error))
       .finally(() => invalidate(["bots"]));

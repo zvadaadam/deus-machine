@@ -142,10 +142,12 @@ async function flush(asker: string, next: () => NextAgentMessage) {
   );
   const moved = (ask: Ask) => {
     const row = now.get(ask.row.id);
-    return !row || row.answersTurnId !== null || stateOf(row).state !== ask.state;
+    if (!row || row.answersTurnId !== null) return true;
+    const { state, resetsAt } = stateOf(row);
+    return state !== ask.state || resetsAt !== ask.resetsAt;
   };
   if (told.some(moved)) return delivery.schedule(asker);
-  if (!chatFree(asker)) return;
+  if (!botsEnabled() || !chatFree(asker)) return;
   const { turnId, permissionMode, settings } = next();
   const mark = db.prepare(
     "UPDATE bot_asks SET answers_turn_id = ? WHERE rowid = ? AND answers_turn_id IS NULL"

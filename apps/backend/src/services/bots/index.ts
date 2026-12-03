@@ -23,10 +23,13 @@ export { openHome } from "./home";
 /** The bots' part of following turns: answers delivered, and each bot's folder committed. */
 export const turnWatch = watchAll(deliveryWatch, homeWatch);
 
-/** Beside the agent service, once: example bots when the setting turns on, and answers still owed. */
+/**
+ * Beside the agent service, once: example bots when the setting turns on, and answers still owed.
+ * Hands back what stops following the setting.
+ */
 export function startBots() {
   let on = botsEnabled();
-  onInvalidate((resources) => {
+  const stop = onInvalidate((resources) => {
     if (!resources.includes("settings") || botsEnabled() === on) return;
     on = !on;
     if (on) {
@@ -37,7 +40,9 @@ export function startBots() {
     // The setting decides the bots, what open chats can ask and the homes in the workspaces read.
     invalidate(["bots", "chatBots", "workspaces"]);
   });
-  if (!on) return;
-  writeExamples();
-  resumeDelivery();
+  if (on) {
+    writeExamples();
+    resumeDelivery();
+  }
+  return stop;
 }

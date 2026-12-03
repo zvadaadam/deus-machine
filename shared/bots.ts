@@ -42,7 +42,10 @@ export function readMark(mark: string | undefined): { glyph: BotGlyph; tint: Bot
 /** A bot as a person or an agent names it: its name, else its slug, any case, with or without "@". */
 export function findBot<T extends Pick<Bot, "slug" | "name">>(bots: readonly T[], named: string) {
   const key = named.trim().replace(/^@/, "").toLowerCase();
-  return bots.find((bot) => bot.name.toLowerCase() === key) ?? bots.find((bot) => bot.slug === key);
+  return (
+    bots.find((bot) => bot.name.toLowerCase() === key) ??
+    bots.find((bot) => bot.slug.toLowerCase() === key)
+  );
 }
 
 /** A bot's agent and model as the picker names them: "Claude Code · Sonnet 5.5", or the agent alone. */
