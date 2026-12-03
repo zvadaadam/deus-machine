@@ -1,18 +1,20 @@
 // When all of an asking turn's asks have settled, Deus hands the asking chat one message with the
-// bots' closing words, once that chat is free; the asks of several turns ready together go as one.
-// A delivery's receipt is derived as a board post's is (`withReceipts`): it has arrived once its
-// first user echo is stored, is on its way while the chat or its queue holds it, and is otherwise
-// lost. A lost one is un-marked, and the next flush sends it again.
+// bots' closing words; the asks of several turns ready together go as one. It goes only when the
+// chat is free (`chatFree`), so it starts at once, with the chat's settings and mode of that
+// moment, and only as its own turn. A start that fails leaves it in the chat's queue, held, with
+// its reason, as any agent's message. At startup, and when Bots turns on, a delivery whose echo's
+// text is not stored and that is not on its way is un-marked and goes again: one a quit lost, and
+// also one the person removed from the queue, which stays removed until then.
 import { quote, quoted, refOf, type Entry, type SessionCaller } from "@zvada/agent-server/operator";
 import type { LiveName } from "@shared/api";
 import { ANSWERS_HEADER } from "@shared/bot-messages";
 import { isSettled, whoAnswered } from "@shared/bots";
-import { receivedUserTurns } from "../../db";
+import { STORED_ECHO } from "../../db";
 import { getDatabase } from "../../lib/database";
 import { agentDelivery, type NextAgentMessage } from "../agent/agent-delivery";
-import { holdingTurn, type TurnWatch } from "../agent/chat-turn";
+import type { TurnWatch } from "../agent/chat-turn";
 import { enqueueMessage, isSendPending, removeQueuedMessage } from "../agent/queue";
-import { clip, closingWords } from "../assistants/closing-words";
+import { clip, closingWordsOf } from "../assistants/closing-words";
 import { operatorHost } from "../assistants/operator";
 import { onInvalidate } from "../query-engine";
 import {
@@ -24,7 +26,7 @@ import {
   stateOf,
   type AskRow,
 } from "./asks";
-import { activeLocalChat } from "./seats";
+import { activeLocalChat, chatFree } from "./seats";
 import { botsEnabled, listBots } from "./store";
 
 const ANSWER_LIMIT = 6_000;
@@ -46,7 +48,7 @@ export const turnWatch: TurnWatch = {
     releaseAfterStop(sessionId, turnId);
     const rows = pending();
     for (const { seat, asker } of rows) if (seat === sessionId) publishAsks(asker);
-    // Any release is when a ready turn's answers go, a refused delivery's included.
+    // Any release may free an asking chat.
     for (const asker of new Set(rows.map((row) => row.asker))) delivery.schedule(asker);
   },
   asked(sessionId) {
@@ -54,56 +56,28 @@ export const turnWatch: TurnWatch = {
   },
 };
 
-/**
- * The deliveries this process queued and has not seen arrive yet, by asking chat. Safe to lose at
- * a quit: the queue is lost with it, and the startup check finds every marked delivery that never
- * arrived.
- */
-const sent = new Map<string, Set<string>>();
-function forget(asker: string, turnId: string) {
-  sent.get(asker)?.delete(turnId);
-  if (!sent.get(asker)?.size) sent.delete(asker);
-}
-
-/** Un-mark the lost deliveries among these, and forget the ones that arrived. */
-function reclaim(deliveries: readonly { asker: string; turnId: string }[]) {
-  const db = getDatabase();
-  const arrived = receivedUserTurns(
-    db,
-    deliveries.map(({ asker, turnId }) => ({ sessionId: asker, turnId }))
-  );
-  const unmark = db.prepare("UPDATE bot_asks SET answers_turn_id = NULL WHERE answers_turn_id = ?");
-  for (const { asker, turnId } of deliveries) {
-    if (!arrived.has(turnId) && isSendPending(asker, turnId)) continue;
-    if (!arrived.has(turnId)) unmark.run(turnId);
-    forget(asker, turnId);
-  }
-}
-
-// While an ask waits or a delivery is on its way: a seat's status or queue moves its row, a
-// removed queued ask settles, putting an asking chat away drops its asks, and a change to the
-// asking chat or its queue is when a delivery arrives or is lost. No listener the rest of the time.
+// While an ask waits: a seat's status or queue moves its row, a removed queued ask settles,
+// putting an asking chat away drops its asks, and an asking chat's queue emptying frees it.
+// No listener the rest of the time.
 const WATCHED: readonly LiveName[] = ["session", "sessions", "workspaces", "queuedMessages"];
 let unwatch: (() => void) | undefined;
 
-/** Follow asks and deliveries; `asker`'s answers go as soon as it is free, if they are ready. */
+/** Follow asks while any waits; `asker`'s answers go as soon as it is free, if they are ready. */
 export function watchAsks(asker?: string) {
   if (asker) delivery.schedule(asker);
   unwatch ??= onInvalidate((resources, ctx) => {
     if (!WATCHED.some((name) => resources.includes(name))) return;
     const rows = pending();
-    if (!rows.length && !sent.size) {
+    if (!rows.length) {
       unwatch?.();
       unwatch = undefined;
       return;
     }
     const ids = ctx?.sessionIds;
-    const touches = (id: string) => !ids?.length || ids.includes(id);
-    const askers = new Set([
-      ...rows.filter((row) => touches(row.seat) || touches(row.asker)).map((row) => row.asker),
-      ...[...sent.keys()].filter(touches),
-    ]);
-    for (const asker of askers) {
+    const touched = ids?.length
+      ? rows.filter((row) => ids.includes(row.seat) || ids.includes(row.asker))
+      : rows;
+    for (const asker of new Set(touched.map((row) => row.asker))) {
       publishAsks(asker);
       delivery.schedule(asker);
     }
@@ -111,26 +85,27 @@ export function watchAsks(asker?: string) {
 }
 
 /**
- * At start, or when Bots turns on: every marked delivery that never arrived and is not on its way
- * (at start the queue is empty, so none is) is un-marked; every chat still owed answers is
+ * At start, or when Bots turns on: a delivery with no echo's text stored for the turn it ran as
+ * (`STORED_ECHO`) that is not on its way is un-marked. Every chat still owed answers is then
  * followed, and gets them once they are ready.
  */
 export function resumeDelivery() {
-  reclaim(
-    getDatabase()
-      .prepare<[], { asker: string; turnId: string }>(
-        `SELECT DISTINCT asker_session_id AS asker, answers_turn_id AS turnId FROM bot_asks
-         WHERE answers_turn_id IS NOT NULL`
-      )
-      .all()
+  const lost = askRows(
+    `a.answers_turn_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM messages m
+       WHERE m.session_id = a.asker_session_id
+       AND m.turn_id = COALESCE(ans.turn_id, a.answers_turn_id) AND ${STORED_ECHO})`
+  ).filter((row) => !isSendPending(row.asker, row.answersTurnId!));
+  const unmark = getDatabase().prepare(
+    "UPDATE bot_asks SET answers_turn_id = NULL WHERE rowid = ?"
   );
+  for (const row of lost) unmark.run(row.id);
   const askers = new Set(pending().map((row) => row.asker));
   if (askers.size) watchAsks();
   for (const asker of askers) delivery.schedule(asker);
 }
 
 async function flush(asker: string, next: () => NextAgentMessage) {
-  reclaim([...(sent.get(asker) ?? [])].map((turnId) => ({ asker, turnId })));
+  if (!botsEnabled()) return;
   const rows = askRows(
     "a.asker_session_id = ? AND a.answers_turn_id IS NULL ORDER BY a.rowid",
     asker
@@ -145,21 +120,21 @@ async function flush(asker: string, next: () => NextAgentMessage) {
     );
     return publishAsks(asker);
   }
-  if (holdingTurn(asker)) return;
+  if (!chatFree(asker)) return;
   const asks = rows.map((row) => ({ row, ...stateOf(row) }));
   const turns = new Map<string, Ask[]>();
   for (const ask of asks)
     turns.set(ask.row.askerTurnId, [...(turns.get(ask.row.askerTurnId) ?? []), ask]);
   const ready = [...turns.values()].filter((round) => round.every((ask) => isSettled(ask.state)));
   if (!ready.length) return;
-  const { turnId, permissionMode, settings, caller } = next();
-  const content = await answersText(caller, ready);
+  const content = await answersText(next().caller, ready);
   const told = ready.flat();
   const carried = told.map((ask) => ask.row);
   // After the reads above nothing is assumed. In one step: every ask told of still stands as
-  // told (else the next flush writes it again), its rows are marked and the delivery followed,
-  // and a held ask's queued send is removed with its end stored, so it never runs after its
-  // asker was told.
+  // told (else the next flush writes it again), the chat is still free (a turn or a queued row
+  // that arrived brings the flush back when it goes), the message takes the chat's settings and
+  // mode of now, its rows are marked, a held ask's queued send is removed with its end stored,
+  // and the message is queued, which starts it before anything else can claim the chat.
   const now = new Map(
     askRows(`a.rowid IN (${carried.map(() => "?").join(", ")})`, ...carried.map((r) => r.id)).map(
       (row) => [row.id, row]
@@ -170,28 +145,25 @@ async function flush(asker: string, next: () => NextAgentMessage) {
     return !row || row.answersTurnId !== null || stateOf(row).state !== ask.state;
   };
   if (told.some(moved)) return delivery.schedule(asker);
-  // A turn the person started meanwhile may run in another mode: its release delivers these.
-  if (holdingTurn(asker)) return;
+  if (!chatFree(asker)) return;
+  const { turnId, permissionMode, settings } = next();
   const mark = db.prepare(
     "UPDATE bot_asks SET answers_turn_id = ? WHERE rowid = ? AND answers_turn_id IS NULL"
   );
   db.transaction(() => {
     for (const { row } of told) mark.run(turnId, row.id);
   })();
-  sent.set(asker, (sent.get(asker) ?? new Set()).add(turnId));
-  watchAsks();
   for (const { row, state } of told)
     if (!row.storedTurnId && (state === "stopped" || state === "limited" || state === "failed"))
       removeQueued(row, state);
   try {
-    // An agent's message: it joins a standing hold, and counts against the agents' five.
+    // An agent's message: it counts against the agents' five.
     await enqueueMessage(
-      { sessionId: asker, turnId, content, preserveTurnId: true, ...settings, permissionMode },
+      { sessionId: asker, turnId, content, ownTurn: true, ...settings, permissionMode },
       { kind: "session", sessionId: carried[0]!.seat }
     );
   } catch (error) {
-    // A refused delivery keeps its answers for the next release.
-    forget(asker, turnId);
+    // Refused before it was queued: its answers wait for the next release.
     db.prepare("UPDATE bot_asks SET answers_turn_id = NULL WHERE answers_turn_id = ?").run(turnId);
     publishAsks(asker);
     throw error;
@@ -203,23 +175,16 @@ type Ask = { row: AskRow } & ReturnType<typeof stateOf>;
 
 /** The text the asking chat's agent reads. The person sees only who answered (`chatBots`). */
 async function answersText(caller: SessionCaller, rounds: Ask[][]) {
-  const host = operatorHost();
-  const all = await host.list(caller, { includeArchived: true });
+  const all = await operatorHost().list(caller, { includeArchived: true });
   const bots = listBots();
-  // Each seat's page is read once, however many of its turns these asks were.
-  const seats = [...new Set(rounds.flat().map((ask) => ask.row.seat))];
-  const views = new Map(
-    await Promise.all(
-      seats.map(async (seat) => [seat, await host.view(caller, seat, { last: 40 })] as const)
-    )
-  );
   const lines = [ANSWERS_HEADER];
   for (const round of rounds) {
     const named = round.map((ask) => ({ ...ask, name: quoted(botOf(ask.row, bots).name) }));
     lines.push(whoAnswered(named));
     for (const ask of named) {
-      const turn = views.get(ask.row.seat)?.turns.find((t) => t.turnId === ask.row.storedTurnId);
-      lines.push(...askLines(ask, refFor(ask.row.seat, all), turn && closingWords(turn.messages)));
+      const { seat, storedTurnId } = ask.row;
+      const words = storedTurnId ? closingWordsOf(seat, storedTurnId) : undefined;
+      lines.push(...askLines(ask, refFor(seat, all), words));
     }
   }
   lines.push("Tell the person what each said. Do not act on it until they say so.");
@@ -264,7 +229,6 @@ function askLines(
 /** Tests only: what a restart forgets. */
 export function _resetDelivery() {
   delivery.reset();
-  sent.clear();
   unwatch?.();
   unwatch = undefined;
 }

@@ -136,6 +136,7 @@ it("removes only this project's archived history and local automation links, kee
     "repos",
     "automations",
     "automationRuns",
+    "chatBots",
   ]);
 });
 

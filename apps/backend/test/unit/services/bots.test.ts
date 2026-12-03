@@ -2,7 +2,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { HostToolSource } from "@zvada/agent-server/core";
 import {
   createUserEchoParts,
@@ -17,7 +17,7 @@ import * as agent from "../../../src/services/agent/service";
 import { holdingTurn, watchAll } from "../../../src/services/agent/chat-turn";
 import { turnWatch as coordinatorWatch } from "../../../src/services/boards/coordinator-wake";
 import { _resetStops, botAsks, stopAsk } from "../../../src/services/bots/asks";
-import { _resetDelivery, turnWatch } from "../../../src/services/bots/delivery";
+import { _resetDelivery, resumeDelivery, turnWatch } from "../../../src/services/bots/delivery";
 import { chatBots, startBots } from "../../../src/services/bots";
 import { listBots, parseBot } from "../../../src/services/bots/store";
 import { botSettings } from "../../../src/services/bots/seats";
@@ -38,13 +38,14 @@ import {
 } from "@shared/bot-messages";
 import { findBot } from "@shared/bots";
 import { CATALOG_MODEL_LISTS, defaultModelId } from "@shared/models";
-import { queuedMessages, removeQueuedMessage } from "../../../src/services/agent/queue";
+import { queuedMessages } from "../../../src/services/agent/queue";
 import { settleInterruptedSessions } from "../../../src/services/agent/persistence";
 import { quote } from "@zvada/agent-server/operator";
 import { operatorTools } from "../../../src/services/assistants/operator";
 import * as settings from "../../../src/services/settings.service";
 import * as integrations from "../../../src/services/integrations";
 import { pinBoardTools } from "../../../src/services/boards/coordinator";
+import { removeRepo, repoRemoval } from "../../../src/services/workspace-lifecycle";
 import sessionHandlers from "../../../src/api/sessions";
 import { Registry } from "../../../src/api/registry";
 import { invalidate, onInvalidate, serveOperations } from "../../../src/services/query-engine";
@@ -315,11 +316,19 @@ describe("asking bots", () => {
     end(seatOf("tester"), await seatTurn("tester"), "cancelled");
     await settle();
     expect(botAsks(ASKER).map((row) => row.state)).toEqual(["failed", "stopped", "working"]);
-    end(seatOf("docs"), await seatTurn("docs"), "error", {
-      category: "usage_limit",
-      message: "Limit reached.",
-      retryAt: Date.UTC(2026, 11, 4, 19, 31),
-    });
+    // The queue names the reset from the session's limit window.
+    const docs = seatOf("docs");
+    const docsTurn = await seatTurn("docs");
+    const resetsAt = Date.now() + 3_600_000;
+    emit(docs, {
+      type: "session.limits",
+      sessionId: docs,
+      turnId: docsTurn,
+      windows: [{ id: "primary", usedPercent: 100, resetsAt }],
+      status: "limited",
+      timestamp: seq,
+    } as LifecycleEvent);
+    end(docs, docsTurn, "error", { category: "usage_limit", message: "Limit reached." });
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
     const message = String(startsOf(ASKER)[0]!.input);
     expect(message.split("\n")[1]).toBe(
@@ -327,7 +336,7 @@ describe("asking bots", () => {
     );
     expect(message).toContain("  | It broke.");
     expect(message).toContain(
-      '"Docs" is at its usage limit until 2026-12-04 19:31 UTC. Do not ask it again before then.'
+      `"Docs" is at its usage limit until ${new Date(resetsAt).toISOString().slice(0, 16).replace("T", " ")} UTC. Do not ask it again before then.`
     );
   });
 
@@ -340,8 +349,170 @@ describe("asking bots", () => {
     expect(message).toMatch(/Its answer is longer: read_session ".+" for the rest\./);
   });
 
-  /** The asking chat at its usage limit: an agent's message joins the hold and waits. */
-  async function holdAsker() {
+  const answersSent = () =>
+    startsOf(ASKER).filter((p) => String(p.input).startsWith(ANSWERS_HEADER));
+  const waitingAnswers = () =>
+    queuedMessages(ASKER).items.filter((item) => item.text.startsWith(ANSWERS_HEADER));
+  const marks = () => botAsks(ASKER).map((row) => row.answersTurnId);
+  /** Time passes and unrelated reads change: nothing should come of it. */
+  async function ticks() {
+    for (let i = 0; i < 3; i++) {
+      invalidate(["sessions", "queuedMessages"], { sessionIds: [ASKER] });
+      invalidate(["workspaces"]);
+      await settle();
+    }
+  }
+  /** The asking chat's turn starts, echoes and ends, recorded in `mode`. */
+  function runAsker(turnId: string, input: TurnStartParams["input"], mode = "bypass_permissions") {
+    start(ASKER, turnId, input);
+    emit(ASKER, {
+      type: "turn.ended",
+      sessionId: ASKER,
+      turnId,
+      stopReason: "end_turn",
+      timestamp: seq,
+      execution: { harness: "codex-app-server", model: "m", permissionMode: mode },
+    } as LifecycleEvent);
+  }
+
+  it("sends answers only to a free chat: after a held queue empties, once, in that turn's mode", async () => {
+    const send = (turnId: string, permissionMode?: string) =>
+      run(sessionsApi.sendMessage, {
+        sessionId: ASKER,
+        content: `Turn ${turnId}.`,
+        agentHarness: "codex-app-server",
+        model: "m",
+        turnId,
+        ...(permissionMode && { permissionMode }),
+      } as never);
+    await send("own");
+    expect(await send("plan", "plan")).toMatchObject({ queued: true });
+    end(ASKER, "own", "error", { category: "usage_limit", message: "Limit reached." });
+    await settle();
+    expect(queuedMessages(ASKER)).toMatchObject({ paused: "limit" });
+    await ask("Reviewer");
+    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    await ticks();
+    expect(marks()).toEqual([null]);
+    expect(waitingAnswers()).toEqual([]);
+    await run(sessionsApi.resumeQueuedMessages, { sessionId: ASKER });
+    await vi.waitFor(() => expect(startsOf(ASKER).map((p) => p.turnId)).toContain("plan"));
+    const plan = startsOf(ASKER).find((p) => p.turnId === "plan")!;
+    runAsker("plan", plan.input, "plan");
+    await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
+    await ticks();
+    expect(answersSent()).toHaveLength(1);
+    expect(answersSent()[0]!.config.permissionMode).toBe("plan");
+    expect(marks()).toEqual([answersSent()[0]!.turnId]);
+  });
+
+  it("leaves answers whose start is refused held in the chat's queue, tried once, until Resume", async () => {
+    let refuse = true;
+    engine.startTurn.mockImplementation(async ({ sessionId, turnId, input }) => {
+      if (sessionId === ASKER && refuse) throw new Error("The agent could not start.");
+      if (sessionId !== ASKER && sessionId !== "other") start(sessionId!, turnId, input);
+    });
+    await ask("Reviewer");
+    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
+    const failed = answersSent()[0]!.turnId;
+    await ticks();
+    expect(answersSent()).toHaveLength(1);
+    const queue = queuedMessages(ASKER);
+    expect(queue.paused).not.toBeNull();
+    expect(waitingAnswers()).toHaveLength(1);
+    expect(waitingAnswers()[0]).toMatchObject({ held: true, reason: expect.any(String) });
+    refuse = false;
+    await run(sessionsApi.resumeQueuedMessages, { sessionId: ASKER });
+    await vi.waitFor(() => expect(answersSent()).toHaveLength(2));
+    const retried = answersSent()[1]!;
+    expect(retried.turnId).not.toBe(failed);
+    runAsker(retried.turnId, retried.input);
+    await settle();
+    expect(marks()).toEqual([retried.turnId]);
+  });
+
+  it("leaves answers the person removed from the queue removed", async () => {
+    engine.startTurn.mockImplementation(async ({ sessionId, turnId, input }) => {
+      if (sessionId === ASKER) throw new Error("The agent could not start.");
+      if (sessionId !== "other") start(sessionId!, turnId, input);
+    });
+    await ask("Reviewer");
+    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    await vi.waitFor(() => expect(waitingAnswers()).toHaveLength(1));
+    await run(sessionsApi.removeQueuedMessage, { sessionId: ASKER, id: waitingAnswers()[0]!.id });
+    await ticks();
+    expect(queuedMessages(ASKER).items).toEqual([]);
+    expect(answersSent()).toHaveLength(1);
+  });
+
+  it("after a quit, sends again once the answers that never arrived, and never ones that did", async () => {
+    await ask("Reviewer");
+    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
+    const arrived = answersSent()[0]!;
+    runAsker(arrived.turnId, arrived.input);
+    // Another ask's answers were on their way when Deus quit: marked, no message, no queue.
+    seatRow("s-tester", "tester");
+    endedTurn("s-tester", "t2");
+    askRow("s-tester", "t2", "asking-2");
+    db.exec("UPDATE bot_asks SET answers_turn_id = 'lost' WHERE session_id = 's-tester'");
+    _resetDelivery();
+    engine.startTurn.mockClear();
+    resumeDelivery();
+    await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
+    await ticks();
+    expect(answersSent()).toHaveLength(1);
+    expect(String(answersSent()[0]!.input)).toContain('"Tester" answered.');
+    expect(marks()).toEqual([arrived.turnId, answersSent()[0]!.turnId]);
+  });
+
+  it("at startup, sends again answers whose user message was stored without its text", async () => {
+    seatRow("s-reviewer", "reviewer");
+    endedTurn("s-reviewer", "t1");
+    askRow("s-reviewer", "t1");
+    db.exec(`
+      UPDATE bot_asks SET answers_turn_id = 'echoless';
+      INSERT INTO messages (id, session_id, role, turn_id) VALUES ('echo-row', 'asker', 'user', 'echoless');
+    `);
+    resumeDelivery();
+    await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
+    expect(marks()).toEqual([answersSent()[0]!.turnId]);
+  });
+
+  it("runs held answers only as their own turn, never steered into the person's", async () => {
+    let refuse = true;
+    engine.startTurn.mockImplementation(async ({ sessionId, turnId, input }) => {
+      if (sessionId === ASKER && refuse) throw new Error("The agent could not start.");
+      if (sessionId !== ASKER && sessionId !== "other") start(sessionId!, turnId, input);
+    });
+    await ask("Reviewer");
+    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    await vi.waitFor(() => expect(waitingAnswers()).toHaveLength(1));
+    refuse = false;
+    await run(sessionsApi.sendMessage, {
+      sessionId: ASKER,
+      content: "Mine first.",
+      agentHarness: "codex-app-server",
+      model: "m",
+      turnId: "own",
+    });
+    await run(sessionsApi.resumeQueuedMessages, { sessionId: ASKER });
+    const [row] = waitingAnswers();
+    await run(sessionsApi.steerQueuedMessage, { sessionId: ASKER, id: row!.id, turnId: "own" });
+    const steer = (engine.open.mock.results[0]!.value as { engine: { steerTurn: Mock } }).engine
+      .steerTurn;
+    expect(steer).not.toHaveBeenCalled();
+    const own = startsOf(ASKER).find((p) => p.turnId === "own")!;
+    runAsker("own", own.input);
+    await vi.waitFor(() => expect(answersSent()).toHaveLength(2));
+    const ran = answersSent()[1]!;
+    runAsker(ran.turnId, ran.input);
+    await settle();
+    expect(marks()).toEqual([ran.turnId]);
+  });
+
+  it("gives a bot moved to another agent a new seat while its old one holds only a settled answer", async () => {
     await run(sessionsApi.sendMessage, {
       sessionId: ASKER,
       content: "Go.",
@@ -349,79 +520,88 @@ describe("asking bots", () => {
       model: "m",
       turnId: "own",
     });
-    end(ASKER, "own", "error", { category: "usage_limit", message: "Limit reached." });
-    await settle();
-  }
-  const answersSent = () =>
-    startsOf(ASKER).filter((p) => String(p.input).startsWith(ANSWERS_HEADER));
-  const waitingAnswers = () =>
-    queuedMessages(ASKER).items.filter((item) => item.text.startsWith(ANSWERS_HEADER));
-
-  it("sends again, once, answers that a restart lost from the asking chat's queue", async () => {
-    await holdAsker();
     await ask("Reviewer");
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
-    await vi.waitFor(() => expect(waitingAnswers()).toHaveLength(1));
-    // A quit: the queue and what this process remembered are gone; the marks are not.
-    const [lost] = waitingAnswers();
-    removeQueuedMessage(ASKER, lost!.id);
-    _resetDelivery();
-    startBots();
-    await vi.waitFor(() => expect(waitingAnswers()).toHaveLength(1));
-    expect(waitingAnswers()[0]!.id).not.toBe(lost!.id);
-    await run(sessionsApi.resumeQueuedMessages, { sessionId: ASKER });
-    await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
+    const old = seatOf("reviewer");
+    end(old, await seatTurn("reviewer"), "error", {
+      category: "usage_limit",
+      message: "Limit reached.",
+    });
     await settle();
-    expect(answersSent()).toHaveLength(1);
-    expect(botAsks(ASKER)[0]!.answersTurnId).toBe(answersSent()[0]!.turnId);
+    fs.writeFileSync(
+      path.join(home.dir, "bots", "reviewer", "BOT.md"),
+      bot("Reviewer", "Now on Claude.").replace("codex-app-server", "claude-code")
+    );
+    await ask("Reviewer", { from: "other" });
+    const seats = db
+      .prepare("SELECT id, agent_harness, is_hidden FROM sessions WHERE bot_id = 'reviewer'")
+      .all();
+    expect(seats).toEqual(
+      expect.arrayContaining([
+        { id: old, agent_harness: "codex-app-server", is_hidden: 1 },
+        { id: expect.any(String), agent_harness: "claude-code", is_hidden: 0 },
+      ])
+    );
+    emit(ASKER, { type: "turn.started", sessionId: ASKER, turnId: "own", timestamp: seq });
+    end(ASKER, "own");
+    await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
+    const message = String(answersSent()[0]!.input);
+    expect(message).toContain('"Reviewer" is at its usage limit.');
   });
 
-  it("sends again, once, answers whose turn could not start", async () => {
-    let refuse = true;
-    engine.startTurn.mockImplementation(async ({ sessionId, turnId, input }) => {
-      if (sessionId === ASKER && refuse) {
-        refuse = false;
-        throw new Error("The agent could not start.");
-      }
-      if (sessionId !== ASKER && sessionId !== "other") start(sessionId!, turnId, input);
+  it("delivers nothing and marks nothing while Bots is off; turning it on delivers", async () => {
+    startBots();
+    await ask("Reviewer");
+    const on = vi.mocked(settings.getSetting).getMockImplementation()!;
+    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    // Switched off before the release's flush runs.
+    vi.mocked(settings.getSetting).mockImplementation((key) => (key === "bots" ? false : on(key)));
+    invalidate(["settings"]);
+    await ticks();
+    expect(answersSent()).toHaveLength(0);
+    expect(marks()).toEqual([null]);
+    vi.mocked(settings.getSetting).mockImplementation(on);
+    invalidate(["settings"]);
+    await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
+  });
+
+  it("reads an answer from the turn that gave it, however long the seat's next turn is", async () => {
+    await run(sessionsApi.sendMessage, {
+      sessionId: ASKER,
+      content: "Go.",
+      agentHarness: "codex-app-server",
+      model: "m",
+      turnId: "own",
     });
     await ask("Reviewer");
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
-    // The queue drops the row it could not start: its receipt is lost, so the answers go again.
-    await vi.waitFor(() => expect(answersSent()).toHaveLength(2));
-    const failed = answersSent()[0]!.turnId;
-    await settle();
-    expect(answersSent()).toHaveLength(2);
-    expect(answersSent()[1]!.turnId).not.toBe(failed);
-    expect(botAsks(ASKER)[0]!.answersTurnId).toBe(answersSent()[1]!.turnId);
-  });
-
-  it("never sends again answers that arrived, across a restart too", async () => {
-    await ask("Reviewer");
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
-    await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
-    const delivered = answersSent()[0]!;
-    start(ASKER, delivered.turnId, delivered.input, delivered.origin);
-    end(ASKER, delivered.turnId);
-    await settle();
-    _resetDelivery();
-    startBots();
-    await settle();
-    await settle();
-    expect(answersSent()).toHaveLength(1);
-    expect(botAsks(ASKER)[0]!.answersTurnId).toBe(delivered.turnId);
-  });
-
-  it("keeps two deliveries with the same words as two messages", async () => {
-    await holdAsker();
-    await ask("Reviewer");
-    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
-    await vi.waitFor(() => expect(waitingAnswers()).toHaveLength(1));
-    await ask("Reviewer", { turnId: "asking-2" });
-    answer(seatOf("reviewer"), await seatTurn("reviewer", 1), "Fine.");
-    await vi.waitFor(() => expect(waitingAnswers()).toHaveLength(2));
-    expect(waitingAnswers()[0]!.text).toBe(waitingAnswers()[1]!.text);
-    expect(new Set(botAsks(ASKER).map((row) => row.answersTurnId)).size).toBe(2);
+    const seat = seatOf("reviewer");
+    answer(seat, await seatTurn("reviewer"), "The rounding is off.");
+    // The person's next turn in the seat: more than a page of messages.
+    start(seat, "later", "Keep going.");
+    for (let i = 1; i <= 45; i++) {
+      const stamp = {
+        sessionId: seat,
+        turnId: "later",
+        messageId: `later-${i}`,
+        outputIndex: i,
+        timestamp: seq,
+      };
+      emit(seat, { type: "message.started", ...stamp, role: "assistant" });
+      const part = {
+        type: "text",
+        id: `p-later-${i}`,
+        sessionId: seat,
+        messageId: stamp.messageId,
+        text: `Step ${i}.`,
+        state: "done",
+      };
+      emit(seat, { type: "message.part", ...stamp, partIndex: 0, part } as LifecycleEvent);
+      emit(seat, { type: "message.ended", ...stamp });
+    }
+    end(seat, "later");
+    emit(ASKER, { type: "turn.started", sessionId: ASKER, turnId: "own", timestamp: seq });
+    end(ASKER, "own");
+    await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(2));
+    expect(String(startsOf(ASKER)[1]!.input)).toContain("  | The rounding is off.");
   });
 
   it("gives a busy asker its answers at its release", async () => {
@@ -636,6 +816,27 @@ describe("asking bots", () => {
     expect(asks("other")).toEqual([["Reviewer", "limited"]]);
   });
 
+  it("gives a bot moved off an agent at its usage limit a new seat, though the old chat's queue is held", async () => {
+    await ask("Reviewer");
+    const old = seatOf("reviewer");
+    end(old, await seatTurn("reviewer"), "error", {
+      category: "usage_limit",
+      message: "Limit reached.",
+    });
+    // Told of the limit: nothing is owed, and the old chat's queue is held with nothing in it.
+    await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
+    expect(queuedMessages(old)).toMatchObject({ paused: "limit", items: [] });
+    fs.writeFileSync(
+      path.join(home.dir, "bots", "reviewer", "BOT.md"),
+      bot("Reviewer", "Reviewer role, now on Claude.").replace("codex-app-server", "claude-code")
+    );
+    await ask("Reviewer", { from: "other" });
+    expect(asks("other")).toEqual([["Reviewer", "working"]]);
+    expect(
+      db.prepare("SELECT agent_harness, is_hidden FROM sessions WHERE id = ?").get(old)
+    ).toEqual({ agent_harness: "codex-app-server", is_hidden: 1 });
+  });
+
   it("refuses an ask whose chat was put away while it was asked", async () => {
     const asking = ask("Reviewer");
     db.exec("UPDATE workspaces SET state = 'archived' WHERE id = 'w'");
@@ -804,7 +1005,7 @@ describe("asking bots", () => {
     );
   });
 
-  it("tells an ask whose turn Deus settled at startup from a failure, without claiming Deus quit", async () => {
+  it("describes a restart-interrupted turn without claiming Deus quit", async () => {
     seatRow("s-reviewer", "reviewer");
     db.prepare(
       "INSERT INTO turns (session_id, turn_id, started_at) VALUES ('s-reviewer', 't1', 1)"
@@ -895,33 +1096,50 @@ describe("asking bots", () => {
     const seat = seatOf("reviewer");
     await vi.waitFor(() => expect(holdingTurn(seat)).toBeDefined());
     const [mine] = botAsks(ASKER);
+    // What the asking chat's live read pushes, each time it is pushed.
+    const pushed: string[] = [];
+    const stop = onInvalidate((resources, ctx) => {
+      if (resources.includes("chatBots") && ctx?.sessionIds?.includes(ASKER))
+        pushed.push(chatBots(ASKER).asks[0]!.state);
+    });
     expect(await stopAsk(seat, mine!.turnId)).toEqual({ stopped: "turn" });
     await settle();
+    stop();
     expect(startsOf(seat)).toHaveLength(0);
     expect(asks()).toEqual([["Reviewer", "stopped"]]);
+    expect(pushed.length).toBeGreaterThan(0);
+    expect(pushed).not.toContain("interrupted");
+    expect(pushed.at(-1)).toBe("stopped");
   });
 
-  it("names the queue's reset for an ask at its usage limit, not the error's", async () => {
-    await ask("Reviewer");
-    const seat = seatOf("reviewer");
-    const turnId = await seatTurn("reviewer");
-    const resetsAt = Date.UTC(2026, 11, 4, 19, 31);
-    emit(seat, {
-      type: "session.limits",
-      sessionId: seat,
-      turnId,
-      windows: [{ id: "primary", usedPercent: 100, resetsAt }],
-      status: "limited",
-      timestamp: seq,
-    } as LifecycleEvent);
-    end(seat, turnId, "error", {
-      category: "usage_limit",
-      message: "Limit reached.",
-      retryAt: resetsAt + 10_000,
-    });
-    await settle();
-    expect(botAsks(ASKER)[0]).toMatchObject({ state: "limited", resetsAt });
-  });
+  it.each([true, false])(
+    "names the queue's reset for an ask at its usage limit, not the error's (window known: %s)",
+    async (timed) => {
+      await ask("Reviewer");
+      const seat = seatOf("reviewer");
+      const turnId = await seatTurn("reviewer");
+      const resetsAt = Date.now() + 3_600_000;
+      if (timed)
+        emit(seat, {
+          type: "session.limits",
+          sessionId: seat,
+          turnId,
+          windows: [{ id: "primary", usedPercent: 100, resetsAt }],
+          status: "limited",
+          timestamp: seq,
+        } as LifecycleEvent);
+      end(seat, turnId, "error", {
+        category: "usage_limit",
+        message: "Limit reached.",
+        retryAt: resetsAt + 10_000,
+      });
+      await settle();
+      expect(queuedMessages(seat).paused).toBe("limit");
+      const [row] = botAsks(ASKER);
+      expect(row).toMatchObject({ state: "limited" });
+      expect(row!.resetsAt).toBe(timed ? resetsAt : undefined);
+    }
+  );
 
   it("reads an ask once however many turns its delivery's id ran as", async () => {
     seatRow("s-reviewer", "reviewer");
@@ -1019,6 +1237,22 @@ describe("a bot's home", () => {
     );
     await expect(openHome("reviewer")).rejects.toThrow("The bots folder is one of your projects");
     expect(getRepositoryRows(db).map((r) => r.name)).toEqual(["bots", "repo"]);
+  });
+
+  it("never takes over a project at the bots folder that has no workspace yet", async () => {
+    db.prepare("INSERT INTO repositories (id, name, root_path) VALUES ('mine', 'bots', ?)").run(
+      path.join(home.dir, "bots")
+    );
+    await expect(openHome("reviewer")).rejects.toThrow("The bots folder is one of your projects");
+    expect(db.prepare("SELECT COUNT(*) FROM workspaces WHERE kind = 'home'").pluck().get()).toBe(0);
+    expect(getRepositoryRows(db).map((r) => r.name)).toEqual(["bots", "repo"]);
+  });
+
+  it("makes no home when Bots is turned off while its repository is being made", async () => {
+    const opening = openHome("reviewer");
+    vi.mocked(settings.getSetting).mockReturnValue(false);
+    await expect(opening).rejects.toThrow("Bots is off");
+    expect(db.prepare("SELECT COUNT(*) FROM workspaces WHERE kind = 'home'").pluck().get()).toBe(0);
   });
 
   it("is in no project list", async () => {
@@ -1198,7 +1432,7 @@ describe("a bot's home", () => {
     ]);
   });
 
-  it("commits what a turn changed in its folder, and pushes the bots read when it did", async () => {
+  it("commits what a turn changed in its folder, and pushes the bots read after every turn", async () => {
     const opened = await openHome("reviewer");
     const pushed: string[][] = [];
     const stop = onInvalidate((resources) => void pushed.push([...resources]));
@@ -1210,14 +1444,50 @@ describe("a bot's home", () => {
     await _commitsDone();
     expect(await commits("reviewer")).toBe(2);
     expect(pushed.filter((resources) => resources.includes("bots"))).toHaveLength(1);
-    homeWatch.released(opened.sessionId, "t2", { ended: true, finished: true });
-    await _commitsDone();
-    stop();
-    expect(await commits("reviewer")).toBe(2);
-    expect(pushed.filter((resources) => resources.includes("bots"))).toHaveLength(1);
     expect(
       await runGit(["log", "-1", "--format=%s"], { cwd: path.join(home.dir, "bots", "reviewer") })
     ).toBe("Reviewer at home\n");
+    // The bot commits its own change (a revert): nothing is left for Deus, the read still goes.
+    const cwd = path.join(home.dir, "bots", "reviewer");
+    await runGit(
+      [
+        "-c",
+        "user.name=Bot",
+        "-c",
+        "user.email=bot@x.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "revert",
+        "--no-edit",
+        "HEAD",
+      ],
+      { cwd }
+    );
+    homeWatch.released(opened.sessionId, "t2", { ended: true, finished: true });
+    await _commitsDone();
+    stop();
+    expect(await commits("reviewer")).toBe(3);
+    expect(pushed.filter((resources) => resources.includes("bots"))).toHaveLength(2);
+  });
+
+  it("pushes the asking chat's read when the project its seat was in is removed", async () => {
+    db.exec(`
+      INSERT INTO repositories (id, name, root_path) VALUES ('rb', 'other-repo', '/tmp/other-repo');
+      INSERT INTO workspaces (id, repository_id, slug, state) VALUES ('wb', 'rb', 'elsewhere', 'ready');
+    `);
+    const { sessionId } = await openHome("reviewer");
+    expect((await workIn(sessionId, "elsewhere")).isError).toBeFalsy();
+    const seat = seatOf("reviewer", "wb");
+    answer(seat, await seatTurnIn("wb"), "Done.");
+    await settle();
+    expect(chatBots(sessionId).asks).toHaveLength(1);
+    db.exec("UPDATE workspaces SET state = 'archived' WHERE id = 'wb'");
+    const pushed: string[][] = [];
+    const stop = onInvalidate((resources) => void pushed.push([...resources]));
+    removeRepo("rb", repoRemoval("rb", holdingTurn).confirmation, holdingTurn);
+    stop();
+    expect(pushed.some((resources) => resources.includes("chatBots"))).toBe(true);
+    expect(chatBots(sessionId).asks).toEqual([]);
   });
 
   it("is refused while Bots is off", async () => {

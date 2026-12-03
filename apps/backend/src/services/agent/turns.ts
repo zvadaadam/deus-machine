@@ -169,6 +169,8 @@ export function retryReadSteer(
 /** A sender that tracks the first user echo needs its own turn, including through the queue. */
 export type LocalSend = ParsedInputOf<typeof api.sendMessage> & {
   preserveTurnId?: true;
+  /** It runs only as its own turn, never as a steer; `preserveTurnId` implies it and also keeps the id. */
+  ownTurn?: true;
   /** Original queued turn id when a retry runs under a fresh engine turn id. */
   requestedTurnId?: string;
 };

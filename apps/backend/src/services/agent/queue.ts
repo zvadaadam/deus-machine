@@ -332,11 +332,9 @@ function append(message: Message, origin: Origin | undefined, chat: LocalChat, s
   checkQueueRoute(chat, message);
   const q = queueFor(message.sessionId);
   const sender = agentOrigin(origin);
-  // Once the matching row has run, retrying a lost answer can queue it again. A send that keeps its
-  // turn id is known by that id (`alreadyQueued`), never by its words.
+  // Once the matching row has run, retrying a lost answer can queue it again.
   const duplicate =
     sender &&
-    !message.preserveTurnId &&
     q.items.find(
       (item) =>
         item.state === "waiting" &&
@@ -344,7 +342,10 @@ function append(message: Message, origin: Origin | undefined, chat: LocalChat, s
         item.message.content === message.content
     );
   if (duplicate) return q.items.indexOf(duplicate) + 1;
-  const position = appendRow(q, newRow(q, message, origin, !!message.preserveTurnId));
+  const position = appendRow(
+    q,
+    newRow(q, message, origin, !!(message.preserveTurnId || message.ownTurn))
+  );
   changed(q);
   if (start) void drain(q);
   return position;

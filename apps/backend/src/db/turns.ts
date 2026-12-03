@@ -65,7 +65,11 @@ export function findTurnId(
   return row?.turn_id;
 }
 
-/** A turn's initial user echo is a receipt once its text is stored. Look up just the requested message IDs. */
+/** Over `messages m`: a turn's initial user echo, once its text is stored (a receipt). */
+export const STORED_ECHO = `m.role = 'user' AND m.steer_id IS NULL AND EXISTS (SELECT 1 FROM parts p
+  WHERE p.message_id = m.id AND p.type = 'text' AND length(json_extract(p.data, '$.text')) > 0)`;
+
+/** A person's turn's initial user echo is a receipt once its text is stored. Look up just the requested message IDs. */
 export function receivedUserTurns(
   db: Database.Database,
   requested: { sessionId: string; turnId: string }[]
@@ -74,9 +78,8 @@ export function receivedUserTurns(
   const rows = db
     .prepare<[string], { turn_id: string }>(
       `SELECT m.turn_id FROM json_each(?) r CROSS JOIN messages m ON m.id = json_extract(r.value, '$[0]')
-     WHERE m.session_id = json_extract(r.value, '$[1]') AND m.turn_id = json_extract(r.value, '$[2]') AND m.role = 'user'
-     AND m.steer_id IS NULL AND EXISTS (SELECT 1 FROM parts p
-       WHERE p.message_id = m.id AND p.type = 'text' AND length(json_extract(p.data, '$.text')) > 0)`
+     WHERE m.session_id = json_extract(r.value, '$[1]') AND m.turn_id = json_extract(r.value, '$[2]')
+     AND m.origin IS NULL AND ${STORED_ECHO}`
     )
     .all(
       JSON.stringify(

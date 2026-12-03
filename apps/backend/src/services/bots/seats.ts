@@ -36,13 +36,23 @@ export const workspaceOpen = (workspaceId: string, db = getDatabase()) =>
     )
     .get(workspaceId);
 
+/** A chat with work of its own: a turn holds it, or messages wait in its queue. */
+const busy = (sessionId: string) =>
+  !!holdingTurn(sessionId) || queuedMessages(sessionId).items.length > 0;
+
+/** A chat a message sent now starts in at once: not busy, and its queue not held. */
+export const chatFree = (sessionId: string) =>
+  !busy(sessionId) && queuedMessages(sessionId).paused === null;
+
 /**
  * The bot's open chat in a workspace: its seat, or its home's chat. It is replaced when the bot's
- * agent changed, but never while it still owes or awaits an answer (an undelivered ask names it),
- * runs a turn or has messages waiting; until then it is the one asked. A bot's chat has no board
- * tools. A seat has no starter (who asked is in `bot_asks`; it serves every chat of its workspace)
- * and no `tell_user`; a home's chat is the person's, selected, and keeps it. Call it inside a
- * transaction.
+ * agent changed, but never while it still awaits answers it asked for (a home's chat), runs a turn
+ * or has messages waiting; until then it is the one asked. An ask it serves as a seat keeps it
+ * only while that ask runs or waits: a settled answer is read from its stored turn. A held queue
+ * with nothing in it does not keep it either: a bot moved off an agent at its usage limit gets
+ * its new chat. A bot's chat has no board tools. A seat has no starter (who asked is in
+ * `bot_asks`; it serves every chat of its workspace) and no `tell_user`; a home's chat is the
+ * person's, selected, and keeps it. Call it inside a transaction.
  */
 export function botChatIn(
   db: Database.Database,
@@ -51,14 +61,13 @@ export function botChatIn(
   seat: boolean
 ) {
   const open = db
-    .prepare<[string, string], { id: string; agent_harness: string; owed: number }>(
+    .prepare<[string, string], { id: string; agent_harness: string; awaitsAnswers: number }>(
       `SELECT id, agent_harness, EXISTS (SELECT 1 FROM bot_asks WHERE answers_turn_id IS NULL
-         AND (session_id = sessions.id OR asker_session_id = sessions.id)) AS owed
+         AND asker_session_id = sessions.id) AS awaitsAnswers
        FROM sessions WHERE bot_id = ? AND workspace_id = ? AND is_hidden = 0`
     )
     .get(bot.slug, workspaceId);
-  const busy = (id: string) => !!holdingTurn(id) || queuedMessages(id).items.length > 0;
-  if (open && (open.agent_harness === bot.harness || open.owed || busy(open.id)))
+  if (open && (open.agent_harness === bot.harness || open.awaitsAnswers || busy(open.id)))
     return { id: open.id, made: false };
   if (open) hideChat(db, open.id);
   const id = createChat(db, workspaceId, { harness: bot.harness, select: !seat });

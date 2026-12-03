@@ -75,7 +75,8 @@ export const PartsRenderer = memo(function PartsRenderer({
   // Folded, the line names every bot the turn asked, from all its asks rows (reasoning between
   // two calls makes two rows).
   const asked = rows.flatMap((row) => (row.type === "asks" ? row.parts : []));
-  // Each asks row's place among the turn's asks: a home's chips are its asks in call order.
+  // Each asks row's place among the turn's asks: a home's chips are its asks in call order. The
+  // count restarts in the part of a turn after a steer, which is drawn on its own.
   let calls = 0;
   const asksBefore = new Map<string, number>();
   for (const row of rows)

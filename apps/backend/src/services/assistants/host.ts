@@ -53,7 +53,6 @@ import {
   type ViewTurn,
 } from "@zvada/agent-server/operator";
 import type { Origin } from "@zvada/agent-server/protocol";
-import { withSentText } from "@shared/agent-message";
 import { agentReadiness, signedOutStart } from "@shared/agent-readiness";
 import type { AnyOp, InputOf, OutputOf } from "@shared/api/op";
 import * as sessions from "@shared/api/sessions";
@@ -107,6 +106,7 @@ import { sendMessage, stopSession } from "../agent/turns";
 import { invalidate, onInvalidate, runAsThisComputer as run } from "../query-engine";
 import { getServerName } from "../server-name";
 import { assertMayWrite, refusalFor, storedAccess } from "./access";
+import { viewMessage } from "./closing-words";
 import { homeRelative } from "./home-relative";
 import { replyFor, waitingOf } from "./waiting";
 
@@ -851,14 +851,7 @@ export function createDeusHost(): DeusHost {
           ...(how?.cancelledBy ? { cancelledBy: how.cancelledBy } : {}),
           ...(how?.outcome === "failed" &&
             outcome.error?.message && { error: outcome.error.message }),
-          messages: messages
-            .filter((m) => m.turn_id === fact.turn_id)
-            .map((m) => ({
-              role: m.role,
-              parts: withSentText(m.parts ?? []),
-              ...(m.parent_tool_call_id ? { nested: true } : {}),
-              ...(m.origin && m.origin.kind !== "person" ? { origin: m.origin } : {}),
-            })),
+          messages: messages.filter((m) => m.turn_id === fact.turn_id).map(viewMessage),
         };
       });
       const stoppedId = stopped?.turnId;

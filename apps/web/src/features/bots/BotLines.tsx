@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import type { BotAskRow } from "@shared/api/bots";
 import { DEFAULT_MARK, findBot, whoAnswered } from "@shared/bots";
+import { toolCardInput } from "@shared/mcp-servers";
 import type { ToolPart } from "@shared/protocol-types";
 import { openChat } from "@/features/session/lib/openChat";
 import { chipClass } from "@/shared/lib/chip";
@@ -56,7 +57,7 @@ function BotLine({ lead, words, chips }: { lead?: ReactNode; words?: string; chi
 
 /** The workspace a home's call goes into; each such call is one of the turn's asks, in order. */
 function workspaceOf(part: ToolPart) {
-  const input = "input" in part.state ? part.state.input : {};
+  const input = toolCardInput(part);
   return sentFromHome([part]) && typeof input.workspace === "string" ? input.workspace : undefined;
 }
 
@@ -101,7 +102,7 @@ export function AskLine({
       });
       continue;
     }
-    const input = "input" in part.state ? part.state.input : {};
+    const input = toolCardInput(part);
     if (typeof input.bot !== "string") continue;
     const bot = findBot(seated, input.bot) ?? findBot(bots, input.bot);
     const key = bot?.slug ?? input.bot;

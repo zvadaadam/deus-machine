@@ -5,6 +5,9 @@ import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-
 import { api } from "@shared/api";
 import { call } from "@/platform/ws";
 import { useBots } from "@/features/bots/api";
+import { AskLine } from "@/features/bots/BotLines";
+import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
+import type { ToolPart } from "@shared/protocol-types";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BotAskRow } from "@shared/api/bots";
 import { queryKeys } from "@/shared/api/queryKeys";
@@ -94,4 +97,45 @@ it("says why a refused ask_bot call was refused while its card is closed", () =>
   );
   expect(html).toContain("ask_bot takes bot and message.");
   expect(html).not.toContain("Its schema follows.");
+});
+
+it("names the bot and the workspace of Codex's calls, whose input is under `arguments`", () => {
+  const codex = (tool: string, args: Record<string, string>) =>
+    ({
+      type: "tool",
+      id: `call-${tool}`,
+      sessionId: "chat",
+      messageId: "m",
+      toolCallId: `call-${tool}`,
+      kind: "other",
+      toolName: `${DEUS_TOOLS_SERVER}.${tool}`,
+      mcp: { server: DEUS_TOOLS_SERVER, tool },
+      state: {
+        status: "completed",
+        input: { arguments: args },
+        output: "",
+        time: { start: 1, end: 2 },
+      },
+    }) as ToolPart;
+  const asked = render(
+    createElement(AskLine, { parts: [codex("ask_bot", { bot: "Reviewer", message: "Look." })] })
+  );
+  expect(asked).toContain(">Reviewer<");
+  const seat = {
+    bot: { slug: "reviewer", name: "Reviewer", mark: "eye:green" },
+    seat: { sessionId: "seat", workspaceId: "w", workspace: "Checkout flow" },
+    turnId: "t",
+    askerTurnId: "a",
+    answersTurnId: null,
+    state: "working",
+    startedAt: null,
+  } satisfies BotAskRow;
+  const went = render(
+    createElement(AskLine, {
+      parts: [codex("work_in", { workspace: "checkout", message: "Look." })],
+      asks: [seat],
+    })
+  );
+  expect(went).toContain("Went into");
+  expect(went).toContain(">Checkout flow<");
 });

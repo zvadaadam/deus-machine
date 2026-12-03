@@ -44,8 +44,7 @@ const homeOf = (slug: string) =>
  * restored when it was archived, its chat replaced by the bot's chat rule (`botChatIn`).
  */
 export async function openHome(slug: string) {
-  if (!botsEnabled())
-    throw new ConflictError("Bots is off. Turn it on in Settings → Experimental.");
+  if (!botsEnabled()) throw botsOff();
   const bot = listBots().find((each) => each.slug === slug);
   if (!bot) throw new NotFoundError("There is no such bot.");
   const missing = modelMissing(bot);
@@ -55,7 +54,8 @@ export async function openHome(slug: string) {
   if (!found) await initRepository(slug, bot.name);
   const db = getDatabase();
   const home = db.transaction(() => {
-    // Another open may have made it meanwhile.
+    // Bots may have been turned off, or another open may have made it, meanwhile.
+    if (!botsEnabled()) throw botsOff();
     found ??= homeOf(slug);
     const workspaceId = found?.id ?? makeHome(slug, bot.name);
     const chat = botChatIn(db, bot, workspaceId, false);
@@ -65,20 +65,24 @@ export async function openHome(slug: string) {
   return { workspaceId: home.workspaceId, sessionId: home.sessionId };
 }
 
+const botsOff = () => new ConflictError("Bots is off. Turn it on in Settings → Experimental.");
+
 /**
- * A home's workspace, under the one hidden "Bots" repository (made with the first home). A
- * project the person keeps at the bots folder is never taken over: its workspaces are not homes.
+ * A home's workspace, under the one hidden "Bots" repository (made with the first home). Any
+ * other repository at the bots folder is a project the person keeps, never taken over: only the
+ * backing record has a home and no other workspace.
  */
 function makeHome(slug: string, name: string) {
   const db = getDatabase();
   const root = botsFolder();
   const found = db
-    .prepare<[string], { id: string; project: number }>(
-      `SELECT id, EXISTS (SELECT 1 FROM workspaces w WHERE w.repository_id = repositories.id
-         AND w.kind != 'home') AS project FROM repositories WHERE root_path = ?`
+    .prepare<[string], { id: string; backing: number }>(
+      `SELECT id, EXISTS (SELECT 1 FROM workspaces w WHERE w.repository_id = r.id AND w.kind = 'home')
+         AND NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.repository_id = r.id AND w.kind != 'home')
+         AS backing FROM repositories r WHERE root_path = ?`
     )
     .get(root);
-  if (found?.project)
+  if (found && !found.backing)
     throw new ConflictError(
       "The bots folder is one of your projects, so a bot's home cannot be made there. Remove that project from Deus first."
     );
@@ -124,7 +128,7 @@ const born = (cwd: string) =>
       )
     : Promise.resolve(false);
 
-/** One commit of everything in the folder, when anything changed; whether it made one. */
+/** One commit of everything in the folder, when anything changed. */
 async function commit(cwd: string, message: string) {
   // A git cut short (a timeout stops its group) leaves its lock, which would refuse every commit.
   const lock = path.join(cwd, ".git", "index.lock");
@@ -134,9 +138,8 @@ async function commit(cwd: string, message: string) {
     fs.rmSync(lock, { force: true });
   }
   await runGit(["add", "-A"], { cwd });
-  if (!(await runGit(["status", "--porcelain"], { cwd })).trim()) return false;
+  if (!(await runGit(["status", "--porcelain"], { cwd })).trim()) return;
   await runGit([...AS_DEUS, "commit", "-q", "-m", message], { cwd });
-  return true;
 }
 
 /** Commits run one at a time per bot, in the order the turns ended. */
@@ -144,7 +147,8 @@ const chains = new Map<string, Promise<void>>();
 
 /**
  * After each turn of a bot's chats, home or in a workspace, what changed in its folder is
- * committed, and the bots read pushed: a bot may have changed its own BOT.md.
+ * committed, and once that is over the bots read is pushed: the turn may have changed BOT.md,
+ * committed by Deus or by the bot itself (a `git revert`).
  */
 export const homeWatch: TurnWatch = {
   released(sessionId) {
@@ -168,9 +172,10 @@ export const homeWatch: TurnWatch = {
     // Only into a repository with its first commit, which takes the bot as it was made.
     const next = (chains.get(chat.slug) ?? Promise.resolve())
       .then(async () => {
-        if ((await born(cwd)) && (await commit(cwd, message))) invalidate(["bots"]);
+        if (await born(cwd)) await commit(cwd, message);
       })
-      .catch((error: unknown) => console.warn(`[Bots] Could not commit ${chat.slug}:`, error));
+      .catch((error: unknown) => console.warn(`[Bots] Could not commit ${chat.slug}:`, error))
+      .finally(() => invalidate(["bots"]));
     chains.set(chat.slug, next);
   },
   asked() {},

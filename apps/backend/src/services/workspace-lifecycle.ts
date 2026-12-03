@@ -351,7 +351,8 @@ export function removeRepo(
     })
     .immediate();
   for (const { id } of removedChats) resetSubscribers(sessionEvents, { sessionId: id });
-  invalidate([...WORKSPACE_RESOURCES, "repos", "automations", "automationRuns"]);
+  // Its chats' bot asks went with them, so a chat elsewhere that asked them reads its asks again.
+  invalidate([...WORKSPACE_RESOURCES, "repos", "automations", "automationRuns", "chatBots"]);
 }
 
 export function deleteEmptyUnnamedProjects(): void {

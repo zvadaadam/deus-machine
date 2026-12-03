@@ -102,8 +102,10 @@ export function stateOf(
     if (stopReason !== "error") return { state: "answered" };
     if (error?.category === INTERRUPTED) return { state: "interrupted" };
     if (error?.category !== "usage_limit") return { state: "failed", error: error?.message };
-    // The queue owns when a limit resets; after a restart only the stored error remembers.
-    const resetsAt = limitHoldOf(row.seat, row.storedTurnId!)?.resetsAt ?? error.retryAt;
+    // The queue owns when a limit resets, unknown included; with no hold (after a restart) only
+    // the stored error remembers.
+    const hold = limitHoldOf(row.seat, row.storedTurnId!);
+    const resetsAt = hold ? hold.resetsAt : error.retryAt;
     return { state: "limited", ...(resetsAt !== undefined && { resetsAt }) };
   }
   const waiting = row.status === "needs_response" || row.status === "needs_plan_response";
@@ -326,12 +328,17 @@ export async function stopAsk(seat: string, turnId: string) {
   if (holder && (holder.turnId === turnId || holder.requestedTurnId === turnId)) {
     const key = `${seat}\0${holder.turnId}`;
     stopping.add(key);
+    // Stored before the stop is asked, so no read in between says it did not answer: an ended
+    // turn still says how it ended, and with none (stopped in app setup) this does. A stop that
+    // is refused takes it back.
+    markSkipped(row, "stopped");
+    publishAsks(row.asker);
     await stopSession({ sessionId: seat }).catch((error: unknown) => {
       stopping.delete(key);
+      markSkipped(row, null);
+      publishAsks(row.asker);
       throw error;
     });
-    // Its ended turn says how it ended; with none (stopped in app setup) this does.
-    markSkipped(row, "stopped");
     return { stopped: "turn" as const };
   }
   if (!removeQueued(row, "stopped")) return { stopped: null };
@@ -364,7 +371,7 @@ export function removeQueued(row: Pick<AskRow, "seat" | "turnId">, why: Skipped)
   return true;
 }
 
-const markSkipped = (row: Pick<AskRow, "seat" | "turnId">, why: Skipped) =>
+const markSkipped = (row: Pick<AskRow, "seat" | "turnId">, why: Skipped | null) =>
   getDatabase()
     .prepare("UPDATE bot_asks SET skipped = ? WHERE session_id = ? AND turn_id = ?")
     .run(why, row.seat, row.turnId);
