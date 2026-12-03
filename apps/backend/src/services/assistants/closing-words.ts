@@ -47,6 +47,6 @@ export function closingWordsOf(sessionId: string, turnId: string) {
   return closingWords(attachParts(db, rows).map(viewMessage));
 }
 
-/** At most `limit` characters, an ellipsis marking the cut. */
+/** At most `limit` characters, an ellipsis marking the cut, which never leaves half an emoji. */
 export const clip = (text: string, limit = 800) =>
-  text.length > limit ? text.slice(0, limit - 1) + "…" : text;
+  text.length > limit ? text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "") + "…" : text;

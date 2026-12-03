@@ -786,7 +786,8 @@ try {
     button.click();
   });
   await until("the phone’s retry to be on the wire", () => heldRetry.writes() > 0);
-  assert(await phoneRetry.isDisabled());
+  // The write can reach the wire before React paints the pending retry.
+  await until("the phone’s retry to read disabled", () => phoneRetry.isDisabled());
   await openOnPhone(home);
   await phoneRetry.waitFor({ state: "detached" });
 
