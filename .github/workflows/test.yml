@@ -16,9 +16,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - &checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - &node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
       - &bun
@@ -58,7 +58,7 @@ jobs:
       - run: bun run check app
       - name: Upload UI regression screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: workspace-usability-screenshots
           path: |
