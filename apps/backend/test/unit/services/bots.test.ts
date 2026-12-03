@@ -23,9 +23,7 @@ import { listBots, parseBot } from "../../../src/services/bots/store";
 import { botSettings } from "../../../src/services/bots/seats";
 import { _resetGiven, botSource } from "../../../src/services/bots/tools";
 import { joinSources, sessionTools } from "../../../src/services/session-tools";
-import { openHome, homeWatch, _commitsDone } from "../../../src/services/bots/home";
-import { computeWorkspacePath } from "../../../src/middleware/workspace-loader";
-import { getAllRepositories, getRepositoryRows } from "../../../src/db";
+import { commitWatch, _commitsDone, initRepository } from "../../../src/services/bots/commits";
 import { operatorHost } from "../../../src/services/assistants/operator";
 import { runGit } from "@shared/lib/git-process";
 import { hasAgentMessages } from "../../../src/services/agent/agent-messages";
@@ -45,29 +43,21 @@ import { operatorTools } from "../../../src/services/assistants/operator";
 import * as settings from "../../../src/services/settings.service";
 import * as integrations from "../../../src/services/integrations";
 import { pinBoardTools } from "../../../src/services/boards/coordinator";
-import { removeRepo, repoRemoval } from "../../../src/services/workspace-lifecycle";
 import sessionHandlers from "../../../src/api/sessions";
 import { Registry } from "../../../src/api/registry";
 import { invalidate, onInvalidate, serveOperations } from "../../../src/services/query-engine";
 import { closeAll } from "../../../src/services/ws.service";
 import { clearAll } from "../../../src/services/agent/tool-relay";
 import { operations } from "../../helpers";
-import workspaceHandlers from "../../../src/api/workspaces";
-import repoHandlers, { addCloudRepository } from "../../../src/api/repos";
-import * as githubRemote from "../../../src/services/github-remote";
 import * as gateways from "../../../src/services/gateways/connections";
 import * as gatewayTurn from "../../../src/services/gateways/turn";
-import * as workspacesApi from "@shared/api/workspaces";
-import * as reposApi from "@shared/api/repos";
-import { queueView } from "../../../src/services/assistants/host";
-import { enqueueMessage } from "../../../src/services/agent/queue";
 
 const engine = vi.hoisted(() => ({
   open: vi.fn<(options: AgentLinkOptions) => unknown>(),
   startTurn: vi.fn<(params: TurnStartParams & { turnId: string }) => Promise<void>>(),
   cancelTurn: vi.fn(async () => ({ outcome: "cancelled" })),
 }));
-const home = vi.hoisted(() => ({ dir: "" }));
+const data = vi.hoisted(() => ({ dir: "" }));
 vi.mock("../../../src/services/agent/client", () => ({
   AgentLink: { open: engine.open },
   closeBrowserSession: async () => {},
@@ -75,7 +65,7 @@ vi.mock("../../../src/services/agent/client", () => ({
 vi.mock("../../../src/lib/database", () => ({
   getDatabase: () => db,
   DB_PATH: ":memory:",
-  canonicalDatabaseFile: () => path.join(home.dir, "deus.db"),
+  canonicalDatabaseFile: () => path.join(data.dir, "deus.db"),
 }));
 vi.mock("../../../src/services/integrations", () => ({
   resolveTurnApps: vi.fn(async () => ({ servers: {}, skipped: [] })),
@@ -204,14 +194,14 @@ const settle = async () => {
 };
 
 beforeEach(async () => {
-  home.dir = fs.mkdtempSync(path.join(os.tmpdir(), "deus-bots-"));
+  data.dir = fs.mkdtempSync(path.join(os.tmpdir(), "deus-bots-"));
   for (const [slug, name] of [
     ["reviewer", "Reviewer"],
     ["tester", "Tester"],
     ["docs", "Docs"],
   ]) {
-    fs.mkdirSync(path.join(home.dir, "bots", slug!), { recursive: true });
-    fs.writeFileSync(path.join(home.dir, "bots", slug!, "BOT.md"), bot(name!, `${name} role.`));
+    fs.mkdirSync(path.join(data.dir, "bots", slug!), { recursive: true });
+    fs.writeFileSync(path.join(data.dir, "bots", slug!, "BOT.md"), bot(name!, `${name} role.`));
   }
   const real = settings.getSetting;
   vi.spyOn(settings, "getSetting").mockImplementation((key) => (key === "bots" ? true : real(key)));
@@ -267,7 +257,7 @@ afterEach(async () => {
   db.exec("DELETE FROM sessions");
   invalidate(["sessions"]);
   db.close();
-  fs.rmSync(home.dir, { recursive: true, force: true });
+  fs.rmSync(data.dir, { recursive: true, force: true });
   vi.resetAllMocks();
 });
 
@@ -533,7 +523,7 @@ describe("asking bots", () => {
     });
     await settle();
     fs.writeFileSync(
-      path.join(home.dir, "bots", "reviewer", "BOT.md"),
+      path.join(data.dir, "bots", "reviewer", "BOT.md"),
       bot("Reviewer", "Now on Claude.").replace("codex-app-server", "claude-code")
     );
     await ask("Reviewer", { from: "other" });
@@ -893,7 +883,7 @@ describe("asking bots", () => {
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
     expect(queuedMessages(old)).toMatchObject({ paused: "limit", items: [] });
     fs.writeFileSync(
-      path.join(home.dir, "bots", "reviewer", "BOT.md"),
+      path.join(data.dir, "bots", "reviewer", "BOT.md"),
       bot("Reviewer", "Reviewer role, now on Claude.").replace("codex-app-server", "claude-code")
     );
     await ask("Reviewer", { from: "other" });
@@ -919,7 +909,7 @@ describe("asking bots", () => {
     const old = seatOf("reviewer");
     const first = await seatTurn("reviewer");
     fs.writeFileSync(
-      path.join(home.dir, "bots", "reviewer", "BOT.md"),
+      path.join(data.dir, "bots", "reviewer", "BOT.md"),
       bot("Reviewer", "Reviewer role, now on Claude.").replace("codex-app-server", "claude-code")
     );
     // Owed: the second ask queues in the same seat and still runs and is answered there.
@@ -1026,7 +1016,7 @@ describe("asking bots", () => {
     // The engine's catalog has no Gemini models, so nothing but BOT.md can name one.
     const write = (model: string) =>
       fs.writeFileSync(
-        path.join(home.dir, "bots", "reviewer", "BOT.md"),
+        path.join(data.dir, "bots", "reviewer", "BOT.md"),
         `---\nname: Reviewer\nagent: gemini\n${model}---\nBe Reviewer.\n`
       );
     write("model: gemini-pro\n");
@@ -1131,7 +1121,7 @@ describe("asking bots", () => {
       0
     );
     // Not even the bot's repository: nothing is made before the setting is read.
-    expect(fs.existsSync(path.join(home.dir, "bots", "reviewer", ".git"))).toBe(false);
+    expect(fs.existsSync(path.join(data.dir, "bots", "reviewer", ".git"))).toBe(false);
   });
 
   it("records nothing when the asking turn is stopped while the ask is being written", async () => {
@@ -1256,117 +1246,18 @@ describe("asking bots", () => {
   });
 });
 
-describe("a bot's home", () => {
-  const homeCaller = (sessionId: string, turnId = "home-turn") =>
-    ({ ...caller, sessionId, turnId }) as never;
-  const workIn = (home: string, workspace: string, turnId?: string) =>
-    operatorTools(botSource(home)).call(
-      "work_in",
-      { workspace, message: "Look at it." },
-      homeCaller(home, turnId),
-      new AbortController().signal
-    );
+describe("a bot's chat", () => {
   const commits = (slug: string) =>
-    runGit(["rev-list", "--count", "HEAD"], { cwd: path.join(home.dir, "bots", slug) }).then(
+    runGit(["rev-list", "--count", "HEAD"], { cwd: path.join(data.dir, "bots", slug) }).then(
       Number
     );
 
-  it("lives in the bot's own folder, made once, with one chat that keeps tell_user", async () => {
-    const opened = await openHome("reviewer");
-    expect(await openHome("reviewer")).toEqual(opened);
-    const ws = db.prepare("SELECT * FROM workspaces WHERE id = ?").get(opened.workspaceId) as {
-      kind: string;
-      state: string;
-      slug: string;
-    };
-    expect(ws).toMatchObject({ kind: "home", state: "ready", slug: "reviewer" });
-    const root = path.join(home.dir, "bots");
-    expect(computeWorkspacePath({ kind: "home", root_path: root, slug: "reviewer" })).toBe(
-      path.join(root, "reviewer")
-    );
-    expect(
-      db
-        .prepare("SELECT id, bot_id, agent_messages FROM sessions WHERE workspace_id = ?")
-        .all(opened.workspaceId)
-    ).toEqual([{ id: opened.sessionId, bot_id: "reviewer", agent_messages: null }]);
-    expect(fs.existsSync(path.join(root, "reviewer", ".git"))).toBe(true);
-    expect(fs.existsSync(path.join(root, "reviewer", "memory"))).toBe(true);
-    expect(await commits("reviewer")).toBe(1);
-  });
-
-  it("never takes over a project the person keeps at the bots folder", async () => {
-    db.prepare("INSERT INTO repositories (id, name, root_path) VALUES ('mine', 'bots', ?)").run(
-      path.join(home.dir, "bots")
-    );
-    db.exec(
-      "INSERT INTO workspaces (id, repository_id, slug, state) VALUES ('wm', 'mine', 'notes', 'ready')"
-    );
-    await expect(openHome("reviewer")).rejects.toThrow("The bots folder is one of your projects");
-    expect(getRepositoryRows(db).map((r) => r.name)).toEqual(["bots", "repo"]);
-  });
-
-  it("never takes over a project at the bots folder that has no workspace yet", async () => {
-    db.prepare("INSERT INTO repositories (id, name, root_path) VALUES ('mine', 'bots', ?)").run(
-      path.join(home.dir, "bots")
-    );
-    await expect(openHome("reviewer")).rejects.toThrow("The bots folder is one of your projects");
-    expect(db.prepare("SELECT COUNT(*) FROM workspaces WHERE kind = 'home'").pluck().get()).toBe(0);
-    expect(getRepositoryRows(db).map((r) => r.name)).toEqual(["bots", "repo"]);
-  });
-
-  it("makes no home when Bots is turned off while its repository is being made", async () => {
-    const opening = openHome("reviewer");
-    vi.mocked(settings.getSetting).mockReturnValue(false);
-    await expect(opening).rejects.toThrow("Bots is off");
-    expect(db.prepare("SELECT COUNT(*) FROM workspaces WHERE kind = 'home'").pluck().get()).toBe(0);
-  });
-
-  it("is in no project list", async () => {
-    await openHome("reviewer");
-    expect(getRepositoryRows(db).map((r) => r.name)).toEqual(["repo"]);
-    expect(getAllRepositories(db).map((r) => r.name)).toEqual(["repo"]);
-    expect((await operatorHost().projects!(caller as never)).map((p) => p.name)).toEqual(["repo"]);
-  });
-
-  it("takes messages as any local chat, queued while it works", async () => {
-    const { sessionId } = await openHome("reviewer");
-    const send = (turnId: string) =>
-      run(sessionsApi.sendMessage, {
-        sessionId,
-        content: "Hello.",
-        agentHarness: "codex-app-server",
-        model: "m",
-        turnId,
-      });
-    await send("h1");
-    expect(await send("h2")).toMatchObject({ queued: true });
-    expect(queuedMessages(sessionId).items.map((item) => item.id)).toEqual(["h2"]);
-  });
-
-  it("works in a workspace through its seat, and the answer comes home", async () => {
-    db.exec(
-      "INSERT INTO workspaces (id, repository_id, slug, title, state) VALUES ('w2', 'r', 'second', 'Second', 'ready')"
-    );
-    const { sessionId } = await openHome("reviewer");
-    expect((await workIn(sessionId, "checkout")).isError).toBeFalsy();
-    const [askRow] = botAsks(sessionId);
-    expect(askRow).toMatchObject({ bot: { slug: "reviewer" }, state: "working" });
-    const seat = askRow!.seat.sessionId;
-    expect(askRow!.seat).toMatchObject({ workspaceId: "w", workspace: "checkout" });
-    expect(db.prepare("SELECT workspace_id FROM sessions WHERE id = ?").pluck().get(seat)).toBe(
-      "w"
-    );
-    // One call per workspace in a turn; another workspace is allowed.
-    expect(text(await workIn(sessionId, "checkout"))).toContain(
-      "You already went into that workspace in this turn."
-    );
-    expect((await workIn(sessionId, "second")).isError).toBeFalsy();
-    // A home is not a workspace to work in.
-    expect((await workIn(sessionId, "reviewer", "home-turn-2")).isError).toBe(true);
-    // The seat's turn may edit the bot's notebook; an ordinary chat's has no such folder.
+  it("names the bot's own folder to its chat, and nothing to an ordinary chat's", async () => {
+    await ask("Reviewer");
+    const seat = seatOf("reviewer");
     await vi.waitFor(() => expect(startsOf(seat)).toHaveLength(1));
     expect(startsOf(seat)[0]!.config.additionalDirectories).toEqual([
-      path.join(home.dir, "bots", "reviewer", "memory"),
+      path.join(data.dir, "bots", "reviewer"),
     ]);
     await run(sessionsApi.sendMessage, {
       sessionId: ASKER,
@@ -1376,51 +1267,34 @@ describe("a bot's home", () => {
       turnId: "plain",
     });
     expect(startsOf(ASKER)[0]!.config.additionalDirectories).toBeUndefined();
-    answer(seat, startsOf(seat)[0]!.turnId, "Checked.");
-    answer(seatOf("reviewer", "w2"), await seatTurnIn("w2"), "Also fine.");
-    await vi.waitFor(() => expect(startsOf(sessionId).length).toBeGreaterThan(0));
-    expect(String(startsOf(sessionId).at(-1)!.input)).toContain("  | Checked.");
   });
 
-  it("runs a bot's chats on the bot's model and thinking, whoever sends", async () => {
+  it("runs on the bot's model and thinking, whoever sends", async () => {
     fs.writeFileSync(
-      path.join(home.dir, "bots", "reviewer", "BOT.md"),
+      path.join(data.dir, "bots", "reviewer", "BOT.md"),
       "---\nname: Reviewer\nrole: Reads.\nmark: eye:green\nagent: codex-app-server\nmodel: bot-model\nthinking: high\n---\nBe Reviewer.\n"
     );
-    const { sessionId } = await openHome("reviewer");
-    await run(sessionsApi.sendMessage, {
-      sessionId,
-      content: "Hello.",
-      agentHarness: "codex-app-server",
-      model: "composer-model",
-      thinkingLevel: "low",
-      turnId: "h1",
-    });
-    expect(startsOf(sessionId)[0]!.config).toMatchObject({
-      model: "bot-model",
-      thinkingLevel: "high",
-    });
-    await workIn(sessionId, "checkout");
+    await ask("Reviewer");
     const seat = seatOf("reviewer");
     await vi.waitFor(() => expect(startsOf(seat)).toHaveLength(1));
     expect(startsOf(seat)[0]!.config).toMatchObject({ model: "bot-model", thinkingLevel: "high" });
   });
 
-  it("is listed to nobody but its own chat", async () => {
-    const { sessionId } = await openHome("reviewer");
-    const listed = async (from: string) =>
-      (await operatorHost().list({ ...caller, kind: "session", sessionId: from } as never, {})).map(
-        (entry) => entry.id
-      );
-    expect(await listed(ASKER)).not.toContain(sessionId);
-    expect(await listed(sessionId)).toContain(sessionId);
-    const sent = await operatorTools(botSource(ASKER)).call(
-      "send_message",
-      { session: sessionId, message: "Hi." },
-      caller as never,
-      new AbortController().signal
+  it("names its workspace as the sidebar does, has no starter, and commits in that name", async () => {
+    db.exec("UPDATE workspaces SET title = 'Checkout flow' WHERE id = 'w'");
+    await ask("Reviewer");
+    const [row] = botAsks(ASKER);
+    expect(row!.seat.workspace).toBe("Checkout flow");
+    const entry = (await operatorHost().list({ ...caller, kind: "session" } as never, {})).find(
+      (each) => each.id === row!.seat.sessionId
     );
-    expect(sent.isError).toBe(true);
+    expect(entry?.startedBy).toEqual({ kind: "person" });
+    fs.writeFileSync(path.join(data.dir, "bots", "reviewer", "memory", "note.md"), "Cents.\n");
+    commitWatch.released(row!.seat.sessionId, "t1", { ended: true, finished: true });
+    await _commitsDone();
+    expect(
+      await runGit(["log", "-1", "--format=%s"], { cwd: path.join(data.dir, "bots", "reviewer") })
+    ).toBe("Reviewer in Checkout flow\n");
   });
 
   it("is asked, never messaged by another chat; the person still types in its tab", async () => {
@@ -1445,36 +1319,8 @@ describe("a bot's home", () => {
     ).toMatchObject({ queued: true });
   });
 
-  it("names a workspace as the sidebar does, and gives a seat no starter", async () => {
-    db.exec("UPDATE workspaces SET title = 'Checkout flow' WHERE id = 'w'");
-    const { sessionId } = await openHome("reviewer");
-    expect(text(await workIn(sessionId, "checkout"))).toContain(
-      'You are working in \\"Checkout flow\\" now, in your own chat there.'
-    );
-    const [row] = botAsks(sessionId);
-    expect(row!.seat.workspace).toBe("Checkout flow");
-    const entry = (await operatorHost().list({ ...caller, kind: "session" } as never, {})).find(
-      (each) => each.id === row!.seat.sessionId
-    );
-    expect(entry?.startedBy).toEqual({ kind: "person" });
-    fs.writeFileSync(path.join(home.dir, "bots", "reviewer", "memory", "note.md"), "Cents.\n");
-    homeWatch.released(row!.seat.sessionId, "t1", { ended: true, finished: true });
-    await _commitsDone();
-    expect(
-      await runGit(["log", "-1", "--format=%s"], { cwd: path.join(home.dir, "bots", "reviewer") })
-    ).toBe("Reviewer in Checkout flow\n");
-  });
-
-  it("tells a seat its ask came from its own home", async () => {
-    const { sessionId } = await openHome("reviewer");
-    await workIn(sessionId, "checkout");
-    const seat = seatOf("reviewer");
-    await vi.waitFor(() => expect(startsOf(seat)).toHaveLength(1));
-    expect(readAsk(String(startsOf(seat)[0]!.input))?.from).toBe("your home");
-  });
-
   it("makes the bot's folder a repository at its first ask, so a seat's note is its own commit", async () => {
-    const folder = path.join(home.dir, "bots", "reviewer");
+    const folder = path.join(data.dir, "bots", "reviewer");
     expect(fs.existsSync(path.join(folder, ".git"))).toBe(false);
     await ask("Reviewer");
     const seat = seatOf("reviewer");
@@ -1483,7 +1329,7 @@ describe("a bot's home", () => {
     answer(seat, turn, "Noted.");
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
     // The app follows turns with the bots' watch; this file's engine runs only the delivery's.
-    homeWatch.released(seat, turn, { ended: true, finished: true });
+    commitWatch.released(seat, turn, { ended: true, finished: true });
     await _commitsDone();
     expect(
       await runGit(["log", "--format=%s", "--name-only"], { cwd: folder }).then((log) =>
@@ -1498,99 +1344,15 @@ describe("a bot's home", () => {
     ]);
   });
 
-  it("commits what a turn changed in its folder, and pushes the bots read after every turn", async () => {
-    const opened = await openHome("reviewer");
-    const pushed: string[][] = [];
-    const stop = onInvalidate((resources) => void pushed.push([...resources]));
-    fs.appendFileSync(
-      path.join(home.dir, "bots", "reviewer", "BOT.md"),
-      "Check migrations first.\n"
-    );
-    homeWatch.released(opened.sessionId, "t1", { ended: true, finished: true });
-    await _commitsDone();
-    expect(await commits("reviewer")).toBe(2);
-    expect(pushed.filter((resources) => resources.includes("bots"))).toHaveLength(1);
-    expect(
-      await runGit(["log", "-1", "--format=%s"], { cwd: path.join(home.dir, "bots", "reviewer") })
-    ).toBe("Reviewer at home\n");
-    // The bot commits its own change (a revert): nothing is left for Deus, the read still goes.
-    const cwd = path.join(home.dir, "bots", "reviewer");
-    await runGit(
-      [
-        "-c",
-        "user.name=Bot",
-        "-c",
-        "user.email=bot@x.invalid",
-        "-c",
-        "commit.gpgsign=false",
-        "revert",
-        "--no-edit",
-        "HEAD",
-      ],
-      { cwd }
-    );
-    homeWatch.released(opened.sessionId, "t2", { ended: true, finished: true });
-    await _commitsDone();
-    stop();
-    expect(await commits("reviewer")).toBe(3);
-    expect(pushed.filter((resources) => resources.includes("bots"))).toHaveLength(2);
-  });
-
-  it("pushes the asking chat's read when the project its seat was in is removed", async () => {
-    db.exec(`
-      INSERT INTO repositories (id, name, root_path) VALUES ('rb', 'other-repo', '/tmp/other-repo');
-      INSERT INTO workspaces (id, repository_id, slug, state) VALUES ('wb', 'rb', 'elsewhere', 'ready');
-    `);
-    const { sessionId } = await openHome("reviewer");
-    expect((await workIn(sessionId, "elsewhere")).isError).toBeFalsy();
-    const seat = seatOf("reviewer", "wb");
-    answer(seat, await seatTurnIn("wb"), "Done.");
-    await settle();
-    expect(chatBots(sessionId).asks).toHaveLength(1);
-    db.exec("UPDATE workspaces SET state = 'archived' WHERE id = 'wb'");
-    const pushed: string[][] = [];
-    const stop = onInvalidate((resources) => void pushed.push([...resources]));
-    removeRepo("rb", repoRemoval("rb", holdingTurn).confirmation, holdingTurn);
-    stop();
-    expect(pushed.some((resources) => resources.includes("chatBots"))).toBe(true);
-    expect(chatBots(sessionId).asks).toEqual([]);
-  });
-
-  it("is refused while Bots is off", async () => {
-    vi.mocked(settings.getSetting).mockReturnValue(false);
-    await expect(openHome("reviewer")).rejects.toThrow("Bots is off");
-  });
-
-  it("refuses to open the home of a bot with no model, in the ask's words", async () => {
-    fs.writeFileSync(
-      path.join(home.dir, "bots", "reviewer", "BOT.md"),
-      "---\nname: Reviewer\nagent: gemini\n---\nBe Reviewer.\n"
-    );
-    await expect(openHome("reviewer")).rejects.toThrow(
-      '"Reviewer" needs a model line in its BOT.md: Gemini has no default one.'
-    );
-    expect(db.prepare("SELECT COUNT(*) FROM workspaces WHERE kind = 'home'").pluck().get()).toBe(0);
-  });
-
-  it("keeps one chat: a new chat in a home is refused", async () => {
-    const { workspaceId } = await openHome("reviewer");
-    await expect(run(sessionsApi.createSession, { workspaceId })).rejects.toThrow(
-      "A bot's home has one chat."
-    );
-    expect(
-      db.prepare("SELECT COUNT(*) FROM sessions WHERE workspace_id = ?").pluck().get(workspaceId)
-    ).toBe(1);
-  });
-
   it("finishes a first commit cut short, so the bot as made is its first commit", async () => {
-    const folder = path.join(home.dir, "bots", "reviewer");
+    const folder = path.join(data.dir, "bots", "reviewer");
     await runGit(["init", "-b", "main"], { cwd: folder });
     await ask("Reviewer");
     const seat = seatOf("reviewer");
     const turn = await seatTurn("reviewer");
     fs.writeFileSync(path.join(folder, "memory", "note.md"), "Cents.\n");
     answer(seat, turn, "Noted.");
-    homeWatch.released(seat, turn, { ended: true, finished: true });
+    commitWatch.released(seat, turn, { ended: true, finished: true });
     await _commitsDone();
     expect(
       await runGit(["log", "--format=%s", "--name-only"], { cwd: folder }).then((log) =>
@@ -1603,180 +1365,6 @@ describe("a bot's home", () => {
       "BOT.md",
       "memory/.gitkeep",
     ]);
-  });
-
-  it("gives a home a new chat when the bot's agent changed, in the same workspace", async () => {
-    const before = await openHome("reviewer");
-    fs.writeFileSync(
-      path.join(home.dir, "bots", "reviewer", "BOT.md"),
-      bot("Reviewer", "Now on Claude.").replace("codex-app-server", "claude-code")
-    );
-    const after = await openHome("reviewer");
-    expect(after.workspaceId).toBe(before.workspaceId);
-    expect(after.sessionId).not.toBe(before.sessionId);
-    expect(
-      db
-        .prepare("SELECT id, agent_harness, is_hidden FROM sessions WHERE workspace_id = ?")
-        .all(before.workspaceId)
-    ).toEqual(
-      expect.arrayContaining([
-        { id: before.sessionId, agent_harness: "codex-app-server", is_hidden: 1 },
-        { id: after.sessionId, agent_harness: "claude-code", is_hidden: 0 },
-      ])
-    );
-  });
-
-  it("keeps a home's chat while the person's turn runs there, whatever the bot's agent became", async () => {
-    const before = await openHome("reviewer");
-    engine.startTurn.mockImplementation(async () => {});
-    await run(sessionsApi.sendMessage, {
-      sessionId: before.sessionId,
-      content: "Hello.",
-      agentHarness: "codex-app-server",
-      model: "m",
-      turnId: "mine",
-    });
-    fs.writeFileSync(
-      path.join(home.dir, "bots", "reviewer", "BOT.md"),
-      bot("Reviewer", "Now on Claude.").replace("codex-app-server", "claude-code")
-    );
-    expect(await openHome("reviewer")).toEqual(before);
-    expect(
-      db.prepare("SELECT is_hidden FROM sessions WHERE id = ?").pluck().get(before.sessionId)
-    ).toBe(0);
-  });
-
-  it("restores an archived home on open, with the same workspace and chat", async () => {
-    const opened = await openHome("reviewer");
-    db.prepare("UPDATE workspaces SET state = 'archived' WHERE id = ?").run(opened.workspaceId);
-    expect(
-      db.prepare("SELECT state FROM workspaces WHERE id = ?").pluck().get(opened.workspaceId)
-    ).toBe("archived");
-    expect(await openHome("reviewer")).toEqual(opened);
-    expect(
-      db.prepare("SELECT state FROM workspaces WHERE id = ?").pluck().get(opened.workspaceId)
-    ).toBe("ready");
-  });
-
-  it("commits past the folder's own failing hook, and clears a stale index lock", async () => {
-    const opened = await openHome("reviewer");
-    const folder = path.join(home.dir, "bots", "reviewer");
-    const hooks = path.join(folder, "my-hooks");
-    fs.mkdirSync(hooks);
-    fs.writeFileSync(path.join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    // Staging runs none of the person's hooks either.
-    const marker = path.join(home.dir, "staged-by-hook");
-    fs.writeFileSync(path.join(hooks, "post-index-change"), `#!/bin/sh\ntouch "${marker}"\n`, {
-      mode: 0o755,
-    });
-    await runGit(["config", "core.hooksPath", hooks], { cwd: folder });
-    const lock = path.join(folder, ".git", "index.lock");
-    fs.writeFileSync(lock, "");
-    const old = new Date(Date.now() - 120_000);
-    fs.utimesSync(lock, old, old);
-    fs.appendFileSync(path.join(folder, "BOT.md"), "Check migrations first.\n");
-    homeWatch.released(opened.sessionId, "t1", { ended: true, finished: true });
-    await _commitsDone();
-    expect(await commits("reviewer")).toBe(2);
-    expect(fs.existsSync(lock)).toBe(false);
-    expect(fs.existsSync(marker)).toBe(false);
-  });
-
-  it("commits nothing when Bots is turned off before the turn's commit step runs", async () => {
-    const opened = await openHome("reviewer");
-    fs.appendFileSync(
-      path.join(home.dir, "bots", "reviewer", "BOT.md"),
-      "Check migrations first.\n"
-    );
-    homeWatch.released(opened.sessionId, "t1", { ended: true, finished: true });
-    vi.mocked(settings.getSetting).mockReturnValue(false);
-    await _commitsDone();
-    expect(await commits("reviewer")).toBe(1);
-  });
-
-  it("runs a send on the bot's model whatever model or gateway it names, only on the bot's agent", async () => {
-    fs.writeFileSync(
-      path.join(home.dir, "bots", "reviewer", "BOT.md"),
-      "---\nname: Reviewer\nrole: Reads.\nmark: eye:green\nagent: codex-app-server\nmodel: bot-model\n---\nBe Reviewer.\n"
-    );
-    const { sessionId } = await openHome("reviewer");
-    const revision = "0190aaaa-0000-7000-8000-0000000000ff";
-    await run(sessionsApi.sendMessage, {
-      sessionId,
-      content: "Hello.",
-      agentHarness: "codex-app-server",
-      model: "other-model",
-      gatewayRevision: revision,
-      turnId: "h1",
-    });
-    const [params] = startsOf(sessionId);
-    expect(params!.config.model).toBe("bot-model");
-    expect(JSON.stringify(params)).not.toContain(revision);
-    expect(holdingTurn(sessionId)?.gateway).toBeUndefined();
-    expect(
-      db.prepare("SELECT gateway_revision FROM sessions WHERE id = ?").pluck().get(sessionId)
-    ).toBeNull();
-    // A bot chat on another agent than the bot's keeps the send's own model.
-    db.exec(
-      `INSERT INTO sessions (id, workspace_id, agent_harness, bot_id) VALUES ('old-seat', 'w', 'claude-code', 'reviewer')`
-    );
-    await run(sessionsApi.sendMessage, {
-      sessionId: "old-seat",
-      content: "Hello.",
-      agentHarness: "claude-code",
-      model: "own-model",
-      turnId: "o1",
-    });
-    expect(startsOf("old-seat")[0]!.config.model).toBe("own-model");
-  });
-
-  it("runs a new chat's first send on the bot's agent, whatever agent the send names", async () => {
-    fs.writeFileSync(
-      path.join(home.dir, "bots", "reviewer", "BOT.md"),
-      "---\nname: Reviewer\nrole: Reads.\nmark: eye:green\nagent: codex-app-server\nmodel: bot-model\n---\nBe Reviewer.\n"
-    );
-    const { sessionId } = await openHome("reviewer");
-    await run(sessionsApi.sendMessage, {
-      sessionId,
-      content: "Hello.",
-      agentHarness: "claude-code",
-      model: "claude-model",
-      turnId: "h1",
-    });
-    expect(startsOf(sessionId)[0]!.config).toMatchObject({
-      harness: "codex-app-server",
-      model: "bot-model",
-    });
-    expect(
-      db.prepare("SELECT agent_harness FROM sessions WHERE id = ?").pluck().get(sessionId)
-    ).toBe("codex-app-server");
-  });
-
-  it("keeps a bot chat's gateway route once bound, whatever the bot's model", async () => {
-    fs.writeFileSync(
-      path.join(home.dir, "bots", "reviewer", "BOT.md"),
-      "---\nname: Reviewer\nrole: Reads.\nmark: eye:green\nagent: codex-app-server\nmodel: bot-model\n---\nBe Reviewer.\n"
-    );
-    const { sessionId } = await openHome("reviewer");
-    const revision = "0190aaaa-0000-7000-8000-0000000000ee";
-    db.prepare("UPDATE sessions SET gateway_revision = ? WHERE id = ?").run(revision, sessionId);
-    vi.spyOn(gateways, "requireRevision").mockReturnValue({
-      ref: "fixture",
-      preset: "cliproxyapi",
-      revision,
-      credential: "sealed-fixture",
-    } as never);
-    vi.spyOn(gatewayTurn, "prepareGatewayTurn").mockResolvedValue(undefined);
-    await run(sessionsApi.sendMessage, {
-      sessionId,
-      content: "Hello.",
-      agentHarness: "codex-app-server",
-      model: "gateway-model",
-      gatewayRevision: revision,
-      turnId: "g1",
-    });
-    expect(startsOf(sessionId)[0]!.config.model).toBe("gateway-model");
-    expect(holdingTurn(sessionId)?.gateway?.binding.revision).toBe(revision);
   });
 
   it("gives a seat in a coordinator workspace no board tools", async () => {
@@ -1833,60 +1421,173 @@ describe("a bot's home", () => {
     expect(db.prepare("SELECT is_hidden FROM sessions WHERE id = ?").pluck().get(seat)).toBe(0);
   });
 
-  it("names a queue's sender as the sidebar does even when a home shares its workspace's name", async () => {
-    await openHome("reviewer");
-    db.exec(`
-      INSERT INTO workspaces (id, repository_id, slug, state) VALUES ('w3', 'r', 'reviewer', 'ready');
-      INSERT INTO sessions (id, workspace_id, agent_harness) VALUES ('sender', 'w3', 'codex-app-server');
-    `);
+  it("runs a send on the bot's model whatever model or gateway it names, only on the bot's agent", async () => {
+    fs.writeFileSync(
+      path.join(data.dir, "bots", "reviewer", "BOT.md"),
+      "---\nname: Reviewer\nrole: Reads.\nmark: eye:green\nagent: codex-app-server\nmodel: bot-model\n---\nBe Reviewer.\n"
+    );
+    seatRow("s-reviewer", "reviewer");
+    const sessionId = "s-reviewer";
+    const revision = "0190aaaa-0000-7000-8000-0000000000ff";
     await run(sessionsApi.sendMessage, {
-      sessionId: ASKER,
-      content: "Hi.",
+      sessionId,
+      content: "Hello.",
       agentHarness: "codex-app-server",
-      model: "m",
-      turnId: "busy",
+      model: "other-model",
+      gatewayRevision: revision,
+      turnId: "h1",
     });
-    await enqueueMessage(
-      {
-        sessionId: ASKER,
-        turnId: "queued",
-        content: "From sender.",
-        agentHarness: "codex-app-server",
-        model: "m",
-      } as never,
-      { kind: "session", sessionId: "sender" }
+    const [params] = startsOf(sessionId);
+    expect(params!.config.model).toBe("bot-model");
+    expect(JSON.stringify(params)).not.toContain(revision);
+    expect(holdingTurn(sessionId)?.gateway).toBeUndefined();
+    expect(
+      db.prepare("SELECT gateway_revision FROM sessions WHERE id = ?").pluck().get(sessionId)
+    ).toBeNull();
+    // A bot chat on another agent than the bot's keeps the send's own model.
+    db.exec(
+      `INSERT INTO workspaces (id, repository_id, slug, state) VALUES ('w2', 'r', 'second', 'ready');
+       INSERT INTO sessions (id, workspace_id, agent_harness, bot_id) VALUES ('old-seat', 'w2', 'claude-code', 'reviewer')`
     );
-    const view = queueView({ ...caller, kind: "session", sessionId: "other" } as never, ASKER);
-    expect(view.senderName({ kind: "session", sessionId: "sender" })).toBe('"reviewer:1"');
+    await run(sessionsApi.sendMessage, {
+      sessionId: "old-seat",
+      content: "Hello.",
+      agentHarness: "claude-code",
+      model: "own-model",
+      turnId: "o1",
+    });
+    expect(startsOf("old-seat")[0]!.config.model).toBe("own-model");
   });
 
-  it("never returns the bots' repository as a project for its origin", async () => {
-    const { workspaceId } = await openHome("reviewer");
-    const hidden = db
-      .prepare("SELECT repository_id FROM workspaces WHERE id = ?")
-      .pluck()
-      .get(workspaceId);
-    db.prepare("UPDATE repositories SET git_origin_url = ? WHERE id = ?").run(
-      "https://github.com/acme/bots",
-      hidden
+  it("runs a new chat's first send on the bot's agent, whatever agent the send names", async () => {
+    fs.writeFileSync(
+      path.join(data.dir, "bots", "reviewer", "BOT.md"),
+      "---\nname: Reviewer\nrole: Reads.\nmark: eye:green\nagent: codex-app-server\nmodel: bot-model\n---\nBe Reviewer.\n"
     );
-    vi.spyOn(githubRemote, "defaultBranch").mockResolvedValue("main");
-    const added = await addCloudRepository("acme/bots");
-    expect(added.id).not.toBe(hidden);
+    seatRow("s-reviewer", "reviewer");
+    const sessionId = "s-reviewer";
+    await run(sessionsApi.sendMessage, {
+      sessionId,
+      content: "Hello.",
+      agentHarness: "claude-code",
+      model: "claude-model",
+      turnId: "h1",
+    });
+    expect(startsOf(sessionId)[0]!.config).toMatchObject({
+      harness: "codex-app-server",
+      model: "bot-model",
+    });
+    expect(
+      db.prepare("SELECT agent_harness FROM sessions WHERE id = ?").pluck().get(sessionId)
+    ).toBe("codex-app-server");
   });
 
-  it("while off, leaves homes out of every read and reads no ask at startup", async () => {
-    await openHome("reviewer");
+  it("keeps a bot chat's gateway route once bound, whatever the bot's model", async () => {
+    fs.writeFileSync(
+      path.join(data.dir, "bots", "reviewer", "BOT.md"),
+      "---\nname: Reviewer\nrole: Reads.\nmark: eye:green\nagent: codex-app-server\nmodel: bot-model\n---\nBe Reviewer.\n"
+    );
+    seatRow("s-reviewer", "reviewer");
+    const sessionId = "s-reviewer";
+    const revision = "0190aaaa-0000-7000-8000-0000000000ee";
+    db.prepare("UPDATE sessions SET gateway_revision = ? WHERE id = ?").run(revision, sessionId);
+    vi.spyOn(gateways, "requireRevision").mockReturnValue({
+      ref: "fixture",
+      preset: "cliproxyapi",
+      revision,
+      credential: "sealed-fixture",
+    } as never);
+    vi.spyOn(gatewayTurn, "prepareGatewayTurn").mockResolvedValue(undefined);
+    await run(sessionsApi.sendMessage, {
+      sessionId,
+      content: "Hello.",
+      agentHarness: "codex-app-server",
+      model: "gateway-model",
+      gatewayRevision: revision,
+      turnId: "g1",
+    });
+    expect(startsOf(sessionId)[0]!.config.model).toBe("gateway-model");
+    expect(holdingTurn(sessionId)?.gateway?.binding.revision).toBe(revision);
+  });
+
+  it("commits past the folder's own failing hook, and clears a stale index lock", async () => {
+    seatRow("s-reviewer", "reviewer");
+    await initRepository("reviewer", "Reviewer");
+    const opened = { sessionId: "s-reviewer" };
+    const folder = path.join(data.dir, "bots", "reviewer");
+    const hooks = path.join(folder, "my-hooks");
+    fs.mkdirSync(hooks);
+    fs.writeFileSync(path.join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    // Staging runs none of the person's hooks either.
+    const marker = path.join(data.dir, "staged-by-hook");
+    fs.writeFileSync(path.join(hooks, "post-index-change"), `#!/bin/sh\ntouch "${marker}"\n`, {
+      mode: 0o755,
+    });
+    await runGit(["config", "core.hooksPath", hooks], { cwd: folder });
+    const lock = path.join(folder, ".git", "index.lock");
+    fs.writeFileSync(lock, "");
+    const old = new Date(Date.now() - 120_000);
+    fs.utimesSync(lock, old, old);
+    fs.appendFileSync(path.join(folder, "BOT.md"), "Check migrations first.\n");
+    commitWatch.released(opened.sessionId, "t1", { ended: true, finished: true });
+    await _commitsDone();
+    expect(await commits("reviewer")).toBe(2);
+    expect(fs.existsSync(lock)).toBe(false);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it("commits nothing when Bots is turned off before the turn's commit step runs", async () => {
+    seatRow("s-reviewer", "reviewer");
+    await initRepository("reviewer", "Reviewer");
+    const opened = { sessionId: "s-reviewer" };
+    fs.appendFileSync(
+      path.join(data.dir, "bots", "reviewer", "BOT.md"),
+      "Check migrations first.\n"
+    );
+    commitWatch.released(opened.sessionId, "t1", { ended: true, finished: true });
     vi.mocked(settings.getSetting).mockReturnValue(false);
-    const prepare = vi.spyOn(db, "prepare");
-    follow();
-    const reads = operations([...workspaceHandlers, ...repoHandlers]);
-    const groups = await reads(workspacesApi.workspaces, {});
-    expect(groups.flatMap((group) => group.workspaces).map((w) => w.kind)).not.toContain("home");
-    expect((await reads(reposApi.repos)).map((repo) => repo.name)).toEqual(["repo"]);
-    expect(botSource(ASKER)).toBeUndefined();
-    await settle();
-    expect(prepare.mock.calls.some(([sql]) => String(sql).includes("bot_asks"))).toBe(false);
+    await _commitsDone();
+    expect(await commits("reviewer")).toBe(1);
+  });
+
+  it("commits what a turn changed in its folder, and pushes the bots read after every turn", async () => {
+    seatRow("s-reviewer", "reviewer");
+    await initRepository("reviewer", "Reviewer");
+    const opened = { sessionId: "s-reviewer" };
+    const pushed: string[][] = [];
+    const stop = onInvalidate((resources) => void pushed.push([...resources]));
+    fs.appendFileSync(
+      path.join(data.dir, "bots", "reviewer", "BOT.md"),
+      "Check migrations first.\n"
+    );
+    commitWatch.released(opened.sessionId, "t1", { ended: true, finished: true });
+    await _commitsDone();
+    expect(await commits("reviewer")).toBe(2);
+    expect(pushed.filter((resources) => resources.includes("bots"))).toHaveLength(1);
+    expect(
+      await runGit(["log", "-1", "--format=%s"], { cwd: path.join(data.dir, "bots", "reviewer") })
+    ).toBe("Reviewer in checkout\n");
+    // The bot commits its own change (a revert): nothing is left for Deus, the read still goes.
+    const cwd = path.join(data.dir, "bots", "reviewer");
+    await runGit(
+      [
+        "-c",
+        "user.name=Bot",
+        "-c",
+        "user.email=bot@x.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "revert",
+        "--no-edit",
+        "HEAD",
+      ],
+      { cwd }
+    );
+    commitWatch.released(opened.sessionId, "t2", { ended: true, finished: true });
+    await _commitsDone();
+    stop();
+    expect(await commits("reviewer")).toBe(3);
+    expect(pushed.filter((resources) => resources.includes("bots"))).toHaveLength(2);
   });
 });
 
@@ -1939,8 +1640,8 @@ describe("BOT.md", () => {
       ["a", "B"],
       ["b", "A"],
     ]) {
-      fs.mkdirSync(path.join(home.dir, "bots", slug!));
-      fs.writeFileSync(path.join(home.dir, "bots", slug!, "BOT.md"), bot(name!, "Swapped."));
+      fs.mkdirSync(path.join(data.dir, "bots", slug!));
+      fs.writeFileSync(path.join(data.dir, "bots", slug!, "BOT.md"), bot(name!, "Swapped."));
     }
     const bots = listBots();
     expect(bots.filter((each) => each.role === "Swapped.").map((each) => each.slug)).toEqual([
@@ -1952,9 +1653,9 @@ describe("BOT.md", () => {
   });
 
   it("skips a broken entry and a duplicate name, and never throws", () => {
-    fs.mkdirSync(path.join(home.dir, "bots", "broken", "BOT.md"), { recursive: true });
-    fs.mkdirSync(path.join(home.dir, "bots", "twin"));
-    fs.writeFileSync(path.join(home.dir, "bots", "twin", "BOT.md"), bot("Reviewer", "Twin."));
+    fs.mkdirSync(path.join(data.dir, "bots", "broken", "BOT.md"), { recursive: true });
+    fs.mkdirSync(path.join(data.dir, "bots", "twin"));
+    fs.writeFileSync(path.join(data.dir, "bots", "twin", "BOT.md"), bot("Reviewer", "Twin."));
     expect(listBots().map((each) => each.slug)).toEqual(["docs", "reviewer", "tester"]);
     expect(botSource(ASKER)).toBeDefined();
   });

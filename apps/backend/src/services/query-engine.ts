@@ -344,8 +344,7 @@ function pushWorkspaceDelta(
     for (const workspace of changed) {
       for (const chat of workspace.chats) missing.delete(chat.id);
     }
-    // A bot's home: the read's own rule decides whether it is listed (Bots on).
-    if (missing.size || changed.some((ws) => ws.kind === "home")) return false;
+    if (missing.size) return false;
     const removed = changed.filter((ws) => !shown.has(ws.state)).map((ws) => ws.id);
     sendAnswer(connectionId, {
       type: "q:delta",

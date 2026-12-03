@@ -10,7 +10,6 @@ import { getTurnFooterData } from "@/features/session/ui/utils/getTurnFooterData
 import { extractChatResources } from "@/features/session/lib/chatResources";
 import { buildChatTimeline } from "@/features/session/lib/chatTimeline";
 import type { Message } from "@/shared/types";
-import { askLineWord } from "@/features/bots/askLine";
 import type { Part, ToolPart } from "@shared/protocol-types";
 
 const message = { sessionId: "session", messageId: "reply" };
@@ -435,23 +434,6 @@ it("folds a turn that only asked under its Asked line, but never real words", ()
   expect([...staysAtEnd([ask("docs"), line])]).toEqual([]);
   expect([...staysAtEnd([loading, ask("docs"), ask("tester"), line])]).toEqual([]);
   expect(fold([ask("docs")])).toBe("asked");
-  // From a bot's home, work_in is an asking call too: one row, the same fold rule.
-  const workIn = (id: string) =>
-    tool(id, {
-      kind: "other",
-      toolName: `mcp__${DEUS_TOOLS_SERVER}__work_in`,
-      mcp: { server: DEUS_TOOLS_SERVER, tool: "work_in" },
-      state: { ...done, input: { workspace: id, message: "Look." } },
-    });
-  const home = [loading, workIn("checkout"), workIn("second"), line];
-  expect(shape(assistantTurnContent(home, { asks: true }))).toEqual([
-    ["load"],
-    "checkout",
-    line.id,
-  ]);
-  expect(fold(home)).toBe("asked");
-  expect(askLineWord([workIn("checkout")] as never)).toBe("Went into");
-  expect(askLineWord([ask("docs")] as never)).toBe("Asked");
   // Real words show: more than one line, or a long one.
   const long: Part = { ...line, id: "long", text: "x".repeat(161) };
   const twoLines: Part = { ...line, id: "two", text: "First.\nSecond." };

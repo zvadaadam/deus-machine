@@ -1,6 +1,5 @@
-// A bot's chats: its seat in a workspace, beside the chats that ask it, and its home's chat. Where
-// bots work at all (a visible chat of a ready local workspace; a seat never in a home), and what
-// their turns run on.
+// A bot's chat in a workspace (its seat), beside the chats that ask it: where bots work at all (a
+// visible chat of a ready local workspace), and what their turns run on.
 import type Database from "better-sqlite3";
 import { runsAsBot } from "@shared/bots";
 import type { AgentHarness } from "@shared/enums";
@@ -9,7 +8,7 @@ import { createChat, hideChat, rename } from "../../db";
 import { holdingTurn } from "../agent/chat-turn";
 import { queuedMessages } from "../agent/queue";
 import { getDatabase } from "../../lib/database";
-import { botsEnabled, listBots, memoryFolder, type BotDefinition } from "./store";
+import { botFolder, botsEnabled, listBots, type BotDefinition } from "./store";
 
 /** A visible chat of a ready local workspace, with its workspace and the bot whose seat it is (if any). */
 export const activeLocalChat = (sessionId: string, db = getDatabase()) =>
@@ -20,22 +19,6 @@ export const activeLocalChat = (sessionId: string, db = getDatabase()) =>
     )
     .get(sessionId);
 
-/** Whether a chat is a bot's home chat. */
-export const isHome = (sessionId: string) =>
-  !!getDatabase()
-    .prepare(
-      "SELECT 1 FROM sessions s JOIN workspaces w ON w.id = s.workspace_id WHERE s.id = ? AND w.kind = 'home'"
-    )
-    .get(sessionId);
-
-/** A workspace a bot can work in: ready, on this computer, and not a bot's home. */
-export const workspaceOpen = (workspaceId: string, db = getDatabase()) =>
-  !!db
-    .prepare(
-      "SELECT 1 FROM workspaces WHERE id = ? AND state = 'ready' AND kind NOT IN ('cloud', 'home')"
-    )
-    .get(workspaceId);
-
 /** A chat with work of its own: a turn holds it, or messages wait in its queue. */
 const busy = (sessionId: string) =>
   !!holdingTurn(sessionId) || queuedMessages(sessionId).items.length > 0;
@@ -45,52 +28,47 @@ export const chatFree = (sessionId: string) =>
   !busy(sessionId) && queuedMessages(sessionId).paused === null;
 
 /**
- * The bot's open chat in a workspace: its seat, or its home's chat. It is replaced when the bot's
- * agent changed, but never while it still awaits answers it asked for (a home's chat), runs a turn
- * or has messages waiting; until then it is the one asked. An ask it serves as a seat keeps it
- * only while that ask runs or waits: a settled answer is read from its stored turn. A held queue
- * with nothing in it does not keep it either: a bot moved off an agent at its usage limit gets
- * its new chat. A bot's chat has no board tools. A seat has no starter (who asked is in
- * `bot_asks`; it serves every chat of its workspace) and no `tell_user`; a home's chat is the
- * person's, selected, and keeps it. Call it inside a transaction.
+ * The bot's open chat in a workspace. It is replaced when the bot's agent changed, but never while
+ * it runs a turn or has messages waiting (`busy`); until then it is the one asked. An answer that
+ * settled is read from its stored turn, and a held queue with nothing in it does not keep it: a bot
+ * moved off an agent at its usage limit gets its new chat. It is made unselected, with no starter
+ * (who asked is in `bot_asks`; it serves every chat of its workspace), no `tell_user` and no board
+ * tools. Call it inside a transaction.
  */
-export function botChatIn(
-  db: Database.Database,
-  bot: BotDefinition,
-  workspaceId: string,
-  seat: boolean
-) {
+export function botChatIn(db: Database.Database, bot: BotDefinition, workspaceId: string) {
   const open = db
-    .prepare<[string, string], { id: string; agent_harness: string; awaitsAnswers: number }>(
-      `SELECT id, agent_harness, EXISTS (SELECT 1 FROM bot_asks WHERE answers_turn_id IS NULL
-         AND asker_session_id = sessions.id) AS awaitsAnswers
-       FROM sessions WHERE bot_id = ? AND workspace_id = ? AND is_hidden = 0`
-    )
+    .prepare<
+      [string, string],
+      { id: string; agent_harness: string }
+    >("SELECT id, agent_harness FROM sessions WHERE bot_id = ? AND workspace_id = ? AND is_hidden = 0")
     .get(bot.slug, workspaceId);
-  if (open && (open.agent_harness === bot.harness || open.awaitsAnswers || busy(open.id)))
+  if (open && (open.agent_harness === bot.harness || busy(open.id)))
     return { id: open.id, made: false };
   if (open) hideChat(db, open.id);
-  const id = createChat(db, workspaceId, { harness: bot.harness, select: !seat });
+  const id = createChat(db, workspaceId, { harness: bot.harness });
   db.prepare(
-    "UPDATE sessions SET bot_id = ?, board_tools = 0, agent_messages = CASE WHEN ? THEN 0 END WHERE id = ?"
-  ).run(bot.slug, seat ? 1 : 0, id);
+    "UPDATE sessions SET bot_id = ?, board_tools = 0, agent_messages = 0 WHERE id = ?"
+  ).run(bot.slug, id);
   rename(db, "sessions", id, bot.name);
   return { id, made: true };
 }
 
-/** A seat's turns name its bot's notes beside the workspace (full access limits nothing). None while off. Never throws. */
+/**
+ * A bot's chat names the bot's own folder beside the workspace, so its edit tools reach its brief
+ * and notes (full access limits nothing). None while off. Never throws.
+ */
 export function botDirectories(sessionId: string): string[] | undefined {
   try {
     if (!botsEnabled()) return;
-    const seat = getDatabase()
-      .prepare<[string], { slug: string }>(
-        `SELECT s.bot_id AS slug FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
-         WHERE s.id = ? AND s.bot_id IS NOT NULL AND w.kind != 'home'`
-      )
-      .get(sessionId);
-    return seat && [memoryFolder(seat.slug)];
+    const slug = getDatabase()
+      .prepare<
+        [string],
+        { slug: string }
+      >("SELECT bot_id AS slug FROM sessions WHERE id = ? AND bot_id IS NOT NULL")
+      .get(sessionId)?.slug;
+    return slug ? [botFolder(slug)] : undefined;
   } catch (error) {
-    console.warn("[Bots] No notebook for this chat:", error);
+    console.warn("[Bots] No folder for this chat:", error);
   }
 }
 

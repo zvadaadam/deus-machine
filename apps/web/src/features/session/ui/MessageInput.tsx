@@ -321,7 +321,6 @@ export function MessageInput({
     sessionId,
     local: localChat,
     chat: useSession(sessionId).data,
-    atHome: workspaceKind === "home",
   });
   const fileMention = useFileMention({
     bots: bots.offered,

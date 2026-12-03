@@ -4,8 +4,6 @@ import { whoAnswered, type BotAskState } from "@shared/bots";
 import { asksBy } from "@/features/bots/api";
 import { mentionSegments } from "@/features/bots/mentions";
 import { createPendingTab, reconcileLive } from "@/app/layouts/chatTabsSync";
-import { filterByPlace } from "@/features/sidebar/lib/location";
-import { isTabVisible, tabsFor } from "@/features/workspace-tabs/registry";
 
 const reviewer = { slug: "reviewer", name: "Reviewer", mark: "eye:green" };
 const tester = { slug: "tester", name: "Tester", mark: "flask:amber" };
@@ -77,8 +75,8 @@ it("groups a chat's asks by the turn that asked or carried them", () => {
   expect(asksBy(asks, "answersTurnId")).toEqual(new Map([["x", [asks[0], asks[2]]]]));
 });
 
-it("opens a home's chat as a tab, never a seat's, and lists no home as a project", () => {
-  const chat = (id: string, workspace_kind: "home" | "worktree", bot_id: string | null) =>
+it("never opens a bot's chat as a tab by itself", () => {
+  const chat = (id: string, bot_id: string | null) =>
     ({
       id,
       workspace_id: "w",
@@ -86,40 +84,13 @@ it("opens a home's chat as a tab, never a seat's, and lists no home as a project
       message_count: 1,
       status: "idle",
       bot_id,
-      workspace_kind,
     }) as never;
   const opened = reconcileLive(
     { tabs: [createPendingTab()], closed: [] },
-    [chat("home", "home", "reviewer"), chat("seat", "worktree", "reviewer")],
+    [chat("mine", null), chat("seat", "reviewer")],
     new Set()
   );
   expect(opened.tabs.map((tab) => ("sessionId" in tab ? tab.sessionId : tab.kind))).toEqual([
-    "home",
+    "mine",
   ]);
-  const group = (repo_id: string, bots?: true) =>
-    ({
-      repo_id,
-      repo_name: repo_id,
-      sort_order: 0,
-      has_folder: true,
-      workspaces: [],
-      bots,
-    }) as never;
-  expect(
-    filterByPlace(
-      [group("repo"), group("Bots", true)],
-      { location: "local" } as never,
-      undefined
-    ).map((g) => g.repo_id)
-  ).toEqual(["repo"]);
-});
-
-it("gives a bot's home Files and Terminal only", () => {
-  const home = tabsFor({ kind: "home" });
-  expect(
-    ["files", "terminal", "changes", "browser", "device", "config"].map((tab) =>
-      isTabVisible(tab as never, home)
-    )
-  ).toEqual([true, true, false, false, false, false]);
-  expect(isTabVisible("changes", tabsFor({ kind: "worktree" }))).toBe(true);
 });

@@ -71,11 +71,9 @@ function createPlaceholderSessionTab(
 interface UseChatTabsOptions {
   workspaceId: string;
   activeSessionId: string | null | undefined;
-  /** The workspace keeps one chat (a bot's home; the backend refuses another): adding does nothing. */
-  oneChat?: boolean;
 }
 
-export function useChatTabs({ workspaceId, activeSessionId, oneChat = false }: UseChatTabsOptions) {
+export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions) {
   // Fetch all sessions for this workspace (for hydrating tab metadata)
   const { data: workspaceSessions, dataUpdatedAt: sessionsReadAt } =
     useWorkspaceSessions(workspaceId);
@@ -427,7 +425,6 @@ export function useChatTabs({ workspaceId, activeSessionId, oneChat = false }: U
 
   const handleTabAdd = useCallback(
     async (initialModel?: string, thinkingLevel?: ThinkingLevel) => {
-      if (oneChat) return;
       // Web-direct has no session-create path yet (the mutate lane needs the
       // Mac backend; agnt-side creation is a follow-up) — every entry point
       // funnels through here (+ button, Cmd+T, open-in-new-tab), so one guard
@@ -464,7 +461,7 @@ export function useChatTabs({ workspaceId, activeSessionId, oneChat = false }: U
         toast.error(getErrorMessage(error));
       }
     },
-    [workspaceId, oneChat, createSessionMutation, cache]
+    [workspaceId, createSessionMutation, cache]
   );
 
   const handleTabRestore = useCallback(

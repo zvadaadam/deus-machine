@@ -294,10 +294,7 @@ export function getSessionRaw(db: Database.Database, id: string): SessionRow | u
 /** A workspace's chats, archived ones (`is_hidden`) left out, ordered by creation (UUID7 is chronological). */
 export function getSessionsByWorkspaceId(db: Database.Database, workspaceId: string): SessionRow[] {
   const rows = db
-    .prepare(
-      `SELECT s.*, w.kind AS workspace_kind FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
-       WHERE s.workspace_id = ? AND s.is_hidden = 0 ORDER BY s.id ASC`
-    )
+    .prepare("SELECT * FROM sessions WHERE workspace_id = ? AND is_hidden = 0 ORDER BY id ASC")
     .all(workspaceId) as SessionRow[];
   return rows.map(coerceSessionBooleans);
 }
@@ -482,29 +479,9 @@ export function getCompactions(db: Database.Database, sessionId: string): Compac
 
 // ─── Repository Queries ─────────────────────────────────────
 
-/**
- * A project the person keeps, over a `repositories r` row: not the hidden repository that holds
- * the bots' homes (Experimental: Bots), which is known only by having a home. Every project list
- * is built with it.
- */
-export const IS_PROJECT =
-  "NOT EXISTS (SELECT 1 FROM workspaces home WHERE home.repository_id = r.id AND home.kind = 'home')";
-
-/** The bots' homes (Experimental: Bots): the session tools list none but to a home's own chat. */
-export const homeWorkspaceIds = (db: Database.Database) =>
-  new Set(
-    db
-      .prepare<[], { id: string }>("SELECT id FROM workspaces WHERE kind = 'home'")
-      .all()
-      .map((row) => row.id)
-  );
-
 export function getRepositoryRows(db: Database.Database): RepositoryRow[] {
   return db
-    .prepare<
-      [],
-      RepositoryRow
-    >(`SELECT * FROM repositories r WHERE ${IS_PROJECT} ORDER BY sort_order, name`)
+    .prepare<[], RepositoryRow>("SELECT * FROM repositories ORDER BY sort_order, name")
     .all();
 }
 
@@ -518,7 +495,6 @@ export function getAllRepositories(db: Database.Database): RepositoryWithCountsR
            COUNT(w.id) as total_count
     FROM repositories r
     LEFT JOIN workspaces w ON w.repository_id = r.id
-    WHERE ${IS_PROJECT}
     GROUP BY r.id
     ORDER BY r.sort_order, r.name
   `

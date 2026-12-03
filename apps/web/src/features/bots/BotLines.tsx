@@ -1,5 +1,5 @@
-// The two quiet lines bots leave in a chat: "Asked" (or "Went into" at a bot's home) with a chip
-// per bot or workspace, and who answered. Each chip opens that bot's chat where it is.
+// The two quiet lines bots leave in a chat: "Asked" with a chip per bot, and who answered. Each
+// chip opens that bot's chat where it is.
 import type { ReactNode } from "react";
 import type { BotAskRow } from "@shared/api/bots";
 import { DEFAULT_MARK, findBot, whoAnswered } from "@shared/bots";
@@ -9,7 +9,6 @@ import { openChat } from "@/features/session/lib/openChat";
 import { chipClass } from "@/shared/lib/chip";
 import { cn } from "@/shared/lib/utils";
 import { useBots } from "./api";
-import { askLineWord, sentFromHome } from "./askLine";
 import { BotTile } from "./BotTile";
 
 type Seat = BotAskRow["seat"];
@@ -55,53 +54,24 @@ function BotLine({ lead, words, chips }: { lead?: ReactNode; words?: string; chi
   );
 }
 
-/** The workspace a home's call goes into; each such call is one of the turn's asks, in order. */
-function workspaceOf(part: ToolPart) {
-  const input = toolCardInput(part);
-  return sentFromHome([part]) && typeof input.workspace === "string" ? input.workspace : undefined;
-}
-
-/** How many of a turn's asks these calls are, from a home: where the next row's asks start. */
-export const homeCalls = (parts: readonly ToolPart[]) =>
-  parts.filter((part) => workspaceOf(part) !== undefined).length;
-
 /**
- * "Asked ◼ Reviewer ◼ Tester" (or, from a home, "Went into ◼ checkout"): a run of asking calls,
- * a chip as soon as a call names its bot or workspace. Each chip's chat comes from this turn's
- * asks; from a home, `before` is how many of them the turn's earlier rows made. For a turn that
- * only asked, `lead` is the turn's fold button and carries the word itself.
+ * "Asked ◼ Reviewer ◼ Tester": a run of asking calls, a chip as soon as a call names its bot. Each
+ * chip's chat comes from this turn's asks. For a turn that only asked, `lead` is the turn's fold
+ * button and carries the word itself.
  */
 export function AskLine({
   parts,
   asks = [],
-  before = 0,
   lead,
 }: {
   parts: ToolPart[];
   asks?: readonly BotAskRow[];
-  before?: number;
   lead?: ReactNode;
 }) {
   const bots = useBots();
   const seated = asks.map((ask) => ({ ...ask.bot, seat: ask.seat }));
   const chips = new Map<string, Chip>();
-  // From a home, the turn's asks are its calls in order: once a call's seat is known, the chip
-  // is that workspace, named as the sidebar names it; until then, what the agent typed.
-  let call = before;
   for (const part of parts) {
-    const workspace = workspaceOf(part);
-    if (sentFromHome([part])) {
-      if (workspace === undefined) continue;
-      const ask = asks[call++];
-      const key = ask?.seat.workspaceId ?? workspace;
-      chips.set(key, {
-        key,
-        name: ask?.seat.workspace ?? workspace,
-        mark: ask?.bot.mark ?? DEFAULT_MARK,
-        seat: ask?.seat,
-      });
-      continue;
-    }
     const input = toolCardInput(part);
     if (typeof input.bot !== "string") continue;
     const bot = findBot(seated, input.bot) ?? findBot(bots, input.bot);
@@ -113,30 +83,22 @@ export function AskLine({
       seat: bot && "seat" in bot ? bot.seat : undefined,
     });
   }
-  return (
-    <BotLine
-      lead={lead}
-      words={lead ? undefined : askLineWord(parts)}
-      chips={[...chips.values()]}
-    />
-  );
+  return <BotLine lead={lead} words={lead ? undefined : "Asked"} chips={[...chips.values()]} />;
 }
 
-/** Deus's message with the bots' answers, as the person sees it: who answered; at a bot's home, from where. */
+/** Deus's message with the bots' answers, as the person sees it: who answered. */
 export function BotAnswersRow({
   asks,
-  atHome = false,
 }: {
   /** The asks it carried; undefined until the chat's asks are read. */
   asks?: readonly BotAskRow[];
-  atHome?: boolean;
 }) {
   const words = asks?.length
     ? whoAnswered(asks.map(({ bot, state }) => ({ name: bot.name, state })))
     : undefined;
   const chips = (asks ?? []).map(({ bot, seat, turnId }) => ({
     key: turnId,
-    name: atHome ? seat.workspace : bot.name,
+    name: bot.name,
     mark: bot.mark,
     seat,
   }));

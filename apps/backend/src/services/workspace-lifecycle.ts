@@ -63,21 +63,6 @@ export function insertLocalWorkspace(row: LocalStart): void {
   );
 }
 
-/** A bot's home (Experimental: Bots): ready from the start, its folder the bot's own, on `main`. */
-export function insertHomeWorkspace(row: {
-  id: string;
-  repository_id: string;
-  slug: string;
-  title: string;
-}): void {
-  getDatabase()
-    .prepare(
-      `INSERT INTO workspaces (id, repository_id, slug, title, kind, state, git_target_branch, updated_at)
-       VALUES (?, ?, ?, ?, 'home', 'ready', 'main', datetime('now'))`
-    )
-    .run(row.id, row.repository_id, row.slug, row.title);
-}
-
 const attempts = new Map<string, { controller: AbortController; done: Promise<void> }>();
 
 export async function runWorkspaceAttempt(
@@ -351,8 +336,7 @@ export function removeRepo(
     })
     .immediate();
   for (const { id } of removedChats) resetSubscribers(sessionEvents, { sessionId: id });
-  // Its chats' bot asks went with them, so a chat elsewhere that asked them reads its asks again.
-  invalidate([...WORKSPACE_RESOURCES, "repos", "automations", "automationRuns", "chatBots"]);
+  invalidate([...WORKSPACE_RESOURCES, "repos", "automations", "automationRuns"]);
 }
 
 export function deleteEmptyUnnamedProjects(): void {

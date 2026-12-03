@@ -30,6 +30,7 @@ import type {
   Part,
   UnknownPart,
 } from "@zvada/agent-server/protocol";
+import type { ErrorCategory } from "@shared/protocol-types";
 import { getTurn, saveTurn } from "../../db/turns";
 import { setInitialTitles } from "../../db/queries";
 import { isUnknownPart } from "@shared/protocol-types";
@@ -429,8 +430,8 @@ export function persistSessionUsage(
   }
 }
 
-/** The stored error category of a local turn Deus quit under (a Deus extension, as `_gateway` is). */
-export const INTERRUPTED = "_interrupted";
+/** The engine's category for a turn a restart cut off, which Deus writes itself: it opens the engine with no journal. */
+export const RESTART_CUT = "server_restart" satisfies ErrorCategory;
 
 /**
  * Settle the local chats a previous process left mid-turn. Called once, as the
@@ -482,7 +483,7 @@ export function settleInterruptedSessions(): WriteResult<string[]> {
       Date.now(),
       JSON.stringify({
         stopReason: "error",
-        error: { category: INTERRUPTED, message: "Deus quit mid-turn." },
+        error: { category: RESTART_CUT, message: "Deus quit mid-turn." },
       })
     );
     return { ok: true, value: ids };

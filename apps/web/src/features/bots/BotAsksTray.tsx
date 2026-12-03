@@ -48,8 +48,8 @@ function elapsed(ms: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-function AskRow({ ask, atHome, now }: { ask: BotAskRow; atHome: boolean; now: number }) {
-  const name = atHome ? ask.seat.workspace : ask.bot.name;
+function AskRow({ ask, now }: { ask: BotAskRow; now: number }) {
+  const name = ask.bot.name;
   const [stopping, setStopping] = useState(false);
   const done = isSettled(ask.state);
   return (
@@ -105,10 +105,7 @@ function AskRow({ ask, atHome, now }: { ask: BotAskRow; atHome: boolean; now: nu
 /** The bots this chat asked, inside the queue's card, until their answers are delivered. */
 export function BotAsksTray({
   asks,
-  atHome = false,
 }: {
-  /** At a bot's home: each row names the workspace the bot went into. */
-  atHome?: boolean;
   /** The chat's asks whose answers have not reached it. */
   asks: readonly BotAskRow[];
 }) {
@@ -129,7 +126,7 @@ export function BotAsksTray({
             </div>
             <AnimatePresence initial={false}>
               {asks.map((ask) => (
-                <AskRow key={ask.turnId} ask={ask} atHome={atHome} now={now} />
+                <AskRow key={ask.turnId} ask={ask} now={now} />
               ))}
             </AnimatePresence>
           </div>

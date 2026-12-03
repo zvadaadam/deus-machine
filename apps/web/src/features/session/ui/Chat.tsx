@@ -1,7 +1,7 @@
 import { useSettings } from "@/features/settings/api/settings.queries";
 import { asksBy, useChatBots } from "@/features/bots/api";
 import { BotAnswersRow } from "@/features/bots/BotLines";
-import { ASKING_TOOLS } from "../lib/assistantTurnContent";
+import { ASKING_TOOL } from "../lib/assistantTurnContent";
 import { toolCardName } from "@shared/mcp-servers";
 import { useSession } from "../api/session.queries";
 import { echoMessageId } from "@zvada/agent-server/protocol/factories";
@@ -158,7 +158,7 @@ export function Chat({
       timeline.some((item) => item.type === "botAnswers") ||
       messages.some((message) =>
         message.parts?.some(
-          (part) => !("raw" in part) && part.type === "tool" && ASKING_TOOLS.has(toolCardName(part))
+          (part) => !("raw" in part) && part.type === "tool" && toolCardName(part) === ASKING_TOOL
         )
       ),
     [timeline, messages]
@@ -309,7 +309,6 @@ export function Chat({
             parentBranch={workspaceParentBranch}
             isFirstSession={isFirstSession}
             kind={workspaceKind}
-            bot={botId}
           />
         ) : (
           <>
@@ -429,7 +428,7 @@ export function Chat({
                             return !carried ? (
                               <MessageItem message={message} />
                             ) : (
-                              <BotAnswersRow asks={carried} atHome={workspaceKind === "home"} />
+                              <BotAnswersRow asks={carried} />
                             );
                           })
                           .with({ type: "compaction" }, (t) => (

@@ -32,7 +32,6 @@ export function groupWorkspacesByRepo(
       };
     }
     grouped[repoId].workspaces.push(toWorkspace(workspace));
-    if (workspace.kind === "home") grouped[repoId].bots = true;
   }
 
   for (const repo of allRepos) {

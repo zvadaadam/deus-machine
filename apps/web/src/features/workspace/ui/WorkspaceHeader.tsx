@@ -44,7 +44,6 @@ import type { Workspace } from "../types";
 import { AppIcon, groupAppsByCategory } from "@/shared/lib/appIcons";
 import { useLastOpenInApp } from "@/shared/hooks/useLastOpenInApp";
 import { uiActions } from "@/shared/stores/uiStore";
-import { BotMark } from "@/features/bots/BotTile";
 
 interface WorkspaceHeaderProps {
   workspace: Workspace;
@@ -120,9 +119,7 @@ export function WorkspaceHeader({
   const cloudPending = cloudPresence === "waking" || cloudPresence === "provisioning";
   const cloudUnavailable = cloudPresence === "unavailable";
   const cloudFailed = cloudPresence === "error";
-  // A bot's home is its own folder: its tile, and no project, branch, git state or task.
-  const home = workspace.kind === "home" ? workspace.slug : undefined;
-  const subtitle = home ? "" : [repositoryName, branch].filter(Boolean).join(" / ");
+  const subtitle = [repositoryName, branch].filter(Boolean).join(" / ");
 
   return (
     <div
@@ -152,30 +149,26 @@ export function WorkspaceHeader({
           </Tooltip>
         )}
 
-        {home ? (
-          <BotMark slug={home} />
-        ) : (
-          <Tooltip delayDuration={200}>
-            <TooltipTrigger asChild>
-              <span
-                data-slot="workspace-header-icon"
-                tabIndex={0}
-                aria-label={gitTooltip}
-                className="focus-visible:ring-ring mr-0.5 flex h-5 w-4 shrink-0 items-center justify-center rounded-sm focus-visible:ring-2 focus-visible:outline-none"
-              >
-                <WorkspaceGitIcon
-                  workspace={workspace}
-                  displayStatus={activity.status}
-                  working={activity.working}
-                  size={14}
-                />
-              </span>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              <p className="text-xs">{gitTooltip}</p>
-            </TooltipContent>
-          </Tooltip>
-        )}
+        <Tooltip delayDuration={200}>
+          <TooltipTrigger asChild>
+            <span
+              data-slot="workspace-header-icon"
+              tabIndex={0}
+              aria-label={gitTooltip}
+              className="focus-visible:ring-ring mr-0.5 flex h-5 w-4 shrink-0 items-center justify-center rounded-sm focus-visible:ring-2 focus-visible:outline-none"
+            >
+              <WorkspaceGitIcon
+                workspace={workspace}
+                displayStatus={activity.status}
+                working={activity.working}
+                size={14}
+              />
+            </span>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">
+            <p className="text-xs">{gitTooltip}</p>
+          </TooltipContent>
+        </Tooltip>
 
         {title && (
           <span
@@ -318,7 +311,7 @@ export function WorkspaceHeader({
           onSendAgentMessage={onSendAgentMessage}
         />
 
-        {!home && onStatusChange && (!mobile || effectiveStatus !== "in-progress") && (
+        {onStatusChange && (!mobile || effectiveStatus !== "in-progress") && (
           <WorkspaceStatusMenu currentStatus={effectiveStatus} onStatusChange={onStatusChange}>
             <button
               type="button"

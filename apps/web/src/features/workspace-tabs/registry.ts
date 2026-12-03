@@ -29,18 +29,14 @@ export interface ContentTabVisibility {
   cloud?: boolean;
   /** This backend can install and stream local devices. */
   deviceAvailable?: boolean;
-  /** The selected workspace is a bot's home: its own folder, so Files and Terminal only. */
-  home?: boolean;
 }
-
-const HOME_TABS: readonly ContentTab[] = ["files", "terminal"];
 
 /** The visibility input for a workspace: the one place a tab reads local or cloud. */
 export function tabsFor(
   workspace: { kind: string } | null | undefined,
   deviceAvailable = false
 ): ContentTabVisibility {
-  return { cloud: workspace?.kind === "cloud", deviceAvailable, home: workspace?.kind === "home" };
+  return { cloud: workspace?.kind === "cloud", deviceAvailable };
 }
 
 export interface ToolDefinition {
@@ -151,7 +147,6 @@ export function getWorkspaceTabTitle(tab: WorkspaceTab): string {
 /** Check if a tool tab should be visible given platform capabilities and workspace visibility. */
 export function isTabVisible(tab: ContentTab, visibility: ContentTabVisibility = {}): boolean {
   if (isCloudDirectWebMode()) return false;
-  if (visibility.home && !HOME_TABS.includes(tab)) return false;
   const item = TOOL_DEFINITIONS[tab];
   if (!item) return false;
   if (item.localGates && visibility.cloud === true) return true;

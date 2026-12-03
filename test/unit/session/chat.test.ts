@@ -296,16 +296,10 @@ it("folds a read steer between replies and finishes the same turn once", () => {
 });
 
 /**
- * One turn of asking calls in a chat's page, reasoning between each two (two rows), folded as a
- * client folds the engine's events: `ask_bot` with bots, or `work_in` with workspaces.
+ * One turn of `ask_bot` calls in a chat's page, reasoning between each two (two rows), folded as
+ * a client folds the engine's events.
  */
-function askingTurn(
-  client: QueryClient,
-  sessionId: string,
-  tool: "ask_bot" | "work_in",
-  names: string[],
-  ended: boolean
-) {
+function askingTurn(client: QueryClient, sessionId: string, names: string[], ended: boolean) {
   const turnId = "turn";
   const ctx = {
     queryClient: client,
@@ -344,14 +338,11 @@ function askingTurn(
       messageId: `asking-${name}`,
       toolCallId: `ask-${name}`,
       kind: "other",
-      toolName: `mcp__${DEUS_TOOLS_SERVER}__${tool}`,
-      mcp: { server: DEUS_TOOLS_SERVER, tool },
+      toolName: `mcp__${DEUS_TOOLS_SERVER}__ask_bot`,
+      mcp: { server: DEUS_TOOLS_SERVER, tool: "ask_bot" },
       state: {
         status: "completed",
-        input:
-          tool === "ask_bot"
-            ? { bot: name, message: "Check the migration order." }
-            : { workspace: name, message: "Look." },
+        input: { bot: name, message: "Check the migration order." },
         output: "",
         time: { start: 1, end: 2 },
       },
@@ -367,7 +358,7 @@ it("shows an ended turn that only asked bots as its closed Asked line, with no c
   const buttons = vi.spyOn(activity, "ActivityButton");
   try {
     // Reasoning between the two calls makes two asks rows; the folded line names both bots.
-    const page = askingTurn(client, sessionId, "ask_bot", ["Reviewer", "Tester"], true);
+    const page = askingTurn(client, sessionId, ["Reviewer", "Tester"], true);
     const html = renderChat(client, { sessionId, ...page, loading: false, sessionStatus: "idle" });
     expect(html).toContain("Expand activity, Asked");
     expect(html).toMatch(/Asked.*>Reviewer<.*>Tester</s);
@@ -379,40 +370,6 @@ it("shows an ended turn that only asked bots as its closed Asked line, with no c
     expect(asked.buttonRef).toBeDefined();
   } finally {
     buttons.mockRestore();
-    client.clear();
-  }
-});
-
-it("opens each workspace's chip from a home's calls in their order, across rows", () => {
-  const client = new QueryClient();
-  const sessionId = "home-chat";
-  const seat = (workspace: string) => ({
-    bot: { slug: "reviewer", name: "Reviewer", mark: "eye:green" },
-    seat: {
-      sessionId: `seat-${workspace}`,
-      workspaceId: `id-${workspace}`,
-      workspace: workspace.toUpperCase(),
-    },
-    turnId: `t-${workspace}`,
-    askerTurnId: "turn",
-    answersTurnId: null,
-    state: "working",
-    startedAt: null,
-  });
-  try {
-    const page = askingTurn(client, sessionId, "work_in", ["first", "second"], false);
-    client.setQueryData(queryKeys.sessions.chatBots(sessionId), {
-      canAsk: false,
-      asks: [seat("first"), seat("second")],
-    });
-    const html = renderChat(client, {
-      sessionId,
-      ...page,
-      loading: false,
-      sessionStatus: "working",
-    });
-    expect(html.match(/>(FIRST|SECOND)</g)).toEqual([">FIRST<", ">SECOND<"]);
-  } finally {
     client.clear();
   }
 });

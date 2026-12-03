@@ -112,8 +112,6 @@ export interface RepoGroup {
    * says (the hosted web's groups).
    */
   has_folder?: boolean;
-  /** The hidden repository of the bots' homes (Experimental: Bots): no project list shows it. */
-  bots?: true;
   archived_count?: number;
   /** Absent while any workspace is unarchived, or when the host doesn't offer project removal. */
   removal?: "offered" | "cloud";

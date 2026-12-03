@@ -21,7 +21,7 @@ export interface BotDefinition extends Bot {
 export const botsEnabled = () => getSetting("bots") === true;
 
 /** Where the bots live: beside the database. */
-export const botsFolder = () => path.join(path.dirname(canonicalDatabaseFile()), "bots");
+const botsFolder = () => path.join(path.dirname(canonicalDatabaseFile()), "bots");
 /** A bot's own folder, and its notebook in it. */
 export const botFolder = (slug: string) => path.join(botsFolder(), slug);
 export const memoryFolder = (slug: string) => path.join(botFolder(slug), "memory");
@@ -38,9 +38,10 @@ function line(value: unknown, limit: number) {
 
 /**
  * A BOT.md's frontmatter and brief; undefined when it is not a valid bot. The brief goes into
- * every chat of the bot as written. The person writes it, and so can the bot: its chats run with
- * full access, so what one writes into the brief or its notes reaches every later chat of that
- * bot in every workspace. Each change is a commit (`home.ts`); nothing shows it in the chat yet.
+ * every chat of the bot as written. The person writes it, and so can the bot on the person's word
+ * (its rules say so; its chats run with full access, so nothing enforces it): what one writes into
+ * the brief or its notes reaches every later chat of that bot in every workspace. Each change is a
+ * commit (`commits.ts`); nothing shows it in the chat yet.
  */
 export function parseBot(slug: string, content: string): BotDefinition | undefined {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
@@ -78,7 +79,7 @@ export function parseBot(slug: string, content: string): BotDefinition | undefin
   };
 }
 
-/** Why a bot cannot run, in one sentence; the ask and the home both refuse with it. */
+/** Why a bot cannot run, in one sentence; an ask is refused with it. */
 export const modelMissing = (bot: BotDefinition) =>
   bot.model
     ? undefined

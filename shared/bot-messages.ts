@@ -8,10 +8,7 @@
 /** The package's `quote()` prefix (`@zvada/agent-server/operator`); the round-trip test holds them equal. */
 const QUOTE = "  | ";
 const SAME_AGENT = ` In the conversation below, "Its agent" is this same agent, the one asking you.`;
-/** `from` when the bot sends itself into a workspace from its own home. */
-export const FROM_HOME = "your home";
-const HEADER =
-  /^Deus: (?:the agent of the chat (.+?) asks you this|you ask this from (your home)) on the person's behalf\.(.*)$/;
+const HEADER = /^Deus: the agent of the chat (.+?) asks you this on the person's behalf\.(.*)$/;
 const CONVERSATION = "That chat's conversation, oldest first:";
 export const SPEAKERS = { person: "The person", agent: "Its agent" } as const;
 
@@ -28,7 +25,7 @@ export function composeAsk(
   quote: (text: string) => string
 ): string {
   return [
-    `Deus: ${from === FROM_HOME ? `you ask this from ${FROM_HOME}` : `the agent of the chat ${from} asks you this`} on the person's behalf.${conversation.length ? SAME_AGENT : ""}`,
+    `Deus: the agent of the chat ${from} asks you this on the person's behalf.${conversation.length ? SAME_AGENT : ""}`,
     quote(question),
     ...(conversation.length ? [CONVERSATION] : []),
     ...conversation.flatMap(({ speaker, text }) => [`${SPEAKERS[speaker]}:`, quote(text)]),
@@ -39,8 +36,8 @@ export function composeAsk(
 export function readAsk(text: string): BotAsk | undefined {
   const lines = text.split("\n");
   const header = HEADER.exec(lines[0] ?? "");
-  if (!header || (header[3] && header[3] !== SAME_AGENT)) return undefined;
-  const from = (header[1] ?? header[2])!;
+  if (!header || (header[2] && header[2] !== SAME_AGENT)) return undefined;
+  const from = header[1]!;
   let at = 1;
   const quoted = () => {
     const taken: string[] = [];

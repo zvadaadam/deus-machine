@@ -1,6 +1,5 @@
 import { pruneBoardAttachments } from "./services/boards/attachments";
 import { initDatabase, closeDatabase, DB_PATH } from "./lib/database";
-import { IS_PROJECT } from "./db";
 import * as Sentry from "@sentry/node";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app";
@@ -77,10 +76,9 @@ async function backfillGitOriginUrls(): Promise<void> {
 
   try {
     const nullUrlRepos = db
-      // A project with no folder here has nothing for git to read; the bots' folder is no project.
+      // A project with no folder here has nothing for git to read.
       .prepare(
-        `SELECT id, root_path FROM repositories r
-         WHERE git_origin_url IS NULL AND root_path IS NOT NULL AND ${IS_PROJECT}`
+        "SELECT id, root_path FROM repositories WHERE git_origin_url IS NULL AND root_path IS NOT NULL"
       )
       .all() as { id: string; root_path: string }[];
     if (nullUrlRepos.length === 0) return;

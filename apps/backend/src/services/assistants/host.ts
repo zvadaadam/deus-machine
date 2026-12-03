@@ -84,8 +84,6 @@ import {
   sameOrigin,
   hasOlderMessages,
   hideChat,
-  homeWorkspaceIds,
-  IS_PROJECT,
   START_RECOVERABLE,
 } from "../../db";
 import { getDatabase } from "../../lib/database";
@@ -160,7 +158,6 @@ function epochMs(text: string | null | undefined): number | undefined {
 interface Row {
   workspace_id: string;
   slug: string;
-  kind: string;
   ws_title: string | null;
   state: string;
   error_message: string | null;
@@ -185,7 +182,7 @@ interface Row {
 }
 
 const ROWS = `
-  SELECT w.id AS workspace_id, w.slug, w.kind, w.title AS ws_title, w.state, w.error_message,
+  SELECT w.id AS workspace_id, w.slug, w.title AS ws_title, w.state, w.error_message,
     w.current_session_id, w.first_session_id, w.started_by AS ws_started_by, w.updated_at AS ws_updated_at,
     r.id AS repository_id, r.name AS repo_name, r.root_path,
     s.id AS session_id, s.status AS s_status, s.title AS s_title, s.agent_harness,
@@ -333,7 +330,7 @@ function queueSenderNames(origins: (Origin | undefined)[], reader?: Origin): Que
         .prepare<[string], { id: string; ref: string }>(
           `
     SELECT s.id, (CASE WHEN EXISTS (
-      SELECT 1 FROM workspaces other WHERE other.kind NOT IN ('cloud', 'home') AND other.id != w.id
+      SELECT 1 FROM workspaces other WHERE other.kind != 'cloud' AND other.id != w.id
         AND other.slug = w.slug COLLATE NOCASE
     ) THEN r.name || '/' ELSE '' END) || w.slug || ':' || s.chat AS ref
     FROM sessions s JOIN workspaces w ON s.workspace_id = w.id JOIN repositories r ON r.id = w.repository_id
@@ -530,7 +527,7 @@ export function createDeusHost(): DeusHost {
         status === "working"
           ? (turn?.lastOutputAt ?? turn?.sentAt ?? sent)
           : Math.max(sent ?? 0, last?.at ?? 0);
-      const root = computeWorkspacePath(row);
+      const root = computeWorkspacePath({ root_path: row.root_path, slug: row.slug });
       // Why: a failed start, or a first task that could not be delivered (no messages yet).
       const error = !row.session_id
         ? row.error_message
@@ -785,20 +782,15 @@ export function createDeusHost(): DeusHost {
   const host: DeusHost = {
     act,
 
-    async list(caller, filter) {
-      const homes = homeWorkspaceIds(getDatabase());
-      // A bot's home is listed to nobody but its own chat, which needs to resolve itself.
-      const all = everything().filter(
-        (e) =>
-          !homes.has(e.workspace.id) || (caller.kind === "session" && e.id === caller.sessionId)
-      );
+    async list(_caller, filter) {
+      const all = everything();
       return filter.includeArchived ? all : all.filter((e) => e.status !== "archived");
     },
 
     // Every project, one only in the cloud too: a start there says how to put it here.
     async projects() {
       return getDatabase()
-        .prepare(`SELECT id, name FROM repositories r WHERE ${IS_PROJECT} ORDER BY sort_order`)
+        .prepare("SELECT id, name FROM repositories ORDER BY sort_order")
         .all() as { id: string; name: string }[];
     },
 

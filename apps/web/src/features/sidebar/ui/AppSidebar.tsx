@@ -28,7 +28,6 @@ import type { AppSidebarProps, SidebarCloneStatus } from "../model/types";
 import { DraggableRepository } from "./DraggableRepository";
 import { SidebarHeader } from "./SidebarHeader";
 import { BoardsSection } from "@/features/board/BoardsSection";
-import { BotsSection } from "@/features/bots/BotsSection";
 import { SidebarFooter } from "./SidebarFooter";
 import { SidebarRow, SidebarRowMain } from "./SidebarRow";
 
@@ -200,7 +199,6 @@ export function AppSidebar({
 
       {/* Repositories List or Empty State */}
       <SidebarContent className="scrollbar-hidden">
-        {!webDirect && place.location === "local" && <BotsSection />}
         {!webDirect && place.location === "local" && <BoardsSection />}
         {repositories.length === 0 ? (
           <div className="flex flex-1 items-center justify-center">

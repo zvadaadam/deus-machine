@@ -19,7 +19,7 @@ import { isSessionChatTab } from "@/features/session/ui/tabs";
 import type { ChatTabSequenceEntry } from "@/features/workspace/store/workspaceLayoutStore";
 
 /** A bot's chat in a workspace never opens a tab by itself: the asking chat's tray and Reopen reach it. */
-const isSeat = (session: Session) => !!session.bot_id && session.workspace_kind !== "home";
+const isSeat = (session: Session) => !!session.bot_id;
 
 export type ChatTabSequenceMap = Record<string, ChatTabSequenceEntry>;
 

@@ -10,7 +10,7 @@ import {
   type ViewMessage,
 } from "@zvada/agent-server/operator";
 import type { BotAskRow } from "@shared/api/bots";
-import { composeAsk, FROM_HOME, type BotAsk } from "@shared/bot-messages";
+import { composeAsk, type BotAsk } from "@shared/bot-messages";
 import { DEFAULT_MARK, findBot, type BotAskState } from "@shared/bots";
 import { uuidv7 } from "@shared/lib/uuid";
 import { getWorkspaceDisplayName } from "@shared/lib/workspace-name";
@@ -25,14 +25,14 @@ import {
   removeQueuedMessage,
   resumeQueuedMessages,
 } from "../agent/queue";
-import { INTERRUPTED } from "../agent/persistence";
+import { RESTART_CUT } from "../agent/persistence";
 import { continuedSettings } from "../agent/turn-settings";
 import { stopSession } from "../agent/turns";
 import { clip, closingWords } from "../assistants/closing-words";
 import { operatorHost } from "../assistants/operator";
 import { invalidate } from "../query-engine";
-import { initRepository } from "./home";
-import { activeLocalChat, botChatIn, botSettings, isHome, workspaceOpen } from "./seats";
+import { initRepository } from "./commits";
+import { activeLocalChat, botChatIn, botSettings } from "./seats";
 import { botsEnabled, listBots, modelMissing, type BotDefinition } from "./store";
 
 const CONVERSATION_LIMIT = 6_000;
@@ -100,7 +100,7 @@ export function stateOf(
     >;
     if (stopReason === "cancelled") return { state: "stopped" };
     if (stopReason !== "error") return { state: "answered" };
-    if (error?.category === INTERRUPTED) return { state: "interrupted" };
+    if (error?.category === RESTART_CUT) return { state: "interrupted" };
     if (error?.category !== "usage_limit") return { state: "failed", error: error?.message };
     // The queue owns when a limit resets, unknown included; with no hold (after a restart) only
     // the stored error remembers.
@@ -166,7 +166,11 @@ export function botAsks(sessionId: string): BotAskRow[] {
 
 // ---- asking -------------------------------------------------------------------------
 
-/** `ask_bot`: an ordinary chat asks one of the person's bots, in its own workspace. */
+/**
+ * `ask_bot`: an ordinary chat asks one of the person's bots, in its own workspace. The bot's chat
+ * there is found or made, the asking chat's conversation attached, and the answer brought back to
+ * the asking chat by the delivery.
+ */
 export async function askBot(caller: SessionCaller, named: string, message: string) {
   const asker = getSessionRaw(getDatabase(), caller.sessionId);
   if (!asker) throw new OperatorError("not_found", "This chat is gone. Nothing was asked.");
@@ -179,21 +183,6 @@ export async function askBot(caller: SessionCaller, named: string, message: stri
       "not_found",
       `There is no bot ${quoted(named)}. The person's bots: ${bots.map((b) => quoted(b.name)).join(", ") || "none"}. Nothing was asked.`
     );
-  await ask(caller, bot, asker.workspace_id, message);
-  return `Asked ${quoted(bot.name)}.`;
-}
-
-/**
- * The one way a bot is asked, by an ordinary chat (`ask_bot`) or by the bot's own home
- * (`work_in`): its seat in the workspace found or made, the asking chat's conversation
- * attached, and the answer brought back to the asking chat by the delivery.
- */
-export async function ask(
-  caller: SessionCaller,
-  bot: BotDefinition,
-  workspaceId: string,
-  message: string
-) {
   if (!botsEnabled()) throw cannotAsk();
   const missing = modelMissing(bot);
   if (missing)
@@ -208,7 +197,7 @@ export async function ask(
   );
   // From the checks to the queued send, one synchronous step: no read sees the row without it.
   const turnId = uuidv7();
-  const { seat, made } = record(caller, bot, workspaceId, turnId);
+  const { seat, made } = record(caller, bot, turnId);
   try {
     // A seat not yet spoken to has no recorded model: it starts on what it runs on, the bot's.
     const sent = enqueueMessage(
@@ -232,27 +221,28 @@ export async function ask(
     throw error;
   }
   publishAsks(caller.sessionId);
+  return `Asked ${quoted(bot.name)}.`;
 }
 
 const cannotAsk = () =>
   new OperatorError(
     "unsupported",
-    "This chat or that workspace can no longer take bots (it was put away, or Bots is off). Nothing was asked."
+    "This chat or its workspace can no longer take bots (it was put away, or Bots is off). Nothing was asked."
   );
 
 /**
- * The ask's commit, in one transaction: the call not given up, the asking chat and the workspace
- * re-read (visible, ready, local, not a home; Bots on), the bot's seat opened, and the row
- * inserted. A turn asks a bot once in each workspace.
+ * The ask's commit, in one transaction: the call not given up, the asking chat re-read (visible,
+ * in a ready local workspace; Bots on), the bot's chat in its workspace opened, and the row
+ * inserted. A turn asks a bot once.
  */
-function record(caller: SessionCaller, bot: BotDefinition, workspaceId: string, turnId: string) {
+function record(caller: SessionCaller, bot: BotDefinition, turnId: string) {
   const db = getDatabase();
   return db.transaction(() => {
     if (caller.signal?.aborted)
       throw new OperatorError("unsupported", "The asking turn was stopped. Nothing was asked.");
     const asker = activeLocalChat(caller.sessionId, db);
-    if (!asker || !botsEnabled() || !workspaceOpen(workspaceId, db)) throw cannotAsk();
-    const opened = botChatIn(db, bot, workspaceId, true);
+    if (!asker || !botsEnabled()) throw cannotAsk();
+    const opened = botChatIn(db, bot, asker.workspace_id);
     const inserted = db
       .prepare(
         `INSERT INTO bot_asks (session_id, turn_id, asker_session_id, asker_turn_id) VALUES (?, ?, ?, ?)
@@ -262,9 +252,7 @@ function record(caller: SessionCaller, bot: BotDefinition, workspaceId: string, 
     if (!inserted.changes)
       throw new OperatorError(
         "unsupported",
-        asker.bot_id === bot.slug
-          ? "You already went into that workspace in this turn. Put everything you want there into one call. Nothing new was asked."
-          : `You already asked ${quoted(bot.name)} in this turn. Put everything you want from it into one ask. Nothing new was asked.`
+        `You already asked ${quoted(bot.name)} in this turn. Put everything you want from it into one ask. Nothing new was asked.`
       );
     return { seat: opened.id, made: opened.made };
   })();
@@ -275,11 +263,7 @@ async function askText(caller: SessionCaller, message: string) {
   const host = operatorHost();
   const all = await host.list(caller, { includeArchived: true });
   const self = all.find((entry) => entry.id === caller.sessionId);
-  const ref = isHome(caller.sessionId)
-    ? FROM_HOME
-    : self
-      ? quoted(refOf(self, all))
-      : "another chat";
+  const ref = self ? quoted(refOf(self, all)) : "another chat";
   const view = await host.view(caller, caller.sessionId, { last: 40 });
   const conversation: BotAsk["conversation"] = [];
   let used = 0;

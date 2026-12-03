@@ -23,13 +23,13 @@ function card(part: Part): "keep" | "card" | undefined {
   return undefined;
 }
 
-/** The tools that ask a bot: `ask_bot` from a chat, `work_in` from the bot's own home. */
-export const ASKING_TOOLS: ReadonlySet<string> = new Set(["ask_bot", "work_in"]);
+/** The tool that asks a bot. */
+export const ASKING_TOOL = "ask_bot";
 
 /** An asking call, pending or answered: a chip on its quiet line. A failed one stays a card. */
 const isAsk = (part: Part): part is ToolPart =>
   part.type === "tool" &&
-  ASKING_TOOLS.has(toolCardName(part)) &&
+  toolCardName(part) === ASKING_TOOL &&
   part.state.status !== "failed" &&
   part.state.status !== "cancelled";
 
@@ -142,7 +142,7 @@ export function onlyAskedBots(parts: Parts): boolean {
     }
     if (part.type !== "tool") return false;
     const name = toolCardName(part);
-    if (ASKING_TOOLS.has(name)) {
+    if (name === ASKING_TOOL) {
       if (part.state.status !== "completed") return false;
       asked = true;
     } else if (name !== "ToolSearch") return false;

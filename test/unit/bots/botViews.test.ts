@@ -67,7 +67,7 @@ it("shows no tray of asks once Bots is off, though their read is cached", () => 
   } satisfies BotAskRow;
   client.setQueryData(queryKeys.sessions.chatBots("chat"), { canAsk: true, asks: [ask] });
   function Composer() {
-    const bots = useComposerBots({ sessionId: "chat", local: true, chat: null, atHome: false });
+    const bots = useComposerBots({ sessionId: "chat", local: true, chat: null });
     return createElement("div", null, bots.waiting ? "waiting" : "none", bots.tray);
   }
   client.setQueryData(queryKeys.settings.all, { bots: true });
@@ -99,7 +99,7 @@ it("says why a refused ask_bot call was refused while its card is closed", () =>
   expect(html).not.toContain("Its schema follows.");
 });
 
-it("names the bot and the workspace of Codex's calls, whose input is under `arguments`", () => {
+it("names the bot of Codex's calls, whose input is under `arguments`", () => {
   const codex = (tool: string, args: Record<string, string>) =>
     ({
       type: "tool",
@@ -121,21 +121,4 @@ it("names the bot and the workspace of Codex's calls, whose input is under `argu
     createElement(AskLine, { parts: [codex("ask_bot", { bot: "Reviewer", message: "Look." })] })
   );
   expect(asked).toContain(">Reviewer<");
-  const seat = {
-    bot: { slug: "reviewer", name: "Reviewer", mark: "eye:green" },
-    seat: { sessionId: "seat", workspaceId: "w", workspace: "Checkout flow" },
-    turnId: "t",
-    askerTurnId: "a",
-    answersTurnId: null,
-    state: "working",
-    startedAt: null,
-  } satisfies BotAskRow;
-  const went = render(
-    createElement(AskLine, {
-      parts: [codex("work_in", { workspace: "checkout", message: "Look." })],
-      asks: [seat],
-    })
-  );
-  expect(went).toContain("Went into");
-  expect(went).toContain(">Checkout flow<");
 });

@@ -3,7 +3,7 @@
 import { invalidate, onInvalidate } from "../query-engine";
 import { watchAll } from "../agent/chat-turn";
 import { resumeDelivery, turnWatch as deliveryWatch } from "./delivery";
-import { homeWatch } from "./home";
+import { commitWatch } from "./commits";
 import { botAsks } from "./asks";
 import { canAsk } from "./tools";
 import { botsEnabled, writeExamples } from "./store";
@@ -18,10 +18,9 @@ export const chatBots = (sessionId: string) => ({
   canAsk: canAsk(sessionId),
   asks: botAsks(sessionId),
 });
-export { openHome } from "./home";
 
 /** The bots' part of following turns: answers delivered, and each bot's folder committed. */
-export const turnWatch = watchAll(deliveryWatch, homeWatch);
+export const turnWatch = watchAll(deliveryWatch, commitWatch);
 
 /**
  * Beside the agent service, once: example bots when the setting turns on, and answers still owed.
@@ -37,8 +36,8 @@ export function startBots() {
       // Answers that settled while off go now, not at some later turn's end.
       resumeDelivery();
     }
-    // The setting decides the bots, what open chats can ask and the homes in the workspaces read.
-    invalidate(["bots", "chatBots", "workspaces"]);
+    // The setting decides the bots and what open chats can ask.
+    invalidate(["bots", "chatBots"]);
   });
   if (on) {
     writeExamples();

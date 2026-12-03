@@ -38,10 +38,3 @@ export const stopAsk = write({
   input: z.object({ seatSessionId: z.string().min(1), turnId: z.string().min(1) }),
   output: out<{ stopped: "turn" | "queued" | null }>(),
 });
-
-/** Open a bot's home, made the first time: the workspace on its own folder and its one chat. */
-export const openBotHome = write({
-  name: "openBotHome",
-  input: z.object({ slug: z.string().min(1) }),
-  output: out<{ workspaceId: string; sessionId: string }>(),
-});

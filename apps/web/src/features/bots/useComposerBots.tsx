@@ -11,15 +11,12 @@ export function useComposerBots({
   sessionId,
   local,
   chat,
-  atHome,
 }: {
   sessionId: string;
   /** A local chat: bots work only there. */
   local: boolean;
-  /** The chat as read: its bot (home or seat), agent and gateway. */
+  /** The chat as read: its bot (if it is a bot's chat), agent and gateway. */
   chat: Pick<Session, "bot_id" | "agent_harness" | "gateway_revision"> | null | undefined;
-  /** The chat is a bot's home: its tray names workspaces. */
-  atHome: boolean;
 }) {
   const bots = useBots();
   const on = useExperimentalFeature("bots");
@@ -32,7 +29,7 @@ export function useComposerBots({
     /** The bot the chat runs as: the composer names its agent and model in place of the picker. */
     own: runsAsBot(bot, chat) ? bot : undefined,
     /** Always mounted, so it can close; the queue's card opens for it while asks wait. */
-    tray: <BotAsksTray asks={waiting} atHome={atHome} />,
+    tray: <BotAsksTray asks={waiting} />,
     waiting: waiting.length > 0,
   };
 }

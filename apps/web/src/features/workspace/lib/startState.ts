@@ -133,13 +133,6 @@ export function hasCheckout(workspace: Pick<Workspace, "current_session_id">): b
   return !!workspace.current_session_id;
 }
 
-/** Whether it can have a pull request: a checkout of a project, not a bot's home (its own folder). */
-export function offersPullRequest(
-  workspace: Pick<Workspace, "current_session_id" | "kind">
-): boolean {
-  return hasCheckout(workspace) && workspace.kind !== "home";
-}
-
 /** It failed before there was anywhere to work: the page is the failure, nothing else. */
 export function failedToStart(workspace: Pick<Workspace, "state" | "current_session_id">): boolean {
   return workspace.state === "error" && !hasCheckout(workspace);

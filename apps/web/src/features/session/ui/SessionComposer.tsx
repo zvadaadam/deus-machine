@@ -96,15 +96,12 @@ const ActiveSessionComposer = forwardRef<SessionComposerRef, ActiveProps>(
       useSessionWithMessages(sessionId);
     const workspaceKind = parentKind ?? session?.workspace_kind;
     const steerTurnId =
-      !!workspaceKind && workspaceKind !== "cloud" && sessionStatus === "working"
+      workspaceKind === "worktree" && sessionStatus === "working"
         ? openConversationTurn(messages.at(-1)?.turn_id, true, turns)?.turnId
         : undefined;
     const environment = useProjectEnvironment(workspaceId);
-    // A bot's home is its own folder, not a project: nothing to set up.
     const environmentUnconfigured =
-      workspaceKind !== "home" &&
-      environment.isSuccess &&
-      environment.data.source === "unconfigured";
+      environment.isSuccess && environment.data.source === "unconfigured";
     // The chat reopens on the level its latest turn ran, as on its model. The
     // user's setting stays the level a model switch falls back to.
     const seedThinking = session
