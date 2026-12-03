@@ -96,6 +96,7 @@ export function FileViewerSheet({ file, close }: { file?: SheetFile; close: () =
             filePath={path}
             workspaceName={name}
             header={header}
+            onEscape={close}
           />
         )}
       </Content>

@@ -2,6 +2,7 @@ import { Hono, type Context } from "hono";
 import fs from "fs";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { SANDBOXED_HTML_HTTP_CSP } from "@shared/boards";
 import { ValidationError } from "../lib/errors";
 import { fileRange, resolveBrowserFile } from "../services/browser-files";
 
@@ -31,14 +32,16 @@ async function serveFile(c: Context, input: Parameters<typeof resolveBrowserFile
   if (input.kind !== "preview" && !input.path)
     throw new ValidationError("path parameter is required");
   const { realPath, type, stat } = await resolveBrowserFile(input);
+  const isHtml = type.startsWith("text/html");
+  const contentType = isHtml ? "text/html; charset=utf-8" : type;
   if (input.kind === "preview" && !type.startsWith("video/")) {
     const headers: Record<string, string> = {
-      "Content-Type": type,
+      "Content-Type": contentType,
       "Content-Length": String(stat.size),
       "Content-Disposition": `inline; filename="${path.basename(realPath).replace(/[^ -~]|["\\]/g, "_")}"`,
       "Cache-Control": "private, max-age=60",
     };
-    if (type.startsWith("text/html")) headers["Content-Security-Policy"] = "sandbox allow-scripts";
+    if (isHtml) headers["Content-Security-Policy"] = SANDBOXED_HTML_HTTP_CSP;
     return fileResponse(c.req.method, { headers }, () => fs.createReadStream(realPath));
   }
   const range = fileRange(stat.size, c.req.method === "GET" ? c.req.header("range") : undefined);
@@ -47,10 +50,11 @@ async function serveFile(c: Context, input: Parameters<typeof resolveBrowserFile
     status: range.status,
     headers: {
       ...range.headers,
-      "Content-Type": type,
+      "Content-Type": contentType,
       "X-Content-Type-Options": "nosniff",
       "Accept-Ranges": "bytes",
       "Cache-Control": "private, max-age=3600",
+      ...(isHtml && { "Content-Security-Policy": SANDBOXED_HTML_HTTP_CSP }),
     },
   };
   return fileResponse(c.req.method, init, () =>

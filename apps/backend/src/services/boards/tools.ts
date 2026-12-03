@@ -59,7 +59,7 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
           .max(BOARD_ATTACHMENT_LIMIT)
           .optional()
           .describe(
-            "Image or video paths relative to the named workspace, or this workspace if omitted."
+            "Image, video, or standalone HTML artifact paths relative to the named workspace, or this workspace if omitted."
           ),
         workspace: workspaceArg.describe(
           "The workspace this post reports on. Set it when the post is about one workspace: the person opens that workspace from the post."

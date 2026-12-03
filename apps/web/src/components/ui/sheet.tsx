@@ -31,9 +31,11 @@ function SheetContent({
   className,
   children,
   side = "right",
+  showCloseButton = true,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left";
+  showCloseButton?: boolean;
 }) {
   return (
     <SheetPortal>
@@ -56,10 +58,12 @@ function SheetContent({
         {...props}
       >
         {children}
-        <SheetPrimitive.Close className="control-interaction text-muted-foreground hover:text-foreground hover:bg-control-hover active:bg-control-pressed absolute top-3 right-3 flex size-7 items-center justify-center rounded-lg">
-          <XIcon className="size-4" />
-          <span className="sr-only">Close</span>
-        </SheetPrimitive.Close>
+        {showCloseButton && (
+          <SheetPrimitive.Close className="control-interaction text-muted-foreground hover:text-foreground hover:bg-control-hover active:bg-control-pressed absolute top-3 right-3 flex size-7 items-center justify-center rounded-lg">
+            <XIcon className="size-4" />
+            <span className="sr-only">Close</span>
+          </SheetPrimitive.Close>
+        )}
       </SheetPrimitive.Content>
     </SheetPortal>
   );

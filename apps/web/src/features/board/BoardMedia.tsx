@@ -45,6 +45,7 @@ export function BoardMedia({
           return item.kind === "video" ? (
             <div
               key={item.file.join("/")}
+              data-no-thread-open
               className="bg-media-backdrop relative overflow-hidden rounded-lg"
               title={item.name}
             >

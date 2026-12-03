@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { BOARD_MEDIA_SUFFIX } from "@shared/schema";
 import type { z } from "zod";
-import type { BoardAttachment, boardImageUpload } from "@shared/boards";
+import {
+  BOARD_HTML_MAX_BYTES,
+  extractHtmlTitle,
+  type BoardAttachment,
+  type BoardAttachmentText,
+  type boardImageUpload,
+} from "@shared/boards";
 import { canonicalDatabaseFile, getDatabase } from "../../lib/database";
 import { NotFoundError, ValidationError } from "../../lib/errors";
 import { loadWorkspace } from "../../middleware/workspace-loader";
@@ -47,7 +53,7 @@ export function pruneBoardAttachments() {
   void prune().catch((error) => console.warn("[Boards] Could not clean up attachments", error));
 }
 
-function mediaType(data: Buffer) {
+function mediaType(data: Buffer, imageOnly = false) {
   const tag = (start: number, end: number) => data.toString("latin1", start, end);
   if (data.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) return "image/png";
   if (tag(0, 3) === "\xff\xd8\xff") return "image/jpeg";
@@ -59,7 +65,29 @@ function mediaType(data: Buffer) {
     if (/^(iso[m2-9a-d]|mp4[12]|avc1|M4V |dash|MSNV|msnv)$/.test(brand)) return "video/mp4";
   }
   if (data.readUInt32BE(0) === 0x1a45dfa3) return "video/webm";
-  throw new ValidationError("Attach a PNG, JPEG, GIF, WebP, AVIF, MP4 or WebM file.");
+  throw new ValidationError(
+    imageOnly
+      ? "Attach a PNG, JPEG, GIF, or WebP image."
+      : "Attach a PNG, JPEG, GIF, WebP, AVIF, MP4, WebM, or HTML file."
+  );
+}
+
+const utf8Fatal = new TextDecoder("utf-8", { fatal: true });
+
+function validateHtmlAttachment(data: Buffer): string {
+  if (data.length === 0) throw new ValidationError("HTML artifact is empty.");
+  if (data.length > BOARD_HTML_MAX_BYTES)
+    throw new ValidationError("HTML artifacts must be 2 MiB or smaller.");
+  if (data.includes(0)) throw new ValidationError("HTML artifacts must be valid UTF-8 text.");
+  let text: string;
+  try {
+    text = utf8Fatal.decode(data);
+  } catch {
+    throw new ValidationError("HTML artifacts must be valid UTF-8 text.");
+  }
+  if (!/<[a-z!/][^>]*>/i.test(text))
+    throw new ValidationError("HTML artifacts must contain valid HTML markup.");
+  return text;
 }
 
 async function workspaceMedia(workspaceId: string, relative: string) {
@@ -73,7 +101,12 @@ async function workspaceMedia(workspaceId: string, relative: string) {
   );
   try {
     const info = await handle.stat();
-    if (!info.isFile() || info.size > 64 * 1024 * 1024)
+    if (!info.isFile())
+      throw new ValidationError("Each attachment must be a file of at most 64 MB.");
+    const isHtml = /\.html?$/i.test(relative);
+    if (isHtml && info.size > BOARD_HTML_MAX_BYTES)
+      throw new ValidationError("HTML artifacts must be 2 MiB or smaller.");
+    if (info.size > 64 * 1024 * 1024)
       throw new ValidationError("Each attachment must be a file of at most 64 MB.");
     // Bound the copy even if a recording is still being written.
     const data = Buffer.alloc(info.size);
@@ -100,10 +133,17 @@ export async function withAttachments<T extends { created: boolean }>(
   let keep = false;
   try {
     async function stage(data: Buffer, name: string, expectedType?: string) {
-      if (data.length < 12) throw new ValidationError("Invalid media file.");
-      const mimeType = mediaType(data);
-      if (expectedType && mimeType !== expectedType)
-        throw new ValidationError("The image does not match its declared format.");
+      const isHtmlFile = !expectedType && /\.html?$/i.test(name);
+      let mimeType: string;
+      if (isHtmlFile) {
+        validateHtmlAttachment(data);
+        mimeType = "text/html";
+      } else {
+        if (data.length < 12) throw new ValidationError("Invalid media file.");
+        mimeType = mediaType(data, Boolean(expectedType));
+        if (expectedType && mimeType !== expectedType)
+          throw new ValidationError("The image does not match its declared format.");
+      }
       const id = randomUUID();
       staging.add(id);
       files.push({ id, name, mimeType, digest: createHash("sha256").update(data).digest("hex") });
@@ -144,13 +184,48 @@ export async function resolveBoardAttachment(id: string) {
   };
 }
 
+export async function readBoardAttachmentText(
+  boardId: string,
+  attachmentId: string
+): Promise<BoardAttachmentText> {
+  const row = getDatabase()
+    .prepare<[string, string], { id: string; name: string; mime_type: string }>(
+      `SELECT a.id, a.name, a.mime_type
+       FROM board_attachments a
+       JOIN board_messages m ON m.id = a.post_id
+       WHERE a.id = ? AND m.board_id = ?`
+    )
+    .get(attachmentId, boardId);
+  if (!row) throw new NotFoundError("Attachment not found");
+  if (row.mime_type !== "text/html")
+    throw new ValidationError("Only HTML attachments can be read as text.");
+  const realPath = path.join(directory(), row.id);
+  const info = await stat(realPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") throw new NotFoundError("Attachment file not found");
+    throw error;
+  });
+  if (!info.isFile() || info.size > BOARD_HTML_MAX_BYTES)
+    throw new ValidationError("HTML artifacts must be 2 MiB or smaller.");
+  const data = await readFile(realPath);
+  const content = validateHtmlAttachment(data);
+  return {
+    id: row.id,
+    name: row.name,
+    title: extractHtmlTitle(content, row.name),
+    content,
+    sizeBytes: info.size,
+  };
+}
+
 export async function attachmentImageParts(files: BoardAttachment[]) {
   const dir = directory();
   return Promise.all(
-    files.map(async (file) => ({
-      type: "image" as const,
-      mimeType: file.mimeType,
-      data: await readFile(path.join(dir, file.id), "base64"),
-    }))
+    files
+      .filter((file) => file.mimeType.startsWith("image/"))
+      .map(async (file) => ({
+        type: "image" as const,
+        mimeType: file.mimeType,
+        data: await readFile(path.join(dir, file.id), "base64"),
+      }))
   );
 }

@@ -18,7 +18,7 @@ import { BoardComposer } from "./BoardComposer";
 import { CopyThreadLinkButton } from "./CopyThreadLink";
 import { BoardRows, replyCount } from "./BoardMessage";
 import { BoardScroll } from "./BoardScroll";
-import { useBoardChannel, useBoardThread, useBoardSeenScope } from "./queries";
+import { boardThreadSeenKey, useBoardChannel, useBoardThread, useBoardSeenScope } from "./queries";
 
 function LoadingRows({ label }: { label: string }) {
   return (
@@ -50,6 +50,18 @@ function ThreadPane({
   const [before, page] = useState<number>();
   const latest = useCallback(() => page(undefined), []);
   const { data, error } = useBoardThread({ boardId: board.id, thread, before });
+  const seenScope = useBoardSeenScope();
+  const threadSeenKey = boardThreadSeenKey(seenScope, board.id, thread);
+  const latestReplySeq = data ? Math.max(data.root.seq, data.replies.at(-1)?.seq ?? 0) : undefined;
+  useEffect(() => {
+    if (latestReplySeq === undefined || before) return;
+    const seen = () => {
+      if (!document.hidden) useUnreadStore.getState().seeBoardThread(threadSeenKey, latestReplySeq);
+    };
+    seen();
+    document.addEventListener("visibilitychange", seen);
+    return () => document.removeEventListener("visibilitychange", seen);
+  }, [threadSeenKey, latestReplySeq, before]);
   return (
     <aside
       aria-label="Thread"
@@ -94,7 +106,7 @@ function ThreadPane({
             page={page}
             earlier={data.hasEarlier ? data.replies[0]?.seq : undefined}
           >
-            <BoardRows board={board} profile={profile} posts={[data.root]} />
+            <BoardRows board={board} profile={profile} posts={[data.root]} seenScope={seenScope} />
             <p className="text-text-muted px-4 pt-4 text-xs font-medium">
               {replyCount(data.root.reply_count)}
             </p>
@@ -103,6 +115,7 @@ function ThreadPane({
               board={board}
               profile={profile}
               posts={data.replies}
+              seenScope={seenScope}
               previousDate={data.root.created_at}
             />
           </BoardScroll>
@@ -129,7 +142,8 @@ function Channel({
   const latest = useCallback(() => page(undefined), []);
   const { data, error } = useBoardChannel({ boardId, before });
   const covered = compact && !!thread;
-  const seenKey = useBoardSeenScope() + boardId;
+  const seenScope = useBoardSeenScope();
+  const seenKey = seenScope + boardId;
   const lastSeq = data?.board.last_seq;
   useEffect(() => {
     if (lastSeq === undefined || before || covered) return;
@@ -143,7 +157,12 @@ function Channel({
   useEffect(() => {
     if (!thread) return;
     const close = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) openBoard(boardId);
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !document.querySelector('[role="dialog"]')
+      )
+        openBoard(boardId);
     };
     document.addEventListener("keydown", close);
     return () => document.removeEventListener("keydown", close);
@@ -182,6 +201,7 @@ function Channel({
           posts={posts}
           channel
           selected={thread}
+          seenScope={seenScope}
         />
       </BoardScroll>
       <BoardComposer board={board} posts={posts} onPosted={latest} />

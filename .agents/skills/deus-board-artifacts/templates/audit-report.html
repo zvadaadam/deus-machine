@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Verification Audit Report</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+        background: var(--deus-bg, #0d0d0f);
+        color: var(--deus-text, #f3f4f6);
+        line-height: 1.5;
+        padding: 28px 32px;
+        -webkit-font-smoothing: antialiased;
+      }
+      .wrap {
+        max-width: 960px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+      h1 {
+        font-size: 22px;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+      }
+      .subtitle {
+        font-size: 13px;
+        color: var(--deus-text-muted, #9ca3af);
+        margin-top: 4px;
+      }
+      .toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .filters {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .chip {
+        font: inherit;
+        font-size: 12px;
+        font-weight: 550;
+        padding: 5px 11px;
+        border-radius: 999px;
+        border: 1px solid var(--deus-border, #24242a);
+        background: var(--deus-surface, #141417);
+        color: var(--deus-text-muted, #9ca3af);
+        cursor: pointer;
+      }
+      .chip.active {
+        color: var(--deus-text, #f3f4f6);
+        border-color: var(--deus-accent, #5b8cff);
+        background: color-mix(
+          in srgb,
+          var(--deus-accent, #5b8cff) 14%,
+          var(--deus-surface, #141417)
+        );
+      }
+      input[type="search"] {
+        font: inherit;
+        font-size: 12.5px;
+        padding: 6px 11px;
+        border-radius: 8px;
+        min-width: 210px;
+        border: 1px solid var(--deus-border, #24242a);
+        background: var(--deus-surface, #141417);
+        color: var(--deus-text, #f3f4f6);
+        outline: none;
+      }
+      .list {
+        background: var(--deus-surface, #141417);
+        border: 1px solid var(--deus-border, #24242a);
+        border-radius: 12px;
+        overflow: hidden;
+      }
+      .item {
+        display: grid;
+        grid-template-columns: 64px minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 12px;
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--deus-border, #24242a);
+        font-size: 13px;
+      }
+      .item:last-child {
+        border-bottom: none;
+      }
+      .item.hidden {
+        display: none;
+      }
+      .sev {
+        display: inline-block;
+        text-align: center;
+        font-size: 11px;
+        font-weight: 650;
+        padding: 2px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--deus-border, #24242a);
+      }
+      .area {
+        font-size: 12px;
+        color: var(--deus-text-muted, #9ca3af);
+      }
+      @media (max-width: 600px) {
+        body {
+          padding: 18px 16px;
+        }
+        .item {
+          grid-template-columns: 56px minmax(0, 1fr);
+        }
+        .area {
+          grid-column: 2;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <h1>Verification Audit Report</h1>
+        <p class="subtitle">Filter findings by priority or search across areas</p>
+      </header>
+
+      <div class="toolbar">
+        <div class="filters">
+          <button class="chip active" data-filter="all">All (3)</button>
+          <button class="chip" data-filter="P0">P0 (1)</button>
+          <button class="chip" data-filter="P1">P1 (2)</button>
+        </div>
+        <input
+          id="search"
+          type="search"
+          placeholder="Filter findings..."
+          aria-label="Filter findings"
+        />
+      </div>
+
+      <section class="list" id="list">
+        <div class="item" data-sev="P0">
+          <span class="sev">P0</span><span>Session renewal allows stale token after rotation</span
+          ><span class="area">Auth</span>
+        </div>
+        <div class="item" data-sev="P1">
+          <span class="sev">P1</span><span>Retry backoff resets on reconnect</span
+          ><span class="area">Transport</span>
+        </div>
+        <div class="item" data-sev="P1">
+          <span class="sev">P1</span><span>Long titles clip in compact header</span
+          ><span class="area">UI</span>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      let activeSev = "all";
+      const items = Array.from(document.querySelectorAll(".item"));
+      const search = document.getElementById("search");
+      function apply() {
+        const q = search.value.trim().toLowerCase();
+        items.forEach((el) => {
+          const matchSev = activeSev === "all" || el.dataset.sev === activeSev;
+          const matchText = !q || el.textContent.toLowerCase().includes(q);
+          el.classList.toggle("hidden", !(matchSev && matchText));
+        });
+      }
+      document.querySelectorAll(".chip").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeSev = btn.dataset.filter;
+          document
+            .querySelectorAll(".chip")
+            .forEach((c) => c.classList.toggle("active", c === btn));
+          apply();
+        });
+      });
+      search.addEventListener("input", apply);
+    </script>
+  </body>
+</html>
