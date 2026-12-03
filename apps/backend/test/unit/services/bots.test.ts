@@ -612,6 +612,23 @@ describe("asking bots", () => {
     expect(String(answersSent()[0]!.input)).toContain(`until ${at(storedAt)} UTC`);
   });
 
+  it("sends an answer from the turn its ask ran as when the answers go, not as it was read", async () => {
+    await ask("Reviewer");
+    const botChat = botChatOf("reviewer");
+    const turnId = await botTurn("reviewer");
+    // A retry of the ask ends during the read, the same way but in other words.
+    duringRead(() => {
+      const outcome = { stopReason: "error", error: { category: "internal", message: "Second." } };
+      db.prepare(
+        `INSERT INTO turns (session_id, turn_id, started_at, ended_at, outcome, requested_turn_id)
+         VALUES (?, 'retry', ?, ?, ?, ?)`
+      ).run(botChat, Date.now(), Date.now(), JSON.stringify(outcome), turnId);
+    });
+    end(botChat, turnId, "error", { category: "internal", message: "First." });
+    await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
+    expect(String(answersSent()[0]!.input)).toContain("| Second.");
+  });
+
   it("delivers nothing and marks nothing while Bots is off; turning it on delivers", async () => {
     follow();
     await ask("Reviewer");
@@ -1235,6 +1252,12 @@ describe("asking bots", () => {
     expect(chatBots("later").canAsk).toBe(true);
     botChatRow("s-reviewer", "reviewer");
     expect(chatBots("s-reviewer").canAsk).toBe(false);
+    // Pinned with ask_bot, a chat cannot ask while Bots is off, and can again once it is on.
+    botSource("later");
+    switchTo(false);
+    expect(chatBots("later").canAsk).toBe(false);
+    switchTo(true);
+    expect(chatBots("later").canAsk).toBe(true);
   });
 
   it("does nothing while off, and still reads stored asks", async () => {

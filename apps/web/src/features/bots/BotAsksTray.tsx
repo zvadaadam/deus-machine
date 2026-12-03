@@ -114,7 +114,7 @@ export function BotAsksTray({
   const now = useNow(working > 0);
   const header = working
     ? `${working} ${working === 1 ? "bot" : "bots"} working`
-    : `${asks.length} ${asks.length === 1 ? "answer" : "answers"} ready`;
+    : `${asks.length} ${asks.length === 1 ? "bot" : "bots"} done`;
   return (
     <AnimatePresence initial={false}>
       {asks.length > 0 && (

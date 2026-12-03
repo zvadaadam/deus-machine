@@ -97,8 +97,8 @@ export const commitWatch: TurnWatch = {
     // Only into a repository with its first commit, which takes the bot as it was made.
     const next = (chains.get(chat.slug) ?? Promise.resolve())
       .then(async () => {
-        // Bots may have been turned off while the step waited its turn.
-        if (botsEnabled() && (await born(cwd))) await commit(cwd, message);
+        // Bots may have been turned off while the step waited its turn, or while it read the folder.
+        if ((await born(cwd)) && botsEnabled()) await commit(cwd, message);
       })
       .catch((error: unknown) => console.warn(`[Bots] Could not commit ${chat.slug}:`, error))
       .finally(() => invalidate(["bots"]));

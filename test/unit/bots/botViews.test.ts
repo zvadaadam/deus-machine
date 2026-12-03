@@ -12,6 +12,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { BotAskRow } from "@shared/api/bots";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { useComposerBots } from "@/features/bots/useComposerBots";
+import { BotAsksTray } from "@/features/bots/BotAsksTray";
 import { AskBotToolRenderer } from "@/features/session/ui/tools/renderers/AskBotToolRenderer";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SessionProvider } from "@/features/session/context";
@@ -121,4 +122,23 @@ it("names the bot of Codex's calls, whose input is under `arguments`", () => {
     createElement(AskLine, { parts: [codex("ask_bot", { bot: "Reviewer", message: "Look." })] })
   );
   expect(asked).toContain(">Reviewer<");
+});
+
+it("heads a tray with no bot working by how many are done, however they ended", () => {
+  const ask = (botTurnId: string, state: BotAskRow["state"]) =>
+    ({
+      bot: { slug: "reviewer", name: "Reviewer", mark: "eye:green" },
+      chat: { sessionId: "bot-chat", workspaceId: "w", workspace: "checkout" },
+      botTurnId,
+      askerTurnId: "a",
+      answersTurnId: null,
+      state,
+      startedAt: null,
+    }) satisfies BotAskRow;
+  expect(render(createElement(BotAsksTray, { asks: [ask("t", "stopped")] }))).toContain(
+    "1 bot done"
+  );
+  expect(
+    render(createElement(BotAsksTray, { asks: [ask("t", "answered"), ask("u", "failed")] }))
+  ).toContain("2 bots done");
 });

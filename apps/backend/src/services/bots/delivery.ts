@@ -142,7 +142,8 @@ async function flush(asker: string, next: () => NextAgentMessage) {
   );
   const moved = (ask: Ask) => {
     const row = now.get(ask.row.id);
-    if (!row || row.answersTurnId !== null) return true;
+    if (!row || row.answersTurnId !== null || row.storedTurnId !== ask.row.storedTurnId)
+      return true;
     const { state, resetsAt } = stateOf(row);
     return state !== ask.state || resetsAt !== ask.resetsAt;
   };

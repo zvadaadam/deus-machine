@@ -53,10 +53,10 @@ function decide(sessionId: string) {
   return !chat ? "none" : chat.bot_id ? "bot" : "ask";
 }
 
-/** Whether a chat can ask bots: the window offers them only there. Never throws. */
+/** Whether a chat can ask bots now: Bots is on and its tools have `ask_bot`. The window offers them only there. Never throws. */
 export function canAsk(sessionId: string) {
   try {
-    return decide(sessionId) === "ask";
+    return botsEnabled() && decide(sessionId) === "ask";
   } catch {
     return false;
   }
