@@ -39,6 +39,17 @@ export function getTurn(
   return row && decodeTurn(row);
 }
 
+/**
+ * SQL, after a `SELECT`, for the stored turn a queued id ran as: its newest retry under the id it
+ * stood in for, else the turn with that id. `session` and `id` are SQL expressions (`?` reads `id`
+ * three times).
+ */
+export const turnRanAs = (session: string, id: string) =>
+  `FROM turns WHERE session_id = ${session} AND (turn_id = ${id} OR requested_turn_id = ${id})
+   ORDER BY CASE WHEN requested_turn_id = ${id} THEN 0 ELSE 1 END,
+            COALESCE(started_at, ended_at, 0) DESC, turn_id DESC
+   LIMIT 1`;
+
 /** Resolve a stored turn id by its engine id or the original id a queued retry stood in for. */
 export function findTurnId(
   db: Database.Database,
@@ -46,13 +57,10 @@ export function findTurnId(
   turnId: string
 ): string | undefined {
   const row = db
-    .prepare<[string, string, string, string], { turn_id: string }>(
-      `SELECT turn_id FROM turns
-       WHERE session_id = ? AND (turn_id = ? OR requested_turn_id = ?)
-       ORDER BY CASE WHEN requested_turn_id = ? THEN 0 ELSE 1 END,
-                COALESCE(started_at, ended_at, 0) DESC, turn_id DESC
-       LIMIT 1`
-    )
+    .prepare<
+      [string, string, string, string],
+      { turn_id: string }
+    >(`SELECT turn_id ${turnRanAs("?", "?")}`)
     .get(sessionId, turnId, turnId, turnId);
   return row?.turn_id;
 }
@@ -67,7 +75,7 @@ export function receivedUserTurns(
     .prepare<[string], { turn_id: string }>(
       `SELECT m.turn_id FROM json_each(?) r CROSS JOIN messages m ON m.id = json_extract(r.value, '$[0]')
      WHERE m.session_id = json_extract(r.value, '$[1]') AND m.turn_id = json_extract(r.value, '$[2]') AND m.role = 'user'
-     AND m.steer_id IS NULL AND m.origin IS NULL AND EXISTS (SELECT 1 FROM parts p
+     AND m.steer_id IS NULL AND EXISTS (SELECT 1 FROM parts p
        WHERE p.message_id = m.id AND p.type = 'text' AND length(json_extract(p.data, '$.text')) > 0)`
     )
     .all(

@@ -1222,6 +1222,28 @@ describe("invalidation sharing and filtered deltas", () => {
     }
   });
 
+  it("answers a change to a bot's home with the read itself, which leaves homes out while Bots is off", () => {
+    const v = viewer();
+    testDb.exec(`
+      INSERT INTO repositories (id, name, root_path) VALUES ('bots-repo', 'Bots', '/tmp/bots');
+      INSERT INTO workspaces (id, repository_id, slug, state, kind) VALUES ('ws-home', 'bots-repo', 'reviewer', 'ready', 'home');
+      INSERT INTO sessions (id, workspace_id, agent_harness, bot_id) VALUES ('sess-home', 'ws-home', 'claude-code', 'reviewer');
+    `);
+    try {
+      v.subscribe("homes", "workspaces");
+      v.frames.length = 0;
+      invalidate(["workspaces"], { sessionIds: ["sess-home"] });
+      expect(v.frames).toHaveLength(1);
+      expect(v.frames[0]!.type).toBe("q:snapshot");
+      expect(JSON.stringify(v.frames[0])).not.toContain("ws-home");
+    } finally {
+      v.close();
+      testDb.exec(
+        "DELETE FROM sessions WHERE id = 'sess-home'; DELETE FROM workspaces WHERE id = 'ws-home'; DELETE FROM repositories WHERE id = 'bots-repo';"
+      );
+    }
+  });
+
   it("sends every visible sibling on one row when multiple chats change", async () => {
     const v = viewer();
     const sibling = "background-chat";

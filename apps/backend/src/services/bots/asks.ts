@@ -1,6 +1,6 @@
 // A chat's turn asks a bot, which works in its seat: the bot's one open chat in that workspace.
 // An ask is a `bot_asks` row. Where it stands is derived from the seat's turn and queue; only why
-// an ask that never ran ended is stored (`skipped`), by whoever removes its queued send.
+// an ask that may never run is stored (`skipped`), by whoever removes its queued send or stops it.
 import {
   OperatorError,
   quote,
@@ -15,7 +15,7 @@ import { DEFAULT_MARK, findBot, type BotAskState } from "@shared/bots";
 import { uuidv7 } from "@shared/lib/uuid";
 import { getWorkspaceDisplayName } from "@shared/lib/workspace-name";
 import type { SessionTurn } from "@shared/types/session";
-import { getSessionRaw } from "../../db";
+import { getSessionRaw, turnRanAs } from "../../db";
 import { getDatabase } from "../../lib/database";
 import { holdingTurn } from "../agent/chat-turn";
 import {
@@ -58,8 +58,8 @@ export interface AskRow {
   outcome: string | null;
 }
 
-// The seat's turn is the one with the ask's id, or the newest a queued retry ran under in its place;
-// the answers turn likewise is the asking chat's stored turn for the id Deus minted.
+// The seat's turn is the one the ask's id ran as, and the answers turn the one the delivery's id
+// ran as in the asking chat (`turnRanAs`): one row per ask.
 const ASK_ROWS = `SELECT a.rowid AS id, a.session_id AS seat, a.turn_id AS turnId,
   a.asker_session_id AS asker, a.asker_turn_id AS askerTurnId,
   COALESCE(ans.turn_id, a.answers_turn_id) AS answersTurnId, a.skipped, s.status, s.bot_id AS botId,
@@ -67,12 +67,10 @@ const ASK_ROWS = `SELECT a.rowid AS id, a.session_id AS seat, a.turn_id AS turnI
   t.turn_id AS storedTurnId, t.started_at AS startedAt, t.ended_at AS endedAt, t.outcome
   FROM bot_asks a JOIN sessions s ON s.id = a.session_id
   JOIN workspaces sw ON sw.id = s.workspace_id
-  LEFT JOIN turns t ON t.session_id = a.session_id AND t.turn_id = (
-    SELECT turn_id FROM turns WHERE session_id = a.session_id
-      AND (turn_id = a.turn_id OR requested_turn_id = a.turn_id)
-    ORDER BY CASE WHEN requested_turn_id = a.turn_id THEN 0 ELSE 1 END, started_at DESC LIMIT 1)
+  LEFT JOIN turns t ON t.session_id = a.session_id
+    AND t.turn_id = (SELECT turn_id ${turnRanAs("a.session_id", "a.turn_id")})
   LEFT JOIN turns ans ON ans.session_id = a.asker_session_id
-    AND ans.requested_turn_id = a.answers_turn_id`;
+    AND ans.turn_id = (SELECT turn_id ${turnRanAs("a.asker_session_id", "a.answers_turn_id")})`;
 
 export const askRows = (where: string, ...args: unknown[]) =>
   getDatabase()
@@ -82,7 +80,7 @@ export const askRows = (where: string, ...args: unknown[]) =>
 /** The asking chat's views read its asks again. */
 export const publishAsks = (asker: string) => invalidate(["chatBots"], { sessionIds: [asker] });
 
-/** Why an ask that never ran ended, as stored when its queued send was removed. */
+/** Why an ask that may never have run ended, as stored when its queued send was removed or it was stopped. */
 export type Skipped = "stopped" | "limited" | "failed";
 
 /**
@@ -104,7 +102,8 @@ export function stateOf(
     if (stopReason !== "error") return { state: "answered" };
     if (error?.category === INTERRUPTED) return { state: "interrupted" };
     if (error?.category !== "usage_limit") return { state: "failed", error: error?.message };
-    const resetsAt = error.retryAt ?? limitHoldOf(row.seat, row.storedTurnId!)?.resetsAt;
+    // The queue owns when a limit resets; after a restart only the stored error remembers.
+    const resetsAt = limitHoldOf(row.seat, row.storedTurnId!)?.resetsAt ?? error.retryAt;
     return { state: "limited", ...(resetsAt !== undefined && { resetsAt }) };
   }
   const waiting = row.status === "needs_response" || row.status === "needs_plan_response";
@@ -193,6 +192,7 @@ export async function ask(
   workspaceId: string,
   message: string
 ) {
+  if (!botsEnabled()) throw cannotAsk();
   const missing = modelMissing(bot);
   if (missing)
     throw new OperatorError(
@@ -232,21 +232,25 @@ export async function ask(
   publishAsks(caller.sessionId);
 }
 
+const cannotAsk = () =>
+  new OperatorError(
+    "unsupported",
+    "This chat or that workspace can no longer take bots (it was put away, or Bots is off). Nothing was asked."
+  );
+
 /**
- * The ask's commit, in one transaction: the asking chat and the workspace re-read (visible,
- * ready, local, not a home; Bots on), the bot's seat opened, and the row inserted. A turn asks
- * a bot once in each workspace.
+ * The ask's commit, in one transaction: the call not given up, the asking chat and the workspace
+ * re-read (visible, ready, local, not a home; Bots on), the bot's seat opened, and the row
+ * inserted. A turn asks a bot once in each workspace.
  */
 function record(caller: SessionCaller, bot: BotDefinition, workspaceId: string, turnId: string) {
   const db = getDatabase();
   return db.transaction(() => {
+    if (caller.signal?.aborted)
+      throw new OperatorError("unsupported", "The asking turn was stopped. Nothing was asked.");
     const asker = activeLocalChat(caller.sessionId, db);
-    if (!asker || !botsEnabled() || !workspaceOpen(workspaceId, db))
-      throw new OperatorError(
-        "unsupported",
-        "This chat or that workspace can no longer take bots (it was put away, or Bots is off). Nothing was asked."
-      );
-    const opened = botChatIn(db, bot, workspaceId, caller.sessionId);
+    if (!asker || !botsEnabled() || !workspaceOpen(workspaceId, db)) throw cannotAsk();
+    const opened = botChatIn(db, bot, workspaceId, true);
     const inserted = db
       .prepare(
         `INSERT INTO bot_asks (session_id, turn_id, asker_session_id, asker_turn_id) VALUES (?, ?, ?, ?)
@@ -326,6 +330,8 @@ export async function stopAsk(seat: string, turnId: string) {
       stopping.delete(key);
       throw error;
     });
+    // Its ended turn says how it ended; with none (stopped in app setup) this does.
+    markSkipped(row, "stopped");
     return { stopped: "turn" as const };
   }
   if (!removeQueued(row, "stopped")) return { stopped: null };
@@ -354,11 +360,14 @@ export function releaseAfterStop(seat: string, turnId: string) {
 /** Remove an ask's queued send and store why it ended; false when there was none to remove. */
 export function removeQueued(row: Pick<AskRow, "seat" | "turnId">, why: Skipped) {
   if (!removeQueuedMessage(row.seat, row.turnId).removed) return false;
+  markSkipped(row, why);
+  return true;
+}
+
+const markSkipped = (row: Pick<AskRow, "seat" | "turnId">, why: Skipped) =>
   getDatabase()
     .prepare("UPDATE bot_asks SET skipped = ? WHERE session_id = ? AND turn_id = ?")
     .run(why, row.seat, row.turnId);
-  return true;
-}
 
 /** Tests only: what a restart forgets. */
 export function _resetStops() {

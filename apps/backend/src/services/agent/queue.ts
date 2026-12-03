@@ -332,9 +332,11 @@ function append(message: Message, origin: Origin | undefined, chat: LocalChat, s
   checkQueueRoute(chat, message);
   const q = queueFor(message.sessionId);
   const sender = agentOrigin(origin);
-  // Once the matching row has run, retrying a lost answer can queue it again.
+  // Once the matching row has run, retrying a lost answer can queue it again. A send that keeps its
+  // turn id is known by that id (`alreadyQueued`), never by its words.
   const duplicate =
     sender &&
+    !message.preserveTurnId &&
     q.items.find(
       (item) =>
         item.state === "waiting" &&

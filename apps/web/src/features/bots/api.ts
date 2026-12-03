@@ -20,7 +20,9 @@ export function useBots() {
     queryFn: () => call(api.bots, {}),
     enabled,
     staleTime: Infinity,
-    refetchOnWindowFocus: false,
+    // The exception to "the socket keeps it fresh": the backend pushes this read when a bot's
+    // chat changes its folder, but the person edits BOT.md in another app; coming back reads it.
+    refetchOnWindowFocus: "always",
   });
   return enabled ? (data ?? NONE) : NONE;
 }

@@ -85,7 +85,6 @@ import {
   sameOrigin,
   hasOlderMessages,
   hideChat,
-  homeChatNames,
   homeWorkspaceIds,
   IS_PROJECT,
   START_RECOVERABLE,
@@ -509,12 +508,6 @@ export function createDeusHost(): DeusHost {
 
   /** The entries the rows make: each workspace's chats by their number, its first before its row exists. */
   function entriesOf(found: readonly Row[]): Entry[] {
-    // A bot's home is listed to no other chat, so a seat it started names it here: "<Bot>'s home".
-    const homes = homeChatNames(getDatabase());
-    const named = (origin: Origin): Origin =>
-      origin.kind === "session" && homes.has(origin.sessionId)
-        ? { ...origin, name: homes.get(origin.sessionId)! }
-        : origin;
     const ended = lastEnded(found.flatMap((r) => (r.session_id ? [r.session_id] : [])));
     const counted = new Map<string, number>();
     const limited = new Set<string>();
@@ -553,9 +546,7 @@ export function createDeusHost(): DeusHost {
           current: row.current_session_id ? row.current_session_id === id : chat === 1,
           status,
           ...(status === "stopped" && cancelledBy ? { cancelledBy } : {}),
-          startedBy: named(
-            readOrigin(row.s_started_by ?? (row.session_id ? null : row.ws_started_by))
-          ),
+          startedBy: readOrigin(row.s_started_by ?? (row.session_id ? null : row.ws_started_by)),
           harness: knownHarness(row.agent_harness),
           ...(title ? { title } : {}),
           ...(activity ? { lastActivityAt: activity } : {}),
@@ -1055,6 +1046,7 @@ export function createDeusHost(): DeusHost {
         const all = everything();
         const entry = all.find((e) => e.id === target.id);
         if (!entry || entry.status === "archived") return {};
+        mayReachBotChat(caller, entry.id, getSessionRaw(db, entry.id)?.bot_id);
         // The person's chats are the person's to close; one an agent or an assistant started may go.
         if (entry.startedBy.kind === "person")
           throw new Refused({
@@ -1070,7 +1062,6 @@ export function createDeusHost(): DeusHost {
             code: "unsupported",
             detail: "It is its workspace's last chat; archive the workspace instead.",
           });
-        mayReachBotChat(caller, entry.id, getSessionRaw(db, entry.id)?.bot_id);
         mayArchive(caller, [entry], all);
         db.transaction(() => hideChat(db, entry.id))();
         // Tear down any private agent-browser session owned by the hidden chat.

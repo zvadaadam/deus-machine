@@ -38,14 +38,16 @@ import {
 } from "@shared/bot-messages";
 import { findBot } from "@shared/bots";
 import { CATALOG_MODEL_LISTS, defaultModelId } from "@shared/models";
-import { queuedMessages } from "../../../src/services/agent/queue";
+import { queuedMessages, removeQueuedMessage } from "../../../src/services/agent/queue";
 import { settleInterruptedSessions } from "../../../src/services/agent/persistence";
 import { quote } from "@zvada/agent-server/operator";
 import { operatorTools } from "../../../src/services/assistants/operator";
 import * as settings from "../../../src/services/settings.service";
+import * as integrations from "../../../src/services/integrations";
+import { pinBoardTools } from "../../../src/services/boards/coordinator";
 import sessionHandlers from "../../../src/api/sessions";
 import { Registry } from "../../../src/api/registry";
-import { invalidate, serveOperations } from "../../../src/services/query-engine";
+import { invalidate, onInvalidate, serveOperations } from "../../../src/services/query-engine";
 import { closeAll } from "../../../src/services/ws.service";
 import { clearAll } from "../../../src/services/agent/tool-relay";
 import { operations } from "../../helpers";
@@ -65,7 +67,10 @@ const engine = vi.hoisted(() => ({
   cancelTurn: vi.fn(async () => ({ outcome: "cancelled" })),
 }));
 const home = vi.hoisted(() => ({ dir: "" }));
-vi.mock("../../../src/services/agent/client", () => ({ AgentLink: { open: engine.open } }));
+vi.mock("../../../src/services/agent/client", () => ({
+  AgentLink: { open: engine.open },
+  closeBrowserSession: async () => {},
+}));
 vi.mock("../../../src/lib/database", () => ({
   getDatabase: () => db,
   DB_PATH: ":memory:",
@@ -86,11 +91,17 @@ const ASKER = "asker";
 function emit(sessionId: string, event: LifecycleEvent) {
   engine.open.mock.calls[0]![0].onEnvelope({ sessionId, seq: ++seq, event });
 }
-function start(sessionId: string, turnId: string, input: TurnStartParams["input"]) {
+/** A turn starts and its user echo arrives, naming its sender as the engine does. */
+function start(
+  sessionId: string,
+  turnId: string,
+  input: TurnStartParams["input"],
+  origin?: TurnStartParams["origin"]
+) {
   emit(sessionId, { type: "turn.started", sessionId, turnId, timestamp: seq });
   const messageId = echoMessageId(turnId);
   const stamp = { sessionId, turnId, messageId, timestamp: seq, outputIndex: 0 };
-  emit(sessionId, { type: "message.started", ...stamp, role: "user" });
+  emit(sessionId, { type: "message.started", ...stamp, role: "user", ...(origin && { origin }) });
   for (const [partIndex, part] of createUserEchoParts(input, turnId).entries())
     emit(sessionId, {
       type: "message.part",
@@ -329,6 +340,90 @@ describe("asking bots", () => {
     expect(message).toMatch(/Its answer is longer: read_session ".+" for the rest\./);
   });
 
+  /** The asking chat at its usage limit: an agent's message joins the hold and waits. */
+  async function holdAsker() {
+    await run(sessionsApi.sendMessage, {
+      sessionId: ASKER,
+      content: "Go.",
+      agentHarness: "codex-app-server",
+      model: "m",
+      turnId: "own",
+    });
+    end(ASKER, "own", "error", { category: "usage_limit", message: "Limit reached." });
+    await settle();
+  }
+  const answersSent = () =>
+    startsOf(ASKER).filter((p) => String(p.input).startsWith(ANSWERS_HEADER));
+  const waitingAnswers = () =>
+    queuedMessages(ASKER).items.filter((item) => item.text.startsWith(ANSWERS_HEADER));
+
+  it("sends again, once, answers that a restart lost from the asking chat's queue", async () => {
+    await holdAsker();
+    await ask("Reviewer");
+    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    await vi.waitFor(() => expect(waitingAnswers()).toHaveLength(1));
+    // A quit: the queue and what this process remembered are gone; the marks are not.
+    const [lost] = waitingAnswers();
+    removeQueuedMessage(ASKER, lost!.id);
+    _resetDelivery();
+    startBots();
+    await vi.waitFor(() => expect(waitingAnswers()).toHaveLength(1));
+    expect(waitingAnswers()[0]!.id).not.toBe(lost!.id);
+    await run(sessionsApi.resumeQueuedMessages, { sessionId: ASKER });
+    await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
+    await settle();
+    expect(answersSent()).toHaveLength(1);
+    expect(botAsks(ASKER)[0]!.answersTurnId).toBe(answersSent()[0]!.turnId);
+  });
+
+  it("sends again, once, answers whose turn could not start", async () => {
+    let refuse = true;
+    engine.startTurn.mockImplementation(async ({ sessionId, turnId, input }) => {
+      if (sessionId === ASKER && refuse) {
+        refuse = false;
+        throw new Error("The agent could not start.");
+      }
+      if (sessionId !== ASKER && sessionId !== "other") start(sessionId!, turnId, input);
+    });
+    await ask("Reviewer");
+    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    // The queue drops the row it could not start: its receipt is lost, so the answers go again.
+    await vi.waitFor(() => expect(answersSent()).toHaveLength(2));
+    const failed = answersSent()[0]!.turnId;
+    await settle();
+    expect(answersSent()).toHaveLength(2);
+    expect(answersSent()[1]!.turnId).not.toBe(failed);
+    expect(botAsks(ASKER)[0]!.answersTurnId).toBe(answersSent()[1]!.turnId);
+  });
+
+  it("never sends again answers that arrived, across a restart too", async () => {
+    await ask("Reviewer");
+    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
+    const delivered = answersSent()[0]!;
+    start(ASKER, delivered.turnId, delivered.input, delivered.origin);
+    end(ASKER, delivered.turnId);
+    await settle();
+    _resetDelivery();
+    startBots();
+    await settle();
+    await settle();
+    expect(answersSent()).toHaveLength(1);
+    expect(botAsks(ASKER)[0]!.answersTurnId).toBe(delivered.turnId);
+  });
+
+  it("keeps two deliveries with the same words as two messages", async () => {
+    await holdAsker();
+    await ask("Reviewer");
+    answer(seatOf("reviewer"), await seatTurn("reviewer"), "Fine.");
+    await vi.waitFor(() => expect(waitingAnswers()).toHaveLength(1));
+    await ask("Reviewer", { turnId: "asking-2" });
+    answer(seatOf("reviewer"), await seatTurn("reviewer", 1), "Fine.");
+    await vi.waitFor(() => expect(waitingAnswers()).toHaveLength(2));
+    expect(waitingAnswers()[0]!.text).toBe(waitingAnswers()[1]!.text);
+    expect(new Set(botAsks(ASKER).map((row) => row.answersTurnId)).size).toBe(2);
+  });
+
   it("gives a busy asker its answers at its release", async () => {
     await run(sessionsApi.sendMessage, {
       sessionId: ASKER,
@@ -459,9 +554,9 @@ describe("asking bots", () => {
     expect(String(startsOf(ASKER)[0]!.input).split("\n")[1]).toBe('"Reviewer" answered.');
     expect(String(startsOf(ASKER)[0]!.input)).not.toContain("Tester");
     // The answers turn ends; the next turn's answers go when they are in.
-    const delivered = startsOf(ASKER)[0]!.turnId;
-    emit(ASKER, { type: "turn.started", sessionId: ASKER, turnId: delivered, timestamp: seq });
-    end(ASKER, delivered);
+    const delivered = startsOf(ASKER)[0]!;
+    start(ASKER, delivered.turnId, delivered.input);
+    end(ASKER, delivered.turnId);
     answer(seatOf("tester"), await seatTurn("tester"), "T.");
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(2));
     expect(String(startsOf(ASKER)[1]!.input).split("\n")[1]).toBe('"Tester" answered.');
@@ -709,7 +804,7 @@ describe("asking bots", () => {
     );
   });
 
-  it("tells an ask that left no trace from a failure, without claiming Deus quit", async () => {
+  it("tells an ask whose turn Deus settled at startup from a failure, without claiming Deus quit", async () => {
     seatRow("s-reviewer", "reviewer");
     db.prepare(
       "INSERT INTO turns (session_id, turn_id, started_at) VALUES ('s-reviewer', 't1', 1)"
@@ -768,6 +863,76 @@ describe("asking bots", () => {
     expect(db.prepare("SELECT COUNT(*) FROM sessions WHERE bot_id IS NOT NULL").pluck().get()).toBe(
       0
     );
+    // Not even the bot's repository: nothing is made before the setting is read.
+    expect(fs.existsSync(path.join(home.dir, "bots", "reviewer", ".git"))).toBe(false);
+  });
+
+  it("records nothing when the asking turn is stopped while the ask is being written", async () => {
+    const given = new AbortController();
+    const host = operatorHost();
+    const list = host.list.bind(host);
+    vi.spyOn(host, "list").mockImplementation(async (...args) => {
+      given.abort();
+      return list(...args);
+    });
+    const result = await operatorTools(botSource(ASKER)).call(
+      "ask_bot",
+      { bot: "Reviewer", message: "Look." },
+      { ...caller, signal: given.signal } as never,
+      given.signal
+    );
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain("The asking turn was stopped. Nothing was asked.");
+    expect(db.prepare("SELECT COUNT(*) FROM bot_asks").pluck().get()).toBe(0);
+    expect(db.prepare("SELECT COUNT(*) FROM sessions WHERE bot_id IS NOT NULL").pluck().get()).toBe(
+      0
+    );
+  });
+
+  it("says an ask stopped while its turn was still being set up was stopped", async () => {
+    vi.mocked(integrations.resolveTurnApps).mockImplementationOnce(() => new Promise(() => {}));
+    await ask("Reviewer");
+    const seat = seatOf("reviewer");
+    await vi.waitFor(() => expect(holdingTurn(seat)).toBeDefined());
+    const [mine] = botAsks(ASKER);
+    expect(await stopAsk(seat, mine!.turnId)).toEqual({ stopped: "turn" });
+    await settle();
+    expect(startsOf(seat)).toHaveLength(0);
+    expect(asks()).toEqual([["Reviewer", "stopped"]]);
+  });
+
+  it("names the queue's reset for an ask at its usage limit, not the error's", async () => {
+    await ask("Reviewer");
+    const seat = seatOf("reviewer");
+    const turnId = await seatTurn("reviewer");
+    const resetsAt = Date.UTC(2026, 11, 4, 19, 31);
+    emit(seat, {
+      type: "session.limits",
+      sessionId: seat,
+      turnId,
+      windows: [{ id: "primary", usedPercent: 100, resetsAt }],
+      status: "limited",
+      timestamp: seq,
+    } as LifecycleEvent);
+    end(seat, turnId, "error", {
+      category: "usage_limit",
+      message: "Limit reached.",
+      retryAt: resetsAt + 10_000,
+    });
+    await settle();
+    expect(botAsks(ASKER)[0]).toMatchObject({ state: "limited", resetsAt });
+  });
+
+  it("reads an ask once however many turns its delivery's id ran as", async () => {
+    seatRow("s-reviewer", "reviewer");
+    endedTurn("s-reviewer", "t1");
+    askRow("s-reviewer", "t1");
+    db.exec(`
+      UPDATE bot_asks SET answers_turn_id = 'delivery';
+      INSERT INTO turns (session_id, turn_id, started_at, requested_turn_id) VALUES ('asker', 'retry-1', 1, 'delivery');
+      INSERT INTO turns (session_id, turn_id, started_at, requested_turn_id) VALUES ('asker', 'retry-2', 2, 'delivery');
+    `);
+    expect(botAsks(ASKER).map((row) => row.answersTurnId)).toEqual(["retry-2"]);
   });
 
   it("tells the window per chat whether it can ask: decided once, or as it would be now", () => {
@@ -843,6 +1008,17 @@ describe("a bot's home", () => {
     expect(fs.existsSync(path.join(root, "reviewer", ".git"))).toBe(true);
     expect(fs.existsSync(path.join(root, "reviewer", "memory"))).toBe(true);
     expect(await commits("reviewer")).toBe(1);
+  });
+
+  it("never takes over a project the person keeps at the bots folder", async () => {
+    db.prepare("INSERT INTO repositories (id, name, root_path) VALUES ('mine', 'bots', ?)").run(
+      path.join(home.dir, "bots")
+    );
+    db.exec(
+      "INSERT INTO workspaces (id, repository_id, slug, state) VALUES ('wm', 'mine', 'notes', 'ready')"
+    );
+    await expect(openHome("reviewer")).rejects.toThrow("The bots folder is one of your projects");
+    expect(getRepositoryRows(db).map((r) => r.name)).toEqual(["bots", "repo"]);
   });
 
   it("is in no project list", async () => {
@@ -969,7 +1145,7 @@ describe("a bot's home", () => {
     ).toMatchObject({ queued: true });
   });
 
-  it("names a workspace as the sidebar does, and a seat's home starter by its bot", async () => {
+  it("names a workspace as the sidebar does, and gives a seat no starter", async () => {
     db.exec("UPDATE workspaces SET title = 'Checkout flow' WHERE id = 'w'");
     const { sessionId } = await openHome("reviewer");
     expect(text(await workIn(sessionId, "checkout"))).toContain(
@@ -980,7 +1156,7 @@ describe("a bot's home", () => {
     const entry = (await operatorHost().list({ ...caller, kind: "session" } as never, {})).find(
       (each) => each.id === row!.seat.sessionId
     );
-    expect(entry?.startedBy).toMatchObject({ kind: "session", name: "Reviewer's home" });
+    expect(entry?.startedBy).toEqual({ kind: "person" });
     fs.writeFileSync(path.join(home.dir, "bots", "reviewer", "memory", "note.md"), "Cents.\n");
     homeWatch.released(row!.seat.sessionId, "t1", { ended: true, finished: true });
     await _commitsDone();
@@ -1022,8 +1198,10 @@ describe("a bot's home", () => {
     ]);
   });
 
-  it("keeps each turn that changed its folder as one commit", async () => {
+  it("commits what a turn changed in its folder, and pushes the bots read when it did", async () => {
     const opened = await openHome("reviewer");
+    const pushed: string[][] = [];
+    const stop = onInvalidate((resources) => void pushed.push([...resources]));
     fs.appendFileSync(
       path.join(home.dir, "bots", "reviewer", "BOT.md"),
       "Check migrations first.\n"
@@ -1031,9 +1209,12 @@ describe("a bot's home", () => {
     homeWatch.released(opened.sessionId, "t1", { ended: true, finished: true });
     await _commitsDone();
     expect(await commits("reviewer")).toBe(2);
+    expect(pushed.filter((resources) => resources.includes("bots"))).toHaveLength(1);
     homeWatch.released(opened.sessionId, "t2", { ended: true, finished: true });
     await _commitsDone();
+    stop();
     expect(await commits("reviewer")).toBe(2);
+    expect(pushed.filter((resources) => resources.includes("bots"))).toHaveLength(1);
     expect(
       await runGit(["log", "-1", "--format=%s"], { cwd: path.join(home.dir, "bots", "reviewer") })
     ).toBe("Reviewer at home\n");
@@ -1107,6 +1288,26 @@ describe("a bot's home", () => {
         { id: after.sessionId, agent_harness: "claude-code", is_hidden: 0 },
       ])
     );
+  });
+
+  it("keeps a home's chat while the person's turn runs there, whatever the bot's agent became", async () => {
+    const before = await openHome("reviewer");
+    engine.startTurn.mockImplementation(async () => {});
+    await run(sessionsApi.sendMessage, {
+      sessionId: before.sessionId,
+      content: "Hello.",
+      agentHarness: "codex-app-server",
+      model: "m",
+      turnId: "mine",
+    });
+    fs.writeFileSync(
+      path.join(home.dir, "bots", "reviewer", "BOT.md"),
+      bot("Reviewer", "Now on Claude.").replace("codex-app-server", "claude-code")
+    );
+    expect(await openHome("reviewer")).toEqual(before);
+    expect(
+      db.prepare("SELECT is_hidden FROM sessions WHERE id = ?").pluck().get(before.sessionId)
+    ).toBe(0);
   });
 
   it("restores an archived home on open, with the same workspace and chat", async () => {
@@ -1222,6 +1423,45 @@ describe("a bot's home", () => {
     });
     expect(startsOf(sessionId)[0]!.config.model).toBe("gateway-model");
     expect(holdingTurn(sessionId)?.gateway?.binding.revision).toBe(revision);
+  });
+
+  it("gives a seat in a coordinator workspace no board tools", async () => {
+    db.exec("UPDATE workspaces SET role = 'coordinator' WHERE id = 'w'");
+    await ask("Reviewer");
+    const seat = seatOf("reviewer");
+    await seatTurn("reviewer");
+    expect(pinBoardTools(seat)).toBe(false);
+    expect(db.prepare("SELECT board_tools FROM sessions WHERE id = ?").pluck().get(seat)).toBe(0);
+  });
+
+  it("lets a coordinator archive its worker's workspace after the worker asked a bot", async () => {
+    const by = JSON.stringify({ kind: "session", sessionId: "other" });
+    db.prepare(
+      "INSERT INTO workspaces (id, repository_id, slug, state, started_by) VALUES ('w2', 'r', 'second', 'ready', ?)"
+    ).run(by);
+    db.prepare(
+      "INSERT INTO sessions (id, workspace_id, agent_harness, started_by) VALUES ('worker', 'w2', 'codex-app-server', ?)"
+    ).run(by);
+    await ask("Reviewer", { from: "worker" });
+    const seat = seatOf("reviewer", "w2");
+    answer(seat, await seatTurnIn("w2"), "Fine.");
+    await vi.waitFor(() => expect(startsOf("worker")).toHaveLength(1));
+    end("worker", startsOf("worker")[0]!.turnId);
+    await settle();
+    const archive = (target: { sessions?: string[]; workspaces?: string[] }) =>
+      operatorTools(botSource("other")).call(
+        "archive",
+        target,
+        { ...caller, sessionId: "other" } as never,
+        new AbortController().signal
+      );
+    expect(text(await archive({ sessions: [seat] }))).toContain("That is a bot's chat.");
+    const archived = await archive({ workspaces: ["second"] });
+    expect(archived.isError).toBeFalsy();
+    expect(text(archived)).toContain("are kept");
+    expect(db.prepare("SELECT state FROM workspaces WHERE id = 'w2'").pluck().get()).toBe(
+      "archived"
+    );
   });
 
   it("is refused when another chat archives a bot's chat", async () => {

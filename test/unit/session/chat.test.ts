@@ -295,9 +295,17 @@ it("folds a read steer between replies and finishes the same turn once", () => {
   }
 });
 
-it("shows an ended turn that only asked bots as its closed Asked line, with no card, on a fresh mount", () => {
-  const client = new QueryClient();
-  const sessionId = "asked";
+/**
+ * One turn of asking calls in a chat's page, reasoning between each two (two rows), folded as a
+ * client folds the engine's events: `ask_bot` with bots, or `work_in` with workspaces.
+ */
+function askingTurn(
+  client: QueryClient,
+  sessionId: string,
+  tool: "ask_bot" | "work_in",
+  names: string[],
+  ended: boolean
+) {
   const turnId = "turn";
   const ctx = {
     queryClient: client,
@@ -319,43 +327,91 @@ it("shows an ended turn that only asked bots as its closed Asked line, with no c
     });
     feed({ type: "message.ended", ...address });
   }
+  feed({ type: "turn.started", ...stamp });
+  message("user", 0, echoMessageId(turnId), createUserEchoParts("Look", turnId)[0]);
+  for (const [index, name] of names.entries()) {
+    if (index)
+      message(
+        "assistant",
+        2 * index,
+        `thinking-${index}`,
+        createReasoningPart({ sessionId, messageId: `thinking-${index}` }, "And then", false)
+      );
+    message("assistant", 2 * index + 1, `asking-${name}`, {
+      type: "tool",
+      id: `ask-${name}`,
+      sessionId,
+      messageId: `asking-${name}`,
+      toolCallId: `ask-${name}`,
+      kind: "other",
+      toolName: `mcp__${DEUS_TOOLS_SERVER}__${tool}`,
+      mcp: { server: DEUS_TOOLS_SERVER, tool },
+      state: {
+        status: "completed",
+        input:
+          tool === "ask_bot"
+            ? { bot: name, message: "Check the migration order." }
+            : { workspace: name, message: "Look." },
+        output: "",
+        time: { start: 1, end: 2 },
+      },
+    } as Part);
+  }
+  if (ended) feed({ type: "turn.ended", ...stamp, timestamp: 2000, stopReason: "end_turn" });
+  return client.getQueryData<PaginatedMessages>(messagesKey(sessionId))!;
+}
+
+it("shows an ended turn that only asked bots as its closed Asked line, with no card, on a fresh mount", () => {
+  const client = new QueryClient();
+  const sessionId = "asked";
+  const buttons = vi.spyOn(activity, "ActivityButton");
   try {
-    feed({ type: "turn.started", ...stamp });
-    message("user", 0, echoMessageId(turnId), createUserEchoParts("@Reviewer look", turnId)[0]);
-    const asking = (index: number, bot: string) =>
-      message("assistant", index, `asking-${bot}`, {
-        type: "tool",
-        id: `ask-${bot}`,
-        sessionId,
-        messageId: `asking-${bot}`,
-        toolCallId: `ask-${bot}`,
-        kind: "other",
-        toolName: `mcp__${DEUS_TOOLS_SERVER}__ask_bot`,
-        mcp: { server: DEUS_TOOLS_SERVER, tool: "ask_bot" },
-        state: {
-          status: "completed",
-          input: { bot, message: "Check the migration order." },
-          output: "",
-          time: { start: 1, end: 2 },
-        },
-      } as Part);
     // Reasoning between the two calls makes two asks rows; the folded line names both bots.
-    asking(1, "Reviewer");
-    message(
-      "assistant",
-      2,
-      "thinking",
-      createReasoningPart({ sessionId, messageId: "thinking" }, "And the tests", false)
-    );
-    asking(3, "Tester");
-    feed({ type: "turn.ended", ...stamp, timestamp: 2000, stopReason: "end_turn" });
-    const page = client.getQueryData<PaginatedMessages>(messagesKey(sessionId))!;
+    const page = askingTurn(client, sessionId, "ask_bot", ["Reviewer", "Tester"], true);
     const html = renderChat(client, { sessionId, ...page, loading: false, sessionStatus: "idle" });
     expect(html).toContain("Expand activity, Asked");
     expect(html).toMatch(/Asked.*>Reviewer<.*>Tester</s);
     // No row under the line until it opens: not the ask's card.
     expect(html).not.toContain("ask_bot tool details");
     expect(html).not.toContain("Check the migration order.");
+    // Its button takes focus back when the fold closes over a focused row, as "Worked"'s does.
+    const asked = buttons.mock.calls.find(([props]) => props.label === "Asked")![0];
+    expect(asked.buttonRef).toBeDefined();
+  } finally {
+    buttons.mockRestore();
+    client.clear();
+  }
+});
+
+it("opens each workspace's chip from a home's calls in their order, across rows", () => {
+  const client = new QueryClient();
+  const sessionId = "home-chat";
+  const seat = (workspace: string) => ({
+    bot: { slug: "reviewer", name: "Reviewer", mark: "eye:green" },
+    seat: {
+      sessionId: `seat-${workspace}`,
+      workspaceId: `id-${workspace}`,
+      workspace: workspace.toUpperCase(),
+    },
+    turnId: `t-${workspace}`,
+    askerTurnId: "turn",
+    answersTurnId: null,
+    state: "working",
+    startedAt: null,
+  });
+  try {
+    const page = askingTurn(client, sessionId, "work_in", ["first", "second"], false);
+    client.setQueryData(queryKeys.sessions.chatBots(sessionId), {
+      canAsk: false,
+      asks: [seat("first"), seat("second")],
+    });
+    const html = renderChat(client, {
+      sessionId,
+      ...page,
+      loading: false,
+      sessionStatus: "working",
+    });
+    expect(html.match(/>(FIRST|SECOND)</g)).toEqual([">FIRST<", ">SECOND<"]);
   } finally {
     client.clear();
   }

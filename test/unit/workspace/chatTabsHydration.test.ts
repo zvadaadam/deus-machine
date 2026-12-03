@@ -44,9 +44,10 @@ vi.hoisted(() => {
     localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
   });
 });
+const createChat = vi.hoisted(() => vi.fn(async () => ({ id: "fresh-choice" })));
 vi.mock("@/features/session/api/session.queries", () => ({
   useWorkspaceSessions: () => useList(),
-  useCreateSession: () => ({ mutateAsync: async () => ({ id: "fresh-choice" }) }),
+  useCreateSession: () => ({ mutateAsync: createChat }),
 }));
 vi.mock("@/platform/notifications", () => ({ sendNotification: vi.fn() }));
 vi.mock("@/platform/capabilities", () => ({ capabilities: { nativeNotifications: true } }));
@@ -72,8 +73,9 @@ function Tabs() {
   return createElement(QueryClientProvider, { client: tabCache }, createElement(TabView));
 }
 
+let oneChat = false;
 function TabView() {
-  view = useChatTabs({ workspaceId: "w", activeSessionId: "a" });
+  view = useChatTabs({ workspaceId: "w", activeSessionId: "a", oneChat });
   return null;
 }
 
@@ -127,17 +129,26 @@ it("starts a different runner with the exact model and effort chosen in the prev
   });
 });
 
-it("adds no chat to a bot's home: Cmd+T does nothing there", async () => {
-  act(() => root.render(createElement(Tabs)));
-  act(() =>
-    useList.setState({
-      data: [{ ...chat("a"), workspace_kind: "home" }],
-      dataUpdatedAt: Date.now(),
-    })
-  );
-  const tabs = view.tabs.map((tab) => tab.id);
-  await act(() => view.handleTabAdd());
-  expect(view.tabs.map((tab) => tab.id)).toEqual(tabs);
+it("asks for no new chat when Cmd+T is pressed in a workspace that keeps one chat", async () => {
+  vi.stubGlobal("document", { activeElement: null });
+  vi.stubGlobal("HTMLElement", class {});
+  const commandT = () =>
+    window.dispatchEvent(
+      Object.assign(new Event("keydown"), { key: "t", metaKey: true, shiftKey: false })
+    );
+  try {
+    for (const keepsOne of [false, true]) {
+      oneChat = keepsOne;
+      createChat.mockClear();
+      act(() => root.render(createElement(Tabs)));
+      readList(["a"]);
+      await act(async () => commandT());
+      expect(createChat).toHaveBeenCalledTimes(keepsOne ? 0 : 1);
+      act(() => root.render(null));
+    }
+  } finally {
+    oneChat = false;
+  }
 });
 
 it("keeps a background tab's session detail current until the tab closes", async () => {

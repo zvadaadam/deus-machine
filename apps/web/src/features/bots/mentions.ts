@@ -17,7 +17,7 @@ export const mentionPattern = (bots: readonly Pick<Bot, "name">[]) =>
       )
     : undefined;
 
-/** The text cut into plain runs and bots; a text with no tag is itself. */
+/** The text cut into plain runs and bots; a text with no tag is itself, and a tag no bot answers to stays text. */
 export function mentionSegments<T extends Pick<Bot, "slug" | "name" | "mark">>(
   text: string,
   bots: readonly T[],
@@ -27,8 +27,10 @@ export function mentionSegments<T extends Pick<Bot, "slug" | "name" | "mark">>(
   const out: (string | T)[] = [];
   let at = 0;
   for (const found of text.matchAll(pattern)) {
+    const bot = findBot(bots, found[2]!);
+    if (!bot) continue;
     const start = found.index + found[1]!.length;
-    out.push(text.slice(at, start), findBot(bots, found[2]!)!);
+    out.push(text.slice(at, start), bot);
     at = start + 1 + found[2]!.length;
   }
   out.push(text.slice(at));

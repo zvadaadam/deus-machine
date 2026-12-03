@@ -499,18 +499,6 @@ export const homeWorkspaceIds = (db: Database.Database) =>
       .map((row) => row.id)
   );
 
-/** Each bot home's chat by its id, named "<Bot>'s home" (its chat carries the bot's name). */
-export const homeChatNames = (db: Database.Database) =>
-  new Map(
-    db
-      .prepare<[], { id: string; title: string | null }>(
-        `SELECT s.id, s.title FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
-         WHERE w.kind = 'home'`
-      )
-      .all()
-      .map((row) => [row.id, `${row.title ?? "A bot"}'s home`])
-  );
-
 export function getRepositoryRows(db: Database.Database): RepositoryRow[] {
   return db
     .prepare<

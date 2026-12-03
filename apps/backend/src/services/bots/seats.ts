@@ -5,7 +5,9 @@ import type Database from "better-sqlite3";
 import { runsAsBot } from "@shared/bots";
 import type { AgentHarness } from "@shared/enums";
 import { readThinkingLevel, type ThinkingLevel } from "@shared/protocol";
-import { createChat, encodeOrigin, hideChat, rename } from "../../db";
+import { createChat, hideChat, rename } from "../../db";
+import { holdingTurn } from "../agent/chat-turn";
+import { queuedMessages } from "../agent/queue";
 import { getDatabase } from "../../lib/database";
 import { botsEnabled, listBots, memoryFolder, type BotDefinition } from "./store";
 
@@ -35,16 +37,18 @@ export const workspaceOpen = (workspaceId: string, db = getDatabase()) =>
     .get(workspaceId);
 
 /**
- * The bot's open chat in a workspace: its seat, or with no asker its home's chat. It is replaced
- * when the bot's agent changed, but never while it still owes or awaits an answer (an undelivered
- * ask names it); until then it is the one asked. A seat has its asker as starter and no
- * `tell_user`; a home's chat is the person's, selected, and keeps it. Call it inside a transaction.
+ * The bot's open chat in a workspace: its seat, or its home's chat. It is replaced when the bot's
+ * agent changed, but never while it still owes or awaits an answer (an undelivered ask names it),
+ * runs a turn or has messages waiting; until then it is the one asked. A bot's chat has no board
+ * tools. A seat has no starter (who asked is in `bot_asks`; it serves every chat of its workspace)
+ * and no `tell_user`; a home's chat is the person's, selected, and keeps it. Call it inside a
+ * transaction.
  */
 export function botChatIn(
   db: Database.Database,
   bot: BotDefinition,
   workspaceId: string,
-  asker?: string
+  seat: boolean
 ) {
   const open = db
     .prepare<[string, string], { id: string; agent_harness: string; owed: number }>(
@@ -53,18 +57,14 @@ export function botChatIn(
        FROM sessions WHERE bot_id = ? AND workspace_id = ? AND is_hidden = 0`
     )
     .get(bot.slug, workspaceId);
-  if (open && (open.agent_harness === bot.harness || open.owed))
+  const busy = (id: string) => !!holdingTurn(id) || queuedMessages(id).items.length > 0;
+  if (open && (open.agent_harness === bot.harness || open.owed || busy(open.id)))
     return { id: open.id, made: false };
   if (open) hideChat(db, open.id);
-  const id = createChat(db, workspaceId, {
-    harness: bot.harness,
-    ...(asker
-      ? { startedBy: encodeOrigin({ kind: "session", sessionId: asker }) }
-      : { select: true }),
-  });
+  const id = createChat(db, workspaceId, { harness: bot.harness, select: !seat });
   db.prepare(
-    "UPDATE sessions SET bot_id = ?, agent_messages = CASE WHEN ? THEN 0 END WHERE id = ?"
-  ).run(bot.slug, asker ? 1 : 0, id);
+    "UPDATE sessions SET bot_id = ?, board_tools = 0, agent_messages = CASE WHEN ? THEN 0 END WHERE id = ?"
+  ).run(bot.slug, seat ? 1 : 0, id);
   rename(db, "sessions", id, bot.name);
   return { id, made: true };
 }

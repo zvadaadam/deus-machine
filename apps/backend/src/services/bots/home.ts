@@ -1,5 +1,7 @@
 // A bot's home: a workspace of kind `home` on the bot's own folder, where the person talks to it.
-// Its folder is a git repository, and each turn of the bot's chats that changed it is one commit.
+// Its folder is a git repository: after each turn of the bot's chats, Deus commits what changed in
+// it since the last commit. Two chats writing at once can share a commit: it is a snapshot of the
+// folder, not one turn's changes.
 import fs from "fs";
 import path from "path";
 import { uuidv7 } from "@shared/lib/uuid";
@@ -56,21 +58,31 @@ export async function openHome(slug: string) {
     // Another open may have made it meanwhile.
     found ??= homeOf(slug);
     const workspaceId = found?.id ?? makeHome(slug, bot.name);
-    const chat = botChatIn(db, bot, workspaceId);
+    const chat = botChatIn(db, bot, workspaceId, false);
     return { workspaceId, sessionId: chat.id, made: !found || chat.made };
   })();
   if (home.made) invalidate(["workspaces", "sessions"]);
   return { workspaceId: home.workspaceId, sessionId: home.sessionId };
 }
 
-/** A home's workspace, under the one hidden "Bots" repository (made with the first home). */
+/**
+ * A home's workspace, under the one hidden "Bots" repository (made with the first home). A
+ * project the person keeps at the bots folder is never taken over: its workspaces are not homes.
+ */
 function makeHome(slug: string, name: string) {
   const db = getDatabase();
   const root = botsFolder();
-  const repository =
-    db
-      .prepare<[string], { id: string }>("SELECT id FROM repositories WHERE root_path = ?")
-      .get(root)?.id ?? uuidv7();
+  const found = db
+    .prepare<[string], { id: string; project: number }>(
+      `SELECT id, EXISTS (SELECT 1 FROM workspaces w WHERE w.repository_id = repositories.id
+         AND w.kind != 'home') AS project FROM repositories WHERE root_path = ?`
+    )
+    .get(root);
+  if (found?.project)
+    throw new ConflictError(
+      "The bots folder is one of your projects, so a bot's home cannot be made there. Remove that project from Deus first."
+    );
+  const repository = found?.id ?? uuidv7();
   db.prepare(
     `INSERT INTO repositories (id, name, root_path, git_default_branch, sort_order)
      VALUES (?, 'Bots', ?, 'main', -1) ON CONFLICT (id) DO NOTHING`
@@ -112,7 +124,7 @@ const born = (cwd: string) =>
       )
     : Promise.resolve(false);
 
-/** One commit of everything in the folder, when anything changed. */
+/** One commit of everything in the folder, when anything changed; whether it made one. */
 async function commit(cwd: string, message: string) {
   // A git cut short (a timeout stops its group) leaves its lock, which would refuse every commit.
   const lock = path.join(cwd, ".git", "index.lock");
@@ -122,14 +134,18 @@ async function commit(cwd: string, message: string) {
     fs.rmSync(lock, { force: true });
   }
   await runGit(["add", "-A"], { cwd });
-  if (!(await runGit(["status", "--porcelain"], { cwd })).trim()) return;
+  if (!(await runGit(["status", "--porcelain"], { cwd })).trim()) return false;
   await runGit([...AS_DEUS, "commit", "-q", "-m", message], { cwd });
+  return true;
 }
 
 /** Commits run one at a time per bot, in the order the turns ended. */
 const chains = new Map<string, Promise<void>>();
 
-/** After each turn of a bot's chats, home or in a workspace, what it changed in its folder is one commit. */
+/**
+ * After each turn of a bot's chats, home or in a workspace, what changed in its folder is
+ * committed, and the bots read pushed: a bot may have changed its own BOT.md.
+ */
 export const homeWatch: TurnWatch = {
   released(sessionId) {
     if (!botsEnabled()) return;
@@ -152,7 +168,7 @@ export const homeWatch: TurnWatch = {
     // Only into a repository with its first commit, which takes the bot as it was made.
     const next = (chains.get(chat.slug) ?? Promise.resolve())
       .then(async () => {
-        if (await born(cwd)) await commit(cwd, message);
+        if ((await born(cwd)) && (await commit(cwd, message))) invalidate(["bots"]);
       })
       .catch((error: unknown) => console.warn(`[Bots] Could not commit ${chat.slug}:`, error));
     chains.set(chat.slug, next);

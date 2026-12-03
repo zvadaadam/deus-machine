@@ -33,10 +33,9 @@ const schedule = delivery.schedule;
 
 const open = (coordinator: string) => coordinatorState(coordinator) === "ready";
 
-/** The coordinator chat that started this one, if any. A bot's seat reports to its asker instead. */
+/** The coordinator chat that started this one, if any. */
 function starterOf(worker: string): string | undefined {
-  const row = getSessionRaw(getDatabase(), worker);
-  const text = !row?.bot_id && row?.started_by;
+  const text = getSessionRaw(getDatabase(), worker)?.started_by;
   if (!text) return undefined;
   const origin = JSON.parse(text) as Origin;
   return origin.kind === "session" && open(origin.sessionId) ? origin.sessionId : undefined;

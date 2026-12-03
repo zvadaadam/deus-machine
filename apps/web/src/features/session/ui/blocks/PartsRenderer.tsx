@@ -7,7 +7,7 @@ import { useTranscriptFold } from "../../lib/openChat";
 import { ActivityButton, TurnStatsHeader } from "../TurnStatsHeader";
 import { PartBlock } from "./PartBlock";
 import { ChatResourceCards } from "./ChatResourceCards";
-import { AskLine } from "@/features/bots/BotLines";
+import { AskLine, homeCalls } from "@/features/bots/BotLines";
 import { askLineWord } from "@/features/bots/askLine";
 import type { BotAskRow } from "@shared/api/bots";
 
@@ -75,6 +75,14 @@ export const PartsRenderer = memo(function PartsRenderer({
   // Folded, the line names every bot the turn asked, from all its asks rows (reasoning between
   // two calls makes two rows).
   const asked = rows.flatMap((row) => (row.type === "asks" ? row.parts : []));
+  // Each asks row's place among the turn's asks: a home's chips are its asks in call order.
+  let calls = 0;
+  const asksBefore = new Map<string, number>();
+  for (const row of rows)
+    if (row.type === "asks") {
+      asksBefore.set(row.id, calls);
+      calls += homeCalls(row.parts);
+    }
   return (
     <>
       {workedLabel && (
@@ -96,6 +104,7 @@ export const PartsRenderer = memo(function PartsRenderer({
           asks={asks}
           lead={
             <ActivityButton
+              buttonRef={worked}
               label={askLineWord(asked)}
               className="text-text-secondary w-auto p-0 opacity-100"
               controls={id}
@@ -134,7 +143,7 @@ export const PartsRenderer = memo(function PartsRenderer({
                   askedFold ? (
                     row.parts.map((part) => <PartBlock key={part.id} part={part} />)
                   ) : (
-                    <AskLine parts={row.parts} asks={asks} />
+                    <AskLine parts={row.parts} asks={asks} before={asksBefore.get(row.id)} />
                   )
                 ) : row.type === "activity" ? (
                   <TurnStatsHeader rowId={row.id} parts={row.parts} streaming={ended === false} />

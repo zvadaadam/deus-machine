@@ -1,6 +1,10 @@
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { api } from "@shared/api";
+import { call } from "@/platform/ws";
+import { useBots } from "@/features/bots/api";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BotAskRow } from "@shared/api/bots";
 import { queryKeys } from "@/shared/api/queryKeys";
@@ -19,6 +23,34 @@ const render = (node: ReturnType<typeof createElement>) =>
   renderToStaticMarkup(
     createElement(QueryClientProvider, { client }, createElement(TooltipProvider, null, node))
   );
+
+it("reads the bots again when the window comes back: BOT.md is edited in another app", async () => {
+  vi.stubGlobal("window", Object.assign(new EventTarget(), { HTMLIFrameElement: class {} }));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(Object.assign(new EventTarget(), { nodeType: 9 }) as Document);
+  const read = vi.mocked(call).mockResolvedValue([] as never);
+  client.setQueryData(queryKeys.settings.all, { bots: true });
+  function Bots() {
+    useBots();
+    return null;
+  }
+  try {
+    await act(async () =>
+      root.render(createElement(QueryClientProvider, { client }, createElement(Bots)))
+    );
+    const reads = () => read.mock.calls.filter(([op]) => op === api.bots).length;
+    const before = reads();
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    expect(reads()).toBe(before + 1);
+  } finally {
+    act(() => root.unmount());
+    focusManager.setFocused(undefined);
+    vi.unstubAllGlobals();
+  }
+});
 
 it("shows no tray of asks once Bots is off, though their read is cached", () => {
   const ask = {

@@ -54,18 +54,31 @@ function BotLine({ lead, words, chips }: { lead?: ReactNode; words?: string; chi
   );
 }
 
+/** The workspace a home's call goes into; each such call is one of the turn's asks, in order. */
+function workspaceOf(part: ToolPart) {
+  const input = "input" in part.state ? part.state.input : {};
+  return sentFromHome([part]) && typeof input.workspace === "string" ? input.workspace : undefined;
+}
+
+/** How many of a turn's asks these calls are, from a home: where the next row's asks start. */
+export const homeCalls = (parts: readonly ToolPart[]) =>
+  parts.filter((part) => workspaceOf(part) !== undefined).length;
+
 /**
  * "Asked ◼ Reviewer ◼ Tester" (or, from a home, "Went into ◼ checkout"): a run of asking calls,
  * a chip as soon as a call names its bot or workspace. Each chip's chat comes from this turn's
- * asks. For a turn that only asked, `lead` is the turn's fold button and carries the word itself.
+ * asks; from a home, `before` is how many of them the turn's earlier rows made. For a turn that
+ * only asked, `lead` is the turn's fold button and carries the word itself.
  */
 export function AskLine({
   parts,
   asks = [],
+  before = 0,
   lead,
 }: {
   parts: ToolPart[];
   asks?: readonly BotAskRow[];
+  before?: number;
   lead?: ReactNode;
 }) {
   const bots = useBots();
@@ -73,21 +86,22 @@ export function AskLine({
   const chips = new Map<string, Chip>();
   // From a home, the turn's asks are its calls in order: once a call's seat is known, the chip
   // is that workspace, named as the sidebar names it; until then, what the agent typed.
-  let call = 0;
+  let call = before;
   for (const part of parts) {
-    const input = "input" in part.state ? part.state.input : {};
+    const workspace = workspaceOf(part);
     if (sentFromHome([part])) {
-      if (typeof input.workspace !== "string") continue;
+      if (workspace === undefined) continue;
       const ask = asks[call++];
-      const key = ask?.seat.workspaceId ?? input.workspace;
+      const key = ask?.seat.workspaceId ?? workspace;
       chips.set(key, {
         key,
-        name: ask?.seat.workspace ?? input.workspace,
+        name: ask?.seat.workspace ?? workspace,
         mark: ask?.bot.mark ?? DEFAULT_MARK,
         seat: ask?.seat,
       });
       continue;
     }
+    const input = "input" in part.state ? part.state.input : {};
     if (typeof input.bot !== "string") continue;
     const bot = findBot(seated, input.bot) ?? findBot(bots, input.bot);
     const key = bot?.slug ?? input.bot;

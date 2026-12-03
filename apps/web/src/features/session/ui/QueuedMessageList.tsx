@@ -84,8 +84,11 @@ function QueuedRow({
   canSteer,
   editDisabled,
   onEdit,
+  inBot,
 }: QueueControls & {
   row: Row;
+  /** This chat is a bot's: a row another chat's agent sent here may be Deus's ask. */
+  inBot: boolean;
   isFirst: boolean;
   isFirstUnheld: boolean;
   moving: boolean;
@@ -93,13 +96,10 @@ function QueuedRow({
 }) {
   const waiting = state === "waiting";
   // Deus's own text between a chat and a bot: shown in the person's words, and not theirs to edit.
-  // The sending chat as its "Sent from" chip reads it (one cached read), and this chat.
+  // The sending chat as its "Sent from" chip reads it (one cached read).
   const from = useSession(origin?.kind === "session" ? origin.sessionId : null).data;
-  const here = useSession(sessionId).data;
   const deus =
-    origin?.kind === "session"
-      ? queuedWords(text, { fromBot: !!from?.bot_id, inBot: !!here?.bot_id })
-      : undefined;
+    origin?.kind === "session" ? queuedWords(text, { fromBot: !!from?.bot_id, inBot }) : undefined;
   const words = deus ?? text;
   const present = useIsPresent();
   const sortable = waiting && present;
@@ -313,6 +313,7 @@ export function QueuedMessageList({
 }) {
   const { sessionId } = controls;
   const { data } = useQueuedMessages(sessionId);
+  const inBot = !!useSession(sessionId).data?.bot_id;
   const [pending, setPending] = useState<Move | null>(null);
   const movingRef = useRef(false);
   const settling = useRef<Animation>();
@@ -426,6 +427,7 @@ export function QueuedMessageList({
                   isFirstUnheld={row.id === firstUnheldWaitingId}
                   moving={!!pending}
                   onMoveToFront={moveToFront}
+                  inBot={inBot}
                   {...controls}
                 />
               ))}

@@ -31,6 +31,8 @@ export function ChatArea({
   onCreatePRHandlerChange,
   onSendAgentMessageHandlerChange,
 }: ChatAreaProps) {
+  // A bot's home is one conversation: no second chat, by the + or by Cmd+T.
+  const oneChat = workspace.kind === "home";
   const {
     tabs,
     activeTabId,
@@ -48,6 +50,7 @@ export function ChatArea({
   } = useChatTabs({
     workspaceId: workspace.id,
     activeSessionId: workspace.current_session_id,
+    oneChat,
   });
 
   // The chat this workspace started with (while this client watched) opens
@@ -83,12 +86,7 @@ export function ChatArea({
         // affordance that can only toast is clutter (handleTabAdd still guards
         // the Cmd+T path). None before the workspace has its first chat
         // either: it is still starting, or failed to, and the backend refuses.
-        // A bot's home is one conversation: no second chat.
-        onTabAdd={
-          isCloudDirectWebMode() || !tabSessionId || workspace.kind === "home"
-            ? undefined
-            : handleTabAdd
-        }
+        onTabAdd={isCloudDirectWebMode() || !tabSessionId || oneChat ? undefined : handleTabAdd}
         onTabReorder={handleTabReorder}
         closedTabs={closedTabs}
         onTabRestore={handleTabRestore}
