@@ -2029,6 +2029,93 @@ describe("BOT.md", () => {
   });
 });
 
+describe("the bots folder, as Customize reads it", () => {
+  const read = operations(botHandlers);
+  const folder = (slug: string) => path.join(data.dir, "bots", slug);
+  const write = (slug: string, file: string, content: string) => {
+    fs.mkdirSync(path.dirname(path.join(folder(slug), file)), { recursive: true });
+    fs.writeFileSync(path.join(folder(slug), file), content);
+  };
+
+  it("says why each folder that is not a bot is skipped, passes hidden ones over, and shows none while off", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    fs.mkdirSync(folder("empty"));
+    write("broken", "BOT.md", "no frontmatter");
+    write("twin", "BOT.md", bot("Reviewer", "Twin."));
+    write(".hidden", "BOT.md", bot("Hidden", "Hidden."));
+    const { folder: where, bots, skipped } = await read(botsApi.bots);
+    expect(where).toBe(path.join(data.dir, "bots"));
+    expect(bots.map((each) => each.slug)).toEqual(["docs", "reviewer", "tester"]);
+    expect(skipped).toEqual([
+      { slug: "broken", reason: "it does not start with frontmatter between --- lines" },
+      { slug: "empty", reason: "it has no BOT.md" },
+      { slug: "twin", reason: 'its name "Reviewer" is taken by reviewer' },
+    ]);
+    vi.mocked(settings.getSetting).mockReturnValue(false);
+    expect(await read(botsApi.bots)).toEqual({ folder: where, bots: [], skipped: [] });
+    await expect(read(botsApi.botDetail, { slug: "reviewer" })).rejects.toThrow("Bots is off.");
+  });
+
+  it("shows a bot's BOT.md, its notes from their start and its history, with each change's patch", async () => {
+    const made = bot("Reviewer", "Reviewer role.");
+    expect(await read(botsApi.botDetail, { slug: "reviewer" })).toEqual({
+      folder: folder("reviewer"),
+      file: { text: made, size: made.length },
+      notes: [],
+      moreNotes: false,
+      history: [],
+    });
+    botChatRow("s-reviewer", "reviewer");
+    await initRepository("reviewer", "Reviewer");
+    write("reviewer", "memory/style.md", "Cents, not floats.\n");
+    write("reviewer", "memory/people/ada.md", "x".repeat(20_000));
+    commitWatch.released("s-reviewer", "t1", { ended: true, finished: true });
+    await _commitsDone();
+    const detail = await read(botsApi.botDetail, { slug: "reviewer" });
+    expect(detail.notes).toEqual([
+      { path: "people/ada.md", text: "x".repeat(16 * 1024), size: 20_000 },
+      { path: "style.md", text: "Cents, not floats.\n", size: 19 },
+    ]);
+    expect(
+      detail.history.map(({ message, files, added, removed }) => [message, files, added, removed])
+    ).toEqual([
+      ["Reviewer in checkout", ["memory/people/ada.md", "memory/style.md"], 2, 0],
+      ["Reviewer created", ["BOT.md", "memory/.gitkeep"], 7, 0],
+    ]);
+    const { patch } = await read(botsApi.botChange, {
+      slug: "reviewer",
+      hash: detail.history[0]!.hash,
+    });
+    expect(patch).toMatch(/^diff --git a\/memory\/people\/ada.md/);
+    expect(patch).toContain("+Cents, not floats.");
+  });
+
+  it("reads a skipped folder as it is, at most 50 notes, and no folder the bots read does not name", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    write("broken", "BOT.md", "no frontmatter");
+    for (let i = 0; i <= 50; i++)
+      write("broken", `memory/${String(i).padStart(2, "0")}.md`, `${i}`);
+    write("broken", "memory/.hidden", "Not a note.");
+    fs.symlinkSync(folder("reviewer"), path.join(folder("broken"), "memory", "linked"));
+    const detail = await read(botsApi.botDetail, { slug: "broken" });
+    expect(detail.file).toEqual({ text: "no frontmatter", size: 14 });
+    expect(detail.notes).toHaveLength(50);
+    expect(detail.notes[0]).toEqual({ path: "00.md", text: "0", size: 1 });
+    expect(detail.notes.map((note) => note.path)).not.toContain(".hidden");
+    expect(detail.notes.some((note) => note.path.startsWith("linked"))).toBe(false);
+    expect(detail.moreNotes).toBe(true);
+    fs.mkdirSync(folder("empty"));
+    expect((await read(botsApi.botDetail, { slug: "empty" })).file).toBeNull();
+    write(".hidden", "BOT.md", bot("Hidden", "Hidden."));
+    for (const slug of ["../bots/reviewer", "..", ".hidden", "nobody"])
+      await expect(read(botsApi.botDetail, { slug })).rejects.toThrow("There is no bot folder");
+    // Only a commit's full hash reaches git.
+    await expect(
+      read(botsApi.botChange, { slug: "reviewer", hash: "--output=x" })
+    ).rejects.toThrow();
+  });
+});
+
 describe("the ask a bot's chat receives", () => {
   const round = (ask: BotAsk) => readAsk(composeAsk(ask, quote));
 

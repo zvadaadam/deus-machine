@@ -1,6 +1,6 @@
-// The bots reads a chat follows: the person's bots, and a chat's asks with the turns that
+// The bots reads: the bots folder and what one bot keeps, a chat's asks with the turns that
 // asked them and carried their answers; and opening a bot's chat.
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api } from "@shared/api";
 import type { BotAskRow } from "@shared/api/bots";
 import { openChat } from "@/features/session/lib/openChat";
@@ -11,12 +11,12 @@ import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 
 const NONE: never[] = [];
 
-/** The person's bots; none while the Bots setting is off. */
-export function useBots() {
+/** The bots read; only what a caller reads of it re-renders that caller. */
+function useBotsQuery() {
   const enabled = useExperimentalFeature("bots");
   const queryKey = queryKeys.bots;
   useQuerySubscription(api.bots, { queryKey, params: {}, enabled });
-  const { data } = useQuery({
+  const query = useQuery({
     queryKey,
     queryFn: () => call(api.bots, {}),
     enabled,
@@ -25,8 +25,43 @@ export function useBots() {
     // chat changes its folder, but the person edits BOT.md in another app; coming back reads it.
     refetchOnWindowFocus: "always",
   });
-  return enabled ? (data ?? NONE) : NONE;
+  return { enabled, query };
 }
+
+/** The bots folder: where it is, its bots, and its folders that are not bots and why. */
+export function useBotsFolder() {
+  const { enabled, query } = useBotsQuery();
+  return enabled ? query.data : undefined;
+}
+
+/** The person's bots; none while the Bots setting is off. */
+export const useBots = () => useBotsFolder()?.bots ?? NONE;
+
+/**
+ * One folder in the bots folder: its BOT.md, notes and history, read again each time the bots
+ * read arrives (a bot's chat committed a change, or the window came back from an edit elsewhere).
+ */
+export function useBotDetail(slug: string) {
+  const arrived = useBotsQuery().query.dataUpdatedAt;
+  return useQuery({
+    queryKey: queryKeys.botDetail(slug, arrived),
+    queryFn: () => call(api.botDetail, { slug }),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+}
+
+/** What one commit in a bot's folder changed; a commit never changes, so it is read once. */
+export const useBotChange = (slug: string, hash: string) =>
+  useQuery({
+    queryKey: queryKeys.botChange(slug, hash),
+    queryFn: () => call(api.botChange, { slug, hash }),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
 
 /**
  * Whether a chat can ask bots, and its asks; read only while `enabled`, nothing otherwise (a

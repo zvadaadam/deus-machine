@@ -12,6 +12,7 @@ export { stopAsk } from "./asks";
 export { botsEnabled, listedBots } from "./store";
 export { botSettings, openBotChat } from "./chats";
 export { botTools } from "./tools";
+export { botChange, botDetail } from "./folder";
 
 /** What a chat's views read of bots: whether it can ask them, and its asks. */
 export const chatBots = (sessionId: string) => ({

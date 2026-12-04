@@ -117,9 +117,13 @@ it("shows the chat title, the unnamed chat's numbered fallback and a bot's tile 
   const closed = { agentHarness: "codex-app-server", hasStarted: true, closedAt: 1 };
   const client = new QueryClient();
   client.setQueryData(queryKeys.settings.all, { bots: true });
-  client.setQueryData(queryKeys.bots, [
-    { slug: "reviewer", name: "Reviewer", role: "", mark: "eye:green", harness: "claude-code" },
-  ]);
+  client.setQueryData(queryKeys.bots, {
+    folder: "/bots",
+    bots: [
+      { slug: "reviewer", name: "Reviewer", role: "", mark: "eye:green", harness: "claude-code" },
+    ],
+    skipped: [],
+  });
   const html = renderToStaticMarkup(
     createElement(
       QueryClientProvider,

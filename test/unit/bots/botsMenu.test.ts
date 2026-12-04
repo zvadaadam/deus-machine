@@ -64,7 +64,7 @@ const tabs: ChatTab[] = [
 /** The tab bar as ChatArea draws it: "+" where a chat can be added, `local` for a workspace here. */
 function render({ add = true, local = true, on = true, kept = [reviewer] } = {}) {
   client.setQueryData(queryKeys.settings.all, { bots: on });
-  client.setQueryData(queryKeys.bots, kept);
+  client.setQueryData(queryKeys.bots, { folder: "/bots", bots: kept, skipped: [] });
   return renderToStaticMarkup(
     createElement(
       QueryClientProvider,

@@ -595,9 +595,11 @@ it("notifies scrolling for appended messages within a turn and empty outcomes, b
 it("opens a bot's chat with no messages on the bot, and any other chat on its workspace", () => {
   const client = new QueryClient();
   client.setQueryData(queryKeys.settings.all, { bots: true });
-  client.setQueryData(queryKeys.bots, [
-    { slug: "reviewer", name: "Reviewer", role: "Second opinions.", mark: "eye:green" },
-  ]);
+  client.setQueryData(queryKeys.bots, {
+    folder: "/bots",
+    bots: [{ slug: "reviewer", name: "Reviewer", role: "Second opinions.", mark: "eye:green" }],
+    skipped: [],
+  });
   client.setQueryData(queryKeys.sessions.detail("bot-chat"), {
     id: "bot-chat",
     bot_id: "reviewer",

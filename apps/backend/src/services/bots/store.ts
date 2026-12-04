@@ -5,6 +5,7 @@ import path from "path";
 import { parse as parseYaml } from "yaml";
 import { quoted } from "@zvada/agent-server/operator";
 import { readMark, type Bot } from "@shared/bots";
+import type { BotsFolder, SkippedBot } from "@shared/api/bots";
 import type { AgentHarness } from "@shared/enums";
 import { TitleSchema } from "@shared/title";
 import { HARNESSES, LOCAL_HARNESSES } from "@shared/harnesses";
@@ -84,25 +85,29 @@ export const modelMissing = (bot: BotDefinition) =>
     ? undefined
     : `${quoted(bot.name)} needs a model line in its BOT.md: ${HARNESSES[bot.harness].label} has no default one.`;
 
-/** The bots as a person's views list them; none while the setting is off. */
-export const listedBots = (): Bot[] =>
-  botsEnabled()
-    ? listBots().map(({ slug, name, role, mark, harness, model }) => ({
-        slug,
-        name,
-        role,
-        mark,
-        harness,
-        ...(model && { model }),
-      }))
-    : [];
-
-/** A BOT.md as last read, by version (size and time): its bot, and why it was last skipped, once said. */
-interface Entry {
-  stamp: string;
-  bot?: BotDefinition;
-  said?: string;
+/** The bots folder as a person's views read it; no bots and no skipped folders while the setting is off. */
+export function listedBots(): BotsFolder {
+  if (!botsEnabled()) return { folder: botsFolder(), bots: [], skipped: [] };
+  const { bots, skipped } = readBots();
+  return {
+    folder: botsFolder(),
+    bots: bots.map(({ slug, name, role, mark, harness, model }) => ({
+      slug,
+      name,
+      role,
+      mark,
+      harness,
+      ...(model && { model }),
+    })),
+    skipped,
+  };
 }
+
+/**
+ * A BOT.md as last read, by version (size and time): its bot or why it is none, and the reason it
+ * was last skipped for, once said.
+ */
+type Entry = { stamp: string; said?: string } & ({ bot: BotDefinition } | { refused: string });
 /** Parsed files by path, read again only when their size or time changes. */
 const parsed = new Map<string, Entry>();
 const reported = new Set<string>();
@@ -114,14 +119,14 @@ function readEntry(folder: string, slug: string) {
   const stamp = `${stat.mtimeMs}:${stat.size}`;
   const known = parsed.get(file);
   if (known?.stamp === stamp) return known;
-  // A file that cannot be read now throws to `listBots` and is read again next time: only what it
+  // A file that cannot be read now throws to `readBots` and is read again next time: only what it
   // says is kept for its version.
   const content = fs.readFileSync(file, "utf8");
-  const entry: Entry = { stamp };
+  let entry: Entry;
   try {
-    entry.bot = parseBot(slug, content);
+    entry = { stamp, bot: parseBot(slug, content) };
   } catch (error) {
-    skip(entry, slug, error instanceof Error ? error.message : String(error));
+    entry = { stamp, refused: error instanceof Error ? error.message : String(error) };
   }
   parsed.set(file, entry);
   return entry;
@@ -135,43 +140,63 @@ function skip(entry: Entry, slug: string, why: string) {
 }
 
 /**
- * Every valid bot, by name; a later one with a name already taken is skipped. Only folders (or
- * links to them) are bots: a file there, such as `.DS_Store`, is not read. Never throws, never
- * writes, and reads the folder whatever the setting (stored asks still name their bots).
+ * The bots folder as it is now: every valid bot, by name, and every other folder in it with why it
+ * is not one (no BOT.md, one that cannot be read or is not a bot, or a name a bot before it has).
+ * Only folders (or links to them) count, hidden ones excepted: a file there, such as `.DS_Store`,
+ * is not read. Never throws, never writes, and reads the folder whatever the setting (stored asks
+ * still name their bots).
  */
-export function listBots(): BotDefinition[] {
+export function readBots(): { bots: BotDefinition[]; skipped: SkippedBot[] } {
   const folder = botsFolder();
   let slugs: string[];
   try {
     slugs = fs
       .readdirSync(folder, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+      .filter(
+        (entry) => (entry.isDirectory() || entry.isSymbolicLink()) && !entry.name.startsWith(".")
+      )
       .map((entry) => entry.name)
       .sort();
   } catch {
-    return [];
+    return { bots: [], skipped: [] };
   }
   const bots: BotDefinition[] = [];
+  const skipped: SkippedBot[] = [];
   for (const slug of slugs) {
+    let entry: Entry | undefined;
     try {
-      const entry = readEntry(folder, slug);
-      const bot = entry?.bot;
-      if (!bot) continue;
-      const key = bot.name.toLowerCase();
-      const first = bots.find((each) => each.name.toLowerCase() === key);
-      if (first) skip(entry, slug, `its name ${quoted(bot.name)} is taken by ${first.slug}`);
-      else {
-        bots.push(bot);
-        // Taken no more: a later clash is said again.
-        delete entry.said;
-      }
+      entry = readEntry(folder, slug);
     } catch (error) {
       if (!reported.has(slug)) console.warn(`[Bots] Skipped ${slug}:`, error);
       reported.add(slug);
+      skipped.push({ slug, reason: "its BOT.md cannot be read" });
+      continue;
     }
+    if (!entry) {
+      skipped.push({ slug, reason: "it has no BOT.md" });
+      continue;
+    }
+    let why: string;
+    if ("refused" in entry) why = entry.refused;
+    else {
+      const { bot } = entry;
+      const first = bots.find((each) => each.name.toLowerCase() === bot.name.toLowerCase());
+      if (!first) {
+        bots.push(bot);
+        // Taken no more: a later clash is said again.
+        delete entry.said;
+        continue;
+      }
+      why = `its name ${quoted(bot.name)} is taken by ${first.slug}`;
+    }
+    skip(entry, slug, why);
+    skipped.push({ slug, reason: why });
   }
-  return bots.sort((a, b) => a.name.localeCompare(b.name));
+  return { bots: bots.sort((a, b) => a.name.localeCompare(b.name)), skipped };
 }
+
+/** Every valid bot, by name (`readBots`). */
+export const listBots = () => readBots().bots;
 
 // No model line: each runs on the agent's default model.
 const EXAMPLES: Record<string, string> = {

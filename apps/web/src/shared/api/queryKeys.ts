@@ -39,6 +39,9 @@ export const queryKeys = {
 
   // Bots (Experimental)
   bots: ["bots"] as const,
+  /** One bot folder as the bots read stood when it arrived: a new arrival reads it again. */
+  botDetail: (slug: string, arrived: number) => ["bot-detail", slug, arrived] as const,
+  botChange: (slug: string, hash: string) => ["bot-change", slug, hash] as const,
 
   // Repositories
   repos: {

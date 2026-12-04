@@ -32,7 +32,9 @@ it("reads the bots again when the window comes back: BOT.md is edited in another
   vi.stubGlobal("window", Object.assign(new EventTarget(), { HTMLIFrameElement: class {} }));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(Object.assign(new EventTarget(), { nodeType: 9 }) as Document);
-  const read = vi.mocked(call).mockResolvedValue([] as never);
+  const read = vi
+    .mocked(call)
+    .mockResolvedValue({ folder: "/bots", bots: [], skipped: [] } as never);
   client.setQueryData(queryKeys.settings.all, { bots: true });
   function Bots() {
     useBots();
