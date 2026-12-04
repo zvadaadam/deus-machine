@@ -46,16 +46,26 @@ function readWorkspaceRow(row: WorkspaceResult): WorkspaceWithDetailsRow {
   return { ...row, start_recoverable: Boolean(row.start_recoverable) };
 }
 
+/**
+ * The workspaces with their visible chats. A bot's chat is `asked` while its newest turn's message
+ * came from another chat, or, before it has one, while an ask waits for it.
+ */
 function withWorkspaceChats(db: Database.Database, rows: WorkspaceResult[]) {
   if (!rows.length) return [];
   const byWorkspace = new Map<string, WorkspaceChat[]>(rows.map(({ id }) => [id, []]));
   const chats = db
-    .prepare<[string], WorkspaceChat & { workspace_id: string }>(
-      `SELECT workspace_id, id, status, error_category, last_user_message_at FROM sessions
-     WHERE is_hidden = 0 AND workspace_id IN (SELECT value FROM json_each(?)) ORDER BY id`
+    .prepare<[string], Omit<WorkspaceChat, "asked"> & { workspace_id: string; asked: 0 | 1 }>(
+      `SELECT workspace_id, id, status, error_category, last_user_message_at,
+       CASE WHEN bot_id IS NULL THEN 0 ELSE COALESCE(
+         (SELECT json_extract(m.origin, '$.kind') IS 'session' FROM messages m
+          WHERE m.session_id = s.id AND m.role = 'user' AND m.steer_id IS NULL ORDER BY m.seq DESC LIMIT 1),
+         EXISTS (SELECT 1 FROM bot_asks a WHERE a.bot_session_id = s.id AND a.answers_turn_id IS NULL)
+       ) END AS asked
+     FROM sessions s WHERE is_hidden = 0 AND workspace_id IN (SELECT value FROM json_each(?)) ORDER BY id`
     )
     .all(JSON.stringify([...byWorkspace.keys()]));
-  for (const { workspace_id, ...chat } of chats) byWorkspace.get(workspace_id)!.push(chat);
+  for (const { workspace_id, asked, ...chat } of chats)
+    byWorkspace.get(workspace_id)!.push(asked ? { ...chat, asked: true } : chat);
   return rows.map((row) => ({ ...readWorkspaceRow(row), chats: byWorkspace.get(row.id)! }));
 }
 
@@ -207,12 +217,13 @@ export function createChat(
   return id;
 }
 
-/** Put a chat away; its workspace's current chat becomes its newest visible one, by its number. */
+/** Put a chat away; its workspace's current chat becomes its newest visible one by number, a bot's last. */
 export function hideChat(db: Database.Database, sessionId: string) {
   db.prepare("UPDATE sessions SET is_hidden = 1 WHERE id = ?").run(sessionId);
   db.prepare(
     `UPDATE workspaces SET current_session_id = (
-       SELECT id FROM sessions WHERE workspace_id = workspaces.id AND is_hidden = 0 ORDER BY chat DESC, id DESC LIMIT 1)
+       SELECT id FROM sessions WHERE workspace_id = workspaces.id AND is_hidden = 0
+       ORDER BY bot_id IS NOT NULL, chat DESC, id DESC LIMIT 1)
      WHERE current_session_id = ?`
   ).run(sessionId);
 }
@@ -230,7 +241,7 @@ export function rename(
   update.run(title, id);
 }
 
-/** A start title belongs to the workspace only for its first chat. */
+/** A start title belongs to the workspace only for its first chat. A bot's chat names nothing. */
 export function setInitialTitles(
   db: Database.Database,
   sessionId: string,
@@ -240,12 +251,12 @@ export function setInitialTitles(
   const title = toTitle(text);
   if (!title) return;
   db.transaction(() => {
-    db.prepare("UPDATE sessions SET title = ? WHERE id = ? AND title IS NULL").run(
-      title,
-      sessionId
-    );
     db.prepare(
-      `UPDATE workspaces SET title = @title WHERE id = (SELECT workspace_id FROM sessions WHERE id = @sessionId)
+      "UPDATE sessions SET title = ? WHERE id = ? AND title IS NULL AND bot_id IS NULL"
+    ).run(title, sessionId);
+    db.prepare(
+      `UPDATE workspaces SET title = @title
+       WHERE id = (SELECT workspace_id FROM sessions WHERE id = @sessionId AND bot_id IS NULL)
        AND title IS NULL AND (@source = 'summary' OR first_session_id = @sessionId)`
     ).run({ title, sessionId, source });
   })();

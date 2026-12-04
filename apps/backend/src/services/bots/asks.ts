@@ -287,12 +287,13 @@ async function askText(caller: SessionCaller, message: string) {
   return composeAsk({ from: ref, question: message, conversation }, quote);
 }
 
-/** The person's own words that started a turn. */
+/** The person's own words in a turn: the message that started it and each they steered into it, in order. */
 function personWords(messages: readonly ViewMessage[]) {
-  const first = messages.find(
-    (message) => message.role === "user" && (!message.origin || message.origin.kind === "person")
-  );
-  return first?.parts
+  return messages
+    .filter(
+      (message) => message.role === "user" && (!message.origin || message.origin.kind === "person")
+    )
+    .flatMap((message) => message.parts)
     .flatMap((part) => (part.type === "text" && "text" in part && part.text ? [part.text] : []))
     .join("\n\n")
     .trim();

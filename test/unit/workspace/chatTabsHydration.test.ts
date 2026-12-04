@@ -412,6 +412,110 @@ it.each(["w", "elsewhere"])(
   }
 );
 
+it("marks and notifies nothing when a bot's chat answering an ask ends or fails, but asks for its questions", () => {
+  vi.useFakeTimers();
+  vi.mocked(sendNotification).mockClear();
+  const client = new QueryClient();
+  useUnreadStore.setState({ unreadSessionIds: {} });
+  useWorkspaceStore.setState({ selectedWorkspaceId: "elsewhere" });
+  function Notifications() {
+    useGlobalSessionNotifications();
+    return null;
+  }
+  act(() =>
+    root.render(createElement(QueryClientProvider, { client }, createElement(Notifications)))
+  );
+  const read = (bot: string, mine: string) =>
+    client.setQueryData(
+      ["workspaces", "by-repo"],
+      [
+        {
+          repo_name: "Project",
+          workspaces: [
+            {
+              id: "w",
+              slug: "work",
+              current_session_id: "mine",
+              chats: [
+                { id: "bot", status: bot, asked: true },
+                { id: "mine", status: mine },
+              ],
+            },
+          ],
+        },
+      ]
+    );
+  for (const [bot, mine] of [
+    ["working", "working"],
+    ["idle", "idle"],
+    ["working", "working"],
+    ["error", "error"],
+    ["needs_response", "idle"],
+  ])
+    read(bot!, mine!);
+  vi.advanceTimersByTime(1500);
+  expect(useUnreadStore.getState().unreadSessionIds).toEqual({ mine: true });
+  expect(vi.mocked(sendNotification).mock.calls.map(([sent]) => sent.title)).toEqual([
+    "Agent Error",
+    "Agent needs input",
+    "Agent finished",
+  ]);
+});
+
+it("numbers no bot's chat, reopens one with its bot, and restores one with Cmd+Shift+T only if closed here", () => {
+  const botChat = (id: string): Session => ({ ...chat(id), bot_id: `bot-${id}`, title: id });
+  const unstarted = (id: string): Session => ({ ...botChat(id), message_count: 0 });
+  const shortcut = () =>
+    act(() => {
+      window.dispatchEvent(
+        Object.assign(new Event("keydown"), { metaKey: true, shiftKey: true, key: "T" })
+      );
+    });
+  const reopen = (id: string) =>
+    act(() => view.handleTabRestore(view.closedTabs.find((tab) => tab.sessionId === id)!));
+  const list = (...more: Session[]) =>
+    act(() => useList.setState({ data: [chat("a"), ...bots, ...more], dataUpdatedAt: Date.now() }));
+  const bots = ["r", "t", "d"].map(botChat);
+  workspaceLayoutActions.setChatTabState("w", ["a"], "a", ["a", "r", "t", "d"]);
+  act(() => root.render(createElement(Tabs)));
+  list();
+  // The person's next chat after three bots' chats of the same agent.
+  list(chat("b"));
+  expect(view.tabs.map(chatTabLabel)).toEqual(["Claude Code #1", "Claude Code #2"]);
+  expect(
+    view.closedTabs.map(({ sessionId, botId, sequence }) => [sessionId, botId, sequence])
+  ).toEqual([
+    ["r", "bot-r", undefined],
+    ["t", "bot-t", undefined],
+    ["d", "bot-d", undefined],
+  ]);
+  // None was closed here: the shortcut opens none of them.
+  shortcut();
+  expect(view.tabs.map((tab) => tab.id)).toEqual(["tab-a", "tab-b"]);
+  reopen("t");
+  act(() => view.handleTabClose("tab-t"));
+  shortcut();
+  expect(view.activeTab).toMatchObject({ sessionId: "t", botId: "bot-t" });
+  // Reopened before it started, then started by the person's send.
+  list(chat("b"), unstarted("u"), unstarted("v"));
+  reopen("v");
+  act(() => view.markChatTabStarted("tab-v"));
+  expect(view.activeTab).toMatchObject({ sessionId: "v", hasStarted: true });
+  // Closed here before it started, then started by an ask: the shortcut still brings it back.
+  reopen("u");
+  act(() => view.handleTabClose("tab-u"));
+  list(chat("b"), botChat("u"), unstarted("v"));
+  shortcut();
+  expect(view.activeTab).toMatchObject({ sessionId: "u", botId: "bot-u" });
+  expect(view.tabs.map((tab) => [chatTabLabel(tab), tab.sequence])).toEqual([
+    ["Claude Code #1", 1],
+    ["Claude Code #2", 2],
+    ["t", undefined],
+    ["v", undefined],
+    ["u", undefined],
+  ]);
+});
+
 it("can reopen a visible chat whose tab was closed before the workspace remounted", () => {
   workspaceLayoutActions.setChatTabState("w", ["a"], "a", ["a", "b", "c"]);
   act(() => root.render(createElement(Tabs)));

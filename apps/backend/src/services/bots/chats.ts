@@ -8,7 +8,7 @@ import { createChat, hideChat, rename } from "../../db";
 import { holdingTurn } from "../agent/chat-turn";
 import { queuedMessages } from "../agent/queue";
 import { getDatabase } from "../../lib/database";
-import { botFolder, botsEnabled, listBots, type BotDefinition } from "./store";
+import { botsEnabled, listBots, type BotDefinition } from "./store";
 
 /** A visible chat of a ready local workspace, with its workspace and the bot whose chat it is (if any). */
 export const activeLocalChat = (sessionId: string, db = getDatabase()) =>
@@ -51,25 +51,6 @@ export function botChatIn(db: Database.Database, bot: BotDefinition, workspaceId
   ).run(bot.slug, id);
   rename(db, "sessions", id, bot.name);
   return { id, made: true };
-}
-
-/**
- * A bot's chat names the bot's own folder beside the workspace, so its edit tools reach its brief
- * and notes (full access limits nothing). None while off. Never throws.
- */
-export function botDirectories(sessionId: string): string[] | undefined {
-  try {
-    if (!botsEnabled()) return;
-    const slug = getDatabase()
-      .prepare<
-        [string],
-        { slug: string }
-      >("SELECT bot_id AS slug FROM sessions WHERE id = ? AND bot_id IS NOT NULL")
-      .get(sessionId)?.slug;
-    return slug ? [botFolder(slug)] : undefined;
-  } catch (error) {
-    console.warn("[Bots] No folder for this chat:", error);
-  }
 }
 
 /**

@@ -1,5 +1,6 @@
-// A chat's bot tools and words: `ask_bot` for an ordinary chat; who it is and its rules for a bot's
-// chat, which has no tools. An ordinary chat's words are fixed: no bot's name or role reaches them.
+// A chat's bot tools and words: `ask_bot` for an ordinary chat; who it is, its rules and its folder
+// for a bot's chat, which has no tools of its own. An ordinary chat's words are fixed: no bot's name
+// or role reaches them.
 import { z } from "zod";
 import type { HostToolSource } from "@zvada/agent-server/core";
 import { refuse, type SessionCaller } from "@zvada/agent-server/operator";
@@ -36,41 +37,57 @@ const instructions = (bot: BotDefinition, rules: string[]) =>
   );
 
 /**
- * What each chat was given, decided the first time its tools are asked and kept for this process.
- * The engine keeps a chat's tools until its engine session is released (closed, or idle), but
- * rebuilds its words every turn; keeping the decision at least that long keeps the two agreeing
- * when Bots is switched on or off mid-conversation, and keeping it longer is harmless. So a chat
- * already running when Bots is switched gets bots after Deus restarts; a new chat at once. A bot's
- * own chat reads its words again each turn, so a changed brief takes effect.
+ * Whether each ordinary chat has `ask_bot`, decided the first time its tools are asked and kept for
+ * this process. The engine keeps a chat's tools until its engine session is released (closed, or
+ * idle), but rebuilds its words every turn; keeping the decision at least that long keeps the two
+ * agreeing when Bots is switched on or off mid-conversation, and keeping it longer is harmless. So
+ * a chat already running when Bots is switched gets bots after Deus restarts; a new chat at once.
+ * A bot's chat has no tools of its own, so nothing is kept for it: its words follow the setting.
  */
-const given = new Map<string, "ask" | "bot" | "none">();
+const given = new Map<string, boolean>();
 
-/** What a chat is given, or would be if decided now. Off and undecided: none, and no SQL. */
-function decide(sessionId: string) {
-  const kind = given.get(sessionId);
-  if (kind) return kind;
+/** Whether an ordinary chat has `ask_bot`, or would if decided now. Off and undecided: no, and no SQL. */
+function asks(sessionId: string) {
+  const kept = given.get(sessionId);
+  if (kept !== undefined) return kept;
   const chat = botsEnabled() ? activeLocalChat(sessionId) : undefined;
-  return !chat ? "none" : chat.bot_id ? "bot" : "ask";
+  return !!chat && !chat.bot_id;
 }
 
 /** Whether a chat can ask bots now: Bots is on and its tools have `ask_bot`. The window offers them only there. Never throws. */
 export function canAsk(sessionId: string) {
   try {
-    return botsEnabled() && decide(sessionId) === "ask";
+    return botsEnabled() && asks(sessionId);
   } catch {
     return false;
   }
 }
 
-/** The bots part of a chat's tools and words. Off at first ask: none, and no SQL. Never throws. */
-export function botSource(sessionId: string): HostToolSource | undefined {
+/**
+ * The bots part of a chat's tools and turn, from one read of its row: whether it is a bot's chat
+ * (by `bot_id` whatever the setting, as `mayWrite` reads it: such a chat reads and never operates
+ * chats), and its bot tools, words and folder. A bot's chat gets its words and folder while Bots
+ * is on, read each turn, so a changed brief takes effect. Never throws.
+ */
+export function botTools(sessionId: string): {
+  botChat: boolean;
+  source?: HostToolSource;
+  directories?: string[];
+} {
   try {
-    const kind = decide(sessionId);
-    given.set(sessionId, kind);
-    if (kind === "bot") return botChatSource(sessionId);
-    if (kind === "ask") return askSource();
+    const slug = getDatabase()
+      .prepare<
+        [string],
+        { slug: string | null }
+      >("SELECT bot_id AS slug FROM sessions WHERE id = ?")
+      .get(sessionId)?.slug;
+    if (slug) return { botChat: true, ...(botsEnabled() && botChatTurn(slug)) };
+    const ask = asks(sessionId);
+    given.set(sessionId, ask);
+    return { botChat: false, ...(ask && { source: askSource() }) };
   } catch (error) {
     console.warn("[Bots] No bot tools for this chat:", error);
+    return { botChat: false };
   }
 }
 
@@ -79,18 +96,19 @@ export function _resetGiven() {
   given.clear();
 }
 
-/** A bot's chat: who it is and its rules, and no tools of its own. */
-function botChatSource(sessionId: string): HostToolSource | undefined {
-  const slug = getDatabase()
-    .prepare<[string], { slug: string }>("SELECT bot_id AS slug FROM sessions WHERE id = ?")
-    .get(sessionId)?.slug;
+/** What a bot's chat's turn gets: its own folder beside the workspace (full access limits nothing), and who it is and its rules. */
+function botChatTurn(slug: string) {
   const bot = listBots().find((each) => each.slug === slug);
-  if (!bot) return;
   return {
-    name: "bots",
-    tools: [],
-    instructions: instructions(bot, BOT_RULES(bot)),
-    call: noTool,
+    directories: [botFolder(slug)],
+    ...(bot && {
+      source: {
+        name: "bots",
+        tools: [],
+        instructions: instructions(bot, BOT_RULES(bot)),
+        call: noTool,
+      },
+    }),
   };
 }
 

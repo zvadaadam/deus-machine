@@ -24,6 +24,7 @@ export type ChatTab = SessionChatTab | PendingChatTab;
 
 export interface ClosedSessionTab extends BaseChatTab {
   sessionId: string;
+  /** When the person closed it in this visit; 0 for a chat they did not close here. */
   closedAt: number;
 }
 

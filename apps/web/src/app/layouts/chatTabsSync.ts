@@ -18,7 +18,10 @@ import type {
 import { isSessionChatTab } from "@/features/session/ui/tabs";
 import type { ChatTabSequenceEntry } from "@/features/workspace/store/workspaceLayoutStore";
 
-/** A bot's chat in a workspace never opens a tab by itself: the asking chat's tray and Reopen reach it. */
+/**
+ * A bot's chat in a workspace never opens a tab by itself (the asking chat's tray and Reopen reach
+ * it), and takes no number: it is titled with the bot's name.
+ */
 const isBotChat = (session: Session) => !!session.bot_id;
 
 export type ChatTabSequenceMap = Record<string, ChatTabSequenceEntry>;
@@ -56,7 +59,7 @@ export function resolveWorkspaceSequences(
   existing: Readonly<ChatTabSequenceMap> = {},
   knownTabs: readonly (ChatTab | ClosedSessionTab)[] = []
 ): ChatTabSequenceMap {
-  const liveById = new Map(sessions.map((s) => [s.id, s]));
+  const liveById = new Map(sessions.filter((s) => !isBotChat(s)).map((s) => [s.id, s]));
   const knownTabById = new Map<string, SessionChatTab | ClosedSessionTab>();
   for (const tab of knownTabs) {
     if ("sessionId" in tab && !knownTabById.has(tab.sessionId)) {
@@ -72,7 +75,7 @@ export function resolveWorkspaceSequences(
       orderedIds.push(id);
     }
   }
-  for (const s of sessions) {
+  for (const s of liveById.values()) {
     if (!seenIds.has(s.id)) {
       seenIds.add(s.id);
       orderedIds.push(s.id);
@@ -163,9 +166,10 @@ export function sessionToTab(session: Session, sequence: number): SessionChatTab
     kind: "session",
     id: `tab-${session.id}`,
     sessionId: session.id,
-    sequence: hasStarted ? sequence : undefined,
+    sequence: hasStarted && !isBotChat(session) ? sequence : undefined,
     agentHarness: session.agent_harness,
     hasStarted,
+    ...(session.bot_id && { botId: session.bot_id }),
     // Hydrated tabs let SessionComposer restore the model from recorded turns.
     // initialModel is reserved for an explicit choice when opening a new tab.
   };
@@ -212,7 +216,7 @@ export function arrivedTab(
   sequences?: Readonly<ChatTabSequenceMap>
 ): SessionChatTab {
   const tab = sessionToTab(session, 1);
-  if (tab.hasStarted) {
+  if (tab.sequence !== undefined) {
     tab.sequence = nextChatSequence(tabs, session.agent_harness, 1, sequences, session.id);
   }
   return tab;
@@ -260,7 +264,9 @@ export function reconcileLive(
       hasStarted: true,
       initialModel: undefined,
       agentHarness: session.agent_harness,
-      sequence: nextChatSequence(tabs, session.agent_harness, 1, sequences, session.id),
+      sequence: isBotChat(session)
+        ? undefined
+        : nextChatSequence(tabs, session.agent_harness, 1, sequences, session.id),
     };
   });
   const open = getOpenSessionIds(tabs);

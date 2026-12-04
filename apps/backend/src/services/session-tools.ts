@@ -2,14 +2,15 @@ import type { HostToolSource } from "@zvada/agent-server/core";
 import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
 import { operatorTools } from "./assistants/operator";
 import { boardSource } from "./boards/tools";
-import { botDirectories, botSource } from "./bots";
+import { botTools } from "./bots";
 
 export function sessionTools(sessionId: string) {
-  const operator = operatorTools(joinSources(boardSource(sessionId), botSource(sessionId)));
-  const directories = botDirectories(sessionId);
+  const bots = botTools(sessionId);
+  const operator = operatorTools(joinSources(boardSource(sessionId), bots.source), bots.botChat);
   return {
     instructions: operator.instructions ?? "",
-    ...(directories && { directories }),
+    botChat: bots.botChat,
+    ...(bots.directories && { directories: bots.directories }),
     compose(base: HostToolSource): HostToolSource {
       // The operator's words reach the agent through the turn's instructions, not the server's.
       const { tools, call } = joinSources(operator, base)!;

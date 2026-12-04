@@ -420,11 +420,13 @@ export function mayTouch(caller: Who, sessionId: string) {
 }
 
 /**
- * A bot is asked, never messaged, stopped or archived by another chat: outside an ask its answer
- * reaches no one. The person (the window, a paired device) is not a chat caller.
+ * A bot is asked, never messaged, stopped, renamed or archived by another chat: outside an ask its
+ * answer reaches no one. The person (the window, a paired device) is not a chat caller. The chat's
+ * bot is read here unless given.
  */
-function mayReachBotChat(caller: Who, sessionId: string, botId: string | null | undefined) {
-  if (botId && caller.kind === "session" && caller.sessionId !== sessionId)
+export function mayReachBotChat(caller: Who, sessionId: string, botId?: string | null) {
+  if (caller.kind !== "session" || caller.sessionId === sessionId) return;
+  if (botId === undefined ? getSessionRaw(getDatabase(), sessionId)?.bot_id : botId)
     throw new OperatorError(
       "unsupported",
       "That is a bot's chat. Ask the bot with ask_bot. Nothing was done."
@@ -1031,7 +1033,7 @@ export function createDeusHost(): DeusHost {
         const all = everything();
         const entry = all.find((e) => e.id === target.id);
         if (!entry || entry.status === "archived") return {};
-        mayReachBotChat(caller, entry.id, getSessionRaw(db, entry.id)?.bot_id);
+        mayReachBotChat(caller, entry.id);
         // The person's chats are the person's to close; one an agent or an assistant started may go.
         if (entry.startedBy.kind === "person")
           throw new Refused({

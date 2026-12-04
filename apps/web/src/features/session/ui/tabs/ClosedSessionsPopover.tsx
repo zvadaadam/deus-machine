@@ -2,21 +2,13 @@ import { useState } from "react";
 import { History } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { getAgentLogo } from "@/assets/agents";
 import { cn } from "@/shared/lib/utils";
+import { ChatTabIcon } from "./SessionTab";
 import { chatTabLabel, type ClosedSessionTab } from "./types";
-
-const ICON_SIZE = "h-3.5 w-3.5";
 
 interface ClosedSessionsPopoverProps {
   closedTabs: ClosedSessionTab[];
   onTabRestore: (closedTab: ClosedSessionTab) => void;
-}
-
-function getClosedTabIcon(agentHarness: ClosedSessionTab["agentHarness"]) {
-  const LogoComponent = getAgentLogo(agentHarness);
-  if (!LogoComponent) return null;
-  return <LogoComponent className={cn(ICON_SIZE, "shrink-0")} />;
 }
 
 export function ClosedSessionsPopover({ closedTabs, onTabRestore }: ClosedSessionsPopoverProps) {
@@ -64,7 +56,7 @@ export function ClosedSessionsPopover({ closedTabs, onTabRestore }: ClosedSessio
                   }}
                   className="control-interaction text-text-secondary hover:bg-bg-raised flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-base"
                 >
-                  {getClosedTabIcon(closedTab.agentHarness)}
+                  <ChatTabIcon tab={closedTab} />
                   <span className="min-w-0 flex-1 truncate pointer-coarse:wrap-anywhere pointer-coarse:whitespace-normal">
                     {label}
                   </span>

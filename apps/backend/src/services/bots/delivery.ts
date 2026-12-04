@@ -46,9 +46,9 @@ const pending = () =>
 export const turnWatch: TurnWatch = {
   released(sessionId, turnId) {
     releaseAfterStop(sessionId, turnId);
-    const rows = pending();
+    // A bot's chat letting go settles its asks; an asking chat letting go is free for its answers.
+    const rows = pending().filter((row) => row.botChat === sessionId || row.asker === sessionId);
     for (const { botChat, asker } of rows) if (botChat === sessionId) publishAsks(asker);
-    // Any release may free an asking chat.
     for (const asker of new Set(rows.map((row) => row.asker))) delivery.schedule(asker);
   },
   asked(sessionId) {

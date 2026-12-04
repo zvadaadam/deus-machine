@@ -1,4 +1,10 @@
-import { useRef, type KeyboardEvent, type RefCallback, type SyntheticEvent } from "react";
+import {
+  createElement,
+  useRef,
+  type KeyboardEvent,
+  type RefCallback,
+  type SyntheticEvent,
+} from "react";
 import { Link, MessageSquare, Pencil, X } from "lucide-react";
 import { getAgentLogo } from "@/assets/agents";
 import { ContextMenu, ContextMenuItem } from "@/components/ui/context-menu";
@@ -32,7 +38,15 @@ interface SessionTabProps {
   tabRef?: RefCallback<HTMLButtonElement>;
 }
 
-function renderStatusIcon(tab: ChatTab, isWorking: boolean, isUnread: boolean, botMark?: string) {
+/** A chat's own icon, on its tab and in Reopen: its bot's tile, or its agent's logo. */
+export function ChatTabIcon({ tab }: { tab: Pick<ChatTab, "agentHarness" | "botId"> }) {
+  const botMark = useBots().find((bot) => bot.slug === tab.botId)?.mark;
+  if (botMark) return <BotTile mark={botMark} className={AGENT_ICON_SIZE} />;
+  const logo = getAgentLogo(tab.agentHarness);
+  return logo ? createElement(logo, { className: cn(AGENT_ICON_SIZE, "shrink-0") }) : null;
+}
+
+function renderStatusIcon(tab: ChatTab, isWorking: boolean, isUnread: boolean) {
   if (isWorking) {
     return <CircularPixelGrid variant="generating" size={14} resolution={8} />;
   }
@@ -41,10 +55,7 @@ function renderStatusIcon(tab: ChatTab, isWorking: boolean, isUnread: boolean, b
     return <span className="bg-accent-gold h-2 w-2 rounded-full" />;
   }
 
-  if (botMark) return <BotTile mark={botMark} className={AGENT_ICON_SIZE} />;
-  const LogoComponent = getAgentLogo(tab.agentHarness);
-  if (!LogoComponent) return null;
-  return <LogoComponent className={cn(AGENT_ICON_SIZE, "shrink-0")} />;
+  return <ChatTabIcon tab={tab} />;
 }
 
 export function SessionTab({
@@ -61,7 +72,6 @@ export function SessionTab({
   tabRef,
 }: SessionTabProps) {
   const openingDialogRef = useRef(false);
-  const botMark = useBots().find((bot) => bot.slug === tab.botId)?.mark;
   const sessionId = getChatTabSessionId(tab);
   const label = chatTabLabel(tab);
   const canRename = !isCloudDirectWebMode() && !!onRename;
@@ -70,7 +80,7 @@ export function SessionTab({
   const pill = (
     <TabPill
       active={isActive}
-      icon={renderStatusIcon(tab, isWorking, isUnread, botMark)}
+      icon={renderStatusIcon(tab, isWorking, isUnread)}
       onSelect={onSelect}
       titleKey={tab.id}
       onTitleKeyDown={onKeyDown}

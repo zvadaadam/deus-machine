@@ -7,8 +7,8 @@ import { quoted } from "@zvada/agent-server/operator";
 import { readMark, type Bot } from "@shared/bots";
 import type { AgentHarness } from "@shared/enums";
 import { TitleSchema } from "@shared/title";
-import { HARNESSES, knownHarness } from "@shared/harnesses";
-import { CATALOG_MODEL_LISTS, defaultModelId } from "@shared/models";
+import { HARNESSES, LOCAL_HARNESSES } from "@shared/harnesses";
+import { CATALOG_MODEL_LISTS, defaultModelId, harnessNamed } from "@shared/models";
 import { canonicalDatabaseFile } from "../../lib/database";
 import { getSetting } from "../settings.service";
 
@@ -37,32 +37,31 @@ function line(value: unknown, limit: number) {
 }
 
 /**
- * A BOT.md's frontmatter and brief; undefined when it is not a valid bot. The brief goes into
- * every chat of the bot as written. The person writes it, and so can the bot on the person's word
- * (its rules say so; its chats run with full access, so nothing enforces it): what one writes into
- * the brief or its notes reaches every later chat of that bot in every workspace. Each change is a
- * commit (`commits.ts`); nothing shows it in the chat yet.
+ * A BOT.md's frontmatter and brief; it throws why when the file is not a valid bot. The brief goes
+ * into every chat of the bot as written. The person writes it, and so can the bot on the person's
+ * word (its rules say so; its chats run with full access, so nothing enforces it): what one writes
+ * into the brief or its notes reaches every later chat of that bot in every workspace. Each change
+ * is a commit (`commits.ts`); nothing shows it in the chat yet.
  */
-export function parseBot(slug: string, content: string): BotDefinition | undefined {
+export function parseBot(slug: string, content: string): BotDefinition {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) return;
+  if (!match) throw new Error("it does not start with frontmatter between --- lines");
   let front: Record<string, unknown>;
   try {
-    const parsed: unknown = parseYaml(match[1]!);
-    if (!parsed || typeof parsed !== "object") return;
-    front = parsed as Record<string, unknown>;
+    // A frontmatter of no fields (empty, or a bare value) has no name.
+    front = parseYaml(match[1]!) ?? {};
   } catch {
-    return;
+    throw new Error("its frontmatter is not valid YAML");
   }
   const name = line(front.name, NAME_LIMIT);
-  const harness = knownHarness(line(front.agent, NAME_LIMIT));
+  if (!name) throw new Error(`it has no name of one line, at most ${NAME_LIMIT} characters`);
+  const agent = line(front.agent, NAME_LIMIT);
+  const harness = agent && harnessNamed(agent);
+  if (!harness) throw new Error(`it names no agent Deus runs (${LOCAL_HARNESSES.join(", ")})`);
   const brief = match[2]!.trim();
-  if (!name || !harness || !brief) return;
-  // Never cut: an instruction at its end would silently not reach the agent. Parsed once per change.
-  if (brief.length > BRIEF_LIMIT)
-    return void console.warn(
-      `[Bots] Skipped ${slug}: its brief is over ${BRIEF_LIMIT} characters.`
-    );
+  if (!brief) throw new Error("it has no brief under its frontmatter");
+  // Never cut: an instruction at its end would silently not reach the agent.
+  if (brief.length > BRIEF_LIMIT) throw new Error(`its brief is over ${BRIEF_LIMIT} characters`);
   const { glyph, tint } = readMark(line(front.mark, NAME_LIMIT));
   // Its agent's default when it names none. Gemini has none, so its bots name one.
   const model = line(front.model, ROLE_LIMIT) ?? defaultModelId(CATALOG_MODEL_LISTS, harness);
@@ -98,8 +97,14 @@ export const listedBots = (): Bot[] =>
       }))
     : [];
 
+/** A BOT.md as last read, by version (size and time): its bot, or whether why it was skipped was said. */
+interface Entry {
+  stamp: string;
+  bot?: BotDefinition;
+  said?: true;
+}
 /** Parsed files by path, read again only when their size or time changes. */
-const parsed = new Map<string, { stamp: string; bot?: BotDefinition }>();
+const parsed = new Map<string, Entry>();
 const reported = new Set<string>();
 
 function readEntry(folder: string, slug: string) {
@@ -108,10 +113,22 @@ function readEntry(folder: string, slug: string) {
   if (!stat?.isFile()) return undefined;
   const stamp = `${stat.mtimeMs}:${stat.size}`;
   const known = parsed.get(file);
-  if (known?.stamp === stamp) return known.bot;
-  const bot = parseBot(slug, fs.readFileSync(file, "utf8"));
-  parsed.set(file, { stamp, bot });
-  return bot;
+  if (known?.stamp === stamp) return known;
+  const entry: Entry = { stamp };
+  try {
+    entry.bot = parseBot(slug, fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    skip(entry, slug, error instanceof Error ? error.message : String(error));
+  }
+  parsed.set(file, entry);
+  return entry;
+}
+
+/** Why a BOT.md is skipped, said once per version of it. */
+function skip(entry: Entry, slug: string, why: string) {
+  if (entry.said) return;
+  entry.said = true;
+  console.warn(`[Bots] Skipped ${slug}: ${why}.`);
 }
 
 /**
@@ -129,9 +146,13 @@ export function listBots(): BotDefinition[] {
   const bots: BotDefinition[] = [];
   for (const slug of slugs) {
     try {
-      const bot = readEntry(folder, slug);
-      const key = bot?.name.toLowerCase();
-      if (bot && !bots.some((each) => each.name.toLowerCase() === key)) bots.push(bot);
+      const entry = readEntry(folder, slug);
+      const bot = entry?.bot;
+      if (!bot) continue;
+      const key = bot.name.toLowerCase();
+      const first = bots.find((each) => each.name.toLowerCase() === key);
+      if (!first) bots.push(bot);
+      else skip(entry, slug, `its name ${quoted(bot.name)} is taken by ${first.slug}`);
     } catch (error) {
       if (!reported.has(slug)) console.warn(`[Bots] Skipped ${slug}:`, error);
       reported.add(slug);

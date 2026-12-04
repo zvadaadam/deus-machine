@@ -5,8 +5,10 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { HostToolSource } from "@zvada/agent-server/core";
 import {
+  createSteerEchoParts,
   createUserEchoParts,
   echoMessageId,
+  steerMessageId,
   type LifecycleEvent,
   type TurnStartParams,
 } from "@zvada/agent-server/protocol";
@@ -21,7 +23,7 @@ import { _resetDelivery, resumeDelivery, turnWatch } from "../../../src/services
 import { chatBots, startBots } from "../../../src/services/bots";
 import { listBots, parseBot } from "../../../src/services/bots/store";
 import { botSettings } from "../../../src/services/bots/chats";
-import { _resetGiven, botSource } from "../../../src/services/bots/tools";
+import { _resetGiven, botTools } from "../../../src/services/bots/tools";
 import { joinSources, sessionTools } from "../../../src/services/session-tools";
 import { commitWatch, _commitsDone, initRepository } from "../../../src/services/bots/commits";
 import { operatorHost } from "../../../src/services/assistants/operator";
@@ -38,7 +40,8 @@ import { findBot } from "@shared/bots";
 import { CATALOG_MODEL_LISTS, defaultModelId } from "@shared/models";
 import { queuedMessages } from "../../../src/services/agent/queue";
 import { settleInterruptedSessions } from "../../../src/services/agent/persistence";
-import { quote } from "@zvada/agent-server/operator";
+import { OPERATOR_GUIDANCE, quote } from "@zvada/agent-server/operator";
+import { getWorkspaceById, hideChat } from "../../../src/db";
 import { operatorTools } from "../../../src/services/assistants/operator";
 import * as settings from "../../../src/services/settings.service";
 import * as integrations from "../../../src/services/integrations";
@@ -94,6 +97,20 @@ function start(
   const stamp = { sessionId, turnId, messageId, timestamp: seq, outputIndex: 0 };
   emit(sessionId, { type: "message.started", ...stamp, role: "user", ...(origin && { origin }) });
   for (const [partIndex, part] of createUserEchoParts(input, turnId).entries())
+    emit(sessionId, {
+      type: "message.part",
+      ...stamp,
+      partIndex,
+      part: { ...part, sessionId, messageId },
+    });
+  emit(sessionId, { type: "message.ended", ...stamp });
+}
+/** A message the person steered into a running turn, as the engine echoes it. */
+function steer(sessionId: string, turnId: string, steerId: string, text: string) {
+  const messageId = steerMessageId(steerId);
+  const stamp = { sessionId, turnId, messageId, timestamp: seq, outputIndex: 2 };
+  emit(sessionId, { type: "message.started", ...stamp, role: "user", steerId });
+  for (const [partIndex, part] of createSteerEchoParts(text, steerId).entries())
     emit(sessionId, {
       type: "message.part",
       ...stamp,
@@ -163,7 +180,7 @@ const ask = (
     from = ASKER,
   }: { turnId?: string; permissionMode?: string; from?: string } = {}
 ) =>
-  operatorTools(botSource(from)).call(
+  operatorTools(botTools(from).source).call(
     "ask_bot",
     { bot: name, message: `${name}, look.` },
     { ...caller, sessionId: from, permissionMode, turnId } as never,
@@ -231,9 +248,9 @@ beforeEach(async () => {
     isConnected: () => true,
     close: () => {},
   });
-  // A bot's turn starts at once; an asking chat's stays open until a test ends it.
-  engine.startTurn.mockImplementation(async ({ sessionId, turnId, input }) => {
-    if (sessionId !== ASKER && sessionId !== "other") start(sessionId!, turnId, input);
+  // A bot's turn starts at once, echoing its sender; an asking chat's stays open until a test ends it.
+  engine.startTurn.mockImplementation(async ({ sessionId, turnId, input, origin }) => {
+    if (sessionId !== ASKER && sessionId !== "other") start(sessionId!, turnId, input, origin);
   });
   engine.cancelTurn.mockImplementation(async () => ({ outcome: "cancelled" }));
   await agent.init({
@@ -999,7 +1016,7 @@ describe("asking bots", () => {
   it("lets a bot read sessions and refuses its writes", async () => {
     await ask("Reviewer");
     const botChat = botChatOf("reviewer");
-    const tools = operatorTools(botSource(botChat));
+    const tools = operatorTools(botTools(botChat).source);
     const as = { ...caller, sessionId: botChat } as never;
     const signal = new AbortController().signal;
     expect((await tools.call("list_sessions", {}, as, signal)).isError).toBeFalsy();
@@ -1018,14 +1035,16 @@ describe("asking bots", () => {
       db.prepare("SELECT agent_messages FROM sessions WHERE id = ?").pluck().get(botChat)
     ).toBe(0);
     expect(hasAgentMessages(botChat)).toBe(false);
-    expect(botSource(botChat)!.instructions).toContain("You are Reviewer, a bot the person keeps.");
+    expect(botTools(botChat).source!.instructions).toContain(
+      "You are Reviewer, a bot the person keeps."
+    );
   });
 
   it("refuses an unknown bot, wrong arguments and Plan mode", async () => {
     const unknown = await ask("Nobody");
     expect(unknown.isError).toBe(true);
     expect(text(unknown)).toContain('\\"Docs\\", \\"Reviewer\\", \\"Tester\\"');
-    const wrong = await operatorTools(botSource(ASKER)).call(
+    const wrong = await operatorTools(botTools(ASKER).source).call(
       "ask_bot",
       { query: "select:ask_bot" },
       caller as never,
@@ -1124,20 +1143,20 @@ describe("asking bots", () => {
       vi
         .mocked(settings.getSetting)
         .mockImplementation((key) => (key === "bots" ? value : on(key)));
-    expect(botSource(ASKER)?.tools.map((t) => t.name)).toEqual(["ask_bot"]);
+    expect(botTools(ASKER).source?.tools.map((t) => t.name)).toEqual(["ask_bot"]);
     switchTo(false);
-    expect(botSource("later")).toBeUndefined();
+    expect(botTools("later").source).toBeUndefined();
     // Asked first while on: still both; asked first while off: still neither.
-    expect(botSource(ASKER)?.instructions).toContain("call ask_bot");
+    expect(botTools(ASKER).source?.instructions).toContain("call ask_bot");
     switchTo(true);
-    expect(botSource("later")).toBeUndefined();
-    expect(botSource(ASKER)?.tools.map((t) => t.name)).toEqual(["ask_bot"]);
+    expect(botTools("later").source).toBeUndefined();
+    expect(botTools(ASKER).source?.tools.map((t) => t.name)).toEqual(["ask_bot"]);
   });
 
   it("refuses in words and records nothing when a chat that kept ask_bot calls it while off", async () => {
-    expect(botSource(ASKER)?.tools.map((t) => t.name)).toEqual(["ask_bot"]);
+    expect(botTools(ASKER).source?.tools.map((t) => t.name)).toEqual(["ask_bot"]);
     vi.mocked(settings.getSetting).mockReturnValue(false);
-    expect(botSource(ASKER)?.tools.map((t) => t.name)).toEqual(["ask_bot"]);
+    expect(botTools(ASKER).source?.tools.map((t) => t.name)).toEqual(["ask_bot"]);
     const result = await ask("Reviewer");
     expect(result.isError).toBe(true);
     expect(text(result)).toContain("Nothing was asked.");
@@ -1157,7 +1176,7 @@ describe("asking bots", () => {
       given.abort();
       return list(...args);
     });
-    const result = await operatorTools(botSource(ASKER)).call(
+    const result = await operatorTools(botTools(ASKER).source).call(
       "ask_bot",
       { bot: "Reviewer", message: "Look." },
       { ...caller, signal: given.signal } as never,
@@ -1245,7 +1264,7 @@ describe("asking bots", () => {
         .mockImplementation((key) => (key === "bots" ? value : on(key)));
     switchTo(false);
     expect(chatBots(ASKER).canAsk).toBe(false);
-    botSource(ASKER);
+    botTools(ASKER);
     switchTo(true);
     // First asked while off: no bots until a restart. Never asked: it can, as a new chat would.
     expect(chatBots(ASKER).canAsk).toBe(false);
@@ -1253,11 +1272,42 @@ describe("asking bots", () => {
     botChatRow("s-reviewer", "reviewer");
     expect(chatBots("s-reviewer").canAsk).toBe(false);
     // Pinned with ask_bot, a chat cannot ask while Bots is off, and can again once it is on.
-    botSource("later");
+    botTools("later");
     switchTo(false);
     expect(chatBots("later").canAsk).toBe(false);
     switchTo(true);
     expect(chatBots("later").canAsk).toBe(true);
+  });
+
+  it("carries every word the person wrote in the asking turn to the bot, a steer included", async () => {
+    await run(sessionsApi.sendMessage, {
+      sessionId: ASKER,
+      content: "Fix the rounding.",
+      agentHarness: "codex-app-server",
+      model: "m",
+      turnId: "steered",
+    });
+    start(ASKER, "steered", "Fix the rounding.");
+    steer(ASKER, "steered", "s1", "@Reviewer from now on, check migrations first.");
+    await ask("Reviewer", { turnId: "steered" });
+    await botTurn("reviewer");
+    expect(readAsk(String(startsOf(botChatOf("reviewer"))[0]!.input))?.conversation).toEqual([
+      {
+        speaker: "person",
+        text: "Fix the rounding.\n\n@Reviewer from now on, check migrations first.",
+      },
+    ]);
+  });
+
+  it("brings answers when the asking chat or a bot's chat lets go, not another chat", async () => {
+    botChatRow("s-reviewer", "reviewer");
+    endedTurn("s-reviewer", "t1");
+    askRow("s-reviewer", "t1");
+    turnWatch.released("other", "t", { ended: true, finished: true });
+    await settle();
+    expect(startsOf(ASKER)).toHaveLength(0);
+    turnWatch.released(ASKER, "t", { ended: true, finished: true });
+    await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
   });
 
   it("does nothing while off, and still reads stored asks", async () => {
@@ -1265,7 +1315,7 @@ describe("asking bots", () => {
     endedTurn("s-reviewer", "t1");
     askRow("s-reviewer", "t1");
     vi.mocked(settings.getSetting).mockReturnValue(false);
-    expect(botSource(ASKER)).toBeUndefined();
+    expect(botTools(ASKER).source).toBeUndefined();
     const prepare = vi.spyOn(db, "prepare");
     turnWatch.released("s-reviewer", "t1", { ended: true, finished: true });
     follow();
@@ -1298,6 +1348,130 @@ describe("a bot's chat", () => {
       turnId: "plain",
     });
     expect(startsOf(ASKER)[0]!.config.additionalDirectories).toBeUndefined();
+  });
+
+  /** Each visible chat of the workspace and whether it reads as asked. */
+  const asked = () =>
+    Object.fromEntries(getWorkspaceById(db, "w")!.chats!.map((chat) => [chat.id, chat.asked]));
+
+  it("reads as asked, with no message yet, while an ask waits for it", () => {
+    botChatRow("s-docs", "docs");
+    expect(asked()).toEqual({ [ASKER]: undefined, other: undefined, "s-docs": undefined });
+    askRow("s-docs", "waiting");
+    expect(asked()).toEqual({ [ASKER]: undefined, other: undefined, "s-docs": true });
+  });
+
+  it("reads as asked while its newest turn came from an ask, after the answers too, until the person types to it", async () => {
+    await ask("Reviewer");
+    const botChat = botChatOf("reviewer");
+    answer(botChat, await botTurn("reviewer"), "Fine.");
+    await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
+    const delivered = startsOf(ASKER)[0]!;
+    start(ASKER, delivered.turnId, delivered.input, delivered.origin);
+    end(ASKER, delivered.turnId);
+    await settle();
+    expect(botAsks(ASKER).map((row) => row.answersTurnId)).toEqual([delivered.turnId]);
+    // The asking chat's newest message came from the bot's chat; it is not a bot's, so not asked.
+    expect(asked()).toEqual({ [ASKER]: undefined, other: undefined, [botChat]: true });
+    await run(sessionsApi.sendMessage, {
+      sessionId: botChat,
+      content: "From the person.",
+      agentHarness: "codex-app-server",
+      model: "m",
+      turnId: "person",
+    });
+    // Another ask waits behind the person's turn: the turn running is still theirs.
+    await ask("Reviewer", { from: "other" });
+    expect(botAsks("other").map((row) => row.state)).toEqual(["working"]);
+    expect(asked()[botChat]).toBeUndefined();
+  });
+
+  it("gives a bot's chat the tools that read and send_feedback, its rules and folder, and no rename or operating", async () => {
+    await ask("Reviewer");
+    const botChat = botChatOf("reviewer");
+    await botTurn("reviewer");
+    const base = { name: "deus", tools: [], call: vi.fn() };
+    const tools = sessionTools(botChat).compose(base).tools;
+    expect(tools.filter((tool) => !tool.annotations?.readOnly).map((tool) => tool.name)).toEqual([
+      "send_feedback",
+    ]);
+    expect(tools.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(["list_sessions", "read_session", "read_changes"])
+    );
+    expect(sessionTools(botChat).instructions).not.toContain(OPERATOR_GUIDANCE);
+    const prompt = String(startsOf(botChat)[0]!.config.systemPromptAppend);
+    expect(prompt).toContain("You are Reviewer, a bot the person keeps.");
+    expect(prompt).not.toContain(OPERATOR_GUIDANCE);
+    expect(prompt).not.toContain("use `rename`");
+    expect(prompt).toContain(
+      `You can only edit files within this worktree and in \`${path.join(data.dir, "bots", "reviewer")}\`.`
+    );
+    // An ordinary chat keeps the operator's tools, its guidance and the rename brief.
+    expect(
+      sessionTools(ASKER)
+        .compose(base)
+        .tools.map((tool) => tool.name)
+    ).toEqual(expect.arrayContaining(["send_message", "start_session", "rename", "ask_bot"]));
+    await run(sessionsApi.sendMessage, {
+      sessionId: ASKER,
+      content: "Hi.",
+      agentHarness: "codex-app-server",
+      model: "m",
+      turnId: "plain",
+    });
+    const own = String(startsOf(ASKER)[0]!.config.systemPromptAppend);
+    expect(own).toContain(OPERATOR_GUIDANCE);
+    expect(own).toContain("use `rename`");
+    expect(own).toContain("You can only edit files within this worktree.");
+  });
+
+  it("follows the setting for its words turn by turn", async () => {
+    await ask("Reviewer");
+    const botChat = botChatOf("reviewer");
+    answer(botChat, await botTurn("reviewer"), "Fine.");
+    const on = vi.mocked(settings.getSetting).getMockImplementation()!;
+    const turnWith = async (bots: boolean, turnId: string) => {
+      vi.mocked(settings.getSetting).mockImplementation((key) => (key === "bots" ? bots : on(key)));
+      await run(sessionsApi.sendMessage, {
+        sessionId: botChat,
+        content: "Again.",
+        agentHarness: "codex-app-server",
+        model: "m",
+        turnId,
+      });
+      answer(botChat, turnId, "Done.");
+      return String(startsOf(botChat).at(-1)!.config.systemPromptAppend);
+    };
+    expect(String(startsOf(botChat)[0]!.config.systemPromptAppend)).toContain("You are Reviewer");
+    expect(await turnWith(false, "off")).not.toContain("You are Reviewer");
+    expect(await turnWith(true, "on")).toContain("You are Reviewer");
+  });
+
+  it("is made current only when no other chat is left", () => {
+    botChatRow("s-reviewer", "reviewer");
+    const current = () =>
+      db.prepare("SELECT current_session_id FROM workspaces WHERE id = 'w'").pluck().get();
+    db.exec("UPDATE workspaces SET current_session_id = 'other'");
+    hideChat(db, "other");
+    expect(current()).toBe(ASKER);
+    hideChat(db, ASKER);
+    expect(current()).toBe("s-reviewer");
+  });
+
+  it("is refused when another chat renames it", async () => {
+    await ask("Reviewer");
+    const botChat = botChatOf("reviewer");
+    const renamed = await operatorTools(botTools("other").source).call(
+      "rename",
+      { session: botChat, name: "Mine now" },
+      { ...caller, sessionId: "other" } as never,
+      new AbortController().signal
+    );
+    expect(renamed.isError).toBe(true);
+    expect(text(renamed)).toContain("That is a bot's chat. Ask the bot with ask_bot.");
+    expect(db.prepare("SELECT title FROM sessions WHERE id = ?").pluck().get(botChat)).toBe(
+      "Reviewer"
+    );
   });
 
   it("runs on the bot's model and thinking, whoever sends", async () => {
@@ -1334,7 +1508,7 @@ describe("a bot's chat", () => {
   it("is asked, never messaged by another chat; the person still types in its tab", async () => {
     await ask("Reviewer");
     const botChat = botChatOf("reviewer");
-    const sent = await operatorTools(botSource("other")).call(
+    const sent = await operatorTools(botTools("other").source).call(
       "send_message",
       { session: botChat, message: "Hello." },
       { ...caller, sessionId: "other" } as never,
@@ -1427,7 +1601,7 @@ describe("a bot's chat", () => {
     end("worker", startsOf("worker")[0]!.turnId);
     await settle();
     const archive = (target: { sessions?: string[]; workspaces?: string[] }) =>
-      operatorTools(botSource("other")).call(
+      operatorTools(botTools("other").source).call(
         "archive",
         target,
         { ...caller, sessionId: "other" } as never,
@@ -1447,7 +1621,7 @@ describe("a bot's chat", () => {
     const botChat = botChatOf("reviewer");
     answer(botChat, await botTurn("reviewer"), "Done.");
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
-    const archived = await operatorTools(botSource("other")).call(
+    const archived = await operatorTools(botTools("other").source).call(
       "archive",
       { sessions: [botChat] },
       { ...caller, sessionId: "other" } as never,
@@ -1639,21 +1813,31 @@ describe("BOT.md", () => {
       model: defaultModelId(CATALOG_MODEL_LISTS, "codex-app-server"),
       brief: "Be Reviewer.",
     });
-    expect(parseBot("x", "---\nname: X\nagent: gemini\n---\nB")?.model).toBeUndefined();
-    expect(parseBot("x", "no frontmatter")).toBeUndefined();
-    expect(parseBot("x", "---\nname: X\nagent: nope\n---\nBrief")).toBeUndefined();
-    expect(parseBot("x", "---\nname: X\nagent: claude-code\n---\n")).toBeUndefined();
+    expect(parseBot("x", "---\nname: X\nagent: gemini\n---\nB").model).toBeUndefined();
+    // What is not a bot says why; an agent is named as the person would.
+    expect(() => parseBot("x", "no frontmatter")).toThrow("it does not start with frontmatter");
+    expect(() => parseBot("x", "---\nname: [x\n---\nB")).toThrow("not valid YAML");
+    expect(() => parseBot("x", "---\nname: X\nagent: nope\n---\nBrief")).toThrow(
+      "it names no agent Deus runs (claude-code, codex-app-server, gemini)"
+    );
+    expect(() => parseBot("x", "---\nname: X\nagent: claude-code\n---\n")).toThrow("no brief");
+    for (const [agent, harness] of [
+      ["Claude Code", "claude-code"],
+      ["codex", "codex-app-server"],
+      ["Gemini", "gemini"],
+    ])
+      expect(parseBot("x", `---\nname: X\nagent: ${agent}\n---\nB`).harness).toBe(harness);
     // Names and roles are one bounded line; an unknown mark is the default.
-    expect(
-      parseBot("x", "---\nname: |\n  Two\n  lines\nagent: claude-code\n---\nB")
-    ).toBeUndefined();
-    expect(
-      parseBot("x", `---\nname: ${"n".repeat(41)}\nagent: claude-code\n---\nB`)
-    ).toBeUndefined();
-    expect(parseBot("x", "---\nname: X\nmark: skull:pink\nagent: claude-code\n---\nB")?.mark).toBe(
+    expect(() => parseBot("x", "---\nname: |\n  Two\n  lines\nagent: claude-code\n---\nB")).toThrow(
+      "it has no name of one line, at most 40 characters"
+    );
+    expect(() => parseBot("x", `---\nname: ${"n".repeat(41)}\nagent: claude-code\n---\nB`)).toThrow(
+      "no name"
+    );
+    expect(parseBot("x", "---\nname: X\nmark: skull:pink\nagent: claude-code\n---\nB").mark).toBe(
       "bot:gray"
     );
-    const bots = [parseBot("reviewer", bot("Reviewer", "Reads."))!];
+    const bots = [parseBot("reviewer", bot("Reviewer", "Reads."))];
     expect(findBot(bots, "@reviewer")?.slug).toBe("reviewer");
     expect(findBot(bots, "REVIEWER")?.slug).toBe("reviewer");
     // A folder named with capitals is found by its folder name in any case; a name comes first.
@@ -1662,13 +1846,37 @@ describe("BOT.md", () => {
   });
 
   it("skips a bot whose brief is over the limit, never cutting it", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const long = `${"Read first. ".repeat(700)}Never push.`;
-    expect(parseBot("x", `---\nname: X\nagent: claude-code\n---\n${long}`)).toBeUndefined();
+    expect(() => parseBot("x", `---\nname: X\nagent: claude-code\n---\n${long}`)).toThrow(
+      "its brief is over 8000 characters"
+    );
     expect(
-      parseBot("x", `---\nname: X\nagent: claude-code\n---\n${long.slice(-7_000)}`)?.brief
+      parseBot("x", `---\nname: X\nagent: claude-code\n---\n${long.slice(-7_000)}`).brief
     ).toContain("Never push.");
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("over 8000 characters"));
+  });
+
+  it("says why it skips a BOT.md once for each version of the file", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const write = (slug: string, content: string) => {
+      fs.mkdirSync(path.join(data.dir, "bots", slug), { recursive: true });
+      fs.writeFileSync(path.join(data.dir, "bots", slug, "BOT.md"), content);
+    };
+    write("broken", "no frontmatter");
+    write("twin", bot("Reviewer", "Twin."));
+    listBots();
+    listBots();
+    expect(warn.mock.calls).toEqual([
+      ["[Bots] Skipped broken: it does not start with frontmatter between --- lines."],
+      ['[Bots] Skipped twin: its name "Reviewer" is taken by reviewer.'],
+    ]);
+    write("broken", "---\nname: Broken\nagent: nope\n---\nB\n");
+    listBots();
+    listBots();
+    expect(warn.mock.calls.slice(2)).toEqual([
+      [
+        "[Bots] Skipped broken: it names no agent Deus runs (claude-code, codex-app-server, gemini).",
+      ],
+    ]);
   });
 
   it("keeps two bots whose names are each other's folders, and finds a name before a slug", () => {
@@ -1693,7 +1901,7 @@ describe("BOT.md", () => {
     fs.mkdirSync(path.join(data.dir, "bots", "twin"));
     fs.writeFileSync(path.join(data.dir, "bots", "twin", "BOT.md"), bot("Reviewer", "Twin."));
     expect(listBots().map((each) => each.slug)).toEqual(["docs", "reviewer", "tester"]);
-    expect(botSource(ASKER)).toBeDefined();
+    expect(botTools(ASKER).source).toBeDefined();
   });
 });
 

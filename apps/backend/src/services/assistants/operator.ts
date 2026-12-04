@@ -51,6 +51,7 @@ import { FEEDBACK_CATEGORIES, FeedbackNotSent, sendFeedback } from "./feedback";
 import {
   createDeusHost,
   formatFileChange,
+  mayReachBotChat,
   mayTouch,
   queueView,
   refusing,
@@ -100,6 +101,7 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
             "give exactly one of session or workspace"
           );
         const entry = await operator().find(caller, ref);
+        if (session) mayReachBotChat(caller, entry.id);
         const write = workspace
           ? host.act(caller, workspaces.updateWorkspaceTitle, {
               workspaceId: entry.workspace.id,
@@ -430,11 +432,20 @@ export function answerMcp(message: unknown, caller: Caller): Promise<unknown> {
   return handler(message, caller);
 }
 
-export function operatorTools(additional?: HostToolSource): HostToolSource {
-  return operatorSessionTools(theOperator(), {
+/**
+ * A chat's own tools: the operator's beside `additional`. A bot's chat only reads (`mayWrite`
+ * refuses its writes), so it gets the tools that read, and send_feedback, which changes nothing
+ * here, and none of the guidance on operating chats.
+ */
+export function operatorTools(additional?: HostToolSource, botChat = false): HostToolSource {
+  const source = operatorSessionTools(theOperator(), {
     name: DEUS_TOOLS_SERVER,
     with: additional,
+    ...(botChat && { instructions: "" }),
   });
+  if (!botChat) return source;
+  const tools = source.tools.filter((t) => t.annotations?.readOnly || t.name === "send_feedback");
+  return { ...source, tools };
 }
 
 /** Tests only: build the tools and the MCP handler again (over a new host). */

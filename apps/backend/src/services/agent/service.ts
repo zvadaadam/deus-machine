@@ -81,6 +81,8 @@ type SessionTools = (sessionId: string) => {
   instructions: string;
   /** Folders beside the workspace the chat's agent may also edit. */
   directories?: string[];
+  /** A bot's chat, which reads and names nothing. */
+  botChat: boolean;
   compose(base: HostToolSource): HostToolSource;
 };
 let toolkit: SessionTools | undefined;
@@ -257,6 +259,7 @@ export async function startTurn(
     agentMessages: hasAgentMessages(sessionId),
     toolInstructions: tools?.instructions,
     additionalDirectories: tools?.directories,
+    botChat: tools?.botChat,
     setup: setupForTurn(sessionId),
     workspaceHasTitle: Boolean(row.workspace_title?.trim()),
     agentDeviceSession: device.session,
