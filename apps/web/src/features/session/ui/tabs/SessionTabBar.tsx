@@ -6,13 +6,13 @@ import { SortableContext, horizontalListSortingStrategy } from "@dnd-kit/sortabl
 import { Tooltip, TooltipContent, TooltipKbd, TooltipTrigger } from "@/components/ui/tooltip";
 import { RenameDialog } from "@/shared/components/RenameDialog";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
-import { cn } from "@/shared/lib/utils";
 import { useReorderSensors } from "@/shared/hooks/useReorderSensors";
+import { BotsMenu } from "./BotsMenu";
 import { ClosedSessionsPopover } from "./ClosedSessionsPopover";
 import { SessionTab } from "./SessionTab";
 import { SortableSessionTab } from "./SortableSessionTab";
 import type { ChatTab, ClosedSessionTab } from "./types";
-import { chatTabLabel, getChatTabSessionId } from "./types";
+import { chatTabLabel, getChatTabSessionId, tabBarButton } from "./types";
 
 const EMPTY_CLOSED_TABS: ClosedSessionTab[] = [];
 const EMPTY_WORKING_SET = new Set<string>();
@@ -27,6 +27,8 @@ interface SessionTabBarProps {
   onTabChange: (tabId: string) => void;
   onTabClose?: (tabId: string) => void;
   onTabAdd?: () => void;
+  /** A local workspace: beside "+", its bots, whose chats the person can open. */
+  local?: boolean;
   onTabReorder?: (activeId: string, overId: string) => void;
   closedTabs?: ClosedSessionTab[];
   onTabRestore?: (closedTab: ClosedSessionTab) => void;
@@ -49,6 +51,7 @@ export function SessionTabBar({
   onTabChange,
   onTabClose,
   onTabAdd,
+  local = false,
   onTabReorder,
   closedTabs = EMPTY_CLOSED_TABS,
   onTabRestore,
@@ -193,11 +196,7 @@ export function SessionTabBar({
                 type="button"
                 aria-label="New chat tab"
                 onClick={() => onTabAdd()}
-                className={cn(
-                  "control-interaction flex items-center justify-center",
-                  "h-7 shrink-0 rounded-lg px-1.5",
-                  "text-text-disabled hover:text-text-muted"
-                )}
+                className={tabBarButton}
               >
                 <Plus className="h-4 w-4" />
               </button>
@@ -210,6 +209,7 @@ export function SessionTabBar({
             </TooltipContent>
           </Tooltip>
         )}
+        {onTabAdd && local && <BotsMenu workspaceId={workspaceId} />}
       </div>
 
       {onTabRestore && (

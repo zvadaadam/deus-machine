@@ -97,11 +97,11 @@ export const listedBots = (): Bot[] =>
       }))
     : [];
 
-/** A BOT.md as last read, by version (size and time): its bot, or whether why it was skipped was said. */
+/** A BOT.md as last read, by version (size and time): its bot, and why it was last skipped, once said. */
 interface Entry {
   stamp: string;
   bot?: BotDefinition;
-  said?: true;
+  said?: string;
 }
 /** Parsed files by path, read again only when their size or time changes. */
 const parsed = new Map<string, Entry>();
@@ -114,9 +114,12 @@ function readEntry(folder: string, slug: string) {
   const stamp = `${stat.mtimeMs}:${stat.size}`;
   const known = parsed.get(file);
   if (known?.stamp === stamp) return known;
+  // A file that cannot be read now throws to `listBots` and is read again next time: only what it
+  // says is kept for its version.
+  const content = fs.readFileSync(file, "utf8");
   const entry: Entry = { stamp };
   try {
-    entry.bot = parseBot(slug, fs.readFileSync(file, "utf8"));
+    entry.bot = parseBot(slug, content);
   } catch (error) {
     skip(entry, slug, error instanceof Error ? error.message : String(error));
   }
@@ -124,22 +127,27 @@ function readEntry(folder: string, slug: string) {
   return entry;
 }
 
-/** Why a BOT.md is skipped, said once per version of it. */
+/** Why a BOT.md is skipped, said once for each version of it and each reason. */
 function skip(entry: Entry, slug: string, why: string) {
-  if (entry.said) return;
-  entry.said = true;
+  if (entry.said === why) return;
+  entry.said = why;
   console.warn(`[Bots] Skipped ${slug}: ${why}.`);
 }
 
 /**
- * Every valid bot, by name; a later one with a name already taken is skipped. Never throws,
- * never writes, and reads the folder whatever the setting (stored asks still name their bots).
+ * Every valid bot, by name; a later one with a name already taken is skipped. Only folders (or
+ * links to them) are bots: a file there, such as `.DS_Store`, is not read. Never throws, never
+ * writes, and reads the folder whatever the setting (stored asks still name their bots).
  */
 export function listBots(): BotDefinition[] {
   const folder = botsFolder();
   let slugs: string[];
   try {
-    slugs = fs.readdirSync(folder).sort();
+    slugs = fs
+      .readdirSync(folder, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+      .map((entry) => entry.name)
+      .sort();
   } catch {
     return [];
   }
@@ -151,8 +159,12 @@ export function listBots(): BotDefinition[] {
       if (!bot) continue;
       const key = bot.name.toLowerCase();
       const first = bots.find((each) => each.name.toLowerCase() === key);
-      if (!first) bots.push(bot);
-      else skip(entry, slug, `its name ${quoted(bot.name)} is taken by ${first.slug}`);
+      if (first) skip(entry, slug, `its name ${quoted(bot.name)} is taken by ${first.slug}`);
+      else {
+        bots.push(bot);
+        // Taken no more: a later clash is said again.
+        delete entry.said;
+      }
     } catch (error) {
       if (!reported.has(slug)) console.warn(`[Bots] Skipped ${slug}:`, error);
       reported.add(slug);

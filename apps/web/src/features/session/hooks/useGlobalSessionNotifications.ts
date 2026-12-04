@@ -11,6 +11,10 @@
  * - Setup failed/completed                                 → Basso/Glass sound
  * - Workspace didn't start                                 → Basso sound
  *
+ * A bot's chat answering an ask (`asked`) marks nothing unread and sends neither the
+ * finished nor the error notification: the chat that asked reports how it ended. Its
+ * questions and plans notify as any chat's.
+ *
  * A workspace that fails to start is the one event that also toasts in the
  * foreground: its failure is shown where its chat would be, which nobody is
  * looking at once they have moved on to another workspace. One that starts

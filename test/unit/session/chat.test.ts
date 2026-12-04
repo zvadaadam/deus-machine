@@ -592,6 +592,37 @@ it("notifies scrolling for appended messages within a turn and empty outcomes, b
   }
 });
 
+it("opens a bot's chat with no messages on the bot, and any other chat on its workspace", () => {
+  const client = new QueryClient();
+  client.setQueryData(queryKeys.settings.all, { bots: true });
+  client.setQueryData(queryKeys.bots, [
+    { slug: "reviewer", name: "Reviewer", role: "Second opinions.", mark: "eye:green" },
+  ]);
+  client.setQueryData(queryKeys.sessions.detail("bot-chat"), {
+    id: "bot-chat",
+    bot_id: "reviewer",
+  });
+  const empty = (sessionId: string) =>
+    renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(Chat, { sessionId, messages: [], loading: false, sessionStatus: "idle" })
+      )
+    );
+  try {
+    const bot = empty("bot-chat");
+    expect(bot).toContain(
+      "Talk to Reviewer here. Tell it how to work from now on and it changes its brief."
+    );
+    expect(bot).toContain(">Second opinions.<");
+    expect(bot).not.toContain("What would you like to work on?");
+    expect(empty("plain")).toContain("What would you like to work on?");
+  } finally {
+    client.clear();
+  }
+});
+
 it("keeps a first-send refusal in an otherwise empty chat", () => {
   const client = new QueryClient();
   try {

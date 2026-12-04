@@ -99,16 +99,16 @@ export function _resetGiven() {
 /** What a bot's chat's turn gets: its own folder beside the workspace (full access limits nothing), and who it is and its rules. */
 function botChatTurn(slug: string) {
   const bot = listBots().find((each) => each.slug === slug);
+  // A bot removed, or whose BOT.md is broken: neither words nor a folder to name.
+  if (!bot) return {};
   return {
     directories: [botFolder(slug)],
-    ...(bot && {
-      source: {
-        name: "bots",
-        tools: [],
-        instructions: instructions(bot, BOT_RULES(bot)),
-        call: noTool,
-      },
-    }),
+    source: {
+      name: "bots",
+      tools: [],
+      instructions: instructions(bot, BOT_RULES(bot)),
+      call: noTool,
+    },
   };
 }
 

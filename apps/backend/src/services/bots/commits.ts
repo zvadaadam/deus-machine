@@ -26,15 +26,15 @@ const AS_DEUS = [
 const STALE_LOCK_MS = 60_000;
 
 /**
- * The bot's folder as a git repository on `main`, with its notes, once: before its first ask
- * runs, so every change a chat makes is its own commit. In the bot's commit order.
+ * The bot's folder as a git repository on `main`, with its notes, once: before its chat first runs,
+ * so every change a chat makes is its own commit. In the bot's commit order. A failure is warned,
+ * never thrown: what the bot's chat writes then has no commit of its own.
  */
 export function initRepository(slug: string, name: string) {
-  const next = (chains.get(slug) ?? Promise.resolve()).then(() => makeRepository(slug, name));
-  chains.set(
-    slug,
-    next.catch(() => {})
-  );
+  const next = (chains.get(slug) ?? Promise.resolve())
+    .then(() => makeRepository(slug, name))
+    .catch((error: unknown) => console.warn(`[Bots] No repository for ${slug}:`, error));
+  chains.set(slug, next);
   return next;
 }
 

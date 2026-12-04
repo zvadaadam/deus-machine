@@ -1,23 +1,60 @@
-// A bot's chat in a workspace, beside the chats that ask it: where bots work at all (a
-// visible chat of a ready local workspace), and what their turns run on.
+// A bot's chat in a workspace, beside the chats that ask it: where bots work at all (a ready local
+// workspace), the person opening one directly, and what their turns run on.
 import type Database from "better-sqlite3";
+import { quoted } from "@zvada/agent-server/operator";
 import { runsAsBot } from "@shared/bots";
 import type { AgentHarness } from "@shared/enums";
 import { readThinkingLevel, type ThinkingLevel } from "@shared/protocol";
 import { createChat, hideChat, rename } from "../../db";
+import { ConflictError, NotFoundError } from "../../lib/errors";
 import { holdingTurn } from "../agent/chat-turn";
 import { queuedMessages } from "../agent/queue";
+import { invalidate } from "../query-engine";
 import { getDatabase } from "../../lib/database";
-import { botsEnabled, listBots, type BotDefinition } from "./store";
+import { initRepository } from "./commits";
+import { botsEnabled, listBots, modelMissing, type BotDefinition } from "./store";
+
+/** Where bots work: a ready local workspace (`w`). */
+const WORKS = "w.state = 'ready' AND w.kind != 'cloud'";
 
 /** A visible chat of a ready local workspace, with its workspace and the bot whose chat it is (if any). */
 export const activeLocalChat = (sessionId: string, db = getDatabase()) =>
   db
     .prepare<[string], { workspace_id: string; bot_id: string | null }>(
       `SELECT s.workspace_id, s.bot_id FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
-       WHERE s.id = ? AND NOT s.is_hidden AND w.state = 'ready' AND w.kind != 'cloud'`
+       WHERE s.id = ? AND NOT s.is_hidden AND ${WORKS}`
     )
     .get(sessionId);
+
+/** Why the person cannot open a bot's chat in a workspace now, in words; undefined when they can. */
+const notHere = (workspaceId: string, db = getDatabase()) =>
+  !botsEnabled()
+    ? "Bots is off."
+    : !db.prepare(`SELECT 1 FROM workspaces w WHERE w.id = ? AND ${WORKS}`).get(workspaceId)
+      ? "Bots work only in a ready workspace on this computer."
+      : undefined;
+
+/**
+ * The person opens a bot's chat in a workspace (the tab bar's bots button): the one its asks use,
+ * made on first use, after the bot folder's first commit. No ask is recorded. Refused in words.
+ */
+export async function openBotChat(workspaceId: string, slug: string) {
+  const refused = notHere(workspaceId);
+  if (refused) throw new ConflictError(refused);
+  const bot = listBots().find((each) => each.slug === slug);
+  if (!bot) throw new NotFoundError(`There is no bot ${quoted(slug)}.`);
+  const missing = modelMissing(bot);
+  if (missing) throw new ConflictError(missing);
+  await initRepository(bot.slug, bot.name);
+  const db = getDatabase();
+  const opened = db.transaction(() => {
+    const now = notHere(workspaceId, db);
+    if (now) throw new ConflictError(now);
+    return botChatIn(db, bot, workspaceId);
+  })();
+  if (opened.made) invalidate(["workspaces", "sessions"]);
+  return { sessionId: opened.id };
+}
 
 /** A chat with work of its own: a turn holds it, or messages wait in its queue. */
 const busy = (sessionId: string) =>

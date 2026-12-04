@@ -1,5 +1,6 @@
 import { useSettings } from "@/features/settings/api/settings.queries";
-import { asksBy, useChatBots } from "@/features/bots/api";
+import { asksBy, useBots, useChatBots } from "@/features/bots/api";
+import { BotIntro } from "@/features/bots/BotIntro";
 import { BotAnswersRow } from "@/features/bots/BotLines";
 import { ASKING_TOOL } from "../lib/assistantTurnContent";
 import { toolCardName } from "@shared/mcp-servers";
@@ -136,6 +137,8 @@ export function Chat({
   // send that triggered it, before the reply). Empty for local workspaces.
   const cloudEnvEntries = useCloudEnvEntries(workspaceId);
   const botId = useSession(sessionId).data?.bot_id;
+  // A bot's chat opens on the bot, while Bots is on.
+  const bot = useBots().find((each) => each.slug === botId);
 
   // Everything derived from the rows: which ones render, the turns they group
   // into, the compaction markers between them, each slot's padding, and what
@@ -304,12 +307,16 @@ export function Chat({
             <Skeleton className="h-4 w-[80%]" />
           </div>
         ) : timeline.length === 0 && !showSessionError && !working ? (
-          <WorkspaceEmptyState
-            repoName={workspaceRepoName}
-            parentBranch={workspaceParentBranch}
-            isFirstSession={isFirstSession}
-            kind={workspaceKind}
-          />
+          bot ? (
+            <BotIntro bot={bot} />
+          ) : (
+            <WorkspaceEmptyState
+              repoName={workspaceRepoName}
+              parentBranch={workspaceParentBranch}
+              isFirstSession={isFirstSession}
+              kind={workspaceKind}
+            />
+          )
         ) : (
           <>
             <div ref={transcriptRef} className="flex min-h-0 min-w-0 flex-col pb-32">

@@ -516,6 +516,18 @@ it("numbers no bot's chat, reopens one with its bot, and restores one with Cmd+S
   ]);
 });
 
+it("opens a bot's chat as a tab when it is asked for, though it never opens one by itself", () => {
+  workspaceLayoutActions.setChatTabState("w", ["a"], "a", ["a"]);
+  act(() => root.render(createElement(Tabs)));
+  readList(["a"]);
+  const bot = { ...chat("r"), bot_id: "reviewer", title: "Reviewer" };
+  act(() => useList.setState({ data: [chat("a"), bot], dataUpdatedAt: Date.now() }));
+  expect(view.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
+  act(() => openChat("w", "r"));
+  expect(view.activeTab).toMatchObject({ sessionId: "r", botId: "reviewer" });
+  expect(view.tabs.map(chatTabLabel)).toEqual(["Claude Code #1", "Reviewer"]);
+});
+
 it("can reopen a visible chat whose tab was closed before the workspace remounted", () => {
   workspaceLayoutActions.setChatTabState("w", ["a"], "a", ["a", "b", "c"]);
   act(() => root.render(createElement(Tabs)));

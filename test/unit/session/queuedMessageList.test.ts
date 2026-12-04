@@ -424,6 +424,28 @@ it("omits steer and ownTurn controls on held waiting rows even when canSteer is 
   expect(html).toContain(">Resume<");
 });
 
+it("stops an ask whose waiting row is removed in a bot's chat, and removes any other row", async () => {
+  const ask = composeAsk(
+    { from: '"checkout:1"', question: "Is the rounding right?", conversation: [] },
+    (text) => `  | ${text}`
+  );
+  const origin = { kind: "session", sessionId: "asker" } as const;
+  client.setQueryData(queryKeys.sessions.detail(sessionId), { id: sessionId, bot_id: "reviewer" });
+  render({ paused: null, items: [{ ...item, id: "ask-turn", images: 0, text: ask, origin }] });
+  call.mockResolvedValue({ stopped: "queued" });
+  await click("Remove queued message");
+  expect(call).toHaveBeenCalledExactlyOnceWith(api.stopAsk, {
+    botSessionId: sessionId,
+    botTurnId: "ask-turn",
+  });
+  // The person's own row in the bot's chat goes as any row does.
+  call.mockClear();
+  button.mockClear();
+  render({ paused: null, items: [item] });
+  await click("Remove queued message");
+  expect(call).toHaveBeenCalledExactlyOnceWith(api.removeQueuedMessage, params);
+});
+
 it("shows the person's words for what Deus writes between a chat and a bot, never its text", () => {
   const origin = { kind: "session", sessionId: "other" } as const;
   const answers = `${ANSWERS_HEADER}\n"Reviewer" answered.`;

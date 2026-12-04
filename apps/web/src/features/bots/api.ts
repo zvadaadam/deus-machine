@@ -1,8 +1,9 @@
 // The bots reads a chat follows: the person's bots, and a chat's asks with the turns that
-// asked them and carried their answers.
+// asked them and carried their answers; and opening a bot's chat.
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@shared/api";
 import type { BotAskRow } from "@shared/api/bots";
+import { openChat } from "@/features/session/lib/openChat";
 import { call } from "@/platform/ws";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { useQuerySubscription } from "@/shared/hooks/useQuerySubscription";
@@ -59,3 +60,9 @@ export function asksBy(
   }
   return byTurn;
 }
+
+/** Open a bot's chat in a workspace as a tab, as its chips do: the one its asks use, made on first use. */
+export const openBotChat = (workspaceId: string, slug: string) =>
+  call(api.openBotChat, { workspaceId, slug }).then(({ sessionId }) =>
+    openChat(workspaceId, sessionId)
+  );

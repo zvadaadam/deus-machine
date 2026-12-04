@@ -1,5 +1,5 @@
-// The bots contract between a host and its windows: the bots, a chat's asks, and Stop on one
-// ask. Declared once here; answered in `apps/backend/src/api/bots.ts`.
+// The bots contract between a host and its windows: the bots, a chat's asks, Stop on one ask, and
+// a bot's chat opened by the person. Declared once here; answered in `apps/backend/src/api/bots.ts`.
 import { z } from "zod";
 import type { Bot, BotAskState } from "../bots";
 import { live, out, write } from "./op";
@@ -37,4 +37,11 @@ export const stopAsk = write({
   name: "stopAsk",
   input: z.object({ botSessionId: z.string().min(1), botTurnId: z.string().min(1) }),
   output: out<{ stopped: "turn" | "queued" | null }>(),
+});
+
+/** The person opens a bot's chat in a workspace: the one its asks use, made on first use. No ask. */
+export const openBotChat = write({
+  name: "openBotChat",
+  input: z.object({ workspaceId: z.string().min(1), slug: z.string().min(1) }),
+  output: out<{ sessionId: string }>(),
 });

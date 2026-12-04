@@ -2,9 +2,8 @@ import { useState } from "react";
 import { History } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { cn } from "@/shared/lib/utils";
 import { ChatTabIcon } from "./SessionTab";
-import { chatTabLabel, type ClosedSessionTab } from "./types";
+import { chatTabLabel, tabBarButton, type ClosedSessionTab } from "./types";
 
 interface ClosedSessionsPopoverProps {
   closedTabs: ClosedSessionTab[];
@@ -21,15 +20,7 @@ export function ClosedSessionsPopover({ closedTabs, onTabRestore }: ClosedSessio
       <Tooltip delayDuration={300}>
         <TooltipTrigger asChild>
           <PopoverTrigger asChild>
-            <button
-              type="button"
-              aria-label="Restore closed session"
-              className={cn(
-                "control-interaction flex items-center justify-center",
-                "h-7 shrink-0 rounded-lg px-1.5",
-                "text-text-disabled hover:text-text-muted"
-              )}
-            >
+            <button type="button" aria-label="Restore closed session" className={tabBarButton}>
               <History className="h-3.5 w-3.5" />
             </button>
           </PopoverTrigger>

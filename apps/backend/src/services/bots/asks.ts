@@ -195,10 +195,7 @@ export async function askBot(caller: SessionCaller, named: string, message: stri
       `${missing} Ask the person to add it. Nothing was asked.`
     );
   const content = await askText(caller, message);
-  // Without its repository, what the bot's chat writes would have no commit of its own.
-  await initRepository(bot.slug, bot.name).catch((error: unknown) =>
-    console.warn(`[Bots] No repository for ${bot.slug}:`, error)
-  );
+  await initRepository(bot.slug, bot.name);
   // From the checks to the queued send, one synchronous step: no read sees the row without it.
   const turnId = uuidv7();
   const { botChat, made } = record(caller, bot, turnId);

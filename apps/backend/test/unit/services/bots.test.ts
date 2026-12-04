@@ -12,6 +12,7 @@ import {
   type LifecycleEvent,
   type TurnStartParams,
 } from "@zvada/agent-server/protocol";
+import * as botsApi from "@shared/api/bots";
 import * as sessionsApi from "@shared/api/sessions";
 import { SCHEMA_SQL } from "@shared/schema";
 import type { AgentLinkOptions } from "../../../src/services/agent/client";
@@ -46,6 +47,7 @@ import { operatorTools } from "../../../src/services/assistants/operator";
 import * as settings from "../../../src/services/settings.service";
 import * as integrations from "../../../src/services/integrations";
 import { pinBoardTools } from "../../../src/services/boards/coordinator";
+import botHandlers from "../../../src/api/bots";
 import sessionHandlers from "../../../src/api/sessions";
 import { Registry } from "../../../src/api/registry";
 import { invalidate, onInvalidate, serveOperations } from "../../../src/services/query-engine";
@@ -1348,6 +1350,9 @@ describe("a bot's chat", () => {
       turnId: "plain",
     });
     expect(startsOf(ASKER)[0]!.config.additionalDirectories).toBeUndefined();
+    // Its folder removed, the bot's chat is given neither words nor a folder.
+    fs.rmSync(path.join(data.dir, "bots", "reviewer"), { recursive: true });
+    expect(botTools(botChat)).toEqual({ botChat: true });
   });
 
   /** Each visible chat of the workspace and whether it reads as asked. */
@@ -1801,6 +1806,87 @@ describe("a bot's chat", () => {
   });
 });
 
+describe("a bot's chat the person opens", () => {
+  const open = (slug = "reviewer", workspaceId = "w") =>
+    operations(botHandlers)(botsApi.openBotChat, { workspaceId, slug });
+  const botChats = () =>
+    db
+      .prepare(
+        "SELECT id, title, board_tools, agent_messages FROM sessions WHERE bot_id IS NOT NULL"
+      )
+      .all();
+  const askCount = () => db.prepare("SELECT COUNT(*) FROM bot_asks").pluck().get();
+
+  it("makes one after the bot folder's first commit when there is none, and asks nothing", async () => {
+    const pushed: string[][] = [];
+    const stop = onInvalidate((resources) => void pushed.push([...resources]));
+    const { sessionId } = await open();
+    stop();
+    expect(botChats()).toEqual([
+      { id: sessionId, title: "Reviewer", board_tools: 0, agent_messages: 0 },
+    ]);
+    expect(askCount()).toBe(0);
+    expect(
+      await runGit(["log", "--format=%s"], { cwd: path.join(data.dir, "bots", "reviewer") })
+    ).toBe("Reviewer created\n");
+    expect(pushed).toContainEqual(["workspaces", "sessions"]);
+  });
+
+  it("opens the chat though the bot's folder cannot be committed, and says why", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    fs.writeFileSync(path.join(data.dir, "bots", "reviewer", ".git"), "not a repository");
+    const { sessionId } = await open();
+    expect(botChats().map((chat) => (chat as { id: string }).id)).toEqual([sessionId]);
+    expect(warn).toHaveBeenCalledWith("[Bots] No repository for reviewer:", expect.anything());
+  });
+
+  it("returns the bot's chat an ask opened, and makes no second one", async () => {
+    await ask("Reviewer");
+    const botChat = botChatOf("reviewer");
+    expect(await open()).toEqual({ sessionId: botChat });
+    expect(botChats().map((chat) => (chat as { id: string }).id)).toEqual([botChat]);
+    expect(askCount()).toBe(1);
+  });
+
+  it("refuses in words, making nothing: Bots off, no ready local workspace, no such bot, no model", async () => {
+    const refused = (sentence: string, statusCode = 409) =>
+      expect.objectContaining({ statusCode, message: sentence });
+    const notHere = refused("Bots work only in a ready workspace on this computer.");
+    const on = vi.mocked(settings.getSetting).getMockImplementation()!;
+    vi.mocked(settings.getSetting).mockReturnValue(false);
+    await expect(open()).rejects.toEqual(refused("Bots is off."));
+    vi.mocked(settings.getSetting).mockImplementation(on);
+    await expect(open("reviewer", "missing")).rejects.toEqual(notHere);
+    for (const state of ["initializing", "error", "archived"]) {
+      db.prepare("UPDATE workspaces SET state = ? WHERE id = 'w'").run(state);
+      await expect(open()).rejects.toEqual(notHere);
+    }
+    db.exec("UPDATE workspaces SET state = 'ready', kind = 'cloud' WHERE id = 'w'");
+    await expect(open()).rejects.toEqual(notHere);
+    db.exec("UPDATE workspaces SET kind = 'worktree' WHERE id = 'w'");
+    await expect(open("nobody")).rejects.toEqual(refused('There is no bot "nobody".', 404));
+    fs.writeFileSync(
+      path.join(data.dir, "bots", "reviewer", "BOT.md"),
+      "---\nname: Reviewer\nagent: gemini\n---\nBe Reviewer.\n"
+    );
+    await expect(open()).rejects.toEqual(
+      refused('"Reviewer" needs a model line in its BOT.md: Gemini has no default one.')
+    );
+    expect(botChats()).toEqual([]);
+    expect(askCount()).toBe(0);
+    expect(fs.existsSync(path.join(data.dir, "bots", "reviewer", ".git"))).toBe(false);
+  });
+
+  it("refuses a workspace put away while the bot's folder was being made", async () => {
+    const opening = open();
+    db.exec("UPDATE workspaces SET state = 'archived' WHERE id = 'w'");
+    await expect(opening).rejects.toMatchObject({
+      message: "Bots work only in a ready workspace on this computer.",
+    });
+    expect(botChats()).toEqual([]);
+  });
+});
+
 describe("BOT.md", () => {
   it("reads the frontmatter and the brief, and refuses what is not a bot", () => {
     expect(parseBot("reviewer", bot("Reviewer", "Reads."))).toEqual({
@@ -1879,6 +1965,37 @@ describe("BOT.md", () => {
     ]);
   });
 
+  it("reads a BOT.md again once it can be read, its time and size unchanged", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const file = path.join(data.dir, "bots", "reviewer", "BOT.md");
+    fs.chmodSync(file, 0o000);
+    try {
+      expect(listBots().map((each) => each.slug)).not.toContain("reviewer");
+    } finally {
+      fs.chmodSync(file, 0o644);
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(listBots().map((each) => each.slug)).toContain("reviewer");
+  });
+
+  it("says a name clash again after an earlier one was resolved", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const write = (slug: string, name: string) => {
+      fs.mkdirSync(path.join(data.dir, "bots", slug), { recursive: true });
+      fs.writeFileSync(path.join(data.dir, "bots", slug, "BOT.md"), bot(name, "Clash."));
+    };
+    const taken = '[Bots] Skipped zeta: its name "Reviewer" is taken by reviewer.';
+    write("zeta", "Reviewer");
+    listBots();
+    expect(warn.mock.calls).toEqual([[taken]]);
+    // Resolved, then the same clash again, zeta's file untouched: said again.
+    write("reviewer", "Auditor");
+    expect(listBots().map((each) => each.slug)).toContain("zeta");
+    write("reviewer", "Reviewer");
+    listBots();
+    expect(warn.mock.calls).toEqual([[taken], [taken]]);
+  });
+
   it("keeps two bots whose names are each other's folders, and finds a name before a slug", () => {
     for (const [slug, name] of [
       ["a", "B"],
@@ -1894,6 +2011,13 @@ describe("BOT.md", () => {
     ]);
     expect(findBot(bots, "A")?.slug).toBe("b");
     expect(findBot(bots, "@b")?.slug).toBe("a");
+  });
+
+  it("reads only folders as bots: a file there, such as .DS_Store, is passed over in silence", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    fs.writeFileSync(path.join(data.dir, "bots", ".DS_Store"), "Bud1");
+    expect(listBots().map((each) => each.slug)).toEqual(["docs", "reviewer", "tester"]);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("skips a broken entry and a duplicate name, and never throws", () => {

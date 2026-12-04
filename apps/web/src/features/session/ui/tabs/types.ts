@@ -1,5 +1,9 @@
 import { getAgentLabel } from "@/shared/agents";
 
+/** The tab bar's icon buttons ("+", the bots and Reopen): a quiet glyph that brightens on hover. */
+export const tabBarButton =
+  "control-interaction flex h-7 shrink-0 items-center justify-center rounded-lg px-1.5 text-text-disabled hover:text-text-muted";
+
 interface BaseChatTab {
   id: string;
   title?: string | null;

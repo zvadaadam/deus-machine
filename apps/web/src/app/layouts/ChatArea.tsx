@@ -84,6 +84,7 @@ export function ChatArea({
         // the Cmd+T path). None before the workspace has its first chat
         // either: it is still starting, or failed to, and the backend refuses.
         onTabAdd={isCloudDirectWebMode() || !tabSessionId ? undefined : handleTabAdd}
+        local={workspace.kind !== "cloud"}
         onTabReorder={handleTabReorder}
         closedTabs={closedTabs}
         onTabRestore={handleTabRestore}

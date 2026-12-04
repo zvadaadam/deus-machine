@@ -45,7 +45,8 @@ export function BotTile({ mark, className }: { mark: string; className?: string 
         className
       )}
     >
-      <Glyph className="size-3/5" />
+      {/* Its own colour, never a host's: a menu row tints any glyph that names none. */}
+      <Glyph className="size-3/5 text-current" />
     </span>
   );
 }

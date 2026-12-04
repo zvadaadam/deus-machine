@@ -100,6 +100,8 @@ function QueuedRow({
   const from = useSession(origin?.kind === "session" ? origin.sessionId : null).data;
   const deus =
     origin?.kind === "session" ? queuedWords(text, { fromBot: !!from?.bot_id, inBot }) : undefined;
+  // In a bot's chat, Deus's words are another chat's ask: Remove stops it, so it reads as stopped.
+  const ask = inBot && deus !== undefined;
   const words = deus ?? text;
   const present = useIsPresent();
   const sortable = waiting && present;
@@ -216,7 +218,12 @@ function QueuedRow({
                   variant="ghost"
                   aria-label="Remove queued message"
                   title="Remove queued message"
-                  onClick={() => call(api.removeQueuedMessage, { sessionId, id }).catch(showError)}
+                  onClick={() =>
+                    (ask
+                      ? call(api.stopAsk, { botSessionId: sessionId, botTurnId: id })
+                      : call(api.removeQueuedMessage, { sessionId, id })
+                    ).catch(showError)
+                  }
                 >
                   <X className="size-3.5" />
                 </Button>
