@@ -46,8 +46,11 @@ export function BotsMenu({ workspaceId }: { workspaceId: string }) {
             }
           >
             <BotTile mark={bot.mark} />
-            <span className="shrink-0 font-medium">{bot.name}</span>
-            <span className="text-muted-foreground min-w-0 truncate text-xs">{bot.role}</span>
+            {/* As the @ list's rows: a long name and its role both end in an ellipsis. */}
+            <span className="truncate font-medium">{bot.name}</span>
+            <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
+              {bot.role}
+            </span>
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
