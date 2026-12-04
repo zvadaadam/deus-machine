@@ -25,8 +25,8 @@ const reviewer: Bot = {
 const made = "---\nname: Reviewer\nagent: claude-code\n---\nRead the changes before you judge.\n";
 const detail: Detail = {
   folder: "/Users/me/Library/Application Support/com.deus.app/bots/reviewer",
-  file: { text: made, size: made.length },
-  notes: [{ path: "style.md", text: "Cents, not floats.\n", size: 19 }],
+  file: { text: made, size: made.length, cut: false },
+  notes: [{ path: "style.md", text: "Cents, not floats.\n", size: 19, cut: false }],
   moreNotes: false,
   history: [
     {
@@ -85,7 +85,7 @@ it("shows a skipped folder's BOT.md as written, and why Deus skips it", () => {
   const page = text(
     render(
       { slug: "broken", skipped: "its frontmatter is not valid YAML" },
-      { ...detail, file: { text: broken, size: broken.length }, notes: [], history: [] }
+      { ...detail, file: { text: broken, size: broken.length, cut: false }, notes: [], history: [] }
     )
   );
   expect(page).toContain("broken");

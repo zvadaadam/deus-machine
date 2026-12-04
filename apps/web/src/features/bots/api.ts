@@ -1,9 +1,11 @@
 // The bots reads: the bots folder and what one bot keeps, a chat's asks with the turns that
 // asked them and carried their answers; and opening a bot's chat.
+import { useEffect } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api } from "@shared/api";
 import type { BotAskRow } from "@shared/api/bots";
 import { openChat } from "@/features/session/lib/openChat";
+import { native } from "@/platform";
 import { call } from "@/platform/ws";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { useQuerySubscription } from "@/shared/hooks/useQuerySubscription";
@@ -21,10 +23,17 @@ function useBotsQuery() {
     queryFn: () => call(api.bots, {}),
     enabled,
     staleTime: Infinity,
-    // The exception to "the socket keeps it fresh": the backend pushes this read when a bot's
-    // chat changes its folder, but the person edits BOT.md in another app; coming back reads it.
-    refetchOnWindowFocus: "always",
+    refetchOnWindowFocus: false,
   });
+  const { refetch } = query;
+  // The exception to "the socket keeps it fresh": the backend pushes this read when a bot's chat
+  // changes its folder, but the person edits BOT.md in another app; coming back reads it. The
+  // desktop window stays visible meanwhile, so it is its focus that says so. One read for all.
+  useEffect(
+    () =>
+      enabled ? native.window.onFocus(() => void refetch({ cancelRefetch: false })) : undefined,
+    [enabled, refetch]
+  );
   return { enabled, query };
 }
 

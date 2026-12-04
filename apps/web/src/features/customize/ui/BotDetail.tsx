@@ -128,7 +128,9 @@ export function BotDetail({
               {!data ? (
                 <Placeholder />
               ) : !data.file ? (
-                <span className="text-text-muted text-xs">This folder has no BOT.md.</span>
+                <span className="text-text-muted text-xs">
+                  There is no BOT.md here that Deus can read.
+                </span>
               ) : (
                 // A bot's brief line by line, as its agent reads it; a skipped folder's whole file.
                 <FileBody file={data.file} brief={!!bot} />
@@ -192,7 +194,6 @@ export function BotDetail({
 
 /** A file's text as written, with a line when only its start is shown. */
 function FileBody({ file, brief }: { file: BotFile; brief?: boolean }) {
-  const shown = new TextEncoder().encode(file.text).length;
   return (
     <div className="flex flex-col gap-2">
       <pre
@@ -203,8 +204,10 @@ function FileBody({ file, brief }: { file: BotFile; brief?: boolean }) {
       >
         {brief ? briefOf(file.text) : file.text}
       </pre>
-      {shown < file.size && (
-        <span className="text-text-muted text-xs">Only its first {bytes(shown)} are shown.</span>
+      {file.cut && (
+        <span className="text-text-muted text-xs">
+          Only its start is shown: it is {bytes(file.size)} in all.
+        </span>
       )}
     </div>
   );
@@ -254,8 +257,11 @@ function Disclosure({
 function ChangeTitle({ change }: { change: BotChange }) {
   return (
     <>
-      <span className="shrink-0">{change.message}</span>
-      <span className="text-text-tertiary min-w-0 truncate text-xs">{change.files.join(", ")}</span>
+      {/* The files give way first; a long message ends in an ellipsis before the counts move. */}
+      <span className="min-w-0 truncate">{change.message}</span>
+      <span className="text-text-tertiary min-w-0 flex-1 truncate text-xs">
+        {change.files.join(", ")}
+      </span>
       <span className="shrink-0 font-mono text-xs">
         <span className="text-success">+{change.added}</span>{" "}
         <span className="text-destructive">−{change.removed}</span>

@@ -2060,7 +2060,7 @@ describe("the bots folder, as Customize reads it", () => {
     const made = bot("Reviewer", "Reviewer role.");
     expect(await read(botsApi.botDetail, { slug: "reviewer" })).toEqual({
       folder: folder("reviewer"),
-      file: { text: made, size: made.length },
+      file: { text: made, size: made.length, cut: false },
       notes: [],
       moreNotes: false,
       history: [],
@@ -2073,8 +2073,8 @@ describe("the bots folder, as Customize reads it", () => {
     await _commitsDone();
     const detail = await read(botsApi.botDetail, { slug: "reviewer" });
     expect(detail.notes).toEqual([
-      { path: "people/ada.md", text: "x".repeat(16 * 1024), size: 20_000 },
-      { path: "style.md", text: "Cents, not floats.\n", size: 19 },
+      { path: "people/ada.md", text: "x".repeat(16 * 1024), size: 20_000, cut: true },
+      { path: "style.md", text: "Cents, not floats.\n", size: 19, cut: false },
     ]);
     expect(
       detail.history.map(({ message, files, added, removed }) => [message, files, added, removed])
@@ -2098,9 +2098,9 @@ describe("the bots folder, as Customize reads it", () => {
     write("broken", "memory/.hidden", "Not a note.");
     fs.symlinkSync(folder("reviewer"), path.join(folder("broken"), "memory", "linked"));
     const detail = await read(botsApi.botDetail, { slug: "broken" });
-    expect(detail.file).toEqual({ text: "no frontmatter", size: 14 });
+    expect(detail.file).toEqual({ text: "no frontmatter", size: 14, cut: false });
     expect(detail.notes).toHaveLength(50);
-    expect(detail.notes[0]).toEqual({ path: "00.md", text: "0", size: 1 });
+    expect(detail.notes[0]).toEqual({ path: "00.md", text: "0", size: 1, cut: false });
     expect(detail.notes.map((note) => note.path)).not.toContain(".hidden");
     expect(detail.notes.some((note) => note.path.startsWith("linked"))).toBe(false);
     expect(detail.moreNotes).toBe(true);
@@ -2113,6 +2113,83 @@ describe("the bots folder, as Customize reads it", () => {
     await expect(
       read(botsApi.botChange, { slug: "reviewer", hash: "--output=x" })
     ).rejects.toThrow();
+  });
+
+  it("reads and commits only in a bot folder's own repository, never one around it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    // The data folder inside a checkout, as a dev .deus-dev is, and a bot whose .git is empty.
+    const outer = [
+      "-c",
+      "user.name=T",
+      "-c",
+      "user.email=t@x.invalid",
+      "-c",
+      "commit.gpgsign=false",
+    ];
+    await runGit(["init", "-q", "-b", "main"], { cwd: data.dir });
+    await runGit([...outer, "commit", "-q", "--allow-empty", "-m", "Outer"], { cwd: data.dir });
+    fs.mkdirSync(path.join(folder("reviewer"), ".git"));
+    expect((await read(botsApi.botDetail, { slug: "reviewer" })).history).toEqual([]);
+    botChatRow("s-reviewer", "reviewer");
+    commitWatch.released("s-reviewer", "t1", { ended: true, finished: true });
+    await _commitsDone();
+    expect(await runGit(["log", "--format=%s"], { cwd: data.dir })).toBe("Outer\n");
+    // Its first ask makes the repository its own, and history is read there.
+    await initRepository("reviewer", "Reviewer");
+    expect(await runGit(["log", "--format=%s"], { cwd: data.dir })).toBe("Outer\n");
+    const { history } = await read(botsApi.botDetail, { slug: "reviewer" });
+    expect(history.map((change) => change.message)).toEqual(["Reviewer created"]);
+    // A .git that is a link to another repository is never read, made or committed into.
+    const other = path.join(data.dir, "other");
+    fs.mkdirSync(other);
+    await runGit(["init", "-q", "-b", "main"], { cwd: other });
+    await runGit([...outer, "commit", "-q", "--allow-empty", "-m", "Other"], { cwd: other });
+    fs.symlinkSync(path.join(other, ".git"), path.join(folder("tester"), ".git"));
+    expect((await read(botsApi.botDetail, { slug: "tester" })).history).toEqual([]);
+    await initRepository("tester", "Tester");
+    botChatRow("s-tester", "tester");
+    commitWatch.released("s-tester", "t1", { ended: true, finished: true });
+    await _commitsDone();
+    expect(await runGit(["log", "--format=%s"], { cwd: other })).toBe("Other\n");
+  });
+
+  it("reads nothing a link leads to outside the bot's folder, and a linked bot folder whole", async () => {
+    const elsewhere = path.join(data.dir, "elsewhere");
+    fs.mkdirSync(path.join(elsewhere, "memory"), { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, "secret.md"), "Not the bot's.");
+    fs.writeFileSync(path.join(elsewhere, "BOT.md"), bot("Linked", "Kept elsewhere."));
+    fs.writeFileSync(path.join(elsewhere, "memory", "kept.md"), "Its own note.");
+    for (let i = 0; i <= 50; i++) fs.writeFileSync(path.join(elsewhere, `${i}.md`), "Not its.");
+    fs.symlinkSync(elsewhere, path.join(folder("tester"), "memory"));
+    expect(await read(botsApi.botDetail, { slug: "tester" })).toMatchObject({
+      notes: [],
+      moreNotes: false,
+    });
+    fs.rmSync(path.join(folder("docs"), "BOT.md"));
+    fs.symlinkSync(path.join(elsewhere, "secret.md"), path.join(folder("docs"), "BOT.md"));
+    expect((await read(botsApi.botDetail, { slug: "docs" })).file).toBeNull();
+    // A bot folder that is itself a link is the bot's: what is in it is read.
+    fs.symlinkSync(elsewhere, folder("linked"));
+    const linked = await read(botsApi.botDetail, { slug: "linked" });
+    expect(linked.file?.text).toBe(bot("Linked", "Kept elsewhere."));
+    expect(linked.notes.map((note) => note.path)).toEqual(["kept.md"]);
+    // A link to a file, or to nothing, is no folder at all.
+    fs.symlinkSync(path.join(elsewhere, "secret.md"), folder("filelink"));
+    fs.symlinkSync(path.join(data.dir, "nowhere"), folder("dangling"));
+    const { bots, skipped } = await read(botsApi.bots);
+    expect([...bots, ...skipped].map((each) => each.slug)).not.toContain("filelink");
+    expect([...bots, ...skipped].map((each) => each.slug)).not.toContain("dangling");
+  });
+
+  it("cuts a long note on a whole character", async () => {
+    write("reviewer", "memory/long.md", `${"x".repeat(16 * 1024 - 1)}é`);
+    const [note] = (await read(botsApi.botDetail, { slug: "reviewer" })).notes;
+    expect(note).toEqual({
+      path: "long.md",
+      text: "x".repeat(16 * 1024 - 1),
+      size: 16 * 1024 + 1,
+      cut: true,
+    });
   });
 });
 

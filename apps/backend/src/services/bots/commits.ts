@@ -26,6 +26,19 @@ const AS_DEUS = [
 const STALE_LOCK_MS = 60_000;
 
 /**
+ * Git in a bot's folder and its own repository only. Without these, git looks above a folder whose
+ * `.git` is not a repository and uses one around it: Deus's own checkout around a dev `.deus-dev`.
+ */
+export const inFolder = (cwd: string) => ["--git-dir", path.join(cwd, ".git"), "--work-tree", cwd];
+
+/**
+ * Whether a bot's folder keeps a repository of its own: a `.git` folder, never a link or a file
+ * naming another repository, whose index and refs a commit here would change.
+ */
+export const ownRepository = (cwd: string) =>
+  fs.lstatSync(path.join(cwd, ".git"), { throwIfNoEntry: false })?.isDirectory() === true;
+
+/**
  * The bot's folder as a git repository on `main`, with its notes, once: before its chat first runs,
  * so every change a chat makes is its own commit. In the bot's commit order. A failure is warned,
  * never thrown: what the bot's chat writes then has no commit of its own.
@@ -41,17 +54,20 @@ export function initRepository(slug: string, name: string) {
 async function makeRepository(slug: string, name: string) {
   const cwd = botFolder(slug);
   fs.mkdirSync(memoryFolder(slug), { recursive: true });
-  // A first commit cut short (git init done, add or commit failed) is finished, never skipped.
+  // A first commit cut short (git init cut short, or add or commit failed) is finished, never
+  // skipped: init again is safe.
   if (await born(cwd)) return;
+  if (fs.lstatSync(path.join(cwd, ".git"), { throwIfNoEntry: false }) && !ownRepository(cwd))
+    throw new Error("its .git names another repository");
   fs.writeFileSync(path.join(memoryFolder(slug), ".gitkeep"), "");
-  if (!fs.existsSync(path.join(cwd, ".git"))) await runGit(["init", "-b", "main"], { cwd });
+  await runGit(["init", "-b", "main"], { cwd });
   await commit(cwd, `${name} created`);
 }
 
 /** Whether the folder is a repository with its first commit. */
 const born = (cwd: string) =>
-  fs.existsSync(path.join(cwd, ".git"))
-    ? runGit(["rev-parse", "-q", "--verify", "HEAD"], { cwd }).then(
+  ownRepository(cwd)
+    ? runGit([...inFolder(cwd), "rev-parse", "-q", "--verify", "HEAD"], { cwd }).then(
         () => true,
         () => false
       )
@@ -66,9 +82,10 @@ async function commit(cwd: string, message: string) {
     console.warn(`[Bots] Removed a stale git lock in ${cwd}`);
     fs.rmSync(lock, { force: true });
   }
-  await runGit([...AS_DEUS, "add", "-A"], { cwd });
-  if (!(await runGit([...AS_DEUS, "status", "--porcelain"], { cwd })).trim()) return;
-  await runGit([...AS_DEUS, "commit", "-q", "-m", message], { cwd });
+  const git = [...AS_DEUS, ...inFolder(cwd)];
+  await runGit([...git, "add", "-A"], { cwd });
+  if (!(await runGit([...git, "status", "--porcelain"], { cwd })).trim()) return;
+  await runGit([...git, "commit", "-q", "-m", message], { cwd });
 }
 
 /** Commits run one at a time per bot, in the order the turns ended. */

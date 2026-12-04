@@ -18,10 +18,11 @@ export interface BotsFolder {
   skipped: SkippedBot[];
 }
 
-/** A file a bot keeps, as Customize shows it: its first 16 KB, and its whole size in bytes. */
+/** A file a bot keeps, as Customize shows it: its first 16 KB, its whole size in bytes, and whether that is less. */
 export interface BotFile {
   text: string;
   size: number;
+  cut: boolean;
 }
 
 /** One commit in a bot's folder: Deus's after a turn of its chats, or the bot's own. */

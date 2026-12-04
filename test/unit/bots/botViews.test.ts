@@ -1,7 +1,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api } from "@shared/api";
 import { call } from "@/platform/ws";
 import { useBots } from "@/features/bots/api";
@@ -17,8 +17,17 @@ import { AskBotToolRenderer } from "@/features/session/ui/tools/renderers/AskBot
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SessionProvider } from "@/features/session/context";
 
+const focus = vi.hoisted(() => new Set<() => void>());
 vi.mock("@/shared/hooks/useQuerySubscription", () => ({ useQuerySubscription: vi.fn() }));
 vi.mock("@/platform/ws", () => ({ call: vi.fn() }));
+// The window coming back, as the platform says it: a desktop window's focus, a tab's visibility.
+vi.mock("@/platform/native/window", async (original) => ({
+  ...(await original<typeof import("@/platform/native/window")>()),
+  onFocus: (listener: () => void) => {
+    focus.add(listener);
+    return () => focus.delete(listener);
+  },
+}));
 
 const client = new QueryClient();
 afterEach(() => client.clear());
@@ -47,13 +56,11 @@ it("reads the bots again when the window comes back: BOT.md is edited in another
     const reads = () => read.mock.calls.filter(([op]) => op === api.bots).length;
     const before = reads();
     await act(async () => {
-      focusManager.setFocused(false);
-      focusManager.setFocused(true);
+      for (const listener of focus) listener();
     });
     expect(reads()).toBe(before + 1);
   } finally {
     act(() => root.unmount());
-    focusManager.setFocused(undefined);
     vi.unstubAllGlobals();
   }
 });

@@ -139,6 +139,16 @@ function skip(entry: Entry, slug: string, why: string) {
   console.warn(`[Bots] Skipped ${slug}: ${why}.`);
 }
 
+/** A folder, or a link to one; a link to a file, to nothing or in a loop is not. */
+function isFolder(folder: string, entry: fs.Dirent) {
+  if (!entry.isSymbolicLink()) return entry.isDirectory();
+  try {
+    return fs.statSync(path.join(folder, entry.name)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The bots folder as it is now: every valid bot, by name, and every other folder in it with why it
  * is not one (no BOT.md, one that cannot be read or is not a bot, or a name a bot before it has).
@@ -152,9 +162,7 @@ export function readBots(): { bots: BotDefinition[]; skipped: SkippedBot[] } {
   try {
     slugs = fs
       .readdirSync(folder, { withFileTypes: true })
-      .filter(
-        (entry) => (entry.isDirectory() || entry.isSymbolicLink()) && !entry.name.startsWith(".")
-      )
+      .filter((entry) => !entry.name.startsWith(".") && isFolder(folder, entry))
       .map((entry) => entry.name)
       .sort();
   } catch {

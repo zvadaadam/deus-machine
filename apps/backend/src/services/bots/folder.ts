@@ -6,6 +6,7 @@ import { quoted } from "@zvada/agent-server/operator";
 import type { BotChange, BotDetail, BotFile } from "@shared/api/bots";
 import { runGit } from "@shared/lib/git-process";
 import { ConflictError, NotFoundError } from "../../lib/errors";
+import { inFolder, ownRepository } from "./commits";
 import { botFolder, botsEnabled, memoryFolder, readBots } from "./store";
 
 /** The most of a file shown, notes listed, entries of memory/ looked at, commits listed and patch shown. */
@@ -24,17 +25,30 @@ function folderOf(slug: string) {
   return botFolder(slug);
 }
 
-/** A file's first bytes and its size; null when it is not a file that can be read. */
-function readStart(file: string): BotFile | null {
+/** Whether a path, its links followed, is in the bot's own folder: nothing it links to elsewhere is read. */
+function inside(root: string, file: string) {
+  try {
+    const real = fs.realpathSync(file);
+    return real === root || real.startsWith(`${root}${path.sep}`);
+  } catch {
+    return false;
+  }
+}
+
+/** A file's first bytes and its size; null when it is not a file in the bot's folder that can be read. */
+function readStart(root: string, file: string): BotFile | null {
   try {
     // Never opened unless a file: a pipe would wait for a writer.
-    if (!fs.statSync(file).isFile()) return null;
+    if (!inside(root, file) || !fs.statSync(file).isFile()) return null;
     const fd = fs.openSync(file, "r");
     try {
       const { size } = fs.fstatSync(fd);
       const buffer = Buffer.alloc(Math.min(size, FILE_BYTES));
       const read = fs.readSync(fd, buffer, 0, buffer.length, 0);
-      return { text: buffer.toString("utf8", 0, read), size };
+      const cut = read < size;
+      // A cut never ends in half a character.
+      const text = new TextDecoder().decode(buffer.subarray(0, read), { stream: cut });
+      return { text, size, cut };
     } finally {
       fs.closeSync(fd);
     }
@@ -44,8 +58,10 @@ function readStart(file: string): BotFile | null {
 }
 
 /** The files in a bot's memory/, by path; hidden ones (its `.gitkeep`) and links passed over. */
-function readNotes(slug: string): Pick<BotDetail, "notes" | "moreNotes"> {
-  const root = memoryFolder(slug);
+function readNotes(root: string, slug: string): Pick<BotDetail, "notes" | "moreNotes"> {
+  const memory = memoryFolder(slug);
+  // A linked memory/ elsewhere is not walked at all.
+  if (!inside(root, memory)) return { notes: [], moreNotes: false };
   const files: string[] = [];
   const folders = [""];
   let looks = 0;
@@ -53,14 +69,15 @@ function readNotes(slug: string): Pick<BotDetail, "notes" | "moreNotes"> {
     const folder = folders.pop()!;
     let entries: fs.Dirent[] = [];
     try {
-      entries = fs.readdirSync(path.join(root, folder), { withFileTypes: true });
+      entries = fs.readdirSync(path.join(memory, folder), { withFileTypes: true });
     } catch {
       // No memory/ yet, or one that cannot be read: no notes there.
     }
     for (const entry of entries) {
       if (++looks > LOOKS) break;
       if (entry.name.startsWith(".")) continue;
-      const file = path.join(folder, entry.name);
+      // As git names it, whatever the system's separator.
+      const file = folder ? `${folder}/${entry.name}` : entry.name;
       if (entry.isDirectory()) folders.push(file);
       else if (entry.isFile()) files.push(file);
     }
@@ -68,7 +85,7 @@ function readNotes(slug: string): Pick<BotDetail, "notes" | "moreNotes"> {
   files.sort();
   return {
     notes: files.slice(0, NOTES).flatMap((file) => {
-      const read = readStart(path.join(root, file));
+      const read = readStart(root, path.join(memory, file));
       return read ? [{ path: file, ...read }] : [];
     }),
     moreNotes: files.length > NOTES || looks > LOOKS || folders.length > 0,
@@ -77,15 +94,18 @@ function readNotes(slug: string): Pick<BotDetail, "notes" | "moreNotes"> {
 
 /** The folder's own commits, newest first; none before its repository's first. */
 async function readHistory(folder: string): Promise<BotChange[]> {
-  // Only its own repository: in a checkout's .deus-dev, git would otherwise read Deus's.
-  if (!fs.existsSync(path.join(folder, ".git"))) return [];
+  if (!ownRepository(folder)) return [];
+  // Never through a diff program or text filter the folder's own git config names.
   const log = await runGit(
     [
+      ...inFolder(folder),
       "-c",
       "core.quotePath=false",
       "log",
       `-${COMMITS}`,
       "--no-renames",
+      "--no-ext-diff",
+      "--no-textconv",
       "--numstat",
       "--format=%x1e%H%x1f%at%x1f%s",
     ],
@@ -124,10 +144,12 @@ async function readHistory(folder: string): Promise<BotChange[]> {
 /** One folder in the bots folder: its BOT.md, notes and history. */
 export async function botDetail(slug: string): Promise<BotDetail> {
   const folder = folderOf(slug);
+  // The folder may be a link to a bot kept elsewhere; what is in it may not lead out of it.
+  const root = fs.realpathSync(folder);
   return {
     folder,
-    file: readStart(path.join(folder, "BOT.md")),
-    ...readNotes(slug),
+    file: readStart(root, path.join(folder, "BOT.md")),
+    ...readNotes(root, slug),
     history: await readHistory(folder),
   };
 }
@@ -135,10 +157,10 @@ export async function botDetail(slug: string): Promise<BotDetail> {
 /** What one commit in a bot's folder changed, as git shows it, up to 1 MB. */
 export async function botChange(slug: string, hash: string) {
   const folder = folderOf(slug);
-  if (!fs.existsSync(path.join(folder, ".git"))) throw new NotFoundError("It has no history yet.");
-  // Never through a diff program or filter the folder's own git config names.
+  if (!ownRepository(folder)) throw new NotFoundError("It has no history yet.");
   const patch = await runGit(
     [
+      ...inFolder(folder),
       "show",
       "--format=",
       "--no-color",
