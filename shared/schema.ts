@@ -5,9 +5,9 @@
  * All statements are idempotent (IF NOT EXISTS).
  *
  * Tables: repositories, workspaces, sessions, messages, turns, parts, compactions,
- *         boards, board_messages, board_attachments, board_message_reactions, paired_devices, assistants, automations, automation_runs,
+ *         bot_asks, boards, board_messages, board_attachments, board_message_reactions, paired_devices, assistants, automations, automation_runs,
  *         extension_installations, integration_connections
- * Indexes: 23
+ * Indexes: 25
  * Triggers: 11 (2 valid project rows, 4 auto-update updated_at, 2 denormalized message_count + auto-seq, 1 chat number, 2 turn end order)
  *
  * The agent-facing tables (messages, turns, parts, compactions) store the
@@ -49,6 +49,7 @@ export const ADDITIVE_COLUMNS: Record<string, Record<string, string>> = {
     started_by: "TEXT",
     chat: "INTEGER",
     agent_messages: "INTEGER",
+    bot_id: "TEXT",
   },
   turns: { cancelled_by: "TEXT", end_seq: "INTEGER", requested_turn_id: "TEXT" },
   messages: { origin: "TEXT", steer_id: "TEXT" },
@@ -140,7 +141,23 @@ export const SCHEMA_SQL = `
     started_by TEXT,
     -- Its number in its workspace, from 1, in the order chats were made; never reused (trigger).
     chat INTEGER,
+    -- The bot whose chat this is (its folder's slug); NULL for an ordinary chat.
+    bot_id TEXT,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  -- A chat's turn asked a bot: the bot's turn that answers, and the asking chat's turn that
+  -- carried the answers to its agent. A turn asks a bot once.
+  CREATE TABLE IF NOT EXISTS bot_asks (
+    bot_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    bot_turn_id TEXT NOT NULL,
+    asker_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    asker_turn_id TEXT NOT NULL,
+    answers_turn_id TEXT,
+    -- Why an ask that never ran ended: written by whoever removes its queued send.
+    skipped TEXT CHECK (skipped IN ('stopped', 'limited', 'failed')),
+    PRIMARY KEY (bot_session_id, bot_turn_id),
+    UNIQUE (asker_session_id, asker_turn_id, bot_session_id)
   );
 
   -- A board belongs to its workspace. Its UUID7 carries its creation time.
@@ -421,6 +438,9 @@ export const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_workspaces_state ON workspaces(state);
   CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id ON sessions(workspace_id);
   CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
+  -- One open chat per bot per workspace.
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_bot ON sessions(bot_id, workspace_id) WHERE bot_id IS NOT NULL AND is_hidden = 0;
+  CREATE INDEX IF NOT EXISTS idx_bot_asks_pending ON bot_asks(bot_session_id) WHERE answers_turn_id IS NULL;
   CREATE INDEX IF NOT EXISTS idx_messages_seq ON messages(session_id, seq DESC);
   CREATE INDEX IF NOT EXISTS idx_messages_sent_at ON messages(session_id, sent_at);
   CREATE INDEX IF NOT EXISTS idx_messages_session_role ON messages(session_id, role, id DESC);

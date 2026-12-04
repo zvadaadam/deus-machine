@@ -5,9 +5,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { useChatTabs } from "@/app/layouts/useChatTabs";
 import {
+  arrivedTab,
   arrivedWhileAway,
   createPendingTab,
   reconcileLive,
+  resolveWorkspaceSequences,
   sessionToTab,
 } from "@/app/layouts/chatTabsSync";
 import type { Session } from "@/features/session/types";
@@ -91,6 +93,28 @@ describe("tabs that follow the live chat list (H9, H21)", () => {
     const draft = sessionToTab(chat("draft", 0), 1);
     expect(chatTabLabel(draft)).toBe("New chat");
     expect(chatTabLabel({ ...draft, title: "  Review  " })).toBe("Review");
+  });
+
+  it("gives a bot's chat no number: it is titled with the bot's name", () => {
+    const bot = (id: string, message_count = 1): Session => ({
+      ...chat(id, message_count),
+      bot_id: "reviewer",
+      title: "Reviewer",
+    });
+    expect(resolveWorkspaceSequences([chat("a"), bot("r"), bot("t"), chat("b")], [])).toEqual({
+      a: { harness: "claude-code", sequence: 1 },
+      b: { harness: "claude-code", sequence: 2 },
+    });
+    expect(arrivedTab([], bot("r"))).toMatchObject({ botId: "reviewer", hasStarted: true });
+    expect(arrivedTab([], bot("r")).sequence).toBeUndefined();
+    const started = reconcileLive(
+      { tabs: [sessionToTab(bot("r", 0), 1)], closed: [] },
+      [bot("r")],
+      new Set(["r"])
+    ).tabs[0]!;
+    expect(started).toMatchObject({ hasStarted: true, botId: "reviewer" });
+    expect(started.sequence).toBeUndefined();
+    expect(chatTabLabel({ ...started, title: "Reviewer" })).toBe("Reviewer");
   });
 
   it("uses the numbered label for a legacy title containing only spaces", () => {

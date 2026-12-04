@@ -5,9 +5,11 @@ import {
   groupIntoTurns,
   type AgentActivity,
 } from "@zvada/agent-server/protocol/selectors";
+import { isBotAnswers } from "@shared/bot-messages";
 import type { ConversationState } from "@shared/protocol-types";
 import { cn } from "@/shared/lib/utils";
 import { conversationView } from "./conversationView";
+import { readUserMessageContent } from "./userMessageContent";
 import type { Compaction, Message, SessionTurn } from "../types";
 import type { CloudEnvEntry } from "../store/cloudEnvStore";
 import type { WorkspaceStart } from "@/features/workspace/lib/startState";
@@ -55,7 +57,18 @@ export type StartMarker = {
   start: WorkspaceStart;
 };
 
-export type ChatTimelineItem = Turn | CompactionMarker | CloudEnvMarker | StartMarker;
+/** Deus's message with the answers of the bots this chat asked: one quiet line, not a bubble. */
+export type BotAnswersMarker = {
+  type: "botAnswers";
+  message: Message;
+};
+
+export type ChatTimelineItem =
+  | Turn
+  | CompactionMarker
+  | CloudEnvMarker
+  | StartMarker
+  | BotAnswersMarker;
 
 /** Everything the chat needs to render one session's transcript. */
 export interface ChatTimeline {
@@ -100,6 +113,14 @@ export function buildChatTimeline(
     const asked = items[0]?.type === "user" ? 1 : 0;
     items.splice(asked, 0, { type: "start", start });
   }
+  // Another chat's message that is Deus's answers text is the bots' answers line.
+  for (const [i, item] of items.entries())
+    if (
+      item.type === "user" &&
+      item.message.origin?.kind === "session" &&
+      isBotAnswers(readUserMessageContent(item.message).texts.join("\n"))
+    )
+      items[i] = { type: "botAnswers", message: item.message };
 
   const last = grouped.at(-1);
   // Show the trailing progress slot when there is no assistant row at the end, or when
@@ -271,6 +292,8 @@ function turnSpacingClasses(
   nextTurn: ChatTimelineItem | null,
   isFirst: boolean
 ): string {
+  // A bots' answers line reads as the next row of the turn above it, close to the reply below.
+  if (turn.type === "botAnswers") return cn(isFirst ? "pt-1" : "pt-0", TIGHT_PADDING_CLASS);
   const isUser = turn.type === "user";
 
   const topClass = (() => {
@@ -416,7 +439,7 @@ function itemEndTime(item: ChatTimelineItem): number {
   if (item.type === "compaction" || item.type === "cloudEnv" || item.type === "start")
     return Number.NaN;
   let endedAt = item.type === "assistant" ? (item.record?.endedAt ?? Number.NaN) : Number.NaN;
-  for (const message of item.type === "user" ? [item.message] : item.messages) {
+  for (const message of item.type === "assistant" ? item.messages : [item.message]) {
     const sentAt = message.sent_at ? Date.parse(message.sent_at) : Number.NaN;
     if (Number.isFinite(sentAt))
       endedAt = Number.isFinite(endedAt) ? Math.max(endedAt, sentAt) : sentAt;

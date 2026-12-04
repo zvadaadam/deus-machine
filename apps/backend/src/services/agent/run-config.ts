@@ -94,6 +94,10 @@ export interface DeusTurnOptions {
   agentDeviceSession?: string;
   /** Who sent the message when not the person: set by the operator's host only, never a client. */
   origin?: Origin;
+  /** Folders beside `cwd` the agent may also edit (a bot's own folder, in its chats). */
+  additionalDirectories?: string[];
+  /** A bot's chat: it renames nothing, so it is not told to. */
+  botChat?: boolean;
 }
 
 /** Assemble the wire params for one turn (ids are minted by the caller). */
@@ -126,7 +130,8 @@ export function buildTurnStartParams(
           options.setup,
           {
             workspaceHasTitle: options.workspaceHasTitle,
-            canRename: permissionMode !== "plan",
+            canRename: !options.botChat && permissionMode !== "plan",
+            additionalDirectories: options.additionalDirectories,
           },
           agentHarness
         ) + (options.toolInstructions ? "\n" + options.toolInstructions : ""),
@@ -136,6 +141,9 @@ export function buildTurnStartParams(
       // `elicitation.requested`), Claude's and Codex's alike.
       elicitation: true,
       resumeSessionId: options.resume,
+      ...(options.additionalDirectories?.length
+        ? { additionalDirectories: options.additionalDirectories }
+        : {}),
       ...(options.mcpServers && Object.keys(options.mcpServers).length
         ? { mcpServers: options.mcpServers }
         : {}),

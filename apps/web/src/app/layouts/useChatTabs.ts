@@ -269,7 +269,7 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
   const requested = useOpenChatStore((state) => state.requested[workspaceId]);
   const tabs = useMemo(() => {
     const named = mainTabs.map((tab) => {
-      const title = isSessionChatTab(tab) && sessionMap.get(tab.sessionId)?.title;
+      const title = isSessionChatTab(tab) ? sessionMap.get(tab.sessionId)?.title : undefined;
       return title ? { ...tab, title } : tab;
     });
     return shallow(named, mainTabs) ? mainTabs : named;
@@ -465,7 +465,7 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
   const handleTabRestore = useCallback(
     (closedTab: ClosedSessionTab) => {
       const newId = `tab-${closedTab.sessionId}`;
-      const { sequence, agentHarness } = closedTab;
+      const { sequence, agentHarness, botId } = closedTab;
 
       const restoredTab: SessionChatTab = {
         kind: "session",
@@ -475,13 +475,15 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
         agentHarness,
         hasStarted: closedTab.hasStarted,
         initialModel: closedTab.initialModel,
+        ...(botId && { botId }),
       };
+      const numbered = restoredTab.hasStarted && !botId;
 
       const preferred =
         sequencesRef.current[closedTab.sessionId]?.harness === agentHarness
           ? sequencesRef.current[closedTab.sessionId].sequence
           : (sequence ?? 1);
-      const resolvedSequence = restoredTab.hasStarted
+      const resolvedSequence = numbered
         ? nextChatSequence(
             mainTabsRef.current,
             agentHarness,
@@ -490,7 +492,7 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
             closedTab.sessionId
           )
         : undefined;
-      if (restoredTab.hasStarted && resolvedSequence !== undefined) {
+      if (resolvedSequence !== undefined) {
         commitSequences({
           ...sequencesRef.current,
           [closedTab.sessionId]: { harness: agentHarness, sequence: resolvedSequence },
@@ -504,7 +506,7 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
         }
         return [
           ...prev,
-          restoredTab.hasStarted
+          numbered
             ? {
                 ...restoredTab,
                 sequence: nextChatSequence(
@@ -552,7 +554,7 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
     (tabId: string) => {
       const currentTab = mainTabsRef.current.find((tab) => tab.id === tabId);
       let assignedSequence: number | undefined;
-      if (currentTab && !currentTab.hasStarted && isSessionChatTab(currentTab)) {
+      if (isSessionChatTab(currentTab) && !currentTab.hasStarted && !currentTab.botId) {
         assignedSequence = nextChatSequence(
           mainTabsRef.current,
           currentTab.agentHarness,
@@ -576,9 +578,10 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
         if (tab.hasStarted) return prevTabs;
 
         const sessionId = isSessionChatTab(tab) ? tab.sessionId : undefined;
-        const sequence =
-          assignedSequence ??
-          nextChatSequence(prevTabs, tab.agentHarness, 1, sequencesRef.current, sessionId);
+        const sequence = tab.botId
+          ? undefined
+          : (assignedSequence ??
+            nextChatSequence(prevTabs, tab.agentHarness, 1, sequencesRef.current, sessionId));
         const updatedTabs = [...prevTabs];
         updatedTabs[tabIndex] = {
           ...tab,
@@ -626,7 +629,7 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
           (!chatHasStarted(session) ||
             (closed.hasStarted && closed.agentHarness === session.agent_harness))
             ? { ...closed, ...(assigned !== undefined ? { sequence: assigned } : {}) }
-            : { ...sessionToTab(session, assigned ?? 1), closedAt: 0 };
+            : { ...sessionToTab(session, assigned ?? 1), closedAt: closed?.closedAt ?? 0 };
         return { ...tab, title: session.title };
       });
   }, [workspaceSessions, openIds, tabSequences, mainTabs, openSessionIds, closedTabs]);
@@ -638,9 +641,9 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
       const isModKey = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
 
-      // Cmd+Shift+T — restore last closed tab (check before Cmd+T)
+      // Cmd+Shift+T — restore last closed tab (check before Cmd+T); a bot's chat only if closed here
       if (isModKey && e.shiftKey && key === "t") {
-        const latestClosedTab = restorableClosedTabs[0];
+        const latestClosedTab = restorableClosedTabs.find((tab) => tab.closedAt || !tab.botId);
         if (!latestClosedTab) return;
         e.preventDefault();
         handleTabRestore(latestClosedTab);

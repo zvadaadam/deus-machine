@@ -11,6 +11,10 @@
  * - Setup failed/completed                                 → Basso/Glass sound
  * - Workspace didn't start                                 → Basso sound
  *
+ * A bot's chat answering an ask (`asked`) marks nothing unread and sends neither the
+ * finished nor the error notification: the chat that asked reports how it ended. Its
+ * questions and plans notify as any chat's.
+ *
  * A workspace that fails to start is the one event that also toasts in the
  * foreground: its failure is shown where its chat would be, which nobody is
  * looking at once they have moved on to another workspace. One that starts
@@ -130,13 +134,15 @@ export function useGlobalSessionNotifications() {
     }
 
     function sessionStatusChanged(ws: Workspace, repoName: string, chat: WorkspaceChat) {
-      const { id: sessionId, status, error_category: errorCategory } = chat;
+      const { id: sessionId, status, error_category: errorCategory, asked } = chat;
       const prevStatus = previous.get(sessionId);
 
       if (!prevStatus || prevStatus === status) return;
 
+      // A bot's chat answering an ask: the asking chat reports how it ended.
       if (
         (prevStatus === "working" || status === "error") &&
+        !asked &&
         !checkIsViewingSession(ws, sessionId)
       ) {
         unreadActions.markUnread(sessionId);
@@ -145,7 +151,7 @@ export function useGlobalSessionNotifications() {
       // working → idle = agent finished
       if (prevStatus === "working" && status === "idle") {
         track("ai_turn_completed", { session_id: sessionId });
-        if (canNotify && !isWindowFocused()) {
+        if (canNotify && !asked && !isWindowFocused()) {
           queueFinished({
             workspaceId: ws.id,
             sessionId,
@@ -183,7 +189,7 @@ export function useGlobalSessionNotifications() {
           error_category: category,
         });
 
-        if (canNotify && !isWindowFocused()) {
+        if (canNotify && !asked && !isWindowFocused()) {
           const title = match(category)
             .with("auth", () => "Authentication Error")
             .with("usage_limit", () => "Usage limit reached")

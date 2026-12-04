@@ -34,7 +34,14 @@ export const queryKeys = {
     messages: (id: string) => ["sessions", "messages", id] as const,
     queued: (id: string) => ["sessions", "queued", id] as const,
     byWorkspace: (workspaceId: string) => ["sessions", "by-workspace", workspaceId] as const,
+    chatBots: (id: string) => ["sessions", "chat-bots", id] as const,
   },
+
+  // Bots (Experimental)
+  bots: ["bots"] as const,
+  /** One bot folder as the bots read stood when it arrived: a new arrival reads it again. */
+  botDetail: (slug: string, arrived: number) => ["bot-detail", slug, arrived] as const,
+  botChange: (slug: string, hash: string) => ["bot-change", slug, hash] as const,
 
   // Repositories
   repos: {

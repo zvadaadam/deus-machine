@@ -14,13 +14,12 @@ import {
   type ViewTurn,
 } from "@zvada/agent-server/operator";
 import type { Origin } from "@zvada/agent-server/protocol";
-import { readPermissionMode } from "@shared/protocol";
-import { uuidv7 } from "@shared/lib/uuid";
 import { getSessionRaw } from "../../db";
 import { getDatabase } from "../../lib/database";
 import { holdingTurn, type Released, type TurnWatch } from "../agent/chat-turn";
 import { enqueueMessage, limitHoldOf } from "../agent/queue";
-import { continuedPermissionMode, continuedSettings } from "../agent/turn-settings";
+import { agentDelivery, type NextAgentMessage } from "../agent/agent-delivery";
+import { closingWords, clip } from "../assistants/closing-words";
 import { onInvalidate } from "../query-engine";
 import { limitNote } from "../assistants/host";
 import { operatorHost } from "../assistants/operator";
@@ -29,10 +28,8 @@ import { coordinatorState } from "./coordinator";
 type News = { turnId: string; asked: boolean } & Omit<Released, "ended">;
 /** By coordinator chat, then by worker chat. */
 const held = new Map<string, Map<string, News>>();
-const scheduled = new Set<string>();
-const flushing = new Set<string>();
-const again = new Set<string>();
-const WORDS_LIMIT = 800;
+const delivery = agentDelivery("CoordinatorWake", flush);
+const schedule = delivery.schedule;
 
 const open = (coordinator: string) => coordinatorState(coordinator) === "ready";
 
@@ -92,41 +89,13 @@ export const turnWatch: TurnWatch = {
   },
 };
 
-function schedule(coordinator: string) {
-  if (scheduled.has(coordinator)) return;
-  scheduled.add(coordinator);
-  // After the event that released the turn: the queue settles that end, and decides a limit's hold, first.
-  setImmediate(() => {
-    scheduled.delete(coordinator);
-    // One flush at a time: a release during one only runs it again after, when its message holds the chat.
-    if (flushing.has(coordinator)) return void again.add(coordinator);
-    flushing.add(coordinator);
-    flush(coordinator)
-      .catch((error) => console.warn("[CoordinatorWake] Kept for the next release:", error))
-      .finally(() => {
-        flushing.delete(coordinator);
-        if (again.delete(coordinator)) schedule(coordinator);
-      });
-  });
-}
-
-async function flush(coordinator: string) {
+async function flush(coordinator: string, next: () => NextAgentMessage) {
   const news = held.get(coordinator);
   if (!news) return;
   if (!open(coordinator)) return void held.delete(coordinator);
   if (holdingTurn(coordinator)) return;
-  const turnId = uuidv7();
-  const permissionMode = continuedPermissionMode(coordinator);
-  const settings = continuedSettings(coordinator);
   // The read is the coordinator chat's own, made for the turn it is about to take.
-  const caller: SessionCaller = {
-    kind: "session",
-    sessionId: coordinator,
-    turnId,
-    harness: settings.agentHarness,
-    // These reads only read: with no recorded mode, the least that can.
-    permissionMode: readPermissionMode(permissionMode) ?? "plan",
-  };
+  const { turnId, permissionMode, settings, caller } = next();
   const carried = [...news];
   const lines = await describe(caller, carried);
   const done = () => {
@@ -258,26 +227,6 @@ function startedBy(turn: ViewTurn, coordinator: string, refs: Refs) {
     : sender(origin, refs);
 }
 
-/**
- * The turn's last top-level reply since its last user message: the words a wait
- * returns as "agent said". A copy of the package's private `lastReply`
- * (`@zvada/agent-server/src/operator/render.ts`), over the same reader's page.
- */
-function closingWords(messages: readonly ViewMessage[]) {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i];
-    if (message?.role !== "assistant") break;
-    if (message.nested) continue;
-    const text = message.parts
-      .flatMap((part) => (part.type === "text" && "text" in part && part.text ? [part.text] : []))
-      .join("\n\n");
-    if (text.trim()) return text.trim();
-  }
-}
-
-const clip = (text: string) =>
-  text.length > WORDS_LIMIT ? text.slice(0, WORDS_LIMIT - 1) + "…" : text;
-
 /** Tests only. */
 export function _heldNews(coordinator: string) {
   return [...(held.get(coordinator)?.keys() ?? [])];
@@ -286,7 +235,5 @@ export function _resetWake() {
   held.clear();
   unwatch?.();
   unwatch = undefined;
-  scheduled.clear();
-  flushing.clear();
-  again.clear();
+  delivery.reset();
 }

@@ -1,4 +1,10 @@
-import { useRef, type KeyboardEvent, type RefCallback, type SyntheticEvent } from "react";
+import {
+  createElement,
+  useRef,
+  type KeyboardEvent,
+  type RefCallback,
+  type SyntheticEvent,
+} from "react";
 import { Link, MessageSquare, Pencil, X } from "lucide-react";
 import { getAgentLogo } from "@/assets/agents";
 import { ContextMenu, ContextMenuItem } from "@/components/ui/context-menu";
@@ -7,6 +13,8 @@ import { copyWorkspaceLink } from "@/features/workspace/lib/workspaceAddress";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { cn } from "@/shared/lib/utils";
 import { CircularPixelGrid } from "../CircularPixelGrid";
+import { useBots } from "@/features/bots/api";
+import { BotTile } from "@/features/bots/BotTile";
 import { chatTabLabel, getChatTabSessionId, type ChatTab } from "./types";
 
 const AGENT_ICON_SIZE = "h-3.5 w-3.5";
@@ -30,6 +38,14 @@ interface SessionTabProps {
   tabRef?: RefCallback<HTMLButtonElement>;
 }
 
+/** A chat's own icon, on its tab and in Reopen: its bot's tile, or its agent's logo. */
+export function ChatTabIcon({ tab }: { tab: Pick<ChatTab, "agentHarness" | "botId"> }) {
+  const botMark = useBots().find((bot) => bot.slug === tab.botId)?.mark;
+  if (botMark) return <BotTile mark={botMark} className={AGENT_ICON_SIZE} />;
+  const logo = getAgentLogo(tab.agentHarness);
+  return logo ? createElement(logo, { className: cn(AGENT_ICON_SIZE, "shrink-0") }) : null;
+}
+
 function renderStatusIcon(tab: ChatTab, isWorking: boolean, isUnread: boolean) {
   if (isWorking) {
     return <CircularPixelGrid variant="generating" size={14} resolution={8} />;
@@ -39,9 +55,7 @@ function renderStatusIcon(tab: ChatTab, isWorking: boolean, isUnread: boolean) {
     return <span className="bg-accent-gold h-2 w-2 rounded-full" />;
   }
 
-  const LogoComponent = getAgentLogo(tab.agentHarness);
-  if (!LogoComponent) return null;
-  return <LogoComponent className={cn(AGENT_ICON_SIZE, "shrink-0")} />;
+  return <ChatTabIcon tab={tab} />;
 }
 
 export function SessionTab({

@@ -40,3 +40,14 @@ export function initialsFrom(name?: string | null, email?: string | null): strin
   if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
   return source.slice(0, 2).toUpperCase();
 }
+
+/** A reset time as a person reads it: the hour today, else the day and the hour. */
+export function limitTime(timestamp: number): string {
+  const date = new Date(timestamp);
+  return date.toLocaleString(undefined, {
+    ...(date.toDateString() !== new Date().toDateString() && { day: "numeric", month: "short" }),
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+}

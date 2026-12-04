@@ -30,6 +30,7 @@ import type {
   Part,
   UnknownPart,
 } from "@zvada/agent-server/protocol";
+import type { ErrorCategory } from "@shared/protocol-types";
 import { getTurn, saveTurn } from "../../db/turns";
 import { setInitialTitles } from "../../db/queries";
 import { isUnknownPart } from "@shared/protocol-types";
@@ -429,6 +430,9 @@ export function persistSessionUsage(
   }
 }
 
+/** The engine's category for a turn a restart cut off, which Deus writes itself: it opens the engine with no journal. */
+export const RESTART_CUT = "server_restart" satisfies ErrorCategory;
+
 /**
  * Settle the local chats a previous process left mid-turn. Called once, as the
  * engine starts.
@@ -477,7 +481,10 @@ export function settleInterruptedSessions(): WriteResult<string[]> {
        WHERE ended_at IS NULL AND session_id IN (SELECT s.id FROM sessions s JOIN workspaces w ON w.id = s.workspace_id WHERE w.kind != 'cloud')`
     ).run(
       Date.now(),
-      JSON.stringify({ stopReason: "error", error: { message: "Deus quit mid-turn." } })
+      JSON.stringify({
+        stopReason: "error",
+        error: { category: RESTART_CUT, message: "Deus quit mid-turn." },
+      })
     );
     return { ok: true, value: ids };
   } catch (error) {

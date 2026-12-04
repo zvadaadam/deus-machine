@@ -22,6 +22,11 @@ export interface WorkspaceChat {
   status: SessionStatus;
   error_category: string | null;
   last_user_message_at: string | null;
+  /**
+   * A bot's chat whose latest turn was sent by another chat (an ask): that chat reports how it
+   * ended, so this chat's end marks and notifies nothing.
+   */
+  asked?: true;
 }
 
 /**

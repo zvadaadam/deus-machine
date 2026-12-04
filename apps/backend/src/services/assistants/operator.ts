@@ -31,8 +31,10 @@ import {
   type ExternalCaller,
   type McpHandler,
   type Operator,
+  type SessionCaller,
 } from "@zvada/agent-server/operator";
 import type { HostToolSource } from "@zvada/agent-server/core";
+import type { DeusTool } from "@shared/host-tool";
 import { updateSessionTitle } from "@shared/api/sessions";
 import * as workspaces from "@shared/api/workspaces";
 import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
@@ -49,6 +51,7 @@ import { FEEDBACK_CATEGORIES, FeedbackNotSent, sendFeedback } from "./feedback";
 import {
   createDeusHost,
   formatFileChange,
+  mayReachBotChat,
   mayTouch,
   queueView,
   refusing,
@@ -98,6 +101,7 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
             "give exactly one of session or workspace"
           );
         const entry = await operator().find(caller, ref);
+        if (session) mayReachBotChat(caller, entry.id);
         const write = workspace
           ? host.act(caller, workspaces.updateWorkspaceTitle, {
               workspaceId: entry.workspace.id,
@@ -428,11 +432,20 @@ export function answerMcp(message: unknown, caller: Caller): Promise<unknown> {
   return handler(message, caller);
 }
 
-export function operatorTools(additional?: HostToolSource): HostToolSource {
-  return operatorSessionTools(theOperator(), {
+/**
+ * A chat's own tools: the operator's beside `additional`. A bot's chat only reads (`mayWrite`
+ * refuses its writes), so it gets the tools that read, and send_feedback, which changes nothing
+ * here, and none of the guidance on operating chats.
+ */
+export function operatorTools(additional?: HostToolSource, botChat = false): HostToolSource {
+  const source = operatorSessionTools(theOperator(), {
     name: DEUS_TOOLS_SERVER,
     with: additional,
+    ...(botChat && { instructions: "" }),
   });
+  if (!botChat) return source;
+  const tools = source.tools.filter((t) => t.annotations?.readOnly || t.name === "send_feedback");
+  return { ...source, tools };
 }
 
 /** Tests only: build the tools and the MCP handler again (over a new host). */
@@ -440,4 +453,24 @@ export function _resetOperator(): void {
   operator = null;
   deusHost = null;
   handler = null;
+}
+
+/**
+ * One call of a host source's own tool (boards, bots): an unknown name is refused, and
+ * arguments the tool's schema rejects become the given sentence.
+ */
+export function runTool(
+  tools: readonly DeusTool<[SessionCaller]>[],
+  name: string,
+  args: Record<string, unknown>,
+  from: SessionCaller,
+  wrongArguments: (error: z.ZodError) => string
+) {
+  const selected = tools.find((each) => each.name === name);
+  if (!selected) throw refuse.unsupported("Unknown tool.");
+  return selected.run(args, from).catch((error: unknown) => {
+    if (error instanceof z.ZodError)
+      throw new OperatorError("invalid_input", wrongArguments(error));
+    throw error;
+  });
 }

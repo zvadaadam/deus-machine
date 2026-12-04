@@ -113,21 +113,39 @@ it.each([
   }
 );
 
-it("shows the chat title and the unnamed chat's numbered fallback in Reopen", () => {
+it("shows the chat title, the unnamed chat's numbered fallback and a bot's tile in Reopen", () => {
   const closed = { agentHarness: "codex-app-server", hasStarted: true, closedAt: 1 };
+  const client = new QueryClient();
+  client.setQueryData(queryKeys.settings.all, { bots: true });
+  client.setQueryData(queryKeys.bots, {
+    folder: "/bots",
+    bots: [
+      { slug: "reviewer", name: "Reviewer", role: "", mark: "eye:green", harness: "claude-code" },
+    ],
+    skipped: [],
+  });
   const html = renderToStaticMarkup(
     createElement(
-      TooltipProvider,
-      null,
-      createElement(ClosedSessionsPopover, {
-        closedTabs: [
-          { ...closed, id: "a", sessionId: "a", title: "Review", sequence: 1 },
-          { ...closed, id: "b", sessionId: "b", sequence: 2 },
-        ],
-        onTabRestore: vi.fn(),
-      })
+      QueryClientProvider,
+      { client },
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(ClosedSessionsPopover, {
+          closedTabs: [
+            { ...closed, id: "a", sessionId: "a", title: "Review", sequence: 1 },
+            { ...closed, id: "b", sessionId: "b", sequence: 2 },
+            { ...closed, id: "r", sessionId: "r", title: "Reviewer", botId: "reviewer" },
+          ],
+          onTabRestore: vi.fn(),
+        })
+      )
     )
   );
   expect(html).toContain(">Review</span>");
   expect(html).toContain(">Codex #2</span>");
+  // Agent logos are mocked away here: the one picture is the bot's tile.
+  expect(html.match(/rounded-\[25%\]/g) ?? []).toHaveLength(1);
+  expect(html).toContain(">Reviewer</span>");
+  client.clear();
 });

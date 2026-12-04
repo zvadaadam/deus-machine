@@ -1,11 +1,13 @@
 /**
  * CustomizePage — Apps, Recommended Plugins and Skills (design boards 48a
- * and 48f).
+ * and 48f), and Bots while that experiment is on.
  *
  * Three views over one install system. Apps connect a service or local tool
  * (Connect → sign in or paste a key); plugins install a curated bundle of
  * apps and skills (Install → connect its apps when they are needed); skills
- * add a workflow Claude and Codex can follow in any project.
+ * add a workflow Claude and Codex can follow in any project. Bots are folders
+ * the person keeps; their view only reads them, and says why a folder is not
+ * one.
  *
  * Opening an item replaces the catalog with its page (48b–48e) instead of a
  * dialog; the catalog stays mounted underneath, so going back keeps the
@@ -34,6 +36,13 @@ import {
   type PluginView,
   type SkillView,
 } from "@shared/integrations/types";
+import type { BotsFolder } from "@shared/api/bots";
+import { botAgentLabel, DEFAULT_MARK } from "@shared/bots";
+import { CATALOG_MODEL_LISTS } from "@shared/models";
+import { useBotsFolder } from "@/features/bots/api";
+import { BotTile } from "@/features/bots/BotTile";
+import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
+import { abbreviatePath } from "@/shared/lib/formatters";
 import { useIntegrations, useInstall, useLocalSkills } from "../api/integrations.queries";
 import { appStatus, pluginStatus, skillStatus, TONE_CLASS, type StatusLabel } from "../lib/status";
 import { useConnectFlow } from "../lib/useConnectFlow";
@@ -41,16 +50,18 @@ import { ItemIcon, PluginIcon } from "./ItemIcon";
 import { AppDetail } from "./AppDetail";
 import { PluginDetail } from "./PluginDetail";
 import { SkillDetail } from "./SkillDetail";
+import { BotDetail } from "./BotDetail";
 import { AddCustomDialog, type AddCustomMode } from "./AddCustomDialog";
 import type { Crumb } from "./DetailPage";
 
-type Tab = "apps" | "plugins" | "skills";
-type Selection = { kind: "app" | "plugin" | "skill"; id: string } | null;
+type Tab = "apps" | "plugins" | "skills" | "bots";
+type Selection = { kind: "app" | "plugin" | "skill" | "bot"; id: string } | null;
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: "apps", label: "Apps" },
   { id: "plugins", label: "Recommended Plugins" },
   { id: "skills", label: "Skills" },
+  { id: "bots", label: "Bots" },
 ];
 
 const CATEGORY_ORDER: IntegrationCategory[] = [
@@ -75,6 +86,11 @@ export function CustomizePage() {
   const [addMode, setAddMode] = useState<AddCustomMode | null>(null);
 
   const localSkills = useLocalSkills(tab === "skills");
+  const botsOn = useExperimentalFeature("bots");
+  const botsFolder = useBotsFolder();
+  const tabs = botsOn ? TABS : TABS.filter((t) => t.id !== "bots");
+  // Bots turned off while their tab is open: back to the first tab.
+  if (tab === "bots" && !botsOn) setTab("apps");
   const needle = query.trim().toLowerCase();
   const apps = useMemo(
     () =>
@@ -106,6 +122,8 @@ export function CustomizePage() {
     [data?.skills, needle, installedOnly]
   );
 
+  const bots = useMemo(() => filterBots(botsFolder, needle), [botsFolder, needle]);
+
   const appIcons = useMemo(
     () => new Map((data?.apps ?? []).map((v) => [v.app.id, v.app.icon])),
     [data?.apps]
@@ -115,6 +133,7 @@ export function CustomizePage() {
     apps: (data?.apps ?? []).filter((v) => v.installed).length,
     plugins: (data?.plugins ?? []).filter((v) => v.installed).length,
     skills: (data?.skills ?? []).filter((v) => v.installed).length,
+    bots: botsFolder?.bots.length ?? 0,
   };
 
   const selectedApp =
@@ -125,13 +144,24 @@ export function CustomizePage() {
       : undefined;
   const selectedSkill =
     selection?.kind === "skill" ? data?.skills.find((v) => v.skill.id === selection.id) : undefined;
-  const hasDetail = Boolean(selectedApp || selectedPlugin || selectedSkill);
+  const selectedBot =
+    selection?.kind === "bot"
+      ? {
+          slug: selection.id,
+          bot: botsFolder?.bots.find((bot) => bot.slug === selection.id),
+          skipped: botsFolder?.skipped.find((each) => each.slug === selection.id)?.reason,
+        }
+      : undefined;
+  const botShown = Boolean(selectedBot && (selectedBot.bot || selectedBot.skipped));
+  const hasDetail = Boolean(selectedApp || selectedPlugin || selectedSkill || botShown);
 
-  // An item that vanished (a custom server removed elsewhere) returns to the
-  // catalog — render-time adjustment, guarded so a loading cache doesn't bounce.
-  if (selection && data && !hasDetail) setSelection(null);
+  // An item that vanished (a custom server removed elsewhere, a bot folder
+  // renamed) returns to the catalog — render-time adjustment, guarded so a
+  // loading cache doesn't bounce.
+  const loaded = selection?.kind === "bot" ? !botsOn || !!botsFolder : !!data;
+  if (selection && loaded && !hasDetail) setSelection(null);
 
-  const open = (kind: "app" | "plugin" | "skill", id: string) => setSelection({ kind, id });
+  const open = (kind: NonNullable<Selection>["kind"], id: string) => setSelection({ kind, id });
   const back = () => setSelection(null);
   const trailFor = (title: string): Crumb[] => {
     const section = selection?.kind === "plugin" ? "plugins" : `${selection?.kind ?? "app"}s`;
@@ -188,13 +218,17 @@ export function CustomizePage() {
                 <input
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Search apps, plugins and skills"
+                  placeholder={
+                    botsOn
+                      ? "Search apps, plugins, skills and bots"
+                      : "Search apps, plugins and skills"
+                  }
                   className="text-text-primary placeholder:text-text-muted min-w-0 flex-1 bg-transparent text-sm outline-none"
                 />
               </label>
               <div className="flex items-center justify-between gap-3">
                 <div role="tablist" className="flex items-center gap-1">
-                  {TABS.map((t) => (
+                  {tabs.map((t) => (
                     <button
                       key={t.id}
                       type="button"
@@ -231,7 +265,9 @@ export function CustomizePage() {
                     "control-interaction flex h-7 items-center gap-1.5 rounded-full px-3 text-xs",
                     installedOnly
                       ? "bg-bg-selection text-text-primary font-medium"
-                      : "text-text-tertiary hover:text-text-secondary"
+                      : "text-text-tertiary hover:text-text-secondary",
+                    // Every bot is the person's own: nothing to narrow to.
+                    tab === "bots" && "invisible"
                   )}
                 >
                   {installedOnly && <Check className="h-3 w-3" />}
@@ -240,7 +276,9 @@ export function CustomizePage() {
               </div>
             </div>
 
-            {error ? (
+            {tab === "bots" ? (
+              <BotsView folder={botsFolder} {...bots} onOpen={(slug) => open("bot", slug)} />
+            ) : error ? (
               <EmptyState title="Couldn't load Customize" detail={getErrorMessage(error)} />
             ) : isLoading || !data ? (
               <LoadingGrid />
@@ -262,9 +300,15 @@ export function CustomizePage() {
           </div>
         </ScrollArea>
 
-        {hasDetail && data && (
+        {hasDetail && (data || botShown) && (
           <ScrollArea key={`${selection?.kind}:${selection?.id}`} className="min-h-0 flex-1">
-            {selectedApp ? (
+            {selectedBot ? (
+              <BotDetail
+                {...selectedBot}
+                trail={trailFor(selectedBot.bot?.name ?? selectedBot.slug)}
+                onBack={back}
+              />
+            ) : !data ? null : selectedApp ? (
               <AppDetail
                 view={selectedApp}
                 snapshot={data}
@@ -446,6 +490,83 @@ function SkillsView({
           ))}
         </Section>
       )}
+    </div>
+  );
+}
+
+/** "it has no BOT.md" → "It has no BOT.md." */
+const sentence = (words: string) => `${words[0]?.toUpperCase() ?? ""}${words.slice(1)}.`;
+
+/** The bots and the skipped folders whose words match the search. */
+function filterBots(folder: BotsFolder | undefined, needle: string) {
+  const matches = (fields: string[]) =>
+    !needle || fields.some((field) => field.toLowerCase().includes(needle));
+  return {
+    bots: (folder?.bots ?? []).filter((bot) => matches([bot.name, bot.role, bot.slug])),
+    skipped: (folder?.skipped ?? []).filter((each) => matches([each.slug, each.reason])),
+  };
+}
+
+function BotsView({
+  folder,
+  bots,
+  skipped,
+  onOpen,
+}: {
+  folder: BotsFolder | undefined;
+  onOpen: (slug: string) => void;
+} & Pick<BotsFolder, "bots" | "skipped">) {
+  if (!folder) return <LoadingGrid />;
+  const where = (
+    <p className="text-text-muted text-xs">
+      Each bot is a folder with a BOT.md in{" "}
+      <span className="text-text-tertiary font-mono break-all">
+        {abbreviatePath(folder.folder)}
+      </span>
+      .
+    </p>
+  );
+  if (bots.length === 0 && skipped.length === 0) {
+    return folder.bots.length || folder.skipped.length ? (
+      <EmptyState title="No bots match" detail="Try another search." />
+    ) : (
+      <div className="flex flex-col gap-3">
+        <EmptyState title="No bots yet" detail="Add a folder with a BOT.md to make one." />
+        {where}
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-7">
+      {bots.length > 0 && (
+        <Section title="Your bots">
+          {bots.map((bot) => (
+            <Row
+              key={bot.slug}
+              icon={<BotTile mark={bot.mark} className="size-9" />}
+              title={bot.name}
+              description={bot.role}
+              status={bot.model ? null : { text: "Needs a model", tone: "attention" }}
+              meta={botAgentLabel(bot, CATALOG_MODEL_LISTS)}
+              onOpen={() => onOpen(bot.slug)}
+            />
+          ))}
+        </Section>
+      )}
+      {skipped.length > 0 && (
+        <Section title="Skipped" detail="Folders Deus can't read as bots.">
+          {skipped.map((each) => (
+            <Row
+              key={each.slug}
+              icon={<BotTile mark={DEFAULT_MARK} className="size-9" />}
+              title={each.slug}
+              description={sentence(each.reason)}
+              onOpen={() => onOpen(each.slug)}
+            />
+          ))}
+        </Section>
+      )}
+      {where}
     </div>
   );
 }

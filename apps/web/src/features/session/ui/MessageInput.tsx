@@ -30,7 +30,8 @@ import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { AnimatePresence, motion } from "framer-motion";
 import { Minimize2, Square, Wrench } from "lucide-react";
 import { useEditQueuedMessage } from "../api/session.queries";
-import { useFileMention } from "../hooks/useFileMention";
+import { mentionValue, useFileMention } from "../hooks/useFileMention";
+import { useSession } from "../api/session.queries";
 import { useCloudSlashItems } from "../hooks/useCloudSlashItems";
 import { useSlashCommand } from "../hooks/useSlashCommand";
 import { attachImageFiles } from "../store/sessionComposerStore";
@@ -53,6 +54,8 @@ import { cn } from "@/shared/lib/utils";
 import { PastedTextCard } from "./PastedTextCard";
 import { MissingAttachments } from "./MissingAttachments";
 import { QueuedMessageList } from "./QueuedMessageList";
+import { useComposerBots } from "@/features/bots/useComposerBots";
+import { botAgentLabel } from "@shared/bots";
 import { PastedImageCard } from "./PastedImageCard";
 import { InspectedElementCard } from "./InspectedElementCard";
 import { FileMentionCard } from "./FileMentionCard";
@@ -314,7 +317,13 @@ export function MessageInput({
 
   // @ file mention popover — local UI-ephemeral state (open/close, query,
   // selected index). Picked files get pushed into the composer store.
+  const bots = useComposerBots({
+    sessionId,
+    local: localChat,
+    chat: useSession(sessionId).data,
+  });
   const fileMention = useFileMention({
+    bots: bots.offered,
     value: draft,
     workspaceId: fileMentionsEnabled ? (workspaceId ?? null) : null,
     onChange: composer.setDraft,
@@ -368,7 +377,7 @@ export function MessageInput({
   const activeList = showSlash ? slashCommand : fileMention;
   const selected = showSlash
     ? slashCommand.results[slashCommand.selectedIndex]?.name
-    : fileMention.results[fileMention.selectedIndex]?.path;
+    : fileMention.selected && mentionValue(fileMention.selected);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (isImeComposing(e)) return;
@@ -462,6 +471,8 @@ export function MessageInput({
       <div className="relative isolate grid grid-cols-1 [--tray-cap:min(320px,40dvh)] [&>[data-slot=input-group]]:z-10 [&>[data-slot=input-group]]:row-start-2">
         {localChat && (
           <QueuedMessageList
+            leading={bots.tray}
+            leadingOpen={bots.waiting}
             sessionId={sessionId}
             canSteer={canSteer}
             turnId={steerTurnId}
@@ -486,12 +497,13 @@ export function MessageInput({
               ) : (
                 <FileMentionPopover
                   listId={listId}
-                  getOptionId={getOptionId}
-                  results={fileMention.results}
+                  optionId={(option) => getOptionId(mentionValue(option))}
+                  options={fileMention.options}
+                  selected={fileMention.selected}
                   loading={fileMention.loading}
-                  selectedIndex={fileMention.selectedIndex}
                   query={fileMention.query}
-                  onSelect={fileMention.selectFile}
+                  onSelect={fileMention.select}
+                  modelLists={selection.lists}
                 />
               )}
             </ComposerTray>
@@ -523,7 +535,7 @@ export function MessageInput({
           />
 
           <InputGroupTextarea
-            aria-controls={activeList.results.length ? listId : undefined}
+            aria-controls={selected === undefined ? undefined : listId}
             aria-activedescendant={
               listId && selected !== undefined ? getOptionId(selected) : undefined
             }
@@ -560,29 +572,36 @@ export function MessageInput({
             className="flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 pt-0 pb-2"
           >
             <div className="flex items-center gap-0.5">
-              <ModelPicker
-                cloud={location === "cloud"}
-                model={model}
-                agentHarness={agentHarness}
-                lists={modelLists}
-                gateways={selection.gateways}
-                previousGateway={selection.previousGateway}
-                previousLabel={selection.previousLabel}
-                thinkingLevel={shownThinking}
-                preferredThinking={thinkingLevel}
-                defaultThinking={defaultThinking}
-                hasMessages={hasMessages}
-                onModelChange={(option, level) => {
-                  if (level !== undefined) composer.pickModel(option.value, level);
-                  else
-                    composer.setModel(
-                      option.value,
-                      listIsLive(option.agentHarness) ? option.thinking?.levels : undefined
-                    );
-                }}
-                onThinkingLevelChange={composer.setThinkingLevel}
-                onOpenNewTab={onOpenNewTab}
-              />
+              {bots.own ? (
+                // A bot's chat runs on the bot's agent and model, whoever sends.
+                <span className="text-text-secondary px-2 text-sm">
+                  {botAgentLabel(bots.own, modelLists)}
+                </span>
+              ) : (
+                <ModelPicker
+                  cloud={location === "cloud"}
+                  model={model}
+                  agentHarness={agentHarness}
+                  lists={modelLists}
+                  gateways={selection.gateways}
+                  previousGateway={selection.previousGateway}
+                  previousLabel={selection.previousLabel}
+                  thinkingLevel={shownThinking}
+                  preferredThinking={thinkingLevel}
+                  defaultThinking={defaultThinking}
+                  hasMessages={hasMessages}
+                  onModelChange={(option, level) => {
+                    if (level !== undefined) composer.pickModel(option.value, level);
+                    else
+                      composer.setModel(
+                        option.value,
+                        listIsLive(option.agentHarness) ? option.thinking?.levels : undefined
+                      );
+                  }}
+                  onThinkingLevelChange={composer.setThinkingLevel}
+                  onOpenNewTab={onOpenNewTab}
+                />
+              )}
               {showPlanMode && planModeEnabled && (
                 <PlanModeToggle onClick={composer.togglePlanMode} />
               )}

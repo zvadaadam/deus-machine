@@ -58,8 +58,10 @@ const AGENT_DEVICE =
 export interface WorkspaceContextOptions {
   /** Whether the chat's workspace already has a non-empty title. */
   workspaceHasTitle?: boolean;
-  /** Whether `rename` is permitted in this turn (false in Plan mode). */
+  /** Whether `rename` is permitted in this turn (false in Plan mode and in a bot's chat). */
   canRename?: boolean;
+  /** Folders beside the worktree the agent may also edit. */
+  additionalDirectories?: readonly string[];
 }
 
 const RENAME_BOTH_GUIDANCE =
@@ -97,11 +99,12 @@ export function buildWorkspaceContext(
   if (!cwd) return "";
 
   const projectName = getProjectName(cwd);
+  const beside = options?.additionalDirectories?.map((dir) => ` and in \`${dir}\``).join("") ?? "";
   return (
     `You are working inside Deus, a desktop app that orchestrates multiple AI coding agents in parallel.\n` +
     `Project: **${projectName}**. ` +
     `Your working directory is a git worktree at \`${cwd}\` — the directory name is the workspace name, not the project name. ` +
-    `You can only edit files within this worktree. Each workspace has a .context directory (gitignored) for cross-agent collaboration.\n` +
+    `You can only edit files within this worktree${beside}. Each workspace has a .context directory (gitignored) for cross-agent collaboration.\n` +
     setupInstructions(setup) +
     `You have \`Browser*\` tools for testing UI changes in your own private headless browser (the person does not see it). Call \`BrowserShow\` whenever you want to open a page for the person in Deus's Browser tab.\n` +
     AGENT_DEVICE +

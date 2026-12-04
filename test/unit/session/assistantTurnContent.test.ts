@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { assistantTurnContent, staysAtEnd } from "@/features/session/lib/assistantTurnContent";
+import {
+  assistantTurnContent,
+  staysAtEnd,
+  turnFold,
+} from "@/features/session/lib/assistantTurnContent";
 import { TELL_USER } from "@shared/agent-message";
 import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
 import { getTurnFooterData } from "@/features/session/ui/utils/getTurnFooterData";
@@ -229,7 +233,7 @@ it.each<[string, Part[], RowShape, RowShape, string[]]>([
   ["work only", [reasoning, w], [["think", "work"]], [["think", "work"]], []],
 ])("%s", (_name, parts, plain, condensed, stays) => {
   expect(shape(assistantTurnContent(parts))).toEqual(plain);
-  expect(shape(assistantTurnContent(parts, true))).toEqual(condensed);
+  expect(shape(assistantTurnContent(parts, { condensed: true }))).toEqual(condensed);
   expect(staysAtEnd(parts)).toEqual(new Set(stays));
 });
 
@@ -242,25 +246,29 @@ it("retains a recorded prose boundary between calls and names an empty live text
     state: "done" as const,
   };
   expect(shape(assistantTurnContent([w, blank, b]))).toEqual([["work"], ["B"]]);
-  expect(shape(assistantTurnContent([{ ...blank, state: "streaming" }], true))).toEqual([
-    "Typing…",
-  ]);
+  expect(
+    shape(assistantTurnContent([{ ...blank, state: "streaming" }], { condensed: true }))
+  ).toEqual(["Typing…"]);
   expect(staysAtEnd([blank])).toEqual(new Set());
   expect(assistantTurnContent([s])[0]).toMatchObject({ type: "text", id: "send", text: "send" });
 });
 
 it("anchors condensed work to its first non-word so its disclosure survives settlement", () => {
   const writing = { ...n, type: "text", text: "note", state: "streaming" } as const;
-  expect(assistantTurnContent([writing], true)).toEqual([{ type: "typing", id: "note" }]);
-  expect(assistantTurnContent([writing, a], true)).toEqual([{ type: "typing", id: "note" }]);
-  expect(assistantTurnContent([writing, { ...writing, id: "second" }, a], true)).toEqual([
-    { type: "typing", id: "second" },
+  expect(assistantTurnContent([writing], { condensed: true })).toEqual([
+    { type: "typing", id: "note" },
   ]);
-  expect(assistantTurnContent([n], true)).toEqual([]);
+  expect(assistantTurnContent([writing, a], { condensed: true })).toEqual([
+    { type: "typing", id: "note" },
+  ]);
+  expect(
+    assistantTurnContent([writing, { ...writing, id: "second" }, a], { condensed: true })
+  ).toEqual([{ type: "typing", id: "second" }]);
+  expect(assistantTurnContent([n], { condensed: true })).toEqual([]);
   const parts = [n, w, a, b, s];
-  expect(assistantTurnContent(parts, true)[0].id).toBe("work");
+  expect(assistantTurnContent(parts, { condensed: true })[0].id).toBe("work");
   expect(assistantTurnContent(parts)[1].id).toBe("work");
-  expect(assistantTurnContent([n, reasoning, w], true)[0].id).toBe("think");
+  expect(assistantTurnContent([n, reasoning, w], { condensed: true })[0].id).toBe("think");
 });
 
 it.each([question, waitingPlan, recording])("keeps a cancelled $id as a card boundary", (part) => {
@@ -312,7 +320,9 @@ it("ends every steer-split group together and copies the kept words of each thro
     expect(groups.map((g) => g.ended)).toEqual([ended, ended]);
     expect(groups.map((g) => g.isStreaming)).toEqual([false, !ended]);
     const stretches = groups.map((g) => g.messages.flatMap((message) => message.parts ?? []));
-    expect(stretches.map((parts) => shape(assistantTurnContent(parts, !ended)))).toEqual(
+    expect(
+      stretches.map((parts) => shape(assistantTurnContent(parts, { condensed: !ended })))
+    ).toEqual(
       ended
         ? [
             ["note", ["work"], "send"],
@@ -370,4 +380,72 @@ it("copies the last user-facing message and makes cards from links even in a fol
     "file:notes.md",
     "website:http://localhost:5173/",
   ]);
+});
+
+it("shows each run of bot asks as one row from its first call, and only in bubbles", () => {
+  const ask = (id: string, status: "pending" | "completed" | "failed" = "completed") =>
+    tool(id, {
+      kind: "other",
+      toolName: `mcp__${DEUS_TOOLS_SERVER}__ask_bot`,
+      mcp: { server: DEUS_TOOLS_SERVER, tool: "ask_bot" },
+      state:
+        status === "completed"
+          ? { ...done, input: { bot: id, message: "Look." } }
+          : status === "pending"
+            ? { status: "in_progress", input: { bot: id, message: "Look." }, time }
+            : { status, input: {}, error: "ask_bot takes bot and message.", time },
+    });
+  const bubbles = (parts: Part[]) => assistantTurnContent(parts, { asks: true });
+  // A pending call is in its row from the start, so nothing moves when it completes.
+  expect(shape(bubbles([w, ask("reviewer"), ask("tester", "pending")]))).toEqual([
+    ["work"],
+    "reviewer",
+  ]);
+  expect(bubbles([w, ask("reviewer"), ask("tester", "pending")])[1]).toMatchObject({
+    type: "asks",
+    parts: [{ id: "reviewer" }, { id: "tester" }],
+  });
+  // A failed call stays a card in the work, and anything between two calls starts a new row.
+  expect(shape(bubbles([ask("reviewer"), ask("refused", "failed"), ask("tester")]))).toEqual([
+    "reviewer",
+    ["refused"],
+    "tester",
+  ]);
+  expect(shape(assistantTurnContent([w, ask("reviewer")]))).toEqual([["work", "reviewer"]]);
+  const stays = staysAtEnd([ask("reviewer"), ask("refused", "failed")]);
+  expect(stays.has("reviewer") && !stays.has("refused")).toBe(true);
+});
+
+it("folds a turn that only asked under its Asked line, but never real words", () => {
+  const ask = (id: string) =>
+    tool(id, {
+      kind: "other",
+      toolName: `mcp__${DEUS_TOOLS_SERVER}__ask_bot`,
+      mcp: { server: DEUS_TOOLS_SERVER, tool: "ask_bot" },
+      state: { ...done, input: { bot: id, message: "Look." } },
+    });
+  const loading = tool("load", { toolName: "ToolSearch", kind: "other" });
+  const fold = (parts: Part[]) =>
+    turnFold(parts, assistantTurnContent(parts, { asks: true }), staysAtEnd(parts));
+  const line = text("I asked them.");
+  // One short line, or none: the Asked line is the turn's fold, its words inside.
+  expect(fold([loading, ask("docs"), ask("tester"), line])).toBe("asked");
+  // Its line is drawn from the asks row, so no row stays: nothing shows until the fold opens.
+  expect([...staysAtEnd([ask("docs"), line])]).toEqual([]);
+  expect([...staysAtEnd([loading, ask("docs"), ask("tester"), line])]).toEqual([]);
+  expect(fold([ask("docs")])).toBe("asked");
+  // Real words show: more than one line, or a long one.
+  const long: Part = { ...line, id: "long", text: "x".repeat(161) };
+  const twoLines: Part = { ...line, id: "two", text: "First.\nSecond." };
+  for (const words of [long, twoLines]) {
+    // Nothing left to fold: the Asked row and the words both show.
+    expect(fold([ask("docs"), words])).toBeUndefined();
+    expect(staysAtEnd([ask("docs"), words]).has(words.id)).toBe(true);
+  }
+  // A mixed turn keeps its Worked fold, its Asked row and its words.
+  const mixed = [w, ask("docs"), line];
+  expect(fold(mixed)).toBe("worked");
+  expect(staysAtEnd(mixed).has(line.id) && staysAtEnd(mixed).has("docs")).toBe(true);
+  // Still running: no fold decided yet.
+  expect(turnFold(mixed, assistantTurnContent(mixed, { asks: true }), null)).toBeUndefined();
 });

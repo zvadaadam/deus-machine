@@ -77,6 +77,12 @@ it("trims both names, accepts 120 characters and keeps later summaries from repl
   expect(titles()).toEqual({ chat: "Review", workspace: "Shipping" });
 });
 
+it("names nothing from a bot's chat's summary: not the chat, not its unnamed workspace", () => {
+  db.exec("UPDATE sessions SET bot_id = 'reviewer'");
+  expect(persistSessionTitle("s", "Reviewed the diff").ok).toBe(true);
+  expect(titles()).toEqual({ chat: null, workspace: null });
+});
+
 it("applies a late summary to an unnamed archived workspace", () => {
   db.exec("UPDATE workspaces SET state = 'archived'");
   expect(persistSessionTitle("s", "Late summary").ok).toBe(true);

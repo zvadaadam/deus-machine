@@ -139,6 +139,8 @@ export interface SessionRow {
   agent_harness: string;
   agent_session_id: string | null;
   agent_messages: boolean;
+  /** The bot whose chat this is (Experimental: Bots). */
+  bot_id: string | null;
   gateway_revision?: string | null;
   /** agnt session id for cloud-workspace sessions (null for local). */
   provider_session_id: string | null;

@@ -22,7 +22,7 @@ import { RenameDialog } from "@/shared/components/RenameDialog";
 import { useUIStore } from "@/shared/stores/uiStore";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import type { Workspace } from "@/shared/types";
-import { getWorkspaceDisplayName } from "../lib/utils";
+import { getWorkspaceDisplayName } from "@shared/lib/workspace-name";
 import { useSidebarStore } from "../store/sidebarStore";
 import type { AppSidebarProps, SidebarCloneStatus } from "../model/types";
 import { DraggableRepository } from "./DraggableRepository";

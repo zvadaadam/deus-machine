@@ -3,6 +3,7 @@
 import assistants from "./assistants";
 import automations from "./automations";
 import boards from "./boards";
+import bots from "./bots";
 import browser from "./browser";
 import deviceHub from "./device-hub";
 import gateways from "./gateways";
@@ -21,6 +22,7 @@ export const registry = new Registry([
   ...assistants,
   ...automations,
   ...boards,
+  ...bots,
   ...browser,
   ...deviceHub,
   ...gateways,

@@ -10,6 +10,7 @@ import { parseUserMessageReferences } from "../../lib/parseUserMessageReferences
 import { InspectElementPill } from "../InspectElementPill";
 import { DiffCommentPill } from "../DiffCommentPill";
 import { useSession } from "../../context";
+import { BotMentions } from "@/features/bots/BotMentions";
 
 interface TextBlockProps {
   /** The markdown to render. Every caller holds a string: the engine's
@@ -19,6 +20,9 @@ interface TextBlockProps {
   muted?: boolean;
   bubble?: BubbleJoins;
 }
+
+/** The person's `@Name` tags of their bots as chips; the bots' list is read only for text with "@". */
+const mentions = (text: string) => (text.includes("@") ? <BotMentions text={text} /> : text);
 
 export function TextBlock({
   block: text,
@@ -51,12 +55,12 @@ export function TextBlock({
       <p className="text-foreground text-base font-normal wrap-anywhere whitespace-pre-wrap">
         {referenceSegments.length
           ? referenceSegments.map((segment, i) => {
-              if (segment.type === "text") return <span key={i}>{segment.text}</span>;
+              if (segment.type === "text") return <span key={i}>{mentions(segment.text)}</span>;
               if (segment.type === "diff-comment")
                 return <DiffCommentPill key={i} comment={segment.comment} />;
               return <InspectElementPill key={i} element={segment.element} />;
             })
-          : text}
+          : mentions(text)}
       </p>
     );
   }

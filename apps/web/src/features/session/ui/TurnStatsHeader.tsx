@@ -14,7 +14,9 @@ export function ActivityButton({
   controls,
   expanded,
   onToggle,
+  className,
 }: {
+  className?: string;
   label: string;
   buttonRef?: Ref<HTMLButtonElement>;
   controls: string;
@@ -26,7 +28,10 @@ export function ActivityButton({
       ref={buttonRef}
       type="button"
       onClick={onToggle}
-      className="text-muted-foreground focus-visible:inset-ring-ring flex w-full cursor-pointer items-center gap-2 px-2 py-1.5 text-left text-sm opacity-80 transition-opacity hover:opacity-100 focus-visible:inset-ring-2 focus-visible:outline-none"
+      className={cn(
+        "text-muted-foreground focus-visible:inset-ring-ring flex w-full cursor-pointer items-center gap-2 px-2 py-1.5 text-left text-sm opacity-80 transition-opacity hover:opacity-100 focus-visible:inset-ring-2 focus-visible:outline-none",
+        className
+      )}
       aria-expanded={expanded}
       aria-controls={controls}
       aria-label={`${expanded ? "Collapse" : "Expand"} activity, ${label}`}

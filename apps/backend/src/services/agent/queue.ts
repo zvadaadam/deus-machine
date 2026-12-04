@@ -342,7 +342,10 @@ function append(message: Message, origin: Origin | undefined, chat: LocalChat, s
         item.message.content === message.content
     );
   if (duplicate) return q.items.indexOf(duplicate) + 1;
-  const position = appendRow(q, newRow(q, message, origin, !!message.preserveTurnId));
+  const position = appendRow(
+    q,
+    newRow(q, message, origin, !!(message.preserveTurnId || message.ownTurn))
+  );
   changed(q);
   if (start) void drain(q);
   return position;

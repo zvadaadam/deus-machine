@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "@shared/api";
 import type { QueuedMessages } from "@shared/api/sessions";
+import { ANSWERS_HEADER, composeAsk } from "@shared/bot-messages";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { useEditQueuedMessage } from "@/features/session/api/session.queries";
 import { QueuedMessageList } from "@/features/session/ui/QueuedMessageList";
@@ -111,10 +112,9 @@ it.each([
     paused: null,
     items: [{ id: "head", text: "Change direction", images: 2, state }, waiting],
   });
-  expect(subscribe).toHaveBeenCalledExactlyOnceWith(api.queuedMessages, {
-    queryKey,
-    params: { sessionId },
-  });
+  expect(subscribe.mock.calls.filter(([op]) => op === api.queuedMessages)).toEqual([
+    [api.queuedMessages, { queryKey, params: { sessionId } }],
+  ]);
   expect(html).toContain('aria-label="Queued messages"');
   expect(html).not.toContain(">Queued<");
   expect(html).toMatch(
@@ -422,4 +422,78 @@ it("omits steer and ownTurn controls on held waiting rows even when canSteer is 
   expect(html).not.toContain('aria-label="Move to front"');
   expect(html).not.toContain(">Next<");
   expect(html).toContain(">Resume<");
+});
+
+it("stops an ask whose waiting row is removed in a bot's chat, and removes any other row", async () => {
+  const ask = composeAsk(
+    { from: '"checkout:1"', question: "Is the rounding right?", conversation: [] },
+    (text) => `  | ${text}`
+  );
+  const origin = { kind: "session", sessionId: "asker" } as const;
+  client.setQueryData(queryKeys.sessions.detail(sessionId), { id: sessionId, bot_id: "reviewer" });
+  render({ paused: null, items: [{ ...item, id: "ask-turn", images: 0, text: ask, origin }] });
+  call.mockResolvedValue({ stopped: "queued" });
+  await click("Remove queued message");
+  expect(call).toHaveBeenCalledExactlyOnceWith(api.stopAsk, {
+    botSessionId: sessionId,
+    botTurnId: "ask-turn",
+  });
+  // The person's own row in the bot's chat goes as any row does.
+  call.mockClear();
+  button.mockClear();
+  render({ paused: null, items: [item] });
+  await click("Remove queued message");
+  expect(call).toHaveBeenCalledExactlyOnceWith(api.removeQueuedMessage, params);
+});
+
+it("shows the person's words for what Deus writes between a chat and a bot, never its text", () => {
+  const origin = { kind: "session", sessionId: "other" } as const;
+  const answers = `${ANSWERS_HEADER}\n"Reviewer" answered.`;
+  const ask = composeAsk(
+    { from: '"checkout:1"', question: "Is the rounding right?", conversation: [] },
+    (text) => `  | ${text}`
+  );
+  const row = (text: string, state: "waiting" | "sending") => ({
+    ...item,
+    id: `${state}-${text.length}`,
+    images: 0,
+    text,
+    state,
+    origin,
+  });
+  // Deus's words only where they can be Deus's: answers from a bot's chat, an ask in one.
+  const chat = (id: string, botId: string | null) =>
+    client.setQueryData(queryKeys.sessions.detail(id), { id, bot_id: botId });
+
+  // While it is sent, the answers message is no row at all: no flash, and nothing moves.
+  const sending = render({ paused: null, items: [row(answers, "sending")] });
+  expect(sending).not.toContain("Deus:");
+  expect(sending).not.toContain("data-queued-row");
+
+  chat("other", "reviewer");
+  chat(sessionId, "tester");
+  button.mockClear();
+  const waiting = render({ paused: null, items: [row(answers, "waiting"), row(ask, "waiting")] });
+  expect(waiting).not.toContain("Deus:");
+  expect(waiting).toContain("Answers from the bots you asked");
+  expect(waiting).toContain("Is the rounding right?");
+  // Deus's words are not the person's to edit; they can still be removed.
+  const labels = button.mock.calls.map(([props]) => props["aria-label"]);
+  expect(labels.filter((label) => label === "Remove queued message")).toHaveLength(2);
+  expect(labels).not.toContain("Edit queued message");
+
+  // From an ordinary chat, into an ordinary chat: the agent's own text, with its Edit.
+  chat("other", null);
+  chat(sessionId, null);
+  button.mockClear();
+  const plain = render({ paused: null, items: [row(answers, "waiting"), row(ask, "waiting")] });
+  expect(plain).toContain("Deus:");
+  expect(plain).not.toContain("Answers from the bots you asked");
+  expect(plain).toContain("the agent of the chat");
+  expect(button.mock.calls.map(([props]) => props["aria-label"])).toContain("Edit queued message");
+
+  // Anyone else's message keeps its own words and its Edit.
+  button.mockClear();
+  expect(render({ paused: null, items: [{ ...item, text: answers }] })).toContain("Deus:");
+  expect(button.mock.calls.map(([props]) => props["aria-label"])).toContain("Edit queued message");
 });

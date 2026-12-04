@@ -58,6 +58,21 @@ export interface TurnWatch {
   /** A chat's agent now waits on a question or a plan approval. */
   asked(sessionId: string, turnId: string): void;
 }
+/** Several watchers as one; one's failure is logged and never keeps the others from hearing. */
+export function watchAll(...watches: TurnWatch[]): TurnWatch {
+  const each = (tell: (watch: TurnWatch) => void) => {
+    for (const watch of watches)
+      try {
+        tell(watch);
+      } catch (error) {
+        console.error("[TurnWatch] A watcher failed:", error);
+      }
+  };
+  return {
+    released: (...args) => each((watch) => watch.released(...args)),
+    asked: (...args) => each((watch) => watch.asked(...args)),
+  };
+}
 interface TurnNotices {
   queue: (id: string, notice: TurnNotice) => void;
   recover: (id: string, turnId: string, returnHead?: boolean) => string[] | undefined;

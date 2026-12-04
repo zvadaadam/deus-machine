@@ -12,6 +12,7 @@ import { isStream, type AnyStream } from "./stream";
 import * as assistants from "./assistants";
 import * as automations from "./automations";
 import * as boards from "./boards";
+import * as bots from "./bots";
 import * as browser from "./browser";
 import * as deviceHub from "./device-hub";
 import * as gateways from "./gateways";
@@ -29,6 +30,7 @@ export const api = {
   ...assistants,
   ...automations,
   ...boards,
+  ...bots,
   ...browser,
   ...deviceHub,
   ...gateways,

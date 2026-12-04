@@ -10,6 +10,8 @@ import {
   steerMessageId,
 } from "@zvada/agent-server/protocol/factories";
 import { describe, expect, it, vi } from "vitest";
+import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
+import { ANSWERS_HEADER } from "@shared/bot-messages";
 import { foldEvent, messagesKey } from "@/features/session/lib/agentEventFold";
 import { useOpenChatStore } from "@/features/session/lib/openChat";
 import { queryKeys } from "@/shared/api/queryKeys";
@@ -293,6 +295,113 @@ it("folds a read steer between replies and finishes the same turn once", () => {
   }
 });
 
+/**
+ * One turn of `ask_bot` calls in a chat's page, reasoning between each two (two rows), folded as
+ * a client folds the engine's events.
+ */
+function askingTurn(client: QueryClient, sessionId: string, names: string[], ended: boolean) {
+  const turnId = "turn";
+  const ctx = {
+    queryClient: client,
+    activeSessionId: sessionId,
+    folds: new Map(),
+    requestRefetch: vi.fn(),
+    scheduleFlush: vi.fn(),
+  };
+  const feed = (event: LifecycleEvent) => foldEvent(ctx, sessionId, event);
+  const stamp = { sessionId, turnId, timestamp: 1000 };
+  function message(role: "user" | "assistant", outputIndex: number, messageId: string, part: Part) {
+    const address = { ...stamp, messageId, outputIndex, timestamp: stamp.timestamp + outputIndex };
+    feed({ type: "message.started", role, ...address });
+    feed({
+      type: "message.part",
+      ...address,
+      partIndex: 0,
+      part: { ...part, sessionId, messageId },
+    });
+    feed({ type: "message.ended", ...address });
+  }
+  feed({ type: "turn.started", ...stamp });
+  message("user", 0, echoMessageId(turnId), createUserEchoParts("Look", turnId)[0]);
+  for (const [index, name] of names.entries()) {
+    if (index)
+      message(
+        "assistant",
+        2 * index,
+        `thinking-${index}`,
+        createReasoningPart({ sessionId, messageId: `thinking-${index}` }, "And then", false)
+      );
+    message("assistant", 2 * index + 1, `asking-${name}`, {
+      type: "tool",
+      id: `ask-${name}`,
+      sessionId,
+      messageId: `asking-${name}`,
+      toolCallId: `ask-${name}`,
+      kind: "other",
+      toolName: `mcp__${DEUS_TOOLS_SERVER}__ask_bot`,
+      mcp: { server: DEUS_TOOLS_SERVER, tool: "ask_bot" },
+      state: {
+        status: "completed",
+        input: { bot: name, message: "Check the migration order." },
+        output: "",
+        time: { start: 1, end: 2 },
+      },
+    } as Part);
+  }
+  if (ended) feed({ type: "turn.ended", ...stamp, timestamp: 2000, stopReason: "end_turn" });
+  return client.getQueryData<PaginatedMessages>(messagesKey(sessionId))!;
+}
+
+it("shows an ended turn that only asked bots as its closed Asked line, with no card, on a fresh mount", () => {
+  const client = new QueryClient();
+  const sessionId = "asked";
+  const buttons = vi.spyOn(activity, "ActivityButton");
+  try {
+    // Reasoning between the two calls makes two asks rows; the folded line names both bots.
+    const page = askingTurn(client, sessionId, ["Reviewer", "Tester"], true);
+    const html = renderChat(client, { sessionId, ...page, loading: false, sessionStatus: "idle" });
+    expect(html).toContain("Expand activity, Asked");
+    expect(html).toMatch(/Asked.*>Reviewer<.*>Tester</s);
+    // No row under the line until it opens: not the ask's card.
+    expect(html).not.toContain("ask_bot tool details");
+    expect(html).not.toContain("Check the migration order.");
+    // Its button takes focus back when the fold closes over a focused row, as "Worked"'s does.
+    const asked = buttons.mock.calls.find(([props]) => props.label === "Asked")![0];
+    expect(asked.buttonRef).toBeDefined();
+  } finally {
+    buttons.mockRestore();
+    client.clear();
+  }
+});
+
+it("draws an answers message as an ordinary message when the chat's bots read failed, nothing while it is pending", () => {
+  // A mount after a failed read would retry it first; this render reads the failure as it stands.
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+  const sessionId = "answered";
+  const message: Message = {
+    id: "answers",
+    session_id: sessionId,
+    turn_id: "carried",
+    seq: 0,
+    role: "user",
+    sent_at: "2026-09-09T10:00:00.000Z",
+    origin: { kind: "session", sessionId: "bot-chat" },
+    parts: createUserEchoParts(`${ANSWERS_HEADER}\n"Reviewer" answered.`, "carried"),
+  } as Message;
+  const render = () =>
+    renderChat(client, { sessionId, messages: [message], loading: false, sessionStatus: "idle" });
+  try {
+    expect(render()).not.toContain("Reviewer");
+    client
+      .getQueryCache()
+      .build(client, { queryKey: queryKeys.sessions.chatBots(sessionId) })
+      .setState({ status: "error", error: new Error("offline"), fetchStatus: "idle" });
+    expect(render()).toContain("Reviewer&quot; answered.");
+  } finally {
+    client.clear();
+  }
+});
+
 describe("session alert visibility", () => {
   it.each([
     ["working", true],
@@ -478,6 +587,39 @@ it("notifies scrolling for appended messages within a turn and empty outcomes, b
     const prepended = render([{ ...messages[0], id: "older", turn_id: "older" }, ...rows]);
     expect(prepended.contentCount).toBeGreaterThan(initial.contentCount);
     expect(prepended.lastContentId).toBe(initial.lastContentId);
+  } finally {
+    client.clear();
+  }
+});
+
+it("opens a bot's chat with no messages on the bot, and any other chat on its workspace", () => {
+  const client = new QueryClient();
+  client.setQueryData(queryKeys.settings.all, { bots: true });
+  client.setQueryData(queryKeys.bots, {
+    folder: "/bots",
+    bots: [{ slug: "reviewer", name: "Reviewer", role: "Second opinions.", mark: "eye:green" }],
+    skipped: [],
+  });
+  client.setQueryData(queryKeys.sessions.detail("bot-chat"), {
+    id: "bot-chat",
+    bot_id: "reviewer",
+  });
+  const empty = (sessionId: string) =>
+    renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(Chat, { sessionId, messages: [], loading: false, sessionStatus: "idle" })
+      )
+    );
+  try {
+    const bot = empty("bot-chat");
+    expect(bot).toContain(
+      "Talk to Reviewer here. Tell it how to work from now on and it changes its brief."
+    );
+    expect(bot).toContain(">Second opinions.<");
+    expect(bot).not.toContain("What would you like to work on?");
+    expect(empty("plain")).toContain("What would you like to work on?");
   } finally {
     client.clear();
   }
