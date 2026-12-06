@@ -188,7 +188,9 @@ export function hasUnpushedSessionToken(sessionToken: string): boolean {
  * that makes a key minted mid-session work without an app restart. Quiet
  * no-op when the backend isn't up yet (startup calls it again post-spawn).
  */
-export async function pushCloudCredentialsToBackend(): Promise<boolean> {
+export async function pushCloudCredentialsToBackend(
+  sessionTokenOverride?: string | null
+): Promise<boolean> {
   const port = process.env.DEUS_BACKEND_PORT;
   const authToken = backendAuthToken;
   if (!port || !authToken) return false;
@@ -201,7 +203,9 @@ export async function pushCloudCredentialsToBackend(): Promise<boolean> {
 
   const [orgKeys, sessionToken] = await Promise.all([
     getOrgKeys(),
-    getStoredDeusCloudSessionToken().catch(() => null),
+    sessionTokenOverride !== undefined
+      ? Promise.resolve(sessionTokenOverride)
+      : getStoredDeusCloudSessionToken().catch(() => null),
   ]);
   // The platform's first organization; before the list is read, the first stored
   // key's (the order last read).
@@ -464,8 +468,8 @@ export function provisionAtStartup(
 ): void {
   const startupGen = ++provisionStartupGeneration;
   // Keep the backend's copy of the session token in step with silent renewals.
-  setSessionRefreshedHandler(async () => {
-    await pushCloudCredentialsToBackend();
+  setSessionRefreshedHandler(async (sessionToken) => {
+    await pushCloudCredentialsToBackend(sessionToken);
   });
   // A rejected refresh is a server-side revocation: retire the device key
   // locally and push the cleared credentials (no session left to revoke the

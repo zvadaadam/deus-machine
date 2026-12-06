@@ -522,9 +522,11 @@ export function stopSessionRefreshScheduler(): void {
  * Set by the provisioning module at startup. A plain callback rather than an
  * import, because deus-cloud-provision already imports from here.
  */
-let onSessionRefreshed: (() => void | Promise<void>) | null = null;
+let onSessionRefreshed: ((sessionToken: string) => void | Promise<void>) | null = null;
 
-export function setSessionRefreshedHandler(handler: () => void | Promise<void>): void {
+export function setSessionRefreshedHandler(
+  handler: (sessionToken: string) => void | Promise<void>
+): void {
   onSessionRefreshed = handler;
 }
 
@@ -626,14 +628,18 @@ async function refreshStoredSession(
     return null;
   }
   await writeStoredSession(next);
+  // Establish the refresh floor immediately after the write (writeSessionFile
+  // resets it to 0 for fresh sign-ins) so no concurrent read re-enters
+  // refreshInFlight while the local credential push runs.
+  lastRefreshAt = Date.now();
   logMainProcess("[deus-cloud] session refreshed");
   refreshRetryAttempt = 0;
   scheduleRefreshForSession(next, { justIssued: true });
   // The backend holds its OWN copy of the session token (it mints GitHub App
   // installation tokens and relay host tickets with it) and only ever receives
-  // one on an explicit push. Await the local push so callers (wake recovery,
-  // 401 recovery) know the backend holds the renewed token before probing.
-  await Promise.resolve(onSessionRefreshed?.()).catch(() => {});
+  // one on an explicit push. Pass the renewed token directly and await the push
+  // so callers (wake recovery, 401 recovery) never re-enter readStoredSession.
+  await Promise.resolve(onSessionRefreshed?.(body.session_token)).catch(() => {});
   return next;
 }
 

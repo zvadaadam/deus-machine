@@ -95,6 +95,7 @@ import {
 import { listOrgKeys } from "../../../apps/desktop/main/cloud-credentials";
 import {
   provisionAtStartup,
+  pushCloudCredentialsToBackend,
   setBackendAuthToken,
 } from "../../../apps/desktop/main/deus-cloud-provision";
 
@@ -1078,5 +1079,47 @@ describe("proactive background session refresh scheduler", () => {
       stopSessionRefreshScheduler();
       vi.useRealTimers();
     }
+  });
+
+  it("does not deadlock when a short-lived (<= 6h) renewed token triggers the backend credential push", async () => {
+    await writeTestSession({
+      sessionToken: "short-v1",
+      expiresInSeconds: 60,
+      refreshToken: "refresh-short-1",
+    });
+
+    process.env.DEUS_BACKEND_PORT = "51999";
+    setBackendAuthToken("short-token-secret");
+    // Wire the exact handler provisionAtStartup installs (and also test calling without override).
+    setSessionRefreshedHandler(async (renewedToken) => {
+      await pushCloudCredentialsToBackend(renewedToken);
+      // Even a re-entrant read during the callback must not deadlock on refreshInFlight.
+      expect(await getStoredDeusCloudSessionToken()).toBe("short-v2");
+    });
+
+    const pushedTokens: Array<string | null> = [];
+    global.fetch = vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/auth/desktop/refresh") {
+        return Response.json({
+          session_token: "short-v2",
+          token_type: "Bearer",
+          expires_in_seconds: 60, // <= 6h window!
+          account_id: "user_bg",
+          refresh_token: "refresh-short-2",
+        });
+      }
+      if (url.pathname === "/api/settings/cloud/credentials") {
+        pushedTokens.push(JSON.parse(String(init?.body)).deusCloudSessionToken);
+        return Response.json({ ok: true });
+      }
+      throw new Error(`unexpected fetch: ${url.toString()}`);
+    }) as typeof fetch;
+
+    await expect(refreshDeusCloudSession({ force: true })).resolves.toEqual({
+      token: "short-v2",
+      refreshed: true,
+    });
+    expect(pushedTokens).toEqual(["short-v2"]);
   });
 });
