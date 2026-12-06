@@ -958,3 +958,146 @@ describe("closing tunnel lifecycle", () => {
     expect(await storage.get("tunnelRegistered")).toBe(false);
   });
 });
+
+describe("host pong liveness", () => {
+  it("keeps an existing host online indefinitely when it replies with standard pong frames", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000_000);
+      const tunnel = await registerServer(relay, state);
+
+      for (let i = 0; i < 5; i++) {
+        vi.advanceTimersByTime(30_000);
+        await relay.alarm();
+        expect(getLastSent(tunnel)).toEqual({ type: "ping" });
+        await relay.webSocketMessage(tunnel, JSON.stringify({ type: "pong" }));
+      }
+
+      expect(tunnel.close).not.toHaveBeenCalled();
+      expect(await storage.get("tunnelRegistered")).toBe(true);
+      expect(await storage.get("serverDisconnectedAt")).toBeUndefined();
+      // Attachment stays clean when no ping is pending.
+      expect(tunnel.deserializeAttachment()).toEqual({ accountId: TEST_ACCOUNT, role: "host" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores early unrelated alarms while a recent host ping is still in flight", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000_000);
+      const tunnel = await registerServer(relay, state);
+
+      // First heartbeat alarm sends ping #1.
+      vi.advanceTimersByTime(30_000);
+      await relay.alarm();
+      expect(
+        getSentMessages(tunnel).filter((m) => (m as { type?: string }).type === "ping")
+      ).toHaveLength(1);
+
+      // Two unrelated 5s alarms (e.g. client auth timeouts) fire before the ping window expires.
+      vi.advanceTimersByTime(5_000);
+      await relay.alarm();
+      vi.advanceTimersByTime(5_000);
+      await relay.alarm();
+
+      // Still only 1 ping sent, tunnel stays open.
+      expect(
+        getSentMessages(tunnel).filter((m) => (m as { type?: string }).type === "ping")
+      ).toHaveLength(1);
+      expect(tunnel.close).not.toHaveBeenCalled();
+      expect(await storage.get("tunnelRegistered")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tolerates one missed ping and recovers when the host answers the retry", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000_000);
+      const tunnel = await registerServer(relay, state);
+
+      // Ping #1 sent, no pong.
+      vi.advanceTimersByTime(30_000);
+      await relay.alarm();
+      // Ping #2 sent after 1 missed ping.
+      vi.advanceTimersByTime(30_000);
+      await relay.alarm();
+      expect(
+        getSentMessages(tunnel).filter((m) => (m as { type?: string }).type === "ping")
+      ).toHaveLength(2);
+      expect(tunnel.close).not.toHaveBeenCalled();
+
+      // Host answers ping #2 — missed counter resets.
+      await relay.webSocketMessage(tunnel, JSON.stringify({ type: "pong" }));
+      vi.advanceTimersByTime(30_000);
+      await relay.alarm();
+      expect(tunnel.close).not.toHaveBeenCalled();
+      expect(await storage.get("tunnelRegistered")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes an unresponsive host after two missed pings, notifies viewers, and reports offline", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000_000);
+      const tunnel = await registerServer(relay, state);
+      const { clientId, clientWs } = await connectAndAuthClient(relay, state);
+      await relay.webSocketMessage(
+        tunnel,
+        JSON.stringify({ type: "auth_response", clientId, allowed: true })
+      );
+
+      // Alarm #1: sends ping #1.
+      vi.advanceTimersByTime(30_000);
+      await relay.alarm();
+      // Alarm #2: ping #1 missed, sends ping #2.
+      vi.advanceTimersByTime(30_000);
+      await relay.alarm();
+      expect(tunnel.close).not.toHaveBeenCalled();
+
+      // Alarm #3: ping #2 missed -> dead host closed and marked offline immediately.
+      vi.advanceTimersByTime(30_000);
+      await relay.alarm();
+
+      expect(tunnel.close).toHaveBeenCalledWith(1001, "Host heartbeat timeout");
+      expect(await storage.get("tunnelRegistered")).toBe(false);
+      expect(await storage.get("serverDisconnectedAt")).toBe(Date.now());
+      expect(getLastSent(clientWs)).toMatchObject({ type: "server_reconnecting" });
+
+      // /status immediately reports offline even if webSocketClose has not fired yet.
+      const statusAdmission = {
+        accountId: TEST_ACCOUNT,
+        machineId: "0123456789abcdef",
+        role: "client",
+        ticketId: crypto.randomUUID(),
+        expiresAt: Date.now() + 60_000,
+      };
+      const statusRes = await relay.fetch(
+        new Request("https://relay.internal/status", {
+          headers: { "x-deus-relay-admission": JSON.stringify(statusAdmission) },
+        })
+      );
+      expect(await statusRes.json()).toMatchObject({ online: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cleans up immediately when sending a heartbeat ping throws", async () => {
+    const tunnel = await registerServer(relay, state);
+    tunnel.send = vi.fn(() => {
+      throw new Error("Broken pipe");
+    });
+
+    await relay.alarm();
+
+    expect(tunnel.close).toHaveBeenCalledWith(1001, "Host heartbeat send failed");
+    expect(await storage.get("tunnelRegistered")).toBe(false);
+    expect(await storage.get("serverDisconnectedAt")).toBeTypeOf("number");
+  });
+});

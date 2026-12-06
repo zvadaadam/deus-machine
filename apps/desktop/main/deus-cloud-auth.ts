@@ -376,13 +376,157 @@ let signOutInProgress = false;
 const SESSION_REFRESH_MIN_INTERVAL_MS = 60 * 1000;
 let lastRefreshAt = 0;
 
+function withinRefreshFloor(now: number): boolean {
+  return now >= lastRefreshAt && now - lastRefreshAt < SESSION_REFRESH_MIN_INTERVAL_MS;
+}
+
+/** Proactive background refresh state: renews the 24h WorkOS JWT before expiry
+ *  so a continuously running Mac never holds an expired token in backend memory. */
+const REFRESH_RETRY_BASE_MS = 60 * 1000;
+const REFRESH_RETRY_MAX_MS = 30 * 60 * 1000;
+const MAX_REFRESH_TIMER_DELAY_MS = 24 * 60 * 60 * 1000;
+let refreshSchedulerActive = false;
+let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+let refreshRetryAttempt = 0;
+
+function clearRefreshTimer(): void {
+  if (refreshTimer) {
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
+  }
+}
+
+function computeRefreshDelayMs(
+  stored: StoredDeusCloudSession,
+  now: number,
+  justIssued: boolean
+): number | null {
+  if (!stored.encryptedRefreshToken) return null;
+  const expiresAt = parseTimestamp(stored.expiresAt);
+  if (!expiresAt) return 0;
+  const remaining = expiresAt - now;
+  if (remaining <= 0) return 0;
+  if (remaining > SESSION_REFRESH_WINDOW_MS) {
+    return Math.min(remaining - SESSION_REFRESH_WINDOW_MS, MAX_REFRESH_TIMER_DELAY_MS);
+  }
+  if (justIssued) {
+    // Short-lived token (<= 6h): renew at 75% of its lifetime, never tighter than the 60s floor.
+    return Math.max(SESSION_REFRESH_MIN_INTERVAL_MS, Math.floor(remaining * 0.75));
+  }
+  return withinRefreshFloor(now)
+    ? Math.max(0, SESSION_REFRESH_MIN_INTERVAL_MS - (now - lastRefreshAt))
+    : 0;
+}
+
+function armRefreshTimer(delayMs: number): void {
+  clearRefreshTimer();
+  if (!refreshSchedulerActive || signOutInProgress) return;
+  const generation = loginGeneration;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    void runScheduledSessionRefresh(generation);
+  }, delayMs);
+  refreshTimer.unref?.();
+}
+
+function scheduleRefreshForSession(
+  stored: StoredDeusCloudSession | null,
+  options: { justIssued?: boolean } = {}
+): void {
+  clearRefreshTimer();
+  if (!refreshSchedulerActive || !stored || signOutInProgress) return;
+  const delay = computeRefreshDelayMs(stored, Date.now(), options.justIssued === true);
+  if (delay === null) return;
+  armRefreshTimer(delay);
+}
+
+function scheduleRefreshRetry(): void {
+  const retryDelay = Math.min(
+    REFRESH_RETRY_BASE_MS * 2 ** refreshRetryAttempt,
+    REFRESH_RETRY_MAX_MS
+  );
+  refreshRetryAttempt += 1;
+  armRefreshTimer(retryDelay);
+}
+
+function runRefresh(stored: StoredDeusCloudSession): Promise<StoredDeusCloudSession | null> {
+  refreshInFlight ??= refreshStoredSession(stored).finally(() => {
+    // After the write inside refreshStoredSession, which resets it to 0.
+    lastRefreshAt = Date.now();
+    refreshInFlight = null;
+  });
+  return refreshInFlight;
+}
+
+async function runScheduledSessionRefresh(expectedGeneration: number): Promise<void> {
+  if (!refreshSchedulerActive || signOutInProgress || expectedGeneration !== loginGeneration) {
+    return;
+  }
+  const stored = await readSessionFile();
+  if (!refreshSchedulerActive || signOutInProgress || expectedGeneration !== loginGeneration) {
+    return;
+  }
+  if (!stored || !stored.encryptedRefreshToken) return;
+
+  const expiresAt = parseTimestamp(stored.expiresAt);
+  const now = Date.now();
+  const expired = !expiresAt || expiresAt <= now;
+  const remaining = expiresAt ? expiresAt - now : 0;
+  if (!expired && remaining > SESSION_REFRESH_WINDOW_MS) {
+    scheduleRefreshForSession(stored);
+    return;
+  }
+
+  try {
+    const refreshed = await runRefresh(stored);
+    if (expectedGeneration !== loginGeneration) return;
+    if (refreshed) {
+      refreshRetryAttempt = 0;
+      scheduleRefreshForSession(refreshed, { justIssued: true });
+    }
+  } catch (error) {
+    if (!refreshSchedulerActive || signOutInProgress || expectedGeneration !== loginGeneration) {
+      return;
+    }
+    logMainProcess(
+      `[deus-cloud] scheduled session refresh failed: ${error instanceof Error ? error.message : String(error)}`
+    );
+    scheduleRefreshRetry();
+  }
+}
+
+/**
+ * Enable proactive background renewal for the signed-in session. Safe to call
+ * when signed out: a subsequent sign-in will automatically arm the timer.
+ */
+export function startSessionRefreshScheduler(): Promise<void> {
+  refreshSchedulerActive = true;
+  refreshRetryAttempt = 0;
+  const generation = loginGeneration;
+  return readSessionFile()
+    .then((stored) => {
+      if (!refreshSchedulerActive || signOutInProgress || generation !== loginGeneration) return;
+      scheduleRefreshForSession(stored);
+    })
+    .catch(() => {});
+}
+
+/** Stop background session renewal and clear any pending timer (app quit / cleanup). */
+export function stopSessionRefreshScheduler(): void {
+  refreshSchedulerActive = false;
+  refreshRetryAttempt = 0;
+  clearRefreshTimer();
+}
+
 /**
  * Set by the provisioning module at startup. A plain callback rather than an
  * import, because deus-cloud-provision already imports from here.
  */
-let onSessionRefreshed: (() => void | Promise<void>) | null = null;
+let onSessionRefreshed: ((sessionToken: string) => void | Promise<void>) | null = null;
 
-export function setSessionRefreshedHandler(handler: () => void | Promise<void>): void {
+export function setSessionRefreshedHandler(
+  handler: (sessionToken: string) => void | Promise<void>
+): void {
   onSessionRefreshed = handler;
 }
 
@@ -484,12 +628,18 @@ async function refreshStoredSession(
     return null;
   }
   await writeStoredSession(next);
+  // Establish the refresh floor immediately after the write (writeSessionFile
+  // resets it to 0 for fresh sign-ins) so no concurrent read re-enters
+  // refreshInFlight while the local credential push runs.
+  lastRefreshAt = Date.now();
   logMainProcess("[deus-cloud] session refreshed");
+  refreshRetryAttempt = 0;
+  scheduleRefreshForSession(next, { justIssued: true });
   // The backend holds its OWN copy of the session token (it mints GitHub App
-  // installation tokens with it) and only ever receives one on an explicit
-  // push. Without this, a silently refreshed desktop keeps working while the
-  // backend's copy quietly expires and every mint starts 401ing.
-  void onSessionRefreshed?.();
+  // installation tokens and relay host tickets with it) and only ever receives
+  // one on an explicit push. Pass the renewed token directly and await the push
+  // so callers (wake recovery, 401 recovery) never re-enter readStoredSession.
+  await Promise.resolve(onSessionRefreshed?.(body.session_token)).catch(() => {});
   return next;
 }
 
@@ -523,16 +673,10 @@ async function readStoredSession(): Promise<StoredDeusCloudSession | null> {
 
   // An expired token is unusable, so it always retries; a merely near-expiry
   // one waits out the floor and keeps serving in the meantime.
-  if (!expired && Date.now() - lastRefreshAt < SESSION_REFRESH_MIN_INTERVAL_MS) return stored;
-
-  refreshInFlight ??= refreshStoredSession(stored).finally(() => {
-    // After the write inside refreshStoredSession, which resets it to 0.
-    lastRefreshAt = Date.now();
-    refreshInFlight = null;
-  });
+  if (!expired && withinRefreshFloor(Date.now())) return stored;
 
   try {
-    const refreshed = await refreshInFlight;
+    const refreshed = await runRefresh(stored);
     if (refreshed) return refreshed;
     return null; // 401 path already cleared the session
   } catch (error) {
@@ -542,6 +686,73 @@ async function readStoredSession(): Promise<StoredDeusCloudSession | null> {
     // Transient failure: a still-valid session keeps working; an expired one
     // cannot be used, but is kept on disk so the next attempt can retry.
     return expired ? null : stored;
+  }
+}
+
+/**
+ * Check the stored session and renew it when nearing/past expiry (or immediately
+ * when `force` is set for 401 recovery, subject to the 60s refresh floor).
+ * Also reschedules the proactive background timer against current wall-clock time.
+ */
+export async function refreshDeusCloudSession(
+  options: { force?: boolean } = {}
+): Promise<{ token: string | null; refreshed: boolean }> {
+  const stored = await readSessionFile();
+  if (!stored) {
+    clearRefreshTimer();
+    return { token: null, refreshed: false };
+  }
+
+  const expiresAt = parseTimestamp(stored.expiresAt);
+  const now = Date.now();
+  const expired = !expiresAt || expiresAt <= now;
+  const nearExpiry = expiresAt !== null && expiresAt - now <= SESSION_REFRESH_WINDOW_MS;
+
+  const decryptCurrent = async (session: StoredDeusCloudSession): Promise<string | null> => {
+    try {
+      return decryptSessionToken(session.encryptedSessionToken);
+    } catch {
+      await clearStoredSession();
+      return null;
+    }
+  };
+
+  if (!stored.encryptedRefreshToken) {
+    if (expired) {
+      await clearStoredSession();
+      await onSessionRevoked?.();
+      return { token: null, refreshed: false };
+    }
+    return { token: await decryptCurrent(stored), refreshed: false };
+  }
+
+  const shouldRefresh = options.force ? true : expired || nearExpiry;
+  if (!shouldRefresh) {
+    scheduleRefreshForSession(stored);
+    return { token: await decryptCurrent(stored), refreshed: false };
+  }
+
+  if (!expired && withinRefreshFloor(now)) {
+    scheduleRefreshForSession(stored);
+    return { token: await decryptCurrent(stored), refreshed: false };
+  }
+
+  const generation = loginGeneration;
+  try {
+    const refreshed = await runRefresh(stored);
+    if (!refreshed) return { token: null, refreshed: false };
+    return { token: await decryptCurrent(refreshed), refreshed: true };
+  } catch (error) {
+    logMainProcess(
+      `[deus-cloud] session refresh failed: ${error instanceof Error ? error.message : String(error)}`
+    );
+    if (refreshSchedulerActive && !signOutInProgress && generation === loginGeneration) {
+      scheduleRefreshRetry();
+    }
+    return {
+      token: expired ? null : await decryptCurrent(stored),
+      refreshed: false,
+    };
   }
 }
 
@@ -575,6 +786,8 @@ export async function hasStoredSessionFile(): Promise<boolean> {
 
 async function removeSessionFile(): Promise<void> {
   lastRefreshAt = 0;
+  refreshRetryAttempt = 0;
+  clearRefreshTimer();
   await removeFile(getSessionFilePath());
 }
 
@@ -601,6 +814,8 @@ async function commitStoredSession(
       return false;
     }
     onCommitted();
+    refreshRetryAttempt = 0;
+    scheduleRefreshForSession(stored, { justIssued: true });
     return true;
   });
 }

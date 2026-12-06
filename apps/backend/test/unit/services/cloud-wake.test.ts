@@ -42,6 +42,7 @@ vi.mock("../../../src/services/query-engine", () => ({ invalidate: mocks.invalid
 import {
   clearGithubTokenRefreshFlights,
   refreshWorkspaceGithubToken,
+  refreshWorkspaceGithubTokenIfStale,
   wakeCloudWorkspaceWithFeedback,
 } from "../../../src/services/cloud-workspace-init.service";
 import { forgetGithubAnswers } from "../../../src/services/github-remote";
@@ -199,6 +200,25 @@ describe("cloud credential provenance", () => {
       expect(mocks.create.mock.calls[0][0].repositoryAuth).toBeUndefined();
     }
   );
+
+  it("skips pre-connect refresh for a known tokenless workspace (last_inline_mint_at === 0)", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    try {
+      await refreshWorkspaceGithubTokenIfStale("ws");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("still refreshes on reconnect when the workspace has a stale inline mint stamp", async () => {
+    const twoHoursAgo = Date.now() - 2 * 60 * 60_000;
+    db.prepare("UPDATE workspaces SET last_inline_mint_at = ? WHERE id = 'ws'").run(twoHoursAgo);
+    await refreshWorkspaceGithubTokenIfStale("ws");
+    expect(mocks.create).toHaveBeenCalledOnce();
+  });
 });
 
 describe("organizations", () => {

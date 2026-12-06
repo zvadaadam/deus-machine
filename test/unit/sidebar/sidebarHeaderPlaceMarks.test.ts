@@ -1,8 +1,8 @@
 /**
- * The header's location menu says which places are this computer and which are the
- * cloud: a small muted computer or cloud icon after the name (the cloud workspace row's
- * convention), and the same in words in the row's accessible name. The words are an
- * `aria-label`, not hidden text, so the row's visible text stays what it was.
+ * The header's trigger shows a small muted computer or cloud mark after the
+ * current place's name; inside the open dropdown, the `Computers` and `Cloud`
+ * section labels carry that context so rows omit the redundant trailing icon
+ * while keeping the accessible `aria-label` words.
  */
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -111,28 +111,23 @@ const marks = (element: string) => element.match(/<svg[^>]*data-slot="place-mark
 const text = (element: string) => unescape(element.replace(/<[^>]*>/g, ""));
 
 describe("the location menu's place marks", () => {
-  it("marks an organization's row with the cloud, in words for a screen reader", () => {
-    const beta = row(render([LOCAL, ORG], "local"), ORG.name);
-    expect(marks(beta).map((svg) => attribute(svg, "class"))).toEqual([
-      expect.stringContaining("lucide-cloud"),
-    ]);
-    expect(attribute(marks(beta)[0], "aria-hidden")).toBe("true");
+  it("omits redundant trailing marks on dropdown rows while keeping accessible names and shortcuts", () => {
+    const html = render([LOCAL, ORG], "local");
+    const beta = row(html, ORG.name);
+    expect(marks(beta)).toEqual([]);
     expect(attribute(beta, "aria-label")).toBe("Beta Works, cloud");
     // The visible text is the name and the shortcut, as before.
     expect(text(beta)).toBe("BBeta Works⌃2");
+
+    const computer = row(html, "Studio Mac");
+    expect(marks(computer)).toEqual([]);
+    expect(attribute(computer, "aria-label")).toBe("Studio Mac, this computer");
   });
 
   it("keeps a row's hint in its words", () => {
     const gamma = row(render([LOCAL, ORG, GAMMA], "local"), GAMMA.name);
+    expect(marks(gamma)).toEqual([]);
     expect(attribute(gamma, "aria-label")).toBe("Gamma, cloud, Not set up");
-  });
-
-  it("marks this computer's row with a computer", () => {
-    const computer = row(render([LOCAL, ORG], "local"), "Studio Mac");
-    expect(marks(computer).map((svg) => attribute(svg, "class"))).toEqual([
-      expect.stringContaining("lucide-monitor"),
-    ]);
-    expect(attribute(computer, "aria-label")).toBe("Studio Mac, this computer");
   });
 
   it("gives the nameless Deus Cloud row no second cloud", () => {

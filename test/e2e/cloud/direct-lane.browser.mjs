@@ -175,14 +175,22 @@ try {
     await header.click();
     await menu.waitFor();
     await menu.getByRole("menuitem", { name: new RegExp(ORG2_NAME) }).waitFor();
+    await menu.evaluate((e) =>
+      Promise.all(e.getAnimations({ subtree: true }).map((a) => a.finished))
+    );
   };
   await openMenu();
   const rows = await menu
     .getByRole("menuitem")
     .evaluateAll((es) => es.map((e) => e.innerText.trim().replace(/\s+/g, " ")));
-  // Each organization row: its initial, its name, and on a Mac the shortcut (⌃1 is the first here).
+  // Unified two-section menu: Computers (Connect a computer when none registered), then Cloud orgs, then Settings.
   const hint = (await page.evaluate(() => /Mac/.test(navigator.platform))) ? " ⌃2" : "";
-  assert.deepEqual(rows, [`S ${ORG_NAME}`, `S ${ORG2_NAME}${hint}`, "Your computers", "Settings"]);
+  assert.deepEqual(rows, [
+    "Connect a computer",
+    `S ${ORG_NAME}`,
+    `S ${ORG2_NAME}${hint}`,
+    "Settings",
+  ]);
   assert.equal(await menu.locator(`svg[class*="lucide-check"]`).count(), 1, "one place is checked");
   await menu.evaluate((e) =>
     Promise.all(e.getAnimations({ subtree: true }).map((a) => a.finished))
@@ -197,8 +205,8 @@ try {
   await inOrganization(ORG_NAME, "Direct smoke", "Second smoke");
   await openMenu();
   assert.ok(
-    await menu.getByRole("menuitem", { name: /Your computers/ }).isVisible(),
-    "the menu leads to the account's computers"
+    await menu.getByRole("menuitem", { name: /Connect a computer/ }).isVisible(),
+    "the menu leads to connecting a computer"
   );
   await page.keyboard.press("Escape");
   await menu.waitFor({ state: "detached" });

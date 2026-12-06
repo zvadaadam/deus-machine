@@ -3,13 +3,24 @@ import { useState, useCallback, useRef, useMemo, useLayoutEffect } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/shared/api/queryKeys";
-import { ArrowUp, ChevronRight, FolderGit2, FolderOpen, GitBranch, Monitor } from "lucide-react";
+import {
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  FolderGit2,
+  FolderOpen,
+  GitBranch,
+  Monitor,
+} from "lucide-react";
 import { capabilities } from "@/platform/capabilities";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
-import { useRemoteMachines } from "@/shared/hooks/useRemoteMachines";
+import { useRemoteMachines, type RemoteMachineWithStatus } from "@/shared/hooks/useRemoteMachines";
 import { navigateWebPath } from "@/shared/lib/appHistory";
 import { formatTimeAgo } from "@/shared/lib/formatters";
+import { machineLastSeenIso, partitionRemoteMachines } from "@/shared/lib/remoteMachines";
 import { cn } from "@/shared/lib/utils";
+import { THIS_COMPUTER } from "@/features/sidebar/lib/location";
+import { useSidebarStore } from "@/features/sidebar/store/sidebarStore";
 import { useHomeComposer } from "@/features/session/hooks/useSessionComposer";
 import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 import {
@@ -677,6 +688,134 @@ const CLOUD_HOME_COPY = {
   ],
 } as const;
 
+export function HomeComputersSection({
+  machines,
+}: {
+  machines: readonly RemoteMachineWithStatus[];
+}) {
+  const [offlineExpanded, setOfflineExpanded] = useState(false);
+  const { inline, collapsedOffline } = useMemo(() => partitionRemoteMachines(machines), [machines]);
+
+  if (machines.length === 0) return null;
+
+  function openComputer(machineId: string) {
+    useSidebarStore.getState().setPlace(THIS_COMPUTER);
+    navigateWebPath(`/s/${encodeURIComponent(machineId)}`);
+  }
+
+  return (
+    <div className="enter-step mb-6 w-full max-w-[460px] px-4 [--enter-y:8px] [--step:2] sm:px-6">
+      <p className="text-text-muted mb-2.5 text-left text-xs font-medium tracking-wide uppercase">
+        Your computers
+      </p>
+      {inline.length > 0 && (
+        <div className="border-border-subtle bg-bg-elevated/60 divide-border-subtle/60 divide-y overflow-hidden rounded-xl border">
+          {inline.map((machine) => (
+            <HomeComputerCardRow
+              key={machine.id}
+              machine={machine}
+              onSelect={() => openComputer(machine.id)}
+            />
+          ))}
+        </div>
+      )}
+      {collapsedOffline.length > 0 && (
+        <div className={cn(inline.length > 0 && "mt-2.5")}>
+          <button
+            type="button"
+            data-slot="home-offline-computers-toggle"
+            aria-expanded={offlineExpanded}
+            onClick={() => setOfflineExpanded((prev) => !prev)}
+            className="text-text-muted hover:text-text-secondary flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs transition-colors"
+          >
+            <span>Offline computers ({collapsedOffline.length})</span>
+            <span className="inline-flex items-center gap-1">
+              <span>{offlineExpanded ? "Hide" : "Show"}</span>
+              {offlineExpanded ? (
+                <ChevronDown className="size-3.5" />
+              ) : (
+                <ChevronRight className="size-3.5" />
+              )}
+            </span>
+          </button>
+          {offlineExpanded && (
+            <>
+              <div className="border-border-subtle/80 bg-bg-elevated/40 divide-border-subtle/50 mt-1.5 divide-y overflow-hidden rounded-xl border">
+                {collapsedOffline.map((machine) => (
+                  <HomeComputerCardRow
+                    key={machine.id}
+                    machine={machine}
+                    onSelect={() => openComputer(machine.id)}
+                  />
+                ))}
+              </div>
+              <div className="mt-2 flex justify-end px-1">
+                <button
+                  type="button"
+                  data-slot="home-manage-computers"
+                  onClick={() => navigateWebPath("/connect")}
+                  className="text-text-muted hover:text-text-primary text-xs underline-offset-4 transition-colors hover:underline"
+                >
+                  Manage computers
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function HomeComputerCardRow({
+  machine,
+  onSelect,
+}: {
+  machine: RemoteMachineWithStatus;
+  onSelect: () => void;
+}) {
+  const lastSeen = machineLastSeenIso(machine);
+  const subtitle =
+    machine.online === true
+      ? "Online"
+      : machine.online === false
+        ? lastSeen
+          ? `Offline · Last seen ${formatTimeAgo(lastSeen)}`
+          : "Offline"
+        : lastSeen
+          ? `Last seen ${formatTimeAgo(lastSeen)}`
+          : "Ready to connect";
+
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      className="hover:bg-bg-raised/60 flex w-full items-center gap-3 px-4 py-3 text-left transition-colors"
+    >
+      <span className="bg-bg-muted relative flex size-8 shrink-0 items-center justify-center rounded-lg">
+        <Monitor className="text-text-secondary size-4" />
+        {machine.online !== null && (
+          <span
+            data-slot="home-machine-dot"
+            data-online={machine.online ? "true" : "false"}
+            className={cn(
+              "ring-bg-elevated absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2",
+              machine.online ? "bg-success" : "bg-text-muted/40"
+            )}
+          />
+        )}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="text-text-primary block truncate text-sm font-medium">
+          Connect to {machine.name}
+        </span>
+        <span className="text-text-muted block text-xs">{subtitle}</span>
+      </span>
+      <ChevronRight className="text-text-muted size-4 shrink-0" />
+    </button>
+  );
+}
+
 function CloudSessionsHome({
   hasSessions,
   loading,
@@ -709,54 +848,7 @@ function CloudSessionsHome({
         {state === "error" && error ? error : subtitle}
       </p>
 
-      {hasMachines && (
-        <div className="enter-step mb-6 w-full max-w-[460px] px-4 [--enter-y:8px] [--step:2] sm:px-6">
-          <p className="text-text-muted mb-2.5 text-left text-xs font-medium tracking-wide uppercase">
-            Your computers
-          </p>
-          <div className="border-border-subtle bg-bg-elevated/60 divide-border-subtle/60 divide-y overflow-hidden rounded-xl border">
-            {machines.map((machine) => (
-              <button
-                key={machine.id}
-                type="button"
-                onClick={() => navigateWebPath(`/s/${encodeURIComponent(machine.id)}`)}
-                className="hover:bg-bg-raised/60 flex w-full items-center gap-3 px-4 py-3 text-left transition-colors"
-              >
-                <span className="bg-bg-muted relative flex size-8 shrink-0 items-center justify-center rounded-lg">
-                  <Monitor className="text-text-secondary size-4" />
-                  {machine.online !== null && (
-                    <span
-                      data-slot="home-machine-dot"
-                      data-online={machine.online ? "true" : "false"}
-                      className={cn(
-                        "ring-bg-elevated absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2",
-                        machine.online ? "bg-success" : "bg-text-muted/40"
-                      )}
-                    />
-                  )}
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="text-text-primary block truncate text-sm font-medium">
-                    Connect to {machine.name}
-                  </span>
-                  <span className="text-text-muted block text-xs">
-                    {machine.online === true
-                      ? "Online"
-                      : machine.online === false
-                        ? machine.last_seen_at
-                          ? `Offline · Last seen ${formatTimeAgo(machine.last_seen_at)}`
-                          : "Offline"
-                        : machine.last_seen_at
-                          ? `Last seen ${formatTimeAgo(machine.last_seen_at)}`
-                          : "Ready to connect"}
-                  </span>
-                </span>
-                <ChevronRight className="text-text-muted size-4 shrink-0" />
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
+      <HomeComputersSection machines={machines} />
 
       {state === "error" && (
         <button

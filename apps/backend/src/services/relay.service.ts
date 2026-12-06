@@ -15,6 +15,7 @@
 import { WebSocket } from "ws";
 import { match } from "ts-pattern";
 import type { RelayState, RelayStatus } from "@shared/types/devices";
+import { sessionRefreshLine } from "@shared/session-refresh";
 import { RELAY_PROTOCOL, type ServerFrame, type RelayFrame } from "@shared/types/relay";
 import { fileHandles } from "./relay-file-handles";
 import { RelayFileStreams } from "./relay-file-streams";
@@ -30,6 +31,7 @@ import { admitAssistant } from "./assistants";
 import { SIGN_IN_UNCHECKED } from "./assistants/sentences";
 import { assistantAddress, AssistantRefusedError, isAssistantToken } from "./assistants/token";
 import {
+  CloudRequestError,
   currentAccountSession,
   forgetRemovedMachine,
   getMachineId,
@@ -65,6 +67,14 @@ let dial: AbortController | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 // First the registration deadline, then the time a registered tunnel must stay up to reset backoff.
 let tunnelTimer: ReturnType<typeof setTimeout> | undefined;
+// Fires if the relay stops sending heartbeats or any other frame (half-open/dead TCP or recycled DO).
+let livenessTimer: ReturnType<typeof setTimeout> | undefined;
+// Active wake probe deadline when verifying a tunnel after system resume.
+let probeTimer: ReturnType<typeof setTimeout> | undefined;
+let socketOpenedAt = 0;
+let activeSessionToken: string | null = null;
+let lastRefreshRequestAt = 0;
+let lastRefreshRequestToken: string | null = null;
 let reconnectAttempt = 0;
 let lastError: string | null = null;
 
@@ -79,6 +89,12 @@ const BASE_RECONNECT_DELAY = 1_000;
 /** A tunnel must stay registered this long before backoff starts over. */
 const STABLE_TUNNEL_MS = 60_000;
 const HANDSHAKE_TIMEOUT_MS = 15_000;
+/** RelayDO sends a heartbeat ping every 30s; 2.5x silence detects a half-open or dead tunnel. */
+const LIVENESS_TIMEOUT_MS = 75_000;
+/** Deadline for an RFC 6455 control ping after system wake before tearing down the socket. */
+const WAKE_PROBE_TIMEOUT_MS = 5_000;
+/** Rate limit stdout session-refresh requests so a 401 loop never hammers desktop main. */
+const SESSION_REFRESH_MIN_INTERVAL_MS = 30_000;
 /** The relay's close reason when another tunnel for this machine replaced ours. */
 const DISPLACED = "New tunnel connection";
 
@@ -109,8 +125,19 @@ export function reconcileRelay({ restart = false }: { restart?: boolean } = {}):
     resetTunnel();
     hostAccount = session.accountId;
     machineId = getMachineId(session.accountId);
+    activeSessionToken = session.sessionToken;
     reconnectAttempt = 0;
     void openTunnel();
+  } else if (!tunnelWs && !dial && reconnectTimer && session.sessionToken !== activeSessionToken) {
+    // A refreshed session token arrived while waiting to retry (e.g. after 401): dial now.
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    activeSessionToken = session.sessionToken;
+    reconnectAttempt = 0;
+    lastError = null;
+    void openTunnel();
+  } else if (session.sessionToken !== activeSessionToken) {
+    activeSessionToken = session.sessionToken;
   }
   invalidate(["relayStatus"]);
 }
@@ -120,12 +147,144 @@ export function disconnectFromRelay(): void {
   invalidate(["relayStatus"]);
 }
 
+/**
+ * Verify the active relay tunnel after system wake (`powerMonitor` "resume").
+ * No-op when remote access is off, signed out, or removed. Reconnects right
+ * away if waiting in backoff or stuck; otherwise sends an RFC 6455 WebSocket
+ * ping (no custom JSON frame) and tears down the socket if no pong or relay
+ * frame arrives within WAKE_PROBE_TIMEOUT_MS.
+ */
+export function probeRelayTunnel(): "noop" | "probing" | "reconnecting" {
+  const enabled = getSetting("remote_access_enabled") === true;
+  const session = enabled ? currentAccountSession() : null;
+  if (!session || isMachineRemoved(session.accountId)) return "noop";
+
+  if (hostAccount !== session.accountId || !(tunnelWs || dial || reconnectTimer)) {
+    reconcileRelay();
+    return "reconnecting";
+  }
+
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    reconnectAttempt = 0;
+    void openTunnel();
+    invalidate(["relayStatus"]);
+    return "reconnecting";
+  }
+
+  if (dial) return "probing";
+
+  const socket = tunnelWs;
+  if (!socket) return "noop";
+
+  if (socket.readyState !== WebSocket.OPEN || !registered) {
+    if (socket.readyState !== WebSocket.CONNECTING && socket.readyState !== WebSocket.OPEN) {
+      abortCurrentTunnel(socket, "Connection to relay closed during sleep", {
+        resetBackoff: true,
+      });
+      return "reconnecting";
+    }
+    if (Date.now() - socketOpenedAt >= HANDSHAKE_TIMEOUT_MS) {
+      abortCurrentTunnel(socket, "Connection to relay timed out during sleep", {
+        resetBackoff: true,
+      });
+      return "reconnecting";
+    }
+    return "probing";
+  }
+
+  // Deduplicate rapid resume notifications while a probe is already in flight.
+  if (probeTimer) return "probing";
+
+  probeTimer = setTimeout(() => {
+    if (tunnelWs !== socket) return;
+    probeTimer = undefined;
+    console.warn("[Relay] Wake probe timed out — tearing down half-open tunnel");
+    abortCurrentTunnel(socket, "Connection to relay timed out after wake", {
+      resetBackoff: true,
+    });
+  }, WAKE_PROBE_TIMEOUT_MS);
+
+  try {
+    if (typeof socket.ping === "function") {
+      socket.ping();
+    }
+  } catch {
+    clearTimeout(probeTimer);
+    probeTimer = undefined;
+    abortCurrentTunnel(socket, "Connection to relay failed after wake", {
+      resetBackoff: true,
+    });
+    return "reconnecting";
+  }
+  return "probing";
+}
+
+function clearTunnelTimers(): void {
+  clearTimeout(tunnelTimer);
+  tunnelTimer = undefined;
+  clearTimeout(livenessTimer);
+  livenessTimer = undefined;
+  clearTimeout(probeTimer);
+  probeTimer = undefined;
+}
+
+function armLivenessWatchdog(socket: WebSocket): void {
+  clearTimeout(livenessTimer);
+  livenessTimer = setTimeout(() => {
+    if (tunnelWs !== socket) return;
+    console.warn("[Relay] Tunnel liveness timeout — tearing down silent socket");
+    abortCurrentTunnel(socket, "Connection to relay timed out");
+  }, LIVENESS_TIMEOUT_MS);
+}
+
+function abortCurrentTunnel(
+  socket: WebSocket,
+  errorMessage: string,
+  { resetBackoff = false }: { resetBackoff?: boolean } = {}
+): void {
+  if (tunnelWs !== socket) return;
+  lastError = errorMessage;
+  fileStreams?.disconnect();
+  fileStreams = null;
+  tunnelWs = null;
+  clearTunnelTimers();
+  registered = false;
+  dropClients();
+  if (resetBackoff) reconnectAttempt = 0;
+  try {
+    socket.terminate();
+  } catch {
+    // Best-effort abort of an already broken socket.
+  }
+  scheduleReconnect();
+}
+
+function requestSessionRefresh(rejectedToken: string): void {
+  const now = Date.now();
+  if (
+    rejectedToken === lastRefreshRequestToken &&
+    now >= lastRefreshRequestAt &&
+    now - lastRefreshRequestAt < SESSION_REFRESH_MIN_INTERVAL_MS
+  ) {
+    return;
+  }
+  lastRefreshRequestToken = rejectedToken;
+  lastRefreshRequestAt = now;
+  process.stdout.write(`${sessionRefreshLine()}\n`);
+}
+
 function resetTunnel(): void {
   fileHandles.clear();
   fileStreams?.disconnect();
   fileStreams = null;
   hostAccount = null;
   machineId = null;
+  activeSessionToken = null;
+  socketOpenedAt = 0;
+  lastRefreshRequestAt = 0;
+  lastRefreshRequestToken = null;
   lastError = null;
   dial?.abort();
   dial = null;
@@ -133,7 +292,7 @@ function resetTunnel(): void {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
-  clearTimeout(tunnelTimer);
+  clearTunnelTimers();
   const socket = tunnelWs;
   tunnelWs = null;
   registered = false;
@@ -191,6 +350,7 @@ async function openTunnel(): Promise<void> {
   const account = hostAccount;
   const session = currentAccountSession();
   if (!account || session?.accountId !== account) return;
+  activeSessionToken = session.sessionToken;
 
   const controller = new AbortController();
   dial = controller;
@@ -205,6 +365,11 @@ async function openTunnel(): Promise<void> {
       console.log("[Relay] This computer was removed from the account; remote access is off");
       disconnectFromRelay();
       return;
+    }
+    if (err instanceof CloudRequestError && err.status === 401) {
+      // The desktop main process owns safeStorage and the WorkOS refresh token;
+      // ask it to renew and push fresh credentials while we keep retrying.
+      requestSessionRefresh(session.sessionToken);
     }
     lastError = err instanceof Error ? err.message : String(err);
     console.error(`[Relay] Could not obtain a host ticket: ${lastError}`);
@@ -230,6 +395,7 @@ async function openTunnel(): Promise<void> {
     return;
   }
   tunnelWs = socket;
+  socketOpenedAt = Date.now();
   fileStreams = new RelayFileStreams(
     (frame) => sendToRelay(frame, socket),
     (chunk) =>
@@ -247,19 +413,32 @@ async function openTunnel(): Promise<void> {
     invalidate(["relayStatus"]);
     tunnelTimer = setTimeout(() => {
       if (!current()) return;
-      lastError = "The relay did not confirm registration";
-      socket.terminate();
+      abortCurrentTunnel(socket, "The relay did not confirm registration");
     }, HANDSHAKE_TIMEOUT_MS);
     sendToRelay({ type: "register", serverName: getServerName(), routeKey: fileHandles.routeKey });
   });
 
   socket.on("message", (raw: Buffer | string) => {
     if (!current()) return;
+    if (probeTimer) {
+      clearTimeout(probeTimer);
+      probeTimer = undefined;
+    }
+    if (registered) armLivenessWatchdog(socket);
     try {
       const frame = JSON.parse(typeof raw === "string" ? raw : raw.toString()) as RelayFrame;
-      handleRelayFrame(frame);
+      handleRelayFrame(frame, socket);
     } catch {
       // Ignore malformed frames
+    }
+  });
+
+  socket.on("pong", () => {
+    if (!current()) return;
+    if (probeTimer) {
+      clearTimeout(probeTimer);
+      probeTimer = undefined;
+      if (registered) armLivenessWatchdog(socket);
     }
   });
 
@@ -277,7 +456,7 @@ async function openTunnel(): Promise<void> {
     fileStreams?.disconnect();
     fileStreams = null;
     tunnelWs = null;
-    clearTimeout(tunnelTimer);
+    clearTunnelTimers();
     registered = false;
     dropClients();
     if (String(reason) === DISPLACED) {
@@ -388,7 +567,7 @@ async function admitAssistantClient(
   }
 }
 
-function handleRelayFrame(frame: RelayFrame): void {
+function handleRelayFrame(frame: RelayFrame, socket: WebSocket): void {
   match(frame)
     .with({ type: "file_open" }, { type: "file_credit" }, { type: "file_cancel" }, (f) =>
       fileStreams?.receive(f)
@@ -400,6 +579,7 @@ function handleRelayFrame(frame: RelayFrame): void {
       tunnelTimer = setTimeout(() => {
         reconnectAttempt = 0;
       }, STABLE_TUNNEL_MS);
+      armLivenessWatchdog(socket);
       invalidate(["relayStatus"]);
       console.log("[Relay] Registered with relay successfully");
     })

@@ -173,7 +173,7 @@ export async function startPlatform({
       if (request.headers.authorization !== `Bearer ${bearer}`) {
         return json({ error: "unauthorized" }, 401);
       }
-      return json({ machines: [] });
+      return json({ items: [] });
     }
     // The account's organizations, in the shape of AGNT's `routes/dashboard/orgs.ts`.
     if (accountOrgs.length > 0 && route === "GET /dashboard/orgs") {

@@ -25,8 +25,11 @@ import {
   endLoginGeneration,
   getStoredDeusCloudSessionToken,
   hasStoredSessionFile,
+  refreshDeusCloudSession,
   setSessionRefreshedHandler,
   setSessionRevokedHandler,
+  startSessionRefreshScheduler,
+  stopSessionRefreshScheduler,
 } from "./deus-cloud-auth";
 import { AGNT_LOCAL_URL, isLocalCloudEnv, resolveDeusCloudUrl } from "./deus-cloud-auth-contract";
 import { logMainProcess } from "./startup-diagnostics";
@@ -155,8 +158,29 @@ async function mintDeviceKey(
 
 /** The running backend's spawn token, written on its stdin: never in this process's environment. */
 let backendAuthToken: string | null = null;
+/** Last session token successfully delivered to the current backend instance. */
+let lastPushedBackendSession: {
+  port: string;
+  authToken: string;
+  sessionToken: string | null;
+} | null = null;
+let provisionStartupGeneration = 0;
+
 export function setBackendAuthToken(token: string): void {
   backendAuthToken = token;
+  lastPushedBackendSession = null;
+}
+
+/** True when the current backend instance has not yet received `sessionToken`. */
+export function hasUnpushedSessionToken(sessionToken: string): boolean {
+  const port = process.env.DEUS_BACKEND_PORT;
+  const authToken = backendAuthToken;
+  if (!port || !authToken) return false;
+  return (
+    lastPushedBackendSession?.port !== port ||
+    lastPushedBackendSession?.authToken !== authToken ||
+    lastPushedBackendSession?.sessionToken !== sessionToken
+  );
 }
 
 /**
@@ -164,7 +188,9 @@ export function setBackendAuthToken(token: string): void {
  * that makes a key minted mid-session work without an app restart. Quiet
  * no-op when the backend isn't up yet (startup calls it again post-spawn).
  */
-export async function pushCloudCredentialsToBackend(): Promise<boolean> {
+export async function pushCloudCredentialsToBackend(
+  sessionTokenOverride?: string | null
+): Promise<boolean> {
   const port = process.env.DEUS_BACKEND_PORT;
   const authToken = backendAuthToken;
   if (!port || !authToken) return false;
@@ -177,7 +203,9 @@ export async function pushCloudCredentialsToBackend(): Promise<boolean> {
 
   const [orgKeys, sessionToken] = await Promise.all([
     getOrgKeys(),
-    getStoredDeusCloudSessionToken().catch(() => null),
+    sessionTokenOverride !== undefined
+      ? Promise.resolve(sessionTokenOverride)
+      : getStoredDeusCloudSessionToken().catch(() => null),
   ]);
   // The platform's first organization; before the list is read, the first stored
   // key's (the order last read).
@@ -203,9 +231,45 @@ export async function pushCloudCredentialsToBackend(): Promise<boolean> {
         orgId: defaultOrgId,
       }),
     });
+    if (response.ok) {
+      lastPushedBackendSession = { port, authToken, sessionToken };
+    }
     return response.ok;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Ask the running backend to verify/probe its active relay tunnel (called after
+ * system wake). Uses the same in-memory spawn token as credential pushes.
+ */
+export async function probeBackendRelay(): Promise<boolean> {
+  const port = process.env.DEUS_BACKEND_PORT;
+  const authToken = backendAuthToken;
+  if (!port || !authToken) return false;
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/api/relay/probe`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${authToken}` },
+      signal: AbortSignal.timeout(PLATFORM_TIMEOUT_MS),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Handle a backend 401 session-refresh request: renew the WorkOS session
+ * (respecting the 60s refresh floor) and ensure the backend receives the
+ * latest token.
+ */
+export async function requestCloudSessionRefresh(): Promise<void> {
+  const { token, refreshed } = await refreshDeusCloudSession({ force: true });
+  // When refreshed === true, onSessionRefreshed already pushed the renewed token.
+  if (!refreshed && token && hasUnpushedSessionToken(token)) {
+    await pushCloudCredentialsToBackend();
   }
 }
 
@@ -402,9 +466,10 @@ export function provisionAtStartup(
   getSessionToken: () => Promise<string | null>,
   cloudUrl: string
 ): void {
+  const startupGen = ++provisionStartupGeneration;
   // Keep the backend's copy of the session token in step with silent renewals.
-  setSessionRefreshedHandler(async () => {
-    await pushCloudCredentialsToBackend();
+  setSessionRefreshedHandler(async (sessionToken) => {
+    await pushCloudCredentialsToBackend(sessionToken);
   });
   // A rejected refresh is a server-side revocation: retire the device key
   // locally and push the cleared credentials (no session left to revoke the
@@ -421,18 +486,29 @@ export function provisionAtStartup(
   });
   void (async () => {
     await waitForSafeStorage();
+    if (startupGen !== provisionStartupGeneration) return;
     const generation = currentLoginGeneration();
     const token = await getSessionToken().catch(() => null);
+    if (startupGen !== provisionStartupGeneration) return;
     if (token) {
       await provisionAfterLogin(token, cloudUrl, generation);
     } else {
       await pushCloudCredentialsToBackend();
     }
+    if (startupGen !== provisionStartupGeneration) return;
+    // Start proactive background session refresh once safeStorage & startup provisioning finish.
+    void startSessionRefreshScheduler();
     // Unlike the login path, nothing else announces this background work —
     // a renderer that queried the session mid-provision cached
     // hasPlatformKey:false and, with focus-refetch off, kept it.
     await announceDeusCloudAuthChanged().catch(() => {});
   })();
+}
+
+/** Stop background session renewal and cancel any pending startup scheduler arm on app quit. */
+export function stopCloudProvisioning(): void {
+  provisionStartupGeneration += 1;
+  stopSessionRefreshScheduler();
 }
 
 /**
