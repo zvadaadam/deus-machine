@@ -23,7 +23,8 @@ const agentLogos: Record<AgentHarness, AgentLogoComponent> = {
 };
 
 /** Get agent logo component, returns undefined if not found */
-export function getAgentLogo(agentHarness: string): AgentLogoComponent | undefined {
+export function getAgentLogo(agentHarness?: string | null): AgentLogoComponent | undefined {
+  if (!agentHarness) return undefined;
   const id = knownHarness(agentHarness.toLowerCase());
   return id ? agentLogos[id] : undefined;
 }
