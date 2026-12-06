@@ -49,7 +49,8 @@ import { ensureInstalledInApplications } from "./install-preflight";
 import { configurePackagedMainRuntimeEnv } from "./runtime-env";
 import { getStoredDeusCloudSessionToken, registerDeusCloudAuthHandlers } from "./deus-cloud-auth";
 import { resolveDeusCloudUrl } from "./deus-cloud-auth-contract";
-import { provisionAtStartup } from "./deus-cloud-provision";
+import { provisionAtStartup, stopCloudProvisioning } from "./deus-cloud-provision";
+import { startWakeRecovery, stopWakeRecovery } from "./wake-recovery";
 import {
   formatStartupFailureDetail,
   getMainLogPath,
@@ -368,6 +369,7 @@ app.whenReady().then(async () => {
     process.env.DEUS_BACKEND_PORT = String(backendPort);
 
     provisionAtStartup(getStoredDeusCloudSessionToken, resolveDeusCloudUrl());
+    startWakeRecovery();
 
     // System tray icon with backend health status
     setupTray();
@@ -456,6 +458,8 @@ app.on("window-all-closed", () => {
 function quitAfterStopping(quit: () => void): void {
   if (quitState !== "running") return;
   quitState = "stopping";
+  stopWakeRecovery();
+  stopCloudProvisioning();
   destroyTray();
   // Keep the parent and its log pipes alive until the backend has closed
   // its agent process, terminals, and database. The first Quit or successful update

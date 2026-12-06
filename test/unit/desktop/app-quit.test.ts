@@ -9,6 +9,9 @@ const mocks = vi.hoisted(() => ({
   exited: vi.fn(),
   stop: vi.fn(),
   destroyTray: vi.fn(),
+  startWakeRecovery: vi.fn(),
+  stopWakeRecovery: vi.fn(),
+  stopCloudProvisioning: vi.fn(),
   install: vi.fn(),
 }));
 
@@ -55,6 +58,7 @@ vi.mock("electron", () => ({
   shell: {},
   protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
   net: { fetch: vi.fn() },
+  powerMonitor: { on: vi.fn(), removeListener: vi.fn() },
 }));
 vi.mock("electron-updater", () => ({
   autoUpdater: Object.assign(new EventEmitter(), {
@@ -93,7 +97,14 @@ vi.mock("../../../apps/desktop/main/deus-cloud-auth", () => ({
 vi.mock("../../../apps/desktop/main/deus-cloud-auth-contract", () => ({
   resolveDeusCloudUrl: vi.fn(),
 }));
-vi.mock("../../../apps/desktop/main/deus-cloud-provision", () => ({ provisionAtStartup: vi.fn() }));
+vi.mock("../../../apps/desktop/main/deus-cloud-provision", () => ({
+  provisionAtStartup: vi.fn(),
+  stopCloudProvisioning: mocks.stopCloudProvisioning,
+}));
+vi.mock("../../../apps/desktop/main/wake-recovery", () => ({
+  startWakeRecovery: mocks.startWakeRecovery,
+  stopWakeRecovery: mocks.stopWakeRecovery,
+}));
 vi.mock("../../../apps/desktop/main/startup-diagnostics", () => ({
   formatStartupFailureDetail: vi.fn(),
   getMainLogPath: vi.fn(),
@@ -155,6 +166,9 @@ it("keeps normal Quit pending until cleanup finishes and ignores repeated reques
   mocks.quit();
   expect(mocks.stop).toHaveBeenCalledOnce();
   expect(mocks.destroyTray).toHaveBeenCalledOnce();
+  expect(mocks.startWakeRecovery).toHaveBeenCalledOnce();
+  expect(mocks.stopWakeRecovery).toHaveBeenCalledOnce();
+  expect(mocks.stopCloudProvisioning).toHaveBeenCalledOnce();
   expect(mocks.exited).not.toHaveBeenCalled();
 
   finishBackend();

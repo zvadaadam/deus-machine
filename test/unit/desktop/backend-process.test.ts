@@ -5,23 +5,31 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { mockApp, mockBrowserWindow, mockSpawn, mockExecFile, mockPushCredentials, mockSetToken } =
-  vi.hoisted(() => ({
-    mockApp: {
-      isPackaged: true,
-      getPath: vi.fn((name: string) =>
-        name === "userData" ? "/Users/test/Library/Application Support/Deus" : "/tmp"
-      ),
-    },
-    mockBrowserWindow: {
-      getAllWindows: vi.fn(() => []),
-    },
-    mockSpawn: vi.fn(),
-    // The login shell that shell sync asks for its PATH (shell-env.ts).
-    mockExecFile: vi.fn(),
-    mockPushCredentials: vi.fn(async () => true),
-    mockSetToken: vi.fn(),
-  }));
+const {
+  mockApp,
+  mockBrowserWindow,
+  mockSpawn,
+  mockExecFile,
+  mockPushCredentials,
+  mockRequestSessionRefresh,
+  mockSetToken,
+} = vi.hoisted(() => ({
+  mockApp: {
+    isPackaged: true,
+    getPath: vi.fn((name: string) =>
+      name === "userData" ? "/Users/test/Library/Application Support/Deus" : "/tmp"
+    ),
+  },
+  mockBrowserWindow: {
+    getAllWindows: vi.fn(() => []),
+  },
+  mockSpawn: vi.fn(),
+  // The login shell that shell sync asks for its PATH (shell-env.ts).
+  mockExecFile: vi.fn(),
+  mockPushCredentials: vi.fn(async () => true),
+  mockRequestSessionRefresh: vi.fn(async () => {}),
+  mockSetToken: vi.fn(),
+}));
 
 vi.mock("electron", () => ({
   app: mockApp,
@@ -35,6 +43,7 @@ vi.mock("child_process", () => ({
 
 vi.mock("../../../apps/desktop/main/deus-cloud-provision", () => ({
   pushCloudCredentialsToBackend: mockPushCredentials,
+  requestCloudSessionRefresh: mockRequestSessionRefresh,
   setBackendAuthToken: mockSetToken,
 }));
 
@@ -518,5 +527,31 @@ describe("desktop backend process", () => {
       /deus-runtime executable is missing or not executable/
     );
     expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  it("intercepts backend session-refresh requests on stdout without logging them", async () => {
+    vi.resetModules();
+    const backend = await import("../../../apps/desktop/main/backend-process");
+    const resourcesPath = createTempResourcesRoot();
+    createRuntimeExecutable(resourcesPath);
+    (process as { resourcesPath?: string }).resourcesPath = resourcesPath;
+    const child = createFakeChild();
+    mockSpawn.mockReturnValue(child);
+    mockRequestSessionRefresh.mockClear();
+
+    const logged: string[] = [];
+    try {
+      const starting = backend.spawnBackend({
+        onStdoutLine: (_source, line) => logged.push(line),
+      });
+      child.stdout.write("[BACKEND_PORT]45678\n");
+      await starting;
+
+      child.stdout.write("DEUS_SESSION_REFRESH_NEEDED\n");
+      await vi.waitFor(() => expect(mockRequestSessionRefresh).toHaveBeenCalledOnce());
+      expect(logged).not.toContain("DEUS_SESSION_REFRESH_NEEDED");
+    } finally {
+      await backend.stopBackend();
+    }
   });
 });

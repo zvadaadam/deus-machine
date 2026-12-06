@@ -29,14 +29,17 @@ import {
   ensureDeviceKeys,
   getPlatformKeyError,
   parseOrgList,
+  probeBackendRelay,
   provisionAfterLogin,
   pushCloudCredentialsToBackend,
+  requestCloudSessionRefresh,
   resolveAgntBaseUrl,
   revokeDeviceKeys,
   setBackendAuthToken,
 } from "../../../apps/desktop/main/deus-cloud-provision";
 import {
   currentLoginGeneration,
+  setSessionRefreshedHandler,
   signOutDeusCloud,
 } from "../../../apps/desktop/main/deus-cloud-auth";
 
@@ -416,5 +419,73 @@ describe("revokeDeviceKeys", () => {
     await revokeDeviceKeys("session-jwt");
 
     expect(getPlatformKeyError()).toBeNull();
+  });
+});
+
+describe("probeBackendRelay and requestCloudSessionRefresh", () => {
+  it("posts to /api/relay/probe with the in-memory backend spawn token and is a no-op before spawn", async () => {
+    vi.stubEnv("DEUS_BACKEND_PORT", "");
+    expect(await probeBackendRelay()).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    vi.stubEnv("DEUS_BACKEND_PORT", "51999");
+    setBackendAuthToken("probe-secret");
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ok: true, action: "probing" }));
+
+    expect(await probeBackendRelay()).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("http://127.0.0.1:51999/api/relay/probe");
+    expect(init.method).toBe("POST");
+    expect(init.headers.authorization).toBe("Bearer probe-secret");
+  });
+
+  it("renews a rejected session on 401 and pushes the fresh token to the backend once", async () => {
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(
+      join(electronMocks.userDataDir, "deus-cloud-session.json"),
+      JSON.stringify({
+        version: 1,
+        accountId: "user_401",
+        tokenType: "Bearer",
+        expiresAt: new Date(Date.now() + 20 * 60 * 60 * 1000).toISOString(),
+        encryptedSessionToken: Buffer.from("stale-jwt", "utf8").toString("base64"),
+        encryptedRefreshToken: Buffer.from("refresh-401", "utf8").toString("base64"),
+        cloudUrl: "https://cloud.test",
+        createdAt: new Date().toISOString(),
+      }),
+      "utf8"
+    );
+
+    vi.stubEnv("DEUS_BACKEND_PORT", "51999");
+    setBackendAuthToken("refresh-secret");
+    setSessionRefreshedHandler(async () => {
+      await pushCloudCredentialsToBackend();
+    });
+
+    const pushedTokens: Array<string | null> = [];
+    fetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://cloud.test/auth/desktop/refresh") {
+        return jsonResponse({
+          session_token: "fresh-jwt-after-401",
+          token_type: "Bearer",
+          expires_in_seconds: 24 * 60 * 60,
+          account_id: "user_401",
+          refresh_token: "refresh-402",
+        });
+      }
+      if (url === "http://127.0.0.1:51999/api/settings/cloud/credentials") {
+        pushedTokens.push(JSON.parse(String(init?.body)).deusCloudSessionToken);
+        return jsonResponse({ ok: true });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    await requestCloudSessionRefresh();
+    expect(pushedTokens).toEqual(["fresh-jwt-after-401"]);
+
+    // Second immediate 401 request within 60s does not storm WorkOS or redundantly re-push.
+    await requestCloudSessionRefresh();
+    expect(pushedTokens).toEqual(["fresh-jwt-after-401"]);
   });
 });

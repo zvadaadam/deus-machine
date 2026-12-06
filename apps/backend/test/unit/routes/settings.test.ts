@@ -17,7 +17,10 @@ vi.mock("../../../src/services/integrations", () => ({ reconcileCloudAccounts: v
 vi.mock("../../../src/services/cloud-settings.service", () => ({
   refreshCloudOrganizations: vi.fn(),
 }));
-vi.mock("../../../src/services/relay.service", () => ({ reconcileRelay: vi.fn() }));
+vi.mock("../../../src/services/relay.service", () => ({
+  probeRelayTunnel: vi.fn(() => "probing"),
+  reconcileRelay: vi.fn(),
+}));
 vi.mock("../../../src/services/keep-awake.service", () => ({ syncKeepAwake: vi.fn() }));
 // The agent-auth route's module also answers for the local agents: keep the
 // engine out of this test.
@@ -135,5 +138,43 @@ describe("POST /settings/cloud/credentials", () => {
     const early = push(routes, "Bearer anything");
     stdin.end();
     expect((await early).status).toBe(401);
+  });
+});
+
+describe("POST /relay/probe", () => {
+  async function routesSpawned(stdin: PassThrough | null) {
+    vi.resetModules();
+    const { stopWhenStdinEnds } = await import("../../../src/lib/parent-stdin");
+    stopWhenStdinEnds(() => {}, stdin ? { DEUS_STOP_ON_STDIN_END: "1" } : {}, stdin ?? undefined);
+    const routes = new Hono();
+    routes.route("/", (await import("../../../src/routes/settings")).default);
+    routes.onError((await import("../../../src/middleware/error-handler")).errorHandler);
+    return routes;
+  }
+
+  it("accepts only the desktop spawn token and delegates to probeRelayTunnel", async () => {
+    const stdin = new PassThrough();
+    const routes = await routesSpawned(stdin);
+    const { probeRelayTunnel } = await import("../../../src/services/relay.service");
+    stdin.write("wake-spawn-secret\n");
+
+    const denied = await routes.request("/relay/probe", { method: "POST" });
+    expect(denied.status).toBe(401);
+    expect(probeRelayTunnel).not.toHaveBeenCalled();
+
+    const wrong = await routes.request("/relay/probe", {
+      method: "POST",
+      headers: { authorization: "Bearer wrong-secret" },
+    });
+    expect(wrong.status).toBe(401);
+    expect(probeRelayTunnel).not.toHaveBeenCalled();
+
+    const ok = await routes.request("/relay/probe", {
+      method: "POST",
+      headers: { authorization: "Bearer wake-spawn-secret" },
+    });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ ok: true, action: "probing" });
+    expect(probeRelayTunnel).toHaveBeenCalledOnce();
   });
 });

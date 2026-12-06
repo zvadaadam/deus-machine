@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { readAgentAuth } from "../api/settings";
 import { CloudCredentialsBody, parseBody } from "../lib/schemas";
 import { cloudOrg, setCloudRuntimeCredentials } from "../services/agent/cloud/config";
-import { reconcileRelay } from "../services/relay.service";
+import { probeRelayTunnel, reconcileRelay } from "../services/relay.service";
 import { invalidate } from "../services/query-engine";
 import {
   getCloudSettingsStatus,
@@ -78,6 +78,15 @@ app.post("/settings/cloud/credentials", async (c) => {
   // Every client is told what this backend's cloud is now, and the list is read again.
   refreshCloudOrganizations();
   return c.json({ ok: true, configured: cloudOrg() !== null });
+});
+
+// System wake recovery from desktop main: verify the active relay tunnel
+// immediately instead of waiting on a half-open TCP socket.
+app.post("/relay/probe", async (c) => {
+  if (!(await fromDesktopMain(c.req.header("authorization")))) {
+    throw new AppError(401, "Only the Deus desktop app can probe the relay");
+  }
+  return c.json({ ok: true, action: probeRelayTunnel() });
 });
 
 export default app;

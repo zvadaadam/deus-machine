@@ -87,6 +87,7 @@ vi.mock("electron", () => ({
   shell: { showItemInFolder: vi.fn(), openExternal: mocks.openExternal },
   protocol: { registerSchemesAsPrivileged: mocks.registerSchemes, handle: mocks.handleProtocol },
   net: { fetch: vi.fn() },
+  powerMonitor: { on: vi.fn(), removeListener: vi.fn() },
 }));
 vi.mock("electron-updater", () => ({ autoUpdater: new EventEmitter() }));
 vi.mock("@electron-toolkit/utils", () => ({ is: { dev: false } }));
@@ -129,7 +130,14 @@ vi.mock("../../../apps/desktop/main/deus-cloud-auth", () => ({
 vi.mock("../../../apps/desktop/main/deus-cloud-auth-contract", () => ({
   resolveDeusCloudUrl: vi.fn(),
 }));
-vi.mock("../../../apps/desktop/main/deus-cloud-provision", () => ({ provisionAtStartup: vi.fn() }));
+vi.mock("../../../apps/desktop/main/deus-cloud-provision", () => ({
+  provisionAtStartup: vi.fn(),
+  stopCloudProvisioning: vi.fn(),
+}));
+vi.mock("../../../apps/desktop/main/wake-recovery", () => ({
+  startWakeRecovery: vi.fn(),
+  stopWakeRecovery: vi.fn(),
+}));
 vi.mock("../../../apps/desktop/main/startup-diagnostics", () => ({
   formatStartupFailureDetail: vi.fn(() => "detail"),
   getMainLogPath: vi.fn(),

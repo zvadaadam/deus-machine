@@ -16,6 +16,7 @@ const transport = vi.hoisted(() => ({
     readyState: number;
     close: ReturnType<typeof vi.fn>;
     terminate: ReturnType<typeof vi.fn>;
+    ping: ReturnType<typeof vi.fn>;
     options?: { handshakeTimeout?: number };
   }>,
   query: vi.fn(),
@@ -74,6 +75,7 @@ vi.mock("ws", () => ({
     close = vi.fn();
     // Like ws: aborting a handshake emits `close` (1006).
     terminate = vi.fn(() => this.handlers.get("close")?.(1006, ""));
+    ping = vi.fn();
     constructor(
       readonly url: string,
       readonly protocols: string[],
@@ -132,6 +134,15 @@ vi.mock("../../../src/services/remote-machine.service", () => ({
       super("This computer was removed from your Deus account.");
     }
   },
+  CloudRequestError: class CloudRequestError extends Error {
+    constructor(
+      readonly status: number,
+      message: string,
+      readonly code?: string
+    ) {
+      super(message);
+    }
+  },
 }));
 // Only admission is stood in for: which credential is an assistant's is the real check.
 vi.mock("../../../src/services/assistants", () => ({ admitAssistant: transport.admitAssistant }));
@@ -144,6 +155,7 @@ vi.mock("../../../src/services/query-engine", () => ({
 import {
   disconnectFromRelay,
   getRelayStatus,
+  probeRelayTunnel,
   reconcileRelay,
 } from "../../../src/services/relay.service";
 import {
@@ -158,7 +170,10 @@ import {
   handleProtocolMessage,
   sendFrame,
 } from "../../../src/services/ws.service";
-import { MachineRemovedError } from "../../../src/services/remote-machine.service";
+import {
+  CloudRequestError,
+  MachineRemovedError,
+} from "../../../src/services/remote-machine.service";
 import { AssistantRefusedError } from "../../../src/services/assistants/token";
 import { connectedDeviceIds } from "../../../src/services/ws.service";
 import { resolveBrowserFile } from "../../../src/services/browser-files";
@@ -695,7 +710,11 @@ describe("relay pairing", () => {
     expect(transport.run).not.toHaveBeenCalled();
     expect(transport.invalidate).not.toHaveBeenCalled();
 
-    vi.advanceTimersByTime(5 * 60_000);
+    // Keep the relay tunnel alive with normal 30s heartbeats while the 5-minute pairing lockout expires.
+    for (let i = 0; i < 10; i++) {
+      vi.advanceTimersByTime(30_000);
+      receive({ type: "ping" });
+    }
     receive({
       type: "pair_request",
       pairId: "after-lockout",
@@ -785,7 +804,12 @@ describe("relay client liveness", () => {
     receive({ type: "client_connected", clientId: "phone", deviceToken: "t", accountId: "user_a" });
     expect(getRelayStatus().clients).toBe(1);
     transport.invalidate.mockClear();
-    vi.advanceTimersByTime(90_000);
+    // Relay heartbeats keep the tunnel alive while the viewer itself stays silent for 90s.
+    for (let i = 0; i < 3; i++) {
+      vi.advanceTimersByTime(30_000);
+      receive({ type: "ping" });
+    }
+    expect(getRelayStatus().connected).toBe(true);
     expect(transport.invalidate).toHaveBeenCalledExactlyOnceWith(["relayStatus"]);
     expect(getRelayStatus().clients).toBe(0);
   });
@@ -885,5 +909,169 @@ describe("same-account relay auto-authentication", () => {
       reason: "This computer is signed in to another Deus account",
     });
     expect(getRelayStatus().clients).toBe(0);
+  });
+});
+
+describe("host-side relay liveness watchdog", () => {
+  it("keeps the tunnel alive indefinitely when relay pings arrive every 30s", async () => {
+    const original = tunnel();
+    for (let i = 0; i < 6; i++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      receive({ type: "ping" }, original);
+    }
+    expect(original.terminate).not.toHaveBeenCalled();
+    expect(transport.sockets).toHaveLength(1);
+    expect(getRelayStatus()).toMatchObject({ state: "connected", connected: true });
+    // Backward compatibility: host only sends standard register + pong frames.
+    expect(frames().every((f) => f.type === "register" || f.type === "pong")).toBe(true);
+  });
+
+  it("tears down a silent half-open socket after 75s, clears registered, drops clients, and reconnects", async () => {
+    const stale = tunnel();
+    receive({ type: "client_connected", clientId: "phone", deviceToken: "t", accountId: "user_a" });
+    expect(getRelayStatus()).toMatchObject({ state: "connected", connected: true, clients: 1 });
+
+    // 74s of silence: still open.
+    await vi.advanceTimersByTimeAsync(74_000);
+    expect(stale.terminate).not.toHaveBeenCalled();
+    expect(getRelayStatus().connected).toBe(true);
+
+    // 75s total silence: watchdog tears down the zombie socket.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stale.terminate).toHaveBeenCalledOnce();
+    expect(getRelayStatus()).toMatchObject({
+      state: "connecting",
+      connected: false,
+      clients: 0,
+      error: "Connection to relay timed out",
+    });
+
+    // Reconnects cleanly after backoff (stable >60s reset backoff to 1s).
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(transport.sockets).toHaveLength(2);
+    const fresh = tunnel();
+    expect(fresh).not.toBe(stale);
+    fresh.handlers.get("open")!();
+    receive({ type: "registered" }, fresh);
+    expect(getRelayStatus()).toMatchObject({ state: "connected", connected: true });
+  });
+});
+
+describe("wake probe (probeRelayTunnel)", () => {
+  it("is a no-op when remote access is off or signed out", () => {
+    transport.remoteAccess = false;
+    reconcileRelay();
+    transport.sockets.length = 0;
+    expect(probeRelayTunnel()).toBe("noop");
+    expect(transport.sockets).toHaveLength(0);
+
+    transport.remoteAccess = true;
+    transport.session = null;
+    reconcileRelay();
+    expect(probeRelayTunnel()).toBe("noop");
+    expect(transport.sockets).toHaveLength(0);
+  });
+
+  it("verifies a healthy tunnel with RFC 6455 ping without disconnecting or sending JSON frames", async () => {
+    const live = tunnel();
+    const framesBefore = frames().length;
+
+    expect(probeRelayTunnel()).toBe("probing");
+    // Second rapid wake call deduplicates instead of thrashing.
+    expect(probeRelayTunnel()).toBe("probing");
+    expect(live.ping).toHaveBeenCalledOnce();
+    expect(frames()).toHaveLength(framesBefore);
+
+    // Relay answers RFC 6455 pong within 5s.
+    live.handlers.get("pong")!();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(live.terminate).not.toHaveBeenCalled();
+    expect(transport.sockets).toHaveLength(1);
+    expect(getRelayStatus()).toMatchObject({ state: "connected", connected: true });
+  });
+
+  it("tears down a silent zombie tunnel after 5s wake probe timeout and reconnects immediately", async () => {
+    const zombie = tunnel();
+    receive({ type: "client_connected", clientId: "phone", deviceToken: "t", accountId: "user_a" });
+
+    expect(probeRelayTunnel()).toBe("probing");
+    expect(zombie.ping).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(zombie.terminate).toHaveBeenCalledOnce();
+    expect(getRelayStatus()).toMatchObject({
+      state: "connecting",
+      connected: false,
+      clients: 0,
+      error: "Connection to relay timed out after wake",
+    });
+
+    // Backoff was reset on wake teardown, so redial happens after 1s.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(transport.sockets).toHaveLength(2);
+  });
+
+  it("cancels reconnect backoff immediately on wake", async () => {
+    // Push into long backoff (displaced -> 30s delay).
+    tunnel().handlers.get("close")!(1000, Buffer.from("New tunnel connection"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(transport.sockets).toHaveLength(1);
+
+    expect(probeRelayTunnel()).toBe("reconnecting");
+    await vi.waitFor(() => expect(transport.sockets).toHaveLength(2));
+  });
+
+  it("tears down a handshake stuck across sleep past HANDSHAKE_TIMEOUT_MS", async () => {
+    tunnel().handlers.get("close")!(1006, "");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const stuck = tunnel();
+    stuck.readyState = 0; // CONNECTING
+    // Simulate clock advancing across sleep without timer firing.
+    vi.setSystemTime(Date.now() + 20_000);
+
+    expect(probeRelayTunnel()).toBe("reconnecting");
+    expect(stuck.terminate).toHaveBeenCalledOnce();
+  });
+});
+
+describe("401 session refresh recovery", () => {
+  it("signals desktop main on 401 (rate-limited) and retries immediately when a fresh token arrives", async () => {
+    const written: string[] = [];
+    const writeSpy = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation((chunk: string | Uint8Array) => {
+        written.push(String(chunk));
+        return true;
+      });
+    try {
+      // Simulate long backoff after repeated 401s with an expired token.
+      transport.obtainHostTicket.mockRejectedValue(
+        new CloudRequestError(401, "Invalid session token", "UNAUTHORIZED")
+      );
+      tunnel().handlers.get("close")!(1006, "");
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(written).toEqual(["DEUS_SESSION_REFRESH_NEEDED\n"]));
+
+      // Next retry 2s later fails with same token — rate limit prevents spamming stdout.
+      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.waitFor(() => expect(transport.obtainHostTicket).toHaveBeenCalledTimes(3));
+      expect(written).toEqual(["DEUS_SESSION_REFRESH_NEEDED\n"]);
+
+      // Desktop main refreshes the session and pushes the fresh token; reconcileRelay retries at once.
+      transport.obtainHostTicket.mockImplementation(async () => ({
+        machineId: MACHINE,
+        ticket: "ticket-fresh",
+      }));
+      transport.session = {
+        cloudUrl: "https://cloud.test",
+        sessionToken: "session-a-refreshed",
+        accountId: "user_a",
+      };
+      reconcileRelay();
+      await vi.waitFor(() => expect(transport.sockets).toHaveLength(2));
+      expect(tunnel().protocols).toEqual([RELAY_PROTOCOL, "ticket-fresh"]);
+    } finally {
+      writeSpy.mockRestore();
+    }
   });
 });

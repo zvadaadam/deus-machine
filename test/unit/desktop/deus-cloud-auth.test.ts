@@ -85,8 +85,12 @@ import {
   cancelDeusCloudLogin,
   getDeusCloudSessionStatus,
   getStoredDeusCloudSessionToken,
+  refreshDeusCloudSession,
+  setSessionRefreshedHandler,
   signOutDeusCloud,
   startDeusCloudLogin,
+  startSessionRefreshScheduler,
+  stopSessionRefreshScheduler,
 } from "../../../apps/desktop/main/deus-cloud-auth";
 import { listOrgKeys } from "../../../apps/desktop/main/cloud-credentials";
 import {
@@ -111,6 +115,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  stopSessionRefreshScheduler();
   global.fetch = originalFetch;
   process.env = { ...originalEnv };
   await rm(electronMocks.userDataDir, { recursive: true, force: true });
@@ -891,5 +896,187 @@ describe("desktop login URL broadcast and cancellation", () => {
     await signOutDeusCloud();
     await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
     await expect(getStoredDeusCloudSessionToken()).resolves.toBeNull();
+  });
+});
+
+describe("proactive background session refresh scheduler", () => {
+  async function writeTestSession(opts: {
+    sessionToken: string;
+    expiresInSeconds: number;
+    refreshToken?: string;
+  }): Promise<void> {
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(
+      join(electronMocks.userDataDir, "deus-cloud-session.json"),
+      JSON.stringify({
+        version: 1,
+        accountId: "user_bg",
+        accountName: "Ada",
+        tokenType: "Bearer",
+        expiresAt: new Date(Date.now() + opts.expiresInSeconds * 1000).toISOString(),
+        encryptedSessionToken: Buffer.from(opts.sessionToken, "utf8").toString("base64"),
+        ...(opts.refreshToken
+          ? { encryptedRefreshToken: Buffer.from(opts.refreshToken, "utf8").toString("base64") }
+          : {}),
+        cloudUrl: "https://cloud.test",
+        createdAt: new Date().toISOString(),
+      }),
+      "utf8"
+    );
+  }
+
+  it("refreshes a 24h session proactively 6h before expiry and pushes updated credentials", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      vi.setSystemTime(10_000_000);
+      await writeTestSession({
+        sessionToken: "session-day-1",
+        expiresInSeconds: 24 * 60 * 60,
+        refreshToken: "refresh-day-1",
+      });
+
+      const refreshedNotifications = vi.fn();
+      setSessionRefreshedHandler(refreshedNotifications);
+      let refreshCount = 0;
+      global.fetch = vi.fn(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/auth/desktop/refresh") {
+          refreshCount += 1;
+          return Response.json({
+            session_token: `session-day-${refreshCount + 1}`,
+            token_type: "Bearer",
+            expires_in_seconds: 24 * 60 * 60,
+            account_id: "user_bg",
+            refresh_token: `refresh-day-${refreshCount + 1}`,
+          });
+        }
+        throw new Error(`unexpected fetch: ${url.toString()}`);
+      }) as typeof fetch;
+
+      await startSessionRefreshScheduler();
+      expect(refreshCount).toBe(0);
+
+      // Just before the 18h mark: still no refresh.
+      await vi.advanceTimersByTimeAsync(18 * 60 * 60 * 1000 - 1_000);
+      expect(refreshCount).toBe(0);
+
+      // At 18h (6h before 24h expiry): proactively refreshes and notifies backend push handler.
+      vi.advanceTimersByTime(1_000);
+      await vi.waitFor(() => expect(refreshCount).toBe(1));
+      await vi.waitFor(() => expect(refreshedNotifications).toHaveBeenCalledTimes(1));
+      expect(await getStoredDeusCloudSessionToken()).toBe("session-day-2");
+
+      // Next cycle arms automatically for another 18h.
+      vi.advanceTimersByTime(18 * 60 * 60 * 1000);
+      await vi.waitFor(() => expect(refreshCount).toBe(2));
+      expect(await getStoredDeusCloudSessionToken()).toBe("session-day-3");
+    } finally {
+      stopSessionRefreshScheduler();
+      vi.useRealTimers();
+    }
+  });
+
+  it("backs off on transient refresh failures without signing out, then recovers cleanly", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      vi.setSystemTime(20_000_000);
+      await writeTestSession({
+        sessionToken: "session-initial",
+        expiresInSeconds: 24 * 60 * 60,
+        refreshToken: "refresh-1",
+      });
+
+      let attempts = 0;
+      global.fetch = vi.fn(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/auth/desktop/refresh") {
+          attempts += 1;
+          if (attempts <= 2) return new Response(null, { status: 503 });
+          return Response.json({
+            session_token: "session-recovered",
+            token_type: "Bearer",
+            expires_in_seconds: 24 * 60 * 60,
+            account_id: "user_bg",
+            refresh_token: "refresh-2",
+          });
+        }
+        throw new Error(`unexpected fetch: ${url.toString()}`);
+      }) as typeof fetch;
+
+      await startSessionRefreshScheduler();
+      vi.advanceTimersByTime(18 * 60 * 60 * 1000);
+      await vi.waitFor(() => expect(attempts).toBe(1));
+      // Allow catch/scheduleRefreshRetry microtask to arm the 1-minute retry timer.
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Retry #1 after 1 minute backoff -> still 503.
+      vi.advanceTimersByTime(60 * 1000);
+      await vi.waitFor(() => expect(attempts).toBe(2));
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Retry #2 uses 2-minute exponential backoff (still 2 attempts at 1m, 3rd at 2m).
+      vi.advanceTimersByTime(60 * 1000);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(attempts).toBe(2);
+
+      vi.advanceTimersByTime(60 * 1000);
+      await vi.waitFor(() => expect(attempts).toBe(3));
+      await vi.waitFor(async () =>
+        expect(await getStoredDeusCloudSessionToken()).toBe("session-recovered")
+      );
+    } finally {
+      stopSessionRefreshScheduler();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops background timers cleanly on stopSessionRefreshScheduler and supports forced 401 refresh with a 60s floor", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      vi.setSystemTime(30_000_000);
+      await writeTestSession({
+        sessionToken: "session-fresh",
+        expiresInSeconds: 20 * 60 * 60,
+        refreshToken: "refresh-1",
+      });
+
+      let refreshes = 0;
+      global.fetch = vi.fn(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/auth/desktop/refresh") {
+          refreshes += 1;
+          return Response.json({
+            session_token: `session-forced-${refreshes}`,
+            token_type: "Bearer",
+            expires_in_seconds: 24 * 60 * 60,
+            account_id: "user_bg",
+            refresh_token: `refresh-${refreshes + 1}`,
+          });
+        }
+        throw new Error(`unexpected fetch: ${url.toString()}`);
+      }) as typeof fetch;
+
+      // Forced refresh (backend got 401) renews even when not inside the 6h window.
+      await expect(refreshDeusCloudSession({ force: true })).resolves.toEqual({
+        token: "session-forced-1",
+        refreshed: true,
+      });
+      // Immediate second forced refresh hits the 60s floor and does not storm WorkOS.
+      await expect(refreshDeusCloudSession({ force: true })).resolves.toEqual({
+        token: "session-forced-1",
+        refreshed: false,
+      });
+      expect(refreshes).toBe(1);
+
+      // Stopping the scheduler prevents future background refreshes from firing.
+      await startSessionRefreshScheduler();
+      stopSessionRefreshScheduler();
+      vi.advanceTimersByTime(24 * 60 * 60 * 1000);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(refreshes).toBe(1);
+    } finally {
+      stopSessionRefreshScheduler();
+      vi.useRealTimers();
+    }
   });
 });

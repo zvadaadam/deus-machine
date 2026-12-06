@@ -1,5 +1,9 @@
 import { spawn, type ChildProcess } from "child_process";
-import { pushCloudCredentialsToBackend, setBackendAuthToken } from "./deus-cloud-provision";
+import {
+  pushCloudCredentialsToBackend,
+  requestCloudSessionRefresh,
+  setBackendAuthToken,
+} from "./deus-cloud-provision";
 import { existsSync, statSync, writeFileSync } from "fs";
 import { delimiter, isAbsolute, join } from "path";
 import { createInterface } from "node:readline";
@@ -14,6 +18,7 @@ import {
 } from "../../../shared/runtime";
 import { extendCliPath, getDevStagedCliDirectory } from "../../../shared/lib/cli-path";
 import { clearInheritedPackagedEnv, createBackendChildEnv } from "../../../shared/lib/child-env";
+import { isSessionRefreshLine } from "../../../shared/session-refresh";
 import { handleKeepAwakeLine, setKeepAwakeWanted } from "./keep-awake";
 import { getLaunchPath } from "./shell-env";
 import { rendererOrigin } from "./app-protocol";
@@ -279,8 +284,12 @@ export async function spawnBackend(hooks: BackendSpawnHooks = {}): Promise<{ por
       for (const line of lines) {
         const trimmed = line.trim();
         if (!trimmed) continue;
-        // A keep-awake line is protocol, not log output.
+        // A keep-awake line or session-refresh request is protocol, not log output.
         if (handleKeepAwakeLine(trimmed)) continue;
+        if (isSessionRefreshLine(trimmed)) {
+          void requestCloudSessionRefresh().catch(() => {});
+          continue;
+        }
         hooks.onStdoutLine?.("backend", trimmed);
         if (!hooks.onStdoutLine && !app.isPackaged) console.log("[backend]", trimmed);
 
