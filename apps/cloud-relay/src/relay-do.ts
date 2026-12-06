@@ -41,11 +41,15 @@ export const ADMISSION_HEADER = "x-deus-relay-admission";
 const RELAY_PROTOCOL_RESPONSE = { "Sec-WebSocket-Protocol": RELAY_PROTOCOL };
 const encoder = new TextEncoder();
 
-/** The admitted identity and the registered host’s file route key survive socket hibernation. */
+/** The admitted identity, file route key, and pending host heartbeat survive socket hibernation. */
 interface SocketIdentity {
   accountId: string;
   role: RelayRole;
   routeKey?: string;
+  /** Epoch ms when the current unanswered heartbeat ping was sent (host tunnel only). */
+  pingSentAt?: number;
+  /** Consecutive unanswered heartbeat pings (host tunnel only). */
+  missedPings?: number;
 }
 
 /** Durable Object storage accepts at most 128 keys per delete. */
@@ -55,6 +59,10 @@ const AUTH_TIMEOUT_MS = 5_000;
 const TICKET_RETENTION_MS = 60_000;
 const OFFLINE_WAIT_MS = 300_000; // 5 min — max time a client waits for server to reconnect
 const HEARTBEAT_INTERVAL_MS = 30_000;
+/** Elapsed time after a host ping before an alarm counts it as unanswered (avoids early non-heartbeat alarms). */
+const HOST_PONG_TIMEOUT_MS = 25_000;
+/** Consecutive unanswered pings before declaring a silent host tunnel dead. */
+const MAX_MISSED_HOST_PINGS = 2;
 const PAIR_TIMEOUT_MS = 30_000;
 /** Shown by the pairing page: only the computer itself can approve a device. */
 const COMPUTER_OFFLINE = "This computer is offline. Open Deus on it, then try again.";
@@ -255,6 +263,7 @@ export class RelayDO extends DurableObject {
     const host = tags.includes("tunnel");
     if (host && !this.ctx.getWebSockets("tunnel").includes(ws)) return;
     if (host && typeof message !== "string") {
+      this.recordHostActivity(ws);
       this.files.chunk(ws, message);
       return;
     }
@@ -275,6 +284,7 @@ export class RelayDO extends DurableObject {
         console.error("relay: invalid server frame");
         return;
       }
+      this.recordHostActivity(ws);
       if (result.data.type === "file_head" || result.data.type === "file_end") {
         this.files.control(ws, result.data);
       } else {
@@ -399,17 +409,67 @@ export class RelayDO extends DurableObject {
     });
     if (legacyCredentials.size > 0) await this.ctx.storage.delete([...legacyCredentials.keys()]);
 
-    // 2. Send heartbeat ping to server
-    const tunnel = this.getTunnel();
-    if (tunnel) {
-      this.safeSend(tunnel, { type: "ping" });
-    }
+    // 2. Check host pong liveness and send next heartbeat ping
+    await this.checkHostHeartbeat(now);
 
     // 3. Reschedule for next event, including the sweep of tickets still remembered
     await this.scheduleNextAlarm();
     if (remaining.length > 0 && (await this.ctx.storage.getAlarm()) === null) {
       await this.ctx.storage.setAlarm(Math.min(...remaining));
     }
+  }
+
+  private recordHostActivity(ws: WebSocket): void {
+    const identity = ws.deserializeAttachment() as SocketIdentity | null;
+    if (!identity || (identity.pingSentAt === undefined && identity.missedPings === undefined)) {
+      return;
+    }
+    const { pingSentAt: _pingSentAt, missedPings: _missedPings, ...clean } = identity;
+    ws.serializeAttachment(clean satisfies SocketIdentity);
+  }
+
+  private async checkHostHeartbeat(now: number): Promise<void> {
+    const tunnel = this.getTunnel();
+    if (!tunnel) return;
+
+    const identity = tunnel.deserializeAttachment() as SocketIdentity | null;
+    const pingSentAt = identity?.pingSentAt;
+
+    // An unrelated alarm (e.g. a 5s client auth deadline) fired while a recent
+    // ping is still awaiting its pong — wait for the heartbeat window to elapse.
+    if (pingSentAt !== undefined && now - pingSentAt < HOST_PONG_TIMEOUT_MS) {
+      return;
+    }
+
+    const missedPings = pingSentAt !== undefined ? (identity?.missedPings ?? 0) + 1 : 0;
+    if (missedPings >= MAX_MISSED_HOST_PINGS) {
+      await this.terminateDeadTunnel(tunnel, "Host heartbeat timeout");
+      return;
+    }
+
+    if (!this.safeSend(tunnel, { type: "ping" })) {
+      await this.terminateDeadTunnel(tunnel, "Host heartbeat send failed");
+      return;
+    }
+
+    if (identity) {
+      tunnel.serializeAttachment({
+        ...identity,
+        pingSentAt: now,
+        missedPings,
+      } satisfies SocketIdentity);
+    }
+  }
+
+  private async terminateDeadTunnel(tunnel: WebSocket, reason: string): Promise<void> {
+    this.setFileRouteKey(tunnel);
+    try {
+      tunnel.close(1001, reason);
+    } catch {
+      // Transport may already be gone; still transition logical state to offline.
+    }
+    await this.handleServerDisconnect(tunnel);
+    this.files.disconnect(tunnel);
   }
 
   // ---- Server Message Handling ----
@@ -719,9 +779,15 @@ export class RelayDO extends DurableObject {
       candidates.push(deadline);
     }
 
-    // Heartbeat interval (only if server is connected)
-    if (this.ctx.getWebSockets("tunnel").length > 0) {
-      candidates.push(now + HEARTBEAT_INTERVAL_MS);
+    // Heartbeat interval (only if an open server tunnel exists)
+    const tunnel = this.getTunnel();
+    if (tunnel) {
+      const identity = tunnel.deserializeAttachment() as SocketIdentity | null;
+      const nextHeartbeat =
+        identity?.pingSentAt !== undefined
+          ? identity.pingSentAt + HEARTBEAT_INTERVAL_MS
+          : now + HEARTBEAT_INTERVAL_MS;
+      candidates.push(nextHeartbeat);
     }
 
     if (candidates.length > 0) {
