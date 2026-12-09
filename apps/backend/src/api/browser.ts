@@ -5,6 +5,11 @@ import { AppError } from "../lib/errors";
 import { readCloudPreviewTemplate } from "../services/agent/cloud/driver";
 import { listBrowserProfiles, readProfileCookies } from "../services/browser-import.service";
 import { getDiscoveredServers } from "../services/local-servers.service";
+import {
+  closeLocalPreview,
+  listLocalPreviews,
+  openLocalPreview,
+} from "../services/preview-tunnel.service";
 import { handle } from "./registry";
 
 export default [
@@ -18,4 +23,7 @@ export default [
     if (caller.deviceId) throw new AppError(403, "Browser import works only on this computer.");
     return readProfileCookies(browserId, profileDir);
   }),
+  handle(api.openLocalPreview, ({ port }) => openLocalPreview(port)),
+  handle(api.closeLocalPreview, ({ port }) => closeLocalPreview(port)),
+  handle(api.localPreviews, () => listLocalPreviews()),
 ];

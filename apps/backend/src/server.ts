@@ -14,6 +14,10 @@ import {
 import { syncKeepAwake } from "./services/keep-awake.service";
 import { notifyDevicesChanged } from "./services/remote-auth.service";
 import { reconcileRelay, disconnectFromRelay } from "./services/relay.service";
+import {
+  closeAllLocalPreviews,
+  setPreviewBlockedBackendPort,
+} from "./services/preview-tunnel.service";
 import { sessionTools } from "./services/session-tools";
 import { turnWatch as coordinatorWatch } from "./services/boards/coordinator-wake";
 import { botSettings, startBots, turnWatch as botWatch } from "./services/bots";
@@ -129,6 +133,7 @@ const allowAgentless = allowAgentlessForEnv();
 
 async function onListening(port: number): Promise<void> {
   actualServerPort = port;
+  setPreviewBlockedBackendPort(port);
   // Customize: app sign-ins return here, and agents reach apps through its app proxy.
   void startIntegrations(port);
 
@@ -229,6 +234,7 @@ function shutdown() {
           destroyAllPtySessions();
           destroyAllWatchers();
           stopLocalServerDiscovery();
+          closeAllLocalPreviews();
           disconnectFromRelay();
           closeAllWsConnections();
         } finally {

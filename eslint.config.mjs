@@ -39,6 +39,7 @@ export default tseslint.config(
       "**/dist/**",
       "**/out/**",
       "**/node_modules/**",
+      "**/.wrangler/**",
       "dist-electron/**",
       "apps/agent-server/dist/**",
       "apps/cli/bundles/**",
@@ -172,7 +173,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["apps/cloud-relay/**/*.{ts,tsx}"],
+    files: ["apps/cloud-relay/**/*.{ts,tsx}", "apps/preview-relay/**/*.{ts,tsx}"],
     languageOptions: {
       globals: {
         ...globals.worker,

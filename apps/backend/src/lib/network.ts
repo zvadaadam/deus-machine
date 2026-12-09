@@ -2,6 +2,8 @@ import type { Context } from "hono";
 
 // Allows a local Worker during remote-access integration tests and development.
 export const DEFAULT_RELAY_URL = process.env.DEUS_RELAY_URL || "wss://relay.deusmachine.ai";
+export const DEFAULT_PREVIEW_RELAY_URL =
+  process.env.DEUS_PREVIEW_RELAY_URL || "wss://deuspreview.dev";
 
 /**
  * The sign-in service whose access tokens admit a hosted assistant (Deus

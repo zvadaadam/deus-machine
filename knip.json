@@ -64,7 +64,7 @@
       "project": ["src/**/*.ts", "test/**/*.ts"]
     }
   },
-  "ignore": ["apps/cloud-relay/**", "apps/landing/**"],
+  "ignore": ["apps/cloud-relay/**", "apps/preview-relay/**", "apps/landing/**"],
   "ignoreDependencies": [
     "yallist",
     "esbuild",

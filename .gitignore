@@ -5,6 +5,7 @@ node_modules/
 
 # Testing
 coverage/
+.wrangler/
 
 # Production
 dist/

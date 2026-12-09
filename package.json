@@ -19,7 +19,7 @@
     "packages/*"
   ],
   "scripts": {
-    "setup": "bun install --frozen-lockfile && (cd apps/cloud-relay && bun install --frozen-lockfile) && (cd apps/landing && bun install --frozen-lockfile)",
+    "setup": "bun install --frozen-lockfile && (cd apps/cloud-relay && bun install --frozen-lockfile) && (cd apps/preview-relay && bun install --frozen-lockfile) && (cd apps/landing && bun install --frozen-lockfile)",
     "doctor": "bun scripts/doctor.mjs",
     "dev": "bun run native:node && bun run electron:install && bun scripts/runtime/prepare-dev-agent-clis.ts && electron-vite dev",
     "dev:cloud-local": "DEUS_CLOUD_ENV=local bun run dev",
@@ -67,7 +67,10 @@
     "test:relay:workerd": "node apps/cloud-relay/test/workerd-hibernation.manual.mjs",
     "test:relay:watch": "cd apps/cloud-relay && bun run test:watch",
     "typecheck:relay": "cd apps/cloud-relay && bun run typecheck",
-    "typecheck:all": "bun run typecheck && bun run typecheck:backend && bun run typecheck:agent-server && bun run typecheck:relay",
+    "test:preview-relay": "cd apps/preview-relay && bun run test",
+    "test:preview-relay:workerd": "bunx tsx --tsconfig apps/backend/tsconfig.json apps/preview-relay/test/workerd-preview-stress.manual.mjs",
+    "typecheck:preview-relay": "cd apps/preview-relay && bun run typecheck",
+    "typecheck:all": "bun run typecheck && bun run typecheck:backend && bun run typecheck:agent-server && bun run typecheck:relay && bun run typecheck:preview-relay",
     "sync:artifact-templates": "bun apps/backend/src/services/artifacts/builtin-templates/build.ts && prettier --write apps/backend/src/services/artifacts/builtin-templates/manifest.generated.ts",
     "format": "prettier --write \"apps/**/*.{ts,tsx,css,json}\" \"packages/runtime-client/**/*.{ts,json}\"",
     "format:check": "prettier --check \"apps/**/*.{ts,tsx,css,json}\" \"packages/runtime-client/**/*.{ts,json}\"",
