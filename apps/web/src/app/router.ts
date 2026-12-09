@@ -195,6 +195,9 @@ export const webRouter = createRouter({
   routeTree,
   ...(typeof window !== "undefined" && { history: appHistory() }),
   defaultPreload: "intent",
+  // Let route render errors reach App.tsx's ErrorBoundary (ErrorFallback + Sentry)
+  // instead of TanStack Router's unstyled built-in CatchBoundary.
+  disableGlobalCatchBoundary: true,
 });
 
 // Register router types for type-safe navigation

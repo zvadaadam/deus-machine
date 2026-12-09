@@ -9,11 +9,19 @@
  */
 export const RELAY_PROTOCOL = "deus.relay.v2";
 
+/**
+ * Edge-answered keepalive literals for Cloudflare Durable Object WebSocket
+ * auto-response (`setWebSocketAutoResponse`). Never collides with viewer JSON
+ * pings (`{"type":"ping","id":"..."}`).
+ */
+export const RELAY_PING = "ping";
+export const RELAY_PONG = "pong";
+
 // ---- Server <-> Relay (tunnel) ----
 
 /** Frames sent from Deus server to relay via tunnel WebSocket */
 export type ServerFrame =
-  | { type: "register"; serverName?: string; routeKey?: string }
+  | { type: "register"; serverName?: string; routeKey?: string; hostPing?: boolean }
   | { type: "data"; clientId: string; payload: string }
   | {
       type: "auth_response";
@@ -33,7 +41,7 @@ export type ServerFrame =
 
 /** Frames sent from relay to Deus server via tunnel WebSocket */
 export type RelayFrame =
-  | { type: "registered" }
+  | { type: "registered"; hostPing?: boolean }
   | {
       type: "file_open";
       streamId: number;

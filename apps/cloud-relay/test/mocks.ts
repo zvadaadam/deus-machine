@@ -120,16 +120,21 @@ export interface MockDOState {
   getWebSockets: (tag: string) => MockWebSocket[];
   getTags: (ws: unknown) => string[];
   acceptWebSocket: (ws: unknown, tags: string[]) => void;
+  setWebSocketAutoResponse: ReturnType<typeof vi.fn>;
+  getWebSocketAutoResponseTimestamp: (ws: unknown) => Date | null;
   _websockets: Map<MockWebSocket, string[]>;
+  _autoResponseTimestamps: Map<MockWebSocket, Date>;
 }
 
 export function createMockState(): MockDOState {
   const storage = createMockStorage();
   const websockets = new Map<MockWebSocket, string[]>();
+  const autoResponseTimestamps = new Map<MockWebSocket, Date>();
 
   const state: MockDOState = {
     storage,
     _websockets: websockets,
+    _autoResponseTimestamps: autoResponseTimestamps,
 
     getWebSockets: (tag: string): MockWebSocket[] => {
       const result: MockWebSocket[] = [];
@@ -151,6 +156,10 @@ export function createMockState(): MockDOState {
       mockWs._tags = tags;
       websockets.set(mockWs, tags);
     },
+
+    setWebSocketAutoResponse: vi.fn(),
+    getWebSocketAutoResponseTimestamp: (ws: unknown) =>
+      autoResponseTimestamps.get(ws as MockWebSocket) ?? null,
   };
 
   return state;
@@ -185,9 +194,9 @@ export async function createTestDO() {
 export async function registerServer(
   relay: any,
   state: MockDOState,
-  opts: { serverName?: string; accountId?: string } = {}
+  opts: { serverName?: string; accountId?: string; hostPing?: boolean } = {}
 ) {
-  const { serverName = "Test Server", accountId = TEST_ACCOUNT } = opts;
+  const { serverName = "Test Server", accountId = TEST_ACCOUNT, hostPing } = opts;
   // The host's admission pinned its account before any frame arrives.
   if (!state.storage._data.has("owner")) state.storage._data.set("owner", accountId);
 
@@ -196,7 +205,10 @@ export async function registerServer(
   state._websockets.set(tunnelWs, ["tunnel"]);
 
   // Process register message
-  await relay.webSocketMessage(tunnelWs, JSON.stringify({ type: "register", serverName }));
+  await relay.webSocketMessage(
+    tunnelWs,
+    JSON.stringify({ type: "register", serverName, ...(hostPing ? { hostPing: true } : {}) })
+  );
 
   return tunnelWs;
 }

@@ -26,6 +26,7 @@ const baseFrameSchema = z.discriminatedUnion("type", [
     type: z.literal("register"),
     serverName: z.string().max(200).optional(),
     routeKey: z.string().regex(FILE_SEGMENT).optional(),
+    hostPing: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("data"),

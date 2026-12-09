@@ -15,6 +15,7 @@ import {
 import { serveOperations } from "./services/query-engine";
 import { registry } from "./api";
 import { getRelayStatus } from "./services/relay.service";
+import { getRecentRelayEvents, getRelayLogPath } from "./services/relay-log";
 import { isLocalhost, getClientIp } from "./lib/network";
 import healthRoutes from "./routes/health";
 import workspaceRoutes from "./routes/workspaces";
@@ -65,6 +66,17 @@ export function createApp() {
   // The tunnel's state, for the `deus` CLI and scripts on this computer. The
   // app itself asks the `relayStatus` operation.
   app.get("/api/relay/status", (c) => c.json(getRelayStatus()));
+  // Recent allowlisted relay lifecycle transitions + disk log location, for local debugging & agents.
+  app.get("/api/relay/diagnostics", (c) => {
+    if (!isLocalhost(getClientIp(c))) {
+      return c.json({ error: "This endpoint is only available from localhost" }, 403);
+    }
+    return c.json({
+      status: getRelayStatus(),
+      logPath: getRelayLogPath(),
+      recentEvents: getRecentRelayEvents(),
+    });
+  });
 
   // WebSocket route for remote access.
   // Localhost connections the origin gate admitted are auto-authenticated.
