@@ -1098,7 +1098,7 @@ describe("wake probe (probeRelayTunnel)", () => {
 });
 
 describe("reconnect backoff jitter", () => {
-  it("spreads reconnect delays ±20% around the exponential backoff", async () => {
+  it("spreads reconnect delays ±20% around the exponential backoff and never exceeds MAX_RECONNECT_DELAY", async () => {
     randomSpy?.mockReturnValue(0);
     tunnel().handlers.get("close")!(1006, "");
     await vi.advanceTimersByTimeAsync(799);
@@ -1113,6 +1113,13 @@ describe("reconnect backoff jitter", () => {
     expect(transport.sockets).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(1);
     expect(transport.sockets).toHaveLength(3);
+
+    // Displaced close jumps backoff to 30_000ms ceiling — jitter must stay capped at 30_000ms.
+    tunnel().handlers.get("close")!(1000, Buffer.from("New tunnel connection"));
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(transport.sockets).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transport.sockets).toHaveLength(4);
   });
 });
 
@@ -1213,9 +1220,10 @@ describe("edge auto-response host keepalive (hostPing)", () => {
     expect(transport.sockets).toHaveLength(1);
     expect(getRelayStatus().connected).toBe(true);
 
-    // Next ping at 50s goes unanswered -> torn down after 10s (at 60s).
+    // Next ping at 50s goes unanswered — even if unrelated JSON traffic arrives, only RELAY_PONG clears it.
     await vi.advanceTimersByTimeAsync(15_000);
     expect(tunnel().frames.filter((f) => f === RELAY_PING)).toHaveLength(2);
+    receive({ type: "data", clientId: "unknown", payload: "{}" });
     await vi.advanceTimersByTimeAsync(9_999);
     expect(getRelayStatus().connected).toBe(true);
     await vi.advanceTimersByTimeAsync(1);

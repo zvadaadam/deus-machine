@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { ErrorBoundary } from "react-error-boundary";
 import { QueryErrorResetBoundary } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
@@ -42,9 +42,16 @@ function useWindowShowSafetyNet() {
   }, []);
 }
 
+const subscribeWebLocation = (onStoreChange: () => void) =>
+  capabilities.isDesktop ? () => {} : webRouter.history.subscribe(onStoreChange);
+const getWebLocationSnapshot = () =>
+  capabilities.isDesktop ? "" : webRouter.history.location.href;
+
 function App() {
   // Safety net -- force-show window if nothing else does within 5s
   useWindowShowSafetyNet();
+  // Reset the web ErrorBoundary on SPA/Back navigation even while RouterProvider is unmounted.
+  const webLocation = useSyncExternalStore(subscribeWebLocation, getWebLocationSnapshot, () => "");
 
   const content = capabilities.isDesktop ? (
     // Desktop (Electron): no router, direct MainLayout via DesktopShell
@@ -72,6 +79,7 @@ function App() {
           <ErrorBoundary
             FallbackComponent={ErrorFallback}
             onReset={reset}
+            resetKeys={[webLocation]}
             onError={createBoundaryErrorHandler("react.error-boundary")}
           >
             <ThemeProvider>

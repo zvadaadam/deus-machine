@@ -378,8 +378,7 @@ function assistantUrlOf(enabled: boolean): string | null {
     : null;
 }
 
-/** What Settings shows about the tunnel (`relayStatus`, and `GET /api/relay/status`). */
-export function getRelayStatus(): RelayStatus {
+function currentRelayState(): { enabled: boolean; connected: boolean; state: RelayState } {
   const enabled = getSetting("remote_access_enabled") === true;
   const connected = registered && tunnelWs?.readyState === WebSocket.OPEN;
   const session = enabled && !hostAccount ? currentAccountSession() : null;
@@ -393,6 +392,12 @@ export function getRelayStatus(): RelayStatus {
         : connected
           ? "connected"
           : "connecting";
+  return { enabled, connected, state };
+}
+
+/** What Settings shows about the tunnel (`relayStatus`, and `GET /api/relay/status`). */
+export function getRelayStatus(): RelayStatus {
+  const { enabled, connected, state } = currentRelayState();
   return {
     state,
     connected,
@@ -516,19 +521,25 @@ async function openTunnel(): Promise<void> {
   socket.on("message", (raw: Buffer | string) => {
     if (!current()) return;
     lastFrameAt = Date.now();
-    if (probeTimer) {
-      clearTimeout(probeTimer);
-      probeTimer = undefined;
-    }
     const text = typeof raw === "string" ? raw : raw.toString();
     if (hostPingActive) {
-      if (livenessTimer) {
-        clearTimeout(livenessTimer);
-        livenessTimer = undefined;
+      if (text === RELAY_PONG) {
+        if (probeTimer) {
+          clearTimeout(probeTimer);
+          probeTimer = undefined;
+        }
+        if (livenessTimer) {
+          clearTimeout(livenessTimer);
+          livenessTimer = undefined;
+        }
+        return;
       }
-      if (text === RELAY_PONG) return;
-    } else if (registered) {
-      armLivenessWatchdog(socket);
+    } else {
+      if (probeTimer) {
+        clearTimeout(probeTimer);
+        probeTimer = undefined;
+      }
+      if (registered) armLivenessWatchdog(socket);
     }
     try {
       const frame = JSON.parse(text) as RelayFrame;
@@ -857,12 +868,11 @@ function logRelay(
   event: string,
   extra: Omit<RelayLogEvent, "ts" | "event" | "state" | "machineId" | "clients"> = {}
 ): void {
-  const status = getRelayStatus();
   recordRelayEvent({
     event,
-    state: status.state,
-    machineId: status.serverId,
-    clients: status.clients,
+    state: currentRelayState().state,
+    machineId,
+    clients: clientToConn.size,
     ...extra,
   });
 }
@@ -871,8 +881,8 @@ function scheduleReconnect(): void {
   invalidate(["relayStatus"]);
   if (reconnectTimer || !hostAccount) return;
   const baseDelay = Math.min(BASE_RECONNECT_DELAY * 2 ** reconnectAttempt, MAX_RECONNECT_DELAY);
-  // Spread reconnects (±20%) so a relay deploy does not hit Deus Cloud in one burst.
-  const delay = Math.round(baseDelay * (0.8 + Math.random() * 0.4));
+  // Spread reconnects (±20%, capped at MAX_RECONNECT_DELAY) so a relay deploy does not hit Deus Cloud in one burst.
+  const delay = Math.min(MAX_RECONNECT_DELAY, Math.round(baseDelay * (0.8 + Math.random() * 0.4)));
   reconnectAttempt++;
   console.log(`[Relay] Reconnecting in ${delay}ms (attempt ${reconnectAttempt})...`);
   logRelay("reconnect.scheduled", { attempt: reconnectAttempt, delayMs: delay });

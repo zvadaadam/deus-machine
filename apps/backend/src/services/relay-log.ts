@@ -71,7 +71,8 @@ async function appendLineToDisk(filePath: string, line: string): Promise<void> {
   const lineBytes = Buffer.byteLength(line, "utf8");
   if (currentBytes + lineBytes > MAX_FILE_BYTES && currentBytes > 0) {
     const rotated = path.join(dir, "relay.prev.jsonl");
-    await rename(filePath, rotated).catch(() => {});
+    // Let a rename failure propagate to the outer catch so we skip appending and retry rotation.
+    await rename(filePath, rotated);
     currentBytes = 0;
   }
   await appendFile(filePath, line, "utf8");
