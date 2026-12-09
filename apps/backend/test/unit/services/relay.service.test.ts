@@ -3,7 +3,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { decodeChunk, MAX_CHUNK_BYTES } from "@shared/tunnel";
-import { RELAY_PROTOCOL, type RelayFrame, type ServerFrame } from "@shared/types/relay";
+import {
+  RELAY_PING,
+  RELAY_PONG,
+  RELAY_PROTOCOL,
+  type RelayFrame,
+  type ServerFrame,
+} from "@shared/types/relay";
 
 type Handler = (...args: unknown[]) => void;
 
@@ -97,11 +103,13 @@ vi.mock("ws", () => ({
         this.close(1009, "Message too big");
         return;
       }
-      this.frames.push(JSON.parse(String(data)));
+      const text = String(data);
+      this.frames.push(text === RELAY_PING ? text : JSON.parse(text));
     }
   },
 }));
 vi.mock("../../../src/lib/database", () => ({
+  canonicalDatabaseFile: () => ":memory:",
   getDatabase: () => ({
     prepare: (sql: string) => ({
       get: () => (transport.deleted ? undefined : transport.device),
@@ -158,6 +166,7 @@ import {
   probeRelayTunnel,
   reconcileRelay,
 } from "../../../src/services/relay.service";
+import { _resetRelayLogForTest, getRecentRelayEvents } from "../../../src/services/relay-log";
 import {
   _clearAll,
   generatePairCode,
@@ -209,9 +218,13 @@ async function openTunnel(): Promise<void> {
   receive({ type: "registered" });
 }
 
+let randomSpy: ReturnType<typeof vi.spyOn> | undefined;
+
 beforeEach(async () => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  _resetRelayLogForTest(null);
+  randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
   _clearAll();
   transport.sockets.length = 0;
   transport.deleted = false;
@@ -240,6 +253,8 @@ beforeEach(async () => {
 afterEach(() => {
   disconnectFromRelay();
   closeAll();
+  randomSpy?.mockRestore();
+  randomSpy = undefined;
   vi.useRealTimers();
 });
 
@@ -303,6 +318,7 @@ describe("account-bound tunnel", () => {
         type: "register",
         serverName: "Studio",
         routeKey: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/),
+        hostPing: true,
       },
     ]);
     expect(getRelayStatus()).toMatchObject({
@@ -444,6 +460,20 @@ describe("account-bound tunnel", () => {
 });
 
 describe("tunnel failures", () => {
+  it("aborts a stalled connect handshake on our own deadline even if ws ignores handshakeTimeout", async () => {
+    tunnel().handlers.get("close")!(1006, "");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const stalled = tunnel();
+    stalled.readyState = 0; // CONNECTING — never emits `open`
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(stalled.terminate).toHaveBeenCalledOnce();
+    expect(getRelayStatus().error).toBe("Connection to relay timed out");
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(transport.sockets).toHaveLength(3);
+  });
+
   it("redials a tunnel that opens but never confirms registration", async () => {
     tunnel().handlers.get("close")!(1006, "");
     await vi.advanceTimersByTimeAsync(1_000);
@@ -455,11 +485,13 @@ describe("tunnel failures", () => {
     expect(transport.sockets).toHaveLength(3);
   });
 
-  it("ends a refused handshake and redials with a fresh ticket", async () => {
+  it("records refused handshakes from error events (Node and Bun) and redials with a fresh ticket", async () => {
     expect(tunnel().options).toEqual({ handshakeTimeout: 15_000 });
-    const refused = tunnel();
-    refused.handlers.get("unexpected-response")!({}, { statusCode: 401, resume: vi.fn() });
-    expect(refused.terminate).toHaveBeenCalledOnce();
+    expect(tunnel().handlers.has("unexpected-response")).toBe(false);
+
+    const nodeRefused = tunnel();
+    nodeRefused.handlers.get("error")!(new Error("Unexpected server response: 401"));
+    nodeRefused.handlers.get("close")!(1006, "");
     expect(getRelayStatus()).toMatchObject({
       state: "connecting",
       error: "The relay refused this computer (401)",
@@ -467,6 +499,19 @@ describe("tunnel failures", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(transport.sockets).toHaveLength(2);
     expect(transport.obtainHostTicket).toHaveBeenCalledTimes(2);
+
+    const bunRefused = tunnel();
+    bunRefused.handlers.get("error")!(
+      new Error("WebSocket connection to 'wss://relay.test/' failed: Expected 101 status code")
+    );
+    bunRefused.handlers.get("close")!(1002, "");
+    expect(getRelayStatus()).toMatchObject({
+      state: "connecting",
+      error: "The relay refused this computer",
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(transport.sockets).toHaveLength(3);
+    expect(transport.obtainHostTicket).toHaveBeenCalledTimes(3);
   });
 
   it("backs off hard when another Deus app on this computer takes the tunnel", async () => {
@@ -1032,9 +1077,78 @@ describe("wake probe (probeRelayTunnel)", () => {
     expect(probeRelayTunnel()).toBe("reconnecting");
     expect(stuck.terminate).toHaveBeenCalledOnce();
   });
+
+  it("tears down immediately on wake when wall-clock silence exceeded LIVENESS_TIMEOUT_MS", async () => {
+    const slept = tunnel();
+    // Simulate a 2-minute sleep where timers froze and no frames arrived.
+    vi.setSystemTime(Date.now() + 120_000);
+
+    expect(probeRelayTunnel()).toBe("reconnecting");
+    expect(slept.ping).not.toHaveBeenCalled();
+    expect(slept.terminate).toHaveBeenCalledOnce();
+    expect(getRelayStatus()).toMatchObject({
+      state: "connecting",
+      connected: false,
+      error: "Connection to relay timed out during sleep",
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(transport.sockets).toHaveLength(2);
+  });
+});
+
+describe("reconnect backoff jitter", () => {
+  it("spreads reconnect delays ±20% around the exponential backoff", async () => {
+    randomSpy?.mockReturnValue(0);
+    tunnel().handlers.get("close")!(1006, "");
+    await vi.advanceTimersByTimeAsync(799);
+    expect(transport.sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transport.sockets).toHaveLength(2);
+
+    randomSpy?.mockReturnValue(1);
+    tunnel().handlers.get("close")!(1006, "");
+    // Second consecutive attempt has base 2_000ms -> 2_400ms at Math.random() = 1.
+    await vi.advanceTimersByTimeAsync(2_399);
+    expect(transport.sockets).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transport.sockets).toHaveLength(3);
+  });
 });
 
 describe("401 session refresh recovery", () => {
+  it("keeps an in-flight dial intact when a fresh token arrives and retries at once if it 401s", async () => {
+    disconnectFromRelay();
+    transport.sockets.length = 0;
+    const signals: AbortSignal[] = [];
+    let rejectFirstDial!: (err: Error) => void;
+    transport.obtainHostTicket.mockImplementationOnce(
+      (_session: unknown, _name: string, signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          signals.push(signal);
+          rejectFirstDial = reject;
+        })
+    );
+    reconcileRelay();
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+
+    transport.obtainHostTicket.mockImplementationOnce(async () => ({
+      machineId: MACHINE,
+      ticket: "ticket-after-mid-dial-refresh",
+    }));
+    transport.session = {
+      cloudUrl: "https://cloud.test",
+      sessionToken: "session-a-fresh",
+      accountId: "user_a",
+    };
+    reconcileRelay();
+    // Do not abort mid-dial (which could strand an in-flight first-time machine registration).
+    expect(signals[0].aborted).toBe(false);
+
+    rejectFirstDial(new CloudRequestError(401, "Invalid session token", "UNAUTHORIZED"));
+    await vi.waitFor(() => expect(transport.sockets).toHaveLength(1));
+    expect(tunnel().protocols).toEqual([RELAY_PROTOCOL, "ticket-after-mid-dial-refresh"]);
+  });
   it("signals desktop main on 401 (rate-limited) and retries immediately when a fresh token arrives", async () => {
     const written: string[] = [];
     const writeSpy = vi
@@ -1073,5 +1187,68 @@ describe("401 session refresh recovery", () => {
     } finally {
       writeSpy.mockRestore();
     }
+  });
+});
+
+describe("edge auto-response host keepalive (hostPing)", () => {
+  it("sends literal ping every 25s when relay confirms hostPing: true, stays alive on pong, and reconnects after 10s unanswered", async () => {
+    disconnectFromRelay();
+    transport.sockets.length = 0;
+    reconcileRelay();
+    await vi.waitFor(() => expect(transport.sockets).toHaveLength(1));
+    tunnel().handlers.get("open")!();
+    receive({ type: "registered", hostPing: true });
+
+    // No ping before 25s.
+    await vi.advanceTimersByTimeAsync(24_999);
+    expect(tunnel().frames.filter((f) => f === RELAY_PING)).toHaveLength(0);
+
+    // At 25s, host sends literal "ping" and survives when edge replies "pong".
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tunnel().frames.filter((f) => f === RELAY_PING)).toHaveLength(1);
+    tunnel().handlers.get("message")!(RELAY_PONG);
+
+    // Passing the 10s pong window does not drop the tunnel because "pong" arrived.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(transport.sockets).toHaveLength(1);
+    expect(getRelayStatus().connected).toBe(true);
+
+    // Next ping at 50s goes unanswered -> torn down after 10s (at 60s).
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(tunnel().frames.filter((f) => f === RELAY_PING)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(getRelayStatus().connected).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getRelayStatus().connected).toBe(false);
+    expect(tunnel().terminate).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(transport.sockets).toHaveLength(2);
+  });
+
+  it("probes with literal ping on wake in hostPing mode and records structured diagnostics without secrets", async () => {
+    disconnectFromRelay();
+    transport.sockets.length = 0;
+    _resetRelayLogForTest(null);
+    reconcileRelay();
+    await vi.waitFor(() => expect(transport.sockets).toHaveLength(1));
+    tunnel().handlers.get("open")!();
+    receive({ type: "registered", hostPing: true });
+
+    expect(probeRelayTunnel()).toBe("probing");
+    expect(tunnel().frames.at(-1)).toBe(RELAY_PING);
+    expect(tunnel().ping).not.toHaveBeenCalled();
+
+    tunnel().handlers.get("message")!(RELAY_PONG);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(getRelayStatus().connected).toBe(true);
+
+    const events = getRecentRelayEvents();
+    expect(events.map((e) => e.event)).toContain("tunnel.open");
+    expect(events.map((e) => e.event)).toContain("tunnel.registered");
+    expect(events.map((e) => e.event)).toContain("wake.probe");
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain("ticket-for-user_a");
+    expect(serialized).not.toContain("session-a");
   });
 });

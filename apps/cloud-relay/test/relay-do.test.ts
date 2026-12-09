@@ -1101,3 +1101,282 @@ describe("host pong liveness", () => {
     expect(await storage.get("serverDisconnectedAt")).toBeTypeOf("number");
   });
 });
+
+describe("retired tunnel isolation across hibernation", () => {
+  it("routes heartbeats, auth, data and disconnect to the active tunnel even if a replaced zombie reads OPEN", async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000_000);
+      const oldHost = await registerServer(relay, state, { serverName: "Old Mac" });
+      // Cloudflare hibernation can restore a half-open closed socket to readyState === 1.
+      oldHost.close.mockImplementation(() => {
+        oldHost.readyState = 1;
+      });
+
+      const newHost = createMockWebSocket([], null);
+      vi.stubGlobal(
+        "WebSocketPair",
+        class {
+          0 = createMockWebSocket([], null);
+          1 = newHost;
+        }
+      );
+      onTestFinished(() => vi.unstubAllGlobals());
+      vi.spyOn(relay, "upgraded").mockReturnValue(new Response(null));
+
+      const admission = {
+        accountId: TEST_ACCOUNT,
+        machineId: "0123456789abcdef",
+        role: "host",
+        ticketId: crypto.randomUUID(),
+        expiresAt: Date.now() + 60_000,
+      };
+      await relay.fetch(
+        new Request("https://relay.internal/tunnel", {
+          headers: { "x-deus-relay-admission": JSON.stringify(admission) },
+        })
+      );
+
+      expect(state.getWebSockets("tunnel")).toEqual([oldHost, newHost]);
+      expect(oldHost.readyState).toBe(1);
+      expect((oldHost.deserializeAttachment() as { retired?: boolean }).retired).toBe(true);
+
+      // A viewer authenticating before newHost registers gets server_reconnecting immediately.
+      const earlyViewer = await connectAndAuthClient(relay, state, {
+        clientId: "early-viewer",
+        deviceToken: "early-grant",
+      });
+      expect(getLastSent(earlyViewer.clientWs)).toMatchObject({ type: "server_reconnecting" });
+      expect(
+        getSentMessages(oldHost).filter((m) => (m as { type?: string }).type === "client_connected")
+      ).toEqual([]);
+
+      // Late register from the retired zombie must be ignored even while it reads OPEN.
+      await relay.webSocketMessage(
+        oldHost,
+        JSON.stringify({ type: "register", serverName: "Stale Zombie" })
+      );
+      expect(await storage.get("tunnelRegistered")).toBe(false);
+      expect(await storage.get("serverName")).toBe("Old Mac");
+
+      // Register the active replacement tunnel.
+      await relay.webSocketMessage(
+        newHost,
+        JSON.stringify({ type: "register", serverName: "New Mac" })
+      );
+      expect(await storage.get("tunnelRegistered")).toBe(true);
+      expect(earlyViewer.clientWs.close).toHaveBeenCalledWith(
+        1012,
+        "Host reconnected; authenticate again"
+      );
+
+      // Heartbeat pings must go to newHost, never oldHost.
+      const oldSentCountBefore = getSentMessages(oldHost).length;
+      vi.advanceTimersByTime(30_000);
+      await relay.alarm();
+      expect(getSentMessages(oldHost)).toHaveLength(oldSentCountBefore);
+      expect(getLastSent(newHost)).toEqual({ type: "ping" });
+
+      // New viewer auth and data must route to newHost, never oldHost.
+      const viewer = await connectAndAuthClient(relay, state, {
+        clientId: "live-viewer",
+        deviceToken: "live-grant",
+      });
+      expect(getLastSent(newHost)).toEqual({
+        type: "client_connected",
+        clientId: "live-viewer",
+        deviceToken: "live-grant",
+        accountId: TEST_ACCOUNT,
+      });
+      await relay.webSocketMessage(
+        newHost,
+        JSON.stringify({ type: "auth_response", clientId: "live-viewer", allowed: true })
+      );
+      await relay.webSocketMessage(
+        viewer.clientWs,
+        JSON.stringify({ type: "q:request", id: "req-1", resource: "repos" })
+      );
+      expect(getLastSent(newHost)).toMatchObject({ type: "data", clientId: "live-viewer" });
+      expect(getSentMessages(oldHost)).toHaveLength(oldSentCountBefore);
+
+      // When newHost disconnects, the retired zombie must not suppress the offline transition.
+      state._websockets.delete(newHost);
+      await relay.webSocketClose(newHost, 1006, "network lost", false);
+      expect(await storage.get("tunnelRegistered")).toBe(false);
+      expect(await storage.get("serverDisconnectedAt")).toBeTypeOf("number");
+      expect(getLastSent(viewer.clientWs)).toMatchObject({ type: "server_reconnecting" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps reporting offline and sending server_reconnecting after heartbeat timeout even if the dead tunnel flips back to OPEN", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000_000);
+      const tunnel = await registerServer(relay, state);
+      // Simulate hibernation restoring readyState === 1 after close(1001).
+      tunnel.close.mockImplementation(() => {
+        tunnel.readyState = 1;
+      });
+
+      vi.advanceTimersByTime(30_000);
+      await relay.alarm();
+      vi.advanceTimersByTime(30_000);
+      await relay.alarm();
+      vi.advanceTimersByTime(30_000);
+      await relay.alarm();
+
+      expect((tunnel.deserializeAttachment() as { retired?: boolean }).retired).toBe(true);
+      expect(await storage.get("tunnelRegistered")).toBe(false);
+
+      const statusRes = await relay.fetch(
+        new Request("https://relay.internal/status", {
+          headers: {
+            "x-deus-relay-admission": JSON.stringify({
+              accountId: TEST_ACCOUNT,
+              machineId: "0123456789abcdef",
+              role: "client",
+              ticketId: crypto.randomUUID(),
+              expiresAt: Date.now() + 60_000,
+            }),
+          },
+        })
+      );
+      expect(await statusRes.json()).toMatchObject({ online: false });
+
+      const viewer = await connectAndAuthClient(relay, state, {
+        clientId: "after-timeout-viewer",
+        deviceToken: "after-timeout-grant",
+      });
+      expect(getLastSent(viewer.clientWs)).toMatchObject({ type: "server_reconnecting" });
+      expect(await storage.get("pending:after-timeout-viewer")).toBeGreaterThan(
+        Date.now() + 60_000
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("edge auto-response host keepalive (hostPing)", () => {
+  it("echoes hostPing: true on register and schedules no idle heartbeat alarm when no viewers are attached", async () => {
+    vi.useFakeTimers();
+    try {
+      const { relay, state, storage } = await createTestDO();
+      const tunnel = await registerServer(relay, state, { hostPing: true });
+
+      expect(getLastSent(tunnel)).toEqual({ type: "registered", hostPing: true });
+      expect(storage.setAlarm).not.toHaveBeenCalled();
+
+      // Even if a stray alarm runs (e.g. ticket cleanup), a fresh hostPing tunnel gets no relay ping
+      // and no new heartbeat alarm when zero viewers are connected.
+      vi.advanceTimersByTime(20_000);
+      await relay.alarm();
+      expect(getSentMessages(tunnel)).toEqual([{ type: "registered", hostPing: true }]);
+      expect(storage.setAlarm).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays online across hours using edge auto-response timestamps and reaps a silent tunnel lazily on /status", async () => {
+    vi.useFakeTimers();
+    try {
+      const { relay, state } = await createTestDO();
+      const tunnel = await registerServer(relay, state, { hostPing: true });
+
+      // Simulate 2 hours of edge-answered pings without ever waking the DO.
+      vi.advanceTimersByTime(2 * 60 * 60 * 1000);
+      state._autoResponseTimestamps.set(tunnel, new Date(Date.now() - 10_000));
+
+      const status = async () =>
+        (
+          await relay.fetch(
+            new Request("https://relay.internal/status", {
+              headers: {
+                "x-deus-relay-admission": JSON.stringify({
+                  accountId: TEST_ACCOUNT,
+                  machineId: "0123456789abcdef",
+                  role: "client",
+                  ticketId: crypto.randomUUID(),
+                  expiresAt: Date.now() + 60_000,
+                }),
+              },
+            })
+          )
+        ).json();
+
+      expect(await status()).toMatchObject({ online: true });
+
+      // Now the host vanishes without TCP FIN; 66s after its last edge ping, /status reaps it lazily.
+      vi.advanceTimersByTime(56_000);
+      expect(await status()).toMatchObject({ online: false });
+      expect(tunnel.close).toHaveBeenCalledWith(1001, "Host keepalive timeout");
+      expect((tunnel.deserializeAttachment() as { retired?: boolean }).retired).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reaps a stale hostPing tunnel on viewer authenticate and sends server_reconnecting", async () => {
+    vi.useFakeTimers();
+    try {
+      const { relay, state } = await createTestDO();
+      const tunnel = await registerServer(relay, state, { hostPing: true });
+
+      // Host stopped pinging 70s ago while DO was hibernated.
+      vi.advanceTimersByTime(70_000);
+      const viewer = await connectAndAuthClient(relay, state, {
+        clientId: "late-viewer",
+        deviceToken: "tok",
+      });
+
+      expect(tunnel.close).toHaveBeenCalledWith(1001, "Host keepalive timeout");
+      expect(getLastSent(viewer.clientWs)).toMatchObject({ type: "server_reconnecting" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("schedules a liveness alarm while a viewer is connected and notifies it if the hostPing tunnel goes silent", async () => {
+    vi.useFakeTimers();
+    try {
+      const { relay, state, storage } = await createTestDO();
+      const tunnel = await registerServer(relay, state, { hostPing: true });
+
+      const viewer = await connectAndAuthClient(relay, state, {
+        clientId: "active-viewer",
+        deviceToken: "tok",
+      });
+      await relay.webSocketMessage(
+        tunnel,
+        JSON.stringify({ type: "auth_response", clientId: "active-viewer", allowed: true })
+      );
+      expect(getLastSent(viewer.clientWs)).toEqual({ type: "authenticated" });
+      // Connected viewer schedules the 30s liveness sweep.
+      expect(storage.setAlarm).toHaveBeenCalled();
+
+      // Host keeps pinging via edge auto-response — alarm does not kill it or send JSON ping.
+      vi.advanceTimersByTime(30_000);
+      state._autoResponseTimestamps.set(tunnel, new Date(Date.now() - 5_000));
+      await relay.alarm();
+      expect(tunnel.close).not.toHaveBeenCalled();
+      expect(
+        getSentMessages(tunnel).some(
+          (m) => typeof m === "object" && m !== null && (m as { type?: string }).type === "ping"
+        )
+      ).toBe(false);
+
+      // Host stops pinging for >65s — alarm reaps it and pushes server_reconnecting to the viewer.
+      vi.advanceTimersByTime(65_000);
+      await relay.alarm();
+      expect(tunnel.close).toHaveBeenCalledWith(1001, "Host keepalive timeout");
+      expect(getLastSent(viewer.clientWs)).toMatchObject({ type: "server_reconnecting" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

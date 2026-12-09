@@ -20,6 +20,8 @@
 
 import { DurableObject } from "cloudflare:workers";
 import {
+  RELAY_PING,
+  RELAY_PONG,
   RELAY_PROTOCOL,
   type PairerFrame,
   type RelayClientFrame,
@@ -35,20 +37,27 @@ import {
   serverFrameSchema,
 } from "./schemas";
 import { admissionSchema, type Admission, type RelayRole } from "./tickets";
+import type { Bindings } from "./types";
 
 /** Set by the Worker after ticket verification; never trusted from a peer. */
 export const ADMISSION_HEADER = "x-deus-relay-admission";
 const RELAY_PROTOCOL_RESPONSE = { "Sec-WebSocket-Protocol": RELAY_PROTOCOL };
 const encoder = new TextEncoder();
 
-/** The admitted identity, file route key, and pending host heartbeat survive socket hibernation. */
+/** The admitted identity, file route key, and keepalive metadata survive socket hibernation. */
 interface SocketIdentity {
   accountId: string;
   role: RelayRole;
+  /** Epoch ms when the socket was accepted/registered (fallback before first edge auto-response ping). */
+  connectedAt?: number;
   routeKey?: string;
-  /** Epoch ms when the current unanswered heartbeat ping was sent (host tunnel only). */
+  /** Host sends edge-answered `RELAY_PING` keepalives; no idle DO heartbeat alarm needed. */
+  hostPing?: true;
+  /** Replaced or terminated tunnel; ignored even if hibernation restores readyState === 1. */
+  retired?: true;
+  /** Epoch ms when the current unanswered legacy heartbeat ping was sent (older hosts only). */
   pingSentAt?: number;
-  /** Consecutive unanswered heartbeat pings (host tunnel only). */
+  /** Consecutive unanswered legacy heartbeat pings (older hosts only). */
   missedPings?: number;
 }
 
@@ -59,6 +68,8 @@ const AUTH_TIMEOUT_MS = 5_000;
 const TICKET_RETENTION_MS = 60_000;
 const OFFLINE_WAIT_MS = 300_000; // 5 min — max time a client waits for server to reconnect
 const HEARTBEAT_INTERVAL_MS = 30_000;
+/** Max silence from a host using edge auto-response pings (25s cadence) before declaring it dead. */
+const HOST_PING_STALE_MS = 65_000;
 /** Elapsed time after a host ping before an alarm counts it as unanswered (avoids early non-heartbeat alarms). */
 const HOST_PONG_TIMEOUT_MS = 25_000;
 /** Consecutive unanswered pings before declaring a silent host tunnel dead. */
@@ -70,6 +81,18 @@ const COMPUTER_OFFLINE = "This computer is offline. Open Deus on it, then try ag
 export class RelayDO extends DurableObject {
   private readonly files = new FileStreams((host, frame) => this.safeSend(host, frame));
 
+  constructor(ctx: DurableObjectState, env: Bindings) {
+    super(ctx, env);
+    // Answer host keepalive literals at Cloudflare's edge without waking this DO from hibernation.
+    // Viewer probes are JSON (`{"type":"ping","id":"..."}`) and pass through untouched.
+    if (
+      typeof WebSocketRequestResponsePair === "function" &&
+      typeof ctx.setWebSocketAutoResponse === "function"
+    ) {
+      ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(RELAY_PING, RELAY_PONG));
+    }
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const segments = url.pathname.split("/");
@@ -78,8 +101,11 @@ export class RelayDO extends DurableObject {
       if (segments.length !== 4 || !FILE_SEGMENT.test(key) || !FILE_SEGMENT.test(handle)) {
         return fileNotFound("invalid file URL");
       }
-      for (const tunnel of this.ctx.getWebSockets("tunnel")) {
-        if (tunnel.readyState !== 1) continue;
+      for (const tunnel of this.liveTunnels()) {
+        if (this.isHostPingStale(tunnel)) {
+          await this.terminateDeadTunnel(tunnel, "Host keepalive timeout");
+          continue;
+        }
         const identity = tunnel.deserializeAttachment() as SocketIdentity | null;
         if (
           identity?.routeKey &&
@@ -167,6 +193,7 @@ export class RelayDO extends DurableObject {
     if (!owner) {
       return Response.json({ online: false, serverName: null, disconnectedAt: null });
     }
+    await this.reapStaleHostTunnel();
     const tunnel = this.getTunnel();
     const isRegistered = await this.ctx.storage.get<boolean>("tunnelRegistered");
     const online = Boolean(tunnel && isRegistered);
@@ -184,7 +211,7 @@ export class RelayDO extends DurableObject {
     // stale connections from receiving messages meant for the new tunnel.
     const existingTunnels = this.ctx.getWebSockets("tunnel");
     for (const tunnel of existingTunnels) {
-      this.setFileRouteKey(tunnel);
+      this.retireTunnel(tunnel);
       try {
         tunnel.close(1000, "New tunnel connection");
       } catch (err) {
@@ -230,6 +257,7 @@ export class RelayDO extends DurableObject {
 
     // Pairing requires an active, registered server tunnel. A browser cannot
     // read a refused upgrade's status, so the refusal is said on the socket.
+    await this.reapStaleHostTunnel();
     const tunnel = this.getTunnel();
     const isRegistered = await this.ctx.storage.get<boolean>("tunnelRegistered");
     if (!tunnel || !isRegistered) {
@@ -261,7 +289,7 @@ export class RelayDO extends DurableObject {
     if (ws.readyState !== 1) return;
     const tags = this.ctx.getTags(ws);
     const host = tags.includes("tunnel");
-    if (host && !this.ctx.getWebSockets("tunnel").includes(ws)) return;
+    if (host && (!this.ctx.getWebSockets("tunnel").includes(ws) || !this.isLiveTunnel(ws))) return;
     if (host && typeof message !== "string") {
       this.recordHostActivity(ws);
       this.files.chunk(ws, message);
@@ -433,6 +461,13 @@ export class RelayDO extends DurableObject {
     if (!tunnel) return;
 
     const identity = tunnel.deserializeAttachment() as SocketIdentity | null;
+    if (identity?.hostPing) {
+      if (this.isHostPingStale(tunnel, now)) {
+        await this.terminateDeadTunnel(tunnel, "Host keepalive timeout");
+      }
+      return;
+    }
+
     const pingSentAt = identity?.pingSentAt;
 
     // An unrelated alarm (e.g. a 5s client auth deadline) fired while a recent
@@ -462,14 +497,13 @@ export class RelayDO extends DurableObject {
   }
 
   private async terminateDeadTunnel(tunnel: WebSocket, reason: string): Promise<void> {
-    this.setFileRouteKey(tunnel);
+    this.retireTunnel(tunnel);
     try {
       tunnel.close(1001, reason);
     } catch {
       // Transport may already be gone; still transition logical state to offline.
     }
     await this.handleServerDisconnect(tunnel);
-    this.files.disconnect(tunnel);
   }
 
   // ---- Server Message Handling ----
@@ -541,13 +575,35 @@ export class RelayDO extends DurableObject {
 
     this.setFileRouteKey(ws, frame.routeKey);
 
+    const hostPing = frame.hostPing === true;
+    if (hostPing) {
+      const identity = ws.deserializeAttachment() as SocketIdentity | null;
+      if (identity) {
+        const { pingSentAt: _pingSentAt, missedPings: _missedPings, ...rest } = identity;
+        ws.serializeAttachment({
+          ...rest,
+          connectedAt: rest.connectedAt ?? Date.now(),
+          hostPing: true,
+        } satisfies SocketIdentity);
+      }
+    }
+
     // Confirm registration to the WebSocket that sent it
-    this.safeSend(ws, { type: "registered" });
+    this.safeSend(ws, hostPing ? { type: "registered", hostPing: true } : { type: "registered" });
 
     this.closeViewersForNewHost();
 
-    // Start heartbeat
+    // Legacy hosts need a 30s heartbeat alarm; hostPing hosts keep alive at the edge with no idle alarm.
     await this.scheduleNextAlarm();
+  }
+
+  /** Retire a tunnel in its attachment and drop its file route key before closing it. */
+  private retireTunnel(ws: WebSocket): void {
+    this.files.disconnect(ws);
+    const identity = ws.deserializeAttachment() as SocketIdentity | null;
+    if (!identity) return;
+    const { routeKey: _routeKey, ...rest } = identity;
+    ws.serializeAttachment({ ...rest, retired: true } satisfies SocketIdentity);
   }
 
   private setFileRouteKey(ws: WebSocket, routeKey?: string): void {
@@ -581,6 +637,8 @@ export class RelayDO extends DurableObject {
 
     if (allowed) {
       this.activateClient(clientId, deviceToken);
+      // Ensure a connected viewer's host-liveness sweep is scheduled for hostPing tunnels.
+      await this.scheduleNextAlarm();
     } else {
       this.rejectClient(clientId, reason || "Authentication denied");
     }
@@ -611,6 +669,7 @@ export class RelayDO extends DurableObject {
   // ---- Client Message Handling ----
 
   private async handleClientMessage(ws: WebSocket, clientId: string, json: unknown): Promise<void> {
+    await this.reapStaleHostTunnel();
     const isPending = await this.ctx.storage.get<number>(`pending:${clientId}`);
 
     // An offline host cannot answer the end-to-end probe. Keep the waiting
@@ -640,9 +699,12 @@ export class RelayDO extends DurableObject {
       if (!authResult.success) return;
 
       const tunnel = this.getTunnel();
-      if (tunnel) {
+      const isRegistered = tunnel
+        ? (await this.ctx.storage.get<boolean>("tunnelRegistered")) === true
+        : false;
+      if (tunnel && isRegistered) {
         const accountId = this.accountOf(ws);
-        if (accountId && (await this.ctx.storage.get<boolean>("tunnelRegistered"))) {
+        if (accountId) {
           this.safeSend(tunnel, {
             type: "client_connected",
             clientId,
@@ -679,6 +741,7 @@ export class RelayDO extends DurableObject {
   // ---- Pairer Message Handling ----
 
   private async handlePairerMessage(pairId: string, frame: PairerFrame): Promise<void> {
+    await this.reapStaleHostTunnel();
     const isPending = await this.ctx.storage.get<number>(`pending:pair:${pairId}`);
     if (isPending === undefined) return;
 
@@ -724,9 +787,7 @@ export class RelayDO extends DurableObject {
   private async handleServerDisconnect(terminated: WebSocket): Promise<void> {
     // If another tunnel is already active (e.g. old tunnel's close callback firing
     // after handleTunnel replaced it), skip the disconnect flow.
-    const tunnels = this.ctx
-      .getWebSockets("tunnel")
-      .filter((socket) => socket !== terminated && socket.readyState === 1);
+    const tunnels = this.liveTunnels().filter((socket) => socket !== terminated);
     if (tunnels.length > 0) return;
 
     const existing = await this.ctx.storage.get<number>("serverDisconnectedAt");
@@ -783,11 +844,19 @@ export class RelayDO extends DurableObject {
     const tunnel = this.getTunnel();
     if (tunnel) {
       const identity = tunnel.deserializeAttachment() as SocketIdentity | null;
-      const nextHeartbeat =
-        identity?.pingSentAt !== undefined
-          ? identity.pingSentAt + HEARTBEAT_INTERVAL_MS
-          : now + HEARTBEAT_INTERVAL_MS;
-      candidates.push(nextHeartbeat);
+      if (identity?.hostPing) {
+        // Host keepalives are answered at Cloudflare's edge without waking this DO.
+        // Only run a liveness alarm while at least one live viewer is attached and needs push disconnect.
+        if (this.ctx.getWebSockets("client").some((clientWs) => clientWs.readyState === 1)) {
+          candidates.push(now + HEARTBEAT_INTERVAL_MS);
+        }
+      } else {
+        const nextHeartbeat =
+          identity?.pingSentAt !== undefined
+            ? identity.pingSentAt + HEARTBEAT_INTERVAL_MS
+            : now + HEARTBEAT_INTERVAL_MS;
+        candidates.push(nextHeartbeat);
+      }
     }
 
     if (candidates.length > 0) {
@@ -830,9 +899,33 @@ export class RelayDO extends DurableObject {
     return this.findWs("pairer", pairId);
   }
 
+  private isHostPingStale(ws: WebSocket, now = Date.now()): boolean {
+    const identity = ws.deserializeAttachment() as SocketIdentity | null;
+    if (!identity?.hostPing) return false;
+    const autoTs = this.ctx.getWebSocketAutoResponseTimestamp?.(ws)?.getTime() ?? 0;
+    const lastAlive = Math.max(autoTs, identity.connectedAt ?? 0);
+    return lastAlive > 0 && now - lastAlive > HOST_PING_STALE_MS;
+  }
+
+  private async reapStaleHostTunnel(now = Date.now()): Promise<void> {
+    const tunnel = this.getTunnel();
+    if (tunnel && this.isHostPingStale(tunnel, now)) {
+      await this.terminateDeadTunnel(tunnel, "Host keepalive timeout");
+    }
+  }
+
+  private isLiveTunnel(ws: WebSocket): boolean {
+    if (ws.readyState !== 1) return false;
+    const identity = ws.deserializeAttachment() as SocketIdentity | null;
+    return identity?.retired !== true;
+  }
+
+  private liveTunnels(): WebSocket[] {
+    return this.ctx.getWebSockets("tunnel").filter((socket) => this.isLiveTunnel(socket));
+  }
+
   private getTunnel(): WebSocket | null {
-    const tunnels = this.ctx.getWebSockets("tunnel");
-    return tunnels.find((socket) => socket.readyState === 1) ?? null;
+    return this.liveTunnels()[0] ?? null;
   }
 
   private acceptSocket(ws: WebSocket, tags: string[], admission: Admission): void {

@@ -16,9 +16,16 @@ import { WebSocket } from "ws";
 import { match } from "ts-pattern";
 import type { RelayState, RelayStatus } from "@shared/types/devices";
 import { sessionRefreshLine } from "@shared/session-refresh";
-import { RELAY_PROTOCOL, type ServerFrame, type RelayFrame } from "@shared/types/relay";
+import {
+  RELAY_PING,
+  RELAY_PONG,
+  RELAY_PROTOCOL,
+  type ServerFrame,
+  type RelayFrame,
+} from "@shared/types/relay";
 import { fileHandles } from "./relay-file-handles";
 import { RelayFileStreams } from "./relay-file-streams";
+import { recordRelayEvent, type RelayLogEvent } from "./relay-log";
 import { getSetting } from "./settings.service";
 import { getServerName } from "./server-name";
 import {
@@ -67,11 +74,15 @@ let dial: AbortController | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 // First the registration deadline, then the time a registered tunnel must stay up to reset backoff.
 let tunnelTimer: ReturnType<typeof setTimeout> | undefined;
-// Fires if the relay stops sending heartbeats or any other frame (half-open/dead TCP or recycled DO).
+// Fires if the relay stops sending heartbeats (legacy) or answering host keepalive pings.
 let livenessTimer: ReturnType<typeof setTimeout> | undefined;
+// Sends edge-answered `RELAY_PING` keepalives when the relay confirmed `hostPing: true`.
+let hostPingInterval: ReturnType<typeof setInterval> | undefined;
+let hostPingActive = false;
 // Active wake probe deadline when verifying a tunnel after system resume.
 let probeTimer: ReturnType<typeof setTimeout> | undefined;
 let socketOpenedAt = 0;
+let lastFrameAt = 0;
 let activeSessionToken: string | null = null;
 let lastRefreshRequestAt = 0;
 let lastRefreshRequestToken: string | null = null;
@@ -89,9 +100,15 @@ const BASE_RECONNECT_DELAY = 1_000;
 /** A tunnel must stay registered this long before backoff starts over. */
 const STABLE_TUNNEL_MS = 60_000;
 const HANDSHAKE_TIMEOUT_MS = 15_000;
-/** RelayDO sends a heartbeat ping every 30s; 2.5x silence detects a half-open or dead tunnel. */
+/** Legacy RelayDO sends a heartbeat ping every 30s; 2.5x silence detects a half-open or dead tunnel. */
 const LIVENESS_TIMEOUT_MS = 75_000;
-/** Deadline for an RFC 6455 control ping after system wake before tearing down the socket. */
+/** Cadence of edge-answered `RELAY_PING` keepalives when the relay supports `hostPing`. */
+const HOST_PING_INTERVAL_MS = 25_000;
+/** Deadline for an edge-answered `"pong"` after sending `RELAY_PING`. */
+const HOST_PONG_TIMEOUT_MS = 10_000;
+/** Wall-clock sleep silence window matching RelayDO's `HOST_PING_STALE_MS` (65s). */
+const HOST_PING_STALE_MS = 65_000;
+/** Deadline for a wake probe before tearing down the socket. */
 const WAKE_PROBE_TIMEOUT_MS = 5_000;
 /** Rate limit stdout session-refresh requests so a 401 loop never hammers desktop main. */
 const SESSION_REFRESH_MIN_INTERVAL_MS = 30_000;
@@ -194,9 +211,24 @@ export function probeRelayTunnel(): "noop" | "probing" | "reconnecting" {
     return "probing";
   }
 
+  const silenceLimit = hostPingActive ? HOST_PING_STALE_MS : LIVENESS_TIMEOUT_MS;
+  if (lastFrameAt > 0 && Date.now() - lastFrameAt >= silenceLimit) {
+    const silenceMs = Date.now() - lastFrameAt;
+    console.warn("[Relay] Wall-clock silence exceeded liveness window across sleep — reconnecting");
+    logRelay("wake.reconnect", { silenceMs, reason: "sleep_silence" });
+    abortCurrentTunnel(socket, "Connection to relay timed out during sleep", {
+      resetBackoff: true,
+    });
+    return "reconnecting";
+  }
+
   // Deduplicate rapid resume notifications while a probe is already in flight.
   if (probeTimer) return "probing";
 
+  logRelay("wake.probe", {
+    mode: hostPingActive ? "host-ping" : "relay-ping",
+    ...(lastFrameAt > 0 ? { silenceMs: Date.now() - lastFrameAt } : {}),
+  });
   probeTimer = setTimeout(() => {
     if (tunnelWs !== socket) return;
     probeTimer = undefined;
@@ -207,7 +239,10 @@ export function probeRelayTunnel(): "noop" | "probing" | "reconnecting" {
   }, WAKE_PROBE_TIMEOUT_MS);
 
   try {
-    if (typeof socket.ping === "function") {
+    if (hostPingActive) {
+      // Refreshes Cloudflare's edge auto-response timestamp in the same RTT without waking the DO.
+      socket.send(RELAY_PING);
+    } else if (typeof socket.ping === "function") {
       socket.ping();
     }
   } catch {
@@ -226,6 +261,9 @@ function clearTunnelTimers(): void {
   tunnelTimer = undefined;
   clearTimeout(livenessTimer);
   livenessTimer = undefined;
+  clearInterval(hostPingInterval);
+  hostPingInterval = undefined;
+  hostPingActive = false;
   clearTimeout(probeTimer);
   probeTimer = undefined;
 }
@@ -239,19 +277,49 @@ function armLivenessWatchdog(socket: WebSocket): void {
   }, LIVENESS_TIMEOUT_MS);
 }
 
+function startHostKeepalive(socket: WebSocket): void {
+  clearInterval(hostPingInterval);
+  clearTimeout(livenessTimer);
+  livenessTimer = undefined;
+  hostPingActive = true;
+  hostPingInterval = setInterval(() => {
+    if (tunnelWs !== socket || socket.readyState !== WebSocket.OPEN) {
+      clearInterval(hostPingInterval);
+      hostPingInterval = undefined;
+      return;
+    }
+    try {
+      socket.send(RELAY_PING);
+    } catch {
+      abortCurrentTunnel(socket, "Connection to relay timed out");
+      return;
+    }
+    if (!livenessTimer) {
+      livenessTimer = setTimeout(() => {
+        if (tunnelWs !== socket) return;
+        console.warn("[Relay] Host keepalive ping timed out — tearing down silent socket");
+        abortCurrentTunnel(socket, "Connection to relay timed out");
+      }, HOST_PONG_TIMEOUT_MS);
+    }
+  }, HOST_PING_INTERVAL_MS);
+}
+
 function abortCurrentTunnel(
   socket: WebSocket,
   errorMessage: string,
   { resetBackoff = false }: { resetBackoff?: boolean } = {}
 ): void {
   if (tunnelWs !== socket) return;
+  const silenceMs = lastFrameAt > 0 ? Date.now() - lastFrameAt : undefined;
   lastError = errorMessage;
   fileStreams?.disconnect();
   fileStreams = null;
   tunnelWs = null;
+  lastFrameAt = 0;
   clearTunnelTimers();
   registered = false;
   dropClients();
+  logRelay("tunnel.abort", { reason: errorMessage, silenceMs });
   if (resetBackoff) reconnectAttempt = 0;
   try {
     socket.terminate();
@@ -272,6 +340,7 @@ function requestSessionRefresh(rejectedToken: string): void {
   }
   lastRefreshRequestToken = rejectedToken;
   lastRefreshRequestAt = now;
+  logRelay("session.refresh_requested");
   process.stdout.write(`${sessionRefreshLine()}\n`);
 }
 
@@ -283,6 +352,7 @@ function resetTunnel(): void {
   machineId = null;
   activeSessionToken = null;
   socketOpenedAt = 0;
+  lastFrameAt = 0;
   lastRefreshRequestAt = 0;
   lastRefreshRequestToken = null;
   lastError = null;
@@ -363,16 +433,27 @@ async function openTunnel(): Promise<void> {
     if (err instanceof MachineRemovedError) {
       // Removing a computer is a decision, not an outage: stay off, don't re-register.
       console.log("[Relay] This computer was removed from the account; remote access is off");
+      logRelay("machine.removed");
       disconnectFromRelay();
       return;
     }
     if (err instanceof CloudRequestError && err.status === 401) {
+      // A newer token may have arrived while this dial was in flight; redial at once without
+      // aborting an in-flight registration (which could otherwise create a duplicate machine).
+      const latest = currentAccountSession();
+      if (latest && latest.accountId === account && latest.sessionToken !== session.sessionToken) {
+        reconnectAttempt = 0;
+        lastError = null;
+        void openTunnel();
+        return;
+      }
       // The desktop main process owns safeStorage and the WorkOS refresh token;
       // ask it to renew and push fresh credentials while we keep retrying.
       requestSessionRefresh(session.sessionToken);
     }
     lastError = err instanceof Error ? err.message : String(err);
     console.error(`[Relay] Could not obtain a host ticket: ${lastError}`);
+    logRelay("dial.error", { error: lastError });
     scheduleReconnect();
     return;
   }
@@ -396,6 +477,7 @@ async function openTunnel(): Promise<void> {
   }
   tunnelWs = socket;
   socketOpenedAt = Date.now();
+  lastFrameAt = 0;
   fileStreams = new RelayFileStreams(
     (frame) => sendToRelay(frame, socket),
     (chunk) =>
@@ -406,27 +488,50 @@ async function openTunnel(): Promise<void> {
   // A replaced or abandoned socket's late events must not touch its successor.
   const current = () => tunnelWs === socket;
 
+  // Bun ignores ws's `handshakeTimeout` option, so enforce our own connect deadline.
+  tunnelTimer = setTimeout(() => {
+    if (!current()) return;
+    abortCurrentTunnel(socket, "Connection to relay timed out");
+  }, HANDSHAKE_TIMEOUT_MS);
+
   socket.on("open", () => {
     if (!current()) return;
     console.log("[Relay] Tunnel connected, registering...");
     lastError = null;
+    logRelay("tunnel.open");
     invalidate(["relayStatus"]);
+    clearTimeout(tunnelTimer);
     tunnelTimer = setTimeout(() => {
       if (!current()) return;
       abortCurrentTunnel(socket, "The relay did not confirm registration");
     }, HANDSHAKE_TIMEOUT_MS);
-    sendToRelay({ type: "register", serverName: getServerName(), routeKey: fileHandles.routeKey });
+    sendToRelay({
+      type: "register",
+      serverName: getServerName(),
+      routeKey: fileHandles.routeKey,
+      hostPing: true,
+    });
   });
 
   socket.on("message", (raw: Buffer | string) => {
     if (!current()) return;
+    lastFrameAt = Date.now();
     if (probeTimer) {
       clearTimeout(probeTimer);
       probeTimer = undefined;
     }
-    if (registered) armLivenessWatchdog(socket);
+    const text = typeof raw === "string" ? raw : raw.toString();
+    if (hostPingActive) {
+      if (livenessTimer) {
+        clearTimeout(livenessTimer);
+        livenessTimer = undefined;
+      }
+      if (text === RELAY_PONG) return;
+    } else if (registered) {
+      armLivenessWatchdog(socket);
+    }
     try {
-      const frame = JSON.parse(typeof raw === "string" ? raw : raw.toString()) as RelayFrame;
+      const frame = JSON.parse(text) as RelayFrame;
       handleRelayFrame(frame, socket);
     } catch {
       // Ignore malformed frames
@@ -435,40 +540,44 @@ async function openTunnel(): Promise<void> {
 
   socket.on("pong", () => {
     if (!current()) return;
+    lastFrameAt = Date.now();
     if (probeTimer) {
       clearTimeout(probeTimer);
       probeTimer = undefined;
-      if (registered) armLivenessWatchdog(socket);
+      if (registered && !hostPingActive) armLivenessWatchdog(socket);
     }
-  });
-
-  socket.on("unexpected-response", (_request, response) => {
-    if (!current()) return;
-    lastError = `The relay refused this computer (${response.statusCode})`;
-    // With this listener ws leaves the handshake open; end it so `close` redials.
-    response.resume();
-    socket.terminate();
   });
 
   socket.on("close", (code, reason) => {
     if (!current()) return;
+    const reasonText = String(reason);
+    const silenceMs = lastFrameAt > 0 ? Date.now() - lastFrameAt : undefined;
     console.log(`[Relay] Tunnel closed: ${code} ${reason}`);
     fileStreams?.disconnect();
     fileStreams = null;
     tunnelWs = null;
+    lastFrameAt = 0;
     clearTunnelTimers();
     registered = false;
     dropClients();
-    if (String(reason) === DISPLACED) {
+    if (reasonText === DISPLACED) {
       lastError = "Another Deus app on this computer is hosting remote access";
       reconnectAttempt = Math.max(reconnectAttempt, 5);
     }
+    logRelay("tunnel.close", { code, reason: reasonText || undefined, silenceMs });
     scheduleReconnect();
   });
 
   socket.on("error", (err) => {
     if (!current()) return;
+    const status = err.message.match(/Unexpected server response:\s*(\d{3})/)?.[1];
+    if (status) {
+      lastError = `The relay refused this computer (${status})`;
+    } else if (/Expected 101 status code/i.test(err.message)) {
+      lastError = "The relay refused this computer";
+    }
     console.error("[Relay] Tunnel error:", err.message);
+    logRelay("tunnel.error", { error: err.message });
   });
 }
 
@@ -514,6 +623,7 @@ function attachClient(
     ...(issuedDeviceToken ? { deviceToken: issuedDeviceToken } : {}),
   });
   invalidate(["relayStatus"]);
+  logRelay("client.admitted", { reason: admission ? "assistant" : "device" });
 }
 
 /**
@@ -572,16 +682,20 @@ function handleRelayFrame(frame: RelayFrame, socket: WebSocket): void {
     .with({ type: "file_open" }, { type: "file_credit" }, { type: "file_cancel" }, (f) =>
       fileStreams?.receive(f)
     )
-    .with({ type: "registered" }, () => {
+    .with({ type: "registered" }, (f) => {
       if (registered) return;
       registered = true;
       clearTimeout(tunnelTimer);
       tunnelTimer = setTimeout(() => {
         reconnectAttempt = 0;
       }, STABLE_TUNNEL_MS);
-      armLivenessWatchdog(socket);
+      if (f.hostPing === true) startHostKeepalive(socket);
+      else armLivenessWatchdog(socket);
       invalidate(["relayStatus"]);
-      console.log("[Relay] Registered with relay successfully");
+      logRelay("tunnel.registered", { mode: f.hostPing === true ? "host-ping" : "relay-ping" });
+      console.log(
+        `[Relay] Registered with relay successfully (${f.hostPing === true ? "host-ping" : "relay-ping"})`
+      );
     })
     .with({ type: "client_connected" }, (f) => {
       if (f.deviceToken && isAssistantToken(f.deviceToken)) {
@@ -641,6 +755,7 @@ function handleRelayFrame(frame: RelayFrame, socket: WebSocket): void {
           allowed: false,
           reason: "Invalid device token",
         });
+        logRelay("client.rejected", { reason: "Invalid device token" });
         console.log(`[Relay] Client ${f.clientId} auth rejected`);
       }
     })
@@ -649,6 +764,7 @@ function handleRelayFrame(frame: RelayFrame, socket: WebSocket): void {
       const connId = clientToConn.get(f.clientId);
       if (connId) {
         removeConnection(connId);
+        logRelay("client.disconnected");
         console.log(`[Relay] Client ${f.clientId} disconnected`);
       }
     })
@@ -737,12 +853,29 @@ function sendToRelay(frame: ServerFrame, socket = tunnelWs): void {
   }
 }
 
+function logRelay(
+  event: string,
+  extra: Omit<RelayLogEvent, "ts" | "event" | "state" | "machineId" | "clients"> = {}
+): void {
+  const status = getRelayStatus();
+  recordRelayEvent({
+    event,
+    state: status.state,
+    machineId: status.serverId,
+    clients: status.clients,
+    ...extra,
+  });
+}
+
 function scheduleReconnect(): void {
   invalidate(["relayStatus"]);
   if (reconnectTimer || !hostAccount) return;
-  const delay = Math.min(BASE_RECONNECT_DELAY * 2 ** reconnectAttempt, MAX_RECONNECT_DELAY);
+  const baseDelay = Math.min(BASE_RECONNECT_DELAY * 2 ** reconnectAttempt, MAX_RECONNECT_DELAY);
+  // Spread reconnects (±20%) so a relay deploy does not hit Deus Cloud in one burst.
+  const delay = Math.round(baseDelay * (0.8 + Math.random() * 0.4));
   reconnectAttempt++;
   console.log(`[Relay] Reconnecting in ${delay}ms (attempt ${reconnectAttempt})...`);
+  logRelay("reconnect.scheduled", { attempt: reconnectAttempt, delayMs: delay });
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     void openTunnel();
