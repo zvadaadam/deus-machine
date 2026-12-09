@@ -103,12 +103,20 @@ export async function testBrowser({
     }
     const devices = async () => (await hostApi("/remote-auth/devices")).devices.length;
 
+    /** Complete the branded WebSignInGate ("Continue with Deus") on a signed-out tab. */
+    async function continueSignIn(page) {
+      await page.getByRole("button", { name: "Continue with Deus" }).click();
+    }
+
     // ---- QR link while signed out ----
     const alice = await phone(sessions.aliceWeb);
     const code = await pairCode();
     const before = await devices();
     const scan = await alice.open();
     await scan.goto(`${base}s/${machineId}#pair=${code.replace(" ", "+")}`);
+    await scan.getByText("Sign in to reach your computer").waitFor();
+    assert.equal(alice.logins.count, 0);
+    await continueSignIn(scan);
     const first = await online(scan);
     assert.deepEqual([first.account, first.host], ["user_alice", machineId]);
     assert(first.titles.length > 0);
@@ -120,15 +128,15 @@ export async function testBrowser({
     await scan.screenshot({ path: path.join(output, "paired-mobile.png") });
     check("Scanning the QR signed out: sign in, approve once with the link's code, then connect");
 
-    // ---- Remembered: reload, and a new tab (its own session) ----
+    // ---- Remembered: reload, and a new tab (shares localStorage cloud session) ----
     await scan.reload();
     assert.equal((await online(scan)).account, "user_alice");
     const tab = await alice.open();
     await tab.goto(`${base}s/${machineId}`);
     assert.equal((await online(tab)).account, "user_alice");
     assert.equal(await devices(), before + 1);
-    assert.equal(alice.logins.count, 2);
-    check("A reload, and a new tab that signs in again, reconnect without a code or a new device");
+    assert.equal(alice.logins.count, 1);
+    check("A reload and a new tab keep the session and reconnect without a code or a new device");
 
     // ---- A QR link reopened on a browser that is already approved ----
     const rescan = await alice.open();
@@ -137,6 +145,18 @@ export async function testBrowser({
     assert.equal(await devices(), before + 1);
     await until(async () => !rescan.url().includes("pair="), 10_000, "spare code scrubbed");
     check("Reopening a QR link on an approved browser connects without spending the code");
+
+    // ---- Default zero-code same-account auto-connect ----
+    const autoPhone = await phone(sessions.aliceWeb);
+    const autoPage = await autoPhone.open();
+    await autoPage.goto(`${base}s/${machineId}`);
+    await continueSignIn(autoPage);
+    assert.equal((await online(autoPage)).account, "user_alice");
+    assert.equal(await devices(), before + 2);
+    await autoPhone.context.close();
+    check(
+      "A fresh browser signed in to the same Deus account connects automatically when code approval isn't required"
+    );
 
     // ---- The account's computers ----
     const list = await alice.open();
@@ -155,13 +175,17 @@ export async function testBrowser({
     const intruder = await bob.open();
     // Even holding a valid code from the Mac's screen, another account gets nowhere.
     await intruder.goto(`${base}s/${machineId}#pair=${(await pairCode()).replace(" ", "+")}`);
+    await continueSignIn(intruder);
     await intruder.getByText("This computer isn't on your account").waitFor();
     await until(async () => !intruder.url().includes("pair="), 10_000, "foreign code scrubbed");
     await intruder.screenshot({ path: path.join(output, "other-account-mobile.png") });
-    assert.equal(await devices(), before + 1);
+    assert.equal(await devices(), before + 2);
     check(
       "Another Deus account, even with the Mac's code, sees the computer isn't on its account; nothing is paired"
     );
+
+    // Enable strict code approval for the manual pairing and sign-in gate checks below.
+    await hostWrite("saveSetting", { key: "remote_require_approval", value: true });
 
     // ---- Manual approval: double submit, and a pairing socket that closes with no answer ----
     const fresh = await phone(sessions.aliceWeb);
@@ -181,18 +205,19 @@ export async function testBrowser({
       }
     );
     await manual.goto(`${base}s/${machineId}`);
+    await continueSignIn(manual);
     await manual.getByText("Approve this device").waitFor();
     const manualCode = await pairCode();
     const input = manual.getByPlaceholder("WORD WORD");
     await input.fill(manualCode);
     await input.press("Enter");
     await manual.getByText("Connection closed before pairing finished", { exact: false }).waitFor();
-    assert.equal(await devices(), before + 1);
+    assert.equal(await devices(), before + 2);
     // Never retried on its own; the person submits again (twice, quickly).
     await input.fill(manualCode);
     await Promise.all([input.press("Enter"), input.press("Enter")]);
     assert.equal((await online(manual)).account, "user_alice");
-    assert.equal(await devices(), before + 2);
+    assert.equal(await devices(), before + 3);
     check(
       "Manual approval survives a pairing socket that closes with no answer and a double submit, pairing once"
     );
@@ -207,21 +232,23 @@ export async function testBrowser({
     const lateCode = await pairCode();
     await remoteAccess(false, "off");
     await late.goto(`${base}s/${machineId}#pair=${lateCode.replace(" ", "+")}`);
+    await continueSignIn(late);
     await late.getByText("This computer is offline", { exact: false }).waitFor();
     await late.screenshot({ path: path.join(output, "offline-mobile.png") });
     await remoteAccess(true, "connected");
     // The code never reached the Mac, so the same link's code still approves.
     await late.getByRole("button", { name: "Try again" }).click();
     assert.equal((await online(late)).account, "user_alice");
-    assert.equal(await devices(), before + 3);
+    assert.equal(await devices(), before + 4);
     check("A QR scanned while the Mac is offline says so; Try again pairs once the Mac is back");
 
     // ---- /connect while Deus Cloud is unreachable ----
-    const outage = await alice.open();
+    const outagePhone = await phone(sessions.aliceWeb);
+    const outage = await outagePhone.open();
     await outage.route(`${cloudUrl}/me/machines`, (route) => route.abort());
     await outage.goto(`${base}connect`);
-    // A new tab has its own session; /connect signs in from its own button.
-    await outage.getByRole("button", { name: "Sign in" }).click();
+    // A fresh browser signs in from /connect's own button.
+    await continueSignIn(outage);
     await outage.getByRole("button", { name: "Try again" }).waitFor();
     await outage.unroute(`${cloudUrl}/me/machines`);
     await outage.getByRole("button", { name: "Try again" }).click();
@@ -230,23 +257,19 @@ export async function testBrowser({
       "/connect signs in from its own page, says when Deus Cloud is unreachable, and recovers on Try again"
     );
 
-    // ---- Signed out, without a redirect loop ----
+    // ---- Signed out gate: explicit sign-in, then strict code approval with fingerprint ----
     const signedOut = await phone(sessions.aliceWeb);
     const gate = await signedOut.open();
-    await gate.addInitScript(() => {
-      // As right after a sign-in attempt: the loop guard holds the redirect.
-      sessionStorage.setItem("deus.cloudLoginAt", String(Date.now()));
-    });
     await gate.goto(`${base}s/${machineId}`);
     await gate.getByText("Sign in to reach your computer").waitFor();
     await gate.screenshot({ path: path.join(output, "sign-in-mobile.png") });
     assert.equal(signedOut.logins.count, 0);
-    await gate.getByRole("button", { name: "Sign in" }).click();
+    await continueSignIn(gate);
     await gate.getByText("Approve this device").waitFor();
     const fingerprint = `${machineId.slice(0, 4)} ${machineId.slice(4, 8)}`;
     await gate.getByText(fingerprint, { exact: false }).waitFor();
     check(
-      "Signed out: one tap signs in; a browser this account never approved must pair, and sees which computer"
+      "Signed out: one tap signs in; when code approval is required, a new browser must pair and sees which computer"
     );
 
     // ---- The Mac's own Settings → Remote access (desktop UI against its backend) ----
@@ -300,10 +323,12 @@ export async function testBrowser({
       const previousIds = new Set((await hostApi("/remote-auth/devices")).devices.map((d) => d.id));
       const pairer = await (await phone(sessions.aliceWeb)).open();
       await pairer.goto(`${base}s/${machineId}`);
+      await continueSignIn(pairer);
       const field = pairer.getByPlaceholder("WORD WORD");
       await field.fill(spent);
       await field.press("Enter");
       await online(pairer);
+      await hostWrite("saveSetting", { key: "remote_require_approval", value: false });
       await mac.getByText("Device Connected").waitFor();
       await mac.getByText("Device Connected").waitFor({ state: "hidden" });
       // The new device is listed as connected, with a way to revoke it.

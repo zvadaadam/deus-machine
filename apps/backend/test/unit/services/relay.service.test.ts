@@ -1259,4 +1259,27 @@ describe("edge auto-response host keepalive (hostPing)", () => {
     expect(serialized).not.toContain("ticket-for-user_a");
     expect(serialized).not.toContain("session-a");
   });
+
+  it("records frame.large for frames over 1 MiB and frame.dropped over 32 MiB without payload contents", () => {
+    _resetRelayLogForTest(null);
+    receive({ type: "client_connected", clientId: "phone", deviceToken: "t", accountId: "user_a" });
+    const { ws } = connectionOf("phone")!;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const secretPayload = "SENSITIVE_PAYLOAD_" + "x".repeat(1024 * 1024 + 512);
+      expect(ws.send(secretPayload)).toBeUndefined();
+      expect(() => ws.send("y".repeat(32 * 1024 * 1024))).toThrow(/Frame is too large/);
+    } finally {
+      warn.mockRestore();
+    }
+
+    const events = getRecentRelayEvents();
+    const large = events.find((e) => e.event === "frame.large");
+    const dropped = events.find((e) => e.event === "frame.dropped");
+    expect(large).toMatchObject({ frameType: "data" });
+    expect(large?.bytes).toBeGreaterThan(1024 * 1024);
+    expect(dropped).toMatchObject({ frameType: "data" });
+    expect(dropped?.bytes).toBeGreaterThan(32 * 1024 * 1024 - 4096);
+    expect(JSON.stringify(events)).not.toContain("SENSITIVE_PAYLOAD_");
+  });
 });

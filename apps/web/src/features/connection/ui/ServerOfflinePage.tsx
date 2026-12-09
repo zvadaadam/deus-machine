@@ -13,7 +13,9 @@ import { Cloud, Monitor, MonitorOff, RefreshCw, WifiOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { servesCloudAtRoot } from "@/shared/config/webDirectMode";
 import { navigateWebPath } from "@/shared/lib/appHistory";
+import { limitTime } from "@/shared/lib/formatters";
 import { cn } from "@/shared/lib/utils";
+import { useHostDisconnectedAt } from "../hooks/useHostDisconnectedAt";
 
 interface ServerOfflinePageProps {
   onRetry: () => void;
@@ -35,6 +37,11 @@ export function ServerOfflinePage({ onRetry, variant }: ServerOfflinePageProps) 
   const copy = COPY[variant];
   const StatusIcon = variant === "relay" ? MonitorOff : WifiOff;
   const showCloud = variant === "relay" && servesCloudAtRoot();
+  const hostDisconnectedAt = useHostDisconnectedAt();
+  const statusLabel =
+    variant === "relay" && hostDisconnectedAt !== null
+      ? `Offline since ${limitTime(hostDisconnectedAt)}`
+      : "Waiting for connection…";
 
   return (
     <div className="bg-background flex min-h-dvh w-full items-center justify-center p-4 sm:p-6">
@@ -92,7 +99,7 @@ export function ServerOfflinePage({ onRetry, variant }: ServerOfflinePageProps) 
               <span className="absolute inline-flex h-full w-full rounded-full bg-amber-500/40 motion-safe:animate-pulse" />
               <span className="relative inline-flex size-2 rounded-full bg-amber-500/90" />
             </span>
-            Waiting for connection…
+            {statusLabel}
           </span>
           {variant === "relay" && (
             <button

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import {
   getStoredToken,
   storeToken,
@@ -65,17 +65,13 @@ export function useAuth(serverId?: string): AuthState {
       const approvalNeeded =
         relay && !!account && !!serverId && isApprovalRequired(account.accountId, serverId);
       const storedGrant = !!getStoredToken(serverId, relay ? account?.accountId : undefined);
-      const hasLinkCode = relay && !!serverId && peekPairCode(serverId) !== null;
-      // Relay browsers on the same Deus account connect directly unless the Mac
-      // explicitly requires manual code approval (or a QR/link code is present).
-      const grant =
-        !requiresAuth || storedGrant || (relay && !!account && !approvalNeeded && !hasLinkCode);
-      return JSON.stringify([account?.bearer ?? null, grant, unavailable]);
+      return JSON.stringify([account?.bearer ?? null, storedGrant, approvalNeeded, unavailable]);
     },
-    () => JSON.stringify([null, !requiresAuth, false])
+    () => JSON.stringify([null, !requiresAuth, false, false])
   );
-  const [bearer, hasDeviceGrant, machineUnavailable] = JSON.parse(snapshot) as [
+  const [bearer, storedGrant, approvalNeeded, machineUnavailable] = JSON.parse(snapshot) as [
     string | null,
+    boolean,
     boolean,
     boolean,
   ];
@@ -84,8 +80,30 @@ export function useAuth(serverId?: string): AuthState {
     // The bearer identifies the session; re-read its claims only when it changes.
     [bearer]
   );
+  // Once a QR/link code is seen for an unpaired server visit, keep PairGatePage
+  // mounted even after it scrubs the one-use code from the URL and sessionStorage.
+  // Clear when navigating to another server or once a grant/unavailability resolves.
+  const hasActiveLinkCode =
+    relay && !!serverId && !storedGrant && !machineUnavailable && peekPairCode(serverId) !== null;
+  const [linkClaimedFor, setLinkClaimedFor] = useState<string | null>(() =>
+    hasActiveLinkCode && serverId ? serverId : null
+  );
+  if (hasActiveLinkCode && serverId && linkClaimedFor !== serverId) {
+    setLinkClaimedFor(serverId);
+  } else if (
+    linkClaimedFor !== null &&
+    (!relay || !serverId || linkClaimedFor !== serverId || storedGrant || machineUnavailable)
+  ) {
+    setLinkClaimedFor(null);
+  }
+  const hasLinkCode = hasActiveLinkCode || (relay && !!serverId && linkClaimedFor === serverId);
+  // Relay browsers on the same Deus account connect directly unless the Mac
+  // explicitly requires manual code approval (or a QR/link code is being used).
+  const hasDeviceGrant =
+    !requiresAuth || storedGrant || (relay && !!account && !approvalNeeded && !hasLinkCode);
   const onPaired = useCallback(
     (token: string, deviceName?: string) => {
+      setLinkClaimedFor(null);
       if (relay && account && serverId) {
         clearApprovalRequired(account.accountId, serverId);
       }

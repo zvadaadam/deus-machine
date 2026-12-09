@@ -55,6 +55,7 @@ type Pending = {
 export class RuntimeClient<Resource extends string = string> {
   readonly identity: Readonly<RuntimeIdentity>;
   private state: RuntimeState = "offline";
+  private hostDisconnectedAt: number | null = null;
   private socket: RuntimeSocket | null = null;
   private generation = 0;
   private sequence = 0;
@@ -89,6 +90,8 @@ export class RuntimeClient<Resource extends string = string> {
 
   getState = (): RuntimeState => this.state;
   isConnected = (): boolean => this.state === "online";
+  /** Timestamp (ms) when the host last went offline through the relay, if reported. */
+  getHostDisconnectedAt = (): number | null => this.hostDisconnectedAt;
 
   connect = (): Promise<void> => {
     if (this.ended()) return Promise.reject(this.disposedError());
@@ -172,6 +175,7 @@ export class RuntimeClient<Resource extends string = string> {
         if (this.isConnected()) return;
         clearTimeout(this.handshakeTimer);
         this.retryAttempt = 0;
+        this.hostDisconnectedAt = null;
         this.state = "online";
         this.notify(() => this.ports.onAuthenticated?.(frame));
         this.scheduleHeartbeat();
@@ -188,6 +192,11 @@ export class RuntimeClient<Resource extends string = string> {
         clearTimeout(this.handshakeTimer);
         // The relay is reachable even while its host is away.
         this.retryAttempt = 0;
+        this.hostDisconnectedAt =
+          typeof frame.serverDisconnectedAt === "number" &&
+          Number.isFinite(frame.serverDisconnectedAt)
+            ? frame.serverDisconnectedAt
+            : null;
         this.lost("Host unavailable through relay");
         this.connection?.reject(new RuntimeError("unavailable", "Host unavailable through relay"));
         this.connection = undefined;
@@ -551,12 +560,14 @@ export class RuntimeClient<Resource extends string = string> {
     if (this.ended() || this.requestInterceptor) return;
     this.cancelRetry();
     this.retryAttempt = 0;
+    this.hostDisconnectedAt = null;
     this.closeSocket();
     this.lost("Runtime connection replaced");
     void this.open();
   };
 
   private interrupted(reason: string): void {
+    this.hostDisconnectedAt = null;
     this.closeSocket();
     this.connection?.reject(new RuntimeError("unavailable", reason));
     this.connection = undefined;
@@ -684,6 +695,7 @@ export class RuntimeClient<Resource extends string = string> {
   }
   private end(state: "disposed" | "revoked"): void {
     if (this.ended()) return;
+    this.hostDisconnectedAt = null;
     this.cancelRetry();
     this.closeSocket();
     this.state = state;

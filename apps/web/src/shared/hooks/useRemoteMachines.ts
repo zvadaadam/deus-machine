@@ -12,7 +12,11 @@ import {
   type RemoteMachine,
 } from "@/platform/ws/relay-access";
 import { isRelayMode, RELAY_BASE_URL } from "@/shared/config/backend.config";
-import { isCloudDirectWebMode, servesCloudAtRoot } from "@/shared/config/webDirectMode";
+import {
+  isCloudDirectWebMode,
+  isRelayEntryPath,
+  servesCloudAtRoot,
+} from "@/shared/config/webDirectMode";
 
 const EMPTY_MACHINES: RemoteMachine[] = [];
 
@@ -37,8 +41,13 @@ function useAccountSnapshot(): string | null {
 export function useRemoteMachines({ enabled = true }: { enabled?: boolean } = {}) {
   const bearer = useAccountSnapshot();
   const account = useMemo(() => (bearer ? readRelayAccount() : null), [bearer]);
+  const isRelayPath =
+    !import.meta.env.VITE_BACKEND_PORT &&
+    typeof window !== "undefined" &&
+    isRelayEntryPath(window.location.pathname);
   const webRemoteCapable =
-    !capabilities.isDesktop && (isCloudDirectWebMode() || isRelayMode() || servesCloudAtRoot());
+    !capabilities.isDesktop &&
+    (isCloudDirectWebMode() || isRelayMode() || servesCloudAtRoot() || isRelayPath);
   const active = enabled && webRemoteCapable && account !== null;
 
   const listQuery = useQuery({
