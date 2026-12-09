@@ -55,17 +55,6 @@ export function useAuth(serverId?: string): AuthState {
   const requiresAuth = needsRemoteAuth(mode);
   const relay = mode === "web-production";
   const webAccount = relay || mode === "web-direct";
-  // Once a QR/link code is seen for this server visit, keep PairGatePage mounted
-  // even after it scrubs the one-use code from the URL and sessionStorage.
-  const hasActiveLinkCode = relay && !!serverId && peekPairCode(serverId) !== null;
-  const [linkClaimedFor, setLinkClaimedFor] = useState<string | null>(() =>
-    hasActiveLinkCode && serverId ? serverId : null
-  );
-  if (hasActiveLinkCode && serverId && linkClaimedFor !== serverId) {
-    setLinkClaimedFor(serverId);
-  } else if ((!relay || !serverId) && linkClaimedFor !== null) {
-    setLinkClaimedFor(null);
-  }
   // One primitive snapshot, so React re-renders exactly when any state changes.
   const snapshot = useSyncExternalStore(
     subscribe,
@@ -91,6 +80,22 @@ export function useAuth(serverId?: string): AuthState {
     // The bearer identifies the session; re-read its claims only when it changes.
     [bearer]
   );
+  // Once a QR/link code is seen for an unpaired server visit, keep PairGatePage
+  // mounted even after it scrubs the one-use code from the URL and sessionStorage.
+  // Clear when navigating to another server or once a grant/unavailability resolves.
+  const hasActiveLinkCode =
+    relay && !!serverId && !storedGrant && !machineUnavailable && peekPairCode(serverId) !== null;
+  const [linkClaimedFor, setLinkClaimedFor] = useState<string | null>(() =>
+    hasActiveLinkCode && serverId ? serverId : null
+  );
+  if (hasActiveLinkCode && serverId && linkClaimedFor !== serverId) {
+    setLinkClaimedFor(serverId);
+  } else if (
+    linkClaimedFor !== null &&
+    (!relay || !serverId || linkClaimedFor !== serverId || storedGrant || machineUnavailable)
+  ) {
+    setLinkClaimedFor(null);
+  }
   const hasLinkCode = hasActiveLinkCode || (relay && !!serverId && linkClaimedFor === serverId);
   // Relay browsers on the same Deus account connect directly unless the Mac
   // explicitly requires manual code approval (or a QR/link code is being used).

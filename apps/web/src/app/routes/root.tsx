@@ -14,13 +14,15 @@ import { createBoundaryErrorHandler } from "@/shared/utils/errorReporting";
 
 export function RootLayout() {
   const { reset } = useQueryErrorResetBoundary();
-  const locationHref = useRouterState({ select: (state) => state.location.href });
+  // Reset only after TanStack Router finishes loading/committing the next route match
+  // (same signal as TanStack's MatchesInner), so Browser Back doesn't re-render a broken route.
+  const loadedAt = useRouterState({ select: (state) => state.loadedAt });
 
   return (
     <ErrorBoundary
       FallbackComponent={ErrorFallback}
       onReset={reset}
-      resetKeys={[locationHref]}
+      resetKeys={[loadedAt]}
       onError={createBoundaryErrorHandler("react.error-boundary")}
     >
       <Outlet />
