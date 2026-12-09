@@ -31,7 +31,7 @@ export async function testRelayedBoard({
   const address = new URL(phone.url());
   assert.equal(address.pathname.split("/").slice(0, 4).join("/"), `/s/${machineId}/b`);
   assert.match(address.pathname.split("/")[4], /^[a-f\d-]{36}$/i);
-  await channel.getByRole("button", { name: "1 reply", exact: true }).click();
+  await channel.getByRole("button", { name: /1 reply/ }).click();
   const thread = phone.getByRole("complementary", { name: "Thread" });
   await thread.getByText(root, { exact: true }).waitFor();
   await thread.getByText("The release notes are ready to check.", { exact: true }).waitFor();

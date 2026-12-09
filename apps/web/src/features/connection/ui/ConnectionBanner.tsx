@@ -11,10 +11,13 @@
 
 import { AnimatePresence, m } from "framer-motion";
 import { tempo } from "@/shared/lib/tempo";
+import { limitTime } from "@/shared/lib/formatters";
 import { useConnectionState } from "../hooks/useConnectionState";
+import { useHostDisconnectedAt } from "../hooks/useHostDisconnectedAt";
 
 export function ConnectionBanner() {
   const { state, sendAttemptFailed, retry } = useConnectionState();
+  const hostDisconnectedAt = useHostDisconnectedAt();
 
   const showBanner = state === "reconnecting" || state === "disconnected";
   const isEscalated = state === "disconnected";
@@ -57,10 +60,18 @@ export function ConnectionBanner() {
                     transition={tempo.fast}
                   >
                     <span className="text-text-secondary text-sm font-medium">
-                      {sendAttemptFailed ? "Message queued" : "Connection lost"}
+                      {sendAttemptFailed
+                        ? "Message queued"
+                        : hostDisconnectedAt !== null
+                          ? "Computer offline"
+                          : "Connection lost"}
                     </span>
                     <span className="text-text-muted text-xs">
-                      {sendAttemptFailed ? "— reconnecting" : "— Your agents are still running"}
+                      {sendAttemptFailed
+                        ? "— reconnecting"
+                        : hostDisconnectedAt !== null
+                          ? `— since ${limitTime(hostDisconnectedAt)}`
+                          : "— Your agents are still running"}
                     </span>
                   </m.div>
                 ) : (
@@ -72,7 +83,9 @@ export function ConnectionBanner() {
                     exit={{ opacity: 0, transition: tempo.fast.exit }}
                     transition={tempo.fast}
                   >
-                    Reconnecting...
+                    {hostDisconnectedAt !== null
+                      ? `Computer offline since ${limitTime(hostDisconnectedAt)} — waiting…`
+                      : "Reconnecting..."}
                   </m.span>
                 )}
               </AnimatePresence>

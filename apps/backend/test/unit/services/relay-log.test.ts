@@ -87,11 +87,15 @@ describe("relay-log", () => {
       event: "tunnel.error",
       state: "connecting",
       error: "a".repeat(500),
+      bytes: 1_500_000,
+      frameType: "data",
     });
     await flushRelayLog();
 
     const [entry] = getRecentRelayEvents();
     expect(entry?.error?.length).toBe(241);
     expect(entry?.error?.endsWith("…")).toBe(true);
+    expect(entry?.bytes).toBe(1_500_000);
+    expect(entry?.frameType).toBe("data");
   });
 });

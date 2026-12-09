@@ -377,6 +377,41 @@ describe("network faults", () => {
     expect(f.socket.frames("q:subscribe")).toHaveLength(2);
   });
 
+  it("tracks and clears hostDisconnectedAt across server_reconnecting, reconnect, and interruption", async () => {
+    const f = fixture();
+    await online(f);
+    expect(f.client.getHostDisconnectedAt()).toBeNull();
+
+    const states: Array<{ state: string; hostDisconnectedAt: number | null }> = [];
+    f.client.onStateChange((state) =>
+      states.push({ state, hostDisconnectedAt: f.client.getHostDisconnectedAt() })
+    );
+
+    const ts = 1_760_000_000_000;
+    f.socket.message({
+      type: "server_reconnecting",
+      serverName: "Studio Mac",
+      serverDisconnectedAt: ts,
+    });
+    expect(f.client.getHostDisconnectedAt()).toBe(ts);
+    expect(states.at(-1)).toEqual({ state: "offline", hostDisconnectedAt: ts });
+
+    // Host comes back on the same relay socket: timestamp clears.
+    f.socket.message({ type: "authenticated" });
+    expect(f.client.getHostDisconnectedAt()).toBeNull();
+    expect(states.at(-1)).toEqual({ state: "online", hostDisconnectedAt: null });
+
+    // A local transport drop clears a previously reported host timestamp so it never goes stale.
+    f.socket.message({
+      type: "server_reconnecting",
+      serverName: "Studio Mac",
+      serverDisconnectedAt: ts + 5_000,
+    });
+    expect(f.client.getHostDisconnectedAt()).toBe(ts + 5_000);
+    f.socket.close(1006);
+    expect(f.client.getHostDisconnectedAt()).toBeNull();
+  });
+
   it("handles a burst for 200 consumers through one subscription and one projection", async () => {
     const f = fixture();
     const merge = vi.fn((old: Array<{ id: string }>, rows?: unknown[]) => [

@@ -848,14 +848,21 @@ function handlePairRequest(
 // https://developers.cloudflare.com/durable-objects/platform/limits/ — the Mac-to-relay
 // envelope limit is 33,554,432 bytes in our measurements. Leave 4 KiB of headroom.
 const MAX_RELAY_FRAME_BYTES = 32 * 1024 * 1024 - 4096;
+// Log frames over 1 MiB so we can observe whether real traffic approaches slow-uplink ping windows.
+const LARGE_RELAY_FRAME_BYTES = 1024 * 1024;
 
 function sendToRelay(frame: ServerFrame, socket = tunnelWs): void {
   if (socket?.readyState !== WebSocket.OPEN) return;
   const encoded = Buffer.from(JSON.stringify(frame));
   if (encoded.length > MAX_RELAY_FRAME_BYTES) {
+    logRelay("frame.dropped", { bytes: encoded.length, frameType: frame.type });
     console.warn(`[Relay] Dropped ${frame.type} (${encoded.length} bytes)`);
     if (frame.type === "data") throw new FrameTooLarge(encoded.length);
     return;
+  }
+  if (encoded.length > LARGE_RELAY_FRAME_BYTES) {
+    logRelay("frame.large", { bytes: encoded.length, frameType: frame.type });
+    console.warn(`[Relay] Large ${frame.type} frame (${encoded.length} bytes)`);
   }
   try {
     socket.send(encoded, { binary: false });
