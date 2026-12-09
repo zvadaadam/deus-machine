@@ -1,10 +1,22 @@
-import type { PreviewDO } from "./preview-do";
+import type { PreviewRelayFrame } from "../../../shared/types/preview-tunnel";
 
-export interface Bindings {
-  PREVIEW: DurableObjectNamespace<PreviewDO>;
-  ENVIRONMENT?: string;
-  /** Wildcard preview base domain, e.g. `deuspreview.dev` or `localhost`. */
+export type Bindings = {
+  PREVIEW: DurableObjectNamespace;
+  ENVIRONMENT: string;
   PREVIEW_HOST_SUFFIX?: string;
-  /** Deus Cloud ES256 public JWKS for verifying host admission tickets. */
-  RELAY_TICKET_JWKS?: string;
+  RELAY_TICKET_JWKS: string;
+};
+
+export interface HostConnection {
+  ws: WebSocket;
+  accountId: string;
+  serverName: string | null;
+  retired: boolean;
+  grants: Map<number, string>;
+}
+
+export interface HostSender {
+  sendJson: (host: HostConnection, frame: PreviewRelayFrame) => boolean;
+  sendBinary: (host: HostConnection, data: Uint8Array) => boolean;
+  isCurrentHost: (host: HostConnection) => boolean;
 }

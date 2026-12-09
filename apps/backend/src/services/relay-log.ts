@@ -22,6 +22,7 @@ export interface RelayLogEvent {
   silenceMs?: number;
   clients?: number;
   bytes?: number;
+  port?: number;
   frameType?: string;
   error?: string;
 }
@@ -96,6 +97,7 @@ export function recordRelayEvent(input: Omit<RelayLogEvent, "ts">): void {
     ...(input.silenceMs !== undefined ? { silenceMs: input.silenceMs } : {}),
     ...(input.clients !== undefined ? { clients: input.clients } : {}),
     ...(input.bytes !== undefined ? { bytes: input.bytes } : {}),
+    ...(input.port !== undefined ? { port: input.port } : {}),
     ...(clip(input.frameType) !== undefined ? { frameType: clip(input.frameType) } : {}),
     ...(clip(input.error) !== undefined ? { error: clip(input.error) } : {}),
   };

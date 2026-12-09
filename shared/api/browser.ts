@@ -47,7 +47,10 @@ export const browserCookies = read({
 /** Open or reuse a remote HTTPS preview tunnel for a localhost port on this computer. */
 export const openLocalPreview = write({
   name: "openLocalPreview",
-  input: z.object({ port: z.number().int().min(1).max(65535) }),
+  input: z.object({
+    port: z.number().int().min(1).max(65535),
+    rotate: z.boolean().optional(),
+  }),
   output: out<{ port: number; url: string }>(),
 });
 

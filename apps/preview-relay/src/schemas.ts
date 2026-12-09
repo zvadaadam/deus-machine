@@ -1,6 +1,9 @@
 import { z } from "zod";
+import {
+  MAX_PREVIEW_GRANTS,
+  MAX_PREVIEW_SERVER_NAME_CHARS,
+} from "../../../shared/types/preview-tunnel";
 
-const MAX_GRANTS = 32;
 const MAX_HEADERS = 128;
 const MAX_HEADER_NAME = 128;
 const MAX_HEADER_VALUE = 16_384;
@@ -18,15 +21,25 @@ const headerTupleSchema = z.tuple([
 
 const streamIdSchema = z.number().int().min(0).max(0xffff_ffff);
 
+const boundedServerNameSchema = z
+  .string()
+  .max(1024)
+  .transform((value) => {
+    const trimmed = value.trim().slice(0, MAX_PREVIEW_SERVER_NAME_CHARS);
+    return trimmed.length > 0 ? trimmed : undefined;
+  })
+  .optional();
+
 export const previewHostFrameSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("preview_register"),
-    grants: z.array(grantSchema).max(MAX_GRANTS),
-    serverName: z.string().max(120).optional(),
+    grants: z.array(grantSchema).max(MAX_PREVIEW_GRANTS),
+    serverName: boundedServerNameSchema,
   }),
   z.object({
     type: z.literal("preview_grants"),
-    grants: z.array(grantSchema).max(MAX_GRANTS),
+    grants: z.array(grantSchema).max(MAX_PREVIEW_GRANTS),
+    seq: z.number().int().min(0).max(0xffff_ffff).optional(),
   }),
   z.object({ type: z.literal("preview_ping") }),
   z.object({

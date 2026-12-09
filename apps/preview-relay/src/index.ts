@@ -1,9 +1,11 @@
 // Deus Preview Relay — dedicated Cloudflare Worker for streaming remote localhost previews.
-// Routes:
-//   - GET /health
-//   - GET /api/preview/:machineId/tunnel            (host WebSocket, Deus Cloud host ticket)
-//   - GET /api/preview/:machineId/ws-dial/:dialId   (host WS dial-back, single-use dialSecret)
-//   - *   on `<port>-<machineId>-<key>.<PREVIEW_HOST_SUFFIX>` (HTTP + WS browser traffic)
+//
+// Routing priority (critical!):
+// 1. Recognized preview hostnames (`<port>-<machineId>-<key>.<PREVIEW_HOST_SUFFIX>`) ALWAYS
+//    proxy directly to PreviewDO(machineId) — even if the local app itself serves `/health`
+//    or `/api/preview/...`!
+// 2. Relay control routes (`/health`, `/api/preview/:machineId/tunnel`,
+//    `/api/preview/:machineId/ws-dial/:dialId`) match ONLY on non-preview hostnames.
 
 import { Hono } from "hono";
 import {
@@ -17,7 +19,7 @@ import {
   PREVIEW_ORIGIN_HEADER,
   PREVIEW_PATH_HEADER,
   PREVIEW_PORT_HEADER,
-} from "./preview-do";
+} from "./headers";
 import { MACHINE_ID, TicketError, tokenFromProtocols, verifyHostTicket } from "./tickets";
 import type { Bindings } from "./types";
 
@@ -27,6 +29,43 @@ const app = new Hono<{ Bindings: Bindings }>();
 
 const DIAL_ID_RE = /^[0-9a-f-]{8,64}$/i;
 
+// 1. Wildcard preview host dispatch runs FIRST so a local app's `/health` or `/api/preview/*`
+//    is never intercepted by the relay's control routes.
+app.use("*", async (c, next) => {
+  const hostSuffix = c.env.PREVIEW_HOST_SUFFIX || DEFAULT_PREVIEW_HOST_SUFFIX;
+  const rawHost = c.req.header("host") ?? new URL(c.req.url).host;
+  const parsed = parsePreviewHost(rawHost, hostSuffix);
+  if (!parsed) {
+    return next();
+  }
+
+  const incomingUrl = new URL(c.req.url);
+  const scheme = incomingUrl.protocol === "https:" ? "https" : "http";
+  const previewOrigin = `${scheme}://${parsed.host}`;
+  const targetPath = `${incomingUrl.pathname}${incomingUrl.search}`;
+
+  const headers = new Headers(c.req.raw.headers);
+  headers.set(PREVIEW_PORT_HEADER, String(parsed.port));
+  headers.set(PREVIEW_KEY_HEADER, parsed.key);
+  headers.set(PREVIEW_ORIGIN_HEADER, previewOrigin);
+  headers.set(PREVIEW_PATH_HEADER, targetPath);
+
+  const forwardUrl = new URL("/proxy", incomingUrl.origin);
+  const hasBody =
+    c.req.raw.body !== null && c.req.raw.method !== "GET" && c.req.raw.method !== "HEAD";
+  const forwardReq = new Request(forwardUrl, {
+    method: c.req.raw.method,
+    headers,
+    redirect: "manual",
+    ...(hasBody ? { body: c.req.raw.body } : {}),
+    signal: c.req.raw.signal,
+  });
+
+  const stub = c.env.PREVIEW.get(c.env.PREVIEW.idFromName(parsed.machineId));
+  return stub.fetch(forwardReq);
+});
+
+// 2. Relay control routes (control hostname only — preview hostnames were dispatched above).
 app.get("/health", (c) =>
   c.json({
     status: "ok",
@@ -80,48 +119,16 @@ app.get("/api/preview/:machineId/ws-dial/:dialId", async (c) => {
   return stub.fetch(new Request(url, { method: "GET", headers: c.req.raw.headers }));
 });
 
-// Wildcard subdomain handler: forward every HTTP method & WS upgrade to PreviewDO(machineId).
-app.all("*", async (c) => {
-  const hostSuffix = c.env.PREVIEW_HOST_SUFFIX || DEFAULT_PREVIEW_HOST_SUFFIX;
-  const rawHost = c.req.header("host") ?? new URL(c.req.url).host;
-  const parsed = parsePreviewHost(rawHost, hostSuffix);
-
-  if (!parsed) {
-    if (new URL(c.req.url).pathname === "/") {
-      return c.json({ name: "deus-preview-relay", version: "0.1.0" });
-    }
-    return previewErrorResponse({
-      request: c.req.raw,
-      status: 404,
-      title: "Preview not found",
-      detail: "This address doesn't match an active Deus preview.",
-    });
+app.all("*", (c) => {
+  if (new URL(c.req.url).pathname === "/") {
+    return c.json({ name: "deus-preview-relay", version: "0.1.0" });
   }
-
-  const incomingUrl = new URL(c.req.url);
-  const scheme = incomingUrl.protocol === "https:" ? "https" : "http";
-  const previewOrigin = `${scheme}://${parsed.host}`;
-  const targetPath = `${incomingUrl.pathname}${incomingUrl.search}`;
-
-  const headers = new Headers(c.req.raw.headers);
-  headers.set(PREVIEW_PORT_HEADER, String(parsed.port));
-  headers.set(PREVIEW_KEY_HEADER, parsed.key);
-  headers.set(PREVIEW_ORIGIN_HEADER, previewOrigin);
-  headers.set(PREVIEW_PATH_HEADER, targetPath);
-
-  const forwardUrl = new URL("/proxy", incomingUrl.origin);
-  const hasBody =
-    c.req.raw.body !== null && c.req.raw.method !== "GET" && c.req.raw.method !== "HEAD";
-  const forwardReq = new Request(forwardUrl, {
-    method: c.req.raw.method,
-    headers,
-    redirect: "manual",
-    ...(hasBody ? { body: c.req.raw.body } : {}),
-    signal: c.req.raw.signal,
+  return previewErrorResponse({
+    request: c.req.raw,
+    status: 404,
+    title: "Preview not found",
+    detail: "This address doesn't match an active Deus preview.",
   });
-
-  const stub = c.env.PREVIEW.get(c.env.PREVIEW.idFromName(parsed.machineId));
-  return stub.fetch(forwardReq);
 });
 
 export default app;

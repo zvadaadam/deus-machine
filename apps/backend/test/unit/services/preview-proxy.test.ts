@@ -1,16 +1,26 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { rewriteRequestHeaders, rewriteResponseHeaders } from "../../../src/services/preview-proxy";
+import { WebSocketServer } from "ws";
+import { MAX_PREVIEW_GRANTS } from "@shared/types/preview-tunnel";
 import {
+  _resetPreviewKeysForTest,
   _setPreviewTunnelTransportForTest,
   closeAllLocalPreviews,
+  closeLocalPreview,
+  DEUS_FRAME_ANCESTORS,
+  derivePreviewKey,
   openLocalPreview,
+  rewriteCspFrameAncestors,
+  rewriteRequestHeaders,
+  rewriteResponseHeaders,
+  rotatePreviewKey,
   setPreviewBlockedBackendPort,
-} from "../../../src/services/preview-tunnel.service";
+} from "../../../src/services/preview";
 
 afterEach(() => {
   closeAllLocalPreviews();
   setPreviewBlockedBackendPort(null);
   _setPreviewTunnelTransportForTest(null);
+  _resetPreviewKeysForTest(undefined);
 });
 
 describe("preview header rewriting", () => {
@@ -54,7 +64,7 @@ describe("preview header rewriting", () => {
     expect(rewritten.referer).toBe("https://external.example.com/page");
   });
 
-  it("rewrites multiple Set-Cookie headers and loopback Location redirects", () => {
+  it("rewrites multiple Set-Cookie headers, loopback Location redirects, and X-Frame-Options", () => {
     const previewOrigin =
       "https://3000-0123456789abcdef-a1b2c3d4e5f60718293a4b5c6d7e8f90.deuspreview.dev";
     const out = rewriteResponseHeaders(
@@ -65,6 +75,8 @@ describe("preview header rewriting", () => {
         "b=2; Path=/; SameSite=Lax; Secure",
         "Location",
         "http://127.0.0.1:3000/login?next=/dashboard",
+        "X-Frame-Options",
+        "DENY",
         "Transfer-Encoding",
         "chunked",
         "Content-Encoding",
@@ -79,11 +91,44 @@ describe("preview header rewriting", () => {
       ["Set-Cookie", "b=2; Path=/; SameSite=Lax; Secure"],
       ["Location", `${previewOrigin}/login?next=/dashboard`],
       ["Content-Encoding", "gzip"],
+      ["Content-Security-Policy", `frame-ancestors ${DEUS_FRAME_ANCESTORS}`],
     ]);
+  });
+
+  it("rewrites only CSP frame-ancestors while preserving other directives verbatim", () => {
+    const csp = "default-src 'self'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'";
+    expect(rewriteCspFrameAncestors(csp)).toBe(
+      `default-src 'self'; script-src 'self' 'unsafe-inline'; frame-ancestors ${DEUS_FRAME_ANCESTORS}`
+    );
+
+    const noFrameCsp = "default-src 'self'; img-src * data:";
+    expect(rewriteCspFrameAncestors(noFrameCsp)).toBe(noFrameCsp);
   });
 });
 
-describe("preview port SSRF guards", () => {
+describe("stable preview keys", () => {
+  it("derives stable isolated 128-bit hex keys and rotates cleanly on demand", () => {
+    _resetPreviewKeysForTest(null);
+    const k3000a = derivePreviewKey("user_a", 3000);
+    const k3000aAgain = derivePreviewKey("user_a", 3000);
+    const k5173a = derivePreviewKey("user_a", 5173);
+    const k3000b = derivePreviewKey("user_b", 3000);
+
+    expect(k3000a).toMatch(/^[0-9a-f]{32}$/);
+    expect(k3000a).toBe(k3000aAgain);
+    expect(k3000a).not.toBe(k5173a);
+    expect(k3000a).not.toBe(k3000b);
+
+    const rotated = rotatePreviewKey("user_a", 3000);
+    expect(rotated).toMatch(/^[0-9a-f]{32}$/);
+    expect(rotated).not.toBe(k3000a);
+    expect(derivePreviewKey("user_a", 3000)).toBe(rotated);
+    // Rotating port 3000 leaves port 5173 untouched.
+    expect(derivePreviewKey("user_a", 5173)).toBe(k5173a);
+  });
+});
+
+describe("preview port SSRF guards & lifecycle edge cases", () => {
   it("refuses Deus backend's own port, SSH port 22, and out-of-range ports", async () => {
     setPreviewBlockedBackendPort(14201);
     _setPreviewTunnelTransportForTest({
@@ -117,5 +162,85 @@ describe("preview port SSRF guards", () => {
       currentAccountSession: () => null,
     });
     await expect(openLocalPreview(3000)).rejects.toThrow(/Sign in to Deus Cloud/);
+  });
+
+  it("rejects readiness cleanly when relay config throws instead of hanging", async () => {
+    _resetPreviewKeysForTest(null);
+    _setPreviewTunnelTransportForTest({
+      getRemoteAccessEnabled: () => true,
+      currentAccountSession: () => ({
+        accountId: "user_a",
+        cloudUrl: "https://cloud.test",
+        sessionToken: "tok",
+      }),
+      getConfig: () => {
+        throw new Error("Invalid preview relay URL");
+      },
+    });
+
+    await expect(openLocalPreview(3000)).rejects.toThrow(/Invalid preview relay URL/);
+  });
+
+  it("enforces MAX_PREVIEW_GRANTS while allowing reuse at the limit and safe close while connecting", async () => {
+    _resetPreviewKeysForTest(null);
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => wss.once("listening", resolve));
+    const addr = wss.address();
+    const wsPort = typeof addr === "object" && addr ? addr.port : 0;
+
+    wss.on("connection", (ws) => {
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as { type: string; seq?: number };
+        if (msg.type === "preview_register") {
+          ws.send(JSON.stringify({ type: "preview_registered" }));
+        } else if (msg.type === "preview_grants" && msg.seq !== undefined) {
+          ws.send(JSON.stringify({ type: "preview_grants_ack", seq: msg.seq }));
+        }
+      });
+    });
+
+    try {
+      _setPreviewTunnelTransportForTest({
+        getRemoteAccessEnabled: () => true,
+        currentAccountSession: () => ({
+          accountId: "user_a",
+          cloudUrl: "https://cloud.test",
+          sessionToken: "tok",
+        }),
+        getServerName: () => "X".repeat(200),
+        obtainHostTicket: async () => ({
+          machineId: "0123456789abcdef",
+          ticket: "dummy.ticket.sig",
+        }),
+        getConfig: () => ({
+          relayWsUrl: `ws://127.0.0.1:${wsPort}`,
+          hostSuffix: "localhost",
+          scheme: "http",
+          relayPort: wsPort,
+        }),
+      });
+
+      for (let i = 0; i < MAX_PREVIEW_GRANTS; i++) {
+        await openLocalPreview(4000 + i);
+      }
+      // Reusing an existing port at the limit succeeds.
+      const reused = await openLocalPreview(4000);
+      expect(reused.port).toBe(4000);
+
+      // Opening a 33rd distinct port fails before mutating grants.
+      await expect(openLocalPreview(4000 + MAX_PREVIEW_GRANTS)).rejects.toThrow(
+        /Too many active local previews/
+      );
+
+      // Closing all previews tears down cleanly without throwing.
+      closeAllLocalPreviews();
+
+      // Closing a port while the socket is still connecting must never emit an uncaught error.
+      const slowOpen = openLocalPreview(5001).catch(() => null);
+      closeLocalPreview(5001);
+      await slowOpen;
+    } finally {
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
   });
 });

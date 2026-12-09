@@ -26,7 +26,7 @@ import {
 import { fileHandles } from "./relay-file-handles";
 import { RelayFileStreams } from "./relay-file-streams";
 import { recordRelayEvent, type RelayLogEvent } from "./relay-log";
-import { closeAllLocalPreviews } from "./preview-tunnel.service";
+import { closeAllLocalPreviews } from "./preview";
 import { getSetting } from "./settings.service";
 import { getServerName } from "./server-name";
 import {

@@ -10,6 +10,21 @@ export const DEFAULT_PREVIEW_HOST_SUFFIX = "deuspreview.dev";
 /** Hard ceiling for streamed HTTP request bodies (uploads) through the preview tunnel. */
 export const MAX_PREVIEW_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
 
+/** Maximum simultaneous forwarded ports per machine (shared between Mac backend and PreviewDO). */
+export const MAX_PREVIEW_GRANTS = 32;
+
+/** Maximum display name length carried in `preview_register`. */
+export const MAX_PREVIEW_SERVER_NAME_CHARS = 120;
+
+/** Maximum single WebSocket message size forwarded over a spliced preview WebSocket (16 MiB). */
+export const MAX_PREVIEW_WS_MESSAGE_BYTES = 16 * 1024 * 1024;
+
+/** Maximum early frames buffered while a WebSocket dial-back splice completes its handshake. */
+export const MAX_PREVIEW_EARLY_WS_FRAMES = 256;
+
+/** Maximum early bytes buffered while a WebSocket dial-back splice completes its handshake (4 MiB). */
+export const MAX_PREVIEW_EARLY_WS_BYTES = 4 * 1024 * 1024;
+
 /** Header list tuple preserving duplicate headers such as multiple Set-Cookie values. */
 export type HeaderTuple = [string, string];
 
@@ -103,6 +118,7 @@ export type PreviewHostFrame =
   | {
       type: "preview_grants";
       grants: PreviewPortGrant[];
+      seq?: number;
     }
   | { type: "preview_ping" }
   | {
@@ -132,6 +148,7 @@ export type PreviewHostFrame =
 
 export type PreviewRelayFrame =
   | { type: "preview_registered" }
+  | { type: "preview_grants_ack"; seq: number }
   | { type: "preview_pong" }
   | {
       type: "http_open";

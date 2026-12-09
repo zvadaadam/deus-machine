@@ -1,0 +1,88 @@
+import { describe, expect, it } from "vitest";
+import {
+  matchWorkspaceForCwd,
+  parseLinuxSsListeners,
+  parseMacLsofCwds,
+  parseMacLsofListeners,
+} from "../../../src/services/local-port-scanner";
+
+describe("OS local port scanner parsers", () => {
+  it("parses macOS lsof -nP -iTCP -sTCP:LISTEN -F pcn output cleanly", () => {
+    const sample = [
+      "p860",
+      "cControlCenter",
+      "f9",
+      "n*:7000",
+      "f11",
+      "n*:5000",
+      "p1026",
+      "cnode",
+      "f139",
+      "n127.0.0.1:5199",
+      "f140",
+      "n[::1]:5199",
+      "p2044",
+      "cAdobe\\x20Desktop\\x20Service",
+      "f25",
+      "n127.0.0.1:15292",
+      "p3001",
+      "cpython3",
+      "f8",
+      "n192.168.1.99:8000", // non-loopback LAN-only binding ignored
+      "f9",
+      "n*:8001",
+    ].join("\n");
+
+    const parsed = parseMacLsofListeners(sample);
+    expect(parsed).toEqual([
+      { port: 7000, pid: 860, processName: "ControlCenter", address: "*" },
+      { port: 5000, pid: 860, processName: "ControlCenter", address: "*" },
+      { port: 5199, pid: 1026, processName: "node", address: "127.0.0.1" },
+      { port: 5199, pid: 1026, processName: "node", address: "[::1]" },
+      { port: 15292, pid: 2044, processName: "Adobe Desktop Service", address: "127.0.0.1" },
+      { port: 8001, pid: 3001, processName: "python3", address: "*" },
+    ]);
+  });
+
+  it("parses macOS lsof cwd output into a PID -> path map", () => {
+    const sample = [
+      "p1026",
+      "fcwd",
+      "n/Users/dev/workspaces/app/web",
+      "p3001",
+      "fcwd",
+      "n/Users/dev/workspaces/api",
+    ].join("\n");
+
+    const map = parseMacLsofCwds(sample);
+    expect(map.get(1026)).toBe("/Users/dev/workspaces/app/web");
+    expect(map.get(3001)).toBe("/Users/dev/workspaces/api");
+  });
+
+  it("parses Linux ss -tlnpH output cleanly", () => {
+    const sample = [
+      'LISTEN 0 511 127.0.0.1:5173 0.0.0.0:* users:(("node",pid=4102,fd=21))',
+      'LISTEN 0 511 [::1]:4200 [::]:* users:(("bun",pid=5100,fd=18))',
+      'LISTEN 0 128 0.0.0.0:8000 0.0.0.0:* users:(("uvicorn",pid=6200,fd=7))',
+    ].join("\n");
+
+    expect(parseLinuxSsListeners(sample)).toEqual([
+      { port: 5173, pid: 4102, processName: "node", address: "127.0.0.1" },
+      { port: 4200, pid: 5100, processName: "bun", address: "[::1]" },
+      { port: 8000, pid: 6200, processName: "uvicorn", address: "0.0.0.0" },
+    ]);
+  });
+
+  it("attributes a process cwd to the longest matching workspace path with separator boundaries", () => {
+    const workspaces = [
+      { id: "ws-root", path: "/Users/dev/repo" },
+      { id: "ws-sub", path: "/Users/dev/repo/packages/web" },
+      { id: "ws-other", path: "/Users/dev/repo-two" },
+    ];
+
+    expect(matchWorkspaceForCwd("/Users/dev/repo/packages/web/src", workspaces)).toBe("ws-sub");
+    expect(matchWorkspaceForCwd("/Users/dev/repo", workspaces)).toBe("ws-root");
+    expect(matchWorkspaceForCwd("/Users/dev/repo-two/app", workspaces)).toBe("ws-other");
+    expect(matchWorkspaceForCwd("/Users/dev/unrelated", workspaces)).toBeUndefined();
+  });
+});

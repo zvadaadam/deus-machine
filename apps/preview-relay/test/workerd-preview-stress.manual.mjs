@@ -24,12 +24,13 @@ import { gzipSync } from "node:zlib";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { WebSocket, WebSocketServer } from "ws";
 import {
+  _resetPreviewKeysForTest,
   _setPreviewTunnelTransportForTest,
   closeAllLocalPreviews,
   closeLocalPreview,
   openLocalPreview,
   setPreviewBlockedBackendPort,
-} from "../../backend/src/services/preview-tunnel.service.ts";
+} from "../../backend/src/services/preview/index.ts";
 
 const MACHINE_ID = "0123456789abcdef";
 const ACCOUNT_ID = "user_stress_test";
@@ -126,6 +127,11 @@ try {
   let devPort = 0;
   devServer = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", `http://localhost:${devPort}`);
+    if (url.pathname === "/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ appHealth: true }));
+      return;
+    }
     if (url.pathname === "/strict") {
       // Simulate Vite 6+ Host check & Next.js Server Action Origin check.
       if (req.headers.host !== `localhost:${devPort}`) {
@@ -302,8 +308,9 @@ try {
   await waitForHealth(relayPort, 20_000, () => logs.join(""));
   console.log(`[workerd] Preview relay ready on 127.0.0.1:${relayPort}`);
 
-  // 5. Connect the real Mac backend preview-tunnel.service.ts to local workerd.
+  // 5. Connect the real Mac backend preview tunnel service to local workerd.
   const fakeBackendPort = await freePort();
+  _resetPreviewKeysForTest(null);
   setPreviewBlockedBackendPort(fakeBackendPort);
   _setPreviewTunnelTransportForTest({
     getRemoteAccessEnabled: () => true,
@@ -340,6 +347,15 @@ try {
     assert.equal(body, `<h1>ok:http://localhost:${devPort}/home</h1>`);
     assert.equal(res.headers["origin-agent-cluster"], "?1");
     assert.equal(res.headers["x-robots-tag"], "noindex, nofollow");
+    assert.equal(res.headers["referrer-policy"], "same-origin");
+
+    // Local app's own /health route must NOT be shadowed by the relay's /health handler.
+    const appHealthRes = await httpRequest(relayPort, previewHost, "/health");
+    assert.equal(appHealthRes.statusCode, 200);
+    assert.equal(JSON.parse((await readBody(appHealthRes)).toString()).appHealth, true);
+    const relayHealth = await fetch(`http://127.0.0.1:${relayPort}/health`);
+    assert.equal((await relayHealth.json()).service, "deus-preview-relay");
+
     const cookies = res.headers["set-cookie"];
     assert.ok(Array.isArray(cookies) && cookies.length === 2, `Expected 2 cookies, got ${cookies}`);
     assert.ok(!cookies[0].toLowerCase().includes("domain="), "Domain must be stripped");
