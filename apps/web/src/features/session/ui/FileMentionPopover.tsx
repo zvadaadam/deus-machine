@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, Sparkles } from "lucide-react";
+import type { ArtifactTemplateSummary } from "@shared/artifacts";
 import { botAgentLabel, type Bot } from "@shared/bots";
 import { BotTile } from "@/features/bots/BotTile";
 import type { HarnessModels } from "@shared/models";
@@ -104,6 +105,65 @@ function highlightMatch(text: string, query: string) {
   );
 }
 
+function TemplateOptions({
+  options,
+  selected,
+  optionId,
+  onSelect,
+  query,
+}: Pick<FileMentionPopoverProps, "selected" | "optionId" | "onSelect" | "query"> & {
+  options: readonly { kind: "template"; template: ArtifactTemplateSummary }[];
+}) {
+  return (
+    <>
+      <div className="text-foreground/80 shrink-0 px-4 py-3 text-sm font-medium">
+        Artifact templates
+      </div>
+      <div
+        role="group"
+        aria-label="Artifact templates"
+        className="max-h-[calc(var(--tray-cap)/2)] shrink-0 overflow-y-auto overscroll-contain px-2 pb-1"
+      >
+        {options.map((option) => {
+          const { template } = option;
+          const isSelected = option === selected;
+          return (
+            <button
+              type="button"
+              key={template.id}
+              role="option"
+              tabIndex={-1}
+              id={optionId(option)}
+              aria-selected={isSelected}
+              className={cn(optionClass(isSelected), "items-center gap-2.5")}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onSelect(option)}
+            >
+              <Sparkles
+                className={cn(
+                  "text-primary h-3.5 w-3.5 shrink-0",
+                  isSelected && "text-accent-foreground"
+                )}
+              />
+              <span className="shrink-0 font-mono text-xs leading-tight font-medium">
+                @{highlightMatch(template.id, query)}
+              </span>
+              <span
+                className={cn(
+                  "text-muted-foreground min-w-0 flex-1 truncate text-xs",
+                  isSelected && "text-accent-foreground/70"
+                )}
+              >
+                {template.description}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
 export function FileMentionPopover({
   listId,
   optionId,
@@ -116,6 +176,7 @@ export function FileMentionPopover({
 }: FileMentionPopoverProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const bots = options.filter((option) => option.kind === "bot");
+  const templates = options.filter((option) => option.kind === "template");
   const files = options.filter((option) => option.kind === "file");
 
   // Auto-scroll selected item into view
@@ -126,14 +187,14 @@ export function FileMentionPopover({
   }, [selected]);
 
   return (
-    // One list of both groups: the text box points at it, whichever of them has options.
+    // One list of all groups: the text box points at it, whichever of them has options.
     <div
       ref={listRef}
       className="flex min-h-0 flex-col"
       {...(options.length > 0 && {
         role: "listbox",
         id: listId,
-        "aria-label": bots.length > 0 ? "Bots and files" : "Files",
+        "aria-label": bots.length > 0 || templates.length > 0 ? "Mentions and files" : "Files",
       })}
     >
       {bots.length > 0 && (
@@ -143,6 +204,15 @@ export function FileMentionPopover({
           optionId={optionId}
           onSelect={onSelect}
           modelLists={modelLists}
+        />
+      )}
+      {templates.length > 0 && (
+        <TemplateOptions
+          options={templates}
+          selected={selected}
+          optionId={optionId}
+          onSelect={onSelect}
+          query={query}
         />
       )}
       <div className="text-foreground/80 shrink-0 px-4 py-3 text-sm font-medium">Files</div>

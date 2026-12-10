@@ -31,9 +31,10 @@ import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import { cn } from "@/shared/lib/utils";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { CopyIcon } from "@/components/ui/copy-icon";
+import { splitMarkdownArtifactEmbeds } from "@shared/artifacts";
+import { ArtifactEmbedCard } from "@/features/artifacts/ui/ArtifactEmbedCard";
 import { ShikiCodeBlock } from "./ShikiCodeBlock";
 import { LazyMermaidDiagram } from "./LazyMermaidDiagram";
-import { HtmlPreviewBlock } from "./HtmlPreviewBlock";
 import { ArrowUpRight, FileText, Globe } from "lucide-react";
 
 export interface MarkdownFileLink {
@@ -59,6 +60,8 @@ interface MarkdownRendererProps {
   /** Owns every link, including which raw destinations may become an href. */
   renderImage?: (src: string, alt: string) => ReactNode;
   renderLink?: (href: string, children: ReactNode) => ReactNode;
+  /** True while content is still streaming (hides incomplete trailing `<artifact` tags). */
+  streaming?: boolean;
   onFileLinkOpen?: (path: string) => void | Promise<void>;
   onLinkOpen?: (href: string) => void | Promise<void>;
 }
@@ -103,11 +106,6 @@ function MarkdownCode({ className, children, ...props }: any) {
     return <LazyMermaidDiagram chart={chart} />;
   }
 
-  if (lang === "html-preview") {
-    const code = String(children).replace(/\n$/, "");
-    return <HtmlPreviewBlock code={code} />;
-  }
-
   // Fenced code block — progressive Shiki highlighting
   if (lang) {
     const code = String(children).replace(/\n$/, "");
@@ -127,11 +125,11 @@ function MarkdownPre({ children, ...props }: any) {
   const ref = useRef<HTMLPreElement>(null);
 
   // react-markdown passes <code> as a React element (type=MarkdownCode), not its
-  // rendered output. For mermaid/html-preview blocks, MarkdownCode returns a custom
+  // rendered output. For mermaid blocks, MarkdownCode returns a custom
   // component — detect it here via className and skip the <pre> wrapper.
   if (
     isValidElement(children) &&
-    /language-(mermaid|html-preview)/.test(String((children.props as any)?.className || ""))
+    /language-mermaid/.test(String((children.props as any)?.className || ""))
   ) {
     return <>{children}</>;
   }
@@ -184,6 +182,7 @@ export function MarkdownRenderer({
   renderLink,
   renderImage,
   onLinkOpen,
+  streaming = false,
 }: MarkdownRendererProps) {
   const plugins = useMemo(() => {
     const base = breaks ? REMARK_PLUGINS_BREAKS : REMARK_PLUGINS;
@@ -274,21 +273,37 @@ export function MarkdownRenderer({
     };
   }, [renderImage, renderLink, onFileLinkOpen, onLinkOpen, resolveFileLink]);
 
+  const segments = useMemo(
+    () => splitMarkdownArtifactEmbeds(children, { streaming }),
+    [children, streaming]
+  );
+
+  const urlTransform = renderLink
+    ? (url: string, key: string, node: { tagName?: string }) =>
+        node.tagName === "a" && key === "href" ? url : defaultUrlTransform(url)
+    : undefined;
+
   return (
     <article className={cn(proseClassName, className)}>
-      <ReactMarkdown
-        urlTransform={
-          renderLink
-            ? (url, key, node) =>
-                node.tagName === "a" && key === "href" ? url : defaultUrlTransform(url)
-            : undefined
-        }
-        remarkPlugins={plugins}
-        rehypePlugins={allowHtml ? REHYPE_PLUGINS_HTML : REHYPE_PLUGINS_PLAIN}
-        components={components}
-      >
-        {children}
-      </ReactMarkdown>
+      {segments.map((segment, idx) =>
+        segment.kind === "artifact" && segment.id ? (
+          <ArtifactEmbedCard
+            key={`artifact:${segment.id}:${segment.version ?? "latest"}:${idx}`}
+            artifactId={segment.id}
+            version={segment.version}
+          />
+        ) : segment.kind === "markdown" ? (
+          <ReactMarkdown
+            key={`md:${idx}`}
+            urlTransform={urlTransform}
+            remarkPlugins={plugins}
+            rehypePlugins={allowHtml ? REHYPE_PLUGINS_HTML : REHYPE_PLUGINS_PLAIN}
+            components={components}
+          >
+            {segment.text}
+          </ReactMarkdown>
+        ) : null
+      )}
     </article>
   );
 }

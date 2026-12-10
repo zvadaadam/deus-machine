@@ -20,6 +20,8 @@ import { DEFAULT_AGENT_HARNESS } from "./harnesses";
 
 /** Stored beside the canonical database and moved with it during Start Fresh. */
 export const BOARD_MEDIA_SUFFIX = ".board-media";
+export const ARTIFACTS_DIR_SUFFIX = ".artifacts";
+export const ARTIFACT_TEMPLATES_SUFFIX = ".artifact-templates";
 
 /**
  * Schema policy. SCHEMA_SQL is the whole schema, never a migration replay. To
@@ -467,6 +469,56 @@ export const SCHEMA_SQL = `
   CREATE TRIGGER IF NOT EXISTS validate_project_update BEFORE UPDATE OF name, root_path ON repositories
     WHEN NEW.name = '' OR NEW.root_path = ''
     BEGIN SELECT RAISE(ABORT, 'A project needs a name and a non-empty folder when local'); END;
+
+  -- Published interactive HTML artifacts tied to a workspace (archival-safe snapshots beside DB)
+  CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY NOT NULL,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    directory TEXT NOT NULL,
+    title TEXT NOT NULL,
+    latest_version INTEGER NOT NULL DEFAULT 1,
+    embed_aspect TEXT NOT NULL DEFAULT '16:9',
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    UNIQUE(workspace_id, directory)
+  );
+  CREATE INDEX IF NOT EXISTS idx_artifacts_workspace ON artifacts(workspace_id, updated_at_ms DESC);
+
+  CREATE TABLE IF NOT EXISTS artifact_versions (
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL CHECK (version > 0),
+    title TEXT NOT NULL,
+    embed_aspect TEXT NOT NULL DEFAULT '16:9',
+    digest TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    template_id TEXT,
+    template_version INTEGER,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (artifact_id, version)
+  );
+
+  CREATE TABLE IF NOT EXISTS artifact_comments (
+    id TEXT PRIMARY KEY NOT NULL,
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL CHECK (version > 0),
+    number INTEGER NOT NULL CHECK (number > 0),
+    comment TEXT,
+    mark_json TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_artifact_comments_artifact ON artifact_comments(artifact_id, version, number);
+
+  CREATE TABLE IF NOT EXISTS artifact_shares (
+    artifact_id TEXT PRIMARY KEY NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    share_id TEXT NOT NULL UNIQUE,
+    share_url TEXT NOT NULL,
+    delete_token TEXT,
+    published_versions_json TEXT NOT NULL DEFAULT '[]',
+    latest_published_version INTEGER NOT NULL,
+    visibility TEXT NOT NULL DEFAULT 'link',
+    updated_at_ms INTEGER NOT NULL
+  );
 
   -- Triggers: auto-update updated_at (4)
   CREATE TRIGGER IF NOT EXISTS update_repositories_updated_at

@@ -3,8 +3,10 @@
 
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { syncBuiltinArtifactTemplates } from "./src/services/artifacts/builtin-templates/build";
 
 const backendDir = path.dirname(fileURLToPath(import.meta.url));
+syncBuiltinArtifactTemplates();
 
 const external = [
   // Native modules are resolved at runtime against the active Node/Electron ABI.

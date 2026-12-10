@@ -14,13 +14,15 @@ import { statSync } from "fs";
 import path from "path";
 import { pathToFileURL } from "url";
 import { APP_HOST, APP_ORIGIN, APP_SCHEME } from "../../../shared/web-origins";
+import { ARTIFACT_PRIVILEGED_SCHEME } from "./artifact-protocol";
 
 export const APP_URL = `${APP_ORIGIN}/`;
 
-/** Before `ready`: the scheme behaves as https does (origin, storage, fetch). */
+/** Before `ready`: register app:// and deus-artifact:// in one privileged call (Electron allows one call). */
 export function registerAppScheme(): void {
   protocol.registerSchemesAsPrivileged([
     { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } },
+    ARTIFACT_PRIVILEGED_SCHEME,
   ]);
 }
 

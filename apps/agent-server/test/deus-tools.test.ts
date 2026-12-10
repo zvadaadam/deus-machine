@@ -7,6 +7,7 @@ const { mockFrontendAPI } = vi.hoisted(() => ({
     requestGetDiff: vi.fn(),
     requestDiffComment: vi.fn(),
     requestGetTerminalOutput: vi.fn(),
+    requestArtifact: vi.fn(),
   },
 }));
 vi.mock("../host-link", () => ({
@@ -83,10 +84,10 @@ describe("deusTools", () => {
     expect(mockFrontendAPI.requestGetDiff).not.toHaveBeenCalled();
   });
 
-  it("registers all workspace + browser + recording tools", () => {
+  it("registers all workspace + browser + recording + artifact tools", () => {
     const tools = getRegisteredTools(server);
     const toolNames = Object.keys(tools);
-    expect(toolNames).toHaveLength(29);
+    expect(toolNames).toHaveLength(34);
     expect(toolNames).not.toContain(TELL_USER);
     // Workspace tools (questions are Claude's own AskUserQuestion, through the engine)
     expect(toolNames).not.toContain("AskUserQuestion");
@@ -95,6 +96,12 @@ describe("deusTools", () => {
     expect(toolNames).toContain("GetTerminalOutput");
     // Automations
     expect(toolNames).toContain("automation_update");
+    // Artifact tools
+    expect(toolNames).toContain("PublishArtifact");
+    expect(toolNames).toContain("ListArtifactTemplates");
+    expect(toolNames).toContain("GetArtifactTemplate");
+    expect(toolNames).toContain("SaveArtifactTemplate");
+    expect(toolNames).toContain("DeleteArtifactTemplate");
     // Browser tools
     expect(toolNames).toContain("BrowserShow");
     expect(toolNames).toContain("BrowserSnapshot");
@@ -122,6 +129,9 @@ describe("deusTools", () => {
       "BrowserScreenshot",
       "BrowserConsoleMessages",
       "BrowserNetworkRequests",
+      "PublishArtifact",
+      "ListArtifactTemplates",
+      "GetArtifactTemplate",
     ]) {
       expect(tools[readOnlyName].annotations).toMatchObject({ readOnly: true });
     }
@@ -359,6 +369,83 @@ describe("deusTools", () => {
       const result = await tool.handler({});
 
       expect(result.content[0].text).toContain("No output available yet");
+    });
+  });
+
+  // ==========================================================================
+  // Artifact Tools
+  // ==========================================================================
+
+  describe("Artifact tools", () => {
+    it("PublishArtifact forwards directory & template metadata to HostRpc.requestArtifact", async () => {
+      mockFrontendAPI.requestArtifact.mockResolvedValue({
+        id: "art_123",
+        version: 2,
+        title: "Perf Report",
+        directory: "perf-report",
+        embed: '<artifact id="art_123" version="2"></artifact>',
+        warnings: [],
+        unchanged: false,
+      });
+
+      const tool = getRegisteredTools(server)["PublishArtifact"];
+      const res = await tool.handler({
+        directory: "perf-report",
+        template: "performance",
+        templateVersion: 1,
+      });
+
+      expect(mockFrontendAPI.requestArtifact).toHaveBeenCalledWith({
+        sessionId: SESSION_ID,
+        mode: "publish",
+        directory: "perf-report",
+        template: "performance",
+        templateVersion: 1,
+      });
+      expect(JSON.parse(res.content[0].text)).toMatchObject({
+        id: "art_123",
+        version: 2,
+        embed: '<artifact id="art_123" version="2"></artifact>',
+      });
+    });
+
+    it("SaveArtifactTemplate and DeleteArtifactTemplate forward payloads cleanly", async () => {
+      mockFrontendAPI.requestArtifact.mockResolvedValueOnce({
+        id: "sprint-summary",
+        version: 1,
+        source: "custom",
+        htmlPath: "/tmp/sprint-summary/assets/index.html",
+      });
+      const saveTool = getRegisteredTools(server)["SaveArtifactTemplate"];
+      const saved = await saveTool.handler({
+        name: "sprint-summary",
+        description: "Sprint summary report",
+        instructions: "# Sprint\nKeep it concise.",
+        html: "<!doctype html><html><body>Sprint</body></html>",
+      });
+      expect(mockFrontendAPI.requestArtifact).toHaveBeenLastCalledWith({
+        sessionId: SESSION_ID,
+        mode: "save_template",
+        name: "sprint-summary",
+        description: "Sprint summary report",
+        instructions: "# Sprint\nKeep it concise.",
+        htmlPath: undefined,
+        html: "<!doctype html><html><body>Sprint</body></html>",
+      });
+      expect(saved.content[0].text).toContain("sprint-summary");
+
+      mockFrontendAPI.requestArtifact.mockResolvedValueOnce({
+        deleted: true,
+        name: "sprint-summary",
+      });
+      const deleteTool = getRegisteredTools(server)["DeleteArtifactTemplate"];
+      const deleted = await deleteTool.handler({ name: "sprint-summary" });
+      expect(mockFrontendAPI.requestArtifact).toHaveBeenLastCalledWith({
+        sessionId: SESSION_ID,
+        mode: "delete_template",
+        name: "sprint-summary",
+      });
+      expect(deleted.content[0].text).toContain("sprint-summary");
     });
   });
 });

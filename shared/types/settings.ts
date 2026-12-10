@@ -30,6 +30,7 @@ export type SettingsSection =
   | "github"
   | "browser"
   | "devices"
+  | "artifacts"
   | "ai"
   | "cloud"
   | "environment"

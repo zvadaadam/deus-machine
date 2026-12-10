@@ -44,7 +44,7 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
     ),
     tool(
       "post_to_board",
-      "Post a channel message, or reply to a root by number.",
+      'Post a channel message, or reply to a root by number. To include an interactive visual, call PublishArtifact and put its `<artifact id="..." version="..."></artifact>` tag in body.',
       {
         board: boardArg,
         ...boardPostFields.shape,

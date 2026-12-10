@@ -86,6 +86,31 @@ export const AutomationUpdateResponseSchema = z.object({
 });
 
 // ============================================================================
+// Artifacts
+// ============================================================================
+
+export const ArtifactRpcRequestSchema = z.object({
+  sessionId: z.string(),
+  mode: z.enum(["publish", "list_templates", "get_template", "save_template", "delete_template"]),
+  directory: z.string().optional(),
+  title: z.string().optional(),
+  template: z.string().optional(),
+  templateVersion: z.number().optional(),
+  id: z.string().optional(),
+  ids: z.array(z.string()).optional(),
+  version: z.number().optional(),
+  versions: z.record(z.string(), z.number()).optional(),
+  includeDisabled: z.boolean().optional(),
+  name: z.string().optional(),
+  description: z.string().optional(),
+  instructions: z.string().optional(),
+  htmlPath: z.string().optional(),
+  html: z.string().optional(),
+});
+
+export const ArtifactRpcResponseSchema = z.record(z.string(), z.unknown());
+
+// ============================================================================
 // Inferred Types (agent-server-local schemas only; RPC types re-exported in protocol.ts)
 // ============================================================================
 
@@ -97,3 +122,5 @@ export type GetTerminalOutputRequest = z.infer<typeof GetTerminalOutputRequestSc
 export type GetTerminalOutputResponse = z.infer<typeof GetTerminalOutputResponseSchema>;
 export type AutomationUpdateRequest = z.infer<typeof AutomationUpdateRequestSchema>;
 export type AutomationUpdateResponse = z.infer<typeof AutomationUpdateResponseSchema>;
+export type ArtifactRpcRequest = z.infer<typeof ArtifactRpcRequestSchema>;
+export type ArtifactRpcResponse = z.infer<typeof ArtifactRpcResponseSchema>;

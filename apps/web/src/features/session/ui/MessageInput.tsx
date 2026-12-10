@@ -32,6 +32,7 @@ import { Minimize2, Square, Wrench } from "lucide-react";
 import { useEditQueuedMessage } from "../api/session.queries";
 import { mentionValue, useFileMention } from "../hooks/useFileMention";
 import { useSession } from "../api/session.queries";
+import { useArtifactTemplates } from "@/features/artifacts";
 import { useCloudSlashItems } from "../hooks/useCloudSlashItems";
 import { useSlashCommand } from "../hooks/useSlashCommand";
 import { attachImageFiles } from "../store/sessionComposerStore";
@@ -58,9 +59,11 @@ import { useComposerBots } from "@/features/bots/useComposerBots";
 import { botAgentLabel } from "@shared/bots";
 import { PastedImageCard } from "./PastedImageCard";
 import { InspectedElementCard } from "./InspectedElementCard";
+import { ArtifactCommentCard } from "./ArtifactCommentCard";
 import { FileMentionCard } from "./FileMentionCard";
 import { SkillMentionCard } from "./SkillMentionCard";
 import { serializeInspectElement } from "../lib/parseInspectTags";
+import { serializeArtifactCommentReference } from "../lib/parseArtifactCommentTags";
 import { DEFAULT_THINKING_LEVEL, composerThinking, type ThinkingLevel } from "@/shared/agents";
 import type { ChatModelSelection } from "@/shared/hooks/useModelLists";
 import { gatewayEffort } from "@shared/gateways";
@@ -119,11 +122,13 @@ interface MessageInputProps {
 interface ComposerStagedContentProps {
   skillMentions: ReturnType<typeof useSessionComposer>["skillMentions"];
   inspectedElements: ReturnType<typeof useSessionComposer>["inspectedElements"];
+  artifactComments: ReturnType<typeof useSessionComposer>["artifactComments"];
   fileMentions: ReturnType<typeof useSessionComposer>["fileMentions"];
   imageAttachments: ReturnType<typeof useSessionComposer>["imageAttachments"];
   pastedTexts: ReturnType<typeof useSessionComposer>["pastedTexts"];
   onRemoveSkill: (id: string) => void;
   onRemoveInspectedElement: (id: string) => void;
+  onRemoveArtifactComment: (id: string) => void;
   onRemoveFileMention: (id: string) => void;
   onRemoveImage: (id: string) => void;
   onRemovePastedText: (id: string) => void;
@@ -132,17 +137,22 @@ interface ComposerStagedContentProps {
 function ComposerStagedContent({
   skillMentions,
   inspectedElements,
+  artifactComments,
   fileMentions,
   imageAttachments,
   pastedTexts,
   onRemoveSkill,
   onRemoveInspectedElement,
+  onRemoveArtifactComment,
   onRemoveFileMention,
   onRemoveImage,
   onRemovePastedText,
 }: ComposerStagedContentProps) {
   const hasPills =
-    skillMentions.length > 0 || inspectedElements.length > 0 || fileMentions.length > 0;
+    skillMentions.length > 0 ||
+    inspectedElements.length > 0 ||
+    artifactComments.length > 0 ||
+    fileMentions.length > 0;
   const hasImages = imageAttachments.length > 0;
   const hasPastes = pastedTexts.length > 0;
 
@@ -165,6 +175,13 @@ function ComposerStagedContent({
                 key={element.id}
                 element={element}
                 onRemove={() => onRemoveInspectedElement(element.id)}
+              />
+            ))}
+            {artifactComments.map((comment) => (
+              <ArtifactCommentCard
+                key={comment.id}
+                comment={comment}
+                onRemove={() => onRemoveArtifactComment(comment.id)}
               />
             ))}
             {fileMentions.map((mention) => (
@@ -260,6 +277,7 @@ export function MessageInput({
     planModeEnabled,
     pastedTexts,
     inspectedElements,
+    artifactComments,
     fileMentions,
     skillMentions,
     imageAttachments,
@@ -276,6 +294,9 @@ export function MessageInput({
     }
     for (const el of inspectedElements) {
       textParts.push(serializeInspectElement(el));
+    }
+    for (const comment of artifactComments) {
+      textParts.push(serializeArtifactCommentReference(comment));
     }
     if (fileMentions.length > 0) {
       textParts.push(fileMentions.map((fm) => `@${fm.path}`).join(" "));
@@ -294,6 +315,7 @@ export function MessageInput({
     pastedTexts.length > 0 ||
     imageAttachments.length > 0 ||
     inspectedElements.length > 0 ||
+    artifactComments.length > 0 ||
     fileMentions.length > 0 ||
     skillMentions.length > 0;
 
@@ -322,8 +344,10 @@ export function MessageInput({
     local: localChat,
     chat: useSession(sessionId).data,
   });
+  const { data: artifactTemplates } = useArtifactTemplates(true, !isCloudDirectWebMode());
   const fileMention = useFileMention({
     bots: bots.offered,
+    artifactTemplates,
     value: draft,
     workspaceId: fileMentionsEnabled ? (workspaceId ?? null) : null,
     onChange: composer.setDraft,
@@ -524,11 +548,13 @@ export function MessageInput({
           <ComposerStagedContent
             skillMentions={skillMentions}
             inspectedElements={inspectedElements}
+            artifactComments={artifactComments}
             fileMentions={fileMentions}
             imageAttachments={imageAttachments}
             pastedTexts={pastedTexts}
             onRemoveSkill={composer.removeSkillMention}
             onRemoveInspectedElement={composer.removeInspectedElement}
+            onRemoveArtifactComment={composer.removeArtifactComment}
             onRemoveFileMention={composer.removeFileMention}
             onRemoveImage={composer.removeImageAttachment}
             onRemovePastedText={composer.removePastedText}

@@ -7,6 +7,10 @@
 
 import { CreateBoardToolRenderer } from "./renderers/CreateBoardToolRenderer";
 import { AskBotToolRenderer } from "./renderers/AskBotToolRenderer";
+import {
+  ArtifactTemplateToolRenderer,
+  PublishArtifactToolRenderer,
+} from "@/features/artifacts/ui/PublishArtifactToolRenderer";
 import { toolRegistry } from "./ToolRegistry";
 import {
   DefaultToolRenderer,
@@ -141,6 +145,13 @@ export function registerAllTools() {
 
   // Deus MCP — Automations (a card reads the tool's own name from its part)
   toolRegistry.register("automation_update", AutomationToolRenderer);
+
+  // Deus MCP — Interactive Artifacts & Template Library
+  toolRegistry.register("PublishArtifact", PublishArtifactToolRenderer);
+  toolRegistry.register("ListArtifactTemplates", ArtifactTemplateToolRenderer);
+  toolRegistry.register("GetArtifactTemplate", ArtifactTemplateToolRenderer);
+  toolRegistry.register("SaveArtifactTemplate", ArtifactTemplateToolRenderer);
+  toolRegistry.register("DeleteArtifactTemplate", ArtifactTemplateToolRenderer);
 }
 
 // Auto-initialize on import (idempotent)

@@ -1,5 +1,6 @@
 /** Every handler, collected. `registry` is what the query engine dispatches through. */
 
+import artifacts from "./artifacts";
 import assistants from "./assistants";
 import automations from "./automations";
 import boards from "./boards";
@@ -19,6 +20,7 @@ import workspaces from "./workspaces";
 import { Registry } from "./registry";
 
 export const registry = new Registry([
+  ...artifacts,
   ...assistants,
   ...automations,
   ...boards,

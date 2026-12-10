@@ -6,7 +6,7 @@ import { api } from "@shared/api";
 import { getErrorMessage } from "@shared/lib/errors";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
-import { SandboxedHtmlFrame } from "@/features/file-browser/ui/SandboxedHtmlFrame";
+import { ArtifactFrame, downloadBakedArtifactHtml, useArtifactTheme } from "@/features/artifacts";
 import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { cn } from "@/shared/lib/utils";
@@ -107,6 +107,7 @@ function ArtifactModalBody({
   close: () => void;
 }) {
   const runtime = useRuntimeClient();
+  const theme = useArtifactTheme();
 
   const { data, isLoading, error } = useQuery({
     queryKey: [api.boardAttachmentText.name, boardId, artifact.id],
@@ -116,16 +117,17 @@ function ArtifactModalBody({
 
   const title = data?.title || humanizeArtifactName(artifact.name);
 
+  const handleShortcutKey = useCallback(
+    (payload: { key: string }) => {
+      if (payload.key === "Escape") close();
+    },
+    [close]
+  );
+
   function downloadHtml() {
     if (!data?.content) return;
     try {
-      const blob = new Blob([data.content], { type: "text/html;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = data.name || artifact.name;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      downloadBakedArtifactHtml({ title, html: data.content, theme });
     } catch {
       toast.error("Could not download " + artifact.name);
     }
@@ -190,7 +192,15 @@ function ArtifactModalBody({
             <p className="max-w-sm text-sm">{getErrorMessage(error)}</p>
           </div>
         ) : data ? (
-          <SandboxedHtmlFrame html={data.content} title={title} onEscape={close} />
+          <ArtifactFrame
+            html={data.content}
+            title={title}
+            pageKey={`board-modal-${artifact.id}`}
+            interactive
+            autoFocusFrame
+            onShortcutKey={handleShortcutKey}
+            className="h-full w-full"
+          />
         ) : null}
       </div>
     </div>

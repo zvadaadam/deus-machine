@@ -39,6 +39,7 @@ function useDraftActions(target: ComposerTarget, draft: typeof emptyDraft) {
         actions.addSkillMention(target, v),
       removeSkillMention: (id: string) => actions.removeSkillMention(target, id),
       removeInspectedElement: (id: string) => actions.removeInspectedElement(target, id),
+      removeArtifactComment: (id: string) => actions.removeArtifactComment(target, id),
       removeImageAttachment: (id: string) => actions.removeImageAttachment(target, id),
       dismissMissingAttachments: () => actions.dismissMissingAttachments(target),
     }),

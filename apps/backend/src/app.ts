@@ -27,6 +27,7 @@ import slackRoutes from "./routes/slack";
 import authRoutes from "./routes/remote-auth";
 import filesRoutes from "./routes/files";
 import integrationRoutes from "./routes/integrations";
+import sharedArtifactsRoutes from "./routes/shared-artifacts";
 import { deviceHubRoutes } from "./services/device-hub/proxy";
 import { deviceHub } from "./services/device-hub";
 
@@ -58,6 +59,7 @@ export function createApp() {
   app.route("/api", computeUsageRoutes);
   app.route("/api", filesRoutes);
   app.route("/api", integrationRoutes);
+  app.route("/", sharedArtifactsRoutes);
   app.route(
     "/",
     deviceHubRoutes(() => deviceHub.endpoint, upgradeWebSocket)

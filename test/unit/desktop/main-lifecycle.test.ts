@@ -78,7 +78,11 @@ vi.mock("electron", () => ({
   dialog: { showMessageBox: mocks.showMessageBox },
   ipcMain: { handle: mocks.handle, on: vi.fn() },
   session: {
-    defaultSession: { setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() },
+    defaultSession: {
+      setPermissionRequestHandler: vi.fn(),
+      setPermissionCheckHandler: vi.fn(),
+      webRequest: { onBeforeRequest: vi.fn() },
+    },
     fromPartition: () => ({
       setPermissionRequestHandler: vi.fn(),
       setPermissionCheckHandler: vi.fn(),
@@ -422,8 +426,10 @@ it("loads the packaged window from app://deus and opens no debugging port", asyn
   // Registered before ready, as Electron requires, with an origin and fetch.
   expect(mocks.registerSchemes).toHaveBeenCalledWith([
     { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true } },
+    { scheme: "deus-artifact", privileges: { standard: true, secure: true } },
   ]);
   expect(mocks.handleProtocol).toHaveBeenCalledWith("app", expect.any(Function));
+  expect(mocks.handleProtocol).toHaveBeenCalledWith("deus-artifact", expect.any(Function));
   expect(win.loadURL).toHaveBeenCalledWith("app://deus/");
   expect(win.loadFile).not.toHaveBeenCalled();
   expect(mocks.appendSwitch).not.toHaveBeenCalledWith("remote-debugging-port", expect.anything());

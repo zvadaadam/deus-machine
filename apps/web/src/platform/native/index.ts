@@ -15,6 +15,7 @@ import * as browserViews from "./browser-views";
 import * as events from "./events";
 import * as files from "./files";
 import * as deusCloud from "./deus-cloud";
+import * as artifacts from "./artifacts";
 
 export const native = {
   window: window_,
@@ -24,6 +25,7 @@ export const native = {
   events,
   files,
   deusCloud,
+  artifacts,
 } as const;
 
 // Re-export types

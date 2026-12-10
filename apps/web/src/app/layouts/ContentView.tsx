@@ -21,6 +21,7 @@ import { useCloudPreviewTemplate } from "@/features/browser/cloud/cloudPreviewSt
 import { CloudBrowserUnavailable } from "@/features/workspace/ui/CloudBrowserUnavailable";
 import { ChangesView } from "@/features/workspace/ui/ChangesView";
 import { FilesView } from "@/features/workspace/ui/FilesView";
+import { ArtifactsTabView } from "@/features/artifacts";
 import { AgentConfigPanel } from "@/features/agent-config/ui/AgentConfigPanel";
 import { CloudDevicePanel } from "@/features/device/cloud";
 import {
@@ -121,6 +122,7 @@ export function ContentView({
       <ChangesView workspace={workspace} isWatched={isWatched} onReview={onReview} />
     ))
     .with({ kind: "files" }, () => <FilesView workspace={workspace} isWatched={isWatched} />)
+    .with({ kind: "artifacts" }, () => <ArtifactsTabView workspaceId={workspace.id} />)
     .with({ kind: "file" }, (tab) => (
       <FileTabView key={`${workspace.id}:${tab.id}`} workspace={workspace} filePath={tab.path} />
     ))

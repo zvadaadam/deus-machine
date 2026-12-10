@@ -10,6 +10,7 @@ import { runtimeForQueryClient } from "@/platform/ws/runtime-client";
 import { queryClient } from "@/shared/api/queryClient";
 import { fitThinkingLevel, type ThinkingLevel } from "@/shared/agents";
 import type { InspectedElement } from "../ui/InspectedElementCard";
+import type { ArtifactCommentAttachment } from "../ui/ArtifactCommentCard";
 import type { FileMention } from "../ui/FileMentionCard";
 import type { SkillMention } from "../ui/SkillMentionCard";
 import { processImageFiles, type ImageAttachment } from "../lib/imageAttachments";
@@ -36,6 +37,7 @@ const storedRow = z.object({
   fileMentions: storedObjects<FileMention>(),
   skillMentions: storedObjects<SkillMention>(),
   inspectedElements: storedObjects<InspectedElement>(),
+  artifactComments: storedObjects<ArtifactCommentAttachment>(),
   missingPictures: count,
   missingPastedTexts: count,
 });
@@ -70,7 +72,11 @@ export function emptyComposer(
 }
 
 function hasDraft(row: KeptDraft) {
-  const notes = row.fileMentions.length + row.skillMentions.length + row.inspectedElements.length;
+  const notes =
+    row.fileMentions.length +
+    row.skillMentions.length +
+    row.inspectedElements.length +
+    row.artifactComments.length;
   return Boolean(
     row.pendingSubmission || row.draft || notes || row.missingPictures || row.missingPastedTexts
   );
@@ -107,6 +113,7 @@ function createDraftStore(name: string) {
               fileMentions: content.fileMentions,
               skillMentions: content.skillMentions,
               inspectedElements: content.inspectedElements,
+              artifactComments: content.artifactComments,
               missingPictures: content.missingPictures + content.imageAttachments.length,
               missingPastedTexts:
                 content.missingPastedTexts + content.pastedTexts.length + (oversized ? 1 : 0),
@@ -187,6 +194,7 @@ function withContent<T extends StagedContent>(base: T, extra: StagedContent): T 
     draft: extra.draft ? appendText(base.draft, extra.draft) : base.draft,
     pastedTexts: [...base.pastedTexts, ...extra.pastedTexts],
     inspectedElements: [...base.inspectedElements, ...extra.inspectedElements],
+    artifactComments: [...base.artifactComments, ...extra.artifactComments],
     fileMentions: [...base.fileMentions, ...extra.fileMentions],
     skillMentions: [...base.skillMentions, ...extra.skillMentions],
     imageAttachments: [...base.imageAttachments, ...extra.imageAttachments],
@@ -296,6 +304,14 @@ export const sessionComposerActions = {
     edit(key, (c) => {
       c.inspectedElements = c.inspectedElements.filter((p) => p.id !== id);
     }),
+  addArtifactComment: (key: Target, comment: Omit<ArtifactCommentAttachment, "id">) =>
+    edit(key, (c) => {
+      c.artifactComments.push({ ...comment, id: crypto.randomUUID() });
+    }),
+  removeArtifactComment: (key: Target, id: string) =>
+    edit(key, (c) => {
+      c.artifactComments = c.artifactComments.filter((p) => p.id !== id);
+    }),
   addFileMention: (key: Target, mention: Omit<FileMention, "id">) =>
     edit(key, (c) => {
       c.fileMentions.push({ ...mention, id: crypto.randomUUID() });
@@ -361,6 +377,7 @@ export const sessionComposerActions = {
       c.fileMentions = unsent(c.fileMentions, sent.fileMentions);
       c.skillMentions = unsent(c.skillMentions, sent.skillMentions);
       c.inspectedElements = unsent(c.inspectedElements, sent.inspectedElements);
+      c.artifactComments = unsent(c.artifactComments, sent.artifactComments);
       c.imageAttachments = unsent(c.imageAttachments, sent.imageAttachments);
       c.missingPictures = Math.max(0, c.missingPictures - sent.missingPictures);
       c.missingPastedTexts = Math.max(0, c.missingPastedTexts - sent.missingPastedTexts);

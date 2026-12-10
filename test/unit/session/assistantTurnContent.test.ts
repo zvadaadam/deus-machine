@@ -449,3 +449,16 @@ it("folds a turn that only asked under its Asked line, but never real words", ()
   // Still running: no fold decided yet.
   expect(turnFold(mixed, assistantTurnContent(mixed, { asks: true }), null)).toBeUndefined();
 });
+
+it("keeps text parts containing an embedded artifact visible outside Worked at turn end", () => {
+  const withArtifact: Part = {
+    ...message,
+    type: "text",
+    id: "artifact-embed",
+    text: 'Here is the interactive view:\n\n<artifact id="11111111-1111-4111-8111-111111111111" version="1"></artifact>',
+    state: "done",
+  };
+  const stayed = staysAtEnd([w, withArtifact, b, a]);
+  expect(stayed.has(withArtifact.id)).toBe(true);
+  expect(stayed.has(a.id)).toBe(true);
+});

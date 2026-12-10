@@ -1,0 +1,725 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="deus-embed-aspect" content="16:9" />
+    <title>Workspace Load Performance</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .mono,
+      .num {
+        font-family: var(--font-mono);
+        font-variant-numeric: tabular-nums;
+      }
+      .better {
+        color: var(--git-green);
+      }
+      .worse {
+        color: var(--git-red);
+      }
+      .badge {
+        display: inline-block;
+        padding: 1px 6px;
+        border-radius: 3px;
+        background: var(--muted);
+        color: var(--muted-foreground);
+        font: 500 9.5px/1.4 var(--font-mono);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        vertical-align: 2px;
+      }
+      .badge.good {
+        background: color-mix(in oklab, var(--git-green) 15%, transparent);
+        color: var(--git-green);
+      }
+      .badge.bad {
+        background: color-mix(in oklab, var(--git-red) 15%, transparent);
+        color: var(--git-red);
+      }
+
+      .page {
+        max-width: 1060px;
+        margin: 0 auto;
+        padding: 24px 28px 36px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+      }
+      .sub {
+        margin: 4px 0 0;
+        color: var(--muted-foreground);
+        font: 12px/1.5 var(--font-mono);
+      }
+
+      .grid {
+        display: grid;
+        margin-top: 14px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--card);
+        overflow: hidden;
+      }
+      .grid-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        min-height: 34px;
+        padding: 0 12px;
+        background: var(--muted);
+        border-bottom: 1px solid var(--border);
+        font-size: 12px;
+      }
+      .grid-head h2 {
+        margin: 0;
+        font-size: 12px;
+        font-weight: 550;
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        color: var(--muted-foreground);
+        font: 11px/1 var(--font-mono);
+      }
+      .swatch {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 2px;
+        margin-right: 5px;
+      }
+      .swatch.base {
+        background: color-mix(in oklab, var(--muted-foreground) 45%, transparent);
+      }
+      .swatch.head-c {
+        background: var(--primary);
+      }
+
+      .tiles {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+      .tile {
+        padding: 12px 14px;
+      }
+      .tile + .tile {
+        border-left: 1px solid var(--border);
+      }
+      .tile-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .tile .label {
+        font: 11.5px/1.4 var(--font-mono);
+        color: var(--muted-foreground);
+      }
+      .tile .value {
+        margin-top: 10px;
+        font: 600 22px/1.1 var(--font-mono);
+        letter-spacing: -0.02em;
+        font-variant-numeric: tabular-nums;
+      }
+      .tile .delta {
+        margin-top: 6px;
+        color: var(--muted-foreground);
+        font: 11px/1.4 var(--font-mono);
+      }
+
+      .bars {
+        padding: 14px 14px 8px;
+        display: grid;
+        gap: 10px;
+      }
+      .bar-row {
+        display: grid;
+        grid-template-columns: 160px minmax(0, 1fr);
+        gap: 12px;
+        align-items: center;
+      }
+      .bar-row .name {
+        font: 12px/1.3 var(--font-mono);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .bar-pair {
+        display: grid;
+        gap: 3px;
+      }
+      .bar {
+        position: relative;
+        height: 10px;
+        border-radius: 2px;
+      }
+      .bar.base {
+        background: color-mix(in oklab, var(--muted-foreground) 40%, transparent);
+      }
+      .bar.head {
+        background: var(--primary);
+      }
+      .bar span {
+        position: absolute;
+        left: calc(100% + 6px);
+        top: -3px;
+        color: var(--muted-foreground);
+        font: 11px/16px var(--font-mono);
+        white-space: nowrap;
+      }
+      .axis {
+        display: grid;
+        grid-template-columns: 160px minmax(0, 1fr);
+        gap: 12px;
+        padding: 0 14px 10px;
+        color: var(--muted-foreground);
+        font: 11px/1 var(--font-mono);
+      }
+      .axis div {
+        display: flex;
+        justify-content: space-between;
+        padding-right: 64px;
+      }
+
+      .crumbs {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        min-height: 30px;
+        padding: 0 8px;
+        border-bottom: 1px solid var(--border);
+        background: var(--background);
+      }
+      .crumbs button {
+        padding: 2px 6px;
+        border: 0;
+        border-radius: 3px;
+        background: transparent;
+        color: var(--foreground);
+        font: 11.5px/1.4 var(--font-mono);
+        cursor: pointer;
+      }
+      .crumbs button:hover {
+        background: var(--accent);
+      }
+      .crumbs button:last-child {
+        color: var(--muted-foreground);
+        cursor: default;
+      }
+      .crumbs span {
+        color: var(--muted-foreground);
+        font: 11.5px var(--font-mono);
+      }
+      .flame {
+        --row: 22px;
+        position: relative;
+        margin: 10px 12px 12px;
+      }
+      .frame {
+        position: absolute;
+        height: calc(var(--row) - 1px);
+        padding: 0 6px;
+        overflow: hidden;
+        border: 0;
+        border-radius: 3px;
+        text-align: left;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        font: 11px/calc(var(--row) - 1px) var(--font-mono);
+        color: var(--foreground);
+        cursor: pointer;
+        transition:
+          left 200ms cubic-bezier(0.23, 1, 0.32, 1),
+          width 200ms cubic-bezier(0.23, 1, 0.32, 1),
+          filter 120ms ease;
+      }
+      .frame:hover {
+        filter: brightness(0.92);
+      }
+      .frame:focus-visible {
+        outline: 2px solid var(--ring);
+        outline-offset: 1px;
+        z-index: 2;
+      }
+      .frame[data-cat="app"],
+      .swatch.app {
+        background: color-mix(in oklab, var(--info) 24%, var(--background));
+      }
+      .frame[data-cat="react"],
+      .swatch.react {
+        background: color-mix(in oklab, var(--muted-foreground) 24%, var(--background));
+      }
+      .frame[data-cat="io"],
+      .swatch.io {
+        background: color-mix(in oklab, var(--git-yellow) 34%, var(--background));
+      }
+      .frame[data-cat="gc"],
+      .swatch.gc {
+        background: color-mix(in oklab, var(--git-red) 24%, var(--background));
+      }
+      .frame.is-hot {
+        box-shadow: inset 0 0 0 1.5px var(--primary);
+        font-weight: 550;
+      }
+      .frame.is-dim {
+        opacity: 0.35;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .frame {
+          transition: none;
+        }
+      }
+
+      .tip {
+        position: fixed;
+        z-index: 20;
+        pointer-events: none;
+        padding: 6px 9px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--popover);
+        color: var(--popover-foreground);
+        font-size: 12px;
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.16);
+      }
+      .tip[hidden] {
+        display: none;
+      }
+      .tip strong {
+        display: block;
+        font-family: var(--font-mono);
+        font-weight: 600;
+      }
+      .tip span {
+        color: var(--muted-foreground);
+        font: 11px var(--font-mono);
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+      }
+      th,
+      td {
+        height: 32px;
+        padding: 0 12px;
+        text-align: right;
+        white-space: nowrap;
+      }
+      th:first-child,
+      td:first-child {
+        text-align: left;
+      }
+      th + th,
+      td + td {
+        border-left: 1px solid var(--border);
+      }
+      thead th {
+        background: var(--muted);
+        font-size: 11.5px;
+        font-weight: 550;
+        border-bottom: 1px solid var(--border);
+        color: var(--muted-foreground);
+      }
+      tbody tr + tr td {
+        border-top: 1px solid var(--border);
+      }
+      td {
+        font: 12px var(--font-mono);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .notes {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .notes li {
+        display: grid;
+        grid-template-columns: 32px 1fr;
+      }
+      .notes li + li {
+        border-top: 1px solid var(--border);
+      }
+      .notes li > * {
+        padding: 8px 12px;
+      }
+      .notes .n {
+        border-right: 1px solid var(--border);
+        color: var(--muted-foreground);
+        font: 12px/1.5 var(--font-mono);
+        text-align: center;
+        padding: 8px 0;
+      }
+      @media (max-width: 640px) {
+        .tiles {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .tile:nth-child(3) {
+          border-left: 0;
+          border-top: 1px solid var(--border);
+        }
+        .tile:nth-child(4) {
+          border-top: 1px solid var(--border);
+        }
+        .bar-row,
+        .axis {
+          grid-template-columns: 110px minmax(0, 1fr);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page">
+      <h1>Workspace load performance</h1>
+      <p class="sub">
+        main 7dbf2af → feature 3c91e04 · 30 runs each · Apple M3 Pro · production build
+      </p>
+
+      <div class="tiles grid">
+        <div class="tile">
+          <div class="tile-top">
+            <span class="label">Load p50</span><span class="badge good">Faster</span>
+          </div>
+          <div class="value">84 ms</div>
+          <div class="delta">−41 ms · −33%</div>
+        </div>
+        <div class="tile">
+          <div class="tile-top">
+            <span class="label">Load p95</span><span class="badge good">Faster</span>
+          </div>
+          <div class="value">162 ms</div>
+          <div class="delta">−58 ms · −26%</div>
+        </div>
+        <div class="tile">
+          <div class="tile-top">
+            <span class="label">Long tasks</span><span class="badge good">Fewer</span>
+          </div>
+          <div class="value">2</div>
+          <div class="delta">−5 tasks</div>
+        </div>
+        <div class="tile">
+          <div class="tile-top">
+            <span class="label">JS heap</span><span class="badge bad">Larger</span>
+          </div>
+          <div class="value">214 MB</div>
+          <div class="delta">+9 MB · +4%</div>
+        </div>
+      </div>
+
+      <div class="grid">
+        <div class="grid-head">
+          <h2>Where the time goes · p50</h2>
+          <div class="legend">
+            <span><span class="swatch base"></span>Base</span
+            ><span><span class="swatch head-c"></span>Change</span>
+          </div>
+        </div>
+        <div data-auto="chart"></div>
+      </div>
+
+      <div class="grid">
+        <div class="grid-head">
+          <h2>Flame graph · click any frame to zoom</h2>
+          <div class="legend">
+            <span><span class="swatch app"></span>App</span>
+            <span><span class="swatch react"></span>React</span>
+            <span><span class="swatch io"></span>Network / IO</span>
+            <span><span class="swatch gc"></span>GC</span>
+          </div>
+        </div>
+        <div class="crumbs" data-auto="crumbs"></div>
+        <div class="flame" data-auto="flame"></div>
+      </div>
+      <script type="application/json" data-slot="flame">
+        {
+          "name": "loadWorkspace",
+          "ms": 84,
+          "cat": "app",
+          "children": [
+            {
+              "name": "fetchSessions",
+              "ms": 17,
+              "cat": "app",
+              "children": [
+                {
+                  "name": "WS q:subscribe",
+                  "ms": 13,
+                  "cat": "io",
+                  "children": [{ "name": "Wait for snapshot", "ms": 9, "cat": "io" }]
+                }
+              ]
+            },
+            {
+              "name": "hydrateTranscript",
+              "ms": 26,
+              "cat": "app",
+              "children": [
+                {
+                  "name": "fetch messages",
+                  "ms": 15,
+                  "cat": "io",
+                  "children": [{ "name": "Wait for response", "ms": 11, "cat": "io" }]
+                },
+                {
+                  "name": "foldEvents",
+                  "ms": 8,
+                  "cat": "app",
+                  "children": [{ "name": "JSON.parse", "ms": 6, "cat": "app" }]
+                }
+              ]
+            },
+            {
+              "name": "React commit",
+              "ms": 31,
+              "cat": "react",
+              "children": [
+                {
+                  "name": "TranscriptList",
+                  "ms": 21,
+                  "cat": "app",
+                  "hot": true,
+                  "children": [
+                    {
+                      "name": "VisibleTurns",
+                      "ms": 14,
+                      "cat": "app",
+                      "hot": true,
+                      "children": [
+                        {
+                          "name": "Markdown",
+                          "ms": 9,
+                          "cat": "app",
+                          "children": [{ "name": "highlightCode", "ms": 5, "cat": "app" }]
+                        },
+                        { "name": "ArtifactEmbed", "ms": 3, "cat": "app" }
+                      ]
+                    },
+                    { "name": "measureHeights", "ms": 4, "cat": "react" }
+                  ]
+                },
+                {
+                  "name": "ComposerBar",
+                  "ms": 7,
+                  "cat": "app",
+                  "children": [{ "name": "buildMentionIndex", "ms": 4, "cat": "app" }]
+                }
+              ]
+            },
+            { "name": "Minor GC", "ms": 3, "cat": "gc" },
+            { "name": "Paint", "ms": 7, "cat": "react" }
+          ]
+        }
+      </script>
+
+      <div class="grid">
+        <table>
+          <thead>
+            <tr>
+              <th>Metric</th>
+              <th>Base p50</th>
+              <th>Change p50</th>
+              <th>Base p95</th>
+              <th>Change p95</th>
+              <th>Δ p50</th>
+            </tr>
+          </thead>
+          <tbody data-auto="table"></tbody>
+        </table>
+      </div>
+
+      <div class="grid">
+        <div class="grid-head"><h2>Notes</h2></div>
+        <ol class="notes">
+          <li>
+            <span class="n">1</span
+            ><span
+              >Transcript render dropped most: off-screen turns now defer syntax highlighting until
+              visible.</span
+            >
+          </li>
+          <li>
+            <span class="n">2</span
+            ><span
+              >The heap grew slightly because the last two workspaces stay warm in cache (capped at
+              4).</span
+            >
+          </li>
+        </ol>
+      </div>
+    </div>
+
+    <script type="module">
+      const phases = [
+        { name: "Fetch sessions", base: 18, head: 17, base95: 31, head95: 29 },
+        { name: "Hydrate transcript", base: 34, head: 26, base95: 61, head95: 48 },
+        { name: "Render turns", base: 52, head: 24, base95: 98, head95: 52 },
+        { name: "Composer ready", base: 11, head: 10, base95: 19, head95: 18 },
+        { name: "Paint", base: 10, head: 7, base95: 11, head95: 15 },
+      ];
+      const auto = (name) => document.querySelector(`[data-auto="${name}"]`);
+      const maxVal =
+        Math.ceil(Math.max(...phases.map((p) => Math.max(p.base, p.head))) / 10) * 10 || 10;
+      const pct = (v) => `calc((100% - 64px) * ${v / maxVal})`;
+
+      const flameRoot = JSON.parse(document.querySelector('[data-slot="flame"]').textContent);
+      const flame = auto("flame"),
+        crumbs = auto("crumbs");
+      const tip = Object.assign(document.createElement("div"), { className: "tip", hidden: true });
+      const tipName = document.createElement("strong");
+      const tipMeta = document.createElement("span");
+      tip.append(tipName, tipMeta);
+      document.body.append(tip);
+
+      const frames = [];
+      (function layout(node, depth, start, parent) {
+        const f = { node, depth, start, parent };
+        frames.push(f);
+        let offset = start;
+        for (const child of node.children ?? []) {
+          layout(child, depth + 1, offset, f);
+          offset += child.ms;
+        }
+      })(flameRoot, 0, 0, null);
+
+      const maxDepth = Math.max(...frames.map((f) => f.depth));
+      flame.style.height = `calc(var(--row) * ${maxDepth + 1})`;
+      const selfMs = (n) =>
+        Math.max(0, n.ms - (n.children ?? []).reduce((sum, c) => sum + c.ms, 0));
+      const isWithin = (f, focusNode) => {
+        for (let p = f; p; p = p.parent) if (p === focusNode) return true;
+        return false;
+      };
+
+      for (const f of frames) {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.className = "frame" + (f.node.hot ? " is-hot" : "");
+        el.dataset.cat = f.node.cat;
+        el.textContent = f.node.name;
+        el.style.top = `calc(var(--row) * ${f.depth})`;
+        el.addEventListener("click", () => focus(f));
+        el.addEventListener("pointermove", (e) => {
+          tipName.textContent = f.node.name;
+          tipMeta.textContent = `${f.node.ms} ms total · ${selfMs(f.node)} ms self · ${Math.round((f.node.ms / flameRoot.ms) * 100)}%`;
+          tip.hidden = false;
+          tip.style.left = `${Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8)}px`;
+          tip.style.top = `${Math.min(e.clientY + 14, innerHeight - tip.offsetHeight - 8)}px`;
+        });
+        el.addEventListener("pointerleave", () => {
+          tip.hidden = true;
+        });
+        f.el = el;
+        flame.append(el);
+      }
+
+      let focused = frames[0];
+      function focus(target) {
+        focused = target;
+        const lo = target.start,
+          span = target.node.ms || 1;
+        for (const f of frames) {
+          const inside = isWithin(f, target),
+            ancestor = isWithin(target, f);
+          const left = ancestor ? 0 : (f.start - lo) / span;
+          const width = ancestor ? 1 : f.node.ms / span;
+          const visible = inside || ancestor;
+          f.el.style.left = `calc(${Math.max(0, left) * 100}% + 1px)`;
+          f.el.style.width = `calc(${Math.min(width, 1 - Math.max(0, left)) * 100}% - 2px)`;
+          f.el.style.visibility = visible && width * flame.clientWidth >= 3 ? "visible" : "hidden";
+          f.el.classList.toggle("is-dim", ancestor && f !== target);
+        }
+        const path = [];
+        for (let p = target; p; p = p.parent) path.unshift(p);
+        crumbs.replaceChildren(
+          ...path.flatMap((p, i) => {
+            const b = Object.assign(document.createElement("button"), {
+              type: "button",
+              textContent: p.node.name,
+            });
+            b.addEventListener("click", () => focus(p));
+            return i
+              ? [Object.assign(document.createElement("span"), { textContent: "›" }), b]
+              : [b];
+          })
+        );
+      }
+      focus(frames[0]);
+      new ResizeObserver(() => focus(focused)).observe(flame);
+
+      const barsWrap = document.createElement("div");
+      barsWrap.className = "bars";
+      for (const p of phases) {
+        const row = document.createElement("div");
+        row.className = "bar-row";
+        const nameEl = document.createElement("div");
+        nameEl.className = "name";
+        nameEl.textContent = p.name;
+        const pair = document.createElement("div");
+        pair.className = "bar-pair";
+        const b1 = document.createElement("div");
+        b1.className = "bar base";
+        b1.style.width = pct(p.base);
+        const s1 = document.createElement("span");
+        s1.textContent = `${p.base} ms`;
+        b1.append(s1);
+        const b2 = document.createElement("div");
+        b2.className = "bar head";
+        b2.style.width = pct(p.head);
+        const s2 = document.createElement("span");
+        s2.textContent = `${p.head} ms`;
+        b2.append(s2);
+        pair.append(b1, b2);
+        row.append(nameEl, pair);
+        barsWrap.append(row);
+      }
+      const axis = document.createElement("div");
+      axis.className = "axis";
+      const axisSpacer = document.createElement("span");
+      const axisTicks = document.createElement("div");
+      for (const label of ["0", `${maxVal / 2} ms`, `${maxVal} ms`]) {
+        const t = document.createElement("span");
+        t.textContent = label;
+        axisTicks.append(t);
+      }
+      axis.append(axisSpacer, axisTicks);
+      auto("chart").replaceChildren(barsWrap, axis);
+
+      const tbody = auto("table");
+      for (const p of phases) {
+        const tr = document.createElement("tr");
+        const d = p.head - p.base;
+        const pctChange = p.base ? Math.round((d / p.base) * 100) : 0;
+        const cells = [
+          { text: p.name },
+          { text: `${p.base} ms`, cls: "num" },
+          { text: `${p.head} ms`, cls: "num" },
+          { text: `${p.base95} ms`, cls: "num" },
+          { text: `${p.head95} ms`, cls: "num" },
+          {
+            text: `${d > 0 ? "+" : ""}${d} ms · ${pctChange > 0 ? "+" : ""}${pctChange}%`,
+            cls: `num ${d < 0 ? "better" : d > 0 ? "worse" : ""}`,
+          },
+        ];
+        for (const c of cells) {
+          const td = document.createElement("td");
+          if (c.cls) td.className = c.cls;
+          td.textContent = c.text;
+          tr.append(td);
+        }
+        tbody.append(tr);
+      }
+    </script>
+  </body>
+</html>

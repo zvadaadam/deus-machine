@@ -31,6 +31,13 @@ import {
   rendererOrigin,
   serveRenderer,
 } from "./app-protocol";
+import {
+  ArtifactPages,
+  guardArtifactFrames,
+  guardArtifactRequests,
+  registerArtifactIpcHandlers,
+  registerArtifactProtocol,
+} from "./artifact-protocol";
 import { registerNativeHandlers } from "./native-handlers";
 import { limitPermissions } from "./permissions";
 import { registerWorkspaceLinks } from "./workspace-links";
@@ -95,6 +102,7 @@ registerAppScheme();
 app.enableSandbox();
 
 let mainWindow: BrowserWindow | null = null;
+const artifactPages = new ArtifactPages();
 
 // The window's origin: Vite's in dev, app://deus otherwise (the one the
 // backend was told to trust, backend-process.ts).
@@ -284,8 +292,12 @@ async function createWindow(): Promise<void> {
     }
   });
 
+  // Block navigations inside process-isolated `deus-artifact://` frames.
+  guardArtifactFrames(mainWindow.webContents);
+
   // A closed window is gone for good: nothing may act on it afterwards.
   mainWindow.on("closed", () => {
+    artifactPages.clear();
     mainWindow = null;
   });
 
@@ -420,6 +432,9 @@ app.whenReady().then(async () => {
   registerBrowserEmulationHandlers();
   registerBrowserCookieHandlers();
   registerUpdateHandlers(quitAfterStopping);
+  registerArtifactProtocol(artifactPages);
+  guardArtifactRequests(windowOrigin);
+  registerArtifactIpcHandlers(artifactPages);
 
   limitPermissions(session.defaultSession, windowOrigin);
   limitPermissions(session.fromPartition(WEBVIEW_PARTITION));

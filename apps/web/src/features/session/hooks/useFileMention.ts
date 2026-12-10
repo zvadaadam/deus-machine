@@ -10,6 +10,7 @@
 
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { api } from "@shared/api";
+import type { ArtifactTemplateSummary } from "@shared/artifacts";
 import type { Bot } from "@shared/bots";
 import type { FileMatch } from "@shared/types/files";
 import { call } from "@/platform/ws";
@@ -31,6 +32,8 @@ interface UseFileMentionOptions {
   onAddMention?: (result: FuzzyFileResult) => void;
   /** Bots listed before the files (Experimental: Bots). */
   bots?: readonly Bot[];
+  /** Enabled artifact templates listed in the `@` sheet. */
+  artifactTemplates?: readonly ArtifactTemplateSummary[];
 }
 
 interface UseFileMentionReturn {
@@ -54,11 +57,18 @@ interface UseFileMentionReturn {
 }
 
 /** One row of the `@` sheet. */
-export type MentionOption = { kind: "bot"; bot: Bot } | { kind: "file"; file: FuzzyFileResult };
+export type MentionOption =
+  | { kind: "bot"; bot: Bot }
+  | { kind: "template"; template: ArtifactTemplateSummary }
+  | { kind: "file"; file: FuzzyFileResult };
 
 /** An option's stable value, for its element id. */
 export const mentionValue = (option: MentionOption) =>
-  option.kind === "bot" ? `bot:${option.bot.slug}` : option.file.path;
+  option.kind === "bot"
+    ? `bot:${option.bot.slug}`
+    : option.kind === "template"
+      ? `tpl:${option.template.id}`
+      : option.file.path;
 
 /**
  * Find the @ trigger position relative to the cursor.
@@ -93,6 +103,7 @@ export function useFileMention({
   onChange,
   onAddMention,
   bots: allBots,
+  artifactTemplates: allTemplates,
 }: UseFileMentionOptions): UseFileMentionReturn {
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -233,8 +244,17 @@ export function useFileMention({
       : [];
   }, [allBots, isOpen, query]);
 
-  // A bot is the plain text `@Name `: a typed tag and a picked one are the same thing.
-  const selectBot = useCallback(
+  const templates = useMemo(() => {
+    const key = query.toLowerCase();
+    return isOpen && allTemplates
+      ? allTemplates.filter(
+          (tpl) => tpl.id.toLowerCase().includes(key) || tpl.description.toLowerCase().includes(key)
+        )
+      : [];
+  }, [allTemplates, isOpen, query]);
+
+  // A bot or artifact template inserts `@Name ` inline.
+  const selectInlineTag = useCallback(
     (name: string) => {
       const atIndex = triggerIndexRef.current;
       if (atIndex === -1) return;
@@ -252,14 +272,19 @@ export function useFileMention({
   const options = useMemo<MentionOption[]>(
     () => [
       ...bots.map((bot) => ({ kind: "bot" as const, bot })),
+      ...templates.map((template) => ({ kind: "template" as const, template })),
       ...results.map((file) => ({ kind: "file" as const, file })),
     ],
-    [bots, results]
+    [bots, templates, results]
   );
   const select = useCallback(
     (option: MentionOption) =>
-      option.kind === "bot" ? selectBot(option.bot.name) : selectFile(option.file.path),
-    [selectBot, selectFile]
+      option.kind === "bot"
+        ? selectInlineTag(option.bot.name)
+        : option.kind === "template"
+          ? selectInlineTag(option.template.id)
+          : selectFile(option.file.path),
+    [selectInlineTag, selectFile]
   );
 
   // Dismiss the popover
