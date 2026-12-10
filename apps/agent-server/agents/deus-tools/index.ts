@@ -14,6 +14,7 @@ import { createWorkspaceTools } from "./workspace";
 import { createBrowserTools } from "./browser";
 import { createAutomationTools } from "./automations";
 import { createRecordingTools } from "./recording";
+import { createArtifactTools } from "./artifacts";
 import { type DeusTool, tool } from "@shared/host-tool";
 
 const tellUser = tool(
@@ -40,6 +41,7 @@ export function deusTools(sessionId: string): HostToolSource {
     ...createBrowserTools(sessionId),
     ...createAutomationTools(sessionId),
     ...createRecordingTools(sessionId),
+    ...createArtifactTools(sessionId),
   ];
   if (HostRpc.hasAgentMessages(sessionId)) tools.push(tellUser);
   return {

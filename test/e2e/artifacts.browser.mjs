@@ -1,0 +1,393 @@
+/* global document */
+// Node 22: node --import tsx test/e2e/artifacts.browser.mjs
+// End-to-end journey for Interactive HTML Artifacts:
+//   1. Scripted agent runs ListArtifactTemplates + PublishArtifact (v1 & v2)
+//   2. Inline <artifact> card breaks out of chat bubbles & stays visible outside "Worked"
+//   3. `import { artifact } from "deus"` loads data.json inside double-sandboxed ArtifactFrame
+//   4. ArtifactViewerModal switches v2 -> v1 -> v2
+//   5. Comment Mode Shift+click multi-select -> Comment (2) -> composer chip -> sent pill
+//   6. Local static web share serves standalone HTML with strict sandbox CSP headers
+//   7. Settings -> Artifacts lists all 8 built-ins, creates custom template, & @-mentions it
+import assert from "node:assert/strict";
+import { execFileSync, fork } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import Database from "better-sqlite3";
+import { chromium } from "playwright";
+import { createServer } from "vite";
+import { DEUS_TOOLS_SERVER } from "../../shared/mcp-servers.ts";
+import { SCHEMA_SQL } from "../../shared/schema.ts";
+import { LOOPBACK_WEB_ORIGINS } from "../../shared/web-origins.ts";
+import { installScriptedChat } from "./lib/scripted-chat.mjs";
+import { freePort, until } from "./remote-access/stack.mjs";
+
+const root = path.resolve(import.meta.dirname, "../..");
+
+const METRICS_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="deus-embed-aspect" content="16:9" />
+  <title>Release Metrics</title>
+  <style>
+    body { margin: 0; padding: 24px; font-family: var(--font-sans); background: var(--background); color: var(--foreground); }
+    .cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin-top: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 20px; }
+    .label { font-size: 12px; color: var(--muted-foreground); }
+    .val { font-size: 28px; font-weight: 700; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <h1 id="heading">Release Metrics</h1>
+  <div class="cards">
+    <div class="card" id="metric-pass">
+      <div class="label">Checks Passing</div>
+      <div class="val" id="pass-val">...</div>
+    </div>
+    <div class="card" id="metric-latency">
+      <div class="label">P50 Latency</div>
+      <div class="val" id="latency-val">...</div>
+    </div>
+  </div>
+  <script type="module">
+    import { artifact } from "deus";
+    const { data } = await artifact.data();
+    if (data) {
+      document.getElementById("heading").textContent = data.heading;
+      document.getElementById("pass-val").textContent = data.passing;
+      document.getElementById("latency-val").textContent = data.latency;
+    }
+  </script>
+</body>
+</html>`;
+
+if (process.send) await backendFixture();
+else await run();
+
+async function backendFixture() {
+  const call = (tool, args) => ({ call: { server: DEUS_TOOLS_SERVER, tool, arguments: args } });
+
+  async function* turn({ input }) {
+    const workspaceDir = process.env.DEUS_E2E_WORKSPACE_DIR;
+    const prompt =
+      typeof input === "string"
+        ? input
+        : Array.isArray(input)
+          ? input
+              .filter((p) => p && p.type === "text" && typeof p.text === "string")
+              .map((p) => p.text)
+              .join("\n")
+          : "";
+    if (prompt.includes("Build release metrics")) {
+      const listRes = yield call("ListArtifactTemplates", {});
+      assert.match(listRes.output, /diagram/);
+      assert.match(listRes.output, /slideshow/);
+
+      const artifactDir = path.join(workspaceDir, ".context/artifacts/release-metrics");
+      await mkdir(artifactDir, { recursive: true });
+      await writeFile(path.join(artifactDir, "index.html"), METRICS_HTML, "utf8");
+      await writeFile(
+        path.join(artifactDir, "data.json"),
+        JSON.stringify({ heading: "Release Metrics v1", passing: "40 / 42", latency: "38ms" }),
+        "utf8"
+      );
+      const pub1 = yield call("PublishArtifact", { directory: "release-metrics" });
+      const parsed1 = JSON.parse(pub1.output);
+      assert.equal(parsed1.version, 1);
+      assert.deepEqual(parsed1.warnings, []);
+
+      await writeFile(
+        path.join(artifactDir, "data.json"),
+        JSON.stringify({ heading: "Release Metrics v2", passing: "42 / 42", latency: "24ms" }),
+        "utf8"
+      );
+      const pub2 = yield call("PublishArtifact", { directory: "release-metrics" });
+      const parsed2 = JSON.parse(pub2.output);
+      assert.equal(parsed2.version, 2);
+      assert.equal(parsed2.id, parsed1.id);
+      assert.match(parsed2.embed, /^<artifact id="[0-9a-f-]+" version="2"><\/artifact>$/i);
+
+      yield {
+        say: `Here is the live release metrics widget:\n\n${parsed2.embed}\n\nAll 42 checks are now green.`,
+      };
+    } else if (prompt.includes("Tighten spacing")) {
+      yield { say: "Updated spacing and added p99 latency." };
+    }
+    yield { end: true };
+  }
+
+  await installScriptedChat(turn);
+  const { getServerPort } = await import("../../apps/backend/src/server.ts");
+  const { isConnected } = await import("../../apps/backend/src/services/agent/index.ts");
+  await until(() => getServerPort() && isConnected(), 45_000, "the scripted engine");
+  process.send(getServerPort());
+}
+
+async function run() {
+  const dir = await mkdtemp(path.join(tmpdir(), "deus-artifacts-e2e-"));
+  const repo = path.join(dir, "project");
+  const workspaceDir = path.join(repo, ".deus/metrics-ws");
+  await mkdir(repo, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main", repo]);
+  execFileSync("git", [
+    "-C",
+    repo,
+    "-c",
+    "user.name=Deus",
+    "-c",
+    "user.email=test@localhost",
+    "commit",
+    "-q",
+    "--allow-empty",
+    "-m",
+    "Initial commit",
+  ]);
+  await mkdir(path.dirname(workspaceDir), { recursive: true });
+  execFileSync("git", ["-C", repo, "worktree", "add", "-q", "-b", "metrics-ws", workspaceDir]);
+
+  const database = path.join(dir, "deus.db");
+  const workspaceId = crypto.randomUUID();
+  const sessionId = crypto.randomUUID();
+  const db = new Database(database);
+  db.exec(SCHEMA_SQL);
+  db.prepare(
+    "INSERT INTO repositories (id, name, root_path, git_default_branch) VALUES ('repo-1', 'Metrics Repo', ?, 'main')"
+  ).run(repo);
+  db.prepare(
+    "INSERT INTO workspaces (id, repository_id, slug, title, state, current_session_id, git_branch) VALUES (?, 'repo-1', 'metrics-ws', 'Metrics Workspace', 'ready', ?, 'metrics-ws')"
+  ).run(workspaceId, sessionId);
+  db.prepare(
+    "INSERT INTO sessions (id, workspace_id, title, agent_harness) VALUES (?, ?, 'Artifacts QA', 'claude-code')"
+  ).run(sessionId, workspaceId);
+  db.close();
+
+  await writeFile(
+    path.join(dir, "preferences.json"),
+    JSON.stringify({ onboarding_completed: true, remote_access_enabled: false, chat_view: "bubbles" })
+  );
+
+  const bin = path.join(dir, "bin");
+  await mkdir(bin);
+  await writeFile(path.join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+
+  const log = await open(path.join(dir, "backend.log"), "w");
+  const child = fork(new URL(import.meta.url), [], {
+    execArgv: ["--import", "tsx"],
+    stdio: ["ignore", log.fd, log.fd, "ipc"],
+    env: {
+      PATH: process.env.PATH,
+      HOME: dir,
+      DEUS_BUNDLED_BIN_DIR: bin,
+      PORT: "0",
+      DATABASE_PATH: database,
+      DEUS_USER_DATA_DIR: dir,
+      DEUS_E2E_WORKSPACE_DIR: workspaceDir,
+      DEUS_VAULT_NO_KEYCHAIN: "1",
+      DEUS_WEB_ORIGINS: LOOPBACK_WEB_ORIGINS,
+      DEUS_GITHUB_API_URL: "http://127.0.0.1:1",
+      GIT_CEILING_DIRECTORIES: dir,
+      AGENT_ALLOW_AGENTLESS: "0",
+      TSX_TSCONFIG_PATH: path.join(root, "apps/backend/tsconfig.json"),
+    },
+  });
+
+  let vite;
+  let browser;
+  let passed = false;
+  try {
+    const [port] = await once(child, "message", { signal: AbortSignal.timeout(45_000) });
+    vite = await createServer({
+      configFile: path.join(root, "apps/web/vite.config.ts"),
+      logLevel: "error",
+      cacheDir: path.join(root, ".context/artifacts-e2e-vite"),
+      define: { "import.meta.env.VITE_BACKEND_PORT": JSON.stringify(String(port)) },
+      server: {
+        host: "127.0.0.1",
+        port: await freePort(),
+        strictPort: true,
+        hmr: false,
+        fs: { allow: [root] },
+      },
+    });
+    await vite.listen();
+    const base = vite.resolvedUrls.local[0];
+
+    browser = await chromium.launch({ headless: true });
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      colorScheme: "dark",
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(20_000);
+
+    await page.goto(`${base}s/local/w/${workspaceId}?session=${sessionId}`);
+
+    // 1. Trigger scripted agent turn that calls ListArtifactTemplates + PublishArtifact v1 & v2
+    const composer = page.locator("textarea").first();
+    await composer.waitFor();
+    await composer.fill("Build release metrics");
+    await composer.press("Enter");
+
+    // Wait for assistant prose after embed & artifact card button
+    await page.getByText("All 42 checks are now green.").waitFor();
+    const embedCard = page.locator('[data-no-thread-open="true"]').filter({
+      hasText: "Release Metrics",
+    });
+    await embedCard.waitFor();
+
+    // 2. Assert bubble breakout: artifact card is NOT inside `.bg-agent-bubble`, while prose is.
+    const breakout = await page.evaluate(() => {
+      const card = document.querySelector('[data-no-thread-open="true"]');
+      const bubbles = Array.from(document.querySelectorAll(".bg-agent-bubble")).map((el) =>
+        el.textContent?.trim()
+      );
+      return {
+        cardInsideBubble: Boolean(card?.closest(".bg-agent-bubble")),
+        bubbleTexts: bubbles,
+      };
+    });
+    assert.equal(breakout.cardInsideBubble, false, "Artifact card must pop outside chat bubble");
+    assert.ok(
+      breakout.bubbleTexts.some((t) => t?.includes("Here is the live release metrics widget:")),
+      `Expected leading prose bubble, got ${JSON.stringify(breakout.bubbleTexts)}`
+    );
+    assert.ok(
+      breakout.bubbleTexts.some((t) => t?.includes("All 42 checks are now green.")),
+      `Expected trailing prose bubble, got ${JSON.stringify(breakout.bubbleTexts)}`
+    );
+
+    // 3. Assert `import { artifact } from "deus"` loaded v2 data inside double-sandboxed ArtifactFrame
+    const cardInner = embedCard
+      .frameLocator('iframe[sandbox="allow-scripts"]')
+      .frameLocator("#deus-artifact");
+    await cardInner.locator("#heading").filter({ hasText: "Release Metrics v2" }).waitFor();
+    await cardInner.locator("#pass-val").filter({ hasText: "42 / 42" }).waitFor();
+
+    // 4. Open ArtifactViewerModal and test version switching v2 -> v1 -> v2
+    await embedCard.getByRole("button", { name: "Release Metrics" }).click();
+    const modal = page.getByRole("dialog");
+    await modal.waitFor();
+    const modalInner = modal
+      .frameLocator('iframe[sandbox="allow-scripts"]')
+      .frameLocator("#deus-artifact");
+    await modalInner.locator("#heading").filter({ hasText: "Release Metrics v2" }).waitFor();
+
+    await modal.getByRole("button", { name: /Latest \(v2\)/ }).click();
+    await page.getByRole("menuitem", { name: /^v1\b/ }).click();
+    await modalInner.locator("#heading").filter({ hasText: "Release Metrics v1" }).waitFor();
+    await modalInner.locator("#pass-val").filter({ hasText: "40 / 42" }).waitFor();
+
+    await modal.getByRole("button", { name: /^v1$/ }).click();
+    await page.getByRole("menuitem", { name: /v2 \(Latest\)/ }).click();
+    await modalInner.locator("#heading").filter({ hasText: "Release Metrics v2" }).waitFor();
+
+    // 5. Comment Mode: Shift+click two elements -> Comment (2) -> Attach to chat -> Composer chip -> Sent pill
+    await modal.getByRole("button", { name: /^Comment/ }).click();
+    const toolbar = modal.getByRole("toolbar", { name: "Add comments" });
+    await toolbar.waitFor();
+
+    // Wait for annotation snapshot elements to load by checking element rects inside the iframe
+    const passBox = await modalInner.locator("#metric-pass").boundingBox();
+    const latencyBox = await modalInner.locator("#metric-latency").boundingBox();
+    assert.ok(passBox && latencyBox, "Expected metric cards to have bounding boxes");
+
+    // Allow snapshot RPC to settle, then Shift+click both cards
+    await page.waitForTimeout(400);
+    await page.keyboard.down("Shift");
+    await page.mouse.click(passBox.x + passBox.width / 2, passBox.y + passBox.height / 2);
+    await page.mouse.click(
+      latencyBox.x + latencyBox.width / 2,
+      latencyBox.y + latencyBox.height / 2
+    );
+    await page.keyboard.up("Shift");
+
+    const commentTwoBtn = toolbar.getByRole("button", { name: "Comment (2)" });
+    await commentTwoBtn.waitFor();
+    await commentTwoBtn.click();
+
+    const draftInput = modal.getByPlaceholder(/Describe what to change/i);
+    await draftInput.waitFor();
+    await draftInput.fill("Tighten spacing and add p99");
+    await modal.getByRole("button", { name: "Attach to chat" }).click();
+
+    // Exit Comment Mode and close modal via Escape
+    await toolbar.getByRole("button", { name: "Done" }).click();
+    await page.keyboard.press("Escape");
+    await modal.waitFor({ state: "detached" });
+
+    // Composer shows structured #1 chip while textarea remains empty
+    assert.equal(await composer.inputValue(), "", "Composer textarea should stay clean");
+    await page.getByText("Tighten spacing and add p99").waitFor();
+
+    // Send follow-up and verify sent user bubble shows interactive pill (no raw <artifact-comment> XML)
+    await composer.focus();
+    await composer.press("Enter");
+    await page.getByText("Updated spacing and added p99 latency.").waitFor();
+    const rawXmlLeak = await page.getByText(/<artifact-comment/).count();
+    assert.equal(rawXmlLeak, 0, "Sent message must never leak raw <artifact-comment> XML");
+
+    // 6. Publish local static web share and verify standalone page + strict CSP headers
+    await embedCard.getByRole("button", { name: "Share artifact" }).click();
+    await page.getByRole("button", { name: /^Publish v2$/i }).click();
+    const shareUrlBtn = page.locator('button[title*="/s/"]');
+    await shareUrlBtn.waitFor();
+    const shareUrl = await shareUrlBtn.getAttribute("title");
+    assert.ok(shareUrl && /\/s\/[a-z0-9-]+/i.test(shareUrl), `Got shareUrl=${shareUrl}`);
+
+    const sharePage = await context.newPage();
+    const shareRes = await sharePage.goto(shareUrl);
+    assert.ok(shareRes && shareRes.ok(), `Share URL failed with status ${shareRes?.status()}`);
+    const shareCsp = shareRes.headers()["content-security-policy"] ?? "";
+    assert.match(shareCsp, /connect-src 'none'/);
+    assert.match(shareCsp, /sandbox allow-scripts/);
+    await sharePage.locator("#heading").filter({ hasText: "Release Metrics v2" }).waitFor();
+    await sharePage.close();
+
+    // 7. Settings -> Artifacts: verify all 8 built-ins + custom template CRUD + @-mention
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+,");
+    await page.getByRole("button", { name: "Artifacts", exact: true }).click();
+    for (const id of [
+      "diagram",
+      "sequence-diagram",
+      "performance",
+      "ui-prototype",
+      "dashboard",
+      "comparison",
+      "audit",
+      "slideshow",
+    ]) {
+      await page.getByText(`@${id}`, { exact: true }).waitFor();
+    }
+
+    await page.getByRole("button", { name: "New template" }).click();
+    const tplDialog = page.getByRole("dialog");
+    await tplDialog.locator("#tpl-id").fill("release-brief");
+    await tplDialog.locator("#tpl-desc").fill("Executive launch readiness summary.");
+    await tplDialog.getByRole("button", { name: "Create template" }).click();
+    await tplDialog.waitFor({ state: "detached" });
+    await page.getByText("@release-brief", { exact: true }).waitFor();
+
+    // Return to workspace and verify @release-brief appears in composer mention popover
+    await page.getByRole("button", { name: "Back to app" }).click();
+    await composer.waitFor();
+    await composer.fill("@release-br");
+    await page.getByText("Executive launch readiness summary.").waitFor();
+
+    passed = true;
+    console.log("Artifacts journey passed");
+  } finally {
+    await browser?.close().catch(() => {});
+    await vite?.close().catch(() => {});
+    child.kill("SIGTERM");
+    await once(child, "exit").catch(() => {});
+    await log.close().catch(() => {});
+    if (passed) {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    } else {
+      console.error("Artifacts E2E diagnostics preserved at:", dir);
+    }
+  }
+}

@@ -9,6 +9,7 @@
 
 import { isOp, type AnyOp } from "./op";
 import { isStream, type AnyStream } from "./stream";
+import * as artifacts from "./artifacts";
 import * as assistants from "./assistants";
 import * as automations from "./automations";
 import * as boards from "./boards";
@@ -27,6 +28,7 @@ import * as terminal from "./terminal";
 import * as workspaces from "./workspaces";
 
 export const api = {
+  ...artifacts,
   ...assistants,
   ...automations,
   ...boards,

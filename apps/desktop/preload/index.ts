@@ -49,6 +49,11 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   "browser_clear_session",
   "browser_clear_origin_data",
 
+  // Interactive artifacts — process-isolated `deus-artifact://` pages + region capture
+  "artifact_set_page",
+  "artifact_release_page",
+  "artifact_capture_region",
+
   // Native operations (called via generic invoke from platform layer)
   "native:pickFolder",
   "native:setZoom",

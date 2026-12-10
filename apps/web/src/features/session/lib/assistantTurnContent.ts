@@ -1,4 +1,5 @@
 import { sentText } from "@shared/agent-message";
+import { hasArtifactEmbeds } from "@shared/artifacts";
 import { toolCardName } from "@shared/mcp-servers";
 import type { Part, TextPart, ToolPart, UnknownPart } from "@shared/protocol-types";
 
@@ -17,6 +18,7 @@ function card(part: Part): "keep" | "card" | undefined {
     return "keep";
   if (name === "BrowserShow" && part.state.status === "completed") return "keep";
   if (name === "create_board" && part.state.status === "completed") return "keep";
+  if (name === "PublishArtifact") return "card";
   if (name === "recording_stop") return part.state.status === "completed" ? "keep" : "card";
   if (part.kind === "switch_mode" || QUESTION_AND_PLAN.has(name))
     return part.state.status === "pending" || part.state.status === "in_progress" ? "keep" : "card";
@@ -173,9 +175,11 @@ export function staysAtEnd(parts: Parts): Set<string> {
   let lastCard: Part | undefined;
   for (const part of parts) {
     if ("raw" in part) continue;
-    const kind = card(sentText(part) ?? part);
+    const effective = sentText(part) ?? part;
+    const kind = card(effective);
     if (kind) lastCard = part;
     if (kind === "keep" || isAsk(part)) stays.add(part.id);
+    if (effective.type === "text" && hasArtifactEmbeds(effective.text)) stays.add(part.id);
   }
   if (!words.length && lastCard) stays.add(lastCard.id);
   return stays;

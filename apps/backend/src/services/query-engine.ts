@@ -249,6 +249,8 @@ interface InvalidateContext {
   /** Only these sessions changed: narrows which subscriptions are re-sent, and how. */
   sessionIds?: string[];
   boardIds?: string[];
+  workspaceIds?: string[];
+  artifactIds?: string[];
 }
 
 /**
@@ -271,10 +273,26 @@ export function invalidate(resources: LiveName[], ctx?: InvalidateContext): void
     }
     for (const [subId, sub] of connSubs) {
       if (!resources.includes(sub.resource)) continue;
-      const { sessionId, boardId } = sub.params;
+      const { sessionId, boardId, workspaceId, artifactId } = sub.params;
       if (typeof boardId === "string" && ctx?.boardIds && !ctx.boardIds.includes(boardId)) {
         const input = registry().find(sub.resource)?.input;
         if (input instanceof z.ZodObject && "boardId" in input.shape) continue;
+      }
+      if (
+        typeof workspaceId === "string" &&
+        ctx?.workspaceIds &&
+        !ctx.workspaceIds.includes(workspaceId)
+      ) {
+        const input = registry().find(sub.resource)?.input;
+        if (input instanceof z.ZodObject && "workspaceId" in input.shape) continue;
+      }
+      if (
+        typeof artifactId === "string" &&
+        ctx?.artifactIds &&
+        !ctx.artifactIds.includes(artifactId)
+      ) {
+        const input = registry().find(sub.resource)?.input;
+        if (input instanceof z.ZodObject && "artifactId" in input.shape) continue;
       }
       if (
         typeof sessionId === "string" &&

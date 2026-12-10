@@ -15,6 +15,7 @@ import {
   Smartphone,
   Compass,
   FileText,
+  Layers,
 } from "lucide-react";
 import { match } from "ts-pattern";
 import { capabilities, type CapabilityName } from "@/platform/capabilities";
@@ -86,6 +87,12 @@ const TOOL_DEFINITIONS: Record<ContentTab, ToolDefinition> = {
     keywords: ["explorer", "tree", "code", "folder", "browse"],
     icon: FolderOpen,
   },
+  artifacts: {
+    label: "Artifacts",
+    description: "Interactive diagrams, mockups & pages",
+    keywords: ["html", "diagram", "preview", "mockup", "slides", "dashboard"],
+    icon: Layers,
+  },
   device: {
     label: "Device",
     description: "View and control an iOS or Android device",
@@ -119,6 +126,7 @@ export const TAB_KIND_ICONS: Record<WorkspaceTabKind, typeof GitBranch> = {
   browser: TOOL_DEFINITIONS.browser.icon,
   changes: TOOL_DEFINITIONS.changes.icon,
   files: TOOL_DEFINITIONS.files.icon,
+  artifacts: TOOL_DEFINITIONS.artifacts.icon,
   device: TOOL_DEFINITIONS.device.icon,
   config: TOOL_DEFINITIONS.config.icon,
 };
@@ -137,6 +145,7 @@ export function getWorkspaceTabTitle(tab: WorkspaceTab): string {
     .with(
       { kind: "changes" },
       { kind: "files" },
+      { kind: "artifacts" },
       { kind: "device" },
       { kind: "config" },
       ({ kind }) => TOOL_DEFINITIONS[kind].label

@@ -3,14 +3,11 @@ import { useQuery } from "@tanstack/react-query";
 import { Maximize2 } from "lucide-react";
 import { api } from "@shared/api";
 import { Skeleton } from "@/components/ui/skeleton";
-import { SandboxedHtmlFrame } from "@/features/file-browser/ui/SandboxedHtmlFrame";
+import { ArtifactFrame } from "@/features/artifacts";
 import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
 import { cn } from "@/shared/lib/utils";
 import { humanizeArtifactName, type BoardArtifact } from "./postFiles";
 import { BoardArtifactModal } from "./BoardArtifactModal";
-
-const VIRTUAL_PREVIEW_WIDTH = 960;
-const DEFAULT_STAGE_SIZE = { width: 440, height: 210 };
 
 export function BoardArtifacts({
   boardId,
@@ -27,7 +24,7 @@ export function BoardArtifacts({
 
   return (
     <>
-      <div className="mt-2.5 flex max-w-[440px] flex-col gap-2.5">
+      <div className="mt-2.5 flex max-w-[520px] flex-col gap-2.5">
         {artifacts.map((artifact) => (
           <BoardArtifactCard
             key={artifact.id}
@@ -60,7 +57,6 @@ function BoardArtifactCard({
   const noObserver = typeof IntersectionObserver === "undefined";
   const [hasEntered, setHasEntered] = useState(noObserver);
   const [inView, setInView] = useState(noObserver);
-  const [stageSize, setStageSize] = useState(DEFAULT_STAGE_SIZE);
 
   // Keep IntersectionObserver active so offscreen cards unmount their live iframe
   // while keeping the fetched HTML cached in TanStack Query once entered.
@@ -79,25 +75,6 @@ function BoardArtifactCard({
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    const measure = () => {
-      if (el.clientWidth > 0 && el.clientHeight > 0) {
-        setStageSize((prev) =>
-          prev.width === el.clientWidth && prev.height === el.clientHeight
-            ? prev
-            : { width: el.clientWidth, height: el.clientHeight }
-        );
-      }
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
   const { data, isLoading, error } = useQuery({
     queryKey: [api.boardAttachmentText.name, boardId, artifact.id],
     queryFn: () => runtime.call(api.boardAttachmentText, { boardId, attachmentId: artifact.id }),
@@ -106,8 +83,6 @@ function BoardArtifactCard({
   });
 
   const displayTitle = data?.title || humanizeArtifactName(artifact.name);
-  const scale = stageSize.width / VIRTUAL_PREVIEW_WIDTH;
-  const virtualHeight = Math.ceil(stageSize.height / scale);
 
   return (
     <div
@@ -120,7 +95,7 @@ function BoardArtifactCard({
       <div
         ref={stageRef}
         aria-hidden
-        className="bg-bg-base pointer-events-none relative h-[210px] w-full overflow-hidden select-none"
+        className="bg-background pointer-events-none relative aspect-[16/10] w-full overflow-hidden select-none"
       >
         {!hasEntered || isLoading ? (
           <Skeleton className="h-full w-full rounded-none" />
@@ -130,16 +105,16 @@ function BoardArtifactCard({
           </div>
         ) : inView ? (
           <>
-            <div
-              className="pointer-events-none absolute top-0 left-0 origin-top-left select-none"
-              style={{
-                width: `${VIRTUAL_PREVIEW_WIDTH}px`,
-                height: `${virtualHeight}px`,
-                transform: `scale(${scale})`,
-              }}
-            >
-              <SandboxedHtmlFrame html={data.content} title={displayTitle} thumbnail />
-            </div>
+            <ArtifactFrame
+              html={data.content}
+              title={displayTitle}
+              pageKey={`board-att-${artifact.id}`}
+              thumbnail
+              disableScripts
+              scaled
+              interactive={false}
+              className="h-full w-full"
+            />
             <div className="from-bg-surface/90 via-bg-surface/20 pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t to-transparent" />
           </>
         ) : null}

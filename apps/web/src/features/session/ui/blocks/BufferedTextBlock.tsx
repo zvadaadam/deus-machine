@@ -14,6 +14,7 @@ export function BufferedTextBlock({ text, isStreaming, bubble }: BufferedTextBlo
       block={useTextBuffer(text, isStreaming)}
       bubble={bubble}
       muted={isStreaming && !bubble}
+      streaming={isStreaming}
     />
   );
 }

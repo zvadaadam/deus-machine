@@ -14,6 +14,7 @@ import type {
 import type { AgentHarness } from "@shared/enums";
 import type { ThinkingLevel, PermissionMode } from "@shared/protocol";
 import { buildSystemPromptAppend } from "./system-prompt";
+import { getEnabledArtifactTemplateBriefSync } from "../artifacts/templates";
 import type { WorkspaceDevice, WorkspaceSetup } from "./workspace-context";
 
 /**
@@ -100,6 +101,39 @@ export interface DeusTurnOptions {
   botChat?: boolean;
 }
 
+/** Extract `@template-id` mentions matching enabled artifact templates and format concise authoring guidance. */
+function buildMentionedArtifactTemplatesNote(input: AgentInput): string {
+  const text =
+    typeof input === "string"
+      ? input
+      : input
+          .filter((part): part is { type: "text"; text: string } => part.type === "text")
+          .map((part) => part.text)
+          .join("\n");
+  if (!text.includes("@")) return "";
+
+  const seen = new Set<string>();
+  const matched: Array<{ id: string; version: number; description: string; instructions: string }> =
+    [];
+  for (const match of text.matchAll(/(?:^|[\s(])@([a-z0-9][a-z0-9-]{0,63})\b/gi)) {
+    const id = match[1]!.toLowerCase();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const brief = getEnabledArtifactTemplateBriefSync(id);
+    if (brief) matched.push(brief);
+  }
+  if (matched.length === 0) return "";
+
+  const sections = matched.map(
+    (tpl) =>
+      `## @${tpl.id} (v${tpl.version})\n` +
+      `Summary: ${tpl.description}\n` +
+      `Call \`GetArtifactTemplate(id: "${tpl.id}")\` to read its starter \`htmlPath\`, adapt it into \`.context/artifacts/<dir>/index.html\`, then call \`PublishArtifact(directory: "<dir>", template: "${tpl.id}", templateVersion: ${tpl.version})\` and embed the returned \`<artifact>\` tag in your reply.\n\n` +
+      `Template instructions:\n${tpl.instructions}`
+  );
+  return `\n# Mentioned Artifact Templates\nThe user explicitly referenced the following artifact template(s) with \`@\`. Follow them:\n\n${sections.join("\n\n")}`;
+}
+
 /** Assemble the wire params for one turn (ids are minted by the caller). */
 export function buildTurnStartParams(
   sessionId: string,
@@ -109,6 +143,7 @@ export function buildTurnStartParams(
   options: DeusTurnOptions
 ): TurnStartParams {
   const input = toEngineInput(prompt);
+  const templateMentionNote = buildMentionedArtifactTemplatesNote(input);
   // Deus runs with full access by default, like its cloud runtime.
   // Explicit modes (including the composer's plan mode) stay unchanged.
   const permissionMode = options.permissionMode ?? "bypass_permissions";
@@ -134,7 +169,9 @@ export function buildTurnStartParams(
             additionalDirectories: options.additionalDirectories,
           },
           agentHarness
-        ) + (options.toolInstructions ? "\n" + options.toolInstructions : ""),
+        ) +
+        templateMentionNote +
+        (options.toolInstructions ? "\n" + options.toolInstructions : ""),
       permissionMode,
       maxTurns: 1000,
       // The agent's questions reach the question card (the service answers

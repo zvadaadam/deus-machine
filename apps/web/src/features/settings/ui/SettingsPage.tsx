@@ -19,6 +19,7 @@ import {
   GitHubSection,
   BrowserSection,
   DevicesSection,
+  ArtifactsSettingsSection,
   AISection,
   CloudSection,
   EnvironmentSection,
@@ -41,8 +42,11 @@ export function SettingsPage() {
   const updateSettingsMutation = useUpdateSettings();
 
   const loading =
-    activeSection === "ai" || activeSection === "environment" || activeSection === "slack"
-      ? false // These cloud sections manage their own loading state.
+    activeSection === "ai" ||
+    activeSection === "environment" ||
+    activeSection === "slack" ||
+    activeSection === "artifacts"
+      ? false // These sections manage their own loading state.
       : isLoading;
   const saving = updateSettingsMutation.isPending;
 
@@ -89,6 +93,7 @@ export function SettingsPage() {
       .with("github", () => <GitHubSection />)
       .with("browser", () => <BrowserSection />)
       .with("devices", () => <DevicesSection />)
+      .with("artifacts", () => <ArtifactsSettingsSection />)
       .with("ai", () => (
         <AISection {...sectionProps} cloudOnly={cloudOnly} loadingDefaults={isLoading} />
       ))

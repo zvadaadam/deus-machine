@@ -38,14 +38,17 @@ vi.mock("@/components/ui/sheet", () => ({
     createElement("h2", props, children),
 }));
 
-vi.mock("@/features/file-browser/ui/SandboxedHtmlFrame", () => ({
-  SandboxedHtmlFrame: (props: Record<string, unknown>) =>
+vi.mock("@/features/artifacts", () => ({
+  ArtifactFrame: (props: Record<string, unknown>) =>
     createElement("iframe", {
       "data-mock-sandbox": "true",
       "data-thumbnail": props.thumbnail ? "true" : "false",
+      "data-scaled": props.scaled ? "true" : "false",
       sandbox: "allow-scripts",
       title: props.title,
     }),
+  useArtifactTheme: () => ({ colorScheme: "dark", variables: [] }),
+  downloadBakedArtifactHtml: vi.fn(),
 }));
 
 const sampleArtifact: BoardArtifact = {

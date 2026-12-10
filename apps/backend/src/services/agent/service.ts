@@ -63,6 +63,7 @@ import { openWith } from "../streams";
 import { agentDeviceFor } from "../device-hub";
 import { setupForTurn } from "../project-environment.service";
 import { handleAutomationToolRequest } from "../automations";
+import { handleArtifactToolRequest } from "../artifacts";
 import { getDatabase } from "../../lib/database";
 import {
   AgentServerDisconnectedError,
@@ -415,6 +416,10 @@ async function handleToolRequest(
   // SAME service the q:mutate arms use — one service, two callers.
   if (method === "automation/update") {
     return handleAutomationToolRequest(params);
+  }
+  // Interactive HTML artifacts: publish, templates CRUD — answered in the backend.
+  if (method === "artifact/rpc") {
+    return handleArtifactToolRequest(params);
   }
   // A simulator recording joins the workspace's agent-device session.
   if (method === "agentDevice") {

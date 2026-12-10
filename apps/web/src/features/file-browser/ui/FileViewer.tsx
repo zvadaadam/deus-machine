@@ -12,9 +12,9 @@ import { getErrorMessage } from "@shared/lib/errors";
 import { useTheme } from "@/app/providers";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { CLOUD_FILE_UNSHOWN } from "@/features/workspace/lib/reach";
+import { ArtifactFrame } from "@/features/artifacts";
 import { useFileContent } from "../api/useFileContent";
 import { PierreFileIcon } from "../lib/pierreIcons";
-import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
 import { useQuery } from "@tanstack/react-query";
 
 function isMarkdownFile(filePath: string): boolean {
@@ -325,10 +325,15 @@ export function FileViewer({
             <p className="text-sm">Empty file</p>
           </div>
         ) : showingHtmlPreview ? (
-          <SandboxedHtmlFrame
+          <ArtifactFrame
             html={content!}
             title={filename || "HTML preview"}
-            onEscape={onEscape ?? onClose}
+            pageKey={`file-preview-${filename || "html"}`}
+            offlineOnly
+            interactive
+            onShortcutKey={(payload) => {
+              if (payload.key === "Escape") (onEscape ?? onClose)?.();
+            }}
           />
         ) : isMarkdown && !showRawMarkdown ? (
           <div

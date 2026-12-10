@@ -10,7 +10,14 @@ import { match } from "ts-pattern";
 import { deriveTitleFromUrl, isBlankUrl } from "@/features/browser/types";
 
 /** Tool tabs available in the workspace pane (kept aligned with legacy ContentTab). */
-export type ContentTab = "changes" | "files" | "config" | "terminal" | "browser" | "device";
+export type ContentTab =
+  | "changes"
+  | "files"
+  | "artifacts"
+  | "config"
+  | "terminal"
+  | "browser"
+  | "device";
 
 /** All tab kinds supported by the right-side browser-style tab bar. */
 export type WorkspaceTabKind = "new-tab" | ContentTab | "file";
@@ -19,6 +26,7 @@ export type WorkspaceTab =
   | { id: string; kind: "new-tab" }
   | { id: string; kind: "changes" }
   | { id: string; kind: "files" }
+  | { id: string; kind: "artifacts" }
   | { id: string; kind: "file"; path: string }
   | { id: string; kind: "terminal"; title: string }
   | {
@@ -107,6 +115,7 @@ export function createToolTab(
   return match(kind)
     .with("changes", () => ({ id: createTabId("changes"), kind: "changes" as const }))
     .with("files", () => ({ id: createTabId("files"), kind: "files" as const }))
+    .with("artifacts", () => ({ id: createTabId("artifacts"), kind: "artifacts" as const }))
     .with("config", () => ({ id: createTabId("config"), kind: "config" as const }))
     .with("device", () => ({ id: createTabId("device"), kind: "device" as const }))
     .with("terminal", () => createTerminalTab(options?.terminalTitle ?? "Terminal 1"))

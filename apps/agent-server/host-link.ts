@@ -13,6 +13,8 @@ import type {
   GetTerminalOutputResponse,
   AutomationUpdateRequest,
   AutomationUpdateResponse,
+  ArtifactRpcRequest,
+  ArtifactRpcResponse,
 } from "./rpc-schemas";
 
 /** A session's title, from Claude's own summary. */
@@ -110,5 +112,8 @@ export const HostRpc = {
     // Cloud round-trips: a create may lazily provision the repo's platform
     // environment before the automation itself — give it real headroom.
     return requestHost("automation/update", r, AUTOMATION_TIMEOUT_MS);
+  },
+  requestArtifact(r: ArtifactRpcRequest): Promise<ArtifactRpcResponse> {
+    return requestHost("artifact/rpc", r, DATA_QUERY_TIMEOUT_MS);
   },
 };
