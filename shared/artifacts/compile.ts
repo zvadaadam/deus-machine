@@ -19,7 +19,6 @@ import {
 export interface CompileArtifactInput {
   directory: string;
   html: string;
-  titleOverride?: string;
   dataJson?: string | null;
   themeCss?: string | null;
   tokensCss?: string | null;
@@ -71,6 +70,8 @@ function collectWarnings({
   let warnedPostMessage = false;
   let warnedNetwork = false;
   let warnedScriptOrigin = false;
+  let warnedStorage = false;
+  let warnedDialogs = false;
   for (const match of html.matchAll(SCRIPT_BODY_PATTERN)) {
     const attrs = match[1] ?? "";
     const body = match[2] ?? "";
@@ -105,6 +106,31 @@ function collectWarnings({
         "The page makes network requests (`fetch`/`XHR`/`WebSocket`), which are blocked by `connect-src 'none'`. Put data in `data.json` and read it with `import { artifact } from \"deus\"`."
       );
     }
+
+    if (
+      !warnedStorage &&
+      /\b(?:localStorage|sessionStorage|indexedDB)\b|\bdocument\.cookie\b/.test(body)
+    ) {
+      warnedStorage = true;
+      warnings.push(
+        "The page uses browser storage (`localStorage`, `sessionStorage`, `indexedDB` or cookies), which throws in the sandbox. Keep state in memory."
+      );
+    }
+
+    if (!warnedDialogs && /(?<![\w$.])(?:window\.)?(?:alert|confirm|prompt)\s*\(/.test(body)) {
+      warnedDialogs = true;
+      warnings.push(
+        "The page calls `alert`, `confirm` or `prompt`, which do nothing in the sandbox. Show the message in the page."
+      );
+    }
+  }
+
+  // The sandbox blocks submitting a form before its `submit` event fires, so a
+  // form's handler (React's `onSubmit` too) never runs.
+  if (/<form\b/i.test(html) || /\bcreateElement\(\s*["']form["']/.test(html)) {
+    warnings.push(
+      "The page has a `<form>`. The sandbox blocks submitting it and its `submit` event never fires. Handle a button's `click` (and Enter in the input) instead."
+    );
   }
 
   // 3. Warn on external http(s) <img src> (blocked by img-src data: blob:)
@@ -143,7 +169,7 @@ function collectWarnings({
  * `theme.css`, `tokens.css`) into a self-contained HTML snapshot + static warnings.
  */
 export function compileArtifactSource(input: CompileArtifactInput): CompiledArtifact {
-  const { directory, html: rawHtml, titleOverride, dataJson, themeCss, tokensCss } = input;
+  const { directory, html: rawHtml, dataJson, themeCss, tokensCss } = input;
 
   if (!rawHtml || rawHtml.trim().length === 0) {
     throw new Error(`index.html in .context/artifacts/${directory}/ is empty.`);
@@ -176,7 +202,7 @@ export function compileArtifactSource(input: CompileArtifactInput): CompiledArti
 
   const warnings = collectWarnings({ html: rawHtml, tokensCss });
   const embedAspect = readArtifactEmbedAspect(rawHtml);
-  const title = titleOverride?.trim() || extractArtifactTitle(rawHtml, directory);
+  const title = extractArtifactTitle(rawHtml, directory);
 
   let compiled = rawHtml.replace(/^\uFEFF/, "");
 

@@ -75,7 +75,7 @@ function sources(domains: readonly string[], prefix?: string): string {
   return parts.length === 0 ? "'none'" : parts.join(" ");
 }
 
-/** HTTP header CSP (includes `sandbox allow-scripts`, used on `deus-artifact://` and external share). */
+/** HTTP header CSP (includes `sandbox allow-scripts`, used on `deus-artifact://`). */
 export function artifactContentSecurityPolicy(
   policy: ArtifactSandboxPolicy = ARTIFACT_SANDBOX_POLICY,
   options?: { forMetaTag?: boolean }

@@ -101,14 +101,7 @@ export function PublishArtifactToolRenderer(props: ToolRendererProps) {
 export function ArtifactTemplateToolRenderer(props: ToolRendererProps) {
   const { toolResult, toolUse } = props;
   const { name, input } = toolUse;
-  const target =
-    typeof input?.id === "string"
-      ? input.id
-      : typeof input?.name === "string"
-        ? input.name
-        : Array.isArray(input?.ids)
-          ? (input.ids as unknown[]).join(", ")
-          : "";
+  const target = typeof input?.id === "string" ? input.id : "";
 
   if (toolResult?.is_error) {
     return <DefaultToolRenderer {...props} />;

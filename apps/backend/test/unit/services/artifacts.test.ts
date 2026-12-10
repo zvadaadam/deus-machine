@@ -35,7 +35,6 @@ import {
   deleteWorkspaceArtifact,
   duplicateArtifactTemplate,
   getArtifactDetail,
-  getArtifactShare,
   getArtifactTemplateDetail,
   handleArtifactToolRequest,
   listArtifactComments,
@@ -43,16 +42,12 @@ import {
   listWorkspaceArtifacts,
   publishWorkspaceArtifact,
   readArtifactVersionHtml,
-  readLocalSharedArtifactHtml,
   removeArtifactComment,
   resetArtifactTemplateToBuiltin,
   restoreArtifactTemplateVersion,
   saveArtifactCommentsForVersion,
   saveArtifactTemplate,
-  setArtifactShareLocalPort,
   setArtifactTemplateEnabled,
-  shareArtifactVersion,
-  unpublishArtifactShare,
 } from "../../../src/services/artifacts";
 
 let tmpRoot: string;
@@ -180,39 +175,11 @@ describe("backend artifacts store, comments, local share, templates & agent RPC"
     const afterDelete = await removeArtifactComment(v1.id, commentId);
     expect(afterDelete).toHaveLength(0);
 
-    // Local static web sharing fallback (no DEUS_ARTIFACT_SHARE_URL configured)
-    setArtifactShareLocalPort(4123);
-    const share = await shareArtifactVersion({
-      artifactId: v1.id,
-      version: 2,
-      title: "Auth Architecture v2",
-      html: html2.html,
-    });
-    expect(share.shareUrl).toMatch(/^http:\/\/127\.0\.0\.1:4123\/s\/arch-flow-[0-9a-f]{10}$/);
-    expect(share.latestPublishedVersion).toBe(2);
-
-    const served = await readLocalSharedArtifactHtml(share.shareId);
-    expect(served?.version).toBe(2);
-    expect(served?.html).toContain('"nodes":8');
-
-    await unpublishArtifactShare(v1.id);
-    expect(await readLocalSharedArtifactHtml(share.shareId)).toBeNull();
-
-    // Re-share and verify deleteWorkspaceArtifact cleans up active share files + rows too
-    const reShared = await shareArtifactVersion({
-      artifactId: v1.id,
-      version: 2,
-      title: "Auth Architecture v2",
-      html: html2.html,
-    });
-    expect(await readLocalSharedArtifactHtml(reShared.shareId)).not.toBeNull();
-
-    // Delete artifact removes DB rows, active shares, snapshots, and workspace mirror directory
+    // Delete artifact removes DB rows, snapshots, and workspace mirror directory
     const del = await deleteWorkspaceArtifact(v1.id);
     expect(del.deleted).toBe(true);
     expect(getArtifactDetail(v1.id)).toBeNull();
     expect(listWorkspaceArtifacts(WS_ID)).toHaveLength(0);
-    expect(await readLocalSharedArtifactHtml(reShared.shareId)).toBeNull();
   });
 
   it("manages built-in and custom artifact templates with versioning, restore, reset & agent RPC", async () => {
@@ -278,17 +245,30 @@ describe("backend artifacts store, comments, local share, templates & agent RPC"
     const rpcGet = (await handleArtifactToolRequest({
       sessionId: SESSION_ID,
       mode: "get_template",
-      ids: ["dashboard", "does-not-exist"],
-    })) as { templates: Array<{ id: string; htmlPath: string }>; missingIds: string[] };
-    expect(rpcGet.templates).toHaveLength(1);
-    expect(fs.existsSync(rpcGet.templates[0]!.htmlPath)).toBe(true);
-    expect(rpcGet.missingIds).toEqual(["does-not-exist"]);
+      id: "dashboard",
+    })) as { id: string; htmlPath: string };
+    expect(rpcGet.id).toBe("dashboard");
+    expect(fs.existsSync(rpcGet.htmlPath)).toBe(true);
+    await expect(
+      handleArtifactToolRequest({ sessionId: SESSION_ID, mode: "get_template", id: "nope" })
+    ).rejects.toThrow(/not found/i);
+
+    // A new template needs its example page: no blank page is made up for it
+    await expect(
+      handleArtifactToolRequest({
+        sessionId: SESSION_ID,
+        mode: "save_template",
+        id: "no-page",
+        description: "Has no page",
+        instructions: "None",
+      })
+    ).rejects.toThrow(/htmlPath or html/);
 
     // Agent RPC create -> update (including htmlPath & path traversal guard) -> get -> delete custom template lifecycle
     const rpcCreate = (await handleArtifactToolRequest({
       sessionId: SESSION_ID,
       mode: "save_template",
-      name: "release-notes",
+      id: "release-notes",
       description: "Weekly release notes card",
       instructions: "# Release Notes\nList shipped items concisely.",
       html: "<!doctype html><html><head><title>Release Notes</title></head><body><h1>v1</h1></body></html>",
@@ -304,7 +284,7 @@ describe("backend artifacts store, comments, local share, templates & agent RPC"
     const rpcUpdate = (await handleArtifactToolRequest({
       sessionId: SESSION_ID,
       mode: "save_template",
-      name: "release-notes",
+      id: "release-notes",
       description: "Weekly release notes card (updated)",
       instructions: "# Release Notes\nInclude breaking changes first.",
       htmlPath: ".context/artifacts/template-src/index.html",
@@ -318,7 +298,7 @@ describe("backend artifacts store, comments, local share, templates & agent RPC"
       handleArtifactToolRequest({
         sessionId: SESSION_ID,
         mode: "save_template",
-        name: "release-notes",
+        id: "release-notes",
         htmlPath: outsideFile,
       })
     ).rejects.toThrow(/inside the workspace/i);
@@ -326,40 +306,37 @@ describe("backend artifacts store, comments, local share, templates & agent RPC"
     const rpcGetCustom = (await handleArtifactToolRequest({
       sessionId: SESSION_ID,
       mode: "get_template",
-      ids: ["release-notes"],
-    })) as { templates: Array<{ id: string; version: number; htmlPath: string }> };
-    expect(rpcGetCustom.templates).toHaveLength(1);
-    expect(rpcGetCustom.templates[0]!.version).toBe(2);
-    expect(fs.readFileSync(rpcGetCustom.templates[0]!.htmlPath, "utf8")).toContain(
-      "Release Notes v2"
-    );
+      id: "release-notes",
+    })) as { id: string; version: number; htmlPath: string };
+    expect(rpcGetCustom.version).toBe(2);
+    expect(fs.readFileSync(rpcGetCustom.htmlPath, "utf8")).toContain("Release Notes v2");
 
     const rpcDelete = (await handleArtifactToolRequest({
       sessionId: SESSION_ID,
       mode: "delete_template",
-      name: "release-notes",
-    })) as { deleted: boolean; name: string };
-    expect(rpcDelete).toEqual({ deleted: true, name: "release-notes" });
+      id: "release-notes",
+    })) as { deleted: boolean; id: string };
+    expect(rpcDelete).toEqual({ deleted: true, id: "release-notes" });
 
-    const rpcAfterDelete = (await handleArtifactToolRequest({
-      sessionId: SESSION_ID,
-      mode: "get_template",
-      ids: ["release-notes"],
-    })) as { templates: unknown[]; missingIds: string[] };
-    expect(rpcAfterDelete.templates).toHaveLength(0);
-    expect(rpcAfterDelete.missingIds).toEqual(["release-notes"]);
+    await expect(
+      handleArtifactToolRequest({
+        sessionId: SESSION_ID,
+        mode: "get_template",
+        id: "release-notes",
+      })
+    ).rejects.toThrow(/not found/i);
 
     // Built-in templates cannot be deleted via agent RPC
     await expect(
       handleArtifactToolRequest({
         sessionId: SESSION_ID,
         mode: "delete_template",
-        name: "diagram",
+        id: "diagram",
       })
     ).rejects.toThrow(/built-in/i);
   });
 
-  it("keeps built-in template folders & bundled skill in sync with manifest.generated.ts and free of lint warnings", () => {
+  it("keeps built-in template folders & the artifacts guide in sync with manifest.generated.ts and free of lint warnings", () => {
     const templatesRoot = path.resolve(
       __dirname,
       "../../../src/services/artifacts/builtin-templates"
@@ -369,21 +346,16 @@ describe("backend artifacts store, comments, local share, templates & agent RPC"
 
     const skillFromDisk = readBuiltinArtifactSkillFromDisk(templatesRoot);
     expect(BUILTIN_ARTIFACT_SKILL_MD).toBe(skillFromDisk);
-    const repoSkill = fs
-      .readFileSync(
-        path.resolve(__dirname, "../../../../../.agents/skills/deus-artifacts/SKILL.md"),
-        "utf8"
-      )
-      .trimEnd();
-    expect(BUILTIN_ARTIFACT_SKILL_MD).toBe(repoSkill);
 
     // System prompt for an arbitrary external user repo materializes and references the real absolute SKILL.md path
     const prompt = buildSystemPromptAppend(false, "/tmp/unrelated-user-project");
     const expectedSkillPath = path.join(mocks.dbFile + ".artifact-templates", "SKILL.md");
     expect(fs.existsSync(expectedSkillPath)).toBe(true);
     expect(prompt).toContain(expectedSkillPath);
-    expect(prompt).not.toContain("--surface");
-    expect(prompt).toContain("--card");
+    const guide = fs.readFileSync(expectedSkillPath, "utf8");
+    expect(guide).toContain("const { data } = await artifact.data();");
+    expect(guide).toContain("--card");
+    expect(guide).not.toContain("--surface");
 
     const ids = BUILTIN_ARTIFACT_TEMPLATES.map((t) => t.id);
     expect(ids).toEqual(
@@ -405,12 +377,12 @@ describe("backend artifacts store, comments, local share, templates & agent RPC"
     }
   });
 
-  it("serializes concurrent first-publish requests and preserves retry state if remote revocation fails", async () => {
-    writeWorkspaceArtifact("concurrent-share", { indexHtml: "<!doctype html><h1>v1</h1>" });
+  it("serializes concurrent first publishes and numbers comments atomically", async () => {
+    writeWorkspaceArtifact("concurrent", { indexHtml: "<!doctype html><h1>v1</h1>" });
     // Two simultaneous PublishArtifact calls on the same folder serialize cleanly without corrupting snapshots
     const [pub, pubDup] = await Promise.all([
-      publishWorkspaceArtifact({ workspaceId: WS_ID, directory: "concurrent-share" }),
-      publishWorkspaceArtifact({ workspaceId: WS_ID, directory: "concurrent-share" }),
+      publishWorkspaceArtifact({ workspaceId: WS_ID, directory: "concurrent" }),
+      publishWorkspaceArtifact({ workspaceId: WS_ID, directory: "concurrent" }),
     ]);
     expect(pub.id).toBe(pubDup.id);
     expect(pub.version).toBe(1);
@@ -420,119 +392,24 @@ describe("backend artifacts store, comments, local share, templates & agent RPC"
     const readBack = await readArtifactVersionHtml(pub.id, 1);
     expect(readBack.html).toContain("<h1>v1</h1>");
 
-    const prevUrl = process.env.DEUS_ARTIFACT_SHARE_URL;
-    const prevToken = process.env.DEUS_ARTIFACT_SHARE_TOKEN;
-    const origFetch = globalThis.fetch;
-    process.env.DEUS_ARTIFACT_SHARE_URL = "https://artifacts.test.invalid";
-    process.env.DEUS_ARTIFACT_SHARE_TOKEN = "test-upload-token";
-
-    const putShareIds: string[] = [];
-    let deleteStatus = 500;
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (init?.method === "PUT") {
-        // Yield slightly so concurrent callers overlap if unlocked
-        await new Promise((r) => setTimeout(r, 15));
-        const match = /\/api\/shares\/([^/]+)\/v\/(\d+)/.exec(url);
-        const sid = match?.[1] ?? "unknown";
-        putShareIds.push(sid);
-        return new Response(
-          JSON.stringify({
-            shareId: sid,
-            url: `https://artifacts.test.invalid/${sid}`,
-            versions: [Number(match?.[2] ?? 1)],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        );
-      }
-      if (init?.method === "DELETE") {
-        return new Response(deleteStatus === 200 ? '{"deleted":true}' : "upstream error", {
-          status: deleteStatus,
-        });
-      }
-      return new Response("not found", { status: 404 });
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-
-    try {
-      const [first, second] = await Promise.all([
-        shareArtifactVersion({
-          artifactId: pub.id,
-          version: 1,
-          title: "Concurrent Share",
-          html: "<!doctype html><h1>v1</h1>",
-        }),
-        shareArtifactVersion({
-          artifactId: pub.id,
-          version: 1,
-          title: "Concurrent Share",
-          html: "<!doctype html><h1>v1</h1>",
-        }),
-      ]);
-
-      // Serialized execution ensures only one shareId is minted and reused, and
-      // the second call for an already-published version short-circuits with zero extra PUTs
-      expect(first.shareId).toBe(second.shareId);
-      expect(putShareIds).toHaveLength(1);
-      expect(new Set(putShareIds).size).toBe(1);
-
-      // Server-side canonical bake when `html` is omitted (e.g. mobile client)
-      writeWorkspaceArtifact("concurrent-share", { indexHtml: "<!doctype html><h1>v2</h1>" });
-      const pub2 = await publishWorkspaceArtifact({
-        workspaceId: WS_ID,
-        directory: "concurrent-share",
-      });
-      expect(pub2.version).toBe(2);
-      const sharedV2 = await shareArtifactVersion({
+    // Atomic addArtifactComment assigns sequential numbers without replacing existing comments
+    const [added1, added2] = await Promise.all([
+      addArtifactComment({
         artifactId: pub.id,
-        version: 2,
-        title: "Concurrent Share v2",
-        colorScheme: "light",
-      });
-      expect(sharedV2.shareId).toBe(first.shareId);
-      expect(sharedV2.latestPublishedVersion).toBe(2);
-      const putCalls = fetchMock.mock.calls.filter(([, init]) => init?.method === "PUT");
-      const lastPutCall = putCalls[putCalls.length - 1];
-      const putPayload = JSON.parse(String(lastPutCall?.[1]?.body ?? "{}")) as { html?: string };
-      expect(putPayload.html).toContain('data-theme="light"');
-      expect(putPayload.html).toContain('"deus":"data:text/javascript;charset=utf-8,');
-
-      // Atomic addArtifactComment assigns sequential numbers without replacing existing comments
-      const added1 = await addArtifactComment({
-        artifactId: pub.id,
-        version: 2,
+        version: 1,
         comment: "First mobile comment",
         mark: { kind: "element", selectors: ["h1"] },
-      });
-      const added2 = await addArtifactComment({
+      }),
+      addArtifactComment({
         artifactId: pub.id,
-        version: 2,
+        version: 1,
         comment: "Second desktop comment",
         mark: { kind: "element", selectors: ["body"] },
-      });
-      expect(added1.comment.number).toBe(1);
-      expect(added2.comment.number).toBe(2);
-      expect(added2.comments.filter((c) => c.version === 2)).toHaveLength(2);
+      }),
+    ]);
+    expect([added1.comment.number, added2.comment.number].sort()).toEqual([1, 2]);
+    expect(listArtifactComments(pub.id).filter((c) => c.version === 1)).toHaveLength(2);
 
-      // Failed remote DELETE keeps the share record & delete token intact so revocation is retryable
-      await expect(unpublishArtifactShare(pub.id)).rejects.toThrow(/Could not revoke/i);
-      expect(getArtifactShare(pub.id)?.shareId).toBe(first.shareId);
-
-      // Deleting the artifact also stops instead of stranding the live remote share
-      await expect(deleteWorkspaceArtifact(pub.id)).rejects.toThrow(/Could not revoke/i);
-      expect(getArtifactShare(pub.id)?.shareId).toBe(first.shareId);
-
-      // Once the remote service recovers, retry succeeds and deletes cleanly
-      deleteStatus = 200;
-      const deleted = await deleteWorkspaceArtifact(pub.id);
-      expect(deleted).toEqual({ deleted: true });
-      expect(getArtifactShare(pub.id)).toBeNull();
-    } finally {
-      globalThis.fetch = origFetch;
-      if (prevUrl === undefined) delete process.env.DEUS_ARTIFACT_SHARE_URL;
-      else process.env.DEUS_ARTIFACT_SHARE_URL = prevUrl;
-      if (prevToken === undefined) delete process.env.DEUS_ARTIFACT_SHARE_TOKEN;
-      else process.env.DEUS_ARTIFACT_SHARE_TOKEN = prevToken;
-    }
+    expect(await deleteWorkspaceArtifact(pub.id)).toEqual({ deleted: true });
   });
 });

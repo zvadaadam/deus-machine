@@ -131,10 +131,7 @@ function safeFileSlug(title: string): string {
   return cleaned || "artifact";
 }
 
-/**
- * Bakes a 100% standalone, offline-friendly HTML file (zero desktop/annotation
- * scripts) using the exact same pipeline as External Static Web Share.
- */
+/** Downloads the page as one standalone HTML file: the theme baked in, none of Deus's scripts. */
 export function downloadBakedArtifactHtml(input: {
   title: string;
   version?: number;

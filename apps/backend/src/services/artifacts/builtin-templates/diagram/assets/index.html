@@ -236,8 +236,8 @@ flowchart LR
   client[Web / Desktop UI] -->|WS q:mutate| api[Backend API]
   api -->|compile + lint| store[(SQLite + Blobs)]
   api -->|broadcast| sub[Live Subscribers]
-  api -.->|optional publish| edge[Static Share Worker]
-  class store,edge new
+  api -.->|download| file[Standalone HTML]
+  class store,file new
 </pre
         >
       </div>

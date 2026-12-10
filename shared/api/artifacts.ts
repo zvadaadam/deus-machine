@@ -5,7 +5,6 @@ import {
   artifactCommentSchema,
   type ArtifactComment,
   type ArtifactDetail,
-  type ArtifactShareRecord,
   type ArtifactSummary,
   type ArtifactTemplateDetail,
   type ArtifactTemplateSummary,
@@ -67,29 +66,6 @@ export const deleteArtifactComment = write({
   name: "deleteArtifactComment",
   input: artifactScope.extend({ commentId: z.string().uuid() }),
   output: out<ArtifactComment[]>(),
-});
-
-export const artifactShare = live({
-  name: "artifactShare",
-  input: artifactScope,
-  output: out<ArtifactShareRecord | null>(),
-});
-
-export const shareArtifactVersion = write({
-  name: "shareArtifactVersion",
-  input: artifactScope.extend({
-    version: versionNumber,
-    title: z.string().min(1).max(160),
-    html: z.string().min(1).optional(),
-    colorScheme: z.enum(["dark", "light"]).optional(),
-  }),
-  output: out<ArtifactShareRecord>(),
-});
-
-export const unpublishArtifactShare = write({
-  name: "unpublishArtifactShare",
-  input: artifactScope,
-  output: out<{ unpublished: boolean }>(),
 });
 
 export const deleteArtifact = write({

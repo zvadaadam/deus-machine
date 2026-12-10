@@ -10,7 +10,6 @@ export const artifactQueryKeys = {
   versionHtml: (artifactId: string, version?: number) =>
     ["artifacts", "version-html", artifactId, version ?? "latest"] as const,
   comments: (artifactId: string) => ["artifacts", "comments", artifactId] as const,
-  share: (artifactId: string) => ["artifacts", "share", artifactId] as const,
   templates: ["artifacts", "templates"] as const,
   templateDetail: (id: string, version?: number) =>
     ["artifacts", "template-detail", id, version ?? "latest"] as const,
@@ -79,21 +78,6 @@ export function useArtifactComments(
   });
 }
 
-export function useArtifactShare(artifactId: string | null | undefined) {
-  const enabled = Boolean(artifactId);
-  const params = artifactId ? { artifactId } : undefined;
-  const queryKey = artifactId
-    ? artifactQueryKeys.share(artifactId)
-    : ["artifacts", "share", "none"];
-  useQuerySubscription(api.artifactShare, { queryKey, params, enabled });
-  return useQuery({
-    queryKey,
-    enabled,
-    queryFn: () => call(api.artifactShare, { artifactId: artifactId! }),
-    staleTime: Infinity,
-  });
-}
-
 export function useArtifactTemplates(enabledOnly = false, enabled = true) {
   useQuerySubscription(api.artifactTemplates, {
     queryKey: artifactQueryKeys.templates,
@@ -155,28 +139,6 @@ export function useDeleteArtifactComment() {
   });
 }
 
-export function useShareArtifactVersion() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (input: InputOf<typeof api.shareArtifactVersion>) =>
-      call(api.shareArtifactVersion, input),
-    onSuccess: (share, vars) => {
-      qc.setQueryData(artifactQueryKeys.share(vars.artifactId), share);
-    },
-  });
-}
-
-export function useUnpublishArtifactShare() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (input: InputOf<typeof api.unpublishArtifactShare>) =>
-      call(api.unpublishArtifactShare, input),
-    onSuccess: (_data, vars) => {
-      qc.setQueryData(artifactQueryKeys.share(vars.artifactId), null);
-    },
-  });
-}
-
 export function useDeleteArtifact() {
   const qc = useQueryClient();
   return useMutation({
@@ -184,7 +146,6 @@ export function useDeleteArtifact() {
     onSuccess: (_data, vars) => {
       void qc.invalidateQueries({ queryKey: ["artifacts", "workspace"] });
       qc.removeQueries({ queryKey: artifactQueryKeys.detail(vars.artifactId) });
-      qc.removeQueries({ queryKey: artifactQueryKeys.share(vars.artifactId) });
     },
   });
 }

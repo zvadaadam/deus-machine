@@ -10,7 +10,6 @@ export const groups = {
     "bun run knip",
     "bun run format:check",
     "bun run typecheck:all",
-    "bun run test:artifact-share",
     "bun run test:relay",
     "bun run test:screen-studio",
     "VITE_CLOUD_DIRECT=1 bun run build:web",

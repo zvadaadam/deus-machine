@@ -27,15 +27,14 @@ import {
   useAddArtifactComment,
   useArtifactComments,
   useArtifactDetail,
-  useArtifactShare,
   useArtifactVersionHtml,
   useDeleteArtifact,
   useDeleteArtifactComment,
   useSaveArtifactComments,
 } from "../api/artifacts.queries";
 import { downloadBakedArtifactHtml, useArtifactTheme } from "../lib/themeSnapshot";
+import { ArtifactErrorsButton } from "./ArtifactErrorsButton";
 import { ArtifactFrame } from "./ArtifactFrame";
-import { ArtifactSharePopover } from "./ArtifactSharePopover";
 import { ArtifactAnnotationOverlay } from "./ArtifactAnnotationOverlay";
 
 export interface ArtifactViewerModalProps {
@@ -141,9 +140,9 @@ function ArtifactViewerModalBody({
   const [selectedVersion, setSelectedVersion] = useState<number | undefined>(initialVersion);
   const [commentMode, setCommentMode] = useState(initialCommentMode);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [pageErrors, setPageErrors] = useState<string[]>([]);
 
   const { data: detail } = useArtifactDetail(artifactId);
-  const { data: share } = useArtifactShare(artifactId);
   const effectiveVersion = selectedVersion ?? detail?.latestVersion ?? initialVersion ?? 1;
   const { data: versionData, isLoading } = useArtifactVersionHtml(artifactId, effectiveVersion);
   const { data: comments = [] } = useArtifactComments(artifactId, effectiveVersion);
@@ -159,28 +158,11 @@ function ArtifactViewerModalBody({
   const title = versionData?.title ?? detail?.title ?? "Artifact";
   const versions = detail?.versions ?? [];
 
-  const shareUrl = share?.shareUrl;
-
-  const copyShareUrlIfPublished = useCallback(() => {
-    if (!shareUrl) return false;
-    void navigator.clipboard
-      ?.writeText(shareUrl)
-      .then(() => toast.success("Link copied to clipboard"))
-      .catch(() => {});
-    return true;
-  }, [shareUrl]);
-
   const handleShortcutKey = useCallback(
     (payload: { key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) => {
       if (payload.key === "Escape") {
         if (commentMode) setCommentMode(false);
         else onClose();
-      } else if (
-        (payload.key === "c" || payload.key === "C") &&
-        payload.shiftKey &&
-        (payload.metaKey || payload.ctrlKey)
-      ) {
-        copyShareUrlIfPublished();
       } else if (
         (payload.key === "c" || payload.key === "C") &&
         !payload.metaKey &&
@@ -189,7 +171,7 @@ function ArtifactViewerModalBody({
         setCommentMode((prev) => !prev);
       }
     },
-    [commentMode, copyShareUrlIfPublished, onClose]
+    [commentMode, onClose]
   );
 
   useEffect(() => {
@@ -199,15 +181,6 @@ function ArtifactViewerModalBody({
         target &&
         (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable)
       ) {
-        return;
-      }
-      if (
-        (event.key === "c" || event.key === "C") &&
-        event.shiftKey &&
-        (event.metaKey || event.ctrlKey) &&
-        copyShareUrlIfPublished()
-      ) {
-        event.preventDefault();
         return;
       }
       if (
@@ -222,7 +195,7 @@ function ArtifactViewerModalBody({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [copyShareUrlIfPublished]);
+  }, []);
 
   const versionHtml = versionData?.html;
   const handleDownload = useCallback(() => {
@@ -284,6 +257,13 @@ function ArtifactViewerModalBody({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          <ArtifactErrorsButton
+            errors={pageErrors}
+            workspaceId={detail?.workspaceId}
+            title={title}
+            directory={detail?.directory}
+            version={effectiveVersion}
+          />
           <Button
             variant={commentMode ? "default" : "ghost"}
             size="xs"
@@ -321,15 +301,6 @@ function ArtifactViewerModalBody({
           >
             <Download className="h-3.5 w-3.5" />
           </Button>
-
-          <ArtifactSharePopover
-            artifactId={artifactId}
-            version={effectiveVersion}
-            title={title}
-            html={versionData?.html}
-            theme={theme}
-            compact={mobile}
-          />
 
           {!confirmDelete ? (
             <Button
@@ -418,6 +389,7 @@ function ArtifactViewerModalBody({
               autoFocusFrame
               onFrameLoad={(el) => setIframeEl(el)}
               onShortcutKey={handleShortcutKey}
+              onPageErrors={setPageErrors}
               className="h-full w-full"
             />
             <ArtifactAnnotationOverlay

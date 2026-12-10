@@ -9,9 +9,12 @@ import {
 } from "react";
 import { Loader2 } from "lucide-react";
 import {
+  ARTIFACT_ERROR_EVENT,
   ARTIFACT_FRAME_SANDBOX,
   ARTIFACT_KEY_EVENT,
   ARTIFACT_THEME_EVENT,
+  MAX_ARTIFACT_PAGE_ERROR_CHARS,
+  MAX_ARTIFACT_PAGE_ERRORS,
   buildPreparedArtifactHtml,
   type ArtifactThemeSnapshot,
 } from "@shared/artifacts";
@@ -61,6 +64,11 @@ export interface ArtifactFrameProps {
   }) => void;
   /** Called once the iframe finishes loading. */
   onFrameLoad?: (iframe: HTMLIFrameElement) => void;
+  /**
+   * The page's errors since it loaded, one line each (uncaught errors, rejected
+   * promises, what didn't load or the sandbox blocked); `[]` again when it reloads.
+   */
+  onPageErrors?: (errors: string[]) => void;
   /** Optional externally provided theme snapshot (defaults to live Deus theme). */
   themeOverride?: ArtifactThemeSnapshot;
 }
@@ -138,6 +146,7 @@ export function ArtifactFrame({
   autoFocusFrame = false,
   onShortcutKey,
   onFrameLoad,
+  onPageErrors,
   themeOverride,
 }: ArtifactFrameProps) {
   const liveTheme = useArtifactTheme();
@@ -243,6 +252,30 @@ export function ArtifactFrame({
   ]);
 
   const isLoaded = target.kind !== "pending" && loadedKey === target.renderKey;
+
+  const onPageErrorsRef = useRef(onPageErrors);
+  useEffect(() => {
+    onPageErrorsRef.current = onPageErrors;
+  }, [onPageErrors]);
+
+  // Each document (a new key remounts the iframe) starts with no errors.
+  const renderKey = target.kind === "pending" ? null : target.renderKey;
+  useEffect(() => {
+    if (renderKey === null) return;
+    const errors: string[] = [];
+    onPageErrorsRef.current?.([]);
+    const handleMessage = (event: MessageEvent) => {
+      if (event.source !== frameRef.current?.contentWindow) return;
+      const data = event.data as Record<string, unknown> | null;
+      if (data?.type !== ARTIFACT_ERROR_EVENT || typeof data.message !== "string") return;
+      const message = data.message.slice(0, MAX_ARTIFACT_PAGE_ERROR_CHARS);
+      if (errors.includes(message) || errors.length >= MAX_ARTIFACT_PAGE_ERRORS) return;
+      errors.push(message);
+      onPageErrorsRef.current?.([...errors]);
+    };
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+  }, [renderKey]);
 
   const syncTheme = useCallback(() => {
     if (disableScripts) return;
