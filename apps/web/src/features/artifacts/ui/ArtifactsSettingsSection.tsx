@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Copy,
   Download,
@@ -86,10 +86,34 @@ function TemplateCard({
   onDelete: (id: string) => void;
   onToggleEnabled: (id: string, enabled: boolean) => void;
 }) {
-  const { data: detail } = useArtifactTemplateDetail(template.id);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el || visible || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "160px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  const { data: detail } = useArtifactTemplateDetail(visible ? template.id : null);
 
   return (
-    <div className="border-border bg-bg-surface flex flex-col overflow-hidden rounded-xl border">
+    <div
+      ref={cardRef}
+      className="border-border bg-bg-surface flex flex-col overflow-hidden rounded-xl border"
+    >
       {/* Live edge-to-edge 2x scaled preview */}
       <button
         type="button"

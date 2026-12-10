@@ -1,7 +1,7 @@
 /**
  * Process-isolated `deus-artifact://` protocol and region capture IPC.
  *
- * Security model (inspired by Conductor's two-step isolated artifact protocol):
+ * Security model (two-step process-isolated artifact protocol):
  * 1. The renderer mounts an iframe at `deus-artifact://<pageId>/<version>` with
  *    `sandbox="allow-scripts"`.
  * 2. That URL returns a tiny stub page whose sole job is
@@ -53,11 +53,15 @@ const STUB_HEADERS: Record<string, string> = {
   "Cache-Control": "no-store",
 };
 
+// Do NOT send `Origin-Agent-Cluster: ?1` on custom `deus-artifact://` responses:
+// Chromium hits a fatal main-process CHECK (`SIGTRAP`) when OAC is requested on
+// non-HTTP(S) custom schemes. Each artifact already runs in its own OS renderer
+// process (distinct `deus-artifact://<pageId>` host, verified in onBeforeRequest)
+// with an opaque `"null"` origin enforced by `sandbox allow-scripts`.
 const PAGE_HEADERS: Record<string, string> = {
   "Content-Type": "text/html; charset=utf-8",
   "Content-Security-Policy": artifactContentSecurityPolicy(ARTIFACT_SANDBOX_POLICY),
   "Permissions-Policy": artifactPermissionsPolicy(ARTIFACT_SANDBOX_POLICY),
-  "Origin-Agent-Cluster": "?1",
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
   "Cache-Control": "no-store",
@@ -243,12 +247,18 @@ export function guardArtifactRequests(appOrigin: string): void {
   session.defaultSession.webRequest?.onBeforeRequest(
     { urls: [`${ARTIFACT_SCHEME}://*/*`] },
     (details, callback) => {
-      const allowed = isArtifactRequestAllowed({
-        url: details.url,
-        resourceType: details.resourceType,
-        frame: details.frame as ArtifactFrameLike | null | undefined,
-        appOrigin,
-      });
+      let allowed = false;
+      try {
+        allowed = isArtifactRequestAllowed({
+          url: details.url,
+          resourceType: details.resourceType,
+          frame: details.frame as ArtifactFrameLike | null | undefined,
+          appOrigin,
+        });
+      } catch {
+        // Detached/disposed WebFrameMain getters can throw mid-navigation; fail closed.
+        allowed = false;
+      }
       callback({ cancel: !allowed });
     }
   );
@@ -256,8 +266,16 @@ export function guardArtifactRequests(appOrigin: string): void {
 
 export function guardArtifactFrames(webContents: WebContents): void {
   webContents.on("will-frame-navigate", (details) => {
-    const frame = details.frame as WebFrameMain | null | undefined;
-    const frameUrl = frame?.url ?? "";
+    let frameUrl = "";
+    try {
+      const frame = details.frame as WebFrameMain | null | undefined;
+      frameUrl = frame?.url ?? "";
+    } catch {
+      if (parseArtifactUrl(details.url)) {
+        details.preventDefault();
+      }
+      return;
+    }
     if (!isArtifactFrameNavigationAllowed({ frameUrl, targetUrl: details.url })) {
       details.preventDefault();
     }

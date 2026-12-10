@@ -1,13 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 
+const mockOnBeforeRequest = vi.hoisted(() => vi.fn());
+
 vi.mock("electron", () => ({
   ipcMain: { handle: vi.fn() },
   protocol: { handle: vi.fn(), registerSchemesAsPrivileged: vi.fn() },
-  session: { defaultSession: { webRequest: { onBeforeRequest: vi.fn() } } },
+  session: { defaultSession: { webRequest: { onBeforeRequest: mockOnBeforeRequest } } },
 }));
 
 import {
   ArtifactPages,
+  guardArtifactFrames,
+  guardArtifactRequests,
   isArtifactFrameNavigationAllowed,
   isArtifactRequestAllowed,
   parseArtifactUrl,
@@ -55,7 +59,8 @@ describe("desktop artifact-protocol process isolation", () => {
     expect(pageRes.headers.get("Content-Security-Policy")).toContain("connect-src 'none'");
     expect(pageRes.headers.get("Content-Security-Policy")).toContain("sandbox allow-scripts");
     expect(pageRes.headers.get("Permissions-Policy")).toContain("camera=()");
-    expect(pageRes.headers.get("Origin-Agent-Cluster")).toBe("?1");
+    // Regression guard: Origin-Agent-Cluster on custom schemes triggers a fatal Chromium CHECK (SIGTRAP).
+    expect(pageRes.headers.get("Origin-Agent-Cluster")).toBeNull();
 
     pages.release("my-card", 2);
     expect(pages.respond(`${url}/page`).status).toBe(404);
@@ -167,5 +172,61 @@ describe("desktop artifact-protocol process isolation", () => {
         targetUrl: "https://example.com/",
       })
     ).toBe(true);
+  });
+
+  it("fails closed when a disposed WebFrameMain throws during request or navigation guards", () => {
+    mockOnBeforeRequest.mockClear();
+    guardArtifactRequests("app://deus");
+    const onBeforeRequest = mockOnBeforeRequest.mock.calls[0]?.[1] as (
+      details: Record<string, unknown>,
+      callback: (response: { cancel: boolean }) => void
+    ) => void;
+    expect(onBeforeRequest).toBeTypeOf("function");
+
+    const disposedFrame = {
+      get parent() {
+        throw new Error("Render frame was disposed before WebFrameMain could be accessed");
+      },
+      get url() {
+        throw new Error("Render frame was disposed before WebFrameMain could be accessed");
+      },
+      get processId() {
+        throw new Error("Render frame was disposed before WebFrameMain could be accessed");
+      },
+    };
+    const callback = vi.fn();
+    onBeforeRequest(
+      {
+        url: "deus-artifact://card/1/page",
+        resourceType: "subFrame",
+        frame: disposedFrame,
+      },
+      callback
+    );
+    expect(callback).toHaveBeenCalledWith({ cancel: true });
+
+    let willFrameNavigate: ((details: Record<string, unknown>) => void) | undefined;
+    guardArtifactFrames({
+      on: (_event: string, listener: (details: Record<string, unknown>) => void) => {
+        willFrameNavigate = listener;
+      },
+    } as never);
+    expect(willFrameNavigate).toBeTypeOf("function");
+
+    const preventArtifact = vi.fn();
+    willFrameNavigate!({
+      url: "deus-artifact://card/1/page",
+      frame: disposedFrame,
+      preventDefault: preventArtifact,
+    });
+    expect(preventArtifact).toHaveBeenCalledTimes(1);
+
+    const preventExternal = vi.fn();
+    willFrameNavigate!({
+      url: "https://example.com/",
+      frame: disposedFrame,
+      preventDefault: preventExternal,
+    });
+    expect(preventExternal).not.toHaveBeenCalled();
   });
 });
