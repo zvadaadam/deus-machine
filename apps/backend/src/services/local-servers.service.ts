@@ -25,6 +25,7 @@ import { URL } from "node:url";
 import type { LocalServer, LocalServerTheme, LocalServersSnapshot } from "@shared/types";
 import { getDatabase } from "../lib/database";
 import { computeWorkspacePath } from "../middleware/workspace-loader";
+import { recordRelayEvent } from "./relay-log";
 import {
   scanOsListeningPorts,
   type OsPortListener,
@@ -131,7 +132,21 @@ let hintTimer: NodeJS.Timeout | null = null;
 let backgroundRunning = false;
 let cadenceIndex = 0;
 let lastFingerprint = "";
+let lastOsScanStatus: "idle" | "ok" | "error" | "unsupported" = "idle";
 let onRefreshComplete: (() => void) | null = null;
+
+/** Secret-free snapshot of local dev-server discovery health for `/api/relay/diagnostics`. */
+export function getLocalServerScanDiagnostics(): {
+  osScanStatus: "idle" | "ok" | "error" | "unsupported";
+  serverCount: number;
+  refreshedAt: number | null;
+} {
+  return {
+    osScanStatus: lastOsScanStatus,
+    serverCount: cache.snapshot.servers.length,
+    refreshedAt: cache.snapshot.refreshedAt,
+  };
+}
 
 // ---- Public API ----
 
@@ -311,8 +326,25 @@ async function discoverServers(): Promise<
   });
 
   if (osScan.status === "error") {
+    if (lastOsScanStatus !== "error") {
+      recordRelayEvent({
+        event: "preview.port_scan_error",
+        state: "off",
+        reason: "OS listening-port scan failed; preserving previous server list",
+      });
+    }
+    lastOsScanStatus = "error";
     return { status: "error" };
   }
+
+  if (lastOsScanStatus === "error") {
+    recordRelayEvent({
+      event: "preview.port_scan_recovered",
+      state: "off",
+      reason: `OS port scan recovered (${osScan.status})`,
+    });
+  }
+  lastOsScanStatus = osScan.status;
 
   if (osScan.status === "ok") {
     const servers = await hydrateOsListeners(osScan.listeners);

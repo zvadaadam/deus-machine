@@ -44,6 +44,7 @@ export interface PreviewHttpHost {
   sendBinary: (chunk: Uint8Array) => Promise<void>;
   isPortAllowed: (port: number) => boolean;
   onActivity: (port: number) => void;
+  onError?: (port: number, reason: string) => void;
 }
 
 /**
@@ -136,11 +137,12 @@ export class PreviewHttpProxy {
         },
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Invalid HTTP request";
+      const msg = clipError(err instanceof Error ? err.message : "Invalid HTTP request");
+      this.host.onError?.(frame.port, msg);
       this.host.sendJson({
         type: "http_end",
         streamId: frame.streamId,
-        error: clipError(msg),
+        error: msg,
       });
       return;
     }
@@ -306,6 +308,10 @@ export class PreviewHttpProxy {
     return false;
   }
 
+  activeStreamCount(): number {
+    return this.streams.size;
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -382,6 +388,9 @@ export class PreviewHttpProxy {
       stream.req.destroy();
     }
     const clippedError = error !== undefined ? clipError(error) : undefined;
+    if (clippedError !== undefined) {
+      this.host.onError?.(stream.port, clippedError);
+    }
     this.host.sendJson({
       type: "http_end",
       streamId: stream.id,

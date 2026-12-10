@@ -1,6 +1,7 @@
 export {
   closeAllLocalPreviews,
   closeLocalPreview,
+  getPreviewDiagnostics,
   listLocalPreviews,
   openLocalPreview,
   setLocalPreviewChangeListener,
@@ -9,6 +10,7 @@ export {
   _inspectPreviewTunnelForTest,
   _setPreviewTunnelTransportForTest,
   type OpenLocalPreviewOptions,
+  type PreviewDiagnostics,
   type PreviewGrantInfo,
   type PreviewTunnelConfig,
   type PreviewTunnelPhaseKind,

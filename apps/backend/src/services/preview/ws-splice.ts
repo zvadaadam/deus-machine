@@ -29,6 +29,7 @@ export interface PreviewWsHost {
   dialBackBaseUrl: () => string;
   onActivity: (port: number) => void;
   onDialFailed?: (port: number, reason: string) => void;
+  onError?: (port: number, reason: string) => void;
 }
 
 function rawDataByteLength(data: RawData): number {
@@ -95,6 +96,7 @@ export class PreviewWsSplicer {
     let localWs: WebSocket;
 
     const failSplice = (code: number, reason: string) => {
+      this.host.onError?.(frame.port, reason);
       safeCloseWs(localWs, code, reason);
       if (dialWs) safeCloseWs(dialWs, code, reason);
       else earlyClose = { code, reason };
@@ -205,6 +207,7 @@ export class PreviewWsSplicer {
 
     const dialTimer = setTimeout(() => {
       if (outbound.readyState !== WebSocket.OPEN) {
+        this.host.onError?.(frame.port, "Dial-back timed out");
         cleanupSplice();
         outbound.terminate();
         safeCloseWs(localWs, 1000, "Dial-back timed out");
@@ -274,6 +277,7 @@ export class PreviewWsSplicer {
         bytes > MAX_PREVIEW_WS_MESSAGE_BYTES ||
         localWs.bufferedAmount + bytes > MAX_WS_BUFFERED_BYTES
       ) {
+        this.host.onError?.(frame.port, "Preview WebSocket backpressure limit exceeded");
         cleanupSplice();
         safeCloseWs(outbound, 1000, "Preview WebSocket backpressure limit exceeded");
         safeCloseWs(localWs, 1000, "Preview WebSocket backpressure limit exceeded");
@@ -320,6 +324,10 @@ export class PreviewWsSplicer {
       if (splice.port === port) return true;
     }
     return false;
+  }
+
+  activeSpliceCount(): number {
+    return this.splices.size;
   }
 
   dispose(): void {

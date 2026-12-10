@@ -15,6 +15,7 @@ import {
   closeLocalPreview,
   DEUS_FRAME_ANCESTORS,
   derivePreviewKey,
+  getPreviewDiagnostics,
   openLocalPreview,
   rewriteCspFrameAncestors,
   rewriteRequestHeaders,
@@ -148,11 +149,13 @@ describe("preview header rewriting", () => {
 
   it("handles invalid http.request parameters without throwing synchronously", () => {
     const sent: PreviewHostFrame[] = [];
+    const errors: Array<{ port: number; reason: string }> = [];
     const proxy = new PreviewHttpProxy({
       sendJson: (frame) => sent.push(frame),
       sendBinary: async () => {},
       isPortAllowed: () => true,
       onActivity: () => {},
+      onError: (port, reason) => errors.push({ port, reason }),
     });
     expect(() =>
       proxy.open({
@@ -173,6 +176,15 @@ describe("preview header rewriting", () => {
       expect(sent[0].error?.length).toBeGreaterThan(0);
       expect(sent[0].error!.length).toBeLessThanOrEqual(MAX_PREVIEW_ERROR_CHARS);
     }
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.port).toBe(3000);
+    expect(getPreviewDiagnostics()).toEqual({
+      phase: "off",
+      activePorts: [],
+      pendingAckCount: 0,
+      activeHttpStreams: 0,
+      activeWsSplices: 0,
+    });
     proxy.dispose();
   });
 });

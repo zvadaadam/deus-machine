@@ -40,6 +40,8 @@ const PONG_TIMEOUT_MS = 10_000;
 const GRANT_ACK_TIMEOUT_MS = 5_000;
 const BASE_RECONNECT_MS = 1_000;
 const MAX_RECONNECT_MS = 30_000;
+const ERROR_LOG_THROTTLE_MS = 5_000;
+const MAX_THROTTLED_ERROR_KEYS = 64;
 
 /** Ports that are never allowed to be forwarded for localhost preview. */
 const ALWAYS_BLOCKED_PORTS = new Set([22]);
@@ -149,6 +151,17 @@ const pendingGrantAcks = new Map<
   { resolve: () => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
 >();
 let onPreviewsChanged: (() => void) | null = null;
+const lastErrorLogAt = new Map<string, number>();
+
+function logPreviewThrottled(event: string, port: number, reason: string): void {
+  const now = Date.now();
+  const key = `${event}:${port}:${reason.slice(0, 80)}`;
+  const prev = lastErrorLogAt.get(key);
+  if (prev !== undefined && now - prev < ERROR_LOG_THROTTLE_MS) return;
+  if (lastErrorLogAt.size >= MAX_THROTTLED_ERROR_KEYS) lastErrorLogAt.clear();
+  lastErrorLogAt.set(key, now);
+  logPreview(event, { port, reason });
+}
 
 function activeHttpProxy(): PreviewHttpProxy | null {
   return phase.kind === "registering" || phase.kind === "ready" ? phase.httpProxy : null;
@@ -390,6 +403,7 @@ function teardownTunnel(clearGrants: boolean): void {
     grants.clear();
     sessionIdentity = null;
     reconnectAttempt = 0;
+    lastErrorLogAt.clear();
   }
   if (grants.size === 0) {
     stopIdleSweep();
@@ -548,6 +562,7 @@ async function openTunnel(): Promise<void> {
     sendBinary: (chunk) => sendBinary(chunk, ws),
     isPortAllowed,
     onActivity,
+    onError: (port, reason) => logPreviewThrottled("preview.http.error", port, reason),
   });
 
   // Keep spliced WebSockets alive across transient control-tunnel reconnects so live
@@ -563,7 +578,8 @@ async function openTunnel(): Promise<void> {
         return `${currentCfg.relayWsUrl}/api/preview/${encodeURIComponent(mid)}`;
       },
       onActivity,
-      onDialFailed: (port, reason) => logPreview("preview.ws.dial_failed", { port, reason }),
+      onDialFailed: (port, reason) => logPreviewThrottled("preview.ws.dial_failed", port, reason),
+      onError: (port, reason) => logPreviewThrottled("preview.ws.error", port, reason),
     });
     wsSplicer = activeWsSplicer;
   }
@@ -775,6 +791,10 @@ export async function openLocalPreview(
     notifyPreviewsChanged();
     return { port, url: buildUrl(port, grant.key, machineId) };
   } catch (err) {
+    logPreview("preview.grant_sync_failed", {
+      port,
+      reason: err instanceof Error ? err.message : String(err),
+    });
     if (isNewGrant && grants.get(port) === grant) {
       // Roll back unconfirmed brand-new grants cleanly on BOTH already-open and fresh tunnels.
       grants.delete(port);
@@ -827,6 +847,25 @@ export function listLocalPreviews(): PreviewGrantInfo[] {
 /** Tear down all active preview grants and close the preview tunnel (on shutdown or remote-access off). */
 export function closeAllLocalPreviews(): void {
   teardownTunnel(true);
+}
+
+export interface PreviewDiagnostics {
+  phase: PreviewTunnelPhaseKind;
+  activePorts: number[];
+  pendingAckCount: number;
+  activeHttpStreams: number;
+  activeWsSplices: number;
+}
+
+/** Secret-free live preview tunnel snapshot for localhost diagnostics (`/api/relay/diagnostics`). */
+export function getPreviewDiagnostics(): PreviewDiagnostics {
+  return {
+    phase: phase.kind,
+    activePorts: [...grants.keys()].sort((a, b) => a - b),
+    pendingAckCount: pendingGrantAcks.size,
+    activeHttpStreams: activeHttpProxy()?.activeStreamCount() ?? 0,
+    activeWsSplices: wsSplicer?.activeSpliceCount() ?? 0,
+  };
 }
 
 /** Test-only helper: inspect internal state machine for invariant & model-based tests. */
