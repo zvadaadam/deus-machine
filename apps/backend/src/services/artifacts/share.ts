@@ -39,6 +39,27 @@ export function getArtifactShare(artifactId: string): ArtifactShareRecord | null
 }
 
 const SHARE_TIMEOUT_MS = 20_000;
+const shareLocks = new Map<string, Promise<unknown>>();
+
+/** Serializes share publish/unpublish operations per artifact to prevent concurrent share ID races. */
+async function withArtifactShareLock<T>(artifactId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = shareLocks.get(artifactId) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const queued = prev.then(() => next);
+  shareLocks.set(artifactId, queued);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (shareLocks.get(artifactId) === queued) {
+      shareLocks.delete(artifactId);
+    }
+  }
+}
 
 function localSharesDir(): string {
   return path.join(artifactsStorageDir(), "shares");
@@ -99,7 +120,16 @@ function parseVersionsJson(raw: string): number[] {
  *
  * Republishing a newer version keeps the exact same URL and updates what it serves.
  */
-export async function shareArtifactVersion(params: {
+export function shareArtifactVersion(params: {
+  artifactId: string;
+  version: number;
+  title: string;
+  html: string;
+}): Promise<ArtifactShareRecord> {
+  return withArtifactShareLock(params.artifactId, () => shareArtifactVersionLocked(params));
+}
+
+async function shareArtifactVersionLocked(params: {
   artifactId: string;
   version: number;
   title: string;
@@ -224,9 +254,11 @@ export async function shareArtifactVersion(params: {
   return getArtifactShare(params.artifactId)!;
 }
 
-export async function unpublishArtifactShare(
-  artifactId: string
-): Promise<{ unpublished: boolean }> {
+export function unpublishArtifactShare(artifactId: string): Promise<{ unpublished: boolean }> {
+  return withArtifactShareLock(artifactId, () => unpublishArtifactShareLocked(artifactId));
+}
+
+async function unpublishArtifactShareLocked(artifactId: string): Promise<{ unpublished: boolean }> {
   const db = getDatabase();
   const row = db
     .prepare<
@@ -257,14 +289,23 @@ export async function unpublishArtifactShare(
     const timer = setTimeout(() => controller.abort(), SHARE_TIMEOUT_MS);
     try {
       const token = configuredExternalShareToken();
-      await fetch(`${externalBase}/api/shares/${encodeURIComponent(row.share_id)}`, {
-        method: "DELETE",
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          ...(row.delete_token ? { "X-Deus-Delete-Token": row.delete_token } : {}),
-        },
-        signal: controller.signal,
-      }).catch(() => {});
+      const response = await fetch(
+        `${externalBase}/api/shares/${encodeURIComponent(row.share_id)}`,
+        {
+          method: "DELETE",
+          headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(row.delete_token ? { "X-Deus-Delete-Token": row.delete_token } : {}),
+          },
+          signal: controller.signal,
+        }
+      );
+      if (!response.ok && response.status !== 404) {
+        const detail = await response.text().catch(() => "");
+        throw new Error(
+          `Could not revoke shared artifact (${response.status})${detail ? `: ${detail.slice(0, 200)}` : ""}`
+        );
+      }
     } finally {
       clearTimeout(timer);
     }

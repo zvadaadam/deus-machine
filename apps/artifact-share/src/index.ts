@@ -187,6 +187,24 @@ async function handleUpload(
     return jsonResponse({ error: "Forbidden: shareId is owned by another token" }, 403);
   }
 
+  const key = versionKey(shareId, version);
+  const existingVersionObj = existing?.versions.includes(version)
+    ? await env.ARTIFACTS.get(key)
+    : null;
+  if (existingVersionObj) {
+    const existingHtml = await existingVersionObj.text();
+    if (existingHtml !== html) {
+      return jsonResponse(
+        { error: `Conflict: version ${version} is immutable; publish a new version instead.` },
+        409
+      );
+    }
+  } else {
+    await env.ARTIFACTS.put(key, html, {
+      httpMetadata: { contentType: "text/html; charset=utf-8" },
+    });
+  }
+
   const versions = Array.from(new Set([...(existing?.versions ?? []), version])).sort(
     (a, b) => a - b
   );
@@ -199,9 +217,6 @@ async function handleUpload(
     updatedAtMs: Date.now(),
   };
 
-  await env.ARTIFACTS.put(versionKey(shareId, version), html, {
-    httpMetadata: { contentType: "text/html; charset=utf-8" },
-  });
   await env.ARTIFACTS.put(manifestKey(shareId), JSON.stringify(manifest), {
     httpMetadata: { contentType: "application/json; charset=utf-8" },
   });

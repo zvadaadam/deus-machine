@@ -34,6 +34,7 @@ import {
   deleteWorkspaceArtifact,
   duplicateArtifactTemplate,
   getArtifactDetail,
+  getArtifactShare,
   getArtifactTemplateDetail,
   handleArtifactToolRequest,
   listArtifactComments,
@@ -400,6 +401,89 @@ describe("backend artifacts store, comments, local share, templates & agent RPC"
     for (const template of BUILTIN_ARTIFACT_TEMPLATES) {
       const compiled = compileArtifactSource({ directory: template.id, html: template.html });
       expect(compiled.warnings, `lint warnings for ${template.id}`).toEqual([]);
+    }
+  });
+
+  it("serializes concurrent first-publish requests and preserves retry state if remote revocation fails", async () => {
+    writeWorkspaceArtifact("concurrent-share", { indexHtml: "<!doctype html><h1>v1</h1>" });
+    const pub = await publishWorkspaceArtifact({
+      workspaceId: WS_ID,
+      directory: "concurrent-share",
+    });
+
+    const prevUrl = process.env.DEUS_ARTIFACT_SHARE_URL;
+    const prevToken = process.env.DEUS_ARTIFACT_SHARE_TOKEN;
+    const origFetch = globalThis.fetch;
+    process.env.DEUS_ARTIFACT_SHARE_URL = "https://artifacts.test.invalid";
+    process.env.DEUS_ARTIFACT_SHARE_TOKEN = "test-upload-token";
+
+    const putShareIds: string[] = [];
+    let deleteStatus = 500;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "PUT") {
+        // Yield slightly so concurrent callers overlap if unlocked
+        await new Promise((r) => setTimeout(r, 15));
+        const match = /\/api\/shares\/([^/]+)\/v\/(\d+)/.exec(url);
+        const sid = match?.[1] ?? "unknown";
+        putShareIds.push(sid);
+        return new Response(
+          JSON.stringify({
+            shareId: sid,
+            url: `https://artifacts.test.invalid/${sid}`,
+            versions: [Number(match?.[2] ?? 1)],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (init?.method === "DELETE") {
+        return new Response(deleteStatus === 200 ? '{"deleted":true}' : "upstream error", {
+          status: deleteStatus,
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      const [first, second] = await Promise.all([
+        shareArtifactVersion({
+          artifactId: pub.id,
+          version: 1,
+          title: "Concurrent Share",
+          html: "<!doctype html><h1>v1</h1>",
+        }),
+        shareArtifactVersion({
+          artifactId: pub.id,
+          version: 1,
+          title: "Concurrent Share",
+          html: "<!doctype html><h1>v1</h1>",
+        }),
+      ]);
+
+      // Serialized execution ensures only one shareId is minted and reused
+      expect(first.shareId).toBe(second.shareId);
+      expect(new Set(putShareIds).size).toBe(1);
+
+      // Failed remote DELETE keeps the share record & delete token intact so revocation is retryable
+      await expect(unpublishArtifactShare(pub.id)).rejects.toThrow(/Could not revoke/i);
+      expect(getArtifactShare(pub.id)?.shareId).toBe(first.shareId);
+
+      // Deleting the artifact also stops instead of stranding the live remote share
+      await expect(deleteWorkspaceArtifact(pub.id)).rejects.toThrow(/Could not revoke/i);
+      expect(getArtifactShare(pub.id)?.shareId).toBe(first.shareId);
+
+      // Once the remote service recovers, retry succeeds and deletes cleanly
+      deleteStatus = 200;
+      const deleted = await deleteWorkspaceArtifact(pub.id);
+      expect(deleted).toEqual({ deleted: true });
+      expect(getArtifactShare(pub.id)).toBeNull();
+    } finally {
+      globalThis.fetch = origFetch;
+      if (prevUrl === undefined) delete process.env.DEUS_ARTIFACT_SHARE_URL;
+      else process.env.DEUS_ARTIFACT_SHARE_URL = prevUrl;
+      if (prevToken === undefined) delete process.env.DEUS_ARTIFACT_SHARE_TOKEN;
+      else process.env.DEUS_ARTIFACT_SHARE_TOKEN = prevToken;
     }
   });
 });

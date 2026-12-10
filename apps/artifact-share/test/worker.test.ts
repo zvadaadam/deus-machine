@@ -96,6 +96,38 @@ describe("deus-artifact-share Cloudflare Worker", () => {
     );
     expect(hijackRes.status).toBe(403);
 
+    // Identical retry of existing v1 succeeds idempotently
+    const retryV1Res = await worker.fetch(
+      new Request("https://artifacts.deusmachine.ai/api/shares/abc12345/v/1", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer secret-upload-token",
+        },
+        body: JSON.stringify({ title: "Demo v1", html: "<!doctype html><h1>v1</h1>", deleteToken }),
+      }),
+      env
+    );
+    expect(retryV1Res.status).toBe(200);
+
+    // Reject mutating an already-published immutable version with different HTML
+    const overwriteV1Res = await worker.fetch(
+      new Request("https://artifacts.deusmachine.ai/api/shares/abc12345/v/1", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer secret-upload-token",
+        },
+        body: JSON.stringify({
+          title: "Demo v1 tampered",
+          html: "<!doctype html><h1>v1-replaced</h1>",
+          deleteToken,
+        }),
+      }),
+      env
+    );
+    expect(overwriteV1Res.status).toBe(409);
+
     // Upload v2 with same deleteToken — keeps same URL, advances latest
     const v2Res = await worker.fetch(
       new Request("https://artifacts.deusmachine.ai/api/shares/abc12345/v/2", {

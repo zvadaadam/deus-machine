@@ -616,8 +616,9 @@ export async function deleteWorkspaceArtifact(artifactId: string): Promise<{ del
 
   if (!row) return { deleted: false };
 
-  // Unpublish any remote/local static share before cascading the DB row away.
-  await unpublishArtifactShare(artifactId).catch(() => {});
+  // Revoke any remote/local static share before cascading the DB row away so a
+  // failed revocation stops deletion and keeps the share retryable.
+  await unpublishArtifactShare(artifactId);
 
   const versions = db
     .prepare<
