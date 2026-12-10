@@ -59,6 +59,7 @@ export function ArtifactAnnotationOverlay({
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const bridgeRef = useRef<ArtifactAnnotationBridge | null>(null);
   const observeIdRef = useRef<number | null>(null);
+  const snapshotSeqRef = useRef(0);
   const keyboardHoverRef = useRef(false);
   const lastPointerPointRef = useRef<ArtifactCommentPoint | null>(null);
 
@@ -94,8 +95,10 @@ export function ArtifactAnnotationOverlay({
   const refreshSnapshot = useCallback(async () => {
     const bridge = bridgeRef.current;
     if (!bridge) return;
+    const seq = ++snapshotSeqRef.current;
     try {
       const snap = await bridge.snapshot();
+      if (seq !== snapshotSeqRef.current) return;
       setSnapshot(snap);
       setScrollOffset({ x: snap.viewport.scrollX, y: snap.viewport.scrollY });
     } catch {
@@ -195,16 +198,23 @@ export function ArtifactAnnotationOverlay({
 
     void (async () => {
       try {
+        let scrolled = false;
         if (target.mark.kind === "stroke" && target.mark.pagePoints.length > 0) {
           await bridge.scrollTo({ pagePoint: target.mark.pagePoints[0] });
-          if (!cancelled) await refreshResolvedPositions();
+          scrolled = true;
         } else if (target.mark.kind === "element" && target.mark.selectors.length > 0) {
           const matches = await bridge.resolve([target.mark.selectors[0]]);
           const el = matches[0]?.element;
           if (el && !cancelled) {
             await bridge.scrollTo({ elementId: el.id });
-            if (!cancelled) await refreshResolvedPositions();
+            scrolled = true;
           }
+        }
+        if (scrolled && !cancelled) {
+          await Promise.all([
+            refreshResolvedPositions(),
+            active ? refreshSnapshot() : Promise.resolve(),
+          ]);
         }
       } catch {
         // Best-effort scroll; still open the pin below.
@@ -218,7 +228,7 @@ export function ArtifactAnnotationOverlay({
     return () => {
       cancelled = true;
     };
-  }, [comments, iframeEl, initialCommentNumber, refreshResolvedPositions]);
+  }, [active, comments, iframeEl, initialCommentNumber, refreshResolvedPositions, refreshSnapshot]);
 
   // Reset phase when leaving Comment Mode; re-snapshot whenever unpaused or frame reloads.
   const isPaused = phase.kind === "paused";
