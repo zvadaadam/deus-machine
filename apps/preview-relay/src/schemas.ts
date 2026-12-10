@@ -1,12 +1,13 @@
 import { z } from "zod";
 import {
+  MAX_PREVIEW_ERROR_CHARS,
   MAX_PREVIEW_GRANTS,
+  MAX_PREVIEW_HEADER_NAME,
+  MAX_PREVIEW_HEADER_VALUE,
+  MAX_PREVIEW_HEADERS,
   MAX_PREVIEW_SERVER_NAME_CHARS,
 } from "../../../shared/types/preview-tunnel";
 
-const MAX_HEADERS = 128;
-const MAX_HEADER_NAME = 128;
-const MAX_HEADER_VALUE = 16_384;
 const PREVIEW_KEY_RE = /^[0-9a-f]{32}$/;
 
 const grantSchema = z.object({
@@ -15,8 +16,8 @@ const grantSchema = z.object({
 });
 
 const headerTupleSchema = z.tuple([
-  z.string().min(1).max(MAX_HEADER_NAME),
-  z.string().max(MAX_HEADER_VALUE),
+  z.string().min(1).max(MAX_PREVIEW_HEADER_NAME),
+  z.string().max(MAX_PREVIEW_HEADER_VALUE),
 ]);
 
 const streamIdSchema = z.number().int().min(0).max(0xffff_ffff);
@@ -45,13 +46,13 @@ export const previewHostFrameSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("http_head"),
     streamId: streamIdSchema,
-    status: z.number().int().min(100).max(599),
-    headers: z.array(headerTupleSchema).max(MAX_HEADERS),
+    status: z.number().int().min(200).max(599),
+    headers: z.array(headerTupleSchema).max(MAX_PREVIEW_HEADERS),
   }),
   z.object({
     type: z.literal("http_end"),
     streamId: streamIdSchema,
-    error: z.string().max(512).optional(),
+    error: z.string().max(MAX_PREVIEW_ERROR_CHARS).optional(),
   }),
   z.object({
     type: z.literal("http_req_credit"),
@@ -62,6 +63,6 @@ export const previewHostFrameSchema = z.discriminatedUnion("type", [
     type: z.literal("ws_dial_failed"),
     dialId: z.string().min(1).max(128),
     status: z.number().int().min(400).max(599).optional(),
-    reason: z.string().max(512).optional(),
+    reason: z.string().max(MAX_PREVIEW_ERROR_CHARS).optional(),
   }),
 ]);

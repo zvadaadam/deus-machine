@@ -24,6 +24,7 @@ import { URL } from "node:url";
 
 import type { LocalServer, LocalServerTheme, LocalServersSnapshot } from "@shared/types";
 import { getDatabase } from "../lib/database";
+import { computeWorkspacePath } from "../middleware/workspace-loader";
 import {
   scanOsListeningPorts,
   type OsPortListener,
@@ -232,9 +233,14 @@ export function startBackgroundRefresh(): void {
  * Python `Serving HTTP on`, etc.) and trigger a prompt 500ms scan so newly started servers
  * appear on remote/mobile previews immediately rather than waiting for the next cadence tick.
  */
+// Strip ANSI CSI sequences (e.g. Vite's bold/cyan "Local: http://localhost:5173/") before matching.
+// eslint-disable-next-line no-control-regex
+const ANSI_CSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+
 export function notifyLocalServerHint(chunkText: string): void {
   if (hintTimer) return;
-  if (!PORT_HINT_PATTERNS.some((p) => p.test(chunkText))) return;
+  const plain = chunkText.includes("\x1b") ? chunkText.replace(ANSI_CSI_RE, "") : chunkText;
+  if (!PORT_HINT_PATTERNS.some((p) => p.test(plain))) return;
   cadenceIndex = 0;
   hintTimer = setTimeout(() => {
     hintTimer = null;
@@ -268,17 +274,28 @@ function scheduleNextBackgroundTick(): void {
 
 // ---- Discovery ----
 
-function readActiveWorkspaces(): WorkspacePathEntry[] {
+export function readActiveWorkspaces(db?: ReturnType<typeof getDatabase>): WorkspacePathEntry[] {
   try {
-    const db = getDatabase();
-    const rows = db
+    const targetDb = db ?? getDatabase();
+    const rows = targetDb
       .prepare(
-        "SELECT id, workspace_path FROM workspaces WHERE state != 'archived' AND workspace_path IS NOT NULL"
+        `SELECT w.id, w.slug, w.kind, r.root_path
+         FROM workspaces w
+         JOIN repositories r ON r.id = w.repository_id
+         WHERE w.state != 'archived' AND w.kind != 'cloud'`
       )
-      .all() as Array<{ id: string; workspace_path: string | null }>;
-    return rows
-      .filter((r): r is { id: string; workspace_path: string } => Boolean(r.workspace_path))
-      .map((r) => ({ id: r.id, path: r.workspace_path }));
+      .all() as Array<{
+      id: string;
+      slug: string | null;
+      kind: string | null;
+      root_path: string | null;
+    }>;
+    const entries: WorkspacePathEntry[] = [];
+    for (const row of rows) {
+      const wsPath = computeWorkspacePath(row);
+      if (wsPath) entries.push({ id: row.id, path: wsPath });
+    }
+    return entries;
   } catch {
     return [];
   }

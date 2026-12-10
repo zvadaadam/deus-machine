@@ -79,11 +79,11 @@ export function MobileLayout({
   targetBranch,
   onTargetBranchChange,
 }: MobileLayoutProps) {
-  const [activeTab, setActiveTab] = useState<MobileTab>("chat");
-  const [previewMounted, setPreviewMounted] = useState(
-    () =>
-      useLocalPreviewStore.getState().pending?.workspaceId === workspace.id &&
-      Boolean(useLocalPreviewStore.getState().pending?.focusTab)
+  const [activeTab, setActiveTab] = useState<MobileTab>(() =>
+    useLocalPreviewStore.getState().pendingByWorkspace[workspace.id]?.focusTab ? "preview" : "chat"
+  );
+  const [previewMounted, setPreviewMounted] = useState(() =>
+    Boolean(useLocalPreviewStore.getState().pendingByWorkspace[workspace.id]?.focusTab)
   );
 
   const chatOnly = isCloudDirectWebMode() || failedToStart(workspace);
@@ -107,8 +107,8 @@ export function MobileLayout({
   useEffect(() => {
     if (!showPreview) return;
     const focusIfPending = () => {
-      const pending = useLocalPreviewStore.getState().pending;
-      if (pending?.workspaceId === workspace.id && pending.focusTab) {
+      const pending = useLocalPreviewStore.getState().pendingByWorkspace[workspace.id];
+      if (pending?.focusTab) {
         setActiveTab("preview");
         setPreviewMounted(true);
       }

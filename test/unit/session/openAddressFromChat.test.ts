@@ -230,7 +230,7 @@ describe("a localhost address clicked in a relayed local chat", () => {
     expect(workspaceLayoutActions.getLayout("ws-1").workspaceTabs).toEqual([
       expect.objectContaining({ kind: "browser" }),
     ]);
-    expect(useLocalPreviewStore.getState().pending).toMatchObject({
+    expect(useLocalPreviewStore.getState().pendingByWorkspace["ws-1"]).toMatchObject({
       workspaceId: "ws-1",
       port: 5173,
       rest: "/pricing?x=1",
@@ -243,7 +243,7 @@ describe("a localhost address clicked in a relayed local chat", () => {
     const to = await openAddressFromChat("ws-1", "http://localhost:5173/dash", local);
     expect(to).toBe("local-preview");
     expect(workspaceLayoutActions.getLayout("ws-1").workspaceTabs).toEqual([]);
-    expect(useLocalPreviewStore.getState().pending).toMatchObject({
+    expect(useLocalPreviewStore.getState().pendingByWorkspace["ws-1"]).toMatchObject({
       workspaceId: "ws-1",
       port: 5173,
       rest: "/dash",

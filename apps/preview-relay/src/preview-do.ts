@@ -45,6 +45,7 @@ export class PreviewDO extends DurableObject<Bindings> {
     sendJson: (host, frame) => this.sendHostJson(host, frame),
     sendBinary: (host, data) => this.sendHostBinary(host, data),
     isCurrentHost: (host) => this.host === host,
+    hasGrant: (host, port, key) => this.verifyGrant(host, port, key),
   };
   private readonly httpBridge = new PreviewHttpBridge(this.sender);
   private readonly wsBridge = new PreviewWsBridge(this.sender);
@@ -80,6 +81,7 @@ export class PreviewDO extends DurableObject<Bindings> {
       ws: server,
       accountId: result.admission.accountId,
       serverName: null,
+      registered: false,
       retired: false,
       grants: new Map(),
     };
@@ -173,6 +175,7 @@ export class PreviewDO extends DurableObject<Bindings> {
 
     switch (frame.type) {
       case "preview_register":
+        host.registered = true;
         if (frame.serverName !== undefined) host.serverName = frame.serverName;
         this.applyGrants(host, frame.grants);
         this.sendHostJson(host, { type: "preview_registered" });
@@ -240,12 +243,15 @@ export class PreviewDO extends DurableObject<Bindings> {
     }
 
     const host = this.host;
-    if (!host || host.retired) {
+    if (!host || host.retired || !host.registered) {
       return previewErrorResponse({
         request,
         status: 503,
-        title: "Preview isn't connected",
-        detail: `No active preview tunnel is connected for port ${port}. Reopen the preview from Deus on your computer or phone.`,
+        title: host && !host.retired ? "Preview reconnecting" : "Preview isn't connected",
+        detail:
+          host && !host.retired
+            ? `Your computer is reconnecting the preview tunnel for port ${port}. Reload in a moment.`
+            : `No active preview tunnel is connected for port ${port}. Reopen the preview from Deus on your computer or phone.`,
       });
     }
 

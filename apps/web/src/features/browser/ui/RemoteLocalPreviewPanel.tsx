@@ -64,9 +64,7 @@ export function RemoteLocalPreviewPanel({
     return map;
   }, [activePreviews]);
 
-  const pending = useLocalPreviewStore((s) =>
-    s.pending?.workspaceId === workspaceId ? s.pending : null
-  );
+  const pending = useLocalPreviewStore((s) => s.pendingByWorkspace[workspaceId] ?? null);
   const fromChat = useLocalPreviewStore((s) => s.fromChat[workspaceId] ?? null);
 
   const [selectedPort, setSelectedPort] = useState<number | null>(null);
@@ -79,6 +77,7 @@ export function RemoteLocalPreviewPanel({
 
   // Refs keep `openPort` referentially stable so live grant/server updates never re-trigger effects.
   const requestSeqRef = useRef(0);
+  const lastNavRef = useRef<{ port: number; rest: string } | null>(null);
   const currentStateRef = useRef({ selectedPort, grantedUrl, activePreviewByPort });
   useEffect(() => {
     currentStateRef.current = { selectedPort, grantedUrl, activePreviewByPort };
@@ -144,7 +143,9 @@ export function RemoteLocalPreviewPanel({
         }
         const message = getErrorMessage(err);
         if (options?.rotate) {
-          // Keep the existing working preview visible if rotation fails transiently.
+          // Keep the existing preview visible if rotation failed transiently, and refresh
+          // active previews so the UI reconciles immediately if the backend committed a new key.
+          void queryClient.invalidateQueries({ queryKey: LOCAL_PREVIEWS_KEY });
           toast.error(message);
         } else {
           setError(message);
@@ -161,9 +162,18 @@ export function RemoteLocalPreviewPanel({
   // Consume navigation requests from chat links, New Tab, or live BrowserShow.
   useEffect(() => {
     if (!pending) return;
-    localPreviewActions.taken(pending.requestId);
-    void openPort(pending.port, { forceReload: true });
-  }, [pending, openPort]);
+    const prev = lastNavRef.current;
+    const samePortNewPath =
+      currentStateRef.current.selectedPort === pending.port &&
+      currentStateRef.current.grantedUrl !== null &&
+      prev?.port === pending.port &&
+      prev.rest !== pending.rest;
+    lastNavRef.current = { port: pending.port, rest: pending.rest };
+    localPreviewActions.taken(workspaceId, pending.requestId);
+    // When switching paths on an already-loaded port, changing `fromChat.rest` updates the
+    // iframe `src` directly — skip `forceReload` to avoid double-loading the page.
+    void openPort(pending.port, { forceReload: !samePortNewPath });
+  }, [pending, workspaceId, openPort]);
 
   // Zero-click auto-open: 1 running server in this workspace, or previously used port still live.
   useEffect(() => {
@@ -205,23 +215,29 @@ export function RemoteLocalPreviewPanel({
     [servers, selectedPort]
   );
 
-  const chatRest = fromChat && fromChat.port === selectedPort ? fromChat.rest : undefined;
+  const chatMatch = fromChat && fromChat.port === selectedPort ? fromChat : null;
+  const chatRest = chatMatch?.rest;
+  const resolvedTitle = activeServer?.title ?? chatMatch?.title ?? null;
   const iframeUrl = useMemo(
     () => resolveLocalPreviewUrl(grantedUrl, chatRest),
     [grantedUrl, chatRest]
   );
 
-  // Keep desktop WorkspaceTabBar tab title synced to the active localhost server.
+  // Keep desktop WorkspaceTabBar tab title synced to the active localhost server (and reset on picker).
   useEffect(() => {
-    if (!tabId || selectedPort === null) return;
-    const nextTitle = activeServer?.title || `localhost:${selectedPort}`;
-    const nextUrl = `http://localhost:${selectedPort}${chatRest && chatRest !== "/" ? chatRest : ""}`;
+    if (!tabId) return;
+    const nextTitle =
+      selectedPort === null ? "Browser" : resolvedTitle || `localhost:${selectedPort}`;
+    const nextUrl =
+      selectedPort === null
+        ? ""
+        : `http://localhost:${selectedPort}${chatRest && chatRest !== "/" ? chatRest : ""}`;
     workspaceLayoutActions.updateWorkspaceTab(workspaceId, tabId, "browser", (tab) =>
       tab.title === nextTitle && tab.url === nextUrl
         ? tab
         : { ...tab, title: nextTitle, url: nextUrl }
     );
-  }, [tabId, workspaceId, selectedPort, activeServer?.title, chatRest]);
+  }, [tabId, workspaceId, selectedPort, resolvedTitle, chatRest]);
 
   const handleManualPortSubmit = useCallback(
     (event: FormEvent) => {
@@ -309,16 +325,22 @@ export function RemoteLocalPreviewPanel({
         compact={compact}
         selectedPort={selectedPort}
         displayAddress={displayAddress}
-        serverTitle={activeServer?.title ?? null}
+        serverTitle={resolvedTitle}
         iframeUrl={iframeUrl}
         partitioned={partitioned}
         busy={busy}
         hasError={error !== null}
         closing={busyMode === "closing"}
-        onSelectPort={(port) => void openPort(port, { manual: true })}
+        onSelectPort={(port) => {
+          lastNavRef.current = { port, rest: "/" };
+          void openPort(port, { manual: true });
+        }}
         onReload={() => {
-          if (error) void openPort(selectedPort);
-          else setReloadGen((g) => g + 1);
+          if (error || !activePreviewByPort.has(selectedPort)) {
+            void openPort(selectedPort, { forceReload: true });
+          } else {
+            setReloadGen((g) => g + 1);
+          }
         }}
         onCopyLink={() => void handleCopyLink()}
         onRotateLink={() => void openPort(selectedPort, { rotate: true })}

@@ -347,9 +347,10 @@ export async function scanOsListeningPorts(options: {
   let rawListeners: OsPortListener[];
   try {
     if (platform === "darwin") {
+      // -w suppresses non-fatal APFS stat warnings on stderr so 0-listener exit(1) stays clean.
       const { stdout } = await execFileAsync(
         "lsof",
-        ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"],
+        ["-w", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"],
         {
           timeout: OS_SCAN_TIMEOUT_MS,
           maxBuffer: MAX_BUFFER_BYTES,

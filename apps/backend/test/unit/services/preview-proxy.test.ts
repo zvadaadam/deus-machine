@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
-import { MAX_PREVIEW_GRANTS } from "@shared/types/preview-tunnel";
+import {
+  MAX_PREVIEW_ERROR_CHARS,
+  MAX_PREVIEW_GRANTS,
+  MAX_PREVIEW_HEADER_VALUE,
+  MAX_PREVIEW_HEADERS,
+  type PreviewHostFrame,
+} from "@shared/types/preview-tunnel";
+import { PreviewHttpProxy } from "../../../src/services/preview/http-proxy";
 import {
   _resetPreviewKeysForTest,
   _setPreviewTunnelTransportForTest,
@@ -79,6 +86,12 @@ describe("preview header rewriting", () => {
         "http://127.0.0.1:3000/login?next=/dashboard",
         "X-Frame-Options",
         "DENY",
+        "Connection",
+        "keep-alive, X-Hop",
+        "X-Hop",
+        "drop-me",
+        "X-Keep",
+        "keep-me",
         "Transfer-Encoding",
         "chunked",
         "Content-Encoding",
@@ -92,8 +105,14 @@ describe("preview header rewriting", () => {
       ["Set-Cookie", "a=1; Path=/; HttpOnly; Secure"],
       ["Set-Cookie", "b=2; Path=/; SameSite=Lax; Secure"],
       ["Location", `${previewOrigin}/login?next=/dashboard`],
+      ["X-Keep", "keep-me"],
       ["Content-Encoding", "gzip"],
       ["Content-Security-Policy", `frame-ancestors ${DEUS_FRAME_ANCESTORS}`],
+    ]);
+
+    // Without Connection nomination, ordinary end-to-end X-Hop stays intact.
+    expect(rewriteResponseHeaders(["X-Hop", "keep-me"], 3000, previewOrigin)).toEqual([
+      ["X-Hop", "keep-me"],
     ]);
   });
 
@@ -103,8 +122,58 @@ describe("preview header rewriting", () => {
       `default-src 'self'; script-src 'self' 'unsafe-inline'; frame-ancestors ${DEUS_FRAME_ANCESTORS}`
     );
 
+    const multiPolicy = "default-src 'self', frame-ancestors 'none'; img-src *";
+    expect(rewriteCspFrameAncestors(multiPolicy)).toBe(
+      `default-src 'self', frame-ancestors ${DEUS_FRAME_ANCESTORS}; img-src *`
+    );
+
     const noFrameCsp = "default-src 'self'; img-src * data:";
     expect(rewriteCspFrameAncestors(noFrameCsp)).toBe(noFrameCsp);
+  });
+
+  it("caps response headers and skips oversize values to satisfy PreviewDO wire schema", () => {
+    const raw: string[] = [];
+    for (let i = 0; i < MAX_PREVIEW_HEADERS + 20; i++) {
+      raw.push(`X-Custom-${i}`, `val-${i}`);
+    }
+    raw.push("X-Huge", "A".repeat(MAX_PREVIEW_HEADER_VALUE + 10));
+    raw.push("X-Frame-Options", "DENY");
+    const out = rewriteResponseHeaders(raw, 3000, "https://preview.test");
+    expect(out.length).toBeLessThanOrEqual(MAX_PREVIEW_HEADERS);
+    expect(out.some(([k]) => k === "X-Huge")).toBe(false);
+    expect(
+      out.some(([k, v]) => k === "Content-Security-Policy" && v.includes(DEUS_FRAME_ANCESTORS))
+    ).toBe(true);
+  });
+
+  it("handles invalid http.request parameters without throwing synchronously", () => {
+    const sent: PreviewHostFrame[] = [];
+    const proxy = new PreviewHttpProxy({
+      sendJson: (frame) => sent.push(frame),
+      sendBinary: async () => {},
+      isPortAllowed: () => true,
+      onActivity: () => {},
+    });
+    expect(() =>
+      proxy.open({
+        type: "http_open",
+        streamId: 42,
+        port: 3000,
+        method: "BAD METHOD\r\n",
+        path: "/",
+        previewOrigin: "https://preview.test",
+        headers: [],
+        hasBody: false,
+        credit: 1024 * 1024,
+      })
+    ).not.toThrow();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ type: "http_end", streamId: 42 });
+    if (sent[0]?.type === "http_end") {
+      expect(sent[0].error?.length).toBeGreaterThan(0);
+      expect(sent[0].error!.length).toBeLessThanOrEqual(MAX_PREVIEW_ERROR_CHARS);
+    }
+    proxy.dispose();
   });
 });
 
@@ -127,6 +196,14 @@ describe("stable preview keys", () => {
     expect(derivePreviewKey("user_a", 3000)).toBe(rotated);
     // Rotating port 3000 leaves port 5173 untouched.
     expect(derivePreviewKey("user_a", 5173)).toBe(k5173a);
+  });
+
+  it("throws and preserves cached generation if rotation cannot persist to disk", () => {
+    // Pointing the file path to a directory causes fs.renameSync to fail reliably.
+    _resetPreviewKeysForTest("/dev/null/impossible-dir/preview-keys.json");
+    const before = derivePreviewKey("user_a", 3000);
+    expect(() => rotatePreviewKey("user_a", 3000)).toThrow();
+    expect(derivePreviewKey("user_a", 3000)).toBe(before);
   });
 });
 

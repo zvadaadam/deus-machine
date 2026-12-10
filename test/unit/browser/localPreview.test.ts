@@ -78,29 +78,40 @@ describe("localPreviewStore", () => {
     localPreviewActions.reset();
   });
 
-  it("records focused chat clicks without setting unseen, and consumes by requestId", () => {
+  it("records focused chat clicks without setting unseen, isolates workspaces, and consumes by requestId", () => {
     localPreviewActions.show("ws-1", 5173, "/pricing", { focusTab: true });
+    localPreviewActions.show("ws-2", 3000, "/other", { focusTab: false, title: "Other" });
     const state = useLocalPreviewStore.getState();
-    expect(state.pending).toMatchObject({
+    expect(state.pendingByWorkspace["ws-1"]).toMatchObject({
       workspaceId: "ws-1",
       port: 5173,
       rest: "/pricing",
       focusTab: true,
     });
+    expect(state.pendingByWorkspace["ws-2"]).toMatchObject({
+      workspaceId: "ws-2",
+      port: 3000,
+      rest: "/other",
+      focusTab: false,
+      title: "Other",
+    });
     expect(state.fromChat["ws-1"]).toEqual({ port: 5173, rest: "/pricing" });
+    expect(state.fromChat["ws-2"]).toEqual({ port: 3000, rest: "/other", title: "Other" });
     expect(state.unseenByWorkspace["ws-1"]).toBeUndefined();
+    expect(state.unseenByWorkspace["ws-2"]).toBe(true);
 
-    localPreviewActions.taken("wrong-id");
-    expect(useLocalPreviewStore.getState().pending).not.toBeNull();
+    localPreviewActions.taken("ws-1", "wrong-id");
+    expect(useLocalPreviewStore.getState().pendingByWorkspace["ws-1"]).toBeDefined();
 
-    localPreviewActions.taken(state.pending!.requestId);
-    expect(useLocalPreviewStore.getState().pending).toBeNull();
+    localPreviewActions.taken("ws-1", state.pendingByWorkspace["ws-1"]!.requestId);
+    expect(useLocalPreviewStore.getState().pendingByWorkspace["ws-1"]).toBeUndefined();
+    expect(useLocalPreviewStore.getState().pendingByWorkspace["ws-2"]).toBeDefined();
   });
 
   it("marks background agent BrowserShow handoffs unseen until markSeen is called", () => {
     localPreviewActions.show("ws-1", 3000, "/demo", { focusTab: false, title: "Demo" });
     expect(useLocalPreviewStore.getState().unseenByWorkspace["ws-1"]).toBe(true);
-    expect(useLocalPreviewStore.getState().pending?.focusTab).toBe(false);
+    expect(useLocalPreviewStore.getState().pendingByWorkspace["ws-1"]?.focusTab).toBe(false);
 
     localPreviewActions.markSeen("ws-1");
     expect(useLocalPreviewStore.getState().unseenByWorkspace["ws-1"]).toBeUndefined();

@@ -9,6 +9,7 @@ import http from "node:http";
 import net from "node:net";
 import { createSenderWindow, decodeChunk, encodeChunk, MAX_CHUNK_BYTES } from "@shared/tunnel";
 import {
+  MAX_PREVIEW_ERROR_CHARS,
   MAX_PREVIEW_REQUEST_BODY_BYTES,
   type PreviewHostFrame,
   type PreviewRelayFrame,
@@ -23,6 +24,8 @@ interface ActiveHttpStream {
   port: number;
   req: http.ClientRequest;
   reqBytesReceived: number;
+  pendingReqCredit: number;
+  drainArmed: boolean;
   res: http.IncomingMessage | null;
   resWindow: ReturnType<typeof createSenderWindow>;
   resQueue: Buffer[];
@@ -30,6 +33,10 @@ interface ActiveHttpStream {
   pumping: boolean;
   stallTimer: ReturnType<typeof setTimeout> | null;
   closed: boolean;
+}
+
+function clipError(message: string): string {
+  return message.slice(0, MAX_PREVIEW_ERROR_CHARS);
 }
 
 export interface PreviewHttpHost {
@@ -113,25 +120,38 @@ export class PreviewHttpProxy {
     this.host.onActivity(frame.port);
 
     const headers = rewriteRequestHeaders(frame.headers, frame.port, frame.previewOrigin);
-    const req = http.request({
-      host: "127.0.0.1",
-      port: frame.port,
-      method: frame.method,
-      path: frame.path.startsWith("/") ? frame.path : `/${frame.path}`,
-      headers,
-      createConnection: (_opts, onCreate) => {
-        connectLoopback(frame.port, (err, socket) => {
-          onCreate(err, socket as net.Socket);
-        });
-        return undefined as unknown as net.Socket;
-      },
-    });
+    let req: http.ClientRequest;
+    try {
+      req = http.request({
+        host: "127.0.0.1",
+        port: frame.port,
+        method: frame.method,
+        path: frame.path.startsWith("/") ? frame.path : `/${frame.path}`,
+        headers,
+        createConnection: (_opts, onCreate) => {
+          connectLoopback(frame.port, (err, socket) => {
+            onCreate(err, socket as net.Socket);
+          });
+          return undefined as unknown as net.Socket;
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Invalid HTTP request";
+      this.host.sendJson({
+        type: "http_end",
+        streamId: frame.streamId,
+        error: clipError(msg),
+      });
+      return;
+    }
 
     const stream: ActiveHttpStream = {
       id: frame.streamId,
       port: frame.port,
       req,
       reqBytesReceived: 0,
+      pendingReqCredit: 0,
+      drainArmed: false,
       res: null,
       resWindow: createSenderWindow(frame.credit),
       resQueue: [],
@@ -154,10 +174,12 @@ export class PreviewHttpProxy {
         frame.port,
         frame.previewOrigin
       );
+      const statusCode = res.statusCode ?? 200;
+      const safeStatus = statusCode >= 200 && statusCode <= 599 ? statusCode : 502;
       this.host.sendJson({
         type: "http_head",
         streamId: stream.id,
-        status: res.statusCode ?? 200,
+        status: safeStatus,
         headers: responseHeaders,
       });
 
@@ -218,14 +240,21 @@ export class PreviewHttpProxy {
 
     try {
       const ok = stream.req.write(payload);
-      if (ok) {
+      if (ok && stream.pendingReqCredit === 0) {
         this.host.sendJson({ type: "http_req_credit", streamId: stream.id, bytes });
       } else {
-        stream.req.once("drain", () => {
-          if (!stream.closed && this.streams.get(stream.id) === stream) {
-            this.host.sendJson({ type: "http_req_credit", streamId: stream.id, bytes });
-          }
-        });
+        stream.pendingReqCredit += bytes;
+        if (!stream.drainArmed) {
+          stream.drainArmed = true;
+          stream.req.once("drain", () => {
+            stream.drainArmed = false;
+            const credit = stream.pendingReqCredit;
+            stream.pendingReqCredit = 0;
+            if (credit > 0 && !stream.closed && this.streams.get(stream.id) === stream) {
+              this.host.sendJson({ type: "http_req_credit", streamId: stream.id, bytes: credit });
+            }
+          });
+        }
       }
     } catch {
       this.finish(stream, "Local server rejected request body");
@@ -303,7 +332,8 @@ export class PreviewHttpProxy {
             this.finish(stream);
             return;
           }
-          // Queue drained: resume upstream socket and make sure no stall timer is armed (SSE-safe).
+          // Clear pumping BEFORE resuming so synchronous "data" emission on resume() can schedule again.
+          stream.pumping = false;
           this.clearStallTimer(stream);
           stream.res?.resume();
           return;
@@ -347,8 +377,16 @@ export class PreviewHttpProxy {
     if (error !== undefined) {
       stream.req.destroy();
       stream.res?.destroy();
+    } else if (!stream.req.writableEnded) {
+      // Response finished early (e.g. 204/401/413 to a streaming POST): abort half-open upload.
+      stream.req.destroy();
     }
-    this.host.sendJson({ type: "http_end", streamId: stream.id, ...(error ? { error } : {}) });
+    const clippedError = error !== undefined ? clipError(error) : undefined;
+    this.host.sendJson({
+      type: "http_end",
+      streamId: stream.id,
+      ...(clippedError ? { error: clippedError } : {}),
+    });
   }
 
   private cleanup(stream: ActiveHttpStream): void {

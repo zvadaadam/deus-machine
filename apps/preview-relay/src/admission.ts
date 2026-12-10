@@ -4,6 +4,8 @@
 import { admissionSchema, type HostAdmission } from "./tickets";
 
 const TICKET_PREFIX = "ticket:";
+const MAX_KEYS_PER_DELETE = 128;
+const TICKET_RETENTION_MS = 60_000;
 
 export type HostAdmissionResult =
   | { ok: true; admission: HostAdmission }
@@ -26,13 +28,19 @@ export async function admitHostTunnel(
 
   const outcome = await ctx.blockConcurrencyWhile(async () => {
     const now = Date.now();
-    // Opportunistically clean expired tickets (bounded by recent host dials).
+    // Opportunistically clean expired tickets in DO-safe batches (max 128 keys/delete).
     const stored = await ctx.storage.list<number>({ prefix: TICKET_PREFIX });
     const expired: string[] = [];
     for (const [key, exp] of stored) {
       if (exp <= now) expired.push(key);
     }
-    if (expired.length) await ctx.storage.delete(expired);
+    for (let i = 0; i < expired.length; i += MAX_KEYS_PER_DELETE) {
+      await ctx.storage.delete(expired.slice(i, i + MAX_KEYS_PER_DELETE));
+    }
+
+    if (admission.expiresAt <= now) {
+      return { ok: false as const, status: 401 as const, message: "Ticket expired" };
+    }
 
     const owner = await ctx.storage.get<string>("owner");
     if (owner && owner !== admission.accountId) {
@@ -47,7 +55,7 @@ export async function admitHostTunnel(
     if ((await ctx.storage.get<number>(ticketKey)) !== undefined) {
       return { ok: false as const, status: 401 as const, message: "Ticket already used" };
     }
-    await ctx.storage.put(ticketKey, admission.expiresAt);
+    await ctx.storage.put(ticketKey, admission.expiresAt + TICKET_RETENTION_MS);
     if (!owner) await ctx.storage.put("owner", admission.accountId);
     return { ok: true as const };
   });

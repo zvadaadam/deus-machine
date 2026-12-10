@@ -129,22 +129,29 @@ export async function startWorkerdPreviewRelay(options: {
   proc.stdout.on("data", (d) => logs.push(d.toString()));
   proc.stderr.on("data", (d) => logs.push(d.toString()));
 
-  await waitForHttp(`http://127.0.0.1:${port}/health`, 25_000, () => logs.join(""));
-
   const stop = async () => {
-    proc.kill("SIGTERM");
-    await new Promise<void>((resolve) => {
-      const t = setTimeout(() => {
-        proc.kill("SIGKILL");
-        resolve();
-      }, 3_000);
-      proc.once("exit", () => {
-        clearTimeout(t);
-        resolve();
+    if (proc.exitCode === null && !proc.killed) {
+      proc.kill("SIGTERM");
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(() => {
+          proc.kill("SIGKILL");
+          resolve();
+        }, 3_000);
+        proc.once("exit", () => {
+          clearTimeout(t);
+          resolve();
+        });
       });
-    });
+    }
     await rm(workDir, { recursive: true, force: true }).catch(() => {});
   };
+
+  try {
+    await waitForHttp(`http://127.0.0.1:${port}/health`, 25_000, () => logs.join(""));
+  } catch (err) {
+    await stop();
+    throw err;
+  }
 
   return { port, workDir, signHostTicket, stop };
 }

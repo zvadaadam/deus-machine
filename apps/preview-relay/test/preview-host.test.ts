@@ -5,6 +5,7 @@ import {
   MAX_PREVIEW_SERVER_NAME_CHARS,
   parsePreviewHost,
 } from "../../../shared/types/preview-tunnel";
+import { admitHostTunnel } from "../src/admission";
 import { previewErrorResponse } from "../src/error-page";
 import { buildResponseHeaders } from "../src/headers";
 import { previewHostFrameSchema } from "../src/schemas";
@@ -51,6 +52,12 @@ describe("parsePreviewHost & buildPreviewOrigin", () => {
     expect(
       parsePreviewHost(`3000-${MACHINE_ID}-short.deuspreview.dev`, "deuspreview.dev")
     ).toBeNull();
+    expect(
+      parsePreviewHost(`3000-${MACHINE_ID}-${KEY}.localhost:notaport`, "localhost")
+    ).toBeNull();
+    expect(parsePreviewHost(`3000-${MACHINE_ID}-${KEY}.localhost:0`, "localhost")).toBeNull();
+    expect(parsePreviewHost(`3000-${MACHINE_ID}-${KEY}.localhost:70000`, "localhost")).toBeNull();
+    expect(parsePreviewHost(`3000-${MACHINE_ID}-${KEY}.localhost:08080`, "localhost")).toBeNull();
     expect(parsePreviewHost(`deuspreview.dev`, "deuspreview.dev")).toBeNull();
   });
 
@@ -148,5 +155,82 @@ describe("headers, schemas, tickets & error page helpers", () => {
     });
     expect(jsonRes.headers.get("content-type")).toContain("application/json");
     expect(await jsonRes.json()).toEqual({ error: "Offline", detail: "Not listening" });
+  });
+
+  it("rejects 1xx status codes in http_head frames", () => {
+    expect(
+      previewHostFrameSchema.safeParse({
+        type: "http_head",
+        streamId: 1,
+        status: 101,
+        headers: [],
+      }).success
+    ).toBe(false);
+    expect(
+      previewHostFrameSchema.safeParse({
+        type: "http_head",
+        streamId: 1,
+        status: 200,
+        headers: [],
+      }).success
+    ).toBe(true);
+  });
+
+  it("chunks expired ticket cleanup in batches of <=128 keys for Cloudflare DO storage", async () => {
+    const store = new Map<string, unknown>();
+    const expiredAt = Date.now() - 1_000;
+    for (let i = 0; i < 200; i++) {
+      store.set(`ticket:expired-${i}`, expiredAt);
+    }
+    const deleteBatchSizes: number[] = [];
+    const fakeCtx = {
+      blockConcurrencyWhile: async <T>(fn: () => Promise<T>) => fn(),
+      storage: {
+        list: async <T>({ prefix }: { prefix: string }) => {
+          const out = new Map<string, T>();
+          for (const [k, v] of store) {
+            if (k.startsWith(prefix)) out.set(k, v as T);
+          }
+          return out;
+        },
+        get: async <T>(key: string) => store.get(key) as T | undefined,
+        put: async (key: string, value: unknown) => {
+          store.set(key, value);
+        },
+        delete: async (keys: string | string[]) => {
+          const list = Array.isArray(keys) ? keys : [keys];
+          if (list.length > 128) {
+            throw new Error("Durable Object storage.delete supports at most 128 keys");
+          }
+          deleteBatchSizes.push(list.length);
+          for (const k of list) store.delete(k);
+          return list.length;
+        },
+      },
+    } as unknown as DurableObjectState;
+
+    const admission = JSON.stringify({
+      machineId: MACHINE_ID,
+      accountId: "user_1",
+      role: "host",
+      ticketId: "fresh-ticket-1",
+      expiresAt: Date.now() + 60_000,
+    });
+    const res = await admitHostTunnel(fakeCtx, admission);
+    expect(res.ok).toBe(true);
+    expect(deleteBatchSizes).toEqual([128, 72]);
+    expect(store.get("owner")).toBe("user_1");
+    expect(store.has("ticket:fresh-ticket-1")).toBe(true);
+
+    // Expired tickets must be rejected inside the serialized DO section too.
+    const expiredAdmission = JSON.stringify({
+      machineId: MACHINE_ID,
+      accountId: "user_1",
+      role: "host",
+      ticketId: "already-expired-ticket",
+      expiresAt: Date.now() - 500,
+    });
+    const expiredRes = await admitHostTunnel(fakeCtx, expiredAdmission);
+    expect(expiredRes).toEqual({ ok: false, status: 401, message: "Ticket expired" });
   });
 });

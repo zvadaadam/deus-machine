@@ -1115,7 +1115,7 @@ describe("webview auto-handoff external redirect guard", () => {
     desktopPart.sessionId = "sess-remote";
     handleLiveBrowserShow(qc, "sess-remote", livePartEvent(desktopPart), () => fold);
 
-    expect(useLocalPreviewStore.getState().pending).toMatchObject({
+    expect(useLocalPreviewStore.getState().pendingByWorkspace["ws-remote"]).toMatchObject({
       workspaceId: "ws-remote",
       port: 5173,
       rest: "/dashboard",
@@ -1160,7 +1160,7 @@ describe("webview auto-handoff external redirect guard", () => {
     mobilePart.sessionId = "sess-remote";
     handleLiveBrowserShow(qc, "sess-remote", livePartEvent(mobilePart), () => fold);
 
-    expect(useLocalPreviewStore.getState().pending).toMatchObject({
+    expect(useLocalPreviewStore.getState().pendingByWorkspace["ws-remote"]).toMatchObject({
       workspaceId: "ws-remote",
       port: 3000,
       rest: "/mobile-view",

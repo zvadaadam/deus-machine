@@ -7,7 +7,12 @@
 //   so Rails/Django/Helmet apps render inside Deus's Web/Mobile preview iframe without allowing
 //   arbitrary third-party clickjacking.
 
-import type { HeaderTuple } from "@shared/types/preview-tunnel";
+import {
+  MAX_PREVIEW_HEADER_NAME,
+  MAX_PREVIEW_HEADER_VALUE,
+  MAX_PREVIEW_HEADERS,
+  type HeaderTuple,
+} from "@shared/types/preview-tunnel";
 
 const HOP_BY_HOP = new Set([
   "connection",
@@ -27,6 +32,18 @@ function normalizeOrigin(origin: string): string {
   return origin.replace(/\/+$/, "").toLowerCase();
 }
 
+function collectConnectionNominated(headers: Iterable<[string, string]>): Set<string> {
+  const nominated = new Set<string>();
+  for (const [name, value] of headers) {
+    if (name.toLowerCase() !== "connection") continue;
+    for (const token of value.split(",")) {
+      const trimmed = token.trim().toLowerCase();
+      if (trimmed) nominated.add(trimmed);
+    }
+  }
+  return nominated;
+}
+
 /** Rewrite browser request headers for localhost:<port>. */
 export function rewriteRequestHeaders(
   headers: HeaderTuple[],
@@ -35,11 +52,12 @@ export function rewriteRequestHeaders(
 ): Record<string, string | string[]> {
   const normalizedPreview = normalizeOrigin(previewOrigin);
   const localOrigin = `http://localhost:${port}`;
+  const nominated = collectConnectionNominated(headers);
   const out: Record<string, string | string[]> = {};
 
   for (const [rawName, rawValue] of headers) {
     const lower = rawName.toLowerCase();
-    if (HOP_BY_HOP.has(lower) || lower === "host") continue;
+    if (HOP_BY_HOP.has(lower) || nominated.has(lower) || lower === "host") continue;
 
     let value = rawValue;
     if (lower === "origin" && normalizeOrigin(rawValue) === normalizedPreview) {
@@ -84,17 +102,23 @@ function rewriteLocation(location: string, port: number, previewOrigin: string):
  * preview frame origins while preserving every other CSP directive verbatim.
  */
 export function rewriteCspFrameAncestors(csp: string): string {
-  const directives = csp.split(";");
+  // CSP headers may contain multiple comma-separated policies; rewrite each policy independently.
   let changed = false;
-  const rewritten = directives.map((part) => {
-    const trimmed = part.trim();
-    if (/^frame-ancestors(?:\s|$)/i.test(trimmed)) {
-      changed = true;
-      return `frame-ancestors ${DEUS_FRAME_ANCESTORS}`;
-    }
-    return trimmed;
+  const policies = csp.split(",").map((policy) => {
+    const directives = policy.split(";");
+    let policyChanged = false;
+    const rewritten = directives.map((part) => {
+      const trimmed = part.trim();
+      if (/^frame-ancestors(?:\s|$)/i.test(trimmed)) {
+        policyChanged = true;
+        changed = true;
+        return `frame-ancestors ${DEUS_FRAME_ANCESTORS}`;
+      }
+      return trimmed;
+    });
+    return policyChanged ? rewritten.filter(Boolean).join("; ") : policy.trim();
   });
-  return changed ? rewritten.filter(Boolean).join("; ") : csp;
+  return changed ? policies.filter(Boolean).join(", ") : csp;
 }
 
 /** Rewrite localhost response rawHeaders for the preview subdomain, preserving duplicate Set-Cookie headers. */
@@ -104,15 +128,30 @@ export function rewriteResponseHeaders(
   previewOrigin: string
 ): HeaderTuple[] {
   const isHttps = previewOrigin.toLowerCase().startsWith("https://");
+  const pairs: HeaderTuple[] = [];
+  for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
+    pairs.push([rawHeaders[i]!, rawHeaders[i + 1]!]);
+  }
+  const nominated = collectConnectionNominated(pairs);
   const out: HeaderTuple[] = [];
   let sawFrameRestriction = false;
   let sawCspFrameAncestors = false;
 
-  for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
-    const name = rawHeaders[i]!;
-    const value = rawHeaders[i + 1]!;
+  const pushHeader = (name: string, value: string): void => {
+    if (
+      name.length === 0 ||
+      name.length > MAX_PREVIEW_HEADER_NAME ||
+      value.length > MAX_PREVIEW_HEADER_VALUE
+    ) {
+      return;
+    }
+    if (out.length >= MAX_PREVIEW_HEADERS) return;
+    out.push([name, value]);
+  };
+
+  for (const [name, value] of pairs) {
     const lower = name.toLowerCase();
-    if (HOP_BY_HOP.has(lower)) continue;
+    if (HOP_BY_HOP.has(lower) || nominated.has(lower)) continue;
 
     if (lower === "x-frame-options") {
       // Replace legacy X-Frame-Options (DENY/SAMEORIGIN) with Deus-scoped CSP frame-ancestors below
@@ -124,20 +163,21 @@ export function rewriteResponseHeaders(
     if (lower === "content-security-policy") {
       const nextCsp = rewriteCspFrameAncestors(value);
       if (nextCsp !== value) sawCspFrameAncestors = true;
-      out.push([name, nextCsp]);
+      pushHeader(name, nextCsp);
       continue;
     }
 
     if (lower === "set-cookie") {
-      out.push([name, rewriteSetCookie(value, isHttps)]);
+      pushHeader(name, rewriteSetCookie(value, isHttps));
     } else if (lower === "location") {
-      out.push([name, rewriteLocation(value, port, previewOrigin)]);
+      pushHeader(name, rewriteLocation(value, port, previewOrigin));
     } else {
-      out.push([name, value]);
+      pushHeader(name, value);
     }
   }
 
   if (sawFrameRestriction && !sawCspFrameAncestors) {
+    if (out.length >= MAX_PREVIEW_HEADERS) out.pop();
     out.push(["Content-Security-Policy", `frame-ancestors ${DEUS_FRAME_ANCESTORS}`]);
   }
 

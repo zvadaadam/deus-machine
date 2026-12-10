@@ -11,6 +11,7 @@ import { WebSocket, type RawData } from "ws";
 import {
   MAX_PREVIEW_EARLY_WS_BYTES,
   MAX_PREVIEW_EARLY_WS_FRAMES,
+  MAX_PREVIEW_ERROR_CHARS,
   MAX_PREVIEW_WS_MESSAGE_BYTES,
   PREVIEW_PROTOCOL,
   type PreviewHostFrame,
@@ -140,7 +141,10 @@ export class PreviewWsSplicer {
         }
       );
     } catch (error) {
-      const reason = error instanceof Error ? error.message : "Local WebSocket refused";
+      const reason = (error instanceof Error ? error.message : "Local WebSocket refused").slice(
+        0,
+        MAX_PREVIEW_ERROR_CHARS
+      );
       this.host.onDialFailed?.(frame.port, reason);
       this.host.sendJson({
         type: "ws_dial_failed",
@@ -162,9 +166,26 @@ export class PreviewWsSplicer {
       negotiated ? `?protocol=${encodeURIComponent(negotiated)}` : ""
     }`;
 
-    const outbound = new WebSocket(dialUrl, [PREVIEW_PROTOCOL, frame.dialSecret], {
-      maxPayload: MAX_PREVIEW_WS_MESSAGE_BYTES,
-    });
+    let outbound: WebSocket;
+    try {
+      outbound = new WebSocket(dialUrl, [PREVIEW_PROTOCOL, frame.dialSecret], {
+        maxPayload: MAX_PREVIEW_WS_MESSAGE_BYTES,
+      });
+    } catch (error) {
+      safeCloseWs(localWs, 1000, "Relay dial-back failed");
+      const reason = (error instanceof Error ? error.message : "Relay dial-back failed").slice(
+        0,
+        MAX_PREVIEW_ERROR_CHARS
+      );
+      this.host.onDialFailed?.(frame.port, reason);
+      this.host.sendJson({
+        type: "ws_dial_failed",
+        dialId: frame.dialId,
+        status: 503,
+        reason,
+      });
+      return;
+    }
 
     const splice: ActiveSplice = {
       port: frame.port,
@@ -191,6 +212,16 @@ export class PreviewWsSplicer {
     }, WS_CONNECT_TIMEOUT_MS);
 
     localWs.once("close", () => {
+      if (outbound.readyState === WebSocket.CONNECTING) {
+        if (earlyFrames.length === 0) {
+          clearTimeout(dialTimer);
+          cleanupSplice();
+          outbound.terminate();
+        }
+        // When earlyFrames are buffered, keep dialTimer and splice tracked until outbound
+        // opens and flushes earlyFrames + earlyClose (or times out / gets revoked).
+        return;
+      }
       clearTimeout(dialTimer);
       cleanupSplice();
     });
@@ -316,10 +347,16 @@ export class PreviewWsSplicer {
     const attempt = (host: "127.0.0.1" | "::1", fallback: boolean): Promise<WebSocket> =>
       new Promise((resolve, reject) => {
         const urlHost = host === "::1" ? "[::1]" : host;
-        const ws = new WebSocket(`ws://${urlHost}:${port}${path}`, protocols, {
-          headers: headers as Record<string, string>,
-          maxPayload: MAX_PREVIEW_WS_MESSAGE_BYTES,
-        });
+        let ws: WebSocket;
+        try {
+          ws = new WebSocket(`ws://${urlHost}:${port}${path}`, protocols, {
+            headers: headers as Record<string, string>,
+            maxPayload: MAX_PREVIEW_WS_MESSAGE_BYTES,
+          });
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error("Invalid WebSocket request"));
+          return;
+        }
         let opened = false;
         let settled = false;
         const finish = (err?: Error) => {
@@ -352,6 +389,8 @@ export class PreviewWsSplicer {
           if (settled) return;
           ws.terminate();
           if (fallback && (err.code === "ECONNREFUSED" || err.code === "EHOSTUNREACH")) {
+            settled = true;
+            clearTimeout(timer);
             attempt("::1", false).then(resolve, reject);
             return;
           }

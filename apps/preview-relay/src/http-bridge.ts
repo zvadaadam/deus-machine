@@ -22,7 +22,7 @@ import type { HostConnection, HostSender } from "./types";
 const MAX_HTTP_STREAMS = 64;
 const MAX_HTTP_WAITERS = 256;
 const HEAD_TIMEOUT_MS = 30_000;
-const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 interface HttpStream {
   host: HostConnection;
@@ -42,10 +42,10 @@ interface HttpStream {
     resWindow: ReturnType<typeof createReceiverWindow>;
     reqWindow: ReturnType<typeof createSenderWindow>;
     reqWake: (() => void) | null;
+    reqReader: ReadableStreamDefaultReader<Uint8Array> | null;
     reqAborted: boolean;
     body?: {
       writer: WritableStreamDefaultWriter<Uint8Array>;
-      closing: boolean;
     };
     ending: boolean;
   };
@@ -152,27 +152,51 @@ export class PreviewHttpBridge {
 
     const headers = buildResponseHeaders(rawHeaders);
     if (item.method === "HEAD" || NULL_BODY_STATUSES.has(status)) {
-      item.resolve(new Response(null, { status, headers }));
+      let response: Response;
+      try {
+        response = new Response(null, { status, headers });
+      } catch {
+        this.fail(
+          item,
+          503,
+          "Invalid response",
+          `Local server on localhost:${item.port} returned an unsupported HTTP status (${status}).`
+        );
+        return;
+      }
+      item.resolve(response);
       this.release(item);
       return;
     }
 
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    let response: Response;
+    try {
+      response = new Response(readable, {
+        status,
+        headers,
+        // Bytes from the Mac already match Content-Encoding; never let workerd double-compress.
+        encodeBody: "manual",
+      });
+    } catch {
+      void writable.abort().catch(() => {});
+      this.fail(
+        item,
+        503,
+        "Invalid response",
+        `Local server on localhost:${item.port} returned an unsupported HTTP status (${status}).`
+      );
+      return;
+    }
+
     const writer = writable.getWriter();
-    stream.body = { writer, closing: false };
+    stream.body = { writer };
     void writer.closed.catch(() => {
       if (item.stream === stream && !stream.ending) {
         this.fail(item, 503, "Client closed", "Browser closed response stream.");
       }
     });
-    item.resolve(
-      new Response(readable, {
-        status,
-        headers,
-        // Bytes from the Mac already match Content-Encoding; never let workerd double-compress.
-        encodeBody: "manual",
-      })
-    );
+    item.resolve(response);
   }
 
   handleHostBinary(host: HostConnection, buffer: ArrayBuffer): void {
@@ -240,7 +264,6 @@ export class PreviewHttpBridge {
     }
 
     stream.ending = true;
-    stream.body.closing = true;
     void stream.body.writer.close().then(
       () => this.release(item),
       () => this.release(item)
@@ -299,6 +322,7 @@ export class PreviewHttpBridge {
       resWindow: createReceiverWindow(DEFAULT_WINDOW_BYTES),
       reqWindow: createSenderWindow(DEFAULT_WINDOW_BYTES),
       reqWake: null,
+      reqReader: null,
       reqAborted: false,
       ending: false,
     };
@@ -314,7 +338,6 @@ export class PreviewHttpBridge {
       headers: item.headers,
       hasBody: item.hasBody,
       credit: DEFAULT_WINDOW_BYTES,
-      reqCredit: DEFAULT_WINDOW_BYTES,
     });
     if (!sent) {
       this.fail(
@@ -336,6 +359,7 @@ export class PreviewHttpBridge {
     const stream = item.stream;
     if (!stream) return;
     const reader = body.getReader();
+    stream.reqReader = reader;
     let totalSent = 0;
     try {
       while (!stream.reqAborted && item.stream === stream) {
@@ -393,6 +417,7 @@ export class PreviewHttpBridge {
         );
       }
     } finally {
+      if (stream.reqReader === reader) stream.reqReader = null;
       reader.releaseLock();
     }
   }
@@ -434,6 +459,11 @@ export class PreviewHttpBridge {
       return;
     }
     item.stream.reqAborted = true;
+    const reader = item.stream.reqReader;
+    if (reader) {
+      item.stream.reqReader = null;
+      void reader.cancel().catch(() => {});
+    }
     const wake = item.stream.reqWake;
     if (wake) {
       item.stream.reqWake = null;

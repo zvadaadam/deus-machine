@@ -16,6 +16,12 @@ export const MAX_PREVIEW_GRANTS = 32;
 /** Maximum display name length carried in `preview_register`. */
 export const MAX_PREVIEW_SERVER_NAME_CHARS = 120;
 
+/** Wire limits shared between Mac host sender and PreviewDO validator. */
+export const MAX_PREVIEW_HEADERS = 128;
+export const MAX_PREVIEW_HEADER_NAME = 128;
+export const MAX_PREVIEW_HEADER_VALUE = 16_384;
+export const MAX_PREVIEW_ERROR_CHARS = 512;
+
 /** Maximum single WebSocket message size forwarded over a spliced preview WebSocket (16 MiB). */
 export const MAX_PREVIEW_WS_MESSAGE_BYTES = 16 * 1024 * 1024;
 
@@ -63,7 +69,21 @@ export function parsePreviewHost(
   const host = rawHost.trim().toLowerCase();
   // Split off optional `:port` (IPv6 literals can't be preview subdomains anyway).
   const colonIdx = host.indexOf(":");
-  const hostname = colonIdx === -1 ? host : host.slice(0, colonIdx);
+  let hostname = host;
+  if (colonIdx !== -1) {
+    hostname = host.slice(0, colonIdx);
+    const portSuffix = host.slice(colonIdx + 1);
+    const relayPort = Number(portSuffix);
+    if (
+      !/^\d{1,5}$/.test(portSuffix) ||
+      !Number.isInteger(relayPort) ||
+      relayPort < 1 ||
+      relayPort > 65535 ||
+      String(relayPort) !== portSuffix
+    ) {
+      return null;
+    }
+  }
   const dotSuffix = `.${normalizedSuffix}`;
   if (!hostname.endsWith(dotSuffix)) return null;
 
@@ -160,7 +180,6 @@ export type PreviewRelayFrame =
       headers: HeaderTuple[];
       hasBody: boolean;
       credit: number;
-      reqCredit: number;
     }
   | {
       type: "http_req_end";

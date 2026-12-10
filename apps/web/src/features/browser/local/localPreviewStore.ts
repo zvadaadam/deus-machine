@@ -22,11 +22,12 @@ export interface LocalPreviewRequest {
 export interface LocalPreviewChatAddress {
   port: number;
   rest: string;
+  title?: string;
 }
 
 interface LocalPreviewStore {
-  /** Latest pending navigation request until that workspace's preview panel consumes it. */
-  pending: LocalPreviewRequest | null;
+  /** Per-workspace pending navigation request until that workspace's preview panel consumes it. */
+  pendingByWorkspace: Record<string, LocalPreviewRequest>;
   /** Per-workspace path/query/fragment requested from chat until the user picks another port manually. */
   fromChat: Record<string, LocalPreviewChatAddress>;
   /** Per-workspace indicator that the agent sent a live BrowserShow the user hasn't viewed yet. */
@@ -34,7 +35,7 @@ interface LocalPreviewStore {
 }
 
 export const useLocalPreviewStore = create<LocalPreviewStore>()(() => ({
-  pending: null,
+  pendingByWorkspace: {},
   fromChat: {},
   unseenByWorkspace: {},
 }));
@@ -49,25 +50,33 @@ export const localPreviewActions = {
   ): void {
     const focusTab = options?.focusTab ?? true;
     useLocalPreviewStore.setState((state) => ({
-      pending: {
-        requestId: crypto.randomUUID(),
-        workspaceId,
-        port,
-        rest,
-        title: options?.title,
-        focusTab,
+      pendingByWorkspace: {
+        ...state.pendingByWorkspace,
+        [workspaceId]: {
+          requestId: crypto.randomUUID(),
+          workspaceId,
+          port,
+          rest,
+          title: options?.title,
+          focusTab,
+        },
       },
-      fromChat: { ...state.fromChat, [workspaceId]: { port, rest } },
+      fromChat: {
+        ...state.fromChat,
+        [workspaceId]: { port, rest, ...(options?.title ? { title: options.title } : {}) },
+      },
       unseenByWorkspace: focusTab
         ? clearKey(state.unseenByWorkspace, workspaceId)
         : { ...state.unseenByWorkspace, [workspaceId]: true },
     }));
   },
 
-  /** Acknowledge that the preview panel consumed `requestId`. */
-  taken(requestId: string): void {
+  /** Acknowledge that `workspaceId`'s preview panel consumed `requestId`. */
+  taken(workspaceId: string, requestId: string): void {
     useLocalPreviewStore.setState((state) =>
-      state.pending?.requestId === requestId ? { pending: null } : state
+      state.pendingByWorkspace[workspaceId]?.requestId === requestId
+        ? { pendingByWorkspace: clearKey(state.pendingByWorkspace, workspaceId) }
+        : state
     );
   },
 
@@ -89,7 +98,11 @@ export const localPreviewActions = {
 
   /** Reset store state (for tests). */
   reset(): void {
-    useLocalPreviewStore.setState({ pending: null, fromChat: {}, unseenByWorkspace: {} });
+    useLocalPreviewStore.setState({
+      pendingByWorkspace: {},
+      fromChat: {},
+      unseenByWorkspace: {},
+    });
   },
 };
 

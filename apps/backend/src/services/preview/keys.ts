@@ -72,7 +72,7 @@ function loadStore(): KeyStoreData {
   return cachedStore;
 }
 
-function persistStore(store: KeyStoreData): void {
+function persistStore(store: KeyStoreData, strict = false): void {
   const file = keyStorePath();
   if (!file) return;
   try {
@@ -81,8 +81,9 @@ function persistStore(store: KeyStoreData): void {
     const tmp = `${file}.tmp.${process.pid}`;
     fs.writeFileSync(tmp, JSON.stringify(store, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, file);
-  } catch {
-    // Non-fatal: in-memory key remains valid for the current process lifetime.
+  } catch (err) {
+    if (strict) throw err;
+    // Non-fatal on initial seed: in-memory key remains valid for the current process lifetime.
   }
 }
 
@@ -104,8 +105,16 @@ export function derivePreviewKey(accountId: string, port: number): string {
 export function rotatePreviewKey(accountId: string, port: number): string {
   const store = loadStore();
   const gKey = generationKey(accountId, port);
-  store.generations[gKey] = (store.generations[gKey] ?? 0) + 1;
-  persistStore(store);
+  const nextStore: KeyStoreData = {
+    secret: store.secret,
+    generations: {
+      ...store.generations,
+      [gKey]: (store.generations[gKey] ?? 0) + 1,
+    },
+  };
+  // Persist BEFORE committing to cache so a failed write never reports a successful revocation.
+  persistStore(nextStore, true);
+  cachedStore = nextStore;
   return derivePreviewKey(accountId, port);
 }
 

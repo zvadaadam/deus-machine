@@ -27,6 +27,7 @@ import { ArtifactsTabView } from "@/features/artifacts";
 import { AgentConfigPanel } from "@/features/agent-config/ui/AgentConfigPanel";
 import { CloudDevicePanel } from "@/features/device/cloud";
 import {
+  hasRemoteLocalPreview,
   NewTabView,
   FileTabView,
   type ContentTab,
@@ -172,6 +173,7 @@ export function ContentView({
         )}
         {!capabilities.nativeBrowser &&
           !cloud &&
+          hasRemoteLocalPreview() &&
           (localBrowserTabId !== null || isBrowserActive) && (
             <div className="h-full w-full">
               <RemoteLocalPreviewPanel

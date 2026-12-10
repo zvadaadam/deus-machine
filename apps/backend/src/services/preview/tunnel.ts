@@ -52,7 +52,6 @@ export interface OpenLocalPreviewOptions {
 interface ActiveGrant {
   port: number;
   key: string;
-  createdAt: number;
   lastUsedAt: number;
 }
 
@@ -143,7 +142,7 @@ function rejectPendingGrantAcks(err: Error): void {
 
 function syncGrantsAndWait(): Promise<void> {
   if (!registered || !tunnelWs || tunnelWs.readyState !== WebSocket.OPEN) {
-    return Promise.resolve();
+    return Promise.reject(new AppError(503, "Preview relay connection closed."));
   }
   const seq = nextGrantSeq++;
   return new Promise<void>((resolve, reject) => {
@@ -433,6 +432,22 @@ async function openTunnel(): Promise<void> {
     return;
   }
 
+  // Clean up any lingering CLOSING socket/proxy/timers before installing the replacement.
+  clearTimers();
+  if (httpProxy) {
+    httpProxy.dispose();
+    httpProxy = null;
+  }
+  if (tunnelWs) {
+    const stale = tunnelWs;
+    tunnelWs = null;
+    try {
+      stale.terminate();
+    } catch {
+      /* ignore */
+    }
+  }
+
   tunnelWs = ws;
   registered = false;
 
@@ -657,7 +672,6 @@ export async function openLocalPreview(
     grant = {
       port,
       key: rotatedKey,
-      createdAt: existing?.createdAt ?? now,
       lastUsedAt: now,
     };
     grants.set(port, grant);
@@ -669,7 +683,6 @@ export async function openLocalPreview(
     grant = {
       port,
       key: derivePreviewKey(session.accountId, port),
-      createdAt: now,
       lastUsedAt: now,
     };
     grants.set(port, grant);
@@ -680,25 +693,38 @@ export async function openLocalPreview(
   }
   ensureIdleSweep();
 
-  if (registered && tunnelWs?.readyState === WebSocket.OPEN && activeMachineId) {
-    await syncGrantsAndWait();
-    notifyPreviewsChanged();
-    return { port, url: buildUrl(port, grant.key, activeMachineId) };
-  }
-
   try {
-    const machineId = await ensureTunnelReady();
+    const machineId =
+      registered && tunnelWs?.readyState === WebSocket.OPEN && activeMachineId
+        ? activeMachineId
+        : await ensureTunnelReady();
+    const expectedWs = tunnelWs;
     // Confirm the latest grant snapshot on PreviewDO before returning the URL so the
     // caller's very first HTTP/WS request can never race `preview_grants` on the wire.
     await syncGrantsAndWait();
+    if (grants.get(port) !== grant || tunnelWs !== expectedWs || !registered) {
+      throw new AppError(409, "Preview changed before it finished opening.");
+    }
     notifyPreviewsChanged();
     return { port, url: buildUrl(port, grant.key, machineId) };
   } catch (err) {
-    // Only roll back a newly created grant — never discard a previously established grant
-    // that should remain eligible for background reconnect.
-    if (isNewGrant && !registered && grants.get(port) === grant) {
+    if (isNewGrant && grants.get(port) === grant) {
+      // Roll back unconfirmed brand-new grants cleanly on BOTH already-open and fresh tunnels.
       grants.delete(port);
-      if (grants.size === 0) teardownTunnel(false);
+      if (grants.size === 0) {
+        teardownTunnel(false);
+        stopIdleSweep();
+      } else if (registered && tunnelWs?.readyState === WebSocket.OPEN) {
+        sendJson({ type: "preview_grants", grants: currentGrantsList() });
+      }
+      notifyPreviewsChanged();
+    } else if (options?.rotate && grants.get(port) === grant) {
+      // Rotation already persisted the new key locally; if confirmation failed (e.g. ACK timeout),
+      // force-reconnect the tunnel so PreviewDO cannot keep serving the old key and notifies clients.
+      if (tunnelWs && tunnelWs.readyState === WebSocket.OPEN) {
+        tunnelWs.terminate();
+      }
+      notifyPreviewsChanged();
     }
     throw err;
   }

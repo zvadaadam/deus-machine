@@ -62,7 +62,17 @@ app.use("*", async (c, next) => {
   });
 
   const stub = c.env.PREVIEW.get(c.env.PREVIEW.idFromName(parsed.machineId));
-  return stub.fetch(forwardReq);
+  try {
+    return await stub.fetch(forwardReq);
+  } catch {
+    return previewErrorResponse({
+      request: c.req.raw,
+      status: 503,
+      title: "Preview temporarily unavailable",
+      detail:
+        "The preview relay couldn't reach your computer right now. Try reloading in a moment.",
+    });
+  }
 });
 
 // 2. Relay control routes (control hostname only — preview hostnames were dispatched above).

@@ -1,4 +1,7 @@
+import Database from "better-sqlite3";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { SCHEMA_SQL } from "@shared/schema";
 import {
   isIgnoredCommandLine,
   matchWorkspaceForCwd,
@@ -7,6 +10,7 @@ import {
   parseMacLsofListeners,
   parsePsCommandLines,
 } from "../../../src/services/local-port-scanner";
+import { readActiveWorkspaces } from "../../../src/services/local-servers.service";
 
 describe("OS local port scanner parsers", () => {
   it("parses macOS lsof -nP -iTCP -sTCP:LISTEN -F pcn output cleanly", () => {
@@ -101,5 +105,32 @@ describe("OS local port scanner parsers", () => {
     expect(isIgnoredCommandLine(map.get(2044))).toBe(true);
     expect(isIgnoredCommandLine(map.get(3099))).toBe(true);
     expect(isIgnoredCommandLine(map.get(4110))).toBe(true);
+  });
+
+  it("derives active local workspace paths from the real SQLite schema (excluding cloud and archived)", () => {
+    const db = new Database(":memory:");
+    db.exec(SCHEMA_SQL);
+    db.prepare("INSERT INTO repositories (id, name, root_path) VALUES (?, ?, ?)").run(
+      "repo-1",
+      "demo",
+      "/Users/dev/demo"
+    );
+    db.prepare(
+      "INSERT INTO workspaces (id, repository_id, slug, state, kind) VALUES (?, ?, ?, ?, ?)"
+    ).run("ws-live", "repo-1", "rabat", "ready", "worktree");
+    db.prepare(
+      "INSERT INTO workspaces (id, repository_id, slug, state, kind) VALUES (?, ?, ?, ?, ?)"
+    ).run("ws-archived", "repo-1", "old", "archived", "worktree");
+    db.prepare(
+      "INSERT INTO workspaces (id, repository_id, slug, state, kind) VALUES (?, ?, ?, ?, ?)"
+    ).run("ws-cloud", "repo-1", "cloud-1", "ready", "cloud");
+
+    try {
+      expect(readActiveWorkspaces(db)).toEqual([
+        { id: "ws-live", path: path.join("/Users/dev/demo", ".deus", "rabat") },
+      ]);
+    } finally {
+      db.close();
+    }
   });
 });
