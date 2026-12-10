@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { match } from "ts-pattern";
 import { Cloud, ClockFading, GitBranch, Laptop, TriangleAlert } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
@@ -57,49 +57,65 @@ function useLiveTool(sessionId: string): string | null {
     refetchOnWindowFocus: false,
   });
 
-  const runningRef = useRef<Map<string, string>>(new Map());
-  const completedRef = useRef<Set<string>>(new Set());
-  const [label, setLabel] = useState<string | null>(null);
+  const [prevSessionId, setPrevSessionId] = useState(sessionId);
+  const [liveEvents, setLiveEvents] = useState<{
+    running: ReadonlyMap<string, string>;
+    completed: ReadonlySet<string>;
+  }>(() => ({ running: new Map(), completed: new Set() }));
+
+  if (prevSessionId !== sessionId) {
+    setPrevSessionId(sessionId);
+    setLiveEvents({ running: new Map(), completed: new Set() });
+  }
 
   useEffect(() => {
-    runningRef.current = new Map();
-    completedRef.current = new Set();
-    setLabel(null);
-
-    return follow(api.sessionEvents, { sessionId }, (update) => {
-      if (update.type !== "event") return;
+    let active = true;
+    const stop = follow(api.sessionEvents, { sessionId }, (update) => {
+      if (!active || update.type !== "event") return;
       const event = update.envelope.event;
       if (isUnknownEvent(event)) return;
       if (event.type !== "message.part" || event.part.type !== "tool") return;
 
-      const running = runningRef.current;
-      const partId = event.part.id;
-      if (isInFlight(event.part)) {
-        running.set(partId, toolLabel(event.part));
-      } else {
-        running.delete(partId);
-        completedRef.current.add(partId);
-      }
-      setLabel(Array.from(running.values()).pop() ?? null);
+      const part = event.part;
+      const partId = part.id;
+      const inFlight = isInFlight(part);
+      const nextLabel = inFlight ? toolLabel(part) : null;
+      setLiveEvents((prev) => {
+        const running = new Map(prev.running);
+        const completed = new Set(prev.completed);
+        if (inFlight && nextLabel !== null) {
+          completed.delete(partId);
+          running.set(partId, nextLabel);
+        } else {
+          running.delete(partId);
+          completed.add(partId);
+        }
+        return { running, completed };
+      });
     });
+    return () => {
+      active = false;
+      stop();
+    };
   }, [sessionId]);
 
-  // Seed every in-flight snapshot tool that hasn't already completed via
-  // an event — the card can open with parallel tools mid-run.
-  useEffect(() => {
-    if (!data?.messages?.length) return;
-    const running = runningRef.current;
-    for (const message of data.messages) {
+  // Reconcile snapshot tools against live completions/updates so parallel tools
+  // stay visible when one of them completes, even if the card opened mid-run.
+  return useMemo(() => {
+    const merged = new Map<string, string>();
+    for (const message of data?.messages ?? []) {
       for (const part of message.parts ?? []) {
-        if (isInFlight(part) && !completedRef.current.has(part.id) && !running.has(part.id)) {
-          running.set(part.id, toolLabel(part));
+        if (isInFlight(part) && !liveEvents.completed.has(part.id)) {
+          merged.set(part.id, toolLabel(part));
         }
       }
     }
-    setLabel(Array.from(running.values()).pop() ?? null);
-  }, [data, sessionId]);
-
-  return label;
+    for (const [partId, label] of liveEvents.running) {
+      merged.delete(partId);
+      merged.set(partId, label);
+    }
+    return Array.from(merged.values()).pop() ?? null;
+  }, [data, liveEvents]);
 }
 
 /** Rendered only while the card is open — one event subscription per open card. */

@@ -45,7 +45,7 @@ const src = path.resolve(import.meta.dirname, "../../../src");
 
 it("keeps a single writer for the board tables", () => {
   const writes =
-    /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into|update(?:\s+or\s+\w+)?|delete\s+from)\s+(?:(?:\w+|"[^"]+"|`[^`]+`|\[[^\]]+\])\s*\.\s*)?["`\[]?(?:boards|board_messages|board_message_reactions)\b/i;
+    /\b(?:insert(?:\s+or\s+\w+)?\s+into|replace\s+into|update(?:\s+or\s+\w+)?|delete\s+from)\s+(?:(?:\w+|"[^"]+"|`[^`]+`|\[[^\]]+\])\s*\.\s*)?["`[]?(?:boards|board_messages|board_message_reactions)\b/i;
   for (const sql of [
     'INSERT INTO main."boards"',
     "UPDATE OR IGNORE [main].[board_messages]",

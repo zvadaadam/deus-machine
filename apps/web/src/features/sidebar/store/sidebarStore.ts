@@ -42,6 +42,23 @@ interface SidebarState {
   cloudSetupRetrying: boolean;
 }
 
+/**
+ * Reorder repositories according to a persisted drag-drop order.
+ * Unordered repos appear at the end in their original order.
+ */
+export function orderRepositories<T extends { repo_id: string }>(
+  repos: T[],
+  repositoryOrder: readonly string[]
+): T[] {
+  if (repositoryOrder.length === 0) return repos;
+  const orderMap = new Map(repositoryOrder.map((id, idx) => [id, idx]));
+  return [...repos].sort((a, b) => {
+    const indexA = orderMap.get(a.repo_id) ?? Infinity;
+    const indexB = orderMap.get(b.repo_id) ?? Infinity;
+    return indexA - indexB;
+  });
+}
+
 export const useSidebarStore = create<SidebarState>()(
   persist(
     (set, get) => ({
@@ -121,21 +138,7 @@ export const useSidebarStore = create<SidebarState>()(
        * Reorder repositories based on user preferences
        * Unordered repos appear at the end in their original order
        */
-      reorderRepositories: (repos) => {
-        const { repositoryOrder } = get();
-
-        // If no custom order, return as-is
-        if (repositoryOrder.length === 0) return repos;
-
-        // Create lookup map for O(1) access
-        const orderMap = new Map(repositoryOrder.map((id, idx) => [id, idx]));
-
-        return [...repos].sort((a, b) => {
-          const indexA = orderMap.get(a.repo_id) ?? Infinity;
-          const indexB = orderMap.get(b.repo_id) ?? Infinity;
-          return indexA - indexB;
-        });
-      },
+      reorderRepositories: (repos) => orderRepositories(repos, get().repositoryOrder),
     }),
     {
       name: "sidebar-storage",
@@ -147,18 +150,28 @@ export const useSidebarStore = create<SidebarState>()(
         location: state.location,
         cloudOrganizationId: state.cloudOrganizationId,
       }),
-      merge: (persistedState: any, currentState) => ({
-        ...currentState,
-        collapsedRepos: new Set(persistedState?.collapsedRepos || []),
-        expandedOldWorkspaces: new Set(persistedState?.expandedOldWorkspaces || []),
-        repositoryOrder: persistedState?.repositoryOrder || [],
-        // Added without a version bump: the merge defaults it for older saves.
-        location: persistedState?.location === "cloud" ? "cloud" : "local",
-        cloudOrganizationId:
-          typeof persistedState?.cloudOrganizationId === "string"
-            ? persistedState.cloudOrganizationId
-            : null,
-      }),
+      merge: (persistedState: unknown, currentState) => {
+        const saved =
+          persistedState && typeof persistedState === "object"
+            ? (persistedState as {
+                collapsedRepos?: Iterable<string>;
+                expandedOldWorkspaces?: Iterable<string>;
+                repositoryOrder?: string[];
+                location?: unknown;
+                cloudOrganizationId?: unknown;
+              })
+            : undefined;
+        return {
+          ...currentState,
+          collapsedRepos: new Set(saved?.collapsedRepos ?? []),
+          expandedOldWorkspaces: new Set(saved?.expandedOldWorkspaces ?? []),
+          repositoryOrder: Array.isArray(saved?.repositoryOrder) ? saved.repositoryOrder : [],
+          // Added without a version bump: the merge defaults it for older saves.
+          location: saved?.location === "cloud" ? "cloud" : "local",
+          cloudOrganizationId:
+            typeof saved?.cloudOrganizationId === "string" ? saved.cloudOrganizationId : null,
+        };
+      },
     }
   )
 );

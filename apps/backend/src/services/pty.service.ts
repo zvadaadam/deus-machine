@@ -141,7 +141,9 @@ export function destroyAllPtySessions(): void {
   for (const [_id, session] of sessions) {
     try {
       session.kill();
-    } catch {}
+    } catch {
+      // Best-effort shutdown cleanup — PTY may already have exited.
+    }
   }
   sessions.clear();
 }

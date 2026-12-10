@@ -43,6 +43,7 @@ export function AutomationsPage() {
   const focusId = useUIStore((s) => s.automationsFocusId);
   useEffect(() => {
     if (!focusId) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- consume one-shot deep-link focus id from uiStore into local view state
     setView({ mode: "detail", automationId: focusId });
     useUIStore.getState().clearAutomationsFocus();
   }, [focusId]);

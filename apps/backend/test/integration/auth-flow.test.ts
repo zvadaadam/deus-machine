@@ -18,13 +18,12 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vites
 
 // ---- Hoisted setup: create DB in vi.hoisted scope so vi.mock can reference it ----
 
-const { testDb, TEST_DB_PATH, TEST_DIR } = vi.hoisted(() => {
-  // Import better-sqlite3 synchronously in the hoisted block.
-  // vi.hoisted runs before any vi.mock factory but after module imports are resolved.
-  const Database = require("better-sqlite3");
-  const os = require("os");
-  const path = require("path");
-  const fs = require("fs");
+const { testDb, TEST_DB_PATH, TEST_DIR } = await vi.hoisted(async () => {
+  // Import better-sqlite3 in the hoisted block before vi.mock factories run.
+  const { default: Database } = await import("better-sqlite3");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const fs = await import("node:fs");
 
   // Use a real temp directory so PREFS_PATH (derived from DB_PATH) resolves correctly.
   // Settings are now stored in preferences.json, not the settings DB table.
@@ -55,7 +54,6 @@ vi.mock("../../src/server", () => ({
 
 // Now import everything (after mocks are hoisted)
 import fs from "fs";
-import type Database from "better-sqlite3";
 import { SCHEMA_SQL } from "@shared/schema";
 import { createApp } from "../../src/app";
 import { _clearAll as clearAuthState, revokeDevice } from "../../src/services/remote-auth.service";
@@ -88,7 +86,9 @@ afterAll(() => {
   // Clean up temp directory
   try {
     fs.rmSync(TEST_DIR, { recursive: true });
-  } catch {}
+  } catch {
+    // Best-effort temp cleanup
+  }
 });
 
 // ---- Helpers ----

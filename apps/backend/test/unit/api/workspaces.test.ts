@@ -19,21 +19,23 @@ const {
   mockInvalidate,
 } = vi.hoisted(() => {
   const mockStmt = {
-    all: vi.fn<(...args: any[]) => any>(() => []),
-    get: vi.fn<(...args: any[]) => any>(),
-    run: vi.fn<(...args: any[]) => any>(() => ({ changes: 1 })),
+    all: vi.fn<(...args: unknown[]) => unknown[]>(() => []),
+    get: vi.fn(),
+    run: vi.fn(() => ({ changes: 1 })),
   };
   const mockDb = {
-    prepare: vi.fn<(...args: any[]) => any>(() => mockStmt),
-    transaction: vi.fn<(...args: any[]) => any>((fn: Function) => fn),
+    prepare: vi.fn<(...args: unknown[]) => typeof mockStmt>(() => mockStmt),
+    transaction: vi.fn((fn: () => unknown) => fn),
   };
-  const mockExecFileAsync = vi.fn<(...args: any[]) => any>(() =>
-    Promise.resolve({ stdout: "", stderr: "" })
+  const mockExecFileAsync = vi.fn<
+    (cmd: string, args: string[], options?: unknown) => Promise<{ stdout: string; stderr: string }>
+  >(() => Promise.resolve({ stdout: "", stderr: "" }));
+  const mockInitializeWorkspace = vi.fn<(...args: unknown[]) => Promise<void>>(() =>
+    Promise.resolve()
   );
-  const mockInitializeWorkspace = vi.fn<(...args: any[]) => any>(() => Promise.resolve());
-  const mockRetryWorkspaceInit = vi.fn<(...args: any[]) => any>();
-  const mockDeleteFailedWorkspace = vi.fn<(...args: any[]) => any>();
-  const mockInvalidate = vi.fn<(...args: any[]) => any>();
+  const mockRetryWorkspaceInit = vi.fn();
+  const mockDeleteFailedWorkspace = vi.fn();
+  const mockInvalidate = vi.fn();
   return {
     mockStmt,
     mockDb,
@@ -46,7 +48,7 @@ const {
 });
 
 vi.mock("../../../src/lib/database", () => ({
-  getDatabase: vi.fn<(...args: any[]) => any>(() => mockDb),
+  getDatabase: vi.fn(() => mockDb),
 }));
 
 vi.mock("../../../src/services/workspace-checkout", () => ({
@@ -82,8 +84,8 @@ vi.mock("../../../src/services/agent/cloud/driver", async (importOriginal) => ({
 }));
 
 vi.mock("child_process", () => ({
-  execFile: vi.fn<(...args: any[]) => any>(),
-  spawn: vi.fn<(...args: any[]) => any>(),
+  execFile: vi.fn(),
+  spawn: vi.fn(),
 }));
 
 vi.mock("util", async (importOriginal) => ({
@@ -92,36 +94,36 @@ vi.mock("util", async (importOriginal) => ({
 }));
 
 vi.mock("@shared/lib/uuid", () => ({
-  uuidv7: vi.fn<(...args: any[]) => any>(() => "ws-test-uuid"),
+  uuidv7: vi.fn(() => "ws-test-uuid"),
 }));
 
 vi.mock("fs", () => ({
   default: {
-    existsSync: vi.fn<(...args: any[]) => any>(() => false),
-    createWriteStream: vi.fn<(...args: any[]) => any>(() => ({
-      on: vi.fn<(...args: any[]) => any>(),
-      end: vi.fn<(...args: any[]) => any>(),
+    existsSync: vi.fn(() => false),
+    createWriteStream: vi.fn(() => ({
+      on: vi.fn(),
+      end: vi.fn(),
     })),
-    mkdirSync: vi.fn<(...args: any[]) => any>(),
-    realpathSync: vi.fn<(...args: any[]) => any>((p: string) => p),
-    readFileSync: vi.fn<(...args: any[]) => any>(() => ""),
-    writeFileSync: vi.fn<(...args: any[]) => any>(),
-    statSync: vi.fn<(...args: any[]) => any>(() => ({
+    mkdirSync: vi.fn(),
+    realpathSync: vi.fn((p: string) => p),
+    readFileSync: vi.fn(() => ""),
+    writeFileSync: vi.fn(),
+    statSync: vi.fn(() => ({
       isDirectory: () => true,
       isFile: () => false,
     })),
     constants: { R_OK: 4, X_OK: 1 },
   },
-  existsSync: vi.fn<(...args: any[]) => any>(() => false),
-  createWriteStream: vi.fn<(...args: any[]) => any>(() => ({
-    on: vi.fn<(...args: any[]) => any>(),
-    end: vi.fn<(...args: any[]) => any>(),
+  existsSync: vi.fn(() => false),
+  createWriteStream: vi.fn(() => ({
+    on: vi.fn(),
+    end: vi.fn(),
   })),
-  mkdirSync: vi.fn<(...args: any[]) => any>(),
-  realpathSync: vi.fn<(...args: any[]) => any>((p: string) => p),
-  readFileSync: vi.fn<(...args: any[]) => any>(() => ""),
-  writeFileSync: vi.fn<(...args: any[]) => any>(),
-  statSync: vi.fn<(...args: any[]) => any>(() => ({
+  mkdirSync: vi.fn(),
+  realpathSync: vi.fn((p: string) => p),
+  readFileSync: vi.fn(() => ""),
+  writeFileSync: vi.fn(),
+  statSync: vi.fn(() => ({
     isDirectory: () => true,
     isFile: () => false,
   })),
@@ -129,8 +131,8 @@ vi.mock("fs", () => ({
 }));
 
 vi.mock("os", () => ({
-  default: { tmpdir: vi.fn<(...args: any[]) => any>(() => "/tmp") },
-  tmpdir: vi.fn<(...args: any[]) => any>(() => "/tmp"),
+  default: { tmpdir: vi.fn(() => "/tmp") },
+  tmpdir: vi.fn(() => "/tmp"),
 }));
 
 import workspaceHandlers from "../../../src/api/workspaces";
@@ -170,7 +172,7 @@ const MOCK_CREATED_WORKSPACE = {
 beforeEach(() => {
   vi.clearAllMocks();
   mockDb.prepare.mockReturnValue(mockStmt);
-  mockDb.transaction.mockImplementation((fn: Function) => fn);
+  mockDb.transaction.mockImplementation((fn: () => unknown) => fn);
   mockInitializeWorkspace.mockResolvedValue(undefined);
   mockExecFileAsync.mockImplementation((_cmd: string, args: string[]) =>
     Promise.resolve({ stdout: args[0] === "config" ? "testuser\n" : "", stderr: "" })

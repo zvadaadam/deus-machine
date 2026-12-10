@@ -70,6 +70,13 @@ export function useCloudAccessGate({
     repoId: string | null;
     organizationId: string | null;
   } | null>(null);
+  // Tracks dismissal independently of `location` so cloud-only projects (where
+  // HomeView forces `location === "cloud"` via ignoreLocation) can dismiss the
+  // Grant Access modal without an effect immediately re-opening it.
+  const [dismissed, setDismissed] = useState<{
+    repoId: string | null;
+    organizationId: string | null;
+  } | null>(null);
   const access = useCloudRepoAccess(repoId, {
     organizationId,
     enabled: signedIn,
@@ -81,12 +88,24 @@ export function useCloudAccessGate({
   // "never block on uncertainty" rule. The create-time safety net is the backstop.
   const status = access.isError ? "unknown" : access.data?.status;
 
+  const isDismissedForCurrent =
+    dismissed !== null &&
+    dismissed.repoId === (repoId ?? null) &&
+    dismissed.organizationId === organizationId;
+
+  // Clear stale dismissal once the target changes or access succeeds (so a later
+  // revocation can prompt again).
+  if (dismissed !== null && (!isDismissedForCurrent || status === "ok" || status === "unknown")) {
+    setDismissed(null);
+  }
+
   // Resolve the intent as its verdict and readiness arrive (or drop it if the repo
   // or organization changed, or the organization is known not to be ready).
   useEffect(() => {
     if (!intent) return;
     if (intent.repoId !== (repoId ?? null) || intent.organizationId !== organizationId) {
-      setIntent(null); // composer moved to another repo or organization
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- drop stale cloud intent when repo or organization changes
+      setIntent(null);
       return;
     }
     match(heldCloudIntent({ forRepo: intent.repoId !== null, status, cloudReady, settingUp }))
@@ -103,22 +122,38 @@ export function useCloudAccessGate({
   // Keep the invariant: location is "cloud" ONLY while the CURRENT repo's verdict
   // is a confirmed go (ok / unknown). Anything else with cloud selected — the
   // picker switched to an uncached repo (status undefined) or access was revoked
-  // mid-session (needs_grant) — reverts to local and re-arms the intent, so a
+  // mid-session (needs_grant) — reverts to local and re-arms the intent (unless
+  // the user already dismissed the prompt for this cloud-only repo/org), so a
   // stale cloud selection can't be submitted before the new verdict lands.
   useEffect(() => {
-    if (signedIn && location === "cloud" && repoId && status !== "ok" && status !== "unknown") {
+    if (
+      signedIn &&
+      location === "cloud" &&
+      repoId &&
+      status !== "ok" &&
+      status !== "unknown" &&
+      !isDismissedForCurrent
+    ) {
       onLocationChange("local");
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- arm gate intent atomically when reverting unverified cloud location
       setIntent({ repoId, organizationId });
     }
-  }, [signedIn, location, status, repoId, organizationId, onLocationChange]);
+  }, [signedIn, location, status, repoId, organizationId, isDismissedForCurrent, onLocationChange]);
 
-  const grantOpen = intent !== null && status === "needs_grant";
+  const grantOpen =
+    intent !== null &&
+    intent.repoId === (repoId ?? null) &&
+    intent.organizationId === organizationId &&
+    status === "needs_grant";
 
   return {
     grantOpen,
     slug: grantOpen ? (access.data?.slug ?? intent?.repoId ?? null) : null,
     onOpenChange: (open) => {
-      if (!open) setIntent(null);
+      if (!open) {
+        setIntent(null);
+        if (repoId) setDismissed({ repoId, organizationId });
+      }
     },
     interceptCloud: (on) => {
       if (!on) {
@@ -130,9 +165,13 @@ export function useCloudAccessGate({
       // still-loading verdict HOLDS the intent (no premature cloud); the resolve
       // effect continues once the verdict arrives.
       if (status === "ok" || status === "unknown") return false;
+      setDismissed(null);
       setIntent({ repoId, organizationId });
       return true;
     },
-    requestCloud: (chosen) => setIntent({ repoId: repoId ?? null, organizationId: chosen }),
+    requestCloud: (chosen) => {
+      setDismissed(null);
+      setIntent({ repoId: repoId ?? null, organizationId: chosen });
+    },
   };
 }

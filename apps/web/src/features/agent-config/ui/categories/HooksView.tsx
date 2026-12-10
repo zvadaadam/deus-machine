@@ -281,13 +281,17 @@ export function HooksView({ repoPath, repoName, toolbarAction }: HooksViewProps)
 
   /* -- CRUD handlers -- */
 
+  const { status: globalStatus, data: globalData } = globalQuery;
+  const { status: projectStatus, data: projectData } = projectQuery;
+
   const handleSave = useCallback(
     (originalItem: ConfigDisplayItem | null) => {
       if (!formEvent.trim()) return;
       const scope = originalItem?.scope ?? crud.addingInScope ?? "global";
-      const relevantQuery = scope === "project" ? projectQuery : globalQuery;
-      if (relevantQuery.status !== "success") return;
-      const currentHooks = relevantQuery.data ?? {};
+      const relevantStatus = scope === "project" ? projectStatus : globalStatus;
+      const relevantData = scope === "project" ? projectData : globalData;
+      if (relevantStatus !== "success") return;
+      const currentHooks = relevantData ?? {};
 
       const parsedHandlers = formGroupsToHandlers(formGroups);
       const updatedHooks = { ...currentHooks, [formEvent.trim()]: parsedHandlers };
@@ -302,7 +306,17 @@ export function HooksView({ repoPath, repoName, toolbarAction }: HooksViewProps)
         { onSuccess: crud.clearEditing }
       );
     },
-    [formEvent, formGroups, crud, repoPath, saveMutation, globalQuery.data, projectQuery.data]
+    [
+      formEvent,
+      formGroups,
+      crud,
+      repoPath,
+      saveMutation,
+      globalStatus,
+      globalData,
+      projectStatus,
+      projectData,
+    ]
   );
 
   // Hooks have no delete of their own — deletion is done by

@@ -6,15 +6,19 @@ import { vi, describe, it, expect, beforeEach, afterAll } from "vitest";
 // ─── Hoisted mocks (vi.mock factories run before imports) ─────────
 
 const { mockExecFileAsync, mockGetGitRemoteUrl, mockRunGit } = vi.hoisted(() => {
-  const mockExecFileAsync = vi.fn<(...args: any[]) => any>(() =>
-    Promise.resolve({ stdout: "", stderr: "" })
-  );
-  const mockGetGitRemoteUrl = vi.fn<(...args: any[]) => any>();
+  const mockExecFileAsync = vi.fn<
+    (
+      cmd: string,
+      args: string[],
+      options?: { env?: Record<string, string | undefined>; [key: string]: unknown }
+    ) => Promise<{ stdout: string; stderr?: string }>
+  >(() => Promise.resolve({ stdout: "", stderr: "" }));
+  const mockGetGitRemoteUrl = vi.fn();
   return { mockExecFileAsync, mockGetGitRemoteUrl, mockRunGit: vi.fn() };
 });
 
 vi.mock("child_process", () => ({
-  execFile: vi.fn<(...args: any[]) => any>(),
+  execFile: vi.fn(),
 }));
 
 vi.mock("util", () => ({
@@ -168,7 +172,7 @@ describe("runGh", () => {
 
     await runGh(["pr", "list"], { cwd: "/workspace" });
 
-    const callEnv = mockExecFileAsync.mock.calls[0][2].env;
+    const callEnv = mockExecFileAsync.mock.calls[0][2]?.env ?? {};
     expect(callEnv.GIT_TERMINAL_PROMPT).toBe("0");
     expect(callEnv.GH_PROMPT_DISABLED).toBe("1");
     expect(callEnv.GH_NO_UPDATE_NOTIFIER).toBe("1");
@@ -204,7 +208,7 @@ describe("runGh", () => {
     try {
       await runGh(["pr", "list"], { cwd: "/workspace" });
 
-      const callEnv = mockExecFileAsync.mock.calls[0][2].env;
+      const callEnv = mockExecFileAsync.mock.calls[0][2]?.env ?? {};
       expect(callEnv.PATH).toBe("/nonexistent/deus-test-bundled-bin:/usr/bin:/bin");
     } finally {
       if (originalPath === undefined) delete process.env.PATH;
@@ -222,7 +226,7 @@ describe("runGh", () => {
     try {
       await runGh(["pr", "list"], { cwd: "/workspace" });
 
-      const callEnv = mockExecFileAsync.mock.calls[0][2].env;
+      const callEnv = mockExecFileAsync.mock.calls[0][2]?.env ?? {};
       expect(mockExecFileAsync.mock.calls[0][0]).toBe(
         "/Applications/Deus.app/Contents/Resources/bin/gh"
       );

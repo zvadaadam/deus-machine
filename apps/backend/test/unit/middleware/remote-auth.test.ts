@@ -1,10 +1,10 @@
 import { vi, describe, it, expect, beforeEach } from "vitest";
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 
 // Mock auth service
-const mockValidateDeviceToken = vi.fn<(...args: any[]) => any>();
-const mockUpdateLastSeen = vi.fn<(...args: any[]) => any>();
-const mockCheckRateLimit = vi.fn<(...args: any[]) => any>(() => 0);
+const mockValidateDeviceToken = vi.fn();
+const mockUpdateLastSeen = vi.fn();
+const mockCheckRateLimit = vi.fn<(...args: unknown[]) => number>(() => 0);
 
 vi.mock("../../../src/services/remote-auth.service", () => ({
   // The direct path: relay grants are refused before this middleware sees them.
@@ -23,7 +23,7 @@ vi.mock("../../../src/services/settings.service", () => ({
 import { authMiddleware } from "../../../src/middleware/remote-auth";
 import { remoteGateMiddleware } from "../../../src/middleware/remote-gate";
 
-function createTestApp(middleware: any) {
+function createTestApp(middleware: MiddlewareHandler) {
   const app = new Hono();
   app.use("*", middleware);
   app.get("/api/health", (c) => c.json({ ok: true }));

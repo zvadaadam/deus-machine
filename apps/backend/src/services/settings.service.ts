@@ -10,25 +10,27 @@ function preferencesPath(): string {
 }
 
 // Read from disk once; every write below clears it. Callers get their own copy.
-let cached: Record<string, any> | null = null;
+let cached: Record<string, unknown> | null = null;
 
-function readPreferences(): Record<string, any> {
+function readPreferences(): Record<string, unknown> {
   cached ??= loadPreferences();
   return structuredClone(cached);
 }
 
-function loadPreferences(): Record<string, any> {
+function loadPreferences(): Record<string, unknown> {
   const file = preferencesPath();
   if (!fs.existsSync(file)) {
     return {};
   }
 
   try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    const raw: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
     const parsed = PreferencesFile.safeParse(raw);
     if (!parsed.success) {
       console.error("[settings] Invalid preferences.json, returning raw:", parsed.error.issues);
-      return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : {};
+      return typeof raw === "object" && raw !== null && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : {};
     }
     return parsed.data;
   } catch (error) {
@@ -37,7 +39,7 @@ function loadPreferences(): Record<string, any> {
   }
 }
 
-function writePreferences(settings: Record<string, any>): void {
+function writePreferences(settings: Record<string, unknown>): void {
   const file = preferencesPath();
   const dir = path.dirname(file);
   if (!fs.existsSync(dir)) {
@@ -58,12 +60,12 @@ export function getAllSettings(): Settings {
 }
 
 /** Get a single setting value by key. Returns the parsed value or null. */
-export function getSetting(key: string): any {
+export function getSetting(key: string): unknown {
   const prefs = readPreferences();
   return key in prefs ? prefs[key] : null;
 }
 
-export function saveSetting(key: string, value: any): void {
+export function saveSetting(key: string, value: unknown): void {
   const current = readPreferences();
   current[key] = value;
   writePreferences(current);

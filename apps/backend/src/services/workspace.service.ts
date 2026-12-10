@@ -108,9 +108,9 @@ export function generateUniqueName(
 ): string {
   const existingNames = new Set(
     db
-      .prepare("SELECT slug FROM workspaces")
+      .prepare<[], { slug: string }>("SELECT slug FROM workspaces")
       .all()
-      .map((w: any) => w.slug as string)
+      .map((w) => w.slug)
   );
   const free = (name: string) => !existingNames.has(name) && !isTaken(name);
 

@@ -27,6 +27,7 @@ function makeMessage(overrides: Partial<MessageRow> = {}): MessageRow {
     sent_at: "2026-01-01T00:00:00Z",
     parent_tool_call_id: null,
     origin: null,
+    steer_id: null,
     ...overrides,
   };
 }

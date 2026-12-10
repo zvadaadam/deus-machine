@@ -58,9 +58,14 @@ const access = vi.hoisted(() => ({
   status: undefined as string | undefined,
   /** A verdict per organization, where one is given; else `status`. */
   byOrganization: {} as Record<string, string | undefined>,
+  lastWatch: false,
 }));
 vi.mock("@/features/repository/ui/composer/useCloudRepoAccess", () => ({
-  useCloudRepoAccess: (_repo: string, opts: { organizationId?: string | null }) => {
+  useCloudRepoAccess: (
+    _repo: string,
+    opts: { organizationId?: string | null; watch?: boolean }
+  ) => {
+    access.lastWatch = Boolean(opts.watch);
     const id = opts.organizationId ?? "";
     const status = id in access.byOrganization ? access.byOrganization[id] : access.status;
     const slug = id ? `deus/app@${id}` : "deus/app";
@@ -123,6 +128,7 @@ beforeEach(() => {
   runtime.deps = [];
   access.status = undefined;
   access.byOrganization = {};
+  access.lastWatch = false;
 });
 
 describe("a composer that starts in the cloud", () => {
@@ -195,5 +201,150 @@ describe("choosing an organization in the composer's menu", () => {
     access.byOrganization.beta = "unknown";
     view.render();
     expect(view.location).toBe("cloud");
+  });
+
+  it("allows dismissing the Grant Access modal on a cloud-only project (forced cloud location)", () => {
+    access.status = "needs_grant";
+    let repoId = "cloud-only-repo";
+    let gate!: ReturnType<typeof useCloudAccessGate>;
+    const ignoreLocation = vi.fn();
+
+    const render = () => {
+      for (let pass = 0; pass < 20; pass++) {
+        runtime.dirty = false;
+        runtime.stateIndex = 0;
+        runtime.effectIndex = 0;
+        runtime.queue = [];
+        gate = useCloudAccessGate({
+          repoId,
+          organizationId: "acme",
+          cloudReady: true,
+          location: "cloud",
+          onLocationChange: ignoreLocation,
+        });
+        for (const effect of runtime.queue) effect();
+        if (!runtime.dirty) return;
+      }
+      throw new Error("the gate never settled");
+    };
+
+    render();
+    expect(gate.grantOpen).toBe(true);
+
+    // Dismissing the modal must stay dismissed even though location remains forced to "cloud".
+    gate.onOpenChange(false);
+    render();
+    expect(gate.grantOpen).toBe(false);
+    render();
+    expect(gate.grantOpen).toBe(false);
+
+    // Explicitly toggling cloud or switching to another repo re-arms the prompt.
+    expect(gate.interceptCloud(true)).toBe(true);
+    render();
+    expect(gate.grantOpen).toBe(true);
+
+    gate.onOpenChange(false);
+    render();
+    expect(gate.grantOpen).toBe(false);
+
+    repoId = "other-cloud-repo";
+    render();
+    expect(gate.grantOpen).toBe(true);
+  });
+
+  it("keeps a held org-setup intent alive when already in cloud and switching to an unready org", () => {
+    access.byOrganization = { acme: "ok", beta: undefined };
+    let organizationId: string | null = "acme";
+    let cloudReady = true;
+    let settingUp = false;
+    let location: "local" | "cloud" = "cloud";
+    const changes: string[] = [];
+    let gate!: ReturnType<typeof useCloudAccessGate>;
+
+    const render = () => {
+      for (let pass = 0; pass < 20; pass++) {
+        runtime.dirty = false;
+        runtime.stateIndex = 0;
+        runtime.effectIndex = 0;
+        runtime.queue = [];
+        gate = useCloudAccessGate({
+          repoId: "repo",
+          organizationId,
+          cloudReady,
+          settingUp,
+          location,
+          onLocationChange: (next) => {
+            changes.push(next);
+            if (next !== location) runtime.dirty = true;
+            location = next;
+          },
+        });
+        for (const effect of runtime.queue) effect();
+        if (!runtime.dirty) return;
+      }
+      throw new Error("the gate never settled");
+    };
+
+    render();
+    expect(location).toBe("cloud");
+
+    // Switch to org beta while beta is still setting up (cloudReady: false, settingUp: true).
+    organizationId = "beta";
+    cloudReady = false;
+    settingUp = true;
+    gate.requestCloud("beta");
+    render();
+    // Intent must remain held (watch=true) instead of being dropped just because location==="cloud".
+    expect(access.lastWatch).toBe(true);
+
+    // Once beta finishes setup and access resolves "ok", the held intent completes cleanly.
+    cloudReady = true;
+    settingUp = false;
+    access.byOrganization.beta = "ok";
+    render();
+    expect(location).toBe("cloud");
+    expect(changes).toEqual(["cloud"]);
+    expect(access.lastWatch).toBe(false);
+  });
+
+  it("clears intent atomically on 'go' even if the parent defers onLocationChange('cloud')", () => {
+    access.status = undefined;
+    const calls: string[] = [];
+    let gate!: ReturnType<typeof useCloudAccessGate>;
+
+    const render = () => {
+      for (let pass = 0; pass < 20; pass++) {
+        runtime.dirty = false;
+        runtime.stateIndex = 0;
+        runtime.effectIndex = 0;
+        runtime.queue = [];
+        gate = useCloudAccessGate({
+          repoId: "repo",
+          organizationId: "acme",
+          cloudReady: true,
+          location: "local",
+          // Parent intentionally defers applying "cloud"
+          onLocationChange: (next) => {
+            calls.push(next);
+          },
+        });
+        for (const effect of runtime.queue) effect();
+        if (!runtime.dirty) return;
+      }
+      throw new Error("the gate never settled");
+    };
+
+    render();
+    expect(gate.interceptCloud(true)).toBe(true);
+    render();
+    expect(access.lastWatch).toBe(true);
+
+    access.status = "ok";
+    render();
+    expect(calls).toEqual(["cloud"]);
+    // Watch must be disarmed and subsequent renders must not re-fire onLocationChange.
+    expect(access.lastWatch).toBe(false);
+    render();
+    expect(calls).toEqual(["cloud"]);
   });
 });

@@ -814,7 +814,14 @@ describe("archiving a workspace with a running turn", () => {
 
 describe("through MCP and as a chat's own tools", () => {
   const mcp = (message: unknown, caller: Caller) =>
-    operations(handlers, caller)(api.agentMcp, { message }) as Promise<any>;
+    operations(handlers, caller)(api.agentMcp, { message }) as Promise<{
+      result: {
+        content: Array<{ text: string }>;
+        isError?: boolean;
+        tools?: Array<{ name: string }>;
+        instructions?: string;
+      };
+    }>;
   const call = async (caller: Caller, name: string, args: Record<string, unknown>) => {
     const reply = await mcp(
       { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
@@ -987,8 +994,9 @@ describe("through MCP and as a chat's own tools", () => {
       const tools: readonly { name: string }[] =
         caller === "chat"
           ? sessionTools("s-lead").compose(deusTools("s-lead")).tools
-          : (await mcp({ jsonrpc: "2.0", id: 1, method: "tools/list" }, assistantCaller("operate")))
-              .result.tools;
+          : ((
+              await mcp({ jsonrpc: "2.0", id: 1, method: "tools/list" }, assistantCaller("operate"))
+            ).result.tools ?? []);
       expect(tools.map((tool) => tool.name).filter((name) => /project|repo/i.test(name))).toEqual([
         "add_project",
       ]);
@@ -1029,7 +1037,7 @@ describe("through MCP and as a chat's own tools", () => {
         }
       );
       const outside = await mcp({ jsonrpc: "2.0", id: 1, method: "tools/list" }, assistantCaller());
-      expect(outside.result.tools.map((t: { name: string }) => t.name)).not.toContain(TELL_USER);
+      expect((outside.result.tools ?? []).map((t) => t.name)).not.toContain(TELL_USER);
     } finally {
       setHost(null);
     }
@@ -2274,7 +2282,14 @@ describe("the acceptance pass (F5, F7, F8, F9, F10)", () => {
 
 describe("what still lives in Deus (H18, H19)", () => {
   const mcp = (message: unknown, caller: Caller) =>
-    operations(handlers, caller)(api.agentMcp, { message }) as Promise<any>;
+    operations(handlers, caller)(api.agentMcp, { message }) as Promise<{
+      result: {
+        content: Array<{ text: string }>;
+        isError?: boolean;
+        tools?: Array<{ name: string }>;
+        instructions?: string;
+      };
+    }>;
   const call = async (caller: Caller, name: string, args: Record<string, unknown>) => {
     const reply = await mcp(
       { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },

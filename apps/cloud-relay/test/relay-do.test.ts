@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { RelayDO } from "../src/relay-do";
 import {
   createTestDO,
   createMockWebSocket,
@@ -12,7 +13,7 @@ import {
   type MockDOStorage,
 } from "./mocks";
 
-let relay: any;
+let relay: RelayDO;
 let state: MockDOState;
 let storage: MockDOStorage;
 
@@ -107,8 +108,8 @@ describe("client auth flow", () => {
     await relay.webSocketMessage(clientWs, JSON.stringify({ type: "data", content: "hello" }));
 
     // Tunnel should not receive any data message
-    const tunnelMessages = getSentMessages(tunnelWs);
-    const dataMessages = tunnelMessages.filter((m: any) => m.type === "data");
+    const tunnelMessages = getSentMessages(tunnelWs) as Array<Record<string, unknown>>;
+    const dataMessages = tunnelMessages.filter((m) => m.type === "data");
     expect(dataMessages).toHaveLength(0);
   });
 
@@ -209,12 +210,12 @@ describe("data forwarding", () => {
       JSON.stringify({ type: "q:subscribe", id: "sub_1", resource: "workspaces" })
     );
 
-    const tunnelMessages = getSentMessages(tunnelWs);
-    const dataMsg = tunnelMessages.find(
-      (m: any) => m.type === "data" && m.clientId === clientId
-    ) as any;
+    const tunnelMessages = getSentMessages(tunnelWs) as Array<Record<string, unknown>>;
+    const dataMsg = tunnelMessages.find((m) => m.type === "data" && m.clientId === clientId) as
+      | { payload: string }
+      | undefined;
     expect(dataMsg).toBeDefined();
-    expect(JSON.parse(dataMsg.payload)).toEqual({
+    expect(JSON.parse(dataMsg!.payload)).toEqual({
       type: "q:subscribe",
       id: "sub_1",
       resource: "workspaces",
@@ -299,8 +300,8 @@ describe("pairing flow", () => {
       JSON.stringify({ type: "pair_request", code: "EAGLE", deviceName: "iPad" })
     );
 
-    const tunnelMessages = getSentMessages(tunnelWs);
-    const pairReq = tunnelMessages.find((m: any) => m.type === "pair_request") as any;
+    const tunnelMessages = getSentMessages(tunnelWs) as Array<Record<string, unknown>>;
+    const pairReq = tunnelMessages.find((m) => m.type === "pair_request");
     expect(pairReq).toEqual({
       type: "pair_request",
       pairId,
@@ -537,7 +538,7 @@ describe("server disconnect and reconnection", () => {
     state._websockets.delete(tunnelWs);
     await relay.webSocketClose(tunnelWs, 1000, "gone", true);
 
-    const lastMsg = getLastSent(clientWs) as any;
+    const lastMsg = getLastSent(clientWs) as { type?: string; serverDisconnectedAt?: unknown };
     expect(lastMsg.type).toBe("server_reconnecting");
     expect(lastMsg.serverDisconnectedAt).toBeTypeOf("number");
   });
@@ -569,7 +570,7 @@ describe("server disconnect and reconnection", () => {
     await relay.webSocketClose(tunnelWs1, 1000, "gone", true);
 
     // Reconnect
-    const tunnelWs2 = await registerServer(relay, state);
+    await registerServer(relay, state);
 
     const messages = getSentMessages(clientWs);
     expect(messages).not.toContainEqual({ type: "server_connected" });
@@ -756,7 +757,7 @@ describe("edge cases", () => {
   });
 
   it("getPendingClients filters out pending:pair: entries", async () => {
-    const tunnelWs = await registerServer(relay, state);
+    await registerServer(relay, state);
 
     const clientId = "real-client";
     await storage.put(`pending:${clientId}`, Date.now() - 1000);

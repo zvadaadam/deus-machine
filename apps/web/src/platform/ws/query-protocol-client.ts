@@ -17,7 +17,7 @@ import {
   storeToken,
   needsRemoteAuth,
 } from "./device-auth";
-import { describeDevice } from "@/features/auth/lib/device-name";
+import { describeDevice } from "@/shared/lib/device-name";
 import {
   expireRelayAccount,
   fetchRelayTicket,

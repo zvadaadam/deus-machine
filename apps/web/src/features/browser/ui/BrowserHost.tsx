@@ -88,6 +88,7 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
   // Prune stale runtime entries whenever tabs are closed so long sessions never leak memory.
   useEffect(() => {
     const liveIds = new Set(browserItems.map((item) => item.id));
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- prune closed tabs from ephemeral runtime map when store tab list shrinks
     setRuntimeByTabId((prev) => {
       const keys = Object.keys(prev);
       if (keys.every((k) => liveIds.has(k))) return prev;
@@ -201,6 +202,21 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
     });
   }, [workspaceId]);
 
+  // Read live browser tabs directly from the store so child mount effects (which
+  // run before parent effects sync refs) and late callbacks from closed tabs both
+  // observe the authoritative tab set.
+  const findLiveBrowserTab = useCallback(
+    (tabId: string): PersistedBrowserTabItem | undefined => {
+      if (!workspaceId) return undefined;
+      const tabsForWorkspace =
+        useWorkspaceLayoutStore.getState().layouts[workspaceId]?.workspaceTabs;
+      return tabsForWorkspace?.find(
+        (t): t is PersistedBrowserTabItem => t.kind === "browser" && t.id === tabId
+      );
+    },
+    [workspaceId]
+  );
+
   // --- Tab state updater (splits persisted store fields vs ephemeral runtime) ---
   const handleUpdateTab = useCallback(
     (tabId: string, updates: Partial<BrowserTabState>) => {
@@ -216,31 +232,32 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
         updates.devtoolsOpen !== undefined;
 
       if (hasRuntimeUpdate) {
-        setRuntimeByTabId((prev) => {
-          const existing =
-            prev[tabId] ??
-            defaultRuntime(tabsRef.current.find((t) => t.id === tabId)?.currentUrl ?? "");
-          const next: EphemeralBrowserRuntime = {
-            ...existing,
-            ...(updates.url !== undefined ? { urlDraft: updates.url } : {}),
-            ...(updates.currentUrl !== undefined && updates.url === undefined
-              ? { urlDraft: updates.currentUrl }
-              : {}),
-            ...(updates.history !== undefined ? { history: updates.history } : {}),
-            ...(updates.historyIndex !== undefined ? { historyIndex: updates.historyIndex } : {}),
-            ...(updates.loading !== undefined ? { loading: updates.loading } : {}),
-            ...(updates.error !== undefined ? { error: updates.error } : {}),
-            ...(updates.injected !== undefined ? { injected: updates.injected } : {}),
-            ...(updates.injectionFailed !== undefined
-              ? { injectionFailed: updates.injectionFailed }
-              : {}),
-            ...(updates.selectorActive !== undefined
-              ? { selectorActive: updates.selectorActive }
-              : {}),
-            ...(updates.devtoolsOpen !== undefined ? { devtoolsOpen: updates.devtoolsOpen } : {}),
-          };
-          return { ...prev, [tabId]: next };
-        });
+        const liveTab = findLiveBrowserTab(tabId);
+        if (liveTab) {
+          setRuntimeByTabId((prev) => {
+            const existing = prev[tabId] ?? defaultRuntime(liveTab.url);
+            const next: EphemeralBrowserRuntime = {
+              ...existing,
+              ...(updates.url !== undefined ? { urlDraft: updates.url } : {}),
+              ...(updates.currentUrl !== undefined && updates.url === undefined
+                ? { urlDraft: updates.currentUrl }
+                : {}),
+              ...(updates.history !== undefined ? { history: updates.history } : {}),
+              ...(updates.historyIndex !== undefined ? { historyIndex: updates.historyIndex } : {}),
+              ...(updates.loading !== undefined ? { loading: updates.loading } : {}),
+              ...(updates.error !== undefined ? { error: updates.error } : {}),
+              ...(updates.injected !== undefined ? { injected: updates.injected } : {}),
+              ...(updates.injectionFailed !== undefined
+                ? { injectionFailed: updates.injectionFailed }
+                : {}),
+              ...(updates.selectorActive !== undefined
+                ? { selectorActive: updates.selectorActive }
+                : {}),
+              ...(updates.devtoolsOpen !== undefined ? { devtoolsOpen: updates.devtoolsOpen } : {}),
+            };
+            return { ...prev, [tabId]: next };
+          });
+        }
       }
 
       if (
@@ -289,23 +306,28 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
         });
       }
     },
-    [workspaceId]
+    [workspaceId, findLiveBrowserTab]
   );
 
-  const handleAddLog = useCallback((tabId: string, level: ConsoleLog["level"], message: string) => {
-    setRuntimeByTabId((prev) => {
-      const existing = prev[tabId] ?? defaultRuntime("");
-      const nextLogs = [...existing.consoleLogs, { timestamp: new Date(), level, message }];
-      return {
-        ...prev,
-        [tabId]: {
-          ...existing,
-          consoleLogs:
-            nextLogs.length > MAX_LOGS ? nextLogs.slice(nextLogs.length - MAX_LOGS) : nextLogs,
-        },
-      };
-    });
-  }, []);
+  const handleAddLog = useCallback(
+    (tabId: string, level: ConsoleLog["level"], message: string) => {
+      const liveTab = findLiveBrowserTab(tabId);
+      if (!liveTab) return;
+      setRuntimeByTabId((prev) => {
+        const existing = prev[tabId] ?? defaultRuntime(liveTab.url);
+        const nextLogs = [...existing.consoleLogs, { timestamp: new Date(), level, message }];
+        return {
+          ...prev,
+          [tabId]: {
+            ...existing,
+            consoleLogs:
+              nextLogs.length > MAX_LOGS ? nextLogs.slice(nextLogs.length - MAX_LOGS) : nextLogs,
+          },
+        };
+      });
+    },
+    [findLiveBrowserTab]
+  );
 
   // --- Navigation handlers ---
   const handleScreenshot = useCallback(async () => {

@@ -19,11 +19,11 @@ import { serve } from "@hono/node-server";
 
 // ---- Hoisted setup: create DB before vi.mock factories run ----
 
-const { testDb, TEST_DB_PATH, TEST_DIR } = vi.hoisted(() => {
-  const Database = require("better-sqlite3");
-  const os = require("os");
-  const path = require("path");
-  const fs = require("fs");
+const { testDb, TEST_DB_PATH, TEST_DIR } = await vi.hoisted(async () => {
+  const { default: Database } = await import("better-sqlite3");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const fs = await import("node:fs");
 
   const testDir = path.join(os.tmpdir(), `deus-test-query-${process.pid}-${Date.now()}`);
   fs.mkdirSync(testDir, { recursive: true });
@@ -159,23 +159,36 @@ async function connectAndAuth(): Promise<{ ws: WebSocket; connectionId: string }
  * Send a q:* frame and wait for the next message matching the expected type.
  * Skips intermediate messages (e.g., legacy broadcasts) that don't match.
  */
-function sendAndReceive(
+interface QueryFrame {
+  type: string;
+  id?: string;
+  seq?: number;
+  ok?: boolean;
+  message?: string;
+  error?: string;
+  data?: unknown;
+  upserted?: unknown[];
+  removed?: string[];
+  [key: string]: unknown;
+}
+
+function sendAndReceive<T = QueryFrame>(
   ws: WebSocket,
   frame: object,
   expectType: string,
   timeoutMs = 5000
-): Promise<any> {
+): Promise<T> {
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(
       () => reject(new Error(`Timeout waiting for ${expectType}`)),
       timeoutMs
     );
     const handler = (evt: MessageEvent) => {
-      const msg = JSON.parse(evt.data as string);
+      const msg = JSON.parse(evt.data as string) as QueryFrame;
       if (msg.type === expectType) {
         clearTimeout(timeout);
         ws.removeEventListener("message", handler);
-        resolve(msg);
+        resolve(msg as T);
       }
       // else: skip non-matching messages (legacy broadcasts, etc.)
     };
@@ -188,18 +201,22 @@ function sendAndReceive(
  * Wait for the next message of a given type without sending anything.
  * Used after invalidate() to catch pushed snapshots/deltas.
  */
-function waitForMessage(ws: WebSocket, expectType: string, timeoutMs = 3000): Promise<any> {
+function waitForMessage<T = QueryFrame>(
+  ws: WebSocket,
+  expectType: string,
+  timeoutMs = 3000
+): Promise<T> {
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(
       () => reject(new Error(`Timeout waiting for ${expectType}`)),
       timeoutMs
     );
     const handler = (evt: MessageEvent) => {
-      const msg = JSON.parse(evt.data as string);
+      const msg = JSON.parse(evt.data as string) as QueryFrame;
       if (msg.type === expectType) {
         clearTimeout(timeout);
         ws.removeEventListener("message", handler);
-        resolve(msg);
+        resolve(msg as T);
       }
     };
     ws.addEventListener("message", handler);
@@ -210,11 +227,11 @@ function waitForMessage(ws: WebSocket, expectType: string, timeoutMs = 3000): Pr
  * Collect all messages within a time window. Resolves with the array.
  * Used to assert that NO messages are received (expect empty array).
  */
-function collectMessages(ws: WebSocket, timeoutMs = 300): Promise<any[]> {
+function collectMessages(ws: WebSocket, timeoutMs = 300): Promise<QueryFrame[]> {
   return new Promise((resolve) => {
-    const messages: any[] = [];
+    const messages: QueryFrame[] = [];
     const handler = (evt: MessageEvent) => {
-      messages.push(JSON.parse(evt.data as string));
+      messages.push(JSON.parse(evt.data as string) as QueryFrame);
     };
     ws.addEventListener("message", handler);
     setTimeout(() => {
@@ -262,7 +279,9 @@ afterAll(async () => {
   testDb.close();
   try {
     fs.rmSync(TEST_DIR, { recursive: true });
-  } catch {}
+  } catch {
+    // Best-effort temp cleanup
+  }
 });
 
 // ============================================================================
@@ -309,10 +328,15 @@ describe("q:request → q:response", () => {
       expect(res.id).toBe("req-1");
       expect(Array.isArray(res.data)).toBe(true);
       // Data is now RepoGroup[] — find workspace inside groups
-      const group = res.data.find((g: any) => g.repo_id === REPO_ID);
+      const groups = res.data as Array<{
+        repo_id: string;
+        repo_name: string;
+        workspaces: Array<{ id: string; title: string; slug: string }>;
+      }>;
+      const group = groups.find((g) => g.repo_id === REPO_ID);
       expect(group).toBeTruthy();
-      expect(group.repo_name).toBe("test-repo");
-      const found = group.workspaces.find((w: any) => w.id === WS_ID);
+      expect(group!.repo_name).toBe("test-repo");
+      const found = group!.workspaces.find((w) => w.id === WS_ID);
       expect(found).toBeTruthy();
     } finally {
       ws.close();
@@ -335,7 +359,7 @@ describe("q:request → q:response", () => {
 
       expect(res.id).toBe("req-3");
       expect(Array.isArray(res.data)).toBe(true);
-      expect(res.data.some((s: any) => s.id === SESS_ID)).toBe(true);
+      expect((res.data as Array<{ id: string }>).some((s) => s.id === SESS_ID)).toBe(true);
     } finally {
       ws.close();
     }
@@ -357,8 +381,9 @@ describe("q:request → q:response", () => {
 
       expect(res.id).toBe("req-session");
       expect(res.data).toBeTruthy();
-      expect(res.data.id).toBe(SESS_ID);
-      expect(res.data.status).toBe("idle");
+      const session = res.data as { id: string; status: string };
+      expect(session.id).toBe(SESS_ID);
+      expect(session.status).toBe("idle");
     } finally {
       ws.close();
     }
@@ -399,9 +424,10 @@ describe("q:request → q:response", () => {
       );
 
       expect(res.id).toBe("req-4");
-      expect(res.data.messages).toHaveLength(3);
-      expect(res.data.has_older).toBe(false);
-      expect(res.data.has_newer).toBe(false);
+      const page = res.data as { messages: unknown[]; has_older: boolean; has_newer: boolean };
+      expect(page.messages).toHaveLength(3);
+      expect(page.has_older).toBe(false);
+      expect(page.has_newer).toBe(false);
     } finally {
       ws.close();
     }
@@ -466,9 +492,10 @@ describe("q:subscribe → initial q:snapshot", () => {
       expect(snap.id).toBe("sub_ws_1");
       expect(Array.isArray(snap.data)).toBe(true);
       // Data is now RepoGroup[] — find workspace inside groups
-      const group = snap.data.find((g: any) => g.repo_id === REPO_ID);
+      const groups = snap.data as Array<{ repo_id: string; workspaces: Array<{ id: string }> }>;
+      const group = groups.find((g) => g.repo_id === REPO_ID);
       expect(group).toBeTruthy();
-      expect(group.workspaces.some((w: any) => w.id === WS_ID)).toBe(true);
+      expect(group!.workspaces.some((w) => w.id === WS_ID)).toBe(true);
     } finally {
       ws.close();
     }
@@ -507,7 +534,9 @@ describe("q:subscribe → live q:snapshot push", () => {
       );
       const received: string[] = [];
       const reads = ["q:response", "q:snapshot"].map((type) =>
-        waitForMessage(ws, type).then((frame) => received.push(frame.data.chat_view))
+        waitForMessage(ws, type).then((frame) =>
+          received.push((frame.data as { chat_view: string }).chat_view)
+        )
       );
       handleFrame(connectionId, { type: "q:request", id: "read", resource: "settings" });
       handleFrame(connectionId, {
@@ -569,7 +598,9 @@ describe("q:subscribe → live q:snapshot push", () => {
         },
         "q:snapshot"
       );
-      const initialGroup = initial.data.find((g: any) => g.repo_id === REPO_ID);
+      const initialGroup = (
+        initial.data as Array<{ repo_id: string; workspaces: Array<{ id: string }> }>
+      ).find((g) => g.repo_id === REPO_ID)!;
       const initialWsCount = initialGroup.workspaces.length;
 
       // Insert a new workspace
@@ -589,7 +620,9 @@ describe("q:subscribe → live q:snapshot push", () => {
         const pushed = await pushPromise;
 
         expect(pushed.id).toBe("sub_live_1");
-        const pushedGroup = pushed.data.find((g: any) => g.repo_id === REPO_ID);
+        const pushedGroup = (
+          pushed.data as Array<{ repo_id: string; workspaces: Array<{ id: string }> }>
+        ).find((g) => g.repo_id === REPO_ID)!;
         expect(pushedGroup.workspaces.length).toBe(initialWsCount + 1);
       } finally {
         testDb.prepare("DELETE FROM workspaces WHERE id = 'ws-q-new'").run();
@@ -628,7 +661,7 @@ describe("q:subscribe → live q:snapshot push", () => {
 });
 
 describe("q:subscribe → a stream's q:event", () => {
-  const events = (frames: any[]) => frames.filter((frame) => frame.type === "q:event");
+  const events = (frames: QueryFrame[]) => frames.filter((frame) => frame.type === "q:event");
   const subscribe = (id: string, sessionId: string, after?: number) => ({
     type: "q:subscribe",
     id,
@@ -661,15 +694,15 @@ describe("q:subscribe → a stream's q:event", () => {
       tell("stream-b", 1);
       const [mine, other, nothing] = await Promise.all(heard);
 
-      expect(events(mine).map((frame) => [frame.id, frame.event, frame.data.envelope.seq])).toEqual(
-        [
-          ["mine", "sessionEvents", 1],
-          ["mine", "sessionEvents", 2],
-        ]
-      );
+      const envelopeOf = (frame: QueryFrame) =>
+        (frame.data as { envelope: { seq: number; sessionId: string } }).envelope;
+      expect(events(mine).map((frame) => [frame.id, frame.event, envelopeOf(frame).seq])).toEqual([
+        ["mine", "sessionEvents", 1],
+        ["mine", "sessionEvents", 2],
+      ]);
       // The event nobody keeps carries the number of the kept one before it.
       expect(events(mine)[1].seq).toBe(events(mine)[0].seq);
-      expect(events(other).map((frame) => frame.data.envelope.sessionId)).toEqual(["stream-b"]);
+      expect(events(other).map((frame) => envelopeOf(frame).sessionId)).toEqual(["stream-b"]);
       // A connection that asked for nothing is sent nothing.
       expect(nothing).toEqual([]);
     } finally {
@@ -695,12 +728,16 @@ describe("q:subscribe → a stream's q:event", () => {
     try {
       const replay = collectMessages(back.ws, 200);
       back.ws.send(JSON.stringify(subscribe("sub", "stream-c", seen.seq)));
-      expect(events(await replay).map((frame) => frame.data.envelope.seq)).toEqual([2, 4]);
+      expect(
+        events(await replay).map(
+          (frame) => (frame.data as { envelope: { seq: number } }).envelope.seq
+        )
+      ).toEqual([2, 4]);
 
       // A place the host does not hold (another process's number): read again.
       const reset = await sendAndReceive(back.ws, subscribe("stale", "stream-c", 3), "q:reset");
       expect(reset.id).toBe("stale");
-      expect(reset.seq).toBeGreaterThan(seen.seq);
+      expect(reset.seq).toBeGreaterThan(seen.seq!);
     } finally {
       back.ws.close();
     }
@@ -814,7 +851,9 @@ describe("q:mutate → q:mutate_result", () => {
       expect(res.success).toBe(true);
 
       // Verify in DB
-      const row = testDb.prepare("SELECT state FROM workspaces WHERE id = ?").get(WS_ID) as any;
+      const row = testDb.prepare("SELECT state FROM workspaces WHERE id = ?").get(WS_ID) as {
+        state: string;
+      };
       expect(row.state).toBe("archived");
     } finally {
       ws.close();
@@ -839,7 +878,9 @@ describe("q:mutate → q:mutate_result", () => {
       expect(res.success).toBe(true);
 
       // Verify in DB
-      const row = testDb.prepare("SELECT title FROM workspaces WHERE id = ?").get(WS_ID) as any;
+      const row = testDb.prepare("SELECT title FROM workspaces WHERE id = ?").get(WS_ID) as {
+        title: string;
+      };
       expect(row.title).toBe("New Title");
     } finally {
       ws.close();
@@ -1055,9 +1096,10 @@ describe("sending and stopping", () => {
       // caller learns separately that its turn was refused.
       expect(ack.success).toBe(false);
       expect(delta.id).toBe("sub_ws_delta");
-      expect(delta.upserted).toHaveLength(1);
-      expect(delta.upserted[0].id).toBe(WS_ID);
-      expect(delta.upserted[0].session_status).toBe("working");
+      const upserted = delta.upserted as Array<{ id: string; session_status: string }>;
+      expect(upserted).toHaveLength(1);
+      expect(upserted[0].id).toBe(WS_ID);
+      expect(upserted[0].session_status).toBe("working");
     } finally {
       ws.close();
     }

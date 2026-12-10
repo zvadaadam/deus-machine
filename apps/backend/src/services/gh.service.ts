@@ -89,24 +89,48 @@ export const PENDING_STATUSES = new Set([
   "REQUESTED",
 ]);
 
+export interface GhStatusCheck {
+  __typename?: string;
+  name?: string;
+  context?: string;
+  state?: string;
+  conclusion?: string | null;
+  status?: string;
+  detailsUrl?: string;
+  targetUrl?: string;
+}
+
+interface GhPrEntry {
+  state?: string;
+  number: number;
+  title: string;
+  url: string;
+  baseRefName: string;
+  isDraft?: boolean;
+  mergeable?: string;
+  mergeStateStatus?: string;
+  reviewDecision?: string | null;
+  statusCheckRollup?: GhStatusCheck[];
+}
+
 /**
  * Classify a single GitHub check (CheckRun or StatusContext) into a uniform status.
  * GitHub's statusCheckRollup contains two object types:
  *   - CheckRun (__typename: "CheckRun"): uses `conclusion` + `status`
  *   - StatusContext (__typename: "StatusContext"): uses `state`
  */
-export function classifyCheck(check: any): "passing" | "failing" | "pending" {
+export function classifyCheck(check: GhStatusCheck): "passing" | "failing" | "pending" {
   if (check.__typename === "StatusContext") {
     if (check.state === "FAILURE" || check.state === "ERROR") return "failing";
     if (check.state === "PENDING" || check.state === "EXPECTED") return "pending";
     return "passing";
   }
   // CheckRun
-  if (FAILING_CONCLUSIONS.has(check.conclusion)) return "failing";
+  if (check.conclusion && FAILING_CONCLUSIONS.has(check.conclusion)) return "failing";
   if (
     check.conclusion === "STALE" ||
     check.conclusion == null ||
-    PENDING_STATUSES.has(check.status)
+    (check.status !== undefined && PENDING_STATUSES.has(check.status))
   )
     return "pending";
   return "passing";
@@ -209,9 +233,9 @@ async function queryPrStatus(
       continue;
     }
 
-    let prs: any[];
+    let prs: GhPrEntry[];
     try {
-      prs = JSON.parse(result.stdout);
+      prs = JSON.parse(result.stdout) as GhPrEntry[];
     } catch {
       lookupFailed = true;
       continue;
@@ -223,9 +247,9 @@ async function queryPrStatus(
 
     // Priority: OPEN > MERGED > CLOSED. Open PRs are actionable,
     // merged PRs show archive, closed PRs show a non-actionable status.
-    const openPr = prs.find((pr: any) => pr.state?.toUpperCase() === "OPEN");
-    const mergedPr = prs.find((pr: any) => pr.state?.toUpperCase() === "MERGED");
-    const closedPr = prs.find((pr: any) => pr.state?.toUpperCase() === "CLOSED");
+    const openPr = prs.find((pr) => pr.state?.toUpperCase() === "OPEN");
+    const mergedPr = prs.find((pr) => pr.state?.toUpperCase() === "MERGED");
+    const closedPr = prs.find((pr) => pr.state?.toUpperCase() === "CLOSED");
     const pr = openPr ?? mergedPr ?? closedPr;
 
     if (pr) {
@@ -259,17 +283,17 @@ async function queryPrStatus(
       if (state === "merged") mergeStatus = "merged";
       else if (pr.mergeable === "MERGEABLE") mergeStatus = "ready";
 
-      const rawChecks: any[] = pr.statusCheckRollup ?? [];
+      const rawChecks: GhStatusCheck[] = pr.statusCheckRollup ?? [];
       let ciStatus: "passing" | "failing" | "pending" | "unknown" = "unknown";
       let checksDone = 0;
       const checksTotal = rawChecks.length;
-      const checkDetails = rawChecks.map((check: any) => ({
+      const checkDetails = rawChecks.map((check) => ({
         name: check.name || check.context || "Unknown",
         status: classifyCheck(check),
         url: check.detailsUrl || check.targetUrl || undefined,
       }));
       if (rawChecks.length > 0) {
-        const statuses = checkDetails.map((c: any) => c.status);
+        const statuses = checkDetails.map((c) => c.status);
         checksDone = statuses.filter((s: string) => s !== "pending").length;
         if (statuses.includes("failing")) ciStatus = "failing";
         else if (statuses.includes("pending")) ciStatus = "pending";

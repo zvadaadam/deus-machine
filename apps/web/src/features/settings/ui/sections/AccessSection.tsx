@@ -8,7 +8,7 @@ import { useDeusCloudSession } from "@/shared/hooks/useDeusCloudSession";
 import { isRelayMode } from "@/shared/config/backend.config";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { pairingLink } from "@/features/auth/lib/pairing-link";
-import { deviceDisplayName } from "@/features/auth/lib/device-name";
+import { deviceDisplayName } from "@/shared/lib/device-name";
 import { machineFingerprint } from "@/platform/ws/relay-access";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";

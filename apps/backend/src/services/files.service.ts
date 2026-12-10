@@ -150,7 +150,7 @@ function buildTree(workspacePath: string, filePaths: string[]): FileTreeResponse
 
   for (const filePath of filePaths) {
     const parts = filePath.split("/");
-    let currentMap = rootMap;
+    let currentMap: Map<string, FileTreeNode> | undefined = rootMap;
     let currentChildren: FileTreeNode[] | undefined;
 
     for (let i = 0; i < parts.length; i++) {
@@ -179,7 +179,7 @@ function buildTree(workspacePath: string, filePaths: string[]): FileTreeResponse
         if (currentChildren) {
           currentChildren.push(fileNode);
         } else {
-          currentMap.set(part, fileNode);
+          currentMap?.set(part, fileNode);
         }
         totalFiles++;
       } else {
@@ -193,16 +193,16 @@ function buildTree(workspacePath: string, filePaths: string[]): FileTreeResponse
             currentChildren.push(dirNode);
           }
         } else {
-          dirNode = currentMap.get(part);
+          dirNode = currentMap?.get(part);
           if (!dirNode) {
             dirNode = { name: part, path: currentPath, type: "directory", children: [] };
-            currentMap.set(part, dirNode);
+            currentMap?.set(part, dirNode);
           }
         }
 
         currentChildren = dirNode.children!;
         // Switch to using children array for deeper levels
-        currentMap = undefined as any;
+        currentMap = undefined;
       }
     }
   }

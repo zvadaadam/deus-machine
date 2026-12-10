@@ -298,8 +298,6 @@ export function useCloudDirectSession(
   params: CloudDirectSessionParams | null
 ): CloudDirectSessionState {
   const queryClient = useQueryClient();
-  const [status, setStatus] = useState<CloudDirectStatus>("idle");
-  const [failure, setFailure] = useState<{ message: string; category: string | null } | null>(null);
   // Bumped when a terminally-down socket is asked to deliver something: the
   // effect below re-runs and opens a fresh socket (reconnect on demand, not
   // on a timer — a dead network would otherwise loop through retry cycles).
@@ -311,21 +309,39 @@ export function useCloudDirectSession(
   const token = params?.token ?? null;
   const tokenUpdatedAt = params?.tokenUpdatedAt;
 
+  const renderRuntime = runtimeForQueryClient(queryClient);
+  const runtimeClosed =
+    renderRuntime?.getState() === "disposed" || renderRuntime?.getState() === "revoked";
+  const connectionKey =
+    !runtimeClosed && sessionId && providerSessionId && baseUrl && token
+      ? `${sessionId}\0${providerSessionId}\0${baseUrl}\0${token}\0${tokenUpdatedAt ?? ""}\0${reconnectNonce}`
+      : null;
+
+  const [status, setStatus] = useState<CloudDirectStatus>(connectionKey ? "connecting" : "idle");
+  const [failure, setFailure] = useState<{ message: string; category: string | null } | null>(null);
+  const [prevConnectionKey, setPrevConnectionKey] = useState<string | null>(connectionKey);
+  if (prevConnectionKey !== connectionKey) {
+    setPrevConnectionKey(connectionKey);
+    setStatus(connectionKey ? "connecting" : "idle");
+    setFailure(null);
+  }
+
   useEffect(() => {
     if (!sessionId || !providerSessionId || !baseUrl || !token) {
-      setStatus("idle");
       return;
     }
 
     const runtime = runtimeForQueryClient(queryClient);
-    if (runtime?.getState() === "disposed" || runtime?.getState() === "revoked") return;
+    if (runtime?.getState() === "disposed" || runtime?.getState() === "revoked") {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- avoid remaining stuck in "connecting" if the runtime closed between render and effect
+      setStatus("idle");
+      return;
+    }
     const folds = foldsFor(queryClient);
     let closed = false;
     pruneFolds(queryClient, folds);
     const setError = (message: string | null, category: string | null = null) =>
       setFailure(message === null ? null : { message, category });
-    setStatus("connecting");
-    setError(null);
 
     let frame: number | null = null;
     const refetchTimers = new Map<string, ReturnType<typeof setTimeout>>();

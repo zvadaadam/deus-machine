@@ -7,7 +7,7 @@
 
 import { useEffect, useState } from "react";
 import { cn } from "@/shared/lib/utils";
-import { useTheme } from "@/app/providers";
+import { useTheme } from "@/shared/theme/ThemeProvider";
 import { highlightCodeTokens, highlightFileLines } from "@/shared/lib/syntaxHighlighter";
 
 interface SyntaxHighlighterProps {

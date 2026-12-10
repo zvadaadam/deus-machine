@@ -22,8 +22,8 @@
  * ```
  */
 
-import { isValidElement, useMemo, useRef, type ReactNode } from "react";
-import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import { isValidElement, useMemo, useRef, type ComponentProps, type ReactNode } from "react";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import rehypeRaw from "rehype-raw";
@@ -97,7 +97,12 @@ function CopyButton({ getText }: { getText: () => string }) {
 }
 
 // Stable component for code blocks — module-level to avoid remounts on parent re-render
-function MarkdownCode({ className, children, ...props }: any) {
+function MarkdownCode({
+  className,
+  children,
+  ...props
+}: ComponentProps<"code"> & { node?: unknown }) {
+  const { node: _node, ...rest } = props;
   const match = /language-([\w-]+)/.exec(className || "");
   const lang = match?.[1];
 
@@ -114,29 +119,32 @@ function MarkdownCode({ className, children, ...props }: any) {
 
   // Inline code — render as-is
   return (
-    <code className={className} {...props}>
+    <code className={className} {...rest}>
       {children}
     </code>
   );
 }
 
 // Stable component for pre blocks — useRef called unconditionally to satisfy Rules of Hooks
-function MarkdownPre({ children, ...props }: any) {
+function MarkdownPre({ children, ...props }: ComponentProps<"pre"> & { node?: unknown }) {
+  const { node: _node, ...rest } = props;
   const ref = useRef<HTMLPreElement>(null);
 
   // react-markdown passes <code> as a React element (type=MarkdownCode), not its
   // rendered output. For mermaid blocks, MarkdownCode returns a custom
   // component — detect it here via className and skip the <pre> wrapper.
-  if (
-    isValidElement(children) &&
-    /language-mermaid/.test(String((children.props as any)?.className || ""))
-  ) {
+  const childClassName =
+    isValidElement<{ className?: unknown }>(children) &&
+    typeof children.props.className === "string"
+      ? children.props.className
+      : "";
+  if (/language-mermaid/.test(childClassName)) {
     return <>{children}</>;
   }
 
   return (
     <div className="group relative">
-      <pre ref={ref} {...props}>
+      <pre ref={ref} {...rest}>
         {children}
       </pre>
       <CopyButton getText={() => ref.current?.innerText ?? ""} />
@@ -145,17 +153,18 @@ function MarkdownPre({ children, ...props }: any) {
 }
 
 // Stable component map — never recreated, prevents react-markdown from remounting elements
-const markdownComponents = {
+const markdownComponents: Components = {
   code: MarkdownCode,
   pre: MarkdownPre,
 };
 
 // Stable plugin arrays — module-level so ReactMarkdown never sees a new reference.
 // Same pattern as markdownComponents above: avoids re-processing the pipeline on every render.
+type RehypePlugins = NonNullable<ComponentProps<typeof ReactMarkdown>["rehypePlugins"]>;
 const REMARK_PLUGINS = [remarkGfm];
 const REMARK_PLUGINS_BREAKS = [remarkGfm, remarkBreaks];
-const REHYPE_PLUGINS_PLAIN: any[] = [];
-const REHYPE_PLUGINS_HTML: any[] = [
+const REHYPE_PLUGINS_PLAIN: RehypePlugins = [];
+const REHYPE_PLUGINS_HTML: RehypePlugins = [
   rehypeRaw,
   [
     rehypeSanitize,
@@ -197,7 +206,8 @@ export function MarkdownRenderer({
         img: ({ src, alt }: { src?: string | Blob; alt?: string }) =>
           renderImage(typeof src === "string" ? src : "", alt ?? ""),
       }),
-      a({ href, children, ...props }: any) {
+      a({ href, children, ...props }: ComponentProps<"a"> & { node?: unknown }) {
+        const { node: _node, ...anchorProps } = props;
         if (renderLink) return renderLink(href ?? "", children);
         const label = getLinkLabel(children);
         const resolvedLink =
@@ -211,7 +221,7 @@ export function MarkdownRenderer({
             return (
               <a
                 href={href}
-                {...props}
+                {...anchorProps}
                 className={cn(
                   "text-primary inline-flex max-w-full items-baseline gap-1 rounded-sm border-0 bg-transparent p-0 text-left font-medium underline underline-offset-2",
                   "hover:text-primary/80 focus-visible:ring-ring/60 focus-visible:ring-2 focus-visible:outline-none"
@@ -230,7 +240,7 @@ export function MarkdownRenderer({
           }
 
           return (
-            <a href={href} {...props}>
+            <a href={href} {...anchorProps}>
               {children}
             </a>
           );

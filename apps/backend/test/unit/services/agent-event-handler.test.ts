@@ -38,18 +38,26 @@ const {
   mockRestoreCloudSnapshot,
   outcomes,
 } = vi.hoisted(() => ({
-  mockRestoreCloudSnapshot: vi.fn<(...args: any[]) => any>(),
-  mockPersistAgentSessionId: vi.fn<(...args: any[]) => any>(() => ({ ok: true, value: undefined })),
-  mockPersistChanges: vi.fn<(...args: any[]) => any>(),
+  mockRestoreCloudSnapshot: vi.fn(),
+  mockPersistAgentSessionId: vi.fn(() => ({ ok: true, value: undefined })),
+  mockPersistChanges: vi.fn(),
   mockPersistTurn: vi.fn(() => ({ ok: true })),
-  mockPersistSessionError: vi.fn<(...args: any[]) => any>(() => ({ ok: true, value: undefined })),
-  mockPersistSessionTitle: vi.fn<(...args: any[]) => any>(() => ({ ok: true, value: undefined })),
-  mockPersistSessionWorking: vi.fn<(...args: any[]) => any>(() => ({ ok: true, value: undefined })),
-  mockInvalidate: vi.fn<(...args: any[]) => any>(),
-  mockPublish: vi.fn<(...args: any[]) => any>(),
+  mockPersistSessionError: vi.fn<(...args: unknown[]) => { ok: boolean; value: undefined }>(() => ({
+    ok: true,
+    value: undefined,
+  })),
+  mockPersistSessionTitle: vi.fn(() => ({ ok: true, value: undefined })),
+  mockPersistSessionWorking: vi.fn<(...args: unknown[]) => { ok: boolean; value: undefined }>(
+    () => ({
+      ok: true,
+      value: undefined,
+    })
+  ),
+  mockInvalidate: vi.fn(),
+  mockPublish: vi.fn(),
   mockResetSubscribers: vi.fn(),
-  mockOpenWith: vi.fn<(...args: any[]) => any>(),
-  mockRefreshPr: vi.fn<(...args: any[]) => any>(),
+  mockOpenWith: vi.fn(),
+  mockRefreshPr: vi.fn(),
   outcomes: [] as Array<{ turn: ConversationTurn; outcome: TurnOutcomeWrite }>,
 }));
 

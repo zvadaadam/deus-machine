@@ -74,15 +74,19 @@ export function CloudPreviewPanel({
     if (!pending) return;
     cloudPreviewActions.taken(pending.requestId);
     storePreviewPort(workspace.id, pending.port);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- consume one-shot store command into local port/draft/generation state
     setPort(pending.port);
     setDraft(String(pending.port));
     setGeneration((g) => g + 1);
   }, [pending, workspace.id]);
 
   // A tab per (url, generation): the port field and Reload both remount.
+  // Created and disposed symmetrically in one effect so React StrictMode's
+  // unmount/remount mints a fresh tab id instead of reusing a disposed webview.
   const [tab, setTab] = useState<BrowserTabState | null>(null);
   useEffect(() => {
     if (!url) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- symmetric tab lifecycle clears state when URL becomes unavailable
       setTab(null);
       return;
     }
@@ -122,8 +126,8 @@ export function CloudPreviewPanel({
     [port, workspace.id]
   );
 
-  const onUpdateTab = useCallback((tabId: string, updates: Partial<BrowserTabState>) => {
-    setTab((prev) => (prev && prev.id === tabId ? { ...prev, ...updates } : prev));
+  const onUpdateTab = useCallback((id: string, updates: Partial<BrowserTabState>) => {
+    setTab((prev) => (prev && prev.id === id ? { ...prev, ...updates } : prev));
   }, []);
 
   return (

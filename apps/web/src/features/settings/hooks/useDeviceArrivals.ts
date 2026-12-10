@@ -6,7 +6,7 @@
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { capabilities } from "@/platform/capabilities";
-import { deviceDisplayName } from "@/features/auth/lib/device-name";
+import { deviceDisplayName } from "@/shared/lib/device-name";
 import { uiActions, useUIStore } from "@/shared/stores/uiStore";
 import { usePairedDevices } from "../api/auth.queries";
 import { useSettings } from "../api/settings.queries";

@@ -7,7 +7,7 @@ import { SidebarInset, useSidebar } from "@/components/ui/sidebar";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { isTextFieldFocused } from "@/shared/lib/keyboard";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
-import { useTheme } from "@/app/providers";
+import { useTheme } from "@/shared/theme/ThemeProvider";
 import { useUIStore } from "@/shared/stores/uiStore";
 import { useEditableSettings, useUpdateSettings } from "../api/settings.queries";
 import type { Settings } from "../types";

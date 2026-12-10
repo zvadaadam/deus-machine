@@ -64,14 +64,24 @@ export interface WorkspaceRow {
   current_session_id: string | null;
   pr_url: string | null;
   pr_number: number | null;
+  pr_state: "open" | "merged" | "closed" | null;
+  pr_is_draft: number;
+  pr_review_status: "approved" | "changes_requested" | "review_required" | "none" | null;
+  pr_has_conflicts: number;
+  pr_ci_status: "passing" | "failing" | "pending" | "unknown" | null;
+  pr_checked_at: string | null;
   archive_commit: string | null;
   archived_at: string | null;
+  archived_by: string | null;
   setup_status: SetupStatus;
   init_stage: string | null;
   error_message: string | null;
   error_detail: string | null;
   git_source_branch: string | null;
   init_fetch_issue: InitFetchIssue | null;
+  last_inline_mint_at: number | null;
+  started_by: string | null;
+  first_session_id: string | null;
   updated_at: string;
 }
 
@@ -139,8 +149,12 @@ export interface SessionRow {
   agent_harness: string;
   agent_session_id: string | null;
   agent_messages: boolean;
+  /** Whether this conversation started with its workspace's board tools (0 | 1 | null). */
+  board_tools?: number | null;
   /** The bot whose chat this is (Experimental: Bots). */
   bot_id: string | null;
+  /** Its number in its workspace, from 1, assigned by trigger. */
+  chat?: number | null;
   gateway_revision?: string | null;
   /** agnt session id for cloud-workspace sessions (null for local). */
   provider_session_id: string | null;
@@ -179,6 +193,7 @@ export interface MessageRow {
   parent_tool_call_id: string | null;
   /** The engine's origin of a user message not the person's, as JSON. */
   origin: string | null;
+  steer_id: string | null;
 }
 
 export interface PartRow {

@@ -22,7 +22,7 @@ Sentry.init({
 });
 
 // Ensure Electron class is applied (backup check - preload may not have run yet)
-if ((window as any).electronAPI) {
+if (window.electronAPI) {
   document.documentElement.classList.add("electron");
 }
 

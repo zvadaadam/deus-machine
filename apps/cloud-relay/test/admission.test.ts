@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RelayDO } from "../src/relay-do";
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
 import {
   RELAY_PROTOCOL,
@@ -275,7 +276,7 @@ describe("Worker admission", () => {
 });
 
 describe("Durable Object admission", () => {
-  let relay: any;
+  let relay: RelayDO;
   let state: MockDOState;
   let accepted: MockWebSocket[];
 

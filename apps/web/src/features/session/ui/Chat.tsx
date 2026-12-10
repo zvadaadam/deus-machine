@@ -352,6 +352,7 @@ export function Chat({
                   overflowAnchor: "none", // TanStack already corrects the scroll position.
                 }}
               >
+                {/* eslint-disable-next-line react-hooks/refs -- StrictMode-safe entrance counter read (see comment above). */}
                 {items.map((virtualItem) => {
                   const turnIndex = virtualItem.index;
                   const turn = timeline[turnIndex];

@@ -35,7 +35,7 @@ import {
   peekPairCode,
 } from "../lib/pairing-link";
 import { tempo } from "@/shared/lib/tempo";
-import { describeDevice } from "../lib/device-name";
+import { describeDevice } from "@/shared/lib/device-name";
 
 // ---------------------------------------------------------------------------
 // Constants

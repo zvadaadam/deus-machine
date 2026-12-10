@@ -14,7 +14,6 @@ import type {
 const CLAUDE_DIR = path.join(os.homedir(), ".claude");
 const COMMANDS_DIR = path.join(CLAUDE_DIR, "commands");
 const AGENTS_DIR = path.join(CLAUDE_DIR, "agents");
-const SETTINGS_PATH = path.join(CLAUDE_DIR, "settings.json");
 
 /**
  * Resolve the .claude directory for a given scope.
@@ -340,4 +339,4 @@ export function deleteSkill(name: string, projectPath?: string): boolean {
 }
 
 // Test-only exports — constants used by backend tests to construct expected paths
-export { CLAUDE_DIR, COMMANDS_DIR, AGENTS_DIR, SETTINGS_PATH };
+export { CLAUDE_DIR, COMMANDS_DIR, AGENTS_DIR };

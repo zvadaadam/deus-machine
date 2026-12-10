@@ -27,15 +27,24 @@ const CALLER = {
   permissionMode: "default" as const,
 };
 
+type RegisteredTool = HostToolSource["tools"][number] & {
+  handler: (
+    args: Record<string, unknown>
+  ) => Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }>;
+};
+
 /** Each tool of the source by name, called as the engine calls it. */
-function getRegisteredTools(source: HostToolSource): Record<string, any> {
+function getRegisteredTools(source: HostToolSource): Record<string, RegisteredTool> {
   return Object.fromEntries(
     source.tools.map((tool) => [
       tool.name,
       {
         ...tool,
         handler: (args: Record<string, unknown>) =>
-          source.call(tool.name, args, CALLER, new AbortController().signal),
+          source.call(tool.name, args, CALLER, new AbortController().signal) as Promise<{
+            content: Array<{ type: "text"; text: string }>;
+            isError?: boolean;
+          }>,
       },
     ])
   );

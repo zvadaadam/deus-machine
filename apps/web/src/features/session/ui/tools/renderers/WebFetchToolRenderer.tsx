@@ -5,7 +5,8 @@ import { TOOL_COLORS, TOOL_ICON_CLS } from "../toolColors";
 import type { ToolRendererProps } from "../../chat-types";
 
 export function WebFetchToolRenderer({ toolUse, toolResult, isLoading }: ToolRendererProps) {
-  const { url } = toolUse.input ?? {};
+  const input = toolUse.input ?? {};
+  const url = typeof input.url === "string" ? input.url : undefined;
   const isError = toolResult?.is_error;
 
   // Parse result content

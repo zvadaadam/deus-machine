@@ -11,11 +11,9 @@ import type { Repository } from "@/features/repository/types";
 import { api } from "@shared/api";
 import { getErrorMessage } from "@shared/lib/errors";
 import { getRuntimeClient } from "@/platform/ws";
+import type { StartNewProjectTemplate } from "@/features/repository/ui/StartNewProjectModal";
 
-export interface StartNewProjectTemplate {
-  type: "empty" | "github";
-  url?: string;
-}
+export type { StartNewProjectTemplate };
 
 interface UseStartNewProjectOptions {
   addRepoOrUseExisting: (path: string) => Promise<Repository>;

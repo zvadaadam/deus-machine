@@ -8,6 +8,16 @@ const reactHookWarnings = Object.fromEntries(
   Object.keys(reactHooks.configs.recommended.rules).map((ruleName) => [ruleName, "warn"])
 );
 
+// Shared across all apps/web no-restricted-imports blocks because ESLint flat
+// config replaces rule options per-rule rather than deep-merging them.
+const webProtocolRestrictedPaths = [
+  {
+    name: "@zvada/agent-server/protocol",
+    message:
+      "Renderer: import values from the narrowest subpath (@zvada/agent-server/protocol/{guards,selectors,seq-cursor,factories}) and types from @shared/protocol-types.",
+  },
+];
+
 const tsFiles = [
   "apps/**/*.{ts,tsx}",
   "packages/**/*.{ts,tsx}",
@@ -71,7 +81,9 @@ export default tseslint.config(
     },
     rules: {
       ...reactHookWarnings,
-      "react-refresh/only-export-components": ["warn", { allowConstantExport: true }],
+      // Vite HMR hint only — creates noise on shadcn UI primitives and co-located
+      // provider hooks while catching zero runtime bugs.
+      "react-refresh/only-export-components": "off",
       // A VALUE from the protocol barrel drags that whole module graph — zod
       // included — into the browser bundle. Values come from the narrowest
       // subpath (guards / selectors / seq-cursor / factories); TYPES come from
@@ -81,11 +93,51 @@ export default tseslint.config(
       "no-restricted-imports": [
         "error",
         {
-          paths: [
+          paths: webProtocolRestrictedPaths,
+        },
+      ],
+    },
+  },
+  // Web downward layer boundaries: lower layers never reach back up into @/app,
+  // and @/platform stays strictly below @/features.
+  {
+    files: [
+      "apps/web/src/features/**/*.{ts,tsx}",
+      "apps/web/src/components/**/*.{ts,tsx}",
+      "apps/web/src/shared/**/*.{ts,tsx}",
+    ],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: webProtocolRestrictedPaths,
+          patterns: [
             {
-              name: "@zvada/agent-server/protocol",
+              group: ["@/app", "@/app/*", "@/app/**"],
               message:
-                "Renderer: import values from the narrowest subpath (@zvada/agent-server/protocol/{guards,selectors,seq-cursor,factories}) and types from @shared/protocol-types.",
+                "Lower web layers (features, components, shared) must not import from @/app — move shared providers or types downward.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["apps/web/src/platform/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: webProtocolRestrictedPaths,
+          patterns: [
+            {
+              group: ["@/app", "@/app/*", "@/app/**"],
+              message: "Platform layer must not import from @/app.",
+            },
+            {
+              group: ["@/features", "@/features/*", "@/features/**"],
+              message:
+                "Platform layer must not import from @/features — keep transport and native adapters below features.",
             },
           ],
         },

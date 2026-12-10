@@ -78,8 +78,8 @@ function mountTerminal(id: string) {
     visible: true,
   });
 
-  // Effect[1] is the PTY lifecycle effect in Terminal.tsx.
-  const cleanup = effects[1]?.();
+  // Effect[0] is the PTY lifecycle effect in Terminal.tsx.
+  const cleanup = effects[0]?.();
   return () => {
     if (typeof cleanup === "function") cleanup();
   };
