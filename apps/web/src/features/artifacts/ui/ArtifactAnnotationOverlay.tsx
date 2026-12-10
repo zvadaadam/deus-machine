@@ -185,7 +185,13 @@ export function ArtifactAnnotationOverlay({
 
   useEffect(() => {
     if (!iframeEl) return;
-    void refreshResolvedPositions();
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) void refreshResolvedPositions();
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [iframeEl, comments, refreshResolvedPositions]);
 
   // When opened from a chat feedback pill, scroll the target element or stroke into view and open its pin.

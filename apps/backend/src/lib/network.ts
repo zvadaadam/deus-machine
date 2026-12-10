@@ -1,3 +1,5 @@
+import type { Context } from "hono";
+
 // Allows a local Worker during remote-access integration tests and development.
 export const DEFAULT_RELAY_URL = process.env.DEUS_RELAY_URL || "wss://relay.deusmachine.ai";
 
@@ -14,9 +16,13 @@ export function isLocalhost(ip: string | undefined): boolean {
   return ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1" || ip === "localhost";
 }
 
-export function getClientIp(c: any): string | undefined {
+interface NodeServerEnv {
+  incoming?: { socket?: { remoteAddress?: string } };
+}
+
+export function getClientIp(c: Context): string | undefined {
   return (
-    (c.env as any)?.incoming?.socket?.remoteAddress ||
+    (c.env as NodeServerEnv | undefined)?.incoming?.socket?.remoteAddress ||
     c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
     c.req.header("x-real-ip")
   );

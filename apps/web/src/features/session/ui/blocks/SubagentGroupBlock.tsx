@@ -38,7 +38,10 @@ export function SubagentGroupBlock({
   const session = useSession();
   // The protocol normalizes subagent metadata onto the tool part; the raw
   // tool input is the fallback for harnesses that report neither.
-  const { description, prompt, subagent_type } = toolUse.input ?? {};
+  const input = toolUse.input ?? {};
+  const description = typeof input.description === "string" ? input.description : undefined;
+  const prompt = typeof input.prompt === "string" ? input.prompt : undefined;
+  const subagent_type = typeof input.subagent_type === "string" ? input.subagent_type : undefined;
   const label =
     compactAgentLabel(subagent?.description) ||
     compactAgentLabel(subagent?.type) ||

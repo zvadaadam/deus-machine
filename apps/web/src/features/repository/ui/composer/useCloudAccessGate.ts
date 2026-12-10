@@ -19,7 +19,6 @@
  * (`heldCloudIntent`), so it never turns the cloud on by itself later.
  */
 import { useEffect, useState } from "react";
-import { match } from "ts-pattern";
 import { heldCloudIntent } from "../../lib/cloudControl";
 import { useCloudRepoAccess } from "./useCloudRepoAccess";
 
@@ -83,40 +82,49 @@ export function useCloudAccessGate({
 
   // Resolve the intent as its verdict and readiness arrive (or drop it if the repo
   // or organization changed, or the organization is known not to be ready).
-  useEffect(() => {
-    if (!intent) return;
-    if (intent.repoId !== (repoId ?? null) || intent.organizationId !== organizationId) {
-      setIntent(null); // composer moved to another repo or organization
-      return;
-    }
-    match(heldCloudIntent({ forRepo: intent.repoId !== null, status, cloudReady, settingUp }))
-      .with("go", () => {
-        setIntent(null);
-        onLocationChange("cloud"); // cloneable (App/public) or unknowable — allow
-      })
-      .with("end", () => setIntent(null))
-      // needs_grant → grantOpen (below) shows the modal; undefined → still loading.
-      .with("hold", () => undefined)
-      .exhaustive();
-  }, [intent, repoId, organizationId, status, cloudReady, settingUp, onLocationChange]);
+  const needsRevert = Boolean(
+    signedIn && location === "cloud" && repoId && status !== "ok" && status !== "unknown"
+  );
+  const matchesCurrent =
+    intent !== null &&
+    intent.repoId === (repoId ?? null) &&
+    intent.organizationId === organizationId;
+  const activeIntent = matchesCurrent ? intent : null;
+  const outcome = activeIntent
+    ? heldCloudIntent({ forRepo: activeIntent.repoId !== null, status, cloudReady, settingUp })
+    : null;
+
+  // Synchronize local intent state during render (avoiding effect-triggered setState
+  // cascades). Effects below only invoke the parent `onLocationChange` callback once
+  // render has settled on the matching intent.
+  if (intent !== null && !matchesCurrent) {
+    setIntent(null);
+  } else if (needsRevert && repoId && !matchesCurrent) {
+    setIntent({ repoId, organizationId });
+  } else if (!needsRevert && activeIntent && (outcome === "end" || location === "cloud")) {
+    setIntent(null);
+  }
 
   // Keep the invariant: location is "cloud" ONLY while the CURRENT repo's verdict
   // is a confirmed go (ok / unknown). Anything else with cloud selected — the
   // picker switched to an uncached repo (status undefined) or access was revoked
-  // mid-session (needs_grant) — reverts to local and re-arms the intent, so a
-  // stale cloud selection can't be submitted before the new verdict lands.
+  // mid-session (needs_grant) — reverts to local (with intent already armed above),
+  // so a stale cloud selection can't be submitted before the new verdict lands.
   useEffect(() => {
-    if (signedIn && location === "cloud" && repoId && status !== "ok" && status !== "unknown") {
+    if (needsRevert) {
       onLocationChange("local");
-      setIntent({ repoId, organizationId });
+      return;
     }
-  }, [signedIn, location, status, repoId, organizationId, onLocationChange]);
+    if (outcome === "go" && location !== "cloud") {
+      onLocationChange("cloud");
+    }
+  }, [needsRevert, outcome, location, onLocationChange]);
 
-  const grantOpen = intent !== null && status === "needs_grant";
+  const grantOpen = activeIntent !== null && status === "needs_grant";
 
   return {
     grantOpen,
-    slug: grantOpen ? (access.data?.slug ?? intent?.repoId ?? null) : null,
+    slug: grantOpen ? (access.data?.slug ?? activeIntent?.repoId ?? null) : null,
     onOpenChange: (open) => {
       if (!open) setIntent(null);
     },

@@ -43,7 +43,8 @@ export async function startIntegrations(port: number): Promise<void> {
   setSignInReturnBase(`http://localhost:${port}`);
   setAppProxyPort(port);
   try {
-    const gateway = !!getSetting("gateways")?.length;
+    const savedGateways = getSetting("gateways");
+    const gateway = Array.isArray(savedGateways) && savedGateways.length > 0;
     if (hasSealedCredentials() || gateway) await initVault("read");
     if (gateway) invalidate(["gateways"]);
     resumeSkillInstalls();

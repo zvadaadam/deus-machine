@@ -5,7 +5,14 @@ import { TOOL_COLORS, TOOL_ICON_CLS } from "../toolColors";
 import type { ToolRendererProps } from "../../chat-types";
 
 export function WebSearchToolRenderer({ toolUse, toolResult, isLoading }: ToolRendererProps) {
-  const { query, allowed_domains, blocked_domains } = toolUse.input ?? {};
+  const input = toolUse.input ?? {};
+  const query = typeof input.query === "string" ? input.query : "";
+  const allowed_domains = Array.isArray(input.allowed_domains)
+    ? input.allowed_domains.filter((d): d is string => typeof d === "string")
+    : undefined;
+  const blocked_domains = Array.isArray(input.blocked_domains)
+    ? input.blocked_domains.filter((d): d is string => typeof d === "string")
+    : undefined;
   const isError = toolResult?.is_error;
 
   // Parse result content

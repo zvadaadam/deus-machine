@@ -5,7 +5,8 @@ import { TOOL_COLORS, TOOL_ICON_CLS } from "../toolColors";
 import { cn } from "@/shared/lib/utils";
 
 export function KillShellToolRenderer({ toolUse, toolResult, isLoading }: ToolRendererProps) {
-  const { shell_id } = toolUse.input ?? {};
+  const input = toolUse.input ?? {};
+  const shell_id = typeof input.shell_id === "string" ? input.shell_id : undefined;
 
   return (
     <BaseToolRenderer

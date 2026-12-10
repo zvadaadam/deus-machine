@@ -4,16 +4,16 @@ import { fileHandles } from "../../../src/services/relay-file-handles";
 import { statSync } from "node:fs";
 
 const mockStmt = {
-  all: vi.fn<(...args: any[]) => any>(() => []),
-  get: vi.fn<(...args: any[]) => any>(),
-  run: vi.fn<(...args: any[]) => any>(() => ({ changes: 1 })),
+  all: vi.fn<(...args: unknown[]) => unknown[]>(() => []),
+  get: vi.fn<(...args: unknown[]) => unknown>(),
+  run: vi.fn<(...args: unknown[]) => { changes: number }>(() => ({ changes: 1 })),
 };
 const mockDb = {
-  prepare: vi.fn<(...args: any[]) => any>(() => mockStmt),
+  prepare: vi.fn(() => mockStmt),
 };
 
 vi.mock("../../../src/lib/database", () => ({
-  getDatabase: vi.fn<(...args: any[]) => any>(() => mockDb),
+  getDatabase: vi.fn(() => mockDb),
   DB_PATH: "/tmp/deus-test-unit-auth/deus.db",
 }));
 

@@ -125,9 +125,9 @@ export function Terminal({
   // mounts while the Changes tab is active, so defer everything until the
   // panel has actually been visible once.
   const [activated, setActivated] = useState(visible);
-  useEffect(() => {
-    if (visible && !activated) setActivated(true);
-  }, [visible, activated]);
+  if (visible && !activated) {
+    setActivated(true);
+  }
 
   useEffect(() => {
     if (!activated) return;

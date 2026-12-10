@@ -25,32 +25,31 @@ export function CloudSandboxGate({
   // init_stage stuck on "resuming" (presence "waking") with nothing to clear
   // it — an indefinite spinner. After a grace period, surface a retry so the
   // user is never stranded on a computer that isn't actually coming back.
-  const [stalled, setStalled] = useState(false);
-  // `attempt` bumps on every wake() so the grace timer reschedules per attempt.
-  // Without it, a retry from the stalled state can't re-arm: isWaking is already
-  // true (never reset on success), so an effect keyed on isWaking alone wouldn't
-  // re-run — and a retry that also fails to reconnect would spin forever.
-  const [attempt, setAttempt] = useState(0);
+  const [stalledCycle, setStalledCycle] = useState<number | null>(null);
+  // `wakeCycle` bumps on every wake() and every false->true transition of
+  // `isWaking` so each wake attempt or server-driven re-wake gets its full
+  // 30s grace period without calling setState synchronously inside an effect.
+  const [wakeCycle, setWakeCycle] = useState(0);
+  const [prevIsWaking, setPrevIsWaking] = useState(isWaking);
+  if (prevIsWaking !== isWaking) {
+    setPrevIsWaking(isWaking);
+    if (isWaking) setWakeCycle((n) => n + 1);
+  }
   useEffect(() => {
-    // Clear a prior cycle's stalled flag when waking ends, so a later
-    // server-driven re-wake (e.g. a chat message flips presence back to
-    // "waking") gets its full grace period instead of showing retry instantly.
-    if (!isWaking) {
-      setStalled(false);
-      return;
-    }
-    const t = setTimeout(() => setStalled(true), 30_000);
+    if (!isWaking) return;
+    const cycle = wakeCycle;
+    const t = setTimeout(() => setStalledCycle(cycle), 30_000);
     return () => clearTimeout(t);
-  }, [isWaking, attempt]);
-  // `stalled` only means anything mid-wake; a fresh wake() resets it. Gating on
-  // isWaking here keeps a stale flag from a prior cycle out of the asleep view.
-  const showStalled = isWaking && stalled;
+  }, [isWaking, wakeCycle]);
+  // `stalledCycle` only matches the active wake cycle; a fresh wake() or new
+  // waking transition bumps `wakeCycle`, clearing any prior stall cleanly.
+  const showStalled = isWaking && stalledCycle === wakeCycle;
   // Provisioning spins too, but on its own — no wake action, no stall/retry.
   const showSpinner = stage === "provisioning" || (isWaking && !showStalled);
 
   const wake = () => {
-    setStalled(false);
-    setAttempt((n) => n + 1);
+    setStalledCycle(null);
+    setWakeCycle((n) => n + 1);
     setWaking(true);
     void wakeCloudWorkspace(workspaceId).then((ok) => {
       if (!ok) setWaking(false);

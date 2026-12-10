@@ -93,6 +93,7 @@ export function useTranscriptVirtualizer({
     [preserveScrollPosition, syncListHeight]
   );
 
+  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual API is external; app does not run React Compiler.
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count,
     getScrollElement: () => paneRef.current,

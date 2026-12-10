@@ -5,7 +5,9 @@ import type { ToolRendererProps } from "../../chat-types";
 import { TOOL_COLORS, TOOL_ICON_CLS } from "../toolColors";
 
 export function BashOutputToolRenderer({ toolUse, toolResult, isLoading }: ToolRendererProps) {
-  const { bash_id, filter } = toolUse.input ?? {};
+  const input = toolUse.input ?? {};
+  const bash_id = typeof input.bash_id === "string" ? input.bash_id : undefined;
+  const filter = typeof input.filter === "string" ? input.filter : undefined;
   const isError = toolResult?.is_error;
 
   // Parse output content

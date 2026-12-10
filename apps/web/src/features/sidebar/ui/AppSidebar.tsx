@@ -23,7 +23,7 @@ import { useUIStore } from "@/shared/stores/uiStore";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import type { Workspace } from "@/shared/types";
 import { getWorkspaceDisplayName } from "@shared/lib/workspace-name";
-import { useSidebarStore } from "../store/sidebarStore";
+import { orderRepositories, useSidebarStore } from "../store/sidebarStore";
 import type { AppSidebarProps, SidebarCloneStatus } from "../model/types";
 import { DraggableRepository } from "./DraggableRepository";
 import { SidebarHeader } from "./SidebarHeader";
@@ -75,7 +75,6 @@ export function AppSidebar({
   const toggleRepoCollapse = useSidebarStore((s) => s.toggleRepoCollapse);
   const repositoryOrder = useSidebarStore((s) => s.repositoryOrder);
   const setRepositoryOrder = useSidebarStore((s) => s.setRepositoryOrder);
-  const reorderRepositories = useSidebarStore((s) => s.reorderRepositories);
 
   const isExpanded = state === "expanded" || hoverOpen;
   // Web-direct lists cloud sessions the browser can't create or automate (no
@@ -118,8 +117,8 @@ export function AppSidebar({
   // User's drag-drop order is the final word.
   // Status is shown visually (badges, colors) — not by re-sorting after drag.
   const orderedRepositories = React.useMemo(
-    () => reorderRepositories(repositories),
-    [repositories, repositoryOrder, reorderRepositories]
+    () => orderRepositories(repositories, repositoryOrder),
+    [repositories, repositoryOrder]
   );
 
   const sensors = useReorderSensors({ startKeys: ["Space"] });

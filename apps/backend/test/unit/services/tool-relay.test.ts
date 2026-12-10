@@ -60,7 +60,9 @@ describe("ToolRelay", () => {
     // clearAll rejects pending promises — swallow them to avoid unhandled rejection noise
     try {
       clearAll();
-    } catch {}
+    } catch {
+      // Expected when pending requests reject during teardown
+    }
     vi.useRealTimers();
   });
 

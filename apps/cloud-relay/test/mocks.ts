@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import type { RelayDO } from "../src/relay-do";
 
 // ---- Mock WebSocket ----
 
@@ -184,7 +185,7 @@ export async function createTestDO() {
   const { RelayDO } = await import("../src/relay-do");
   const state = createMockState();
   const env = { RELAY: {}, ENVIRONMENT: "test" };
-  const relay = new RelayDO(state as any, env);
+  const relay = new RelayDO(state as unknown as DurableObjectState, env);
 
   return { relay, state, storage: state.storage };
 }
@@ -192,7 +193,7 @@ export async function createTestDO() {
 // ---- Helper: Register a server tunnel ----
 
 export async function registerServer(
-  relay: any,
+  relay: RelayDO,
   state: MockDOState,
   opts: { serverName?: string; accountId?: string; hostPing?: boolean } = {}
 ) {
@@ -216,7 +217,7 @@ export async function registerServer(
 // ---- Helper: Connect and authenticate a client ----
 
 export async function connectAndAuthClient(
-  relay: any,
+  relay: RelayDO,
   state: MockDOState,
   opts: { clientId?: string; deviceToken?: string; accountId?: string } = {}
 ) {

@@ -40,12 +40,16 @@ export function AutomationsPage() {
     const focusId = useUIStore.getState().automationsFocusId;
     return focusId ? { mode: "detail", automationId: focusId } : { mode: "list" };
   });
-  const focusId = useUIStore((s) => s.automationsFocusId);
   useEffect(() => {
-    if (!focusId) return;
-    setView({ mode: "detail", automationId: focusId });
-    useUIStore.getState().clearAutomationsFocus();
-  }, [focusId]);
+    if (useUIStore.getState().automationsFocusId) {
+      useUIStore.getState().clearAutomationsFocus();
+    }
+    return useUIStore.subscribe((state, prev) => {
+      if (!state.automationsFocusId || state.automationsFocusId === prev.automationsFocusId) return;
+      setView({ mode: "detail", automationId: state.automationsFocusId });
+      useUIStore.getState().clearAutomationsFocus();
+    });
+  }, []);
   const { data: allAutomations, isLoading } = useAutomations();
   const windowOrganization = useWindowOrganization();
   const organizationId = windowOrganization.id;

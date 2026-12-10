@@ -73,7 +73,7 @@
     "sync:artifact-templates": "bun apps/backend/src/services/artifacts/builtin-templates/build.ts && prettier --write apps/backend/src/services/artifacts/builtin-templates/manifest.generated.ts",
     "format": "prettier --write \"apps/**/*.{ts,tsx,css,json}\" \"packages/runtime-client/**/*.{ts,json}\"",
     "format:check": "prettier --check \"apps/**/*.{ts,tsx,css,json}\" \"packages/runtime-client/**/*.{ts,json}\"",
-    "lint": "eslint apps packages shared scripts test --ext .ts,.tsx,.js,.cjs,.mjs",
+    "lint": "eslint apps packages shared scripts test --ext .ts,.tsx,.js,.cjs,.mjs --max-warnings=0",
     "lint:fix": "eslint apps packages shared scripts test --ext .ts,.tsx,.js,.cjs,.mjs --fix",
     "knip": "knip",
     "knip:fix": "knip --fix",

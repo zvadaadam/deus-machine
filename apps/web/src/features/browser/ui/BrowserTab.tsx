@@ -218,7 +218,6 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
   // emulation effect captures the token at dispatch time and bails if a
   // later toggle has incremented it — otherwise a slower earlier request
   // could resolve last and leave the webview stuck in the wrong mode.
-  const emulationRequestRef = useRef(0);
 
   // Guard: prevent duplicate automation injection across page loads
   const automationInjectedRef = useRef(false);
@@ -397,8 +396,8 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
     const wv = getWebview();
     if (!wv) return;
 
-    const requestId = ++emulationRequestRef.current;
-    const isStale = () => requestId !== emulationRequestRef.current;
+    let cancelled = false;
+    const isStale = () => cancelled;
     (async () => {
       let webContentsId: number;
       try {
@@ -429,8 +428,7 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
     })();
 
     return () => {
-      // Bump the token so any in-flight promise above sees isStale().
-      emulationRequestRef.current++;
+      cancelled = true;
     };
   }, [tab.isMobileView, hasLoaded, getWebview]);
 

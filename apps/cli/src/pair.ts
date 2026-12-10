@@ -70,8 +70,9 @@ export async function pair(): Promise<void> {
 
   try {
     await showPairCode(serverInfo.backendPort);
-  } catch (err: any) {
-    error(`Could not generate pairing code: ${err.message}`);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    error(`Could not generate pairing code: ${message}`);
     blank();
     hint("Make sure the Deus server is running.");
     blank();

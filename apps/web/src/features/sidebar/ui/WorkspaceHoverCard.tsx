@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { match } from "ts-pattern";
 import { Cloud, ClockFading, GitBranch, Laptop, TriangleAlert } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
@@ -59,12 +59,15 @@ function useLiveTool(sessionId: string): string | null {
 
   const runningRef = useRef<Map<string, string>>(new Map());
   const completedRef = useRef<Set<string>>(new Set());
-  const [label, setLabel] = useState<string | null>(null);
+  const [liveState, setLiveState] = useState<{
+    sessionId: string;
+    label: string | null;
+    hasEvents: boolean;
+  }>({ sessionId, label: null, hasEvents: false });
 
   useEffect(() => {
     runningRef.current = new Map();
     completedRef.current = new Set();
-    setLabel(null);
 
     return follow(api.sessionEvents, { sessionId }, (update) => {
       if (update.type !== "event") return;
@@ -80,26 +83,30 @@ function useLiveTool(sessionId: string): string | null {
         running.delete(partId);
         completedRef.current.add(partId);
       }
-      setLabel(Array.from(running.values()).pop() ?? null);
+      setLiveState({
+        sessionId,
+        label: Array.from(running.values()).pop() ?? null,
+        hasEvents: true,
+      });
     });
   }, [sessionId]);
 
-  // Seed every in-flight snapshot tool that hasn't already completed via
-  // an event — the card can open with parallel tools mid-run.
-  useEffect(() => {
-    if (!data?.messages?.length) return;
-    const running = runningRef.current;
+  // Seed from snapshot tools before live events arrive — the card can open mid-run.
+  const snapshotLabel = useMemo(() => {
+    if (!data?.messages?.length) return null;
+    let last: string | null = null;
     for (const message of data.messages) {
       for (const part of message.parts ?? []) {
-        if (isInFlight(part) && !completedRef.current.has(part.id) && !running.has(part.id)) {
-          running.set(part.id, toolLabel(part));
-        }
+        if (isInFlight(part)) last = toolLabel(part);
       }
     }
-    setLabel(Array.from(running.values()).pop() ?? null);
-  }, [data, sessionId]);
+    return last;
+  }, [data]);
 
-  return label;
+  if (liveState.sessionId === sessionId && liveState.hasEvents) {
+    return liveState.label;
+  }
+  return snapshotLabel;
 }
 
 /** Rendered only while the card is open — one event subscription per open card. */

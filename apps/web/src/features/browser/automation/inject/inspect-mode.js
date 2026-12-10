@@ -147,7 +147,7 @@ window.__deusInspectMode = true;
 
         fiber = fiber.return;
       }
-    } catch (_e) {
+    } catch {
       /* swallow */
     }
     return { componentName: null, fileName: null, lineNumber: null };
@@ -187,7 +187,7 @@ window.__deusInspectMode = true;
       // 6. title attribute
       var title = el.getAttribute("title");
       if (title) return title;
-    } catch (_e) {
+    } catch {
       /* swallow */
     }
     return null;
@@ -225,7 +225,7 @@ window.__deusInspectMode = true;
       colorCtx.fillRect(0, 0, 1, 1);
       var data = colorCtx.getImageData(0, 0, 1, 1).data;
       return "#" + ((1 << 24) + (data[0] << 16) + (data[1] << 8) + data[2]).toString(16).slice(1);
-    } catch (_e) {
+    } catch {
       return color;
     }
   }
@@ -252,7 +252,7 @@ window.__deusInspectMode = true;
         var rules;
         try {
           rules = sheets[si].cssRules;
-        } catch (_e) {
+        } catch {
           continue;
         } // Skip cross-origin stylesheets
         if (!rules) continue;
@@ -261,7 +261,7 @@ window.__deusInspectMode = true;
           if (!rule.selectorText || !rule.style) continue;
           try {
             if (!el.matches(rule.selectorText)) continue;
-          } catch (_e) {
+          } catch {
             continue;
           }
           for (var ci = 0; ci < varScanProps.length; ci++) {
@@ -272,7 +272,7 @@ window.__deusInspectMode = true;
           }
         }
       }
-    } catch (_e) {
+    } catch {
       /* swallow */
     }
     varDeclCache.set(el, { ts: Date.now(), decls: decls });
@@ -470,7 +470,7 @@ window.__deusInspectMode = true;
               result[key] = json;
               totalLen += key.length + json.length + 3;
             }
-          } catch (_) {
+          } catch {
             /* skip non-serializable */
           }
         }
@@ -478,7 +478,7 @@ window.__deusInspectMode = true;
       }
 
       return Object.keys(result).length > 0 ? result : null;
-    } catch (_e) {
+    } catch {
       return null;
     }
   }
@@ -564,7 +564,7 @@ window.__deusInspectMode = true;
       var lastClose = truncated.lastIndexOf(">");
       if (lastClose > 400) truncated = truncated.substring(0, lastClose + 1);
       return truncated.trim() + "...";
-    } catch (_e) {
+    } catch {
       return null;
     }
   }

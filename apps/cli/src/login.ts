@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { homedir, platform } from "node:os";
 import { select, input } from "./prompt.js";
 import { loadConfig, saveConfig } from "./config.js";
-import { spinner as createSpinner, c, sym, blank, success, error, warn, hint } from "./ui.js";
+import { spinner as createSpinner, c, blank, success, error, warn, hint } from "./ui.js";
 
 // ── Types ────────────────────────────────────────────────────────────
 

@@ -181,7 +181,8 @@ export function DiffCommentToolRenderer(props: ToolRendererProps) {
 }
 
 export function GetTerminalOutputToolRenderer(props: ToolRendererProps) {
-  const { source } = props.toolUse.input ?? {};
+  const rawSource = props.toolUse.input?.source;
+  const source = typeof rawSource === "string" ? rawSource : undefined;
   const output = extractText(props.toolResult?.content);
   const headerMatch = output.match(/^\[(.+?)\]/);
   const sourceLabel = headerMatch?.[1] || source || "auto";

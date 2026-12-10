@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect } from "react";
 import { capabilities } from "@/platform/capabilities";
 
 /**
@@ -14,21 +14,20 @@ import { capabilities } from "@/platform/capabilities";
 export function useIsFullscreen(): boolean {
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  const check = useCallback(async () => {
-    if (!capabilities.nativeWindowChrome) return;
-    try {
-      const fs = await window.electronAPI!.isFullscreen();
-      setIsFullscreen(fs);
-      document.documentElement.classList.toggle("fullscreen", fs);
-    } catch {
-      // API not available
-    }
-  }, []);
-
   useEffect(() => {
     if (!capabilities.nativeWindowChrome) return;
+    let active = true;
 
-    check();
+    void window
+      .electronAPI!.isFullscreen()
+      .then((fs) => {
+        if (!active) return;
+        setIsFullscreen(fs);
+        document.documentElement.classList.toggle("fullscreen", fs);
+      })
+      .catch(() => {
+        // API not available
+      });
 
     // Listen for fullscreen changes from the main process
     const unlisten = window.electronAPI!.onFullscreenChange(({ isFullscreen: fs }) => {
@@ -37,10 +36,11 @@ export function useIsFullscreen(): boolean {
     });
 
     return () => {
+      active = false;
       unlisten();
       document.documentElement.classList.remove("fullscreen");
     };
-  }, [check]);
+  }, []);
 
   return isFullscreen;
 }

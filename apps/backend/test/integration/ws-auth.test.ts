@@ -19,11 +19,11 @@ import * as network from "../../src/lib/network";
 
 // ---- Hoisted setup: create DB before vi.mock factories run ----
 
-const { testDb, TEST_DB_PATH, TEST_DIR } = vi.hoisted(() => {
-  const Database = require("better-sqlite3");
-  const os = require("os");
-  const path = require("path");
-  const fs = require("fs");
+const { testDb, TEST_DB_PATH, TEST_DIR } = await vi.hoisted(async () => {
+  const { default: Database } = await import("better-sqlite3");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const fs = await import("node:fs");
 
   // Use a real temp directory so PREFS_PATH (derived from DB_PATH) resolves correctly.
   const testDir = path.join(os.tmpdir(), `deus-test-ws-auth-${process.pid}-${Date.now()}`);
@@ -77,10 +77,10 @@ function createTestToken(): string {
 }
 
 /** Connect a WebSocket. Returns the WebSocket and a promise for the first message. */
-function connectWs(): { ws: WebSocket; firstMessage: Promise<any> } {
+function connectWs(): { ws: WebSocket; firstMessage: Promise<Record<string, unknown>> } {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
 
-  const firstMessage = new Promise<any>((resolve, reject) => {
+  const firstMessage = new Promise<Record<string, unknown>>((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error("WS first message timeout")), 5000);
     ws.onmessage = (evt) => {
       clearTimeout(timeout);
@@ -134,7 +134,9 @@ afterAll(() => {
   // Clean up temp directory
   try {
     fs.rmSync(TEST_DIR, { recursive: true });
-  } catch {}
+  } catch {
+    // Best-effort temp cleanup
+  }
 });
 
 // ============================================================================

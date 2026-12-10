@@ -21,32 +21,32 @@ const {
   mockResolveCloudRepoAccess,
 } = vi.hoisted(() => {
   const mockStmt = {
-    all: vi.fn<(...args: any[]) => any>(() => []),
-    get: vi.fn<(...args: any[]) => any>(),
-    run: vi.fn<(...args: any[]) => any>(),
+    all: vi.fn<(...args: unknown[]) => unknown[]>(() => []),
+    get: vi.fn(),
+    run: vi.fn(),
   };
   return {
     mockStmt,
     mockDb: {
-      prepare: vi.fn<(...args: any[]) => any>(() => mockStmt),
-      transaction: vi.fn<(...args: any[]) => any>((fn: Function) => fn),
+      prepare: vi.fn(() => mockStmt),
+      transaction: vi.fn((fn: () => unknown) => fn),
     },
-    mockInvalidate: vi.fn<(...args: any[]) => any>(),
-    mockPublish: vi.fn<(...args: any[]) => any>(),
-    mockRunGh: vi.fn<(...args: any[]) => any>(),
-    mockReadProjectFile: vi.fn<(...args: any[]) => any>(),
-    mockWriteProjectFile: vi.fn<(...args: any[]) => any>(),
-    mockListRecentProjects: vi.fn<(...args: any[]) => any>(),
-    mockResolveCloudRepoAccess: vi.fn<(...args: any[]) => any>(),
+    mockInvalidate: vi.fn(),
+    mockPublish: vi.fn(),
+    mockRunGh: vi.fn(),
+    mockReadProjectFile: vi.fn(),
+    mockWriteProjectFile: vi.fn(),
+    mockListRecentProjects: vi.fn(),
+    mockResolveCloudRepoAccess: vi.fn(),
   };
 });
 
 vi.mock("../../../src/lib/database", () => ({
-  getDatabase: vi.fn<(...args: any[]) => any>(() => mockDb),
+  getDatabase: vi.fn(() => mockDb),
 }));
 
 vi.mock("../../../src/services/git.service", () => ({
-  detectDefaultBranch: vi.fn<(...args: any[]) => any>(async () => "main"),
+  detectDefaultBranch: vi.fn(async () => "main"),
 }));
 
 vi.mock("@shared/lib/git-process", async (read) => {
@@ -55,7 +55,7 @@ vi.mock("@shared/lib/git-process", async (read) => {
 });
 
 vi.mock("@shared/lib/uuid", () => ({
-  uuidv7: vi.fn<(...args: any[]) => any>(() => "test-uuid-1234"),
+  uuidv7: vi.fn(() => "test-uuid-1234"),
 }));
 
 vi.mock("../../../src/services/query-engine", () => ({
@@ -125,7 +125,7 @@ beforeEach(() => {
   mockStmt.get.mockReset();
   mockStmt.all.mockReset().mockReturnValue([]);
   mockDb.prepare.mockReturnValue(mockStmt);
-  mockDb.transaction.mockImplementation((fn: Function) => fn);
+  mockDb.transaction.mockImplementation((fn: () => unknown) => fn);
   mockRunGh.mockReset();
   mockRunGit.mockReset();
   home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "deus-repos-")));

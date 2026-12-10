@@ -85,20 +85,6 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
 
   const [runtimeByTabId, setRuntimeByTabId] = useState<Record<string, EphemeralBrowserRuntime>>({});
 
-  // Prune stale runtime entries whenever tabs are closed so long sessions never leak memory.
-  useEffect(() => {
-    const liveIds = new Set(browserItems.map((item) => item.id));
-    setRuntimeByTabId((prev) => {
-      const keys = Object.keys(prev);
-      if (keys.every((k) => liveIds.has(k))) return prev;
-      const next: Record<string, EphemeralBrowserRuntime> = {};
-      for (const key of keys) {
-        if (liveIds.has(key)) next[key] = prev[key];
-      }
-      return next;
-    });
-  }, [browserItems]);
-
   // Merge store tabs with ephemeral runtime state into BrowserTabState[] for BrowserTab children.
   const tabs: BrowserTabState[] = useMemo(
     () =>
@@ -217,6 +203,7 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
 
       if (hasRuntimeUpdate) {
         setRuntimeByTabId((prev) => {
+          const liveIds = new Set(tabsRef.current.map((t) => t.id));
           const existing =
             prev[tabId] ??
             defaultRuntime(tabsRef.current.find((t) => t.id === tabId)?.currentUrl ?? "");
@@ -239,7 +226,13 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
               : {}),
             ...(updates.devtoolsOpen !== undefined ? { devtoolsOpen: updates.devtoolsOpen } : {}),
           };
-          return { ...prev, [tabId]: next };
+          // Prune closed tabs lazily on update so long sessions never leak memory.
+          const pruned: Record<string, EphemeralBrowserRuntime> = {};
+          for (const key of Object.keys(prev)) {
+            if (liveIds.has(key)) pruned[key] = prev[key];
+          }
+          pruned[tabId] = next;
+          return pruned;
         });
       }
 

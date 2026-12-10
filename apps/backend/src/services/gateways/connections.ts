@@ -31,7 +31,8 @@ const problems = new Map<string, GatewayProblem>();
 const refreshes = new Map<string, { generation: number; promise: Promise<void> }>();
 const keyChecks = new Map<string, number>();
 function saved(): Saved[] {
-  return getSetting("gateways") ?? [];
+  const value = getSetting("gateways");
+  return Array.isArray(value) ? (value as Saved[]) : [];
 }
 
 function commit(rows: Saved[]) {
