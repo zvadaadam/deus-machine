@@ -1,15 +1,11 @@
 // backend/src/services/local-port-scanner.ts
-// OS-level listening TCP socket discovery (macOS `lsof` + Linux `ss`), inspired by
-// Rex's `portscan` (`r0015_terminal_ports` / `r0016_terminal_ports_changed`) and
-// Conductor's workspace-attributed port detection.
-//
-// Key design principles:
-// 1. Zero HTTP polling to discover ports — reads actual listening TCP sockets.
-// 2. Distinguishes `{ status: "ok" }` from `{ status: "error" }` / `{ status: "unsupported" }`,
-//    so a transient OS command error NEVER wipes or flickers previously known dev servers.
-// 3. Filters out system/database/desktop background daemons by process name & port,
-//    while catching ANY dev runtime port (including dynamic worktree ports like 5199, 4200, 7265).
-// 4. Attributes each listening process to its Deus workspace via longest-prefix `cwd` match.
+// OS-level listening TCP socket discovery (macOS `lsof` + Linux `ss`), combining:
+// - Rex's `portscan` (`r0015_terminal_ports` / `r0016_terminal_ports_changed`): real OS socket
+//   inspection + complete-only removal so transient scan errors never flicker active servers.
+// - Paradev's `PortManager` + `DetachedProcessResolver`: workspace attribution that survives
+//   detached background dev servers reparented to PID 1.
+// - T3 Code's noise filters: never surface headless Chromium `--remote-debugging-port`,
+//   Node `--inspect` debuggers, internal workerd/Miniflare ephemeral ports, or IDE RPC daemons.
 
 import { execFile } from "node:child_process";
 import fsSync from "node:fs";
@@ -21,6 +17,8 @@ const execFileAsync = promisify(execFile);
 
 const OS_SCAN_TIMEOUT_MS = 2_500;
 const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
+/** macOS/IANA dynamic ephemeral port range: internal helper sockets live here, not manual dev ports. */
+const EPHEMERAL_PORT_MIN = 49_152;
 
 export interface OsPortListener {
   port: number;
@@ -41,7 +39,7 @@ export interface WorkspacePathEntry {
   path: string;
 }
 
-/** Non-HTTP infrastructure ports never shown as web dev previews. */
+/** Non-HTTP infrastructure and debugger ports never shown as web dev previews. */
 const IGNORED_INFRA_PORTS = new Set([
   22, // SSH
   25, // SMTP
@@ -63,11 +61,15 @@ const IGNORED_INFRA_PORTS = new Set([
   6379, // Redis
   6380, // Redis alt
   9042, // Cassandra
+  9229, // Node V8 inspector
+  9230,
+  9231,
+  9232,
   11211, // Memcached
   27017, // MongoDB
 ]);
 
-/** System and desktop background apps that listen on localhost but are never user dev servers. */
+/** System, IDE, browser, and database background apps that are never user dev servers. */
 const IGNORED_PROCESS_NAMES = new Set([
   "controlcenter",
   "airplayxpchelper",
@@ -112,65 +114,29 @@ const IGNORED_PROCESS_NAMES = new Set([
   "code helper",
   "conductor",
   "rex",
+  "antigravity",
+  "chromium",
+  "chrome",
+  "google chrome",
+  "google chrome helper",
+  "chrome-headless-shell",
+  "firefox",
+  "webkit",
 ]);
 
-/** Known web/backend development runtimes whose arbitrary listening ports are always surfaced. */
-const DEV_RUNTIME_PREFIXES = [
-  "node",
-  "bun",
-  "deno",
-  "vite",
-  "next",
-  "python",
-  "uvicorn",
-  "gunicorn",
-  "flask",
-  "ruby",
-  "puma",
-  "rails",
-  "go",
-  "air",
-  "cargo",
-  "rustc",
-  "php",
-  "java",
-  "dotnet",
-  "beam.smp",
-  "elixir",
-  "mix",
-  "caddy",
-  "nginx",
-  "hugo",
-  "esbuild",
-  "workerd",
-  "wrangler",
-  "storybook",
-  "tsx",
-  "turbo",
-  "webpack",
-  "parcel",
-  "astro",
-  "remix",
-  "svelte",
-  "trunk",
-  "jekyll",
-  "eleventy",
+/** Command-line patterns identifying internal tooling/debuggers rather than previewable dev servers. */
+const IGNORED_CMDLINE_PATTERNS: readonly RegExp[] = [
+  /--remote-debugging-port(?:=|\s|$)/i,
+  /--inspect(?:-brk|-wait)?(?:=|\s|$)/i,
+  /\b(?:tsserver|typescript-language-server|eslint_d|prettierd|pyright-langserver|rust-analyzer)\b/i,
+  /\bconductor-native-server\b/i,
+  /\bagent-browser\b/i,
+  /\bchrome-headless-shell\b/i,
 ];
 
 function normalizeProcessName(raw: string): string {
   // lsof escapes spaces as `\x20`; normalize for clean display and matching.
   return raw.replace(/\\x20/g, " ").trim();
-}
-
-function isDevRuntime(processName: string): boolean {
-  const lower = processName.toLowerCase();
-  return DEV_RUNTIME_PREFIXES.some(
-    (prefix) =>
-      lower === prefix ||
-      lower.startsWith(`${prefix}-`) ||
-      lower.startsWith(`${prefix}.`) ||
-      /^python3(?:\.\d+)?$/.test(lower)
-  );
 }
 
 function isLoopbackOrWildcard(address: string): boolean {
@@ -183,6 +149,12 @@ function isLoopbackOrWildcard(address: string): boolean {
     clean === "0.0.0.0" ||
     clean === "::"
   );
+}
+
+/** True when a command line belongs to a browser DevTools port, debugger, or IDE language server. */
+export function isIgnoredCommandLine(cmdLine: string | undefined): boolean {
+  if (!cmdLine) return false;
+  return IGNORED_CMDLINE_PATTERNS.some((pattern) => pattern.test(cmdLine));
 }
 
 /** Parse `lsof -nP -iTCP -sTCP:LISTEN -F pcn` output into raw TCP listeners. */
@@ -231,6 +203,20 @@ export function parseMacLsofCwds(stdout: string): Map<number, string> {
     }
   }
   return cwds;
+}
+
+/** Parse `ps -o pid=,args= -p <pids>` output into a PID → full command line map. */
+export function parsePsCommandLines(stdout: string): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const rawLine of stdout.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const match = /^(\d+)\s+([\s\S]+)$/.exec(trimmed);
+    if (!match) continue;
+    const pid = Number.parseInt(match[1]!, 10);
+    if (pid > 0) out.set(pid, match[2]!.trim());
+  }
+  return out;
 }
 
 /** Parse Linux `ss -tlnpH` output into raw TCP listeners. */
@@ -325,6 +311,20 @@ async function resolveCwds(
   return new Map();
 }
 
+async function resolveCommandLines(pids: number[]): Promise<Map<number, string>> {
+  const unique = [...new Set(pids.filter((p) => p > 0))];
+  if (unique.length === 0) return new Map();
+  try {
+    const { stdout } = await execFileAsync("ps", ["-o", "pid=,args=", "-p", unique.join(",")], {
+      timeout: OS_SCAN_TIMEOUT_MS,
+      maxBuffer: MAX_BUFFER_BYTES,
+    });
+    return parsePsCommandLines(stdout);
+  } catch {
+    return new Map();
+  }
+}
+
 export async function scanOsListeningPorts(options: {
   knownPorts: ReadonlySet<number>;
   ignoredPorts?: ReadonlySet<number>;
@@ -342,7 +342,10 @@ export async function scanOsListeningPorts(options: {
       const { stdout } = await execFileAsync(
         "lsof",
         ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"],
-        { timeout: OS_SCAN_TIMEOUT_MS, maxBuffer: MAX_BUFFER_BYTES }
+        {
+          timeout: OS_SCAN_TIMEOUT_MS,
+          maxBuffer: MAX_BUFFER_BYTES,
+        }
       );
       rawListeners = parseMacLsofListeners(stdout);
     } else {
@@ -355,8 +358,8 @@ export async function scanOsListeningPorts(options: {
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT") return { status: "unsupported" };
-    // lsof exits with status 1 when zero sockets match (not an error if stdout is empty and no stderr).
-    const exitCode = (err as { code?: number; stdout?: string; stderr?: string })?.code;
+    // lsof exits with status 1 when zero sockets match (not an error if stderr is empty).
+    const exitCode = (err as { code?: number; stderr?: string })?.code;
     const stderr = (err as { stderr?: string })?.stderr ?? "";
     if (platform === "darwin" && exitCode === 1 && stderr.trim() === "") {
       rawListeners = [];
@@ -365,18 +368,21 @@ export async function scanOsListeningPorts(options: {
     }
   }
 
-  // Filter out our own process, infrastructure ports, and known background desktop apps first.
+  // Filter out our own process, infrastructure/inspector ports, and known background desktop apps.
   const candidates = rawListeners.filter((entry) => {
     if (entry.pid === process.pid) return false;
     if (IGNORED_INFRA_PORTS.has(entry.port)) return false;
     if (options.ignoredPorts?.has(entry.port)) return false;
-    if (IGNORED_PROCESS_NAMES.has(entry.processName.toLowerCase())) return false;
+    const lowerProc = entry.processName.toLowerCase();
+    if (IGNORED_PROCESS_NAMES.has(lowerProc)) return false;
+    // Miniflare / Wrangler spawns internal workerd sub-workers on ephemeral ports (>= 49152).
+    if (lowerProc === "workerd" && entry.port >= EPHEMERAL_PORT_MIN) return false;
     // Privileged ports (< 1024) other than 80/443 are rarely user dev servers.
     if (entry.port < 1024 && entry.port !== 80 && entry.port !== 443) return false;
     return true;
   });
 
-  // Deduplicate dual-stack bindings (e.g. same server listening on both 127.0.0.1 and ::1).
+  // Deduplicate dual-stack bindings (same server listening on both 127.0.0.1 and ::1).
   const byPort = new Map<number, OsPortListener>();
   for (const entry of candidates) {
     const existing = byPort.get(entry.port);
@@ -388,20 +394,23 @@ export async function scanOsListeningPorts(options: {
   }
 
   const deduped = [...byPort.values()];
-  const cwds = await resolveCwds(
-    deduped.map((d) => d.pid),
-    platform
-  );
+  const candidatePids = deduped.map((d) => d.pid);
+  const [cwds, cmdLines] = await Promise.all([
+    resolveCwds(candidatePids, platform),
+    resolveCommandLines(candidatePids),
+  ]);
   const workspaces = options.workspaces ?? [];
 
   const matched: OsPortListener[] = [];
   for (const entry of deduped) {
+    if (isIgnoredCommandLine(cmdLines.get(entry.pid))) continue;
     const cwd = cwds.get(entry.pid);
     const workspaceId = matchWorkspaceForCwd(cwd, workspaces);
-    const include =
-      workspaceId !== undefined ||
-      isDevRuntime(entry.processName) ||
-      options.knownPorts.has(entry.port);
+    // Strict anti-noise rule:
+    // - Processes inside an active Deus workspace surface ANY port (including dynamic worktree ports).
+    // - Processes outside Deus workspaces only surface curated dev ports (KNOWN_PORTS), so unrelated
+    //   IDE/MCP/helper daemons on random ephemeral ports never clutter the user's preview list.
+    const include = workspaceId !== undefined || options.knownPorts.has(entry.port);
     if (!include) continue;
     matched.push({
       ...entry,

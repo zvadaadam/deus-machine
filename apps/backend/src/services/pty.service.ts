@@ -13,6 +13,7 @@ import { createRequire } from "node:module";
 import { terminalOutput } from "@shared/api/terminal";
 import { createBackendChildEnv } from "@shared/lib/child-env";
 import { ConflictError, NotFoundError } from "../lib/errors";
+import { notifyLocalServerHint } from "./local-servers.service";
 import { publish } from "./streams";
 
 /** A terminal as this service drives it, on either engine. */
@@ -106,7 +107,12 @@ export function spawnPty(args: {
     rows,
     cwd: cwd || process.env.HOME || "/",
     env: (args.env ?? createBackendChildEnv()) as Record<string, string>,
-    onData: (bytes) => emitPtyData(id, Array.from(bytes)),
+    onData: (bytes) => {
+      emitPtyData(id, Array.from(bytes));
+      if (bytes.byteLength > 0 && bytes.byteLength <= 16_384) {
+        notifyLocalServerHint(Buffer.from(bytes).toString("utf8"));
+      }
+    },
     onExit: () => {
       sessions.delete(id);
       emitPtyExit(id);

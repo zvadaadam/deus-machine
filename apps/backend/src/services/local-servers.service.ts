@@ -110,7 +110,23 @@ const cache: CacheEntry = {
 const metadataCache = new Map<string, MetadataCacheItem>();
 const ignoredPorts = new Set<number>();
 
+/** Delay before re-scanning after a PTY prints a dev-server startup phrase (ms). */
+const HINT_SCAN_DELAY_MS = 500;
+/**
+ * High-precision terminal output hints that a dev server just bound a port
+ * (inspired by Paradev's PortManager — avoids matching noisy SSH banners or timestamps).
+ */
+const PORT_HINT_PATTERNS: readonly RegExp[] = [
+  /listening\s+on\s+(?:port\s+)?(\d{2,5})/i,
+  /server\s+(?:started|running)\s+(?:on|at)\s+(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0)?:?(\d{2,5})/i,
+  /ready\s+on\s+(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0)?:?(\d{2,5})/i,
+  /\bLocal:\s+https?:\/\//i,
+  /development\s+server\s+at\s+https?:\/\//i,
+  /Serving\s+HTTP\s+on\s+/i,
+];
+
 let backgroundTimer: NodeJS.Timeout | null = null;
+let hintTimer: NodeJS.Timeout | null = null;
 let backgroundRunning = false;
 let cadenceIndex = 0;
 let lastFingerprint = "";
@@ -211,12 +227,32 @@ export function startBackgroundRefresh(): void {
   scheduleNextBackgroundTick();
 }
 
+/**
+ * Inspect a PTY output chunk for dev-server startup phrases (Vite `Local:`, Next.js `ready on`,
+ * Python `Serving HTTP on`, etc.) and trigger a prompt 500ms scan so newly started servers
+ * appear on remote/mobile previews immediately rather than waiting for the next cadence tick.
+ */
+export function notifyLocalServerHint(chunkText: string): void {
+  if (hintTimer) return;
+  if (!PORT_HINT_PATTERNS.some((p) => p.test(chunkText))) return;
+  cadenceIndex = 0;
+  hintTimer = setTimeout(() => {
+    hintTimer = null;
+    void refreshDiscovery();
+  }, HINT_SCAN_DELAY_MS);
+  hintTimer.unref();
+}
+
 /** Stop the adaptive background sweep. Used on shutdown and by tests. */
 export function stopBackgroundRefresh(): void {
   backgroundRunning = false;
   if (backgroundTimer) {
     clearTimeout(backgroundTimer);
     backgroundTimer = null;
+  }
+  if (hintTimer) {
+    clearTimeout(hintTimer);
+    hintTimer = null;
   }
 }
 

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  isIgnoredCommandLine,
   matchWorkspaceForCwd,
   parseLinuxSsListeners,
   parseMacLsofCwds,
   parseMacLsofListeners,
+  parsePsCommandLines,
 } from "../../../src/services/local-port-scanner";
 
 describe("OS local port scanner parsers", () => {
@@ -84,5 +86,20 @@ describe("OS local port scanner parsers", () => {
     expect(matchWorkspaceForCwd("/Users/dev/repo", workspaces)).toBe("ws-root");
     expect(matchWorkspaceForCwd("/Users/dev/repo-two/app", workspaces)).toBe("ws-other");
     expect(matchWorkspaceForCwd("/Users/dev/unrelated", workspaces)).toBeUndefined();
+  });
+
+  it("parses ps command lines and filters out DevTools, Node inspect, and language servers", () => {
+    const sample = [
+      " 1026 /opt/homebrew/bin/node /Users/dev/app/node_modules/.bin/vite --port 5173",
+      " 2044 /Applications/Chromium.app/Contents/MacOS/Chromium --remote-debugging-port=9222",
+      " 3099 node --inspect=9229 server.js",
+      " 4110 node /Users/dev/node_modules/typescript/lib/tsserver.js",
+    ].join("\n");
+
+    const map = parsePsCommandLines(sample);
+    expect(isIgnoredCommandLine(map.get(1026))).toBe(false);
+    expect(isIgnoredCommandLine(map.get(2044))).toBe(true);
+    expect(isIgnoredCommandLine(map.get(3099))).toBe(true);
+    expect(isIgnoredCommandLine(map.get(4110))).toBe(true);
   });
 });
