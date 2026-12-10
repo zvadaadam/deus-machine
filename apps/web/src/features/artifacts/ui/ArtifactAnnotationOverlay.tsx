@@ -59,6 +59,8 @@ export function ArtifactAnnotationOverlay({
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const bridgeRef = useRef<ArtifactAnnotationBridge | null>(null);
   const observeIdRef = useRef<number | null>(null);
+  const keyboardHoverRef = useRef(false);
+  const lastPointerPointRef = useRef<ArtifactCommentPoint | null>(null);
 
   const [state, dispatch] = useReducer(annotationReducer, undefined, initialAnnotationState);
   const [snapshot, setSnapshot] = useState<AnnotationSnapshot | null>(null);
@@ -67,15 +69,6 @@ export function ArtifactAnnotationOverlay({
   const focusedInitialCommentRef = useRef(false);
 
   const { tool, phase, showMarks, openCommentId } = state;
-
-  // When opened from a chat feedback pill, auto-open that exact pin once comments load.
-  useEffect(() => {
-    if (initialCommentNumber === undefined || focusedInitialCommentRef.current) return;
-    const target = comments.find((c) => c.number === initialCommentNumber);
-    if (!target) return;
-    focusedInitialCommentRef.current = true;
-    dispatch({ type: "setOpenComment", commentId: target.id });
-  }, [comments, initialCommentNumber]);
 
   const elementById = useMemo(() => {
     const map = new Map<number, SnapshotElement>();
@@ -176,8 +169,6 @@ export function ArtifactAnnotationOverlay({
     if (!iframeEl) return;
     const bridge = new ArtifactAnnotationBridge(iframeEl);
     bridgeRef.current = bridge;
-    void refreshResolvedPositions();
-    if (active) void refreshSnapshot();
 
     return () => {
       if (observeIdRef.current !== null) {
@@ -187,21 +178,57 @@ export function ArtifactAnnotationOverlay({
       bridge.dispose();
       bridgeRef.current = null;
     };
-  }, [iframeEl, active, refreshResolvedPositions, refreshSnapshot]);
+  }, [iframeEl]);
 
   useEffect(() => {
+    if (!iframeEl) return;
     void refreshResolvedPositions();
-  }, [comments, refreshResolvedPositions]);
+  }, [iframeEl, comments, refreshResolvedPositions]);
 
-  // Reset phase when leaving Comment Mode; re-snapshot whenever unpaused.
+  // When opened from a chat feedback pill, scroll the target element or stroke into view and open its pin.
+  useEffect(() => {
+    if (initialCommentNumber === undefined || focusedInitialCommentRef.current || !iframeEl) return;
+    const bridge = bridgeRef.current;
+    const target = comments.find((c) => c.number === initialCommentNumber);
+    if (!bridge || !target) return;
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        if (target.mark.kind === "stroke" && target.mark.pagePoints.length > 0) {
+          await bridge.scrollTo({ pagePoint: target.mark.pagePoints[0] });
+          if (!cancelled) await refreshResolvedPositions();
+        } else if (target.mark.kind === "element" && target.mark.selectors.length > 0) {
+          const matches = await bridge.resolve([target.mark.selectors[0]]);
+          const el = matches[0]?.element;
+          if (el && !cancelled) {
+            await bridge.scrollTo({ elementId: el.id });
+            if (!cancelled) await refreshResolvedPositions();
+          }
+        }
+      } catch {
+        // Best-effort scroll; still open the pin below.
+      }
+      if (!cancelled) {
+        focusedInitialCommentRef.current = true;
+        dispatch({ type: "setOpenComment", commentId: target.id });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [comments, iframeEl, initialCommentNumber, refreshResolvedPositions]);
+
+  // Reset phase when leaving Comment Mode; re-snapshot whenever unpaused or frame reloads.
   const isPaused = phase.kind === "paused";
   useEffect(() => {
     if (!active) {
       dispatch({ type: "deactivate" });
-    } else if (!isPaused) {
+    } else if (!isPaused && iframeEl) {
       void refreshSnapshot();
     }
-  }, [active, isPaused, refreshSnapshot]);
+  }, [active, isPaused, iframeEl, refreshSnapshot]);
 
   const openDraftForElements = useCallback(
     async (targets: SnapshotElement[], clickPt?: ArtifactCommentPoint) => {
@@ -313,11 +340,13 @@ export function ArtifactAnnotationOverlay({
       if (phase.kind === "selecting" && hoveredElement && snapshot) {
         if (event.key === "ArrowUp" && hoveredElement.parentId !== undefined) {
           event.preventDefault();
+          keyboardHoverRef.current = true;
           dispatch({ type: "hover", elementId: hoveredElement.parentId });
         } else if (event.key === "ArrowDown") {
           const child = snapshot.elements.find((el) => el.parentId === hoveredElement.id);
           if (child) {
             event.preventDefault();
+            keyboardHoverRef.current = true;
             dispatch({ type: "hover", elementId: child.id });
           }
         }
@@ -360,6 +389,11 @@ export function ArtifactAnnotationOverlay({
         return;
       }
       if (phase.kind === "selecting" && snapshot) {
+        const prev = lastPointerPointRef.current;
+        if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 2) {
+          keyboardHoverRef.current = false;
+        }
+        lastPointerPointRef.current = pt;
         const hit = pickTopElementAt(snapshot.elements, pt.x, pt.y);
         dispatch({ type: "hover", elementId: hit?.id ?? null });
       }
@@ -379,8 +413,14 @@ export function ArtifactAnnotationOverlay({
       }
 
       if (phase.kind === "selecting") {
+        // Prefer keyboard-walked target (ArrowUp/ArrowDown); otherwise resolve directly
+        // from the click coordinates so rapid Shift+clicks never reuse a stale hover state.
         const target =
-          hoveredElement ?? (snapshot ? pickTopElementAt(snapshot.elements, pt.x, pt.y) : null);
+          keyboardHoverRef.current && hoveredElement
+            ? hoveredElement
+            : snapshot
+              ? pickTopElementAt(snapshot.elements, pt.x, pt.y)
+              : null;
         if (!target) return;
 
         if (event.shiftKey) {

@@ -165,7 +165,11 @@ async function run() {
 
   await writeFile(
     path.join(dir, "preferences.json"),
-    JSON.stringify({ onboarding_completed: true, remote_access_enabled: false, chat_view: "bubbles" })
+    JSON.stringify({
+      onboarding_completed: true,
+      remote_access_enabled: false,
+      chat_view: "bubbles",
+    })
   );
 
   const bin = path.join(dir, "bin");
@@ -293,10 +297,26 @@ async function run() {
     const latencyBox = await modalInner.locator("#metric-latency").boundingBox();
     assert.ok(passBox && latencyBox, "Expected metric cards to have bounding boxes");
 
-    // Allow snapshot RPC to settle, then Shift+click both cards
-    await page.waitForTimeout(400);
+    // Wait deterministically for the annotation snapshot RPC to resolve by hovering #metric-pass
+    // until the overlay shows its <tag> hover badge, then Shift+click both cards.
+    const passCenter = {
+      x: passBox.x + passBox.width / 2,
+      y: passBox.y + passBox.height / 2,
+    };
+    const hoverBadge = modal.locator("span", { hasText: /^<[a-z0-9]+>$/i });
+    const deadline = Date.now() + 10_000;
+    let attempt = 0;
+    while (!(await hoverBadge.isVisible())) {
+      if (Date.now() > deadline) {
+        throw new Error("Timed out waiting for annotation snapshot hover badge");
+      }
+      await page.mouse.move(passCenter.x + (attempt % 2), passCenter.y);
+      attempt += 1;
+      await page.waitForTimeout(100);
+    }
+
     await page.keyboard.down("Shift");
-    await page.mouse.click(passBox.x + passBox.width / 2, passBox.y + passBox.height / 2);
+    await page.mouse.click(passCenter.x, passCenter.y);
     await page.mouse.click(
       latencyBox.x + latencyBox.width / 2,
       latencyBox.y + latencyBox.height / 2
