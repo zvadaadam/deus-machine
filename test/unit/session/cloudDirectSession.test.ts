@@ -710,4 +710,17 @@ describe("direct cloud session published frames", () => {
     });
     expect(setState).not.toHaveBeenCalled();
   });
+
+  it("stays idle instead of stuck connecting when the runtime is already disposed", () => {
+    const disposedRuntime = createRuntime("disposed-host");
+    disposedRuntime.dispose();
+    queryClient = disposedRuntime.queryClient;
+    const state = useCloudDirectSession({
+      sessionId: "deus-direct-disposed",
+      providerSessionId: "agnt-direct-disposed",
+      baseUrl: "https://agnt.test",
+      token: "test-session-token",
+    });
+    expect(state.status).toBe("idle");
+  });
 });

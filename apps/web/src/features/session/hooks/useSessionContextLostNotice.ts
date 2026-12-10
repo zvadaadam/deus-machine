@@ -19,39 +19,26 @@ import { useStream } from "@/shared/hooks/useStream";
 
 export function useSessionContextLostNotice(sessionId: string | null) {
   // Counter, not a boolean: a second resume failure must re-surface the notice
-  // even if the first one was dismissed. Scoped to sessionId so switching chats
-  // resets the notice without an effect-triggered cascading render.
-  const [notice, setNotice] = useState<{
-    sessionId: string | null;
-    occurrence: number;
-    dismissed: number;
-  }>({ sessionId, occurrence: 0, dismissed: 0 });
+  // even if the first one was dismissed. Reset on sessionId change so switching
+  // A → B → A never resurrects a prior session's notice.
+  const [prevSessionId, setPrevSessionId] = useState(sessionId);
+  const [occurrence, setOccurrence] = useState(0);
+  const [dismissed, setDismissed] = useState(0);
 
-  const occurrence = notice.sessionId === sessionId ? notice.occurrence : 0;
-  const dismissed = notice.sessionId === sessionId ? notice.dismissed : 0;
+  if (prevSessionId !== sessionId) {
+    setPrevSessionId(sessionId);
+    setOccurrence(0);
+    setDismissed(0);
+  }
 
   useStream(api.sessionEvents, sessionId ? { sessionId } : null, (update) => {
     if (update.type !== "event") return;
     const { event } = update.envelope;
     if (isUnknownEvent(event)) return;
-    if (event.type === "session.created" && event.resumed === false) {
-      setNotice((prev) =>
-        prev.sessionId === sessionId
-          ? { ...prev, occurrence: prev.occurrence + 1 }
-          : { sessionId, occurrence: 1, dismissed: 0 }
-      );
-    }
+    if (event.type === "session.created" && event.resumed === false) setOccurrence((n) => n + 1);
   });
 
-  const dismiss = useCallback(
-    () =>
-      setNotice((prev) =>
-        prev.sessionId === sessionId
-          ? { ...prev, dismissed: prev.occurrence }
-          : { sessionId, occurrence: 0, dismissed: 0 }
-      ),
-    [sessionId]
-  );
+  const dismiss = useCallback(() => setDismissed(occurrence), [occurrence]);
 
   return { contextLost: occurrence > dismissed, dismissContextLost: dismiss };
 }

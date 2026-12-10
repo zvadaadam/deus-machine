@@ -309,8 +309,11 @@ export function useCloudDirectSession(
   const token = params?.token ?? null;
   const tokenUpdatedAt = params?.tokenUpdatedAt;
 
+  const renderRuntime = runtimeForQueryClient(queryClient);
+  const runtimeClosed =
+    renderRuntime?.getState() === "disposed" || renderRuntime?.getState() === "revoked";
   const connectionKey =
-    sessionId && providerSessionId && baseUrl && token
+    !runtimeClosed && sessionId && providerSessionId && baseUrl && token
       ? `${sessionId}\0${providerSessionId}\0${baseUrl}\0${token}\0${tokenUpdatedAt ?? ""}\0${reconnectNonce}`
       : null;
 
@@ -329,7 +332,11 @@ export function useCloudDirectSession(
     }
 
     const runtime = runtimeForQueryClient(queryClient);
-    if (runtime?.getState() === "disposed" || runtime?.getState() === "revoked") return;
+    if (runtime?.getState() === "disposed" || runtime?.getState() === "revoked") {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- avoid remaining stuck in "connecting" if the runtime closed between render and effect
+      setStatus("idle");
+      return;
+    }
     const folds = foldsFor(queryClient);
     let closed = false;
     pruneFolds(queryClient, folds);

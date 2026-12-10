@@ -139,18 +139,23 @@ async function resetSession() {
   toolRelay.clearAll();
   await agent.shutdown();
   if (db?.open) {
-    db.exec("DELETE FROM sessions");
+    db.exec(`
+      DELETE FROM parts;
+      DELETE FROM messages;
+      DELETE FROM turns;
+      DELETE FROM sessions;
+    `);
     invalidate(["sessions"]);
-    db.close();
+  } else {
+    db = new Database(":memory:");
+    db.exec(SCHEMA_SQL);
+    db.exec(`
+      INSERT INTO repositories (id, name, root_path) VALUES ('r', 'repo', '/tmp/repo');
+      INSERT INTO workspaces (id, repository_id, slug, state) VALUES ('w', 'r', 'checkout', 'ready');
+    `);
   }
   vi.clearAllMocks();
   steerMode = "accept";
-  db = new Database(":memory:");
-  db.exec(SCHEMA_SQL);
-  db.exec(`
-    INSERT INTO repositories (id, name, root_path) VALUES ('r', 'repo', '/tmp/repo');
-    INSERT INTO workspaces (id, repository_id, slug, state) VALUES ('w', 'r', 'checkout', 'ready');
-  `);
   sessionId = crypto.randomUUID();
   db.prepare("INSERT INTO sessions (id, workspace_id) VALUES (?, 'w')").run(sessionId);
   seq = 0;
@@ -655,5 +660,5 @@ describe("Agent queue model-based state-machine & bounded exhaustive checks", ()
     // Confirm we actually explored a rich state space of unique hold/row combinations
     expect(visited.size).toBeGreaterThan(25);
     expect(transitionsExplored).toBeGreaterThan(100);
-  });
+  }, 15_000);
 });

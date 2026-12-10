@@ -105,7 +105,6 @@ function runSchedule(seed: number, steps: number) {
     const ops: OpRecord[] = [];
     // Track expected cursor per stream key (for numbered streams)
     const streamCursor = new Map<string, number>();
-    const seenMutateIds = new Set<string>();
     const trace: string[] = [];
 
     const resources = ["workspaces", "sessions", "settings"] as const;
@@ -114,7 +113,7 @@ function runSchedule(seed: number, steps: number) {
     const filterSets = [{ sessionId: "s1" }, { sessionId: "s2" }] as const;
 
     let endedState: "disposed" | "revoked" | null = null;
-    let socketCountAtEnd = 0;
+    let openGenAtEnd = 0;
     let pendingOpensAtEnd = 0;
 
     function currentSocket(): Socket | undefined {
@@ -158,11 +157,12 @@ function runSchedule(seed: number, steps: number) {
         expect(diag.observers, ctx).toBe(0);
         expect(diag.pending, ctx).toBe(0);
         expect(disposeCallbacks, ctx).toBe(1);
+        expect(currentGen, ctx).toBe(openGenAtEnd);
         expect(pendingOpens.length, ctx).toBeLessThanOrEqual(pendingOpensAtEnd);
       } else {
         if (state === "disposed" || state === "revoked") {
           endedState = state;
-          socketCountAtEnd = sockets.length;
+          openGenAtEnd = currentGen;
           pendingOpensAtEnd = pendingOpens.length;
           for (const s of subs) s.active = false;
           for (const l of listeners) l.active = false;
@@ -184,21 +184,17 @@ function runSchedule(seed: number, steps: number) {
         }
       }
 
-      // Mutation safety invariant: a mutation frame is NEVER transmitted twice across any sockets
-      for (let sIdx = 0; sIdx < sockets.length; sIdx++) {
-        const sock = sockets[sIdx]!.socket;
-        for (const frame of sock.sent) {
+      // Mutation safety invariant: a mutation id is NEVER transmitted twice —
+      // neither duplicated on the same socket nor replayed across sockets.
+      const allMutateIds = new Set<string>();
+      for (const { socket } of sockets) {
+        for (const frame of socket.sent) {
           if (frame.type === "q:mutate" && typeof frame.id === "string") {
-            // Check per-socket uniqueness and cross-socket non-replay
-            const key = `${sIdx}:${frame.id}`;
-            if (!seenMutateIds.has(key)) {
-              // Ensure no OTHER socket ever sent this mutation id
-              for (const existing of seenMutateIds) {
-                const [, existingId] = existing.split(":");
-                expect(existingId, `replayed mutation ${frame.id}: ${ctx}`).not.toBe(frame.id);
-              }
-              seenMutateIds.add(key);
-            }
+            expect(
+              allMutateIds.has(frame.id),
+              `duplicate or replayed mutation ${frame.id}: ${ctx}`
+            ).toBe(false);
+            allMutateIds.add(frame.id);
           }
         }
       }
@@ -547,15 +543,19 @@ function runSchedule(seed: number, steps: number) {
       expect(stale.readyState).toBe(3);
     }
     const countAfterDispose = sockets.length;
+    const openGenAfterDispose = currentGen;
     await vi.advanceTimersByTimeAsync(60_000);
     await flushMicrotasks();
     expect(sockets.length).toBe(countAfterDispose);
-    expect(socketCountAtEnd).toBeGreaterThanOrEqual(0);
+    expect(currentGen).toBe(openGenAfterDispose);
+    if (endedState !== null) {
+      expect(currentGen).toBe(openGenAtEnd);
+    }
     expect(client.diagnostics().subscriptions).toBe(0);
     expect(client.diagnostics().pending).toBe(0);
     expect(disposeCallbacks).toBe(1);
     expect(authFailureCalls).toBeLessThanOrEqual(1);
-    expect(stateHistory.length).toBeGreaterThanOrEqual(0);
+    expect(stateHistory.at(-1)).toBe(endedState ?? "disposed");
   })();
 }
 

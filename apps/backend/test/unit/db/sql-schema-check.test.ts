@@ -182,7 +182,9 @@ function resolveArrayElements(
         }
       }
 
-      // Collect direct `arr.push(...)` and pushes inside local helper functions called in scope
+      // Collect direct `arr.push(...)` and pushes inside local helper functions called in scope.
+      // Fail closed if any pushed expression cannot be resolved so dynamic SQL isn't silently skipped.
+      let hasUnresolvedPush = false;
       const helperPushes: Array<{
         helperSym: ts.Symbol;
         fn: ts.FunctionLikeDeclaration;
@@ -214,13 +216,18 @@ function resolveArrayElements(
               helperPushes.push({ helperSym: nextFn.sym, fn: nextFn.fn, arg });
             } else {
               const vals = resolveExpr(arg, checker, env, seen);
-              if (vals && vals.length > 0) entries.push(vals[0]!);
+              if (!vals || vals.length === 0) {
+                hasUnresolvedPush = true;
+              } else {
+                entries.push(vals[0]!);
+              }
             }
           }
         }
         ts.forEachChild(n, (child) => collectPushes(child, nextFn));
       }
       collectPushes(scope);
+      if (hasUnresolvedPush) return null;
 
       for (const { helperSym, fn, arg } of helperPushes) {
         for (const call of findCallsToSymbol(scope, helperSym, checker)) {
@@ -232,7 +239,8 @@ function resolveArrayElements(
             }
           });
           const vals = resolveExpr(arg, checker, callEnv, seen);
-          if (vals && vals.length > 0) entries.push(vals[0]!);
+          if (!vals || vals.length === 0) return null;
+          entries.push(vals[0]!);
         }
       }
       return entries.length > 0 ? entries : null;
@@ -576,7 +584,8 @@ function checkSourceFileSql(
           /db|database|sqlite|conn|fresh|owner/i.test(receiverText);
         const isNonDbCall =
           (method === "exec" && (receiverType === "RegExp" || !isDbReceiver)) ||
-          (method === "query" && !isDbReceiver);
+          (method === "query" && !isDbReceiver) ||
+          (method === "prepare" && !isDbReceiver);
         if (!isNonDbCall) {
           const arg = node.arguments[0]!;
           const line = sf.getLineAndCharacterOfPosition(arg.getStart(sf)).line + 1;
@@ -711,6 +720,8 @@ describe("SQL schema and row-type verification", () => {
       const virtualPath = path.join(backendRoot, "src/__synthetic_sql_check__.ts");
       const source = [
         "declare const db: { prepare(sql: string): unknown };",
+        "declare const builder: { prepare(sql: string): unknown };",
+        'builder.prepare("not sql at all"); // non-DB prepare receiver ignored',
         'db.prepare("SELECT id, slug FROM workspaces WHERE id = ?");',
         'db.prepare("SELECT id, workspace_path FROM workspaces"); // bad column',
         'db.prepare("SELECT id FROM nonexistent_table"); // bad table',
@@ -719,6 +730,9 @@ describe("SQL schema and row-type verification", () => {
         'db.prepare(`UPDATE workspaces SET ${cols.join(", ")} WHERE id = ?`); // bad dynamic column',
         "declare const opaque: string;",
         "db.prepare(`SELECT * FROM workspaces WHERE ${opaque}`); // opaque sql",
+        'const dynamicCols = ["title = ?"];',
+        "dynamicCols.push(opaque);",
+        'db.prepare(`UPDATE workspaces SET ${dynamicCols.join(", ")} WHERE id = ?`); // unresolved push',
       ].join("\n");
 
       const host = ts.createCompilerHost({});
@@ -734,11 +748,12 @@ describe("SQL schema and row-type verification", () => {
 
       const report = checkSourceFileSql(ast, program, program.getTypeChecker(), db, "synthetic.ts");
       expect(report.checkedStatements).toBe(4);
-      expect(report.failures).toHaveLength(4);
+      expect(report.failures).toHaveLength(5);
       expect(report.failures[0]).toContain("no such column: workspace_path");
       expect(report.failures[1]).toContain("no such table: nonexistent_table");
       expect(report.failures[2]).toContain("no such column: bogus_col");
       expect(report.failures[3]).toContain("unresolved dynamic SQL");
+      expect(report.failures[4]).toContain("unresolved dynamic SQL");
     } finally {
       db.close();
     }

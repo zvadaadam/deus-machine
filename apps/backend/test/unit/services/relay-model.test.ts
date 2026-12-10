@@ -155,6 +155,8 @@ describe("Relay tunnel model-based state-machine simulation", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    // Keep scheduleReconnect() jitter deterministic across runs for a given seed.
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
     vi.useFakeTimers({ now: 1_700_000_000_000 });
     transport.sockets.length = 0;
     transport.removed.clear();

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
 
 type Theme = "light" | "dark" | "system";
 
@@ -16,6 +16,16 @@ function storedTheme(): Theme | undefined {
   return value === "light" || value === "dark" || value === "system" ? value : undefined;
 }
 
+function subscribeSystemTheme(onStoreChange: () => void) {
+  const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+  mediaQuery.addEventListener("change", onStoreChange);
+  return () => mediaQuery.removeEventListener("change", onStoreChange);
+}
+
+function getSystemTheme(): "light" | "dark" {
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [preference, setThemeState] = useState(storedTheme);
   const theme = preference ?? "system";
@@ -30,40 +40,27 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("storage", sync);
   }, []);
 
-  const [systemTheme, setSystemTheme] = useState<"light" | "dark">(() =>
-    window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
-  );
+  const systemTheme = useSyncExternalStore(subscribeSystemTheme, getSystemTheme);
   const actualTheme: "light" | "dark" = theme === "system" ? systemTheme : theme;
 
   useEffect(() => {
     const root = window.document.documentElement;
-
     // Suppress color transitions during theme switch to prevent flash
-    const applyThemeClass = (newTheme: "light" | "dark") => {
-      root.setAttribute("data-theme-switching", "");
-      root.classList.remove("light", "dark");
-      root.classList.add(newTheme);
-      // Re-enable transitions after paint settles (double-rAF)
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          root.removeAttribute("data-theme-switching");
-        });
+    root.setAttribute("data-theme-switching", "");
+    root.classList.remove("light", "dark");
+    root.classList.add(actualTheme);
+    // Re-enable transitions after paint settles (double-rAF)
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        root.removeAttribute("data-theme-switching");
       });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
     };
-
-    applyThemeClass(actualTheme);
-
-    if (theme !== "system") return undefined;
-
-    const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    const listener = (e: MediaQueryListEvent) => {
-      const newTheme = e.matches ? "dark" : "light";
-      setSystemTheme(newTheme);
-      applyThemeClass(newTheme);
-    };
-    mediaQuery.addEventListener("change", listener);
-    return () => mediaQuery.removeEventListener("change", listener);
-  }, [theme, actualTheme]);
+  }, [actualTheme]);
 
   const setTheme = (newTheme: Theme) => {
     localStorage.setItem("theme", newTheme);

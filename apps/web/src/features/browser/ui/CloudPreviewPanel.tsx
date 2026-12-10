@@ -53,13 +53,7 @@ export function CloudPreviewPanel({
   visible,
   toolbarAction,
 }: CloudPreviewPanelProps) {
-  const [port, setPort] = useState(() => {
-    const initialPending = useCloudPreviewStore.getState().pending;
-    if (initialPending?.workspaceId === workspace.id) {
-      return initialPending.port;
-    }
-    return readStoredPreviewPort(workspace.id);
-  });
+  const [port, setPort] = useState(() => readStoredPreviewPort(workspace.id));
   const [draft, setDraft] = useState(String(port));
   const [generation, setGeneration] = useState(0);
 
@@ -73,41 +67,34 @@ export function CloudPreviewPanel({
   );
 
   // A localhost address from this workspace's chat (rule 2, features/workspace/lib/reach.ts).
+  const pending = useCloudPreviewStore((s) =>
+    s.pending?.workspaceId === workspace.id ? s.pending : null
+  );
   useEffect(() => {
-    const initial = useCloudPreviewStore.getState().pending;
-    if (initial?.workspaceId === workspace.id) {
-      cloudPreviewActions.taken(initial.requestId);
-      storePreviewPort(workspace.id, initial.port);
-    }
-    return useCloudPreviewStore.subscribe((state, prev) => {
-      const pending = state.pending?.workspaceId === workspace.id ? state.pending : null;
-      if (!pending || pending.requestId === prev.pending?.requestId) return;
-      cloudPreviewActions.taken(pending.requestId);
-      storePreviewPort(workspace.id, pending.port);
-      setPort(pending.port);
-      setDraft(String(pending.port));
-      setGeneration((g) => g + 1);
-    });
-  }, [workspace.id]);
+    if (!pending) return;
+    cloudPreviewActions.taken(pending.requestId);
+    storePreviewPort(workspace.id, pending.port);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- consume one-shot store command into local port/draft/generation state
+    setPort(pending.port);
+    setDraft(String(pending.port));
+    setGeneration((g) => g + 1);
+  }, [pending, workspace.id]);
 
   // A tab per (url, generation): the port field and Reload both remount.
-  const baseTab = useMemo<BrowserTabState | null>(() => {
-    void generation;
-    return url ? previewTab(workspace.id, url) : null;
-  }, [workspace.id, url, generation]);
-  const [tabOverride, setTabOverride] = useState<{
-    id: string;
-    patch: Partial<BrowserTabState>;
-  } | null>(null);
-  const tab = useMemo<BrowserTabState | null>(() => {
-    if (!baseTab) return null;
-    return tabOverride?.id === baseTab.id ? { ...baseTab, ...tabOverride.patch } : baseTab;
-  }, [baseTab, tabOverride]);
+  // Created and disposed symmetrically in one effect so React StrictMode's
+  // unmount/remount mints a fresh tab id instead of reusing a disposed webview.
+  const [tab, setTab] = useState<BrowserTabState | null>(null);
   useEffect(() => {
-    if (!baseTab) return;
+    if (!url) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- symmetric tab lifecycle clears state when URL becomes unavailable
+      setTab(null);
+      return;
+    }
+    const next = previewTab(workspace.id, url);
+    setTab(next);
     // Both managed instances: BrowserTab also creates `${id}__devtools`.
-    return () => disposeBrowserTab(baseTab.id);
-  }, [baseTab]);
+    return () => disposeBrowserTab(next.id);
+  }, [workspace.id, url, generation]);
 
   // Popups from the previewed app (window.open, target="_blank"): the main
   // process denies the window and broadcasts the request to every panel.
@@ -140,9 +127,7 @@ export function CloudPreviewPanel({
   );
 
   const onUpdateTab = useCallback((id: string, updates: Partial<BrowserTabState>) => {
-    setTabOverride((prev) =>
-      prev?.id === id ? { id, patch: { ...prev.patch, ...updates } } : { id, patch: updates }
-    );
+    setTab((prev) => (prev && prev.id === id ? { ...prev, ...updates } : prev));
   }, []);
 
   return (
