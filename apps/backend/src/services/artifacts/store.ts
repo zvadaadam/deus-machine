@@ -128,7 +128,39 @@ async function readMetaId(metaPath: string, directory: string): Promise<string |
  *   archival-safe snapshot beside the SQLite DB so it survives workspace archival
  *   and serves over WS to Desktop, Hosted Web, and Mobile.
  */
-export async function publishWorkspaceArtifact(params: {
+const publishLocks = new Map<string, Promise<unknown>>();
+
+/** Serializes artifact publications per workspace so concurrent calls never race on version numbers or snapshots. */
+async function withPublishLock<T>(workspaceId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = publishLocks.get(workspaceId) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const queued = prev.then(() => next);
+  publishLocks.set(workspaceId, queued);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (publishLocks.get(workspaceId) === queued) {
+      publishLocks.delete(workspaceId);
+    }
+  }
+}
+
+export function publishWorkspaceArtifact(params: {
+  workspaceId: string;
+  directory: string;
+  title?: string;
+  template?: string;
+  templateVersion?: number;
+}): Promise<PublishArtifactResult> {
+  return withPublishLock(params.workspaceId, () => publishWorkspaceArtifactLocked(params));
+}
+
+async function publishWorkspaceArtifactLocked(params: {
   workspaceId: string;
   directory: string;
   title?: string;

@@ -406,10 +406,18 @@ describe("backend artifacts store, comments, local share, templates & agent RPC"
 
   it("serializes concurrent first-publish requests and preserves retry state if remote revocation fails", async () => {
     writeWorkspaceArtifact("concurrent-share", { indexHtml: "<!doctype html><h1>v1</h1>" });
-    const pub = await publishWorkspaceArtifact({
-      workspaceId: WS_ID,
-      directory: "concurrent-share",
-    });
+    // Two simultaneous PublishArtifact calls on the same folder serialize cleanly without corrupting snapshots
+    const [pub, pubDup] = await Promise.all([
+      publishWorkspaceArtifact({ workspaceId: WS_ID, directory: "concurrent-share" }),
+      publishWorkspaceArtifact({ workspaceId: WS_ID, directory: "concurrent-share" }),
+    ]);
+    expect(pub.id).toBe(pubDup.id);
+    expect(pub.version).toBe(1);
+    expect(pubDup.version).toBe(1);
+    expect(pub.unchanged).toBe(false);
+    expect(pubDup.unchanged).toBe(true);
+    const readBack = await readArtifactVersionHtml(pub.id, 1);
+    expect(readBack.html).toContain("<h1>v1</h1>");
 
     const prevUrl = process.env.DEUS_ARTIFACT_SHARE_URL;
     const prevToken = process.env.DEUS_ARTIFACT_SHARE_TOKEN;
