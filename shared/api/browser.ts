@@ -62,7 +62,7 @@ export const closeLocalPreview = write({
 });
 
 /** Active remote localhost preview grants currently served by this computer. */
-export const localPreviews = read({
+export const localPreviews = live({
   name: "localPreviews",
   output: out<Array<{ port: number; url: string }>>(),
 });

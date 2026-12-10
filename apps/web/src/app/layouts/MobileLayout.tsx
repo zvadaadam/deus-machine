@@ -5,7 +5,7 @@
  * Chat opens first. The tab bar shows Code and any available Device panel.
  */
 
-import { lazy, Suspense, useState, useCallback, useMemo } from "react";
+import { lazy, Suspense, useState, useCallback, useEffect, useMemo } from "react";
 import { localFolder } from "@/features/workspace/lib/reach";
 import type { CloudPresence } from "@/features/workspace/lib/cloudPresence";
 import type { Dispatch, SetStateAction } from "react";
@@ -18,6 +18,10 @@ import { CloudSandboxGate } from "@/features/workspace/ui/CloudSandboxGate";
 import { CloudDevicePanel } from "@/features/device/cloud";
 import { useDeviceActive } from "@/features/device/useDeviceActive";
 import { isTabVisible, type ContentTabVisibility } from "@/features/workspace-tabs/registry";
+import { useLocalServers } from "@/features/browser/api/browser.queries";
+import { useLocalPreviewStore } from "@/features/browser/local/localPreviewStore";
+import { RemoteLocalPreviewPanel } from "@/features/browser/ui/RemoteLocalPreviewPanel";
+import { capabilities } from "@/platform/capabilities";
 import { cloudGateStage } from "@/features/workspace/lib/cloudPresence";
 import { WorkspaceHeader } from "@/features/workspace/ui/WorkspaceHeader";
 import type { Workspace } from "@/shared/types";
@@ -76,12 +80,52 @@ export function MobileLayout({
   onTargetBranchChange,
 }: MobileLayoutProps) {
   const [activeTab, setActiveTab] = useState<MobileTab>("chat");
+  const [previewMounted, setPreviewMounted] = useState(
+    () =>
+      useLocalPreviewStore.getState().pending?.workspaceId === workspace.id &&
+      Boolean(useLocalPreviewStore.getState().pending?.focusTab)
+  );
 
   const chatOnly = isCloudDirectWebMode() || failedToStart(workspace);
+  const showPreview =
+    !chatOnly &&
+    workspace.kind !== "cloud" &&
+    !capabilities.nativeBrowser &&
+    isTabVisible("browser", visibility);
   const showDevice = !chatOnly && isTabVisible("device", visibility);
   const cloudStage = cloudGateStage(workspace);
   const deviceLive = useDeviceActive(workspace.id);
-  const tab = chatOnly || (activeTab === "device" && !showDevice) ? "chat" : activeTab;
+
+  const { data: localServersData } = useLocalServers(showPreview);
+  const previewLive = useMemo(
+    () => localServersData.servers.some((server) => server.workspaceId === workspace.id),
+    [localServersData.servers, workspace.id]
+  );
+  const previewUnseen = useLocalPreviewStore((s) => Boolean(s.unseenByWorkspace[workspace.id]));
+
+  // Switch to Preview when the user taps a localhost link in chat or BrowserShow Open button.
+  useEffect(() => {
+    if (!showPreview) return;
+    const focusIfPending = () => {
+      const pending = useLocalPreviewStore.getState().pending;
+      if (pending?.workspaceId === workspace.id && pending.focusTab) {
+        setActiveTab("preview");
+        setPreviewMounted(true);
+      }
+    };
+    focusIfPending();
+    return useLocalPreviewStore.subscribe(focusIfPending);
+  }, [showPreview, workspace.id]);
+
+  const handleTabChange = useCallback((nextTab: MobileTab) => {
+    if (nextTab === "preview") setPreviewMounted(true);
+    setActiveTab(nextTab);
+  }, []);
+
+  const tab =
+    chatOnly || (activeTab === "device" && !showDevice) || (activeTab === "preview" && !showPreview)
+      ? "chat"
+      : activeTab;
 
   // File changes -- always queried for the badge count on the code tab,
   // and used by ChangesDiffViewer when the code tab is active.
@@ -175,6 +219,22 @@ export function MobileLayout({
         </div>
       )}
 
+      {showPreview && (previewMounted || tab === "preview") && (
+        <div
+          className={cn("min-h-0 flex-1 overflow-hidden", tab !== "preview" && "hidden")}
+          id="mobile-panel-preview"
+          role="tabpanel"
+          aria-labelledby="mobile-tab-preview"
+        >
+          <RemoteLocalPreviewPanel
+            key={workspace.id}
+            workspace={workspace}
+            visible={tab === "preview"}
+            compact
+          />
+        </div>
+      )}
+
       {showDevice && (workspace.kind === "cloud" || tab === "device") && (
         <div
           className={cn("min-h-0 flex-1 overflow-hidden", tab !== "device" && "hidden")}
@@ -200,8 +260,11 @@ export function MobileLayout({
       {!chatOnly && (
         <MobileTabBar
           activeTab={tab}
-          onTabChange={setActiveTab}
+          onTabChange={handleTabChange}
           fileChangesCount={fileChanges.length}
+          showPreview={showPreview}
+          previewLive={previewLive}
+          previewUnseen={previewUnseen}
           showDevice={showDevice}
           deviceLive={deviceLive}
         />

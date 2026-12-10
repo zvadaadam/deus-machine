@@ -20,7 +20,7 @@ import {
 import { match } from "ts-pattern";
 import { capabilities, type CapabilityName } from "@/platform/capabilities";
 import { localDeviceRenderer } from "@/features/device/useDeviceSupport";
-import { getDeploymentMode } from "@/shared/config/backend.config";
+import { getDeploymentMode, type DeploymentMode } from "@/shared/config/backend.config";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { deriveTitleFromUrl, isBlankUrl } from "@/features/browser/types";
 import { basenameOfPath, type ContentTab, type WorkspaceTab, type WorkspaceTabKind } from "./types";
@@ -153,12 +153,18 @@ export function getWorkspaceTabTitle(tab: WorkspaceTab): string {
     .exhaustive();
 }
 
+/** Remote web/mobile viewer connected to a paired Mac through the relay. */
+export function hasRemoteLocalPreview(mode: DeploymentMode = getDeploymentMode()): boolean {
+  return !capabilities.nativeBrowser && mode === "web-production";
+}
+
 /** Check if a tool tab should be visible given platform capabilities and workspace visibility. */
 export function isTabVisible(tab: ContentTab, visibility: ContentTabVisibility = {}): boolean {
   if (isCloudDirectWebMode()) return false;
   const item = TOOL_DEFINITIONS[tab];
   if (!item) return false;
   if (item.localGates && visibility.cloud === true) return true;
+  if (tab === "browser" && !visibility.cloud && hasRemoteLocalPreview()) return true;
   if (item.capabilityGate && !capabilities[item.capabilityGate]) return false;
   if (
     item.requiresDeviceView &&

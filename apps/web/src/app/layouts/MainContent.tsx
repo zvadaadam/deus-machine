@@ -31,6 +31,7 @@ import type { PRActionState } from "@/features/workspace/lib/prState";
 import { useUpdateWorkspaceStatus } from "@/features/workspace/api";
 import { REVIEW_CODE } from "@/features/session/lib/sessionPrompts";
 import { track } from "@/platform/analytics";
+import { capabilities } from "@/platform/capabilities";
 import { ConnectionBanner, useConnectionState } from "@/features/connection";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { ChatArea } from "./ChatArea";
@@ -172,10 +173,13 @@ export function MainContent({
   const openTool = useCallback(
     (tool: ContentTab, replaceTabId?: string) => {
       if (!selectedWorkspaceId) return;
+      const singletonBrowser =
+        tool === "browser" && workspaceKind !== "cloud" && !capabilities.nativeBrowser;
       workspaceLayoutActions.openToolTab(selectedWorkspaceId, tool, {
         replaceTabId,
-        forceNew: !!replaceTabId,
+        forceNew: !singletonBrowser && !!replaceTabId,
         cloud: workspaceKind === "cloud",
+        singleton: singletonBrowser,
       });
       const event = toolOpenedEvent[tool];
       if (event) track(event, { workspace_id: selectedWorkspaceId });

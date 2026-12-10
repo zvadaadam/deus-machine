@@ -3,6 +3,7 @@ export {
   closeLocalPreview,
   listLocalPreviews,
   openLocalPreview,
+  setLocalPreviewChangeListener,
   setPreviewBlockedBackendPort,
   _dropPreviewTunnelForTest,
   _setPreviewTunnelTransportForTest,

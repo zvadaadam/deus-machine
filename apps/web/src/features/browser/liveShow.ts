@@ -12,9 +12,11 @@ import { isUnknownEvent } from "@shared/protocol-types";
 import type { Session } from "@shared/types/session";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { workspaceLayoutActions } from "@/features/workspace/store/workspaceLayoutStore";
+import { openAddress } from "@/features/workspace/lib/reach";
 import type { SessionFold } from "@/features/session/lib/agentEventFold";
 import { browserPageOf } from "@/features/session/lib/browserShow";
 import { chatPlaceNow } from "@/features/session/lib/openFromChat";
+import { localPreviewActions } from "./local/localPreviewStore";
 
 const MAX_HANDLED_PART_IDS = 500;
 const handledPartIds = new Set<string>();
@@ -90,6 +92,21 @@ function deliverShow(entry: ReplayedShow): void {
   if (!session?.workspace_id || session.provider_session_id) return;
 
   const place = chatPlaceNow(session.workspace_id, { cloud: false, folder: null });
+  if (place.remoteLocalPreview && place.localPreviewTab) {
+    const opening = openAddress(entry.url, place);
+    if (opening.to !== "local-preview") return;
+    localPreviewActions.show(session.workspace_id, opening.port, opening.rest, {
+      title: entry.title,
+      focusTab: false,
+    });
+    if (place.fileTab) {
+      workspaceLayoutActions.showUrlInBrowserTab(session.workspace_id, entry.url, {
+        title: entry.title,
+        singleton: true,
+      });
+    }
+    return;
+  }
   if (!place.browserTab) return;
 
   workspaceLayoutActions.showUrlInBrowserTab(session.workspace_id, entry.url, {

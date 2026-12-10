@@ -108,8 +108,11 @@ export function WorkspaceContentPane({
     [visibleWorkspaceTabs, activeTabId]
   );
 
-  // Cloud Browser is a singleton preview; unmount its guest whenever no cloud browser tab is open.
+  // Cloud Browser and remote local preview are singleton tabs; unmount their guest whenever closed.
   const hasCloudBrowserTab = isCloud && workspaceTabs.some((t) => t.kind === "browser");
+  const localBrowserTabId = !isCloud
+    ? (workspaceTabs.find((t) => t.kind === "browser")?.id ?? null)
+    : null;
 
   // Only poll file changes for the Changes tab badge when a Changes tab is actually visible.
   const hasChangesTab = visibleWorkspaceTabs.some((t) => t.kind === "changes");
@@ -213,6 +216,7 @@ export function WorkspaceContentPane({
           workspace={workspace}
           activeTab={effectiveActiveTab}
           hasCloudBrowserTab={hasCloudBrowserTab}
+          localBrowserTabId={localBrowserTabId}
           panelVisible={panelVisible}
           isWatched={isWatched}
           onReview={onReview}

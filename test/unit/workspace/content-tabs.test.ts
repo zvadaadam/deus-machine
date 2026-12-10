@@ -51,6 +51,16 @@ describe("workspace tools", () => {
     expect(isTabVisible("browser")).toBe(false);
     expect(isTabVisible("browser", tabsFor({ kind: "cloud" }))).toBe(true);
   });
+  it("enables Browser (remote local preview) in relay web-production mode without nativeBrowser", () => {
+    platform.nativeBrowser = false;
+    vi.spyOn(config, "getDeploymentMode").mockReturnValue("web-production");
+    const local = tabsFor({ kind: "worktree" });
+    expect(isTabVisible("browser", local)).toBe(true);
+    expect(getVisibleTools(local).some((tool) => tool.id === "browser")).toBe(true);
+
+    vi.spyOn(config, "getDeploymentMode").mockReturnValue("web-dev");
+    expect(isTabVisible("browser", local)).toBe(false);
+  });
   it("keeps hosted web chat-only even when a workspace has devices", () => {
     platform.nativeBrowser = true;
     vi.stubEnv("VITE_CLOUD_DIRECT", "1");

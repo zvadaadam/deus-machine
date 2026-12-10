@@ -85,6 +85,7 @@
     "test:e2e:runtime-client": "node --import tsx test/e2e/runtime-client-network.runtime.mjs",
     "test:e2e:workspace-start": "node --import tsx test/e2e/workspace-start.runtime.mjs",
     "test:e2e:workspace-layout": "bun test/e2e/workspace-layout.browser.mjs",
+    "test:e2e:remote-preview": "bunx tsx --tsconfig apps/backend/tsconfig.json test/e2e/remote-local-preview.browser.mjs",
     "test:e2e:workspace-links": "node --import tsx test/e2e/workspace-links.desktop.mjs",
     "test:e2e:artifact-protocol": "node --import tsx test/e2e/artifact-protocol.desktop.mjs",
     "deus-remote-lab": "node --import tsx test/e2e/remote-access/cli.mjs",

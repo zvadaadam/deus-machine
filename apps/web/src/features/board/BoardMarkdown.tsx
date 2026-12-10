@@ -123,11 +123,13 @@ export function BoardMarkdown({
 
 async function openBoardAddress(url: string, workspace: Workspace | undefined) {
   if (!isLoopbackHttpUrl(url)) return native.window.openExternal(url);
-  if (isRelayMode() && workspace?.kind !== "cloud") {
-    toast("Open this preview on the computer running the workspace.");
-    return;
+  if (!workspace) {
+    if (isRelayMode()) {
+      toast("Open this preview from a workspace on the computer running it.");
+      return;
+    }
+    return native.window.openExternal(url);
   }
-  if (!workspace) return native.window.openExternal(url);
   const to = await openAddressFromChat(
     workspace.id,
     url,
@@ -137,7 +139,9 @@ async function openBoardAddress(url: string, workspace: Workspace | undefined) {
     },
     { external: workspace.kind === "cloud" && isMobileViewport() }
   );
-  if (to === "browser-tab" || to === "cloud-preview") showWorkspace(workspace.id);
+  if (to === "browser-tab" || to === "cloud-preview" || to === "local-preview") {
+    showWorkspace(workspace.id);
+  }
 }
 
 function linkText(node: ReactNode): string {

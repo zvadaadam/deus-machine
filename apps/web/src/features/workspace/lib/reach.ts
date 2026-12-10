@@ -66,11 +66,22 @@ export interface ChatPlace {
   /** Local only: this client has a Browser tab (`tabsFor`: the desktop app with
    *  its setting on). False opens addresses in the person's browser. */
   browserTab?: boolean;
+  /** Local only: this client previews the computer's localhost ports through a remote tunnel
+   *  (relayed web or mobile browser without Electron's nativeBrowser). */
+  remoteLocalPreview?: boolean;
+  /** Local only: this window can show the remote local preview in an in-app tab
+   *  (desktop Browser tab or mobile Preview tab). */
+  localPreviewTab?: boolean;
 }
 
 export type ChatOpening =
   /** This computer's Browser tab. */
   | { to: "browser-tab"; url: string }
+  /** Remote local preview (the Browser/Preview tab of a relayed local workspace), at this port
+   *  with the address's path, query and fragment (`rest`). */
+  | { to: "local-preview"; port: number; rest: string }
+  /** Open a relayed local workspace's localhost address in a new browser tab after opening its tunnel. */
+  | { to: "local-preview-external"; port: number; rest: string }
   /** The cloud preview (the Browser tab of a cloud workspace), at this port, with the
    *  address's path, query and fragment (`rest`): never a host, which is the computer's. */
   | { to: "cloud-preview"; port: number; rest: string }
@@ -108,10 +119,13 @@ function onLocalhost(url: string): { port: number; rest: string } | null {
 }
 
 /**
- * An external click on the cloud computer's localhost needs its preview address.
+ * An external click on a cloud computer's or relayed Mac's localhost needs its preview address.
  */
-export function needsPreviewAddress(url: string, place: Pick<ChatPlace, "cloud">): boolean {
-  return place.cloud && onLocalhost(url) !== null;
+export function needsPreviewAddress(
+  url: string,
+  place: Pick<ChatPlace, "cloud" | "remoteLocalPreview">
+): boolean {
+  return (place.cloud || place.remoteLocalPreview === true) && onLocalhost(url) !== null;
 }
 
 /**
@@ -119,6 +133,13 @@ export function needsPreviewAddress(url: string, place: Pick<ChatPlace, "cloud">
  */
 export function openAddress(url: string, place: ChatPlace, external = false): ChatOpening {
   if (!place.cloud) {
+    if (place.remoteLocalPreview) {
+      const local = onLocalhost(url);
+      if (!local) return { to: "external", url };
+      return external || place.localPreviewTab === false
+        ? { to: "local-preview-external", ...local }
+        : { to: "local-preview", ...local };
+    }
     // The Browser tab only where this client has one; elsewhere the person's browser.
     return external || place.browserTab === false
       ? { to: "external", url }

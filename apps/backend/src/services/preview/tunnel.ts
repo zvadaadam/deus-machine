@@ -118,6 +118,20 @@ const pendingGrantAcks = new Map<
   number,
   { resolve: () => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
 >();
+let onPreviewsChanged: (() => void) | null = null;
+
+function notifyPreviewsChanged(): void {
+  try {
+    onPreviewsChanged?.();
+  } catch {
+    /* listener error must not break tunnel state */
+  }
+}
+
+/** Register a callback invoked whenever active local preview grants change (used to invalidate live WS queries). */
+export function setLocalPreviewChangeListener(listener: (() => void) | null): void {
+  onPreviewsChanged = listener;
+}
 
 function rejectPendingGrantAcks(err: Error): void {
   for (const [seq, waiter] of pendingGrantAcks) {
@@ -255,6 +269,7 @@ function ensureIdleSweep(): void {
       } else if (registered) {
         sendJson({ type: "preview_grants", grants: currentGrantsList() });
       }
+      notifyPreviewsChanged();
     }
   }, IDLE_SWEEP_MS);
   idleSweepTimer.unref();
@@ -317,6 +332,7 @@ function teardownTunnel(clearGrants: boolean): void {
     closeSocketSafely(ws, "Preview stopped");
     logPreview("preview.tunnel.closed", { reason: clearGrants ? "cleared" : "idle" });
   }
+  const hadGrants = grants.size > 0;
   if (clearGrants) {
     grants.clear();
     activeMachineId = null;
@@ -326,6 +342,9 @@ function teardownTunnel(clearGrants: boolean): void {
     stopIdleSweep();
   }
   settleReadyError(new Error("Preview tunnel closed"));
+  if (clearGrants && hadGrants) {
+    notifyPreviewsChanged();
+  }
 }
 
 function scheduleReconnect(): void {
@@ -663,6 +682,7 @@ export async function openLocalPreview(
 
   if (registered && tunnelWs?.readyState === WebSocket.OPEN && activeMachineId) {
     await syncGrantsAndWait();
+    notifyPreviewsChanged();
     return { port, url: buildUrl(port, grant.key, activeMachineId) };
   }
 
@@ -671,6 +691,7 @@ export async function openLocalPreview(
     // Confirm the latest grant snapshot on PreviewDO before returning the URL so the
     // caller's very first HTTP/WS request can never race `preview_grants` on the wire.
     await syncGrantsAndWait();
+    notifyPreviewsChanged();
     return { port, url: buildUrl(port, grant.key, machineId) };
   } catch (err) {
     // Only roll back a newly created grant — never discard a previously established grant
@@ -696,6 +717,7 @@ export function closeLocalPreview(port: number): { closed: boolean } {
   } else if (registered) {
     sendJson({ type: "preview_grants", grants: currentGrantsList() });
   }
+  notifyPreviewsChanged();
   return { closed: true };
 }
 
