@@ -193,11 +193,9 @@ describe("WorkspaceHoverCard live tool reconciliation", () => {
     act(() => {
       root.render(renderSession("s1"));
     });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0));
+    await vi.waitFor(() => {
+      expect(collectText(container).join(" | ")).toContain("Bash · bun test");
     });
-
-    expect(collectText(container).join(" | ")).toContain("Bash · bun test");
 
     // Tool p-b completes via live event: p-a (from snapshot) must remain visible!
     act(() => {
