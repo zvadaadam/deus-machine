@@ -24,6 +24,7 @@ import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { cn } from "@/shared/lib/utils";
 import { useWorkspaceLayoutStore } from "@/features/workspace/store";
 import {
+  useAddArtifactComment,
   useArtifactComments,
   useArtifactDetail,
   useArtifactShare,
@@ -41,6 +42,7 @@ export interface ArtifactViewerModalProps {
   artifactId: string | null;
   initialVersion?: number;
   initialCommentMode?: boolean;
+  initialCommentNumber?: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
@@ -49,6 +51,7 @@ export function ArtifactViewerModal({
   artifactId,
   initialVersion,
   initialCommentMode = false,
+  initialCommentNumber,
   open,
   onOpenChange,
 }: ArtifactViewerModalProps) {
@@ -94,10 +97,11 @@ export function ArtifactViewerModal({
         }
       >
         <ArtifactViewerModalBody
-          key={`${artifactId}:${initialVersion ?? "latest"}`}
+          key={`${artifactId}:${initialVersion ?? "latest"}:${initialCommentNumber ?? ""}`}
           artifactId={artifactId}
           initialVersion={initialVersion}
           initialCommentMode={initialCommentMode}
+          initialCommentNumber={initialCommentNumber}
           Title={Title}
           mobile={mobile}
           fullscreen={fullscreen}
@@ -113,6 +117,7 @@ interface BodyProps {
   artifactId: string;
   initialVersion?: number;
   initialCommentMode: boolean;
+  initialCommentNumber?: number;
   Title: typeof DialogTitle;
   mobile: boolean;
   fullscreen: boolean;
@@ -124,6 +129,7 @@ function ArtifactViewerModalBody({
   artifactId,
   initialVersion,
   initialCommentMode,
+  initialCommentNumber,
   Title,
   mobile,
   fullscreen,
@@ -141,6 +147,7 @@ function ArtifactViewerModalBody({
   const effectiveVersion = selectedVersion ?? detail?.latestVersion ?? initialVersion ?? 1;
   const { data: versionData, isLoading } = useArtifactVersionHtml(artifactId, effectiveVersion);
   const { data: comments = [] } = useArtifactComments(artifactId, effectiveVersion);
+  const addComment = useAddArtifactComment();
   const saveComments = useSaveArtifactComments();
   const deleteComment = useDeleteArtifactComment();
   const deleteArtifact = useDeleteArtifact();
@@ -422,12 +429,22 @@ function ArtifactViewerModalBody({
               iframeEl={iframeEl}
               comments={comments}
               active={commentMode}
+              initialCommentNumber={initialCommentNumber}
               onExit={() => setCommentMode(false)}
-              onSaveComments={async (nextComments) => {
+              onAddComment={async ({ comment, mark }) => {
+                const res = await addComment.mutateAsync({
+                  artifactId,
+                  version: effectiveVersion,
+                  comment,
+                  mark,
+                });
+                return res.comment;
+              }}
+              onClearComments={async () => {
                 await saveComments.mutateAsync({
                   artifactId,
                   version: effectiveVersion,
-                  comments: nextComments,
+                  comments: [],
                 });
               }}
               onDeleteComment={async (commentId) => {

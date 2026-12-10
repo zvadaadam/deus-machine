@@ -1,6 +1,6 @@
 const ARTIFACT_TAG_PATTERN = /<artifact\b([^<>]*?)(?:\/>|>\s*<\/artifact\s*>)/gi;
-const ID_ATTR_PATTERN = /\bid\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
-const VERSION_ATTR_PATTERN = /\bversion\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'/>]+))/i;
+const ID_ATTR_PATTERN = /(?:^|\s)id\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+const VERSION_ATTR_PATTERN = /(?:^|\s)version\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'/>]+))/i;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function prefixPattern(literal: string): string {

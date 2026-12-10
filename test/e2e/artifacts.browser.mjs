@@ -328,6 +328,17 @@ async function run() {
     const rawXmlLeak = await page.getByText(/<artifact-comment/).count();
     assert.equal(rawXmlLeak, 0, "Sent message must never leak raw <artifact-comment> XML");
 
+    // Clicking the sent #1 feedback pill opens the artifact viewer directly in Comment Mode on pin #1
+    await page.getByRole("button", { name: /Release Metrics #1/i }).click();
+    const pillModal = page.getByRole("dialog");
+    await pillModal.getByText("Comment #1").waitFor();
+    const pillToolbar = pillModal.getByRole("toolbar", { name: "Add comments" });
+    await pillToolbar.waitFor();
+    await page.keyboard.press("Escape");
+    await pillToolbar.waitFor({ state: "detached" });
+    await page.keyboard.press("Escape");
+    await pillModal.waitFor({ state: "detached" });
+
     // 6. Publish local static web share and verify standalone page + strict CSP headers
     await embedCard.getByRole("button", { name: "Share artifact" }).click();
     await page.getByRole("button", { name: /^Publish v2$/i }).click();

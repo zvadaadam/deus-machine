@@ -34,8 +34,10 @@ interface ArtifactAnnotationOverlayProps {
   iframeEl: HTMLIFrameElement | null;
   comments: ArtifactComment[];
   active: boolean;
+  initialCommentNumber?: number;
   onExit: () => void;
-  onSaveComments: (comments: ArtifactComment[]) => Promise<void>;
+  onAddComment: (input: { comment: string; mark: ArtifactCommentMark }) => Promise<ArtifactComment>;
+  onClearComments: () => Promise<void>;
   onDeleteComment: (commentId: string) => Promise<void>;
 }
 
@@ -48,8 +50,10 @@ export function ArtifactAnnotationOverlay({
   iframeEl,
   comments,
   active,
+  initialCommentNumber,
   onExit,
-  onSaveComments,
+  onAddComment,
+  onClearComments,
   onDeleteComment,
 }: ArtifactAnnotationOverlayProps) {
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -60,8 +64,18 @@ export function ArtifactAnnotationOverlay({
   const [snapshot, setSnapshot] = useState<AnnotationSnapshot | null>(null);
   const [scrollOffset, setScrollOffset] = useState({ x: 0, y: 0 });
   const [resolvedRects, setResolvedRects] = useState<Record<string, AnnotationRect | null>>({});
+  const focusedInitialCommentRef = useRef(false);
 
   const { tool, phase, showMarks, openCommentId } = state;
+
+  // When opened from a chat feedback pill, auto-open that exact pin once comments load.
+  useEffect(() => {
+    if (initialCommentNumber === undefined || focusedInitialCommentRef.current) return;
+    const target = comments.find((c) => c.number === initialCommentNumber);
+    if (!target) return;
+    focusedInitialCommentRef.current = true;
+    dispatch({ type: "setOpenComment", commentId: target.id });
+  }, [comments, initialCommentNumber]);
 
   const elementById = useMemo(() => {
     const map = new Map<number, SnapshotElement>();
@@ -238,7 +252,7 @@ export function ArtifactAnnotationOverlay({
   const handleClearAll = useCallback(async () => {
     if (comments.length === 0) return;
     try {
-      await onSaveComments([]);
+      await onClearComments();
       dispatch({ type: "setOpenComment", commentId: null });
       toast.success("Cleared all comments on this version");
     } catch (error) {
@@ -246,7 +260,7 @@ export function ArtifactAnnotationOverlay({
         `Could not clear comments: ${error instanceof Error ? error.message : String(error)}`
       );
     }
-  }, [comments.length, onSaveComments]);
+  }, [comments.length, onClearComments]);
 
   // Keyboard shortcuts while Comment Mode is active: Escape, Enter, P, H, X, ↑/↓.
   useEffect(() => {
@@ -499,16 +513,10 @@ export function ArtifactAnnotationOverlay({
     const { draft, text } = phase;
     dispatch({ type: "setSubmitting", submitting: true });
     try {
-      const nextNumber = comments.reduce((max, c) => Math.max(max, c.number), 0) + 1;
-      const nextComment: ArtifactComment = {
-        id: crypto.randomUUID(),
-        version,
-        number: nextNumber,
+      const nextComment = await onAddComment({
         comment: text.trim(),
-        createdAtMs: Date.now(),
         mark: draft.mark,
-      };
-      await onSaveComments([...comments, nextComment]);
+      });
       await sendCommentToComposer({
         comment: nextComment,
         targetRects: draft.targetRects,
@@ -521,7 +529,7 @@ export function ArtifactAnnotationOverlay({
       );
       dispatch({ type: "setSubmitting", submitting: false });
     }
-  }, [comments, onSaveComments, phase, sendCommentToComposer, version]);
+  }, [onAddComment, phase, sendCommentToComposer]);
 
   const pinPositionFor = useCallback(
     (comment: ArtifactComment): { x: number; y: number; rects: AnnotationRect[] } | null => {

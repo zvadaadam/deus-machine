@@ -6,6 +6,7 @@ import {
   compileArtifactSource,
   formatArtifactEmbed,
   type ArtifactComment,
+  type ArtifactCommentMark,
   type ArtifactDetail,
   type ArtifactEmbedAspect,
   type ArtifactShareRecord,
@@ -579,6 +580,58 @@ async function mirrorCommentsToWorkspace(artifactId: string): Promise<void> {
   } catch {
     // Non-fatal: workspace may be archived or unavailable
   }
+}
+
+export async function addArtifactComment(params: {
+  artifactId: string;
+  version: number;
+  comment?: string;
+  mark: ArtifactCommentMark;
+}): Promise<{ comment: ArtifactComment; comments: ArtifactComment[] }> {
+  const db = getDatabase();
+  const exists = db
+    .prepare<[string], { id: string }>("SELECT id FROM artifacts WHERE id = ?")
+    .get(params.artifactId);
+  if (!exists) throw new NotFoundError("Artifact not found");
+
+  const nowMs = Date.now();
+  const trimmed = params.comment?.trim();
+  const created = db.transaction((): ArtifactComment => {
+    const row = db
+      .prepare<
+        [string, number],
+        { next: number }
+      >("SELECT COALESCE(MAX(number), 0) + 1 AS next FROM artifact_comments WHERE artifact_id = ? AND version = ?")
+      .get(params.artifactId, params.version);
+    const nextNumber = row?.next ?? 1;
+    const id = randomUUID();
+    db.prepare(
+      `INSERT INTO artifact_comments
+       (id, artifact_id, version, number, comment, mark_json, created_at_ms, updated_at_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      params.artifactId,
+      params.version,
+      nextNumber,
+      trimmed || null,
+      JSON.stringify(params.mark),
+      nowMs,
+      nowMs
+    );
+    return {
+      id,
+      version: params.version,
+      number: nextNumber,
+      ...(trimmed ? { comment: trimmed } : {}),
+      mark: params.mark,
+      createdAtMs: nowMs,
+    };
+  })();
+
+  void mirrorCommentsToWorkspace(params.artifactId);
+  invalidate(["artifactComments"], { artifactIds: [params.artifactId] });
+  return { comment: created, comments: listArtifactComments(params.artifactId) };
 }
 
 export async function saveArtifactCommentsForVersion(

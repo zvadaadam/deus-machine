@@ -30,6 +30,7 @@ vi.mock("../../../src/services/query-engine", () => ({
 }));
 
 import {
+  addArtifactComment,
   deleteArtifactTemplate,
   deleteWorkspaceArtifact,
   duplicateArtifactTemplate,
@@ -469,9 +470,49 @@ describe("backend artifacts store, comments, local share, templates & agent RPC"
         }),
       ]);
 
-      // Serialized execution ensures only one shareId is minted and reused
+      // Serialized execution ensures only one shareId is minted and reused, and
+      // the second call for an already-published version short-circuits with zero extra PUTs
       expect(first.shareId).toBe(second.shareId);
+      expect(putShareIds).toHaveLength(1);
       expect(new Set(putShareIds).size).toBe(1);
+
+      // Server-side canonical bake when `html` is omitted (e.g. mobile client)
+      writeWorkspaceArtifact("concurrent-share", { indexHtml: "<!doctype html><h1>v2</h1>" });
+      const pub2 = await publishWorkspaceArtifact({
+        workspaceId: WS_ID,
+        directory: "concurrent-share",
+      });
+      expect(pub2.version).toBe(2);
+      const sharedV2 = await shareArtifactVersion({
+        artifactId: pub.id,
+        version: 2,
+        title: "Concurrent Share v2",
+        colorScheme: "light",
+      });
+      expect(sharedV2.shareId).toBe(first.shareId);
+      expect(sharedV2.latestPublishedVersion).toBe(2);
+      const putCalls = fetchMock.mock.calls.filter(([, init]) => init?.method === "PUT");
+      const lastPutCall = putCalls[putCalls.length - 1];
+      const putPayload = JSON.parse(String(lastPutCall?.[1]?.body ?? "{}")) as { html?: string };
+      expect(putPayload.html).toContain('data-theme="light"');
+      expect(putPayload.html).toContain('"deus":"data:text/javascript;charset=utf-8,');
+
+      // Atomic addArtifactComment assigns sequential numbers without replacing existing comments
+      const added1 = await addArtifactComment({
+        artifactId: pub.id,
+        version: 2,
+        comment: "First mobile comment",
+        mark: { kind: "element", selectors: ["h1"] },
+      });
+      const added2 = await addArtifactComment({
+        artifactId: pub.id,
+        version: 2,
+        comment: "Second desktop comment",
+        mark: { kind: "element", selectors: ["body"] },
+      });
+      expect(added1.comment.number).toBe(1);
+      expect(added2.comment.number).toBe(2);
+      expect(added2.comments.filter((c) => c.version === 2)).toHaveLength(2);
 
       // Failed remote DELETE keeps the share record & delete token intact so revocation is retryable
       await expect(unpublishArtifactShare(pub.id)).rejects.toThrow(/Could not revoke/i);
