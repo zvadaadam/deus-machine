@@ -180,11 +180,16 @@ function reuseExistingBrowserTab(
   if (!existing) return null;
 
   const cleaned = dropLauncherIfEmpty(state.tabs, options?.replaceTabId);
-  const tabs = options?.cloud
-    ? cleaned.map((t) =>
-        t.id === existing.id && t.kind === "browser" && !t.cloud ? { ...t, cloud: true } : t
-      )
-    : cleaned;
+  const clearUnseen = !options?.background;
+  const tabs = cleaned.map((t) => {
+    if (t.id !== existing.id || t.kind !== "browser") return t;
+    const needsCloud = Boolean(options?.cloud && !t.cloud);
+    const needsClearUnseen = Boolean(clearUnseen && t.unseen);
+    if (!needsCloud && !needsClearUnseen) return t;
+    const next = { ...t, ...(needsCloud ? { cloud: true } : {}) };
+    if (needsClearUnseen) delete next.unseen;
+    return next;
+  });
   return {
     tabs,
     activeTabId: options?.background ? state.activeTabId : existing.id,

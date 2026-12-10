@@ -13,15 +13,9 @@
 // Run: bun run test:preview-relay:workerd
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
-import net from "node:net";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { WebSocket, WebSocketServer } from "ws";
 import {
   _resetPreviewKeysForTest,
@@ -31,35 +25,10 @@ import {
   openLocalPreview,
   setPreviewBlockedBackendPort,
 } from "../../backend/src/services/preview/index.ts";
+import { freePort, startWorkerdPreviewRelay } from "./workerd-harness.ts";
 
 const MACHINE_ID = "0123456789abcdef";
 const ACCOUNT_ID = "user_stress_test";
-
-async function freePort() {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const addr = s.address();
-      s.close((err) => (err ? reject(err) : resolve(addr.port)));
-    });
-  });
-}
-
-async function waitForHealth(port, timeoutMs, getLogs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${port}/health`, {
-        signal: AbortSignal.timeout(1000),
-      });
-      if (res.ok) return;
-    } catch {
-      /* starting */
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error(`wrangler dev did not become ready on :${port}\n${getLogs()}`);
-}
 
 function sha256(buf) {
   return createHash("sha256").update(buf).digest("hex");
@@ -93,29 +62,22 @@ async function readBody(res) {
   return Buffer.concat(chunks);
 }
 
-const workDir = await mkdtemp(path.join(tmpdir(), "deus-preview-stress-"));
-let wranglerProc = null;
+let relay = null;
 let devServer = null;
 let ipv6Server = null;
 let wss = null;
-const logs = [];
 
 try {
-  // 1. Generate ephemeral ES256 ticket keypair for workerd.
-  const { publicKey, privateKey } = await generateKeyPair("ES256");
-  const pubJwk = { ...(await exportJWK(publicKey)), kid: "stress-k1", alg: "ES256", use: "sig" };
-  const jwks = JSON.stringify({ keys: [pubJwk] });
-
-  const signHostTicket = async () =>
-    new SignJWT({ mid: MACHINE_ID, role: "host" })
-      .setProtectedHeader({ alg: "ES256", typ: "deus-relay-ticket+jwt", kid: "stress-k1" })
-      .setIssuer("deus-cloud")
-      .setAudience("deus-relay")
-      .setSubject(ACCOUNT_ID)
-      .setJti(crypto.randomUUID())
-      .setIssuedAt()
-      .setExpirationTime("2m")
-      .sign(privateKey);
+  // 1. Start real Cloudflare workerd (wrangler dev) with ephemeral ES256 ticket keypair.
+  relay = await startWorkerdPreviewRelay({
+    machineId: MACHINE_ID,
+    accountId: ACCOUNT_ID,
+    name: "deus-preview-relay-stress",
+    environment: "test",
+  });
+  const relayPort = relay.port;
+  const signHostTicket = relay.signHostTicket;
+  console.log(`[workerd] Preview relay ready on 127.0.0.1:${relayPort}`);
 
   // 2. Start local test dev server (HTTP + SSE + large upload/download + gzip + HMR WebSocket).
   let sseAbortedOnLocal = false;
@@ -258,57 +220,7 @@ try {
   await new Promise((resolve) => ipv6Server.listen(0, "::1", resolve));
   const ipv6Port = ipv6Server.address().port;
 
-  // 4. Start real Cloudflare workerd (wrangler dev) for apps/preview-relay.
-  const relayPort = await freePort();
-  const wranglerConfig = path.join(workDir, "wrangler.json");
-  await writeFile(
-    wranglerConfig,
-    JSON.stringify({
-      name: "deus-preview-relay-stress",
-      main: path.resolve("apps/preview-relay/src/index.ts"),
-      compatibility_date: "2025-01-01",
-      compatibility_flags: ["nodejs_compat", "enable_request_signal"],
-      vars: {
-        ENVIRONMENT: "test",
-        PREVIEW_HOST_SUFFIX: "localhost",
-        RELAY_TICKET_JWKS: jwks,
-      },
-      durable_objects: {
-        bindings: [{ name: "PREVIEW", class_name: "PreviewDO" }],
-      },
-      migrations: [{ tag: "v1", new_sqlite_classes: ["PreviewDO"] }],
-    })
-  );
-
-  const wranglerBin = path.resolve("apps/preview-relay/node_modules/.bin/wrangler");
-  wranglerProc = spawn(
-    wranglerBin,
-    [
-      "dev",
-      "--config",
-      wranglerConfig,
-      "--ip",
-      "127.0.0.1",
-      "--port",
-      String(relayPort),
-      "--persist-to",
-      path.join(workDir, "state"),
-      "--log-level",
-      "error",
-    ],
-    {
-      cwd: path.resolve("apps/preview-relay"),
-      env: { ...process.env, CLOUDFLARE_TELEMETRY_DISABLED: "1" },
-      stdio: ["ignore", "pipe", "pipe"],
-    }
-  );
-  wranglerProc.stdout.on("data", (d) => logs.push(d.toString()));
-  wranglerProc.stderr.on("data", (d) => logs.push(d.toString()));
-
-  await waitForHealth(relayPort, 20_000, () => logs.join(""));
-  console.log(`[workerd] Preview relay ready on 127.0.0.1:${relayPort}`);
-
-  // 5. Connect the real Mac backend preview tunnel service to local workerd.
+  // 4. Connect the real Mac backend preview tunnel service to local workerd.
   const fakeBackendPort = await freePort();
   _resetPreviewKeysForTest(null);
   setPreviewBlockedBackendPort(fakeBackendPort);
@@ -648,9 +560,5 @@ try {
   wss?.close();
   devServer?.close();
   ipv6Server?.close();
-  if (wranglerProc) {
-    wranglerProc.kill("SIGTERM");
-    await new Promise((r) => setTimeout(r, 300));
-  }
-  await rm(workDir, { recursive: true, force: true });
+  await relay?.stop();
 }

@@ -95,7 +95,7 @@ export class PreviewDO extends DurableObject<Bindings> {
       this.httpBridge.teardownHost(prev, "Preview tunnel replaced");
       this.wsBridge.teardownPendingDials(prev, "Preview tunnel replaced");
       if (prev.accountId !== next.accountId) {
-        this.wsBridge.teardownHost(prev, "Preview tunnel replaced");
+        this.wsBridge.teardownAll("Preview tunnel replaced");
       }
       safeClose(prev.ws, 1000, "Replaced by new preview tunnel");
     }
@@ -126,7 +126,7 @@ export class PreviewDO extends DurableObject<Bindings> {
       this.orphanWsTimer = setTimeout(() => {
         this.orphanWsTimer = null;
         if (!this.host) {
-          this.wsBridge.teardownHost(next, "Computer disconnected");
+          this.wsBridge.teardownAll("Computer disconnected");
         }
       }, WS_RECONNECT_GRACE_MS);
     };

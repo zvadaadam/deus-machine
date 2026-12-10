@@ -13,10 +13,12 @@ import {
   rewriteRequestHeaders,
   rewriteResponseHeaders,
   rotatePreviewKey,
+  setLocalPreviewChangeListener,
   setPreviewBlockedBackendPort,
 } from "../../../src/services/preview";
 
 afterEach(() => {
+  setLocalPreviewChangeListener(null);
   closeAllLocalPreviews();
   setPreviewBlockedBackendPort(null);
   _setPreviewTunnelTransportForTest(null);
@@ -239,6 +241,70 @@ describe("preview port SSRF guards & lifecycle edge cases", () => {
       const slowOpen = openLocalPreview(5001).catch(() => null);
       closeLocalPreview(5001);
       await slowOpen;
+    } finally {
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+  });
+
+  it("notifies live preview change listeners on open, rotate, close and closeAllLocalPreviews", async () => {
+    _resetPreviewKeysForTest(null);
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => wss.once("listening", resolve));
+    const addr = wss.address();
+    const wsPort = typeof addr === "object" && addr ? addr.port : 0;
+
+    wss.on("connection", (ws) => {
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as { type: string; seq?: number };
+        if (msg.type === "preview_register") {
+          ws.send(JSON.stringify({ type: "preview_registered" }));
+        } else if (msg.type === "preview_grants" && msg.seq !== undefined) {
+          ws.send(JSON.stringify({ type: "preview_grants_ack", seq: msg.seq }));
+        }
+      });
+    });
+
+    let changes = 0;
+    setLocalPreviewChangeListener(() => {
+      changes += 1;
+    });
+
+    try {
+      _setPreviewTunnelTransportForTest({
+        getRemoteAccessEnabled: () => true,
+        currentAccountSession: () => ({
+          accountId: "user_a",
+          cloudUrl: "https://cloud.test",
+          sessionToken: "tok",
+        }),
+        getServerName: () => "Test Mac",
+        obtainHostTicket: async () => ({
+          machineId: "0123456789abcdef",
+          ticket: "dummy.ticket.sig",
+        }),
+        getConfig: () => ({
+          relayWsUrl: `ws://127.0.0.1:${wsPort}`,
+          hostSuffix: "localhost",
+          scheme: "http",
+          relayPort: wsPort,
+        }),
+      });
+
+      const first = await openLocalPreview(5173);
+      expect(changes).toBe(1);
+
+      const rotated = await openLocalPreview(5173, { rotate: true });
+      expect(rotated.url).not.toBe(first.url);
+      expect(changes).toBe(2);
+
+      await openLocalPreview(3000);
+      expect(changes).toBe(3);
+
+      expect(closeLocalPreview(3000)).toEqual({ closed: true });
+      expect(changes).toBe(4);
+
+      closeAllLocalPreviews();
+      expect(changes).toBe(5);
     } finally {
       await new Promise<void>((resolve) => wss.close(() => resolve()));
     }

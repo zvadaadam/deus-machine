@@ -342,11 +342,14 @@ export class PreviewWsSplicer {
         ws.once("open", () => {
           opened = true;
           ws.on("close", (code, reasonBuf) => onClosed(code, reasonBuf.toString()));
-          ws.on("error", () => onClosed(1000, "Local WebSocket error"));
           finish();
         });
-        ws.once("error", (err: NodeJS.ErrnoException) => {
-          if (opened) return;
+        ws.on("error", (err: NodeJS.ErrnoException) => {
+          if (opened) {
+            onClosed(1000, "Local WebSocket error");
+            return;
+          }
+          if (settled) return;
           ws.terminate();
           if (fallback && (err.code === "ECONNREFUSED" || err.code === "EHOSTUNREACH")) {
             attempt("::1", false).then(resolve, reject);

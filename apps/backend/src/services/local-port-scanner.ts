@@ -252,25 +252,33 @@ function canonicalPath(input: string): string {
   }
 }
 
+function matchWorkspaceForCanonicalCwd(
+  normalizedCwd: string,
+  canonicalWorkspaces: ReadonlyArray<WorkspacePathEntry>
+): string | undefined {
+  let bestId: string | undefined;
+  let bestLen = -1;
+  for (const ws of canonicalWorkspaces) {
+    if (!ws.path) continue;
+    const matches = normalizedCwd === ws.path || normalizedCwd.startsWith(`${ws.path}${path.sep}`);
+    if (matches && ws.path.length > bestLen) {
+      bestLen = ws.path.length;
+      bestId = ws.id;
+    }
+  }
+  return bestId;
+}
+
 /** Match a process cwd to the most specific (longest-path) Deus workspace. */
 export function matchWorkspaceForCwd(
   cwd: string | undefined,
   workspaces: ReadonlyArray<WorkspacePathEntry>
 ): string | undefined {
   if (!cwd || workspaces.length === 0) return undefined;
-  const normalizedCwd = canonicalPath(cwd);
-  let bestId: string | undefined;
-  let bestLen = -1;
-  for (const ws of workspaces) {
-    if (!ws.path) continue;
-    const wsPath = canonicalPath(ws.path);
-    const matches = normalizedCwd === wsPath || normalizedCwd.startsWith(`${wsPath}${path.sep}`);
-    if (matches && wsPath.length > bestLen) {
-      bestLen = wsPath.length;
-      bestId = ws.id;
-    }
-  }
-  return bestId;
+  const canonicalWorkspaces = workspaces
+    .filter((ws) => Boolean(ws.path))
+    .map((ws) => ({ id: ws.id, path: canonicalPath(ws.path) }));
+  return matchWorkspaceForCanonicalCwd(canonicalPath(cwd), canonicalWorkspaces);
 }
 
 async function resolveCwds(
@@ -399,13 +407,18 @@ export async function scanOsListeningPorts(options: {
     resolveCwds(candidatePids, platform),
     resolveCommandLines(candidatePids),
   ]);
-  const workspaces = options.workspaces ?? [];
+  const canonicalWorkspaces = (options.workspaces ?? [])
+    .filter((ws) => Boolean(ws.path))
+    .map((ws) => ({ id: ws.id, path: canonicalPath(ws.path) }));
 
   const matched: OsPortListener[] = [];
   for (const entry of deduped) {
     if (isIgnoredCommandLine(cmdLines.get(entry.pid))) continue;
     const cwd = cwds.get(entry.pid);
-    const workspaceId = matchWorkspaceForCwd(cwd, workspaces);
+    const workspaceId =
+      cwd && canonicalWorkspaces.length > 0
+        ? matchWorkspaceForCanonicalCwd(canonicalPath(cwd), canonicalWorkspaces)
+        : undefined;
     // Strict anti-noise rule:
     // - Processes inside an active Deus workspace surface ANY port (including dynamic worktree ports).
     // - Processes outside Deus workspaces only surface curated dev ports (KNOWN_PORTS), so unrelated

@@ -338,6 +338,18 @@ export class PreviewWsBridge {
     }
   }
 
+  /** Tear down every pending dial and spliced WebSocket regardless of which host opened it. */
+  teardownAll(reason: string): void {
+    for (const dial of [...this.pendingDials.values()]) {
+      this.settleDial(dial, { ok: false, status: 503, reason });
+    }
+    for (const proxy of [...this.liveProxies]) {
+      this.liveProxies.delete(proxy);
+      safeClose(proxy.browser, 1000, reason);
+      safeClose(proxy.dial, 1000, reason);
+    }
+  }
+
   private settleDial(dial: PendingWsDial, outcome: WsDialOutcome): void {
     if (!this.pendingDials.delete(dial.dialId)) return;
     clearTimeout(dial.timer);

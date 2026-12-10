@@ -1130,6 +1130,14 @@ describe("webview auto-handoff external redirect guard", () => {
       unseen: true,
     });
 
+    // Explicitly focusing the singleton browser tab clears its unseen indicator.
+    workspaceLayoutActions.openBrowserTab("ws-remote", "", { singleton: true });
+    const focused = useWorkspaceLayoutStore
+      .getState()
+      .getLayout("ws-remote")
+      .workspaceTabs.find((t) => t.kind === "browser");
+    expect(focused?.kind === "browser" && focused.unseen).toBeUndefined();
+
     // Mobile relayed web: queues localPreviewStore + marks unseen without creating desktop tabs.
     workspaceLayoutActions.resetAll();
     localPreviewActions.reset();

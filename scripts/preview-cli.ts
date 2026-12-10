@@ -13,11 +13,9 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
-import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { chromium } from "playwright";
 import {
   _dropPreviewTunnelForTest,
@@ -30,138 +28,26 @@ import {
 } from "../apps/backend/src/services/preview";
 import { scanOsListeningPorts } from "../apps/backend/src/services/local-port-scanner";
 import { getRecentRelayEvents } from "../apps/backend/src/services/relay-log";
+import {
+  freePort,
+  startWorkerdPreviewRelay,
+  waitForHttp,
+} from "../apps/preview-relay/test/workerd-harness";
 
 const MACHINE_ID = "0123456789abcdef";
 const ACCOUNT_ID = "user_preview_cli";
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      if (!addr || typeof addr === "string") {
-        srv.close(() => reject(new Error("Could not allocate free port")));
-        return;
-      }
-      const { port } = addr;
-      srv.close((err) => (err ? reject(err) : resolve(port)));
-    });
-  });
-}
-
 function sha256(buf: Uint8Array): string {
   return createHash("sha256").update(buf).digest("hex");
 }
 
-async function waitForHttp(url: string, timeoutMs: number, getLogs?: () => string): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(1000) });
-      if (res.status < 500) return;
-    } catch {
-      /* starting */
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  const extra = getLogs ? `\n${getLogs()}` : "";
-  throw new Error(`Timed out waiting for ${url}${extra}`);
-}
-
-interface LocalPreviewRelayHandle {
-  port: number;
-  workDir: string;
-  signHostTicket: () => Promise<string>;
-  stop: () => Promise<void>;
-}
-
-/** Boot a real local Cloudflare workerd instance of apps/preview-relay with ephemeral ES256 keys. */
-async function startLocalPreviewRelay(): Promise<LocalPreviewRelayHandle> {
-  const workDir = await mkdtemp(path.join(tmpdir(), "deus-preview-cli-"));
-  const { publicKey, privateKey } = await generateKeyPair("ES256");
-  const pubJwk = { ...(await exportJWK(publicKey)), kid: "cli-k1", alg: "ES256", use: "sig" };
-  const jwks = JSON.stringify({ keys: [pubJwk] });
-
-  const signHostTicket = async () =>
-    new SignJWT({ mid: MACHINE_ID, role: "host" })
-      .setProtectedHeader({ alg: "ES256", typ: "deus-relay-ticket+jwt", kid: "cli-k1" })
-      .setIssuer("deus-cloud")
-      .setAudience("deus-relay")
-      .setSubject(ACCOUNT_ID)
-      .setJti(crypto.randomUUID())
-      .setIssuedAt()
-      .setExpirationTime("5m")
-      .sign(privateKey);
-
-  const port = await freePort();
-  const wranglerConfig = path.join(workDir, "wrangler.toml");
-  const entry = path.join(REPO_ROOT, "apps/preview-relay/src/index.ts");
-  await writeFile(
-    wranglerConfig,
-    `name = "deus-preview-cli"
-main = ${JSON.stringify(entry)}
-compatibility_date = "2025-01-01"
-compatibility_flags = ["nodejs_compat", "enable_request_signal"]
-
-[vars]
-ENVIRONMENT = "development"
-PREVIEW_HOST_SUFFIX = "localhost"
-RELAY_TICKET_JWKS = '${jwks}'
-
-[durable_objects]
-bindings = [{ name = "PREVIEW", class_name = "PreviewDO" }]
-
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["PreviewDO"]
-`
-  );
-
-  const wranglerBin = path.join(REPO_ROOT, "apps/preview-relay/node_modules/.bin/wrangler");
-  const logs: string[] = [];
-  const proc = spawn(
-    wranglerBin,
-    [
-      "dev",
-      "--config",
-      wranglerConfig,
-      "--ip",
-      "127.0.0.1",
-      "--port",
-      String(port),
-      "--persist-to",
-      path.join(workDir, "state"),
-      "--log-level",
-      "error",
-    ],
-    {
-      cwd: path.join(REPO_ROOT, "apps/preview-relay"),
-      env: { ...process.env, CLOUDFLARE_TELEMETRY_DISABLED: "1" },
-      stdio: ["ignore", "pipe", "pipe"],
-    }
-  );
-  proc.stdout.on("data", (d) => logs.push(d.toString()));
-  proc.stderr.on("data", (d) => logs.push(d.toString()));
-
-  await waitForHttp(`http://127.0.0.1:${port}/health`, 25_000, () => logs.join(""));
-
-  const stop = async () => {
-    proc.kill("SIGTERM");
-    await new Promise<void>((resolve) => {
-      const t = setTimeout(() => {
-        proc.kill("SIGKILL");
-        resolve();
-      }, 3_000);
-      proc.once("exit", () => {
-        clearTimeout(t);
-        resolve();
-      });
-    });
-    await rm(workDir, { recursive: true, force: true }).catch(() => {});
-  };
-
-  return { port, workDir, signHostTicket, stop };
+function startLocalPreviewRelay() {
+  return startWorkerdPreviewRelay({
+    machineId: MACHINE_ID,
+    accountId: ACCOUNT_ID,
+    name: "deus-preview-cli",
+  });
 }
 
 interface ViteDemoHandle {

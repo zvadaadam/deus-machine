@@ -7,16 +7,13 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import crypto from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer } from "vite";
 import tailwindcss from "@tailwindcss/vite";
 import svgr from "vite-plugin-svgr";
 import { chromium } from "playwright";
-import { exportJWK, generateKeyPair, SignJWT } from "jose";
 
 import {
   closeAllLocalPreviews,
@@ -26,6 +23,11 @@ import {
   _setPreviewTunnelTransportForTest,
 } from "../../apps/backend/src/services/preview";
 import { scanOsListeningPorts } from "../../apps/backend/src/services/local-port-scanner";
+import {
+  freePort,
+  startWorkerdPreviewRelay,
+  waitForHttp,
+} from "../../apps/preview-relay/test/workerd-harness";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 const ARTIFACTS_DIR = path.join(REPO_ROOT, ".context/remote-preview-e2e");
@@ -33,128 +35,6 @@ const SCREENSHOT_DIR = path.join(REPO_ROOT, ".context");
 const MACHINE_ID = "a1b2c3d4e5f60708";
 const ACCOUNT_ID = "acct-e2e-preview";
 const WORKSPACE_ID = "ws-remote";
-
-async function freePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      if (!addr || typeof addr === "string") {
-        srv.close();
-        reject(new Error("Failed to bind free port"));
-        return;
-      }
-      const { port } = addr;
-      srv.close((err) => (err ? reject(err) : resolve(port)));
-    });
-  });
-}
-
-async function waitForHttp(url, timeoutMs, getLogs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(1000) });
-      if (res.status < 500) return;
-    } catch {
-      /* starting */
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  const extra = getLogs ? `\n${getLogs()}` : "";
-  throw new Error(`Timed out waiting for ${url}${extra}`);
-}
-
-async function startWorkerdPreviewRelay() {
-  const workDir = await mkdtemp(path.join(tmpdir(), "deus-e2e-preview-relay-"));
-  const { publicKey, privateKey } = await generateKeyPair("ES256");
-  const pubJwk = { ...(await exportJWK(publicKey)), kid: "e2e-k1", alg: "ES256", use: "sig" };
-  const jwks = JSON.stringify({ keys: [pubJwk] });
-
-  const signHostTicket = async () =>
-    new SignJWT({ mid: MACHINE_ID, role: "host" })
-      .setProtectedHeader({ alg: "ES256", typ: "deus-relay-ticket+jwt", kid: "e2e-k1" })
-      .setIssuer("deus-cloud")
-      .setAudience("deus-relay")
-      .setSubject(ACCOUNT_ID)
-      .setJti(crypto.randomUUID())
-      .setIssuedAt()
-      .setExpirationTime("2m")
-      .sign(privateKey);
-
-  const port = await freePort();
-  const wranglerConfig = path.join(workDir, "wrangler.toml");
-  const entry = path.join(REPO_ROOT, "apps/preview-relay/src/index.ts");
-  await writeFile(
-    wranglerConfig,
-    `name = "deus-e2e-preview-relay"
-main = ${JSON.stringify(entry)}
-compatibility_date = "2025-01-01"
-compatibility_flags = ["nodejs_compat", "enable_request_signal"]
-
-[vars]
-ENVIRONMENT = "development"
-PREVIEW_HOST_SUFFIX = "localhost"
-RELAY_TICKET_JWKS = '${jwks}'
-
-[durable_objects]
-bindings = [{ name = "PREVIEW", class_name = "PreviewDO" }]
-
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["PreviewDO"]
-`
-  );
-
-  const wranglerBin = path.join(REPO_ROOT, "apps/preview-relay/node_modules/.bin/wrangler");
-  const logs = [];
-  const proc = spawn(
-    wranglerBin,
-    [
-      "dev",
-      "--config",
-      wranglerConfig,
-      "--ip",
-      "127.0.0.1",
-      "--port",
-      String(port),
-      "--persist-to",
-      path.join(workDir, "state"),
-      "--log-level",
-      "error",
-    ],
-    {
-      cwd: path.join(REPO_ROOT, "apps/preview-relay"),
-      env: { ...process.env, CLOUDFLARE_TELEMETRY_DISABLED: "1" },
-      stdio: ["ignore", "pipe", "pipe"],
-    }
-  );
-  proc.stdout.on("data", (d) => logs.push(d.toString()));
-  proc.stderr.on("data", (d) => logs.push(d.toString()));
-
-  await waitForHttp(`http://127.0.0.1:${port}/health`, 25_000, () => logs.join(""));
-
-  return {
-    port,
-    signHostTicket,
-    stop: async () => {
-      proc.kill("SIGTERM");
-      await new Promise((resolve) => {
-        const t = setTimeout(() => {
-          proc.kill("SIGKILL");
-          resolve();
-        }, 3_000);
-        proc.once("exit", () => {
-          clearTimeout(t);
-          resolve();
-        });
-      });
-      await rm(workDir, { recursive: true, force: true }).catch(() => {});
-    },
-  };
-}
 
 /** Boot a real Vite HMR dev server inside its own workspace folder, emitting strict anti-iframe headers. */
 async function startRealViteWorkspaceApp() {
@@ -280,10 +160,18 @@ let relay;
 let viteApp;
 let uiServer;
 let browser;
+let failNextOpenError = null;
 
 try {
   console.log("[e2e] Starting real Cloudflare workerd preview relay + real Vite HMR workspace app...");
-  [relay, viteApp] = await Promise.all([startWorkerdPreviewRelay(), startRealViteWorkspaceApp()]);
+  [relay, viteApp] = await Promise.all([
+    startWorkerdPreviewRelay({
+      machineId: MACHINE_ID,
+      accountId: ACCOUNT_ID,
+      name: "deus-e2e-preview-relay",
+    }),
+    startRealViteWorkspaceApp(),
+  ]);
 
   _setPreviewTunnelTransportForTest({
     obtainHostTicket: async () => ({ machineId: MACHINE_ID, ticket: await relay.signHostTicket() }),
@@ -536,6 +424,11 @@ createRoot(document.getElementById("root")!).render(<App />);
 
             try {
               if (opName === "openLocalPreview") {
+                if (failNextOpenError) {
+                  const message = failNextOpenError;
+                  failNextOpenError = null;
+                  return sendJson({ error: message }, 403);
+                }
                 const grant = await openLocalPreview(input.port, { rotate: input.rotate });
                 return sendJson(grant);
               }
@@ -723,6 +616,39 @@ createRoot(document.getElementById("root")!).render(<App />);
     `Expected stopped last-port URL to tear down tunnel and return 503, got ${closedRes.status}`
   );
   console.log("[e2e][desktop] Stop sharing closed tunnel (503 offline, zero idle sockets) and returned cleanly to workspace picker");
+
+  // Error recovery + manual custom port entry: simulate transient failure, verify error UI, then Try again!
+  failNextOpenError = "Turn on Remote access on this computer to share previews.";
+  const portInput = page.getByLabel("Localhost port number");
+  await portInput.fill(String(viteApp.port));
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await page.getByText("Turn on Remote access on this computer to share previews.").waitFor({
+    timeout: 10_000,
+  });
+  await page.getByRole("button", { name: "Try again" }).click();
+  await iframe.locator("#banner", { hasText: "Vite HMR Demo v2 (Live!)" }).waitFor({
+    timeout: 15_000,
+  });
+  console.log("[e2e][desktop] Manual port entry + error state + Try again recovery passed");
+
+  // External link click (e.g. Open in External Browser) opens a real tunneled popup tab (never raw localhost)
+  const popupPromise = desktopContext.waitForEvent("page");
+  const externalResult = await page.evaluate(
+    (p) => window.__e2e.openChatLink(`http://localhost:${p}/external-tab?ok=1`, true),
+    viteApp.port
+  );
+  assert.equal(externalResult, "external");
+  const popup = await popupPromise;
+  await popup.waitForURL(/\/external-tab\?ok=1/, { timeout: 10_000 });
+  assert(
+    popup.url().includes(`.${"localhost"}`) && popup.url().includes("/external-tab?ok=1"),
+    `Expected tunneled external popup URL, got ${popup.url()}`
+  );
+  await popup.locator("#banner", { hasText: "Vite HMR Demo v2 (Live!)" }).waitFor({
+    timeout: 10_000,
+  });
+  await popup.close();
+  console.log("[e2e][desktop] External link popup opened real tunneled preview URL cleanly");
 
   assert.deepEqual(pageErrors, [], `Unexpected desktop page errors: ${pageErrors.join("; ")}`);
   await desktopContext.close();
