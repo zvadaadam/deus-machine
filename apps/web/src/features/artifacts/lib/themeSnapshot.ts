@@ -6,7 +6,7 @@ import {
   type ArtifactThemeSnapshot,
   type ArtifactThemeVarName,
 } from "@shared/artifacts";
-import { useTheme } from "@/app/providers";
+import { useTheme } from "@/shared/theme/ThemeProvider";
 
 function sanitizeCssValue(value: string): string | null {
   const trimmed = value.trim();

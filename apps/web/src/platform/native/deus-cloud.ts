@@ -15,7 +15,7 @@ import {
   beginWebCloudLogin,
   markWebCloudSignOut,
   resolveDeusCloudUrl,
-} from "@/features/session/cloud/webCloudDirectConfig";
+} from "@/platform/cloud/webCloudDirectConfig";
 
 const WEB_SESSION: DeusCloudSessionStatus = {
   signedIn: false,

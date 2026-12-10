@@ -8,7 +8,7 @@
  */
 
 import { getBaseURL } from "../config/api.config";
-import { getStoredToken, needsRemoteAuth } from "@/features/auth";
+import { getStoredToken, needsRemoteAuth } from "@/platform/ws/device-auth";
 import type { ApiError } from "../types";
 
 const REQUEST_TIMEOUT = 30_000;
@@ -31,7 +31,7 @@ class ApiClient {
    * Generic POST request. `timeoutMs` overrides the default request timeout —
    * useful for endpoints that block on an interactive OS prompt.
    */
-  async post<T>(endpoint: string, data?: any, timeoutMs?: number): Promise<T> {
+  async post<T>(endpoint: string, data?: unknown, timeoutMs?: number): Promise<T> {
     return this.request<T>(
       endpoint,
       {
@@ -46,7 +46,7 @@ class ApiClient {
   /**
    * Generic PUT request
    */
-  async put<T>(endpoint: string, data?: any): Promise<T> {
+  async put<T>(endpoint: string, data?: unknown): Promise<T> {
     return this.request<T>(endpoint, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -57,7 +57,7 @@ class ApiClient {
   /**
    * Generic PATCH request
    */
-  async patch<T>(endpoint: string, data: any): Promise<T> {
+  async patch<T>(endpoint: string, data: unknown): Promise<T> {
     return this.request<T>(endpoint, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },

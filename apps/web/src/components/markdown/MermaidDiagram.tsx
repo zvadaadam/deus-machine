@@ -9,7 +9,7 @@
 import { useEffect, useId, useState } from "react";
 import mermaid from "mermaid";
 import { CircleAlert } from "lucide-react";
-import { useTheme } from "@/app/providers/ThemeProvider";
+import { useTheme } from "@/shared/theme/ThemeProvider";
 import { cn } from "@/shared/lib/utils";
 
 interface MermaidDiagramProps {

@@ -7,7 +7,7 @@ import { ToolPartBlock } from "@/features/session/ui/blocks/ToolPartBlock";
 import type { BaseToolRendererProps } from "@/features/session/ui/tools/components/BaseToolRenderer";
 import { GlobToolRenderer } from "@/features/session/ui/tools/renderers/GlobToolRenderer";
 
-vi.mock("@/app/providers", () => ({ useTheme: () => ({ actualTheme: "light" }) }));
+vi.mock("@/shared/theme/ThemeProvider", () => ({ useTheme: () => ({ actualTheme: "light" }) }));
 
 vi.mock("@/features/session/ui/tools/components/BaseToolRenderer", async (importOriginal) => {
   const { BaseToolRenderer } =

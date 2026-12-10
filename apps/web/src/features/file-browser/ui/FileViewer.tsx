@@ -9,7 +9,7 @@ import { BOARD_HTML_MAX_BYTES } from "@shared/boards";
 import { WORKSPACE_FILES_GONE } from "@shared/types/files";
 import { cn } from "@/shared/lib/utils";
 import { getErrorMessage } from "@shared/lib/errors";
-import { useTheme } from "@/app/providers";
+import { useTheme } from "@/shared/theme/ThemeProvider";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { CLOUD_FILE_UNSHOWN } from "@/features/workspace/lib/reach";
 import { ArtifactFrame } from "@/features/artifacts";

@@ -19,8 +19,12 @@ import { cn } from "@/shared/lib/utils";
 import { GitHubIcon } from "@/shared/components/icons/GitHubIcon";
 import { useGhStatus } from "@/features/workspace/api";
 import { PROJECT_TEMPLATES, type ProjectTemplate } from "../lib/templates";
-import type { StartNewProjectTemplate } from "@/app/layouts/hooks/useStartNewProject";
 import { GitProgressCard } from "./GitProgressCard";
+
+export interface StartNewProjectTemplate {
+  type: "empty" | "github";
+  url?: string;
+}
 
 interface StartNewProjectModalProps {
   show: boolean;

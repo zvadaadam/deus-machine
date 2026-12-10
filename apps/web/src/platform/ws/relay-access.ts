@@ -5,7 +5,7 @@
  * grant; this module provides the account half.
  */
 import { RELAY_PROTOCOL } from "@shared/types/relay";
-import { resolveDeusCloudUrl } from "@/features/session/cloud/webCloudDirectConfig";
+import { resolveDeusCloudUrl } from "@/platform/cloud/webCloudDirectConfig";
 import {
   clearCloudSessionBearer,
   readCloudSessionBearer,

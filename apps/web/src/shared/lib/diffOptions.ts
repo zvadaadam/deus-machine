@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useTheme } from "@/app/providers";
+import { useTheme } from "@/shared/theme/ThemeProvider";
 import { useSettings } from "@/features/settings/api/settings.queries";
 import type { PatchDiffProps } from "@pierre/diffs/react";
 
