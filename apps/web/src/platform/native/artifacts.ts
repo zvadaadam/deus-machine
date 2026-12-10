@@ -26,7 +26,11 @@ export async function setPage(
   try {
     const result = await invoke<{ url?: string }>("artifact_set_page", { pageId, version, html });
     return typeof result?.url === "string" ? result.url : null;
-  } catch {
+  } catch (error) {
+    console.warn(
+      "[artifacts] artifact_set_page IPC failed; falling back to sandboxed srcDoc",
+      error
+    );
     return null;
   }
 }
@@ -35,8 +39,8 @@ export async function releasePage(pageId: string, version: number | string): Pro
   if (!hasElectronInvoke()) return;
   try {
     await invoke("artifact_release_page", { pageId, version });
-  } catch {
-    // Best-effort cleanup on unmount.
+  } catch (error) {
+    console.warn("[artifacts] artifact_release_page IPC failed", error);
   }
 }
 
@@ -50,7 +54,8 @@ export async function captureRegion(rect: {
   try {
     const result = await invoke<CapturedRegion>("artifact_capture_region", rect);
     return result && typeof result.dataUrl === "string" ? result : null;
-  } catch {
+  } catch (error) {
+    console.warn("[artifacts] artifact_capture_region IPC failed", error);
     return null;
   }
 }

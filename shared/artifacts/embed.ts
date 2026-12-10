@@ -115,7 +115,7 @@ function findCodeRanges(markdown: string): Array<{ start: number; end: number }>
 
 export type MarkdownArtifactSegment =
   | { kind: "markdown"; text: string }
-  | { kind: "artifact"; id?: string; version?: number };
+  | { kind: "artifact"; id: string; version?: number };
 
 /**
  * Splits a Markdown string into alternating Markdown prose chunks and `<artifact>` embeds:
@@ -143,12 +143,13 @@ export function splitMarkdownArtifactEmbeds(
   for (const match of matches) {
     const index = match.index ?? 0;
     if (inCode(index)) continue;
+    const attrs = match[1] ?? "";
+    const id = parseArtifactEmbedId(readAttr(ID_ATTR_PATTERN, attrs));
+    if (!id) continue;
     if (index > cursor) {
       const before = markdown.slice(cursor, index);
       if (before.trim()) segments.push({ kind: "markdown", text: before });
     }
-    const attrs = match[1] ?? "";
-    const id = parseArtifactEmbedId(readAttr(ID_ATTR_PATTERN, attrs));
     const version = parseArtifactEmbedVersion(readAttr(VERSION_ATTR_PATTERN, attrs));
     segments.push({ kind: "artifact", id, version });
     cursor = index + match[0].length;
@@ -171,6 +172,6 @@ export function splitMarkdownArtifactEmbeds(
 export function hasArtifactEmbeds(markdown: string): boolean {
   if (!markdown || !/<artifact\b/i.test(markdown)) return false;
   return splitMarkdownArtifactEmbeds(markdown, { streaming: false }).some(
-    (seg) => seg.kind === "artifact" && Boolean(seg.id)
+    (seg) => seg.kind === "artifact"
   );
 }

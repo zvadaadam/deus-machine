@@ -1,22 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Check,
-  Eraser,
-  Eye,
-  EyeOff,
-  GripVertical,
-  MousePointer2,
-  Pause,
-  Pencil,
-  Play,
-  Send,
-  Trash2,
-  X,
-} from "lucide-react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
+import { match } from "ts-pattern";
 import type { ArtifactComment, ArtifactCommentMark, ArtifactCommentPoint } from "@shared/artifacts";
-import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
 import { native } from "@/platform/native";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -30,17 +15,15 @@ import {
   type AnnotationSnapshot,
   type SnapshotElement,
 } from "../lib/annotationBridge";
-
-type ToolMode = "select" | "draw";
-
-interface PendingDraftAnnotation {
-  mark: ArtifactCommentMark;
-  /** Viewport-space bounds at creation time (for PNG crop + highlight). */
-  targetRects: AnnotationRect[];
-  elementText?: string;
-  anchorX: number;
-  anchorY: number;
-}
+import {
+  annotationReducer,
+  initialAnnotationState,
+  pickTopElementAt,
+  pointsToSvgPath,
+  strokeBounds,
+} from "../lib/annotationState";
+import { AnnotationDraftPopover, AnnotationPinPopover } from "./AnnotationPopovers";
+import { AnnotationToolbar } from "./AnnotationToolbar";
 
 interface ArtifactAnnotationOverlayProps {
   artifactId: string;
@@ -54,62 +37,6 @@ interface ArtifactAnnotationOverlayProps {
   onExit: () => void;
   onSaveComments: (comments: ArtifactComment[]) => Promise<void>;
   onDeleteComment: (commentId: string) => Promise<void>;
-}
-
-function pointInRect(x: number, y: number, rect: AnnotationRect): boolean {
-  return x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
-}
-
-function strokeBounds(points: ArtifactCommentPoint[]): AnnotationRect {
-  const xs = points.map((p) => p.x);
-  const ys = points.map((p) => p.y);
-  const x = Math.min(...xs);
-  const y = Math.min(...ys);
-  return {
-    x,
-    y,
-    width: Math.max(1, Math.max(...xs) - x),
-    height: Math.max(1, Math.max(...ys) - y),
-  };
-}
-
-function pointsToSvgPath(points: ArtifactCommentPoint[], scrollX = 0, scrollY = 0): string {
-  if (points.length === 0) return "";
-  if (points.length === 1) {
-    const x = points[0].x - scrollX;
-    const y = points[0].y - scrollY;
-    return `M ${x.toFixed(1)} ${y.toFixed(1)} L ${(x + 0.5).toFixed(1)} ${(y + 0.5).toFixed(1)}`;
-  }
-  return points
-    .map(
-      (p, idx) =>
-        `${idx === 0 ? "M" : "L"} ${(p.x - scrollX).toFixed(1)} ${(p.y - scrollY).toFixed(1)}`
-    )
-    .join(" ");
-}
-
-function pickTopElementAt(
-  elements: SnapshotElement[],
-  x: number,
-  y: number
-): SnapshotElement | null {
-  let best: SnapshotElement | null = null;
-  for (const el of elements) {
-    if (!pointInRect(x, y, el.visibleBounds)) continue;
-    if (!best) {
-      best = el;
-      continue;
-    }
-    const bestArea = best.visibleBounds.width * best.visibleBounds.height;
-    const elArea = el.visibleBounds.width * el.visibleBounds.height;
-    if (
-      el.paintOrder > best.paintOrder ||
-      (el.paintOrder === best.paintOrder && elArea < bestArea)
-    ) {
-      best = el;
-    }
-  }
-  return best;
 }
 
 export function ArtifactAnnotationOverlay({
@@ -128,30 +55,13 @@ export function ArtifactAnnotationOverlay({
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const bridgeRef = useRef<ArtifactAnnotationBridge | null>(null);
   const observeIdRef = useRef<number | null>(null);
-  const [tool, setTool] = useState<ToolMode>("select");
-  const [paused, setPaused] = useState(false);
-  const [showMarks, setShowMarks] = useState(true);
+
+  const [state, dispatch] = useReducer(annotationReducer, undefined, initialAnnotationState);
   const [snapshot, setSnapshot] = useState<AnnotationSnapshot | null>(null);
   const [scrollOffset, setScrollOffset] = useState({ x: 0, y: 0 });
-  const [hoveredId, setHoveredId] = useState<number | null>(null);
-  const [selectedIds, setSelectedIds] = useState<number[]>([]);
-  const [drawingPoints, setDrawingPoints] = useState<ArtifactCommentPoint[] | null>(null);
-  const [pendingDraft, setPendingDraft] = useState<PendingDraftAnnotation | null>(null);
-  const [draftText, setDraftText] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [openCommentId, setOpenCommentId] = useState<string | null>(null);
   const [resolvedRects, setResolvedRects] = useState<Record<string, AnnotationRect | null>>({});
 
-  // Draggable floating toolbar offset (px relative to bottom-center anchor).
-  const [toolbarOffset, setToolbarOffset] = useState({ x: 0, y: 0 });
-  const dragRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    origX: number;
-    origY: number;
-  } | null>(null);
-  const [draggingToolbar, setDraggingToolbar] = useState(false);
+  const { tool, phase, showMarks, openCommentId } = state;
 
   const elementById = useMemo(() => {
     const map = new Map<number, SnapshotElement>();
@@ -159,13 +69,19 @@ export function ArtifactAnnotationOverlay({
     return map;
   }, [snapshot]);
 
-  const hoveredElement = hoveredId !== null ? (elementById.get(hoveredId) ?? null) : null;
+  const hoveredElement =
+    phase.kind === "selecting" && phase.hoveredId !== null
+      ? (elementById.get(phase.hoveredId) ?? null)
+      : null;
+
   const selectedElements = useMemo(
     () =>
-      selectedIds
-        .map((id) => elementById.get(id))
-        .filter((el): el is SnapshotElement => el !== undefined),
-    [elementById, selectedIds]
+      phase.kind === "selecting"
+        ? phase.selectedIds
+            .map((id) => elementById.get(id))
+            .filter((el): el is SnapshotElement => el !== undefined)
+        : [],
+    [elementById, phase]
   );
 
   const refreshSnapshot = useCallback(async () => {
@@ -198,7 +114,6 @@ export function ArtifactAnnotationOverlay({
     const hasStrokes = comments.some((c) => c.mark.kind === "stroke");
 
     if (selectors.length === 0 && !hasStrokes) {
-      setResolvedRects({});
       return;
     }
 
@@ -221,7 +136,6 @@ export function ArtifactAnnotationOverlay({
       setResolvedRects(next);
 
       const observedIds = Array.from(idToSelectors.keys());
-      // Always observe viewport scroll updates when comments exist so both pins & strokes track scrolling.
       observeIdRef.current = bridge.observe(observedIds, (update) => {
         if (update.viewport) {
           setScrollOffset({ x: update.viewport.scrollX, y: update.viewport.scrollY });
@@ -265,18 +179,15 @@ export function ArtifactAnnotationOverlay({
     void refreshResolvedPositions();
   }, [comments, refreshResolvedPositions]);
 
-  // Re-snapshot when entering comment mode OR resuming from Pause (so scrolled/switched DOM is fresh).
+  // Reset phase when leaving Comment Mode; re-snapshot whenever unpaused.
+  const isPaused = phase.kind === "paused";
   useEffect(() => {
     if (!active) {
-      setPendingDraft(null);
-      setDrawingPoints(null);
-      setHoveredId(null);
-      setSelectedIds([]);
-      setPaused(false);
-    } else if (!paused) {
+      dispatch({ type: "deactivate" });
+    } else if (!isPaused) {
       void refreshSnapshot();
     }
-  }, [active, paused, refreshSnapshot]);
+  }, [active, isPaused, refreshSnapshot]);
 
   const openDraftForElements = useCallback(
     async (targets: SnapshotElement[], clickPt?: ArtifactCommentPoint) => {
@@ -304,21 +215,22 @@ export function ArtifactAnnotationOverlay({
         .filter(Boolean)
         .join(" · ")
         .slice(0, 140);
-      setSelectedIds([]);
-      setPendingDraft({
-        mark,
-        targetRects: rects,
-        elementText: combinedText || undefined,
-        anchorX: Math.min(
-          lastRect.x + lastRect.width,
-          (overlayRef.current?.clientWidth ?? 600) - 290
-        ),
-        anchorY: Math.min(
-          lastRect.y + lastRect.height + 8,
-          (overlayRef.current?.clientHeight ?? 500) - 180
-        ),
+      dispatch({
+        type: "openDraft",
+        draft: {
+          mark,
+          targetRects: rects,
+          elementText: combinedText || undefined,
+          anchorX: Math.min(
+            lastRect.x + lastRect.width,
+            (overlayRef.current?.clientWidth ?? 600) - 290
+          ),
+          anchorY: Math.min(
+            lastRect.y + lastRect.height + 8,
+            (overlayRef.current?.clientHeight ?? 500) - 180
+          ),
+        },
       });
-      setDraftText("");
     },
     []
   );
@@ -327,7 +239,7 @@ export function ArtifactAnnotationOverlay({
     if (comments.length === 0) return;
     try {
       await onSaveComments([]);
-      setOpenCommentId(null);
+      dispatch({ type: "setOpenComment", commentId: null });
       toast.success("Cleared all comments on this version");
     } catch (error) {
       toast.error(
@@ -336,7 +248,7 @@ export function ArtifactAnnotationOverlay({
     }
   }, [comments.length, onSaveComments]);
 
-  // Keyboard shortcuts while comment mode is active: ↑/↓ hierarchy walk, P pause, H hide marks, X clear.
+  // Keyboard shortcuts while Comment Mode is active: Escape, Enter, P, H, X, ↑/↓.
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -348,34 +260,33 @@ export function ArtifactAnnotationOverlay({
 
       if (event.key === "Escape") {
         event.preventDefault();
-        if (pendingDraft) {
-          setPendingDraft(null);
-          setDraftText("");
-        } else if (selectedIds.length > 0) {
-          setSelectedIds([]);
-        } else {
-          onExit();
-        }
+        match(phase)
+          .with({ kind: "composing" }, () => dispatch({ type: "closeDraft" }))
+          .with({ kind: "drawing" }, () => dispatch({ type: "cancelStroke" }))
+          .with({ kind: "selecting" }, (p) => {
+            if (p.selectedIds.length > 0) {
+              dispatch({ type: "clearSelection" });
+            } else {
+              onExit();
+            }
+          })
+          .with({ kind: "paused" }, { kind: "readyToDraw" }, () => onExit())
+          .exhaustive();
         return;
       }
-      if (
-        event.key === "Enter" &&
-        tool === "select" &&
-        !pendingDraft &&
-        selectedElements.length > 0
-      ) {
+      if (event.key === "Enter" && phase.kind === "selecting" && selectedElements.length > 0) {
         event.preventDefault();
         void openDraftForElements(selectedElements);
         return;
       }
       if (event.key === "p" || event.key === "P") {
         event.preventDefault();
-        setPaused((prev) => !prev);
+        dispatch({ type: "togglePause" });
         return;
       }
       if (event.key === "h" || event.key === "H") {
         event.preventDefault();
-        setShowMarks((prev) => !prev);
+        dispatch({ type: "toggleMarks" });
         return;
       }
       if ((event.key === "x" || event.key === "X") && !event.metaKey && !event.ctrlKey) {
@@ -385,15 +296,15 @@ export function ArtifactAnnotationOverlay({
         }
         return;
       }
-      if (tool === "select" && hoveredElement && snapshot) {
+      if (phase.kind === "selecting" && hoveredElement && snapshot) {
         if (event.key === "ArrowUp" && hoveredElement.parentId !== undefined) {
           event.preventDefault();
-          setHoveredId(hoveredElement.parentId);
+          dispatch({ type: "hover", elementId: hoveredElement.parentId });
         } else if (event.key === "ArrowDown") {
           const child = snapshot.elements.find((el) => el.parentId === hoveredElement.id);
           if (child) {
             event.preventDefault();
-            setHoveredId(child.id);
+            dispatch({ type: "hover", elementId: child.id });
           }
         }
       }
@@ -407,11 +318,9 @@ export function ArtifactAnnotationOverlay({
     hoveredElement,
     onExit,
     openDraftForElements,
-    pendingDraft,
+    phase,
     selectedElements,
-    selectedIds.length,
     snapshot,
-    tool,
   ]);
 
   const toLocalPoint = useCallback((clientX: number, clientY: number): ArtifactCommentPoint => {
@@ -423,49 +332,45 @@ export function ArtifactAnnotationOverlay({
     };
   }, []);
 
+  const capturesPointer =
+    active &&
+    (phase.kind === "selecting" || phase.kind === "readyToDraw" || phase.kind === "drawing");
+
   const handlePointerMove = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
-      if (!active || paused || pendingDraft) return;
+      if (!capturesPointer) return;
       const pt = toLocalPoint(event.clientX, event.clientY);
 
-      if (tool === "draw") {
-        if (drawingPoints) {
-          const last = drawingPoints[drawingPoints.length - 1];
-          if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 3) {
-            setDrawingPoints((prev) => (prev ? [...prev, pt] : [pt]));
-          }
-        }
+      if (phase.kind === "drawing") {
+        dispatch({ type: "appendStrokePoint", point: pt });
         return;
       }
-
-      if (snapshot) {
+      if (phase.kind === "selecting" && snapshot) {
         const hit = pickTopElementAt(snapshot.elements, pt.x, pt.y);
-        setHoveredId(hit?.id ?? null);
+        dispatch({ type: "hover", elementId: hit?.id ?? null });
       }
     },
-    [active, drawingPoints, paused, pendingDraft, snapshot, toLocalPoint, tool]
+    [capturesPointer, phase.kind, snapshot, toLocalPoint]
   );
 
   const handlePointerDown = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
-      if (!active || paused || pendingDraft || event.button !== 0) return;
+      if (!capturesPointer || event.button !== 0) return;
       const pt = toLocalPoint(event.clientX, event.clientY);
 
-      if (tool === "draw") {
+      if (phase.kind === "readyToDraw") {
         event.currentTarget.setPointerCapture(event.pointerId);
-        setDrawingPoints([pt]);
+        dispatch({ type: "startStroke", point: pt });
         return;
       }
 
-      if (tool === "select") {
+      if (phase.kind === "selecting") {
         const target =
           hoveredElement ?? (snapshot ? pickTopElementAt(snapshot.elements, pt.x, pt.y) : null);
         if (!target) return;
 
         if (event.shiftKey) {
-          setSelectedIds((prev) =>
-            prev.includes(target.id) ? prev.filter((id) => id !== target.id) : [...prev, target.id]
-          );
+          dispatch({ type: "toggleSelect", elementId: target.id });
           return;
         }
 
@@ -476,53 +381,47 @@ export function ArtifactAnnotationOverlay({
       }
     },
     [
-      active,
+      capturesPointer,
       hoveredElement,
       openDraftForElements,
-      paused,
-      pendingDraft,
+      phase.kind,
       selectedElements,
       snapshot,
       toLocalPoint,
-      tool,
     ]
   );
 
   const handlePointerUp = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
-      if (tool !== "draw" || !drawingPoints) return;
+      if (phase.kind !== "drawing") return;
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
         event.currentTarget.releasePointerCapture(event.pointerId);
       }
-      if (drawingPoints.length < 2) {
-        setDrawingPoints(null);
+      if (phase.points.length < 2) {
+        dispatch({ type: "cancelStroke" });
         return;
       }
 
-      const viewportBounds = strokeBounds(drawingPoints);
-      const last = drawingPoints[drawingPoints.length - 1];
-      // Store document-relative page points so strokes stay anchored when scrolling.
-      const pagePoints = drawingPoints.map((p) => ({
+      const viewportBounds = strokeBounds(phase.points);
+      const last = phase.points[phase.points.length - 1];
+      const pagePoints = phase.points.map((p) => ({
         x: p.x + scrollOffset.x,
         y: p.y + scrollOffset.y,
       }));
-      const mark: ArtifactCommentMark = {
-        kind: "stroke",
-        pagePoints,
-      };
-      setDrawingPoints(null);
-      setPendingDraft({
-        mark,
-        targetRects: [viewportBounds],
-        anchorX: Math.min(Math.max(12, last.x), (overlayRef.current?.clientWidth ?? 600) - 290),
-        anchorY: Math.min(
-          Math.max(12, last.y + 8),
-          (overlayRef.current?.clientHeight ?? 500) - 180
-        ),
+      dispatch({
+        type: "openDraft",
+        draft: {
+          mark: { kind: "stroke", pagePoints },
+          targetRects: [viewportBounds],
+          anchorX: Math.min(Math.max(12, last.x), (overlayRef.current?.clientWidth ?? 600) - 290),
+          anchorY: Math.min(
+            Math.max(12, last.y + 8),
+            (overlayRef.current?.clientHeight ?? 500) - 180
+          ),
+        },
       });
-      setDraftText("");
     },
-    [drawingPoints, scrollOffset.x, scrollOffset.y, tool]
+    [phase, scrollOffset.x, scrollOffset.y]
   );
 
   const sendCommentToComposer = useCallback(
@@ -545,7 +444,6 @@ export function ArtifactAnnotationOverlay({
           height: iframeRect.height,
         });
         if (captured?.dataUrl) {
-          // Translate page-coordinate strokes back into current viewport coordinates for cropping.
           const viewportMark: ArtifactCommentMark =
             input.comment.mark.kind === "stroke"
               ? {
@@ -597,54 +495,42 @@ export function ArtifactAnnotationOverlay({
   );
 
   const handleSubmitDraft = useCallback(async () => {
-    if (!pendingDraft || !draftText.trim() || submitting) return;
-    setSubmitting(true);
+    if (phase.kind !== "composing" || !phase.text.trim() || phase.submitting) return;
+    const { draft, text } = phase;
+    dispatch({ type: "setSubmitting", submitting: true });
     try {
       const nextNumber = comments.reduce((max, c) => Math.max(max, c.number), 0) + 1;
       const nextComment: ArtifactComment = {
         id: crypto.randomUUID(),
         version,
         number: nextNumber,
-        comment: draftText.trim(),
+        comment: text.trim(),
         createdAtMs: Date.now(),
-        mark: pendingDraft.mark,
+        mark: draft.mark,
       };
-      const updated = [...comments, nextComment];
-      await onSaveComments(updated);
+      await onSaveComments([...comments, nextComment]);
       await sendCommentToComposer({
         comment: nextComment,
-        targetRects: pendingDraft.targetRects,
-        elementText: pendingDraft.elementText,
+        targetRects: draft.targetRects,
+        elementText: draft.elementText,
       });
-      setPendingDraft(null);
-      setDraftText("");
+      dispatch({ type: "closeDraft" });
     } catch (error) {
       toast.error(
         `Could not save comment: ${error instanceof Error ? error.message : String(error)}`
       );
-    } finally {
-      setSubmitting(false);
+      dispatch({ type: "setSubmitting", submitting: false });
     }
-  }, [
-    comments,
-    draftText,
-    onSaveComments,
-    pendingDraft,
-    sendCommentToComposer,
-    submitting,
-    version,
-  ]);
+  }, [comments, onSaveComments, phase, sendCommentToComposer, version]);
 
   const pinPositionFor = useCallback(
     (comment: ArtifactComment): { x: number; y: number; rects: AnnotationRect[] } | null => {
       if (comment.mark.kind === "stroke" && comment.mark.pagePoints.length > 0) {
         const first = comment.mark.pagePoints[0];
-        const vx = first.x - scrollOffset.x;
-        const vy = first.y - scrollOffset.y;
         const raw = strokeBounds(comment.mark.pagePoints);
         return {
-          x: vx,
-          y: vy,
+          x: first.x - scrollOffset.x,
+          y: first.y - scrollOffset.y,
           rects: [
             {
               x: raw.x - scrollOffset.x,
@@ -661,65 +547,33 @@ export function ArtifactAnnotationOverlay({
           .filter((r): r is AnnotationRect => Boolean(r));
         const primary = rects[0];
         if (!primary) return null;
-        return {
-          x: primary.x + primary.width - 4,
-          y: primary.y + 4,
-          rects,
-        };
+        return { x: primary.x + primary.width - 4, y: primary.y + 4, rects };
       }
       return null;
     },
     [resolvedRects, scrollOffset.x, scrollOffset.y]
   );
 
-  const handleToolbarPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    if ((e.target as HTMLElement).closest("button")) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = {
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: toolbarOffset.x,
-      origY: toolbarOffset.y,
-    };
-    setDraggingToolbar(true);
-  };
-
-  const handleToolbarPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    const container = overlayRef.current?.getBoundingClientRect();
-    const maxX = container ? Math.max(80, container.width / 2 - 140) : 400;
-    const maxUp = container ? Math.max(80, container.height - 80) : 500;
-    const nextX = Math.max(-maxX, Math.min(maxX, drag.origX + (e.clientX - drag.startX)));
-    const nextY = Math.max(-maxUp, Math.min(0, drag.origY + (e.clientY - drag.startY)));
-    setToolbarOffset({ x: Math.round(nextX), y: Math.round(nextY) });
-  };
-
-  const handleToolbarPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragRef.current?.pointerId === e.pointerId) {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-      dragRef.current = null;
-      setDraggingToolbar(false);
-    }
-  };
+  const openCommentRects = useMemo(() => {
+    if (!showMarks || !openCommentId) return [];
+    const found = comments.find((c) => c.id === openCommentId);
+    if (!found || found.mark.kind !== "element") return [];
+    return pinPositionFor(found)?.rects ?? [];
+  }, [comments, openCommentId, pinPositionFor, showMarks]);
 
   return (
     <div
       ref={overlayRef}
       className={cn(
         "pointer-events-none absolute inset-0 z-20 overflow-hidden",
-        active && !paused && !pendingDraft && "pointer-events-auto cursor-crosshair"
+        capturesPointer && "pointer-events-auto cursor-crosshair"
       )}
       onPointerMove={handlePointerMove}
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUp}
     >
-      {/* Hover element highlight in Select mode */}
-      {active && !paused && tool === "select" && hoveredElement && !pendingDraft && (
+      {/* Hover highlight while selecting */}
+      {active && phase.kind === "selecting" && hoveredElement && (
         <div
           className="tempo-fast pointer-events-none absolute rounded-md border-2 border-orange-500 bg-orange-500/10 transition-[left,top,width,height]"
           style={{
@@ -737,9 +591,7 @@ export function ArtifactAnnotationOverlay({
 
       {/* Multi-selected elements (Shift+click) */}
       {active &&
-        !paused &&
-        tool === "select" &&
-        !pendingDraft &&
+        phase.kind === "selecting" &&
         selectedElements.map((el, index) => (
           <div
             key={el.id}
@@ -757,44 +609,27 @@ export function ArtifactAnnotationOverlay({
           </div>
         ))}
 
-      {/* Pending draft element box(es) */}
-      {pendingDraft?.mark.kind === "element" &&
-        pendingDraft.targetRects.map((rect, idx) => (
+      {/* Pending draft element highlight boxes */}
+      {phase.kind === "composing" &&
+        phase.draft.mark.kind === "element" &&
+        phase.draft.targetRects.map((rect, idx) => (
           <div
             key={idx}
             className="pointer-events-none absolute rounded-md border-2 border-orange-500 bg-orange-500/15"
-            style={{
-              left: rect.x,
-              top: rect.y,
-              width: rect.width,
-              height: rect.height,
-            }}
+            style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
           />
         ))}
 
-      {/* Highlight boxes for the currently open saved comment */}
-      {showMarks &&
-        openCommentId &&
-        (() => {
-          const openComment = comments.find((c) => c.id === openCommentId);
-          if (!openComment || openComment.mark.kind !== "element") return null;
-          const pos = pinPositionFor(openComment);
-          if (!pos) return null;
-          return pos.rects.map((rect, idx) => (
-            <div
-              key={`open-${idx}`}
-              className="pointer-events-none absolute rounded-md border-2 border-orange-500/80 bg-orange-500/10"
-              style={{
-                left: rect.x,
-                top: rect.y,
-                width: rect.width,
-                height: rect.height,
-              }}
-            />
-          ));
-        })()}
+      {/* Open saved comment element boxes */}
+      {openCommentRects.map((rect, idx) => (
+        <div
+          key={`open-${idx}`}
+          className="pointer-events-none absolute rounded-md border-2 border-orange-500/80 bg-orange-500/10"
+          style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
+        />
+      ))}
 
-      {/* SVG layer for live freehand stroke & scroll-tracked saved stroke marks */}
+      {/* SVG stroke layer */}
       <svg className="pointer-events-none absolute inset-0 h-full w-full">
         {showMarks &&
           comments.map((comment) =>
@@ -811,9 +646,9 @@ export function ArtifactAnnotationOverlay({
               />
             ) : null
           )}
-        {pendingDraft?.mark.kind === "stroke" && (
+        {phase.kind === "composing" && phase.draft.mark.kind === "stroke" && (
           <path
-            d={pointsToSvgPath(pendingDraft.mark.pagePoints, scrollOffset.x, scrollOffset.y)}
+            d={pointsToSvgPath(phase.draft.mark.pagePoints, scrollOffset.x, scrollOffset.y)}
             fill="none"
             stroke="#f97316"
             strokeWidth={3.5}
@@ -821,9 +656,9 @@ export function ArtifactAnnotationOverlay({
             strokeLinejoin="round"
           />
         )}
-        {drawingPoints && drawingPoints.length > 1 && (
+        {phase.kind === "drawing" && phase.points.length > 1 && (
           <path
-            d={pointsToSvgPath(drawingPoints, 0, 0)}
+            d={pointsToSvgPath(phase.points, 0, 0)}
             fill="none"
             stroke="#f97316"
             strokeWidth={3.5}
@@ -839,275 +674,55 @@ export function ArtifactAnnotationOverlay({
           const pos = pinPositionFor(comment);
           if (!pos) return null;
           const isOpen = openCommentId === comment.id;
-          const selectors = comment.mark.kind === "element" ? comment.mark.selectors : [];
           return (
-            <div
+            <AnnotationPinPopover
               key={comment.id}
-              className="pointer-events-auto absolute"
-              style={{ left: Math.max(8, pos.x - 11), top: Math.max(8, pos.y - 11) }}
-              onPointerDown={(e) => e.stopPropagation()}
-            >
-              <button
-                type="button"
-                onClick={() => setOpenCommentId(isOpen ? null : comment.id)}
-                className="flex h-5.5 w-5.5 items-center justify-center rounded-full border-2 border-white bg-orange-500 text-[11px] font-semibold text-white shadow-md transition-transform hover:scale-110"
-                title={comment.comment ?? `Comment #${comment.number}`}
-              >
-                {comment.number}
-              </button>
-              {isOpen && (
-                <div className="border-border bg-popover text-popover-foreground absolute top-7 left-0 z-30 w-68 rounded-lg border p-3 shadow-xl">
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] font-medium text-orange-500">
-                      Comment #{comment.number}
-                    </span>
-                    <div className="flex items-center gap-0.5">
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        title="Attach to chat again"
-                        onClick={() =>
-                          void sendCommentToComposer({
-                            comment,
-                            targetRects: pos.rects,
-                          })
-                        }
-                      >
-                        <Send className="h-3 w-3" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        className="text-muted-foreground hover:text-destructive"
-                        title="Delete comment"
-                        onClick={() => {
-                          setOpenCommentId(null);
-                          void onDeleteComment(comment.id);
-                        }}
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </Button>
-                      <Button variant="ghost" size="icon-xs" onClick={() => setOpenCommentId(null)}>
-                        <X className="h-3 w-3" />
-                      </Button>
-                    </div>
-                  </div>
-                  <p className="text-foreground text-xs leading-relaxed whitespace-pre-wrap">
-                    {comment.comment}
-                  </p>
-                  {selectors.length > 0 && (
-                    <div className="text-muted-foreground mt-2 space-y-0.5 font-mono text-[10px]">
-                      {selectors.map((sel, idx) => (
-                        <div key={idx} className="truncate" title={sel}>
-                          {sel}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+              comment={comment}
+              x={pos.x}
+              y={pos.y}
+              isOpen={isOpen}
+              onToggle={() =>
+                dispatch({ type: "setOpenComment", commentId: isOpen ? null : comment.id })
+              }
+              onAttachAgain={() => void sendCommentToComposer({ comment, targetRects: pos.rects })}
+              onDelete={() => {
+                dispatch({ type: "setOpenComment", commentId: null });
+                void onDeleteComment(comment.id);
+              }}
+              onClose={() => dispatch({ type: "setOpenComment", commentId: null })}
+            />
           );
         })}
 
-      {/* Inline floating composer for the newly clicked/drawn annotation */}
-      {pendingDraft && (
-        <div
-          className="border-border bg-popover text-popover-foreground pointer-events-auto absolute z-30 w-72 rounded-xl border p-3 shadow-2xl"
-          style={{
-            left: Math.max(12, pendingDraft.anchorX),
-            top: Math.max(12, pendingDraft.anchorY),
-          }}
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <span className="text-foreground text-xs font-medium">
-              {pendingDraft.mark.kind === "element"
-                ? pendingDraft.mark.selectors.length > 1
-                  ? `Comment on ${pendingDraft.mark.selectors.length} elements`
-                  : "Comment on element"
-                : "Comment on sketch"}
-            </span>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => {
-                setPendingDraft(null);
-                setDraftText("");
-              }}
-            >
-              <X className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-          {pendingDraft.mark.kind === "element" && pendingDraft.mark.selectors.length > 0 && (
-            <div className="bg-muted/60 text-muted-foreground mb-2 max-h-16 space-y-0.5 overflow-y-auto rounded px-2 py-1 font-mono text-[10px]">
-              {pendingDraft.mark.selectors.map((sel, idx) => (
-                <div key={idx} className="truncate" title={sel}>
-                  {sel}
-                </div>
-              ))}
-            </div>
-          )}
-          <Textarea
-            autoFocus
-            rows={3}
-            placeholder="Describe what to change… (⌘Enter to attach to chat)"
-            value={draftText}
-            onChange={(e) => setDraftText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                void handleSubmitDraft();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                setPendingDraft(null);
-                setDraftText("");
-              }
-            }}
-            className="min-h-[68px] resize-none text-xs"
-          />
-          <div className="mt-2 flex items-center justify-end gap-1.5">
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() => {
-                setPendingDraft(null);
-                setDraftText("");
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              size="xs"
-              disabled={!draftText.trim() || submitting}
-              onClick={() => void handleSubmitDraft()}
-              className="gap-1"
-            >
-              <Send className="h-3 w-3" />
-              <span>Attach to chat</span>
-            </Button>
-          </div>
-        </div>
+      {/* Floating composer for newly picked/drawn draft */}
+      {phase.kind === "composing" && (
+        <AnnotationDraftPopover
+          draft={phase.draft}
+          text={phase.text}
+          submitting={phase.submitting}
+          onChangeText={(text) => dispatch({ type: "setDraftText", text })}
+          onCancel={() => dispatch({ type: "closeDraft" })}
+          onSubmit={() => void handleSubmitDraft()}
+        />
       )}
 
-      {/* Draggable floating Conductor-style Comment Mode pill toolbar */}
+      {/* Draggable floating Comment Mode toolbar */}
       {active && (
-        <div
-          role="toolbar"
-          aria-label="Add comments"
-          className={cn(
-            "pointer-events-auto absolute bottom-4 left-1/2 z-30 select-none",
-            draggingToolbar ? "cursor-grabbing" : "cursor-grab"
-          )}
-          style={{
-            transform: `translate(calc(-50% + ${toolbarOffset.x}px), ${toolbarOffset.y}px)`,
-          }}
-          onPointerDown={handleToolbarPointerDown}
-          onPointerMove={handleToolbarPointerMove}
-          onPointerUp={handleToolbarPointerUp}
-          onPointerCancel={handleToolbarPointerUp}
-        >
-          <div className="border-border bg-popover/95 flex items-center gap-1 rounded-full border px-2 py-1.5 shadow-xl backdrop-blur-md">
-            <GripVertical className="text-muted-foreground/60 ml-0.5 h-3.5 w-3.5 shrink-0" />
-
-            <Button
-              size="xs"
-              variant={tool === "select" && !paused ? "secondary" : "ghost"}
-              className="h-7 gap-1.5 rounded-full px-2.5 text-xs"
-              onClick={() => {
-                setTool("select");
-                setPaused(false);
-              }}
-              title="Click element to comment · Shift+click to select multiple · ↑/↓ walks hierarchy"
-            >
-              <MousePointer2 className="h-3.5 w-3.5" />
-              <span>Select</span>
-            </Button>
-            <Button
-              size="xs"
-              variant={tool === "draw" && !paused ? "secondary" : "ghost"}
-              className="h-7 gap-1.5 rounded-full px-2.5 text-xs"
-              onClick={() => {
-                setTool("draw");
-                setSelectedIds([]);
-                setPaused(false);
-              }}
-              title="Draw freehand highlight"
-            >
-              <Pencil className="h-3.5 w-3.5" />
-              <span>Draw</span>
-            </Button>
-
-            {selectedElements.length > 0 && !pendingDraft && (
-              <>
-                <div className="bg-border mx-1 h-4 w-px" />
-                <Button
-                  size="xs"
-                  variant="secondary"
-                  className="h-7 gap-1.5 rounded-full px-2.5 text-xs text-orange-500"
-                  onClick={() => void openDraftForElements(selectedElements)}
-                  title="Comment on selected elements (Enter)"
-                >
-                  <span>Comment ({selectedElements.length})</span>
-                </Button>
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  className="h-7 w-7 rounded-full"
-                  onClick={() => setSelectedIds([])}
-                  title="Clear element selection (Esc)"
-                  aria-label="Clear element selection"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </Button>
-              </>
-            )}
-
-            <div className="bg-border mx-1 h-4 w-px" />
-
-            <Button
-              size="icon-xs"
-              variant={paused ? "secondary" : "ghost"}
-              className="h-7 w-7 rounded-full"
-              onClick={() => setPaused((p) => !p)}
-              title={paused ? "Resume annotating (P)" : "Interact with page (P)"}
-            >
-              {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-            </Button>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              className="h-7 w-7 rounded-full"
-              onClick={() => setShowMarks((s) => !s)}
-              title={showMarks ? "Hide markers (H)" : "Show markers (H)"}
-            >
-              {showMarks ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            </Button>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              className="h-7 w-7 rounded-full"
-              disabled={comments.length === 0}
-              onClick={() => void handleClearAll()}
-              title="Clear all markers (X)"
-              aria-label="Clear all markers"
-            >
-              <Eraser className="h-3.5 w-3.5" />
-            </Button>
-
-            <div className="bg-border mx-1 h-4 w-px" />
-
-            <Button
-              size="xs"
-              variant="default"
-              className="h-7 gap-1 rounded-full px-3 text-xs"
-              onClick={onExit}
-            >
-              <Check className="h-3.5 w-3.5" />
-              <span>Done</span>
-            </Button>
-          </div>
-        </div>
+        <AnnotationToolbar
+          containerRef={overlayRef}
+          tool={tool}
+          paused={phase.kind === "paused"}
+          showMarks={showMarks}
+          selectedCount={selectedElements.length}
+          commentsCount={comments.length}
+          onSelectTool={(nextTool) => dispatch({ type: "setTool", tool: nextTool })}
+          onCommentSelection={() => void openDraftForElements(selectedElements)}
+          onClearSelection={() => dispatch({ type: "clearSelection" })}
+          onTogglePause={() => dispatch({ type: "togglePause" })}
+          onToggleMarks={() => dispatch({ type: "toggleMarks" })}
+          onClearAll={() => void handleClearAll()}
+          onExit={onExit}
+        />
       )}
     </div>
   );

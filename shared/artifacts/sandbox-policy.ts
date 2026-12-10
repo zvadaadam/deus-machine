@@ -32,6 +32,20 @@ export const ARTIFACT_SANDBOX_POLICY: ArtifactSandboxPolicy = {
   permissions: {},
 };
 
+/**
+ * Strictly offline sandbox policy (no external scripts, stylesheets, or fonts)
+ * used when previewing arbitrary untrusted `.html` files in the file browser.
+ */
+export const OFFLINE_ARTIFACT_SANDBOX_POLICY: ArtifactSandboxPolicy = {
+  csp: {
+    connectDomains: [],
+    scriptDomains: [],
+    styleDomains: [],
+    fontDomains: [],
+  },
+  permissions: {},
+};
+
 const GRANTABLE_FEATURES: Record<keyof ArtifactSandboxPolicy["permissions"], string> = {
   camera: "camera",
   microphone: "microphone",

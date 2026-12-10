@@ -27,6 +27,34 @@ const NAMED_HTML_ENTITIES: Record<string, string> = {
 };
 
 /**
+ * Finds the first match of `pattern` in real HTML markup — skipping HTML
+ * comments (`<!-- ... -->`) and raw-text blocks (`<script>`, `<style>`,
+ * `<template>`, `<textarea>`) so crafted comments like `<!-- <head> -->`
+ * or script string literals can never hijack tag insertion.
+ */
+function findFirstMarkupMatch(
+  html: string,
+  pattern: RegExp
+): { index: number; length: number; text: string } | null {
+  let cursor = 0;
+  for (const skip of html.matchAll(NON_MARKUP_PATTERN)) {
+    const skipStart = skip.index ?? 0;
+    const chunk = html.slice(cursor, skipStart);
+    const hit = pattern.exec(chunk);
+    if (hit !== null) {
+      return { index: cursor + hit.index, length: hit[0].length, text: hit[0] };
+    }
+    cursor = skipStart + skip[0].length;
+  }
+  const tail = html.slice(cursor);
+  const hit = pattern.exec(tail);
+  if (hit !== null) {
+    return { index: cursor + hit.index, length: hit[0].length, text: hit[0] };
+  }
+  return null;
+}
+
+/**
  * Removes `<base>` and `<meta http-equiv="refresh">` elements (using the browser's
  * HTML5 `DOMParser` when available so comments, character references like `re&#102;resh`,
  * quoted `>` in attributes, and `<script>` literals are handled accurately, with a
@@ -73,16 +101,16 @@ export function sanitizeArtifactHtml(rawHtml: string, colorScheme?: "dark" | "li
 
   if (!colorScheme) return out;
 
-  const htmlOpen = HTML_OPEN_PATTERN.exec(out);
+  const htmlOpen = findFirstMarkupMatch(out, HTML_OPEN_PATTERN);
   if (htmlOpen) {
-    const tag = htmlOpen[0];
+    const tag = htmlOpen.text;
     const updatedTag = /\bdata-theme\s*=/i.test(tag)
       ? tag.replace(
           /\bdata-theme\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i,
           `data-theme="${colorScheme}"`
         )
       : tag.replace(/^<html/i, `<html data-theme="${colorScheme}"`);
-    return out.slice(0, htmlOpen.index) + updatedTag + out.slice(htmlOpen.index + tag.length);
+    return out.slice(0, htmlOpen.index) + updatedTag + out.slice(htmlOpen.index + htmlOpen.length);
   }
 
   const strippedDoctype = out.replace(/^\s*(?:<!doctype\b[^>]*>\s*)?/i, "");
@@ -90,20 +118,23 @@ export function sanitizeArtifactHtml(rawHtml: string, colorScheme?: "dark" | "li
 }
 
 /**
- * Inserts a snippet immediately after `<head>`, `<html>`, or `<!doctype ...>`,
- * or right after an optional UTF-8 BOM when none are present.
+ * Inserts a snippet immediately after the first real `<head>`, `<html>`, or
+ * `<!doctype ...>` tag (ignoring comments and raw-text blocks), or right after
+ * an optional UTF-8 BOM when none are present.
  */
 export function insertAtHeadStart({ html, snippet }: { html: string; snippet: string }): string {
   const anchor =
-    HEAD_OPEN_PATTERN.exec(html) ?? HTML_OPEN_PATTERN.exec(html) ?? DOCTYPE_PATTERN.exec(html);
+    findFirstMarkupMatch(html, HEAD_OPEN_PATTERN) ??
+    findFirstMarkupMatch(html, HTML_OPEN_PATTERN) ??
+    findFirstMarkupMatch(html, DOCTYPE_PATTERN);
   const bomLength = html.startsWith("\uFEFF") ? 1 : 0;
-  const at = anchor === null ? bomLength : anchor.index + anchor[0].length;
+  const at = anchor === null ? bomLength : anchor.index + anchor.length;
   return html.slice(0, at) + snippet + html.slice(at);
 }
 
-/** Inserts a snippet right before `</head>`, or falls back to `insertAtHeadStart`. */
+/** Inserts a snippet right before the first real `</head>`, or falls back to `insertAtHeadStart`. */
 export function insertAtHeadEnd({ html, snippet }: { html: string; snippet: string }): string {
-  const closeHead = /<\/head\s*>/i.exec(html);
+  const closeHead = findFirstMarkupMatch(html, /<\/head\s*>/i);
   if (closeHead !== null) {
     return html.slice(0, closeHead.index) + snippet + html.slice(closeHead.index);
   }

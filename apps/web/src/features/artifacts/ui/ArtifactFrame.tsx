@@ -9,17 +9,10 @@ import {
 } from "react";
 import { Loader2 } from "lucide-react";
 import {
-  ARTIFACT_ANNOTATION_REPLY,
-  ARTIFACT_ANNOTATION_REQUEST,
   ARTIFACT_FRAME_SANDBOX,
   ARTIFACT_KEY_EVENT,
-  ARTIFACT_SANDBOX_POLICY,
   ARTIFACT_THEME_EVENT,
-  artifactContentSecurityPolicy,
-  insertAtHeadStart,
-  withArtifactLibrary,
-  withArtifactPreviewBridges,
-  withArtifactTheme,
+  buildPreparedArtifactHtml,
   type ArtifactThemeSnapshot,
 } from "@shared/artifacts";
 import { native } from "@/platform/native";
@@ -42,6 +35,12 @@ export interface ArtifactFrameProps {
    * scripts, and re-renders on theme change. Used for static board preview cards.
    */
   disableScripts?: boolean;
+  /**
+   * Strictly offline CSP (`OFFLINE_ARTIFACT_SANDBOX_POLICY`, zero external network
+   * origins). Always renders via double-sandboxed `srcDoc` (used for file-browser
+   * `.html` previews).
+   */
+  offlineOnly?: boolean;
   /**
    * Renders the iframe at 200% × 200% and scales it down to 50% (matching
    * Conductor's `scale-50` preview cards) so desktop layouts fill cards edge-to-edge
@@ -66,6 +65,26 @@ export interface ArtifactFrameProps {
   themeOverride?: ArtifactThemeSnapshot;
 }
 
+type ProtocolRegistration =
+  | { kind: "pending" }
+  | { kind: "protocol"; url: string }
+  | { kind: "srcdoc" };
+
+type FrameTarget =
+  | { kind: "pending" }
+  | {
+      kind: "protocol";
+      url: string;
+      sandbox: typeof ARTIFACT_FRAME_SANDBOX;
+      renderKey: string;
+    }
+  | {
+      kind: "srcdoc";
+      srcDoc: string;
+      sandbox: "" | typeof ARTIFACT_FRAME_SANDBOX;
+      renderKey: string;
+    };
+
 function hashContent(value: string): string {
   // Fast non-cryptographic FNV-1a 32-bit hash for detecting same-length HTML edits.
   let hash = 0x811c9dc5;
@@ -74,62 +93,6 @@ function hashContent(value: string): string {
     hash = Math.imul(hash, 0x01000193);
   }
   return (hash >>> 0).toString(36);
-}
-
-function escapeHtmlAttr(value: string): string {
-  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
-}
-
-const SRC_DOC_HOST_BRIDGE_SCRIPT =
-  `<script>(function(){` +
-  `var frame=document.getElementById("deus-artifact");` +
-  `var pendingTheme=null;` +
-  `var pendingLegacyTheme=null;` +
-  `function flush(){` +
-  `if(!frame||!frame.contentWindow)return;` +
-  `if(pendingTheme)frame.contentWindow.postMessage(pendingTheme,"*");` +
-  `if(pendingLegacyTheme)frame.contentWindow.postMessage(pendingLegacyTheme,"*");` +
-  `}` +
-  `if(frame)frame.addEventListener("load",flush);` +
-  `window.addEventListener("focus",function(){if(frame&&frame.contentWindow){try{frame.focus();}catch{}}});` +
-  `window.addEventListener("keydown",function(e){` +
-  `window.parent.postMessage({type:${JSON.stringify(ARTIFACT_KEY_EVENT)},key:e.key,code:e.code,shiftKey:e.shiftKey,metaKey:e.metaKey,ctrlKey:e.ctrlKey,altKey:e.altKey,repeat:e.repeat},"*");` +
-  `},true);` +
-  `window.addEventListener("message",function(e){` +
-  `var d=e&&e.data;` +
-  `if(!d||typeof d!=="object")return;` +
-  `if(e.source===window.parent){` +
-  `if(d.type===${JSON.stringify(ARTIFACT_THEME_EVENT)}){pendingTheme=d;if(frame&&frame.contentWindow)frame.contentWindow.postMessage(d,"*");}` +
-  `else if(d.type==="deus:theme"){pendingLegacyTheme=d;if(frame&&frame.contentWindow)frame.contentWindow.postMessage(d,"*");}` +
-  `else if(d.type===${JSON.stringify(ARTIFACT_ANNOTATION_REQUEST)}){if(frame&&frame.contentWindow)frame.contentWindow.postMessage(d,"*");}` +
-  `}else if(frame&&e.source===frame.contentWindow){` +
-  `if(d.type===${JSON.stringify(ARTIFACT_KEY_EVENT)}||d.type===${JSON.stringify(ARTIFACT_ANNOTATION_REPLY)}){window.parent.postMessage(d,"*");}` +
-  `}` +
-  `});` +
-  `})();</script>`;
-
-/**
- * Wraps a `srcDoc` artifact in an outer `frame-src 'none'` srcDoc shell so
- * self-navigation (`location.replace`, links) is blocked at the browser CSP
- * boundary on Hosted Web / Mobile while relaying theme, keyboard, and
- * annotation `postMessage` frames transparently.
- */
-function buildArtifactSrcDocHost(input: {
-  innerHtml: string;
-  title: string;
-  disableScripts: boolean;
-  csp: string;
-}): string {
-  const sandboxAttr = input.disableScripts ? "" : ARTIFACT_FRAME_SANDBOX;
-  return (
-    `<!DOCTYPE html><html><head>` +
-    `<meta http-equiv="Content-Security-Policy" content="${escapeHtmlAttr(input.csp)}">` +
-    `<style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;overflow:hidden;display:block;}</style>` +
-    `</head><body>` +
-    `<iframe id="deus-artifact" title="${escapeHtmlAttr(input.title)}" sandbox="${sandboxAttr}" referrerpolicy="no-referrer" srcdoc="${escapeHtmlAttr(input.innerHtml)}"></iframe>` +
-    (input.disableScripts ? "" : SRC_DOC_HOST_BRIDGE_SCRIPT) +
-    `</body></html>`
-  );
 }
 
 function sanitizePageId(raw: string): string {
@@ -150,56 +113,15 @@ function isEditableElement(el: Element | null): boolean {
   );
 }
 
-function buildPreparedHtml(input: {
-  html: string;
-  title: string;
-  theme: ArtifactThemeSnapshot;
-  interactive: boolean;
-  thumbnail: boolean;
-  disableScripts: boolean;
-  forSrcDoc: boolean;
-}): string {
-  const themed = withArtifactTheme({
-    html: input.html,
-    theme: input.theme,
-    includeFonts: !input.disableScripts,
-    thumbnail: input.thumbnail,
-  });
-
-  if (!input.forSrcDoc) {
-    // Electron `deus-artifact://` protocol adds `withArtifactLibrary` and HTTP CSP headers.
-    return withArtifactPreviewBridges(themed, {
-      interactive: input.interactive && !input.thumbnail,
-    });
-  }
-
-  // Hosted Web / Mobile fallback & scriptless thumbnails: double-sandboxed srcDoc
-  // carrying `frame-src 'none'` on the outer host and strict meta CSP first in `<head>`.
-  const csp = artifactContentSecurityPolicy(ARTIFACT_SANDBOX_POLICY, { forMetaTag: true });
-  const metaCsp = `<meta http-equiv="Content-Security-Policy" content="${escapeHtmlAttr(csp)}">`;
-  const innerBody = input.disableScripts
-    ? themed
-    : withArtifactLibrary(
-        withArtifactPreviewBridges(themed, {
-          interactive: input.interactive && !input.thumbnail,
-        })
-      );
-  const innerHtml = insertAtHeadStart({ html: innerBody, snippet: metaCsp });
-  return buildArtifactSrcDocHost({
-    innerHtml,
-    title: input.title,
-    disableScripts: input.disableScripts,
-    csp,
-  });
-}
-
 /**
- * Renders an interactive HTML artifact inside:
+ * Single HTML sandbox renderer across Deus Machine:
  * - Desktop (Electron): OS-process-isolated `deus-artifact://<pageId>/<v>` frame
- * - Hosted Web / Mobile: opaque-origin `sandbox="allow-scripts"` `srcDoc` with strict meta CSP
+ * - Hosted Web / Mobile / `offlineOnly` / `disableScripts`: double-sandboxed
+ *   `srcDoc` shell carrying `frame-src 'none'` to block self-navigation with zero
+ *   external leaks.
  *
- * Syncs live Deus theme changes via `postMessage` without reloading the frame,
- * fades out a calm loading veil once ready, and forwards keyboard shortcuts.
+ * Syncs live Deus theme changes via `postMessage` without reloading interactive
+ * frames, fades out a calm loading veil once ready, and forwards keyboard shortcuts.
  */
 export function ArtifactFrame({
   html,
@@ -210,6 +132,7 @@ export function ArtifactFrame({
   style,
   thumbnail = false,
   disableScripts = false,
+  offlineOnly = false,
   scaled = false,
   interactive = true,
   autoFocusFrame = false,
@@ -227,55 +150,35 @@ export function ArtifactFrame({
     [pageKey, instanceId]
   );
 
-  // Freeze the initial theme baked into interactive documents so toggling light/dark
-  // updates the live iframe via postMessage instead of tearing down state.
-  // Scriptless thumbnails rebuild on theme change since they cannot receive postMessage.
+  // Freeze initial theme for interactive documents so light/dark switches update
+  // via postMessage without resetting JS state; scriptless thumbnails rebuild instead.
   const [initialTheme] = useState<ArtifactThemeSnapshot>(theme);
   const themeForDocument = disableScripts ? theme : initialTheme;
-  const [protocolSrc, setProtocolSrc] = useState<string | null>(null);
-  const [mode, setMode] = useState<"pending" | "protocol" | "srcdoc">("pending");
-  const effectiveMode = disableScripts ? "srcdoc" : mode;
+  const forceSrcDoc = disableScripts || offlineOnly;
+
+  const [registration, setRegistration] = useState<ProtocolRegistration>({ kind: "pending" });
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const revisionRef = useRef(0);
 
   const preparedForProtocol = useMemo(
     () =>
-      disableScripts
+      forceSrcDoc
         ? ""
-        : buildPreparedHtml({
+        : buildPreparedArtifactHtml({
             html,
             title,
             theme: initialTheme,
             interactive,
             thumbnail,
             disableScripts: false,
+            offlineOnly: false,
             forSrcDoc: false,
           }),
-    [disableScripts, html, initialTheme, interactive, thumbnail, title]
+    [forceSrcDoc, html, initialTheme, interactive, thumbnail, title]
   );
-
-  const preparedForSrcDoc = useMemo(
-    () =>
-      effectiveMode === "srcdoc"
-        ? buildPreparedHtml({
-            html,
-            title,
-            theme: themeForDocument,
-            interactive,
-            thumbnail,
-            disableScripts,
-            forSrcDoc: true,
-          })
-        : "",
-    [disableScripts, effectiveMode, html, interactive, themeForDocument, thumbnail, title]
-  );
-
-  const contentSignature = useMemo(() => hashContent(html), [html]);
-  const renderKey = `${effectiveMode}:${version}:${disableScripts ? theme.colorScheme : ""}:${protocolSrc ?? contentSignature}`;
-  const isLoaded = loadedKey === renderKey;
 
   useEffect(() => {
-    if (disableScripts) return;
+    if (forceSrcDoc) return;
     let cancelled = false;
     revisionRef.current += 1;
     const rev = `${version}${revisionRef.current}`;
@@ -285,20 +188,61 @@ export function ArtifactFrame({
         if (url) void native.artifacts.releasePage(pageId, rev);
         return;
       }
-      if (url) {
-        setProtocolSrc(url);
-        setMode("protocol");
-      } else {
-        setProtocolSrc(null);
-        setMode("srcdoc");
-      }
+      setRegistration(url ? { kind: "protocol", url } : { kind: "srcdoc" });
     });
 
     return () => {
       cancelled = true;
       void native.artifacts.releasePage(pageId, rev);
     };
-  }, [disableScripts, pageId, version, preparedForProtocol]);
+  }, [forceSrcDoc, pageId, version, preparedForProtocol]);
+
+  const contentSignature = useMemo(() => hashContent(html), [html]);
+
+  const target: FrameTarget = useMemo(() => {
+    if (!forceSrcDoc && registration.kind === "pending") {
+      return { kind: "pending" };
+    }
+    if (!forceSrcDoc && registration.kind === "protocol") {
+      return {
+        kind: "protocol",
+        url: registration.url,
+        sandbox: ARTIFACT_FRAME_SANDBOX,
+        renderKey: `protocol:${version}:${registration.url}`,
+      };
+    }
+    const srcDoc = buildPreparedArtifactHtml({
+      html,
+      title,
+      theme: themeForDocument,
+      interactive,
+      thumbnail,
+      disableScripts,
+      offlineOnly,
+      forSrcDoc: true,
+    });
+    return {
+      kind: "srcdoc",
+      srcDoc,
+      sandbox: disableScripts ? "" : ARTIFACT_FRAME_SANDBOX,
+      renderKey: `srcdoc:${version}:${disableScripts ? theme.colorScheme : ""}:${offlineOnly ? "off" : "std"}:${contentSignature}`,
+    };
+  }, [
+    contentSignature,
+    disableScripts,
+    forceSrcDoc,
+    html,
+    interactive,
+    offlineOnly,
+    registration,
+    theme.colorScheme,
+    themeForDocument,
+    thumbnail,
+    title,
+    version,
+  ]);
+
+  const isLoaded = target.kind !== "pending" && loadedKey === target.renderKey;
 
   const syncTheme = useCallback(() => {
     if (disableScripts) return;
@@ -339,7 +283,9 @@ export function ArtifactFrame({
   }, [onShortcutKey, thumbnail]);
 
   const handleLoad = useCallback(() => {
-    setLoadedKey(renderKey);
+    if (target.kind !== "pending") {
+      setLoadedKey(target.renderKey);
+    }
     syncTheme();
     const frame = frameRef.current;
     if (!frame) return;
@@ -354,7 +300,7 @@ export function ArtifactFrame({
       didAutoFocusRef.current = true;
       frame.focus();
     }
-  }, [autoFocusFrame, interactive, onFrameLoad, renderKey, syncTheme, thumbnail]);
+  }, [autoFocusFrame, interactive, onFrameLoad, syncTheme, target, thumbnail]);
 
   const nonInteractive = thumbnail || !interactive;
 
@@ -367,16 +313,16 @@ export function ArtifactFrame({
       )}
       style={style}
     >
-      {effectiveMode !== "pending" && (
+      {target.kind !== "pending" && (
         <iframe
           ref={(node) => {
             frameRef.current = node;
           }}
           title={title}
-          sandbox={disableScripts ? "" : ARTIFACT_FRAME_SANDBOX}
+          sandbox={target.sandbox}
           referrerPolicy="no-referrer"
-          src={effectiveMode === "protocol" && protocolSrc ? protocolSrc : undefined}
-          srcDoc={effectiveMode === "srcdoc" ? preparedForSrcDoc : undefined}
+          src={target.kind === "protocol" ? target.url : undefined}
+          srcDoc={target.kind === "srcdoc" ? target.srcDoc : undefined}
           onLoad={handleLoad}
           tabIndex={nonInteractive ? -1 : undefined}
           aria-hidden={thumbnail ? true : undefined}

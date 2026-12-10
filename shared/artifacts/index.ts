@@ -6,3 +6,4 @@ export * from "./theme";
 export * from "./embed";
 export * from "./compile";
 export * from "./bridge-scripts";
+export * from "./srcdoc";
