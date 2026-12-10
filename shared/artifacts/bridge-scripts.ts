@@ -22,9 +22,12 @@ const RESOLVE_RETRY_MS = 100;
 /**
  * Reports the page's failures to Deus, one line each: uncaught errors, rejected
  * promises nobody handled, a script or stylesheet that didn't load (a failed
- * module import included), and what the sandbox's CSP blocked. Scripts and
- * stylesheets the CSP blocks are reported once, as failing to load. First in
- * `<head>`, so it hears the page's own scripts fail.
+ * module import included), and what the sandbox's CSP blocked. A `<script>` or
+ * `<link>` stylesheet the CSP blocks is reported once, by its error event, as
+ * failing to load. The CSP's event reaches the document, never the element, so
+ * a stylesheet's link is found by its URL; an `@import` in a `<style>` has no
+ * link, so its block is reported. First in `<head>`, so it hears the page's own
+ * scripts fail.
  */
 const ERROR_BRIDGE_SCRIPT = `<script>(function(){
 var seen={},count=0;
@@ -48,8 +51,12 @@ addEventListener("unhandledrejection",function(e){
   report("Uncaught (in promise) "+(r&&r.message?(r.name?r.name+": ":"")+r.message:String(r)));
 });
 document.addEventListener("securitypolicyviolation",function(e){
-  if(/^(script|style)-src/.test(e.effectiveDirective))return;
-  report("Blocked by the sandbox ("+e.effectiveDirective+"): "+(e.blockedURI||"inline"));
+  var d=e.effectiveDirective,u=e.blockedURI;
+  if(/^script-src/.test(d))return;
+  if(/^style-src/.test(d)&&[].some.call(document.getElementsByTagName("link"),function(l){
+    return /stylesheet/i.test(l.rel)&&l.href.split("#")[0]===u;
+  }))return;
+  report("Blocked by the sandbox ("+d+"): "+(u||"inline"));
 });
 })();</script>`;
 

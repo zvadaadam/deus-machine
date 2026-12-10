@@ -140,10 +140,13 @@ function ArtifactViewerModalBody({
   const [selectedVersion, setSelectedVersion] = useState<number | undefined>(initialVersion);
   const [commentMode, setCommentMode] = useState(initialCommentMode);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [pageErrors, setPageErrors] = useState<string[]>([]);
+  // The errors keep the version whose page made them, so while another version
+  // loads they are neither shown under its number nor sent by Fix as its errors.
+  const [pageErrors, setPageErrors] = useState<{ version: number; errors: string[] } | null>(null);
 
   const { data: detail } = useArtifactDetail(artifactId);
   const effectiveVersion = selectedVersion ?? detail?.latestVersion ?? initialVersion ?? 1;
+  const shownErrors = pageErrors?.version === effectiveVersion ? pageErrors.errors : [];
   const { data: versionData, isLoading } = useArtifactVersionHtml(artifactId, effectiveVersion);
   const { data: comments = [] } = useArtifactComments(artifactId, effectiveVersion);
   const addComment = useAddArtifactComment();
@@ -258,7 +261,7 @@ function ArtifactViewerModalBody({
 
         <div className="flex shrink-0 items-center gap-1">
           <ArtifactErrorsButton
-            errors={pageErrors}
+            errors={shownErrors}
             workspaceId={detail?.workspaceId}
             title={title}
             directory={detail?.directory}
@@ -389,7 +392,7 @@ function ArtifactViewerModalBody({
               autoFocusFrame
               onFrameLoad={(el) => setIframeEl(el)}
               onShortcutKey={handleShortcutKey}
-              onPageErrors={setPageErrors}
+              onPageErrors={(errors) => setPageErrors({ version: effectiveVersion, errors })}
               className="h-full w-full"
             />
             <ArtifactAnnotationOverlay
