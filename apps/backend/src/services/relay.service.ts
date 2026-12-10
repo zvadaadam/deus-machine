@@ -541,11 +541,17 @@ async function openTunnel(): Promise<void> {
       }
       if (registered) armLivenessWatchdog(socket);
     }
+    let frame: RelayFrame;
     try {
-      const frame = JSON.parse(text) as RelayFrame;
-      handleRelayFrame(frame, socket);
+      frame = JSON.parse(text) as RelayFrame;
     } catch {
       // Ignore malformed frames
+      return;
+    }
+    try {
+      handleRelayFrame(frame, socket);
+    } catch (err) {
+      console.error("[Relay] Error handling relay frame:", err);
     }
   });
 
@@ -782,13 +788,15 @@ function handleRelayFrame(frame: RelayFrame, socket: WebSocket): void {
     .with({ type: "data" }, (f) => {
       const connId = clientToConn.get(f.clientId);
       if (!connId) return;
+      let msg: Record<string, unknown>;
       try {
-        const msg = JSON.parse(f.payload) as Record<string, unknown>;
-        // Unified protocol handler — same as local WS clients
-        handleProtocolMessage(connId, msg);
+        msg = JSON.parse(f.payload) as Record<string, unknown>;
       } catch {
         // Ignore malformed inner messages
+        return;
       }
+      // Unified protocol handler — same as local WS clients
+      handleProtocolMessage(connId, msg);
     })
     .with({ type: "pair_request" }, (f) => {
       handlePairRequest(f.pairId, f.code, f.deviceName, f.accountId);
