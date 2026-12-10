@@ -315,6 +315,7 @@ export function ArtifactFrame({
     >
       {target.kind !== "pending" && (
         <iframe
+          key={target.renderKey}
           ref={(node) => {
             frameRef.current = node;
           }}

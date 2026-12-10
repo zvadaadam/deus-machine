@@ -34,8 +34,10 @@ interface ArtifactAnnotationOverlayProps {
   iframeEl: HTMLIFrameElement | null;
   comments: ArtifactComment[];
   active: boolean;
+  initialCommentNumber?: number;
   onExit: () => void;
-  onSaveComments: (comments: ArtifactComment[]) => Promise<void>;
+  onAddComment: (input: { comment: string; mark: ArtifactCommentMark }) => Promise<ArtifactComment>;
+  onClearComments: () => Promise<void>;
   onDeleteComment: (commentId: string) => Promise<void>;
 }
 
@@ -48,18 +50,24 @@ export function ArtifactAnnotationOverlay({
   iframeEl,
   comments,
   active,
+  initialCommentNumber,
   onExit,
-  onSaveComments,
+  onAddComment,
+  onClearComments,
   onDeleteComment,
 }: ArtifactAnnotationOverlayProps) {
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const bridgeRef = useRef<ArtifactAnnotationBridge | null>(null);
   const observeIdRef = useRef<number | null>(null);
+  const snapshotSeqRef = useRef(0);
+  const keyboardHoverRef = useRef(false);
+  const lastPointerPointRef = useRef<ArtifactCommentPoint | null>(null);
 
   const [state, dispatch] = useReducer(annotationReducer, undefined, initialAnnotationState);
   const [snapshot, setSnapshot] = useState<AnnotationSnapshot | null>(null);
   const [scrollOffset, setScrollOffset] = useState({ x: 0, y: 0 });
   const [resolvedRects, setResolvedRects] = useState<Record<string, AnnotationRect | null>>({});
+  const focusedInitialCommentRef = useRef(false);
 
   const { tool, phase, showMarks, openCommentId } = state;
 
@@ -87,8 +95,10 @@ export function ArtifactAnnotationOverlay({
   const refreshSnapshot = useCallback(async () => {
     const bridge = bridgeRef.current;
     if (!bridge) return;
+    const seq = ++snapshotSeqRef.current;
     try {
       const snap = await bridge.snapshot();
+      if (seq !== snapshotSeqRef.current) return;
       setSnapshot(snap);
       setScrollOffset({ x: snap.viewport.scrollX, y: snap.viewport.scrollY });
     } catch {
@@ -162,8 +172,6 @@ export function ArtifactAnnotationOverlay({
     if (!iframeEl) return;
     const bridge = new ArtifactAnnotationBridge(iframeEl);
     bridgeRef.current = bridge;
-    void refreshResolvedPositions();
-    if (active) void refreshSnapshot();
 
     return () => {
       if (observeIdRef.current !== null) {
@@ -173,21 +181,64 @@ export function ArtifactAnnotationOverlay({
       bridge.dispose();
       bridgeRef.current = null;
     };
-  }, [iframeEl, active, refreshResolvedPositions, refreshSnapshot]);
+  }, [iframeEl]);
 
   useEffect(() => {
+    if (!iframeEl) return;
     void refreshResolvedPositions();
-  }, [comments, refreshResolvedPositions]);
+  }, [iframeEl, comments, refreshResolvedPositions]);
 
-  // Reset phase when leaving Comment Mode; re-snapshot whenever unpaused.
+  // When opened from a chat feedback pill, scroll the target element or stroke into view and open its pin.
+  useEffect(() => {
+    if (initialCommentNumber === undefined || focusedInitialCommentRef.current || !iframeEl) return;
+    const bridge = bridgeRef.current;
+    const target = comments.find((c) => c.number === initialCommentNumber);
+    if (!bridge || !target) return;
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        let scrolled = false;
+        if (target.mark.kind === "stroke" && target.mark.pagePoints.length > 0) {
+          await bridge.scrollTo({ pagePoint: target.mark.pagePoints[0] });
+          scrolled = true;
+        } else if (target.mark.kind === "element" && target.mark.selectors.length > 0) {
+          const matches = await bridge.resolve([target.mark.selectors[0]]);
+          const el = matches[0]?.element;
+          if (el && !cancelled) {
+            await bridge.scrollTo({ elementId: el.id });
+            scrolled = true;
+          }
+        }
+        if (scrolled && !cancelled) {
+          await Promise.all([
+            refreshResolvedPositions(),
+            active ? refreshSnapshot() : Promise.resolve(),
+          ]);
+        }
+      } catch {
+        // Best-effort scroll; still open the pin below.
+      }
+      if (!cancelled) {
+        focusedInitialCommentRef.current = true;
+        dispatch({ type: "setOpenComment", commentId: target.id });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [active, comments, iframeEl, initialCommentNumber, refreshResolvedPositions, refreshSnapshot]);
+
+  // Reset phase when leaving Comment Mode; re-snapshot whenever unpaused or frame reloads.
   const isPaused = phase.kind === "paused";
   useEffect(() => {
     if (!active) {
       dispatch({ type: "deactivate" });
-    } else if (!isPaused) {
+    } else if (!isPaused && iframeEl) {
       void refreshSnapshot();
     }
-  }, [active, isPaused, refreshSnapshot]);
+  }, [active, isPaused, iframeEl, refreshSnapshot]);
 
   const openDraftForElements = useCallback(
     async (targets: SnapshotElement[], clickPt?: ArtifactCommentPoint) => {
@@ -238,7 +289,7 @@ export function ArtifactAnnotationOverlay({
   const handleClearAll = useCallback(async () => {
     if (comments.length === 0) return;
     try {
-      await onSaveComments([]);
+      await onClearComments();
       dispatch({ type: "setOpenComment", commentId: null });
       toast.success("Cleared all comments on this version");
     } catch (error) {
@@ -246,7 +297,7 @@ export function ArtifactAnnotationOverlay({
         `Could not clear comments: ${error instanceof Error ? error.message : String(error)}`
       );
     }
-  }, [comments.length, onSaveComments]);
+  }, [comments.length, onClearComments]);
 
   // Keyboard shortcuts while Comment Mode is active: Escape, Enter, P, H, X, ↑/↓.
   useEffect(() => {
@@ -299,11 +350,13 @@ export function ArtifactAnnotationOverlay({
       if (phase.kind === "selecting" && hoveredElement && snapshot) {
         if (event.key === "ArrowUp" && hoveredElement.parentId !== undefined) {
           event.preventDefault();
+          keyboardHoverRef.current = true;
           dispatch({ type: "hover", elementId: hoveredElement.parentId });
         } else if (event.key === "ArrowDown") {
           const child = snapshot.elements.find((el) => el.parentId === hoveredElement.id);
           if (child) {
             event.preventDefault();
+            keyboardHoverRef.current = true;
             dispatch({ type: "hover", elementId: child.id });
           }
         }
@@ -346,6 +399,11 @@ export function ArtifactAnnotationOverlay({
         return;
       }
       if (phase.kind === "selecting" && snapshot) {
+        const prev = lastPointerPointRef.current;
+        if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 2) {
+          keyboardHoverRef.current = false;
+        }
+        lastPointerPointRef.current = pt;
         const hit = pickTopElementAt(snapshot.elements, pt.x, pt.y);
         dispatch({ type: "hover", elementId: hit?.id ?? null });
       }
@@ -365,8 +423,14 @@ export function ArtifactAnnotationOverlay({
       }
 
       if (phase.kind === "selecting") {
+        // Prefer keyboard-walked target (ArrowUp/ArrowDown); otherwise resolve directly
+        // from the click coordinates so rapid Shift+clicks never reuse a stale hover state.
         const target =
-          hoveredElement ?? (snapshot ? pickTopElementAt(snapshot.elements, pt.x, pt.y) : null);
+          keyboardHoverRef.current && hoveredElement
+            ? hoveredElement
+            : snapshot
+              ? pickTopElementAt(snapshot.elements, pt.x, pt.y)
+              : null;
         if (!target) return;
 
         if (event.shiftKey) {
@@ -499,16 +563,10 @@ export function ArtifactAnnotationOverlay({
     const { draft, text } = phase;
     dispatch({ type: "setSubmitting", submitting: true });
     try {
-      const nextNumber = comments.reduce((max, c) => Math.max(max, c.number), 0) + 1;
-      const nextComment: ArtifactComment = {
-        id: crypto.randomUUID(),
-        version,
-        number: nextNumber,
+      const nextComment = await onAddComment({
         comment: text.trim(),
-        createdAtMs: Date.now(),
         mark: draft.mark,
-      };
-      await onSaveComments([...comments, nextComment]);
+      });
       await sendCommentToComposer({
         comment: nextComment,
         targetRects: draft.targetRects,
@@ -521,7 +579,7 @@ export function ArtifactAnnotationOverlay({
       );
       dispatch({ type: "setSubmitting", submitting: false });
     }
-  }, [comments, onSaveComments, phase, sendCommentToComposer, version]);
+  }, [onAddComment, phase, sendCommentToComposer]);
 
   const pinPositionFor = useCallback(
     (comment: ArtifactComment): { x: number; y: number; rects: AnnotationRect[] } | null => {

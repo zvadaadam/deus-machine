@@ -1,5 +1,6 @@
 import * as api from "@shared/api/artifacts";
 import {
+  addArtifactComment,
   deleteArtifactTemplate,
   deleteWorkspaceArtifact,
   duplicateArtifactTemplate,
@@ -28,6 +29,9 @@ export default [
     readArtifactVersionHtml(artifactId, version)
   ),
   handle(api.artifactComments, ({ artifactId }) => listArtifactComments(artifactId)),
+  handle(api.addArtifactComment, ({ artifactId, version, comment, mark }) =>
+    addArtifactComment({ artifactId, version, comment, mark })
+  ),
   handle(api.saveArtifactComments, ({ artifactId, version, comments }) =>
     saveArtifactCommentsForVersion(artifactId, version, comments)
   ),
@@ -35,14 +39,11 @@ export default [
     removeArtifactComment(artifactId, commentId)
   ),
   handle(api.artifactShare, ({ artifactId }) => getArtifactShare(artifactId)),
-  handle(api.shareArtifactVersion, ({ artifactId, version, title, html }) =>
-    shareArtifactVersion({ artifactId, version, title, html })
+  handle(api.shareArtifactVersion, ({ artifactId, version, title, html, colorScheme }) =>
+    shareArtifactVersion({ artifactId, version, title, html, colorScheme })
   ),
   handle(api.unpublishArtifactShare, ({ artifactId }) => unpublishArtifactShare(artifactId)),
-  handle(api.deleteArtifact, async ({ artifactId }) => {
-    await unpublishArtifactShare(artifactId).catch(() => {});
-    return deleteWorkspaceArtifact(artifactId);
-  }),
+  handle(api.deleteArtifact, ({ artifactId }) => deleteWorkspaceArtifact(artifactId)),
   handle(api.artifactTemplates, () => listArtifactTemplatesSync()),
   handle(api.artifactTemplateDetail, ({ id, version }) => getArtifactTemplateDetail(id, version)),
   handle(api.setArtifactTemplateEnabled, ({ id, enabled }) =>

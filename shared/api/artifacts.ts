@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   ARTIFACT_TEMPLATE_ID_REGEX,
+  artifactCommentMarkSchema,
   artifactCommentSchema,
   type ArtifactComment,
   type ArtifactDetail,
@@ -43,6 +44,16 @@ export const artifactComments = live({
   output: out<ArtifactComment[]>(),
 });
 
+export const addArtifactComment = write({
+  name: "addArtifactComment",
+  input: artifactScope.extend({
+    version: versionNumber,
+    comment: z.string().max(10_000).optional(),
+    mark: artifactCommentMarkSchema,
+  }),
+  output: out<{ comment: ArtifactComment; comments: ArtifactComment[] }>(),
+});
+
 export const saveArtifactComments = write({
   name: "saveArtifactComments",
   input: artifactScope.extend({
@@ -69,7 +80,8 @@ export const shareArtifactVersion = write({
   input: artifactScope.extend({
     version: versionNumber,
     title: z.string().min(1).max(160),
-    html: z.string().min(1),
+    html: z.string().min(1).optional(),
+    colorScheme: z.enum(["dark", "light"]).optional(),
   }),
   output: out<ArtifactShareRecord>(),
 });

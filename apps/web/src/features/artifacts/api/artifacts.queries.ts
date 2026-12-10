@@ -122,6 +122,17 @@ export function useArtifactTemplateDetail(id: string | null | undefined, version
   });
 }
 
+export function useAddArtifactComment() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: InputOf<typeof api.addArtifactComment>) =>
+      call(api.addArtifactComment, input),
+    onSuccess: (result, vars) => {
+      qc.setQueryData(artifactQueryKeys.comments(vars.artifactId), result.comments);
+    },
+  });
+}
+
 export function useSaveArtifactComments() {
   const qc = useQueryClient();
   return useMutation({

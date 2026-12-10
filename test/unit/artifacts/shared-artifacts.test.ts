@@ -119,6 +119,13 @@ describe("shared/artifacts", () => {
       { streaming: true }
     );
     expect(streamingSegments).toEqual([{ kind: "markdown", text: "Done!\n\n" }]);
+
+    // Prefixed attributes like data-id / data-version must never shadow real id / version
+    const prefixed = splitMarkdownArtifactEmbeds(
+      `<artifact data-id="00000000-0000-4000-8000-000000000000" id="${id}" data-version="99" version="4"></artifact>`,
+      { streaming: false }
+    );
+    expect(prefixed).toEqual([{ kind: "artifact", id, version: 4 }]);
   });
 
   it("strips <base> and <meta http-equiv=refresh> while setting initial data-theme", () => {

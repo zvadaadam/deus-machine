@@ -1,7 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { ARTIFACT_HTML_MAX_BYTES, type ArtifactShareRecord } from "@shared/artifacts";
+import {
+  ARTIFACT_HTML_MAX_BYTES,
+  bakeStaticArtifactHtml,
+  fallbackArtifactTheme,
+  type ArtifactColorScheme,
+  type ArtifactShareRecord,
+} from "@shared/artifacts";
 import { getDatabase } from "../../lib/database";
 import { NotFoundError, ValidationError } from "../../lib/errors";
 import { invalidate } from "../query-engine";
@@ -124,7 +130,8 @@ export function shareArtifactVersion(params: {
   artifactId: string;
   version: number;
   title: string;
-  html: string;
+  html?: string;
+  colorScheme?: ArtifactColorScheme;
 }): Promise<ArtifactShareRecord> {
   return withArtifactShareLock(params.artifactId, () => shareArtifactVersionLocked(params));
 }
@@ -133,7 +140,8 @@ async function shareArtifactVersionLocked(params: {
   artifactId: string;
   version: number;
   title: string;
-  html: string;
+  html?: string;
+  colorScheme?: ArtifactColorScheme;
 }): Promise<ArtifactShareRecord> {
   const db = getDatabase();
   const artifact = db
@@ -143,11 +151,6 @@ async function shareArtifactVersionLocked(params: {
     >("SELECT id, workspace_id, directory FROM artifacts WHERE id = ?")
     .get(params.artifactId);
   if (!artifact) throw new NotFoundError("Artifact not found");
-
-  if (!params.html.trim()) throw new ValidationError("Artifact HTML is empty.");
-  if (Buffer.byteLength(params.html, "utf8") > ARTIFACT_HTML_MAX_BYTES + 2 * 1024 * 1024) {
-    throw new ValidationError("Baked artifact HTML exceeds the maximum shareable size.");
-  }
 
   const existing = db
     .prepare<
@@ -165,10 +168,42 @@ async function shareArtifactVersionLocked(params: {
     )
     .get(params.artifactId);
 
+  let publishedVersions = existing ? parseVersionsJson(existing.published_versions_json) : [];
+  // Short-circuit if this exact version is already published (prevents redundant
+  // mobile uploads and 409 immutable conflicts from differing device themes).
+  if (existing && publishedVersions.includes(params.version)) {
+    return getArtifactShare(params.artifactId)!;
+  }
+
+  let htmlToPublish = params.html;
+  if (!htmlToPublish) {
+    const snapPath = path.join(
+      artifactsStorageDir(),
+      `${params.artifactId}-v${params.version}.html`
+    );
+    let rawHtml: string;
+    try {
+      rawHtml = await readFile(snapPath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+        throw new NotFoundError(`Artifact version ${params.version} is not available on disk`);
+      }
+      throw error;
+    }
+    htmlToPublish = bakeStaticArtifactHtml({
+      html: rawHtml,
+      theme: fallbackArtifactTheme(params.colorScheme ?? "dark"),
+    });
+  }
+
+  if (!htmlToPublish.trim()) throw new ValidationError("Artifact HTML is empty.");
+  if (Buffer.byteLength(htmlToPublish, "utf8") > ARTIFACT_HTML_MAX_BYTES + 2 * 1024 * 1024) {
+    throw new ValidationError("Baked artifact HTML exceeds the maximum shareable size.");
+  }
+
   const shareId = existing?.share_id ?? mintShareId(artifact.directory, params.title);
   let deleteToken = existing?.delete_token ?? randomBytes(24).toString("base64url");
   let shareUrl: string;
-  let publishedVersions = existing ? parseVersionsJson(existing.published_versions_json) : [];
   if (!publishedVersions.includes(params.version)) {
     publishedVersions = [...publishedVersions, params.version].sort((a, b) => a - b);
   }
@@ -190,7 +225,7 @@ async function shareArtifactVersionLocked(params: {
           },
           body: JSON.stringify({
             title: params.title,
-            html: params.html,
+            html: htmlToPublish,
             deleteToken,
           }),
           signal: controller.signal,
@@ -218,7 +253,7 @@ async function shareArtifactVersionLocked(params: {
   } else {
     // Built-in local static share fallback (sandboxed HTTP response at /s/:shareId)
     await mkdir(localSharesDir(), { recursive: true, mode: 0o700 });
-    await writeFile(localShareFile(shareId, params.version), params.html, {
+    await writeFile(localShareFile(shareId, params.version), htmlToPublish, {
       encoding: "utf8",
       mode: 0o600,
     });
