@@ -5,7 +5,6 @@ import {
   deleteWorkspaceArtifact,
   duplicateArtifactTemplate,
   getArtifactDetail,
-  getArtifactShare,
   getArtifactTemplateDetail,
   listArtifactComments,
   listArtifactTemplatesSync,
@@ -17,8 +16,6 @@ import {
   saveArtifactCommentsForVersion,
   saveArtifactTemplate,
   setArtifactTemplateEnabled,
-  shareArtifactVersion,
-  unpublishArtifactShare,
 } from "../services/artifacts";
 import { handle } from "./registry";
 
@@ -38,11 +35,6 @@ export default [
   handle(api.deleteArtifactComment, ({ artifactId, commentId }) =>
     removeArtifactComment(artifactId, commentId)
   ),
-  handle(api.artifactShare, ({ artifactId }) => getArtifactShare(artifactId)),
-  handle(api.shareArtifactVersion, ({ artifactId, version, title, html, colorScheme }) =>
-    shareArtifactVersion({ artifactId, version, title, html, colorScheme })
-  ),
-  handle(api.unpublishArtifactShare, ({ artifactId }) => unpublishArtifactShare(artifactId)),
   handle(api.deleteArtifact, ({ artifactId }) => deleteWorkspaceArtifact(artifactId)),
   handle(api.artifactTemplates, () => listArtifactTemplatesSync()),
   handle(api.artifactTemplateDetail, ({ id, version }) => getArtifactTemplateDetail(id, version)),

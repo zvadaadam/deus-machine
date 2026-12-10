@@ -476,6 +476,17 @@ The board viewer stays over the channel or thread. An archived workspace’s fil
 Archiving the workspace hides its boards from the sidebar and leaves their links readable. Restore brings them back.
 Removing the project deletes its boards. Posts elsewhere about a removed workspace keep their words and lose the workspace link.
 
+### Artifacts
+
+An artifact is an HTML page an agent writes in `.context/artifacts/<name>/index.html` and publishes with `PublishArtifact` (`services/artifacts/store.ts`).
+A publish whose page changed is a new version, kept as a snapshot beside the database. The reply's `<artifact id version>` tag shows it inline in chats and on boards.
+Agents read the guide `builtin-templates/artifacts-skill/SKILL.md`, which each turn writes beside the database and names in the prompt with the template list.
+After changing the guide or a template, `bun run sync:artifact-templates` regenerates `manifest.generated.ts`.
+The page runs with `sandbox="allow-scripts"` and the CSP in `shared/artifacts/sandbox-policy.ts`: on the desktop through `deus-artifact://` (`apps/desktop/main/artifact-protocol.ts`), on the web inside a second srcdoc shell.
+With no origin of its own, its storage, cookies, forms, dialogs and clipboard fail. `PublishArtifact` warns about all but the clipboard (`shared/artifacts/compile.ts`).
+The page reports its errors to its card (`shared/artifacts/bridge-scripts.ts`). Fix adds them to the draft of the workspace's open chat, where comments go too.
+Nothing shares an artifact: it leaves Deus only as a downloaded file.
+
 ### Bots (Experimental)
 
 Settings → Experimental → Bots (`bots`, off by default) turns them on. A bot is tagged in a workspace's chat and works in that workspace. With the setting off no new chat gets bot tools, a bot's chat gets neither its rules nor its folder, no new answers are sent and no bot folder is committed. Asks and answers already in a chat's queue still run.
@@ -983,7 +994,7 @@ The backend adds the loopback names to both `NO_PROXY` and `no_proxy` for itself
 
 ## Database
 
-Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 18 tables in `shared/schema.ts` are `repositories`, `workspaces`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `bot_asks`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards`, `board_messages`, `board_attachments` and `board_message_reactions`.
+Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 21 tables in `shared/schema.ts` are `repositories`, `workspaces`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `bot_asks`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards`, `board_messages`, `board_attachments`, `board_message_reactions`, `artifacts`, `artifact_versions` and `artifact_comments`.
 
 - The backend source and a checkout's `deus start` default to `.deus-dev/deus.db`. The dev desktop and `dev:web` pass a nonempty `DATABASE_PATH` through as written. Relative paths start in the backend's working directory. When that path matches the installed default in a legacy `DEUS_PACKAGED=1` shell, the dev launcher or source backend drops the override and logs why. The packaged runtime sets its installed default before loading the backend. The dev desktop keeps its Electron profile in `.deus-dev`, so each new worktree starts signed out.
 - Before it uses the database, each backend takes a SQLite write lock on the `.owner` sidecar. It waits up to twenty seconds so the previous backend can drain a stuck turn and stop its agent processes after a force-quit. The OS releases the lock on exit, including a crash.

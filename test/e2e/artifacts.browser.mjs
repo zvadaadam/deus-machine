@@ -6,7 +6,7 @@
 //   3. `import { artifact } from "deus"` loads data.json inside double-sandboxed ArtifactFrame
 //   4. ArtifactViewerModal switches v2 -> v1 -> v2
 //   5. Comment Mode Shift+click multi-select -> Comment (2) -> composer chip -> sent pill
-//   6. Local static web share serves standalone HTML with strict sandbox CSP headers
+//   6. A page that throws: its card counts the error, and Fix puts it in the chat's draft
 //   7. Settings -> Artifacts lists all 8 built-ins, creates custom template, & @-mentions it
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
@@ -63,6 +63,20 @@ const METRICS_HTML = `<!doctype html>
 </body>
 </html>`;
 
+// Reads the data it has none of: `data` is null, so the page throws as it loads.
+const BROKEN_HTML = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>Broken Chart</title></head>
+<body>
+  <div id="chart"></div>
+  <script type="module">
+    import { artifact } from "deus";
+    const { data } = await artifact.data();
+    document.getElementById("chart").textContent = data.series.join(", ");
+  </script>
+</body>
+</html>`;
+
 if (process.send) await backendFixture();
 else await run();
 
@@ -113,7 +127,13 @@ async function backendFixture() {
         say: `Here is the live release metrics widget:\n\n${parsed2.embed}\n\nAll 42 checks are now green.`,
       };
     } else if (prompt.includes("Tighten spacing")) {
-      yield { say: "Updated spacing and added p99 latency." };
+      const brokenDir = path.join(workspaceDir, ".context/artifacts/broken-chart");
+      await mkdir(brokenDir, { recursive: true });
+      await writeFile(path.join(brokenDir, "index.html"), BROKEN_HTML, "utf8");
+      const broken = JSON.parse(
+        (yield call("PublishArtifact", { directory: "broken-chart" })).output
+      );
+      yield { say: `Updated spacing and added p99 latency.\n\n${broken.embed}` };
     }
     yield { end: true };
   }
@@ -359,22 +379,17 @@ async function run() {
     await page.keyboard.press("Escape");
     await pillModal.waitFor({ state: "detached" });
 
-    // 6. Publish local static web share and verify standalone page + strict CSP headers
-    await embedCard.getByRole("button", { name: "Share artifact" }).click();
-    await page.getByRole("button", { name: /^Publish v2$/i }).click();
-    const shareUrlBtn = page.locator('button[title*="/s/"]');
-    await shareUrlBtn.waitFor();
-    const shareUrl = await shareUrlBtn.getAttribute("title");
-    assert.ok(shareUrl && /\/s\/[a-z0-9-]+/i.test(shareUrl), `Got shareUrl=${shareUrl}`);
-
-    const sharePage = await context.newPage();
-    const shareRes = await sharePage.goto(shareUrl);
-    assert.ok(shareRes && shareRes.ok(), `Share URL failed with status ${shareRes?.status()}`);
-    const shareCsp = shareRes.headers()["content-security-policy"] ?? "";
-    assert.match(shareCsp, /connect-src 'none'/);
-    assert.match(shareCsp, /sandbox allow-scripts/);
-    await sharePage.locator("#heading").filter({ hasText: "Release Metrics v2" }).waitFor();
-    await sharePage.close();
+    // 6. The broken page reports its error to its card; Fix puts it in the chat's draft
+    const brokenCard = page.locator('[data-no-thread-open="true"]').filter({
+      hasText: "Broken Chart",
+    });
+    await brokenCard.getByRole("button", { name: "Fix 1 error" }).click();
+    const draft = await composer.inputValue();
+    assert.match(
+      draft,
+      /^The artifact "Broken Chart" \(`\.context\/artifacts\/broken-chart`, v1\) shows this error in Deus:\n- Uncaught TypeError: .*'series'/,
+      `Got draft ${JSON.stringify(draft)}`
+    );
 
     // 7. Settings -> Artifacts: verify all 8 built-ins + custom template CRUD + @-mention
     await page.keyboard.press("Escape");

@@ -273,7 +273,6 @@ export function withArtifactTheme({
 /**
  * Single static baker shared by:
  * - Download `.html`
- * - 1-click External Static Web Share
  * - Local preview base (before desktop keyboard & annotation bridges)
  *
  * Produces a 100% standalone HTML file that works identically in any browser

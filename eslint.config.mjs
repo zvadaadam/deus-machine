@@ -172,7 +172,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["apps/cloud-relay/**/*.{ts,tsx}", "apps/artifact-share/**/*.{ts,tsx}"],
+    files: ["apps/cloud-relay/**/*.{ts,tsx}"],
     languageOptions: {
       globals: {
         ...globals.worker,

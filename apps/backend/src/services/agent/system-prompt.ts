@@ -42,26 +42,19 @@ const GEMINI_WAKEUP_GUARD = `
 
 function buildArtifactsSection(): string {
   const templates = listArtifactTemplatesSync({ enabledOnly: true });
-  const skillPath = ensureArtifactSkillFileSync();
-  const skillHint = skillPath
-    ? ` Before authoring a complex artifact, read Deus's full authoring guide at \`${skillPath}\`.`
+  const guide = ensureArtifactSkillFileSync();
+  const readGuide = guide
+    ? ` Read the guide at \`${guide}\` before you write one: it covers data, libraries, the theme and what the page's sandbox blocks.`
     : "";
   const templateList =
     templates.length > 0
-      ? `\nAvailable templates (\`GetArtifactTemplate\` returns a template's instructions and example \`htmlPath\`):\n` +
+      ? `\nTemplates (\`GetArtifactTemplate\` returns one's instructions and example page):\n` +
         templates.map((t) => `- ${t.id}: ${t.description}`).join("\n")
       : "";
   return `
-# Interactive Artifacts
+# Artifacts
 
-Deus can render rich, interactive HTML pages inline in chat and on boards (diagrams, UI prototypes, product/website mockups, performance reports, dashboards, option comparisons, slide decks, audits). Create one whenever the user asks for an artifact, mentions a template with \`@\`, or when an interactive visual explains your work better than text.
-
-**How:**
-1. Write \`.context/artifacts/<name>/index.html\` (optionally with sibling \`data.json\` read via \`import { artifact } from "deus"; const data = await artifact.data();\`, plus optional \`theme.css\` / \`tokens.css\`).
-2. Call \`PublishArtifact\` with \`directory: "<name>"\` (and \`template\` / \`templateVersion\` if built from a template). Fix any returned \`warnings\`.
-3. Put the returned \`embed\` tag (e.g. \`<artifact id="..." version="1"></artifact>\`) verbatim on its own line in your chat reply or board post so it renders live inline.
-
-Artifacts have React 19 + \`esm.sh\` ES module imports available via importmap, inherit Deus's live light/dark theme tokens (\`--background\`, \`--card\`, \`--foreground\`, \`--muted-foreground\`, \`--border\`, \`--primary\`, \`--success\`, \`--warning\`, \`--info\`, \`--git-green\`, \`--git-red\`, \`--chart-1..5\`), and support inline \`<meta name="deus-embed-aspect" content="16:9|2:1|4:3|1:1">\`. Avoid network \`fetch()\` or non-\`esm.sh\` external scripts/images — pages run in a strict sandbox and can be downloaded or shared as standalone static web pages.${skillHint}${templateList}
+An artifact is an HTML page Deus shows inline in chats and on boards: a diagram, report, prototype, dashboard, comparison or slide deck. Make one when the person asks for it or mentions a template with \`@\`, or when a page would explain your work better than words. In short: write \`.context/artifacts/<name>/index.html\`, call \`PublishArtifact\` with \`directory: "<name>"\`, and put the \`embed\` it returns on its own line in your reply.${readGuide}${templateList}
 `;
 }
 

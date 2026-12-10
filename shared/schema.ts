@@ -509,17 +509,6 @@ export const SCHEMA_SQL = `
   );
   CREATE INDEX IF NOT EXISTS idx_artifact_comments_artifact ON artifact_comments(artifact_id, version, number);
 
-  CREATE TABLE IF NOT EXISTS artifact_shares (
-    artifact_id TEXT PRIMARY KEY NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
-    share_id TEXT NOT NULL UNIQUE,
-    share_url TEXT NOT NULL,
-    delete_token TEXT,
-    published_versions_json TEXT NOT NULL DEFAULT '[]',
-    latest_published_version INTEGER NOT NULL,
-    visibility TEXT NOT NULL DEFAULT 'link',
-    updated_at_ms INTEGER NOT NULL
-  );
-
   -- Triggers: auto-update updated_at (4)
   CREATE TRIGGER IF NOT EXISTS update_repositories_updated_at
     AFTER UPDATE ON repositories

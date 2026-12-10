@@ -427,7 +427,7 @@ describe("deusTools", () => {
       });
       const saveTool = getRegisteredTools(server)["SaveArtifactTemplate"];
       const saved = await saveTool.handler({
-        name: "sprint-summary",
+        id: "sprint-summary",
         description: "Sprint summary report",
         instructions: "# Sprint\nKeep it concise.",
         html: "<!doctype html><html><body>Sprint</body></html>",
@@ -435,26 +435,35 @@ describe("deusTools", () => {
       expect(mockFrontendAPI.requestArtifact).toHaveBeenLastCalledWith({
         sessionId: SESSION_ID,
         mode: "save_template",
-        name: "sprint-summary",
+        id: "sprint-summary",
         description: "Sprint summary report",
         instructions: "# Sprint\nKeep it concise.",
-        htmlPath: undefined,
         html: "<!doctype html><html><body>Sprint</body></html>",
       });
       expect(saved.content[0].text).toContain("sprint-summary");
 
       mockFrontendAPI.requestArtifact.mockResolvedValueOnce({
         deleted: true,
-        name: "sprint-summary",
+        id: "sprint-summary",
       });
       const deleteTool = getRegisteredTools(server)["DeleteArtifactTemplate"];
-      const deleted = await deleteTool.handler({ name: "sprint-summary" });
+      const deleted = await deleteTool.handler({ id: "sprint-summary" });
       expect(mockFrontendAPI.requestArtifact).toHaveBeenLastCalledWith({
         sessionId: SESSION_ID,
         mode: "delete_template",
-        name: "sprint-summary",
+        id: "sprint-summary",
       });
       expect(deleted.content[0].text).toContain("sprint-summary");
+    });
+
+    it("reports a failed artifact call as an error result", async () => {
+      mockFrontendAPI.requestArtifact.mockRejectedValueOnce(
+        new Error('Artifact template "nope" not found.')
+      );
+      const getTool = getRegisteredTools(server)["GetArtifactTemplate"];
+      const res = await getTool.handler({ id: "nope" });
+      expect(res.isError).toBe(true);
+      expect(res.content[0].text).toBe('Artifact template "nope" not found.');
     });
   });
 });

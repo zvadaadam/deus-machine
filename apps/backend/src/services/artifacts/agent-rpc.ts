@@ -69,28 +69,6 @@ function readOptionalNumber(params: Record<string, unknown>, key: string): numbe
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-function readStringArray(params: Record<string, unknown>, key: string): string[] | undefined {
-  const value = params[key];
-  if (!Array.isArray(value)) return undefined;
-  return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
-}
-
-const DEFAULT_BLANK_TEMPLATE_HTML = `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="deus-embed-aspect" content="16:9" />
-    <title>Artifact</title>
-  </head>
-  <body>
-    <main style="padding: 24px">
-      <h1>Artifact</h1>
-    </main>
-  </body>
-</html>
-`;
-
 export async function handleArtifactToolRequest(params: Record<string, unknown>): Promise<unknown> {
   const sessionId = readStringParam(params, "sessionId");
   if (!sessionId) throw new Error("artifacts: sessionId is required");
@@ -103,16 +81,9 @@ export async function handleArtifactToolRequest(params: Record<string, unknown>)
     .with("publish", async () => {
       const { workspaceId } = resolveSessionWorkspace(sessionId);
       const directory = requireParam(params, "directory", "PublishArtifact");
-      const title = readStringParam(params, "title");
       const template = readStringParam(params, "template");
       const templateVersion = readOptionalNumber(params, "templateVersion");
-      return publishWorkspaceArtifact({
-        workspaceId,
-        directory,
-        title,
-        template,
-        templateVersion,
-      });
+      return publishWorkspaceArtifact({ workspaceId, directory, template, templateVersion });
     })
     .with("list_templates", async () => {
       const includeDisabled = params.includeDisabled === true;
@@ -129,59 +100,21 @@ export async function handleArtifactToolRequest(params: Record<string, unknown>)
       };
     })
     .with("get_template", async () => {
-      const singleId = readStringParam(params, "id");
-      const listIds = readStringArray(params, "ids");
-      const ids = listIds && listIds.length > 0 ? listIds : singleId ? [singleId] : [];
-      if (ids.length === 0) {
-        throw new Error("GetArtifactTemplate requires id or ids.");
-      }
-      const singleVersion = readOptionalNumber(params, "version");
-      const versionsMap =
-        params.versions && typeof params.versions === "object" && !Array.isArray(params.versions)
-          ? (params.versions as Record<string, unknown>)
-          : undefined;
-
-      const templates: Array<{
-        id: string;
-        name: string;
-        description: string;
-        instructions: string;
-        htmlPath: string | null;
-        source: string;
-        version: number;
-        enabled: boolean;
-      }> = [];
-      const missingIds: string[] = [];
-
-      for (const id of ids) {
-        const mappedVersion = versionsMap?.[id];
-        const requestedVersion =
-          typeof mappedVersion === "number" && Number.isFinite(mappedVersion)
-            ? mappedVersion
-            : ids.length === 1
-              ? singleVersion
-              : undefined;
-        try {
-          const detail = await getArtifactTemplateDetail(id, requestedVersion);
-          templates.push({
-            id: detail.id,
-            name: detail.name,
-            description: detail.description,
-            instructions: detail.instructions,
-            htmlPath: detail.htmlPath,
-            source: detail.source,
-            version: detail.version,
-            enabled: detail.enabled,
-          });
-        } catch {
-          missingIds.push(id);
-        }
-      }
-
-      return { templates, missingIds };
+      const id = requireParam(params, "id", "GetArtifactTemplate");
+      const detail = await getArtifactTemplateDetail(id, readOptionalNumber(params, "version"));
+      return {
+        id: detail.id,
+        name: detail.name,
+        description: detail.description,
+        instructions: detail.instructions,
+        htmlPath: detail.htmlPath,
+        source: detail.source,
+        version: detail.version,
+        enabled: detail.enabled,
+      };
     })
     .with("save_template", async () => {
-      const id = requireParam(params, "name", "SaveArtifactTemplate");
+      const id = requireParam(params, "id", "SaveArtifactTemplate");
       const description = readStringParam(params, "description");
       const instructions = readStringParam(params, "instructions");
       const htmlPath = readStringParam(params, "htmlPath");
@@ -202,13 +135,16 @@ export async function handleArtifactToolRequest(params: Record<string, unknown>)
 
       const finalDescription = description ?? existingDetail?.description;
       const finalInstructions = instructions ?? existingDetail?.instructions;
-      const finalHtml = html ?? existingDetail?.html ?? DEFAULT_BLANK_TEMPLATE_HTML;
+      const finalHtml = html ?? existingDetail?.html;
 
       if (!finalDescription) {
         throw new Error("description is required when creating a new template.");
       }
       if (!finalInstructions) {
         throw new Error("instructions is required when creating a new template.");
+      }
+      if (!finalHtml) {
+        throw new Error("A new template needs its example page: pass htmlPath or html.");
       }
 
       const saved = await saveArtifactTemplate({
@@ -227,9 +163,9 @@ export async function handleArtifactToolRequest(params: Record<string, unknown>)
       };
     })
     .with("delete_template", async () => {
-      const id = requireParam(params, "name", "DeleteArtifactTemplate");
+      const id = requireParam(params, "id", "DeleteArtifactTemplate");
       await deleteArtifactTemplate(id);
-      return { deleted: true, name: id };
+      return { deleted: true, id };
     })
     .exhaustive();
 }

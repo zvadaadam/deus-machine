@@ -68,7 +68,6 @@ export interface ArtifactSummary {
   latestVersion: number;
   embedAspect: ArtifactEmbedAspect;
   publishedAtMs: number;
-  shareUrl: string | null;
 }
 
 export interface ArtifactDetail {
@@ -79,7 +78,6 @@ export interface ArtifactDetail {
   latestVersion: number;
   embedAspect: ArtifactEmbedAspect;
   versions: ArtifactVersionSummary[];
-  share: ArtifactShareRecord | null;
 }
 
 export interface ArtifactVersionHtml {
@@ -91,16 +89,6 @@ export interface ArtifactVersionHtml {
   embedAspect: ArtifactEmbedAspect;
   html: string;
   sizeBytes: number;
-}
-
-export interface ArtifactShareRecord {
-  artifactId: string;
-  shareId: string;
-  shareUrl: string;
-  visibility: "link";
-  publishedVersions: number[];
-  latestPublishedVersion: number;
-  updatedAtMs: number;
 }
 
 export interface PublishArtifactResult {

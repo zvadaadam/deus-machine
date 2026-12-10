@@ -1,79 +1,86 @@
 ---
 name: deus-artifacts
-description: Author rich, interactive HTML artifacts (UI prototypes, website mockups, Mermaid diagrams, performance reports, dashboards, comparisons, audits, slide decks) for Deus Machine chats and boards. Covers `.context/artifacts/<dir>/`, `PublishArtifact`, `data.json` + `import { artifact } from "deus"`, `esm.sh` ES modules, Deus theme tokens, aspect ratios, templates, and sandbox constraints.
+description: Make an artifact, an HTML page Deus shows inline in chats and on boards (a diagram, report, prototype, dashboard, comparison or slide deck). Covers the files in `.context/artifacts/<name>/`, `PublishArtifact`, `data.json` through `import { artifact } from "deus"`, `esm.sh` modules, Deus's theme tokens, the card's shape, templates, and what the sandbox blocks.
 ---
 
-# Deus Interactive Artifacts
+# Deus artifacts
 
-An artifact is an interactive HTML page you write inside `.context/artifacts/<name>/index.html`, publish with `PublishArtifact`, and embed inline in chat replies or board posts via the returned `<artifact id="..." version="..."></artifact>` tag. Users can interact with it inline, open it in a full-window viewer with version history, visually annotate elements or sketch feedback directly back into chat, download a standalone `.html` file, or publish it as a shareable static web page.
+An artifact is an HTML page you write in `.context/artifacts/<name>/index.html` and publish with `PublishArtifact`. The `embed` tag it returns, put in a reply or a board post, shows the page inline. The person can use it there, open it full size and switch between its versions, mark parts of it to send comments to the chat, and download it as one standalone `.html` file.
 
 ## Workflow
 
-1. **Check templates first** if the request matches a `diagram`, `sequence-diagram`, `performance` report, `ui-prototype`, `dashboard`, `comparison`, `audit`, `slideshow`, or a user-created template (`ListArtifactTemplates` / `GetArtifactTemplate`). Start by reading or copying the template's `htmlPath` into `.context/artifacts/<name>/index.html` and adapting it.
-2. **Author `.context/artifacts/<name>/index.html`** (kebab-case directory name, max 8 MB).
-   - Optional sibling `data.json` (max 1 MB) for structured datasets.
-   - Optional sibling `theme.css` (max 256 KB) for page-specific styling.
-   - Optional sibling `tokens.css` (max 256 KB) for page-specific custom properties (do NOT override Deus's own theme variables inside `tokens.css`).
-3. **Publish with `PublishArtifact`** (`directory: "<name>"`, plus `template` and `templateVersion` when derived from a template).
-   - Inspect `warnings` in the response. Fix any warnings and re-run `PublishArtifact` (identical bytes deduplicate automatically without bumping the version).
-4. **Embed in chat or board posts:** place the exact `embed` string returned by `PublishArtifact` on its own line in your Markdown reply or `post_to_board(body=...)`:
+1. **Start from a template** when one fits: `diagram`, `sequence-diagram`, `performance`, `ui-prototype`, `dashboard`, `comparison`, `audit`, `slideshow`, or one the person made (`ListArtifactTemplates`). `GetArtifactTemplate` returns its instructions and the `htmlPath` of its example page: copy that file to `.context/artifacts/<name>/index.html` and adapt it.
+2. **Write `.context/artifacts/<name>/index.html`**, `<name>` in lowercase letters, digits and hyphens, the page at most 8 MB. Beside it, if you want:
+   - `data.json` (at most 1 MB): the page's data.
+   - `theme.css` (at most 256 KB): the page's own styles.
+   - `tokens.css` (at most 256 KB): the page's own custom properties. Don't redefine Deus's theme variables there.
+3. **Call `PublishArtifact`** with `directory: "<name>"`, and `template` and `templateVersion` when you started from a template. Fix every warning it returns and publish again. Publishing unchanged files makes no new version.
+4. **Put the `embed` it returns on its own line** in your reply or in `post_to_board`'s `body`:
    ```html
    <artifact id="01960000-0000-7000-8000-000000000000" version="1"></artifact>
    ```
-   Keep surrounding prose concise — let the interactive artifact do the heavy lifting.
+   Keep the words around it short: the page does the explaining.
 
-## Reading `data.json` with the `deus` library
+To change an artifact, edit its files and publish the same `directory` again. Each publish is a new version (`v1`, `v2`, …) the person can switch between.
 
-Keep raw data in `data.json` next to `index.html` and read it via the built-in `deus` ES module (never call `window.parent.postMessage` or `fetch("./data.json")`):
+## Data: `data.json` and the `deus` module
+
+Keep the data in `data.json` and read it with the `deus` module. `artifact.data()` returns an object whose `data` is the parsed file, or `null` when there is none:
 
 ```html
 <script type="module">
   import { artifact } from "deus";
 
-  const data = await artifact.data();
-  // render with data...
+  const { data } = await artifact.data();
+  // render with data
 </script>
 ```
 
-Because `PublishArtifact` embeds `data.json` into the immutable HTML snapshot, reading `artifact.data()` continues to work identically when the user downloads the `.html` file or shares it as a static web page.
+`PublishArtifact` puts `data.json` into the published page, so the data stays with the page when it is downloaded.
 
-## Dependencies (`esm.sh` + React 19)
+## Libraries: `esm.sh` and React 19
 
-Artifacts run inside a strict sandbox with network `fetch()` blocked (`connect-src 'none'`), while ES module scripts and stylesheets from `https://esm.sh` (and Google Fonts stylesheets/fonts) are allowed. Deus automatically merges a pinned React 19 importmap into every page:
+Every page gets an import map with React 19 (`react`, `react-dom`, `react-dom/client`, `react/jsx-runtime`) and `deus`. Import anything else from `https://esm.sh/<package>@<version>` (for example `mermaid@11`, `d3@7`, `recharts`), with its version pinned. Stylesheets can come from `esm.sh` and Google Fonts.
 
-- `react`, `react-dom`, `react-dom/client`, `react/jsx-runtime`, `deus`
-- Any other library can be imported directly from `https://esm.sh/<pkg>@<version>` (e.g. `mermaid@11`, `lucide-react`, `recharts`, `d3`).
-- Prefer pinning major/exact versions (`https://esm.sh/mermaid@11`) for stability across versions and shared links.
+## Theme
 
-## Theme Tokens & Light/Dark Support
-
-Deus injects `:root` CSS variables and `<html data-theme="dark" | "light">` and updates them live when the user toggles theme:
+Deus sets its theme's CSS variables on `:root` and `data-theme="dark"` or `"light"` on `<html>`, and updates both when the person switches theme. Use them so the page matches the app:
 
 - Surfaces: `--background`, `--card`, `--card-foreground`, `--popover`, `--popover-foreground`, `--secondary`, `--muted`, `--accent`, `--highlight`, `--highlight-foreground`
-- Text & borders: `--foreground`, `--muted-foreground`, `--secondary-foreground`, `--accent-foreground`, `--faint`, `--border`, `--input`, `--ring`
-- Brand & status: `--primary`, `--primary-foreground`, `--destructive`, `--destructive-foreground`, `--success`, `--warning`, `--info`, `--chart-1` .. `--chart-5`, `--git-green`, `--git-red`, `--git-yellow`
-- Typography & radii: `--font-sans`, `--font-mono`, `--radius`
+- Text and borders: `--foreground`, `--muted-foreground`, `--secondary-foreground`, `--accent-foreground`, `--faint`, `--border`, `--input`, `--ring`
+- Brand and status: `--primary`, `--primary-foreground`, `--destructive`, `--destructive-foreground`, `--success`, `--warning`, `--info`, `--chart-1` to `--chart-5`, `--git-green`, `--git-red`, `--git-yellow`
+- Type and radius: `--font-sans`, `--font-mono`, `--radius`
 
-Opt out only when building a bespoke brand/marketing website mockup that defines its own complete palette:
+A mockup with its own complete palette, such as a brand's website, can opt out:
 
 ```html
 <meta name="deus-theme" content="none" />
 ```
 
-## Inline Embed Aspect Ratio
+## The card's shape
 
-Set `<meta name="deus-embed-aspect" content="...">` in `<head>` to choose how tall the inline card should be:
+`<meta name="deus-embed-aspect" content="…">` in `<head>` sets the inline card's aspect ratio:
 
-- `16:9` (default) — dashboards, interactive app prototypes, performance reports, slide decks, product mockups
-- `2:1` — compact timelines, KPI strips, wide horizontal architecture diagrams
-- `4:3` — detailed tables, audits, comparison matrices
-- `1:1` — square visualizations or compact interactive widgets
+- `16:9` (the default): dashboards, prototypes, reports, slide decks
+- `2:1`: timelines, rows of numbers, wide diagrams
+- `4:3`: tables, audits, comparisons
+- `1:1`: square charts and small widgets
 
-## Quality & Sandbox Rules
+## What the sandbox blocks
 
-- **No network calls (`fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`)** — blocked by CSP. Embed data in `data.json` or inline JSON.
-- **No external `http(s)` `<img src>`** — blocked by CSP (`img-src data: blob:`). Use inline `<svg>` or `data:` URIs.
-- **No external scripts outside `https://esm.sh`** — blocked by CSP.
-- **Clear `<title>`** — shown in the inline card footer, viewer modal, Artifacts tab, boards, and shared web page.
-- **Mermaid Canvas Tip** — Mermaid cannot parse CSS `color-mix()` strings in `themeVariables`; flatten computed colors via a 1x1 `<canvas>` helper and set explicit `width`/`height` attributes from `svg.viewBox.baseVal` (see the built-in `diagram` template).
-- **Iterating on an artifact** — edit `.context/artifacts/<name>/index.html` and call `PublishArtifact` again with the same `directory`. Deus increments the version automatically (`v1 → v2 → ...`) so the user can compare revisions in the version picker.
+The page runs in a sandbox with no origin of its own. These fail there, so don't use them:
+
+- **Network**: `fetch`, `XMLHttpRequest`, `WebSocket` and `EventSource`. Put the data in `data.json`.
+- **Storage**: `localStorage`, `sessionStorage`, `indexedDB` and `document.cookie` throw a `SecurityError`. Keep state in memory.
+- **Forms**: a `<form>` never submits and its `submit` event never fires, so React's `onSubmit` never runs. Handle a button's `click`, and Enter in the input.
+- **Dialogs**: `alert`, `confirm` and `prompt` do nothing. Show the message in the page.
+- **Leaving the page**: links and `window.open` open nothing, and the page can't embed another (`<iframe>`). Write an address as text.
+- **The clipboard**: a Copy button can't write to it.
+- **Outside files**: scripts only from `esm.sh`; images only inline `<svg>` or `data:` URLs.
+
+`PublishArtifact` warns about most of these. When the page throws an error while the person views it, the card shows it with a Fix button that brings it to you.
+
+## Details that matter
+
+- **A clear `<title>`**: the card, the viewer, the Artifacts tab and boards show it.
+- **Mermaid** can't read CSS `color-mix()` colours in `themeVariables`. Resolve the colours first (the `diagram` template does it with a 1×1 `<canvas>`) and give the SVG explicit `width` and `height` from its `viewBox`.

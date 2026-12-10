@@ -101,6 +101,7 @@ export function PublishArtifactToolRenderer(props: ToolRendererProps) {
 export function ArtifactTemplateToolRenderer(props: ToolRendererProps) {
   const { toolResult, toolUse } = props;
   const { name, input } = toolUse;
+  // Calls made before v0.3.35 named the template `name` (Save, Delete) or `ids` (Get).
   const target =
     typeof input?.id === "string"
       ? input.id

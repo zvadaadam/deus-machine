@@ -5,8 +5,8 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/shared/lib/utils";
 import { useArtifactDetail, useArtifactVersionHtml } from "../api/artifacts.queries";
 import { downloadBakedArtifactHtml, useArtifactTheme } from "../lib/themeSnapshot";
+import { ArtifactErrorsButton } from "./ArtifactErrorsButton";
 import { ArtifactFrame } from "./ArtifactFrame";
-import { ArtifactSharePopover } from "./ArtifactSharePopover";
 import { ArtifactViewerModal } from "./ArtifactViewerModal";
 
 interface ArtifactEmbedCardProps {
@@ -26,12 +26,14 @@ const ASPECT_CLASS: Record<ArtifactEmbedAspect, string> = {
  * Conductor-style inline chat & board artifact embed card:
  * - Edge-to-edge non-scroll-trapping live preview on top
  * - Calm 32px footer bar below where clicking anywhere on the card opens the full modal
- * - Compact hover-accessible quick actions (Comment, Download, Share) floating above the hit target
+ * - Compact hover-accessible quick actions (Comment, Download) floating above the hit target
+ * - The page's errors, when it reports any, with Fix
  */
 export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEmbedCardProps) {
   const theme = useArtifactTheme();
   const [modalOpen, setModalOpen] = useState(false);
   const [openInCommentMode, setOpenInCommentMode] = useState(false);
+  const [pageErrors, setPageErrors] = useState<string[]>([]);
 
   const { data: detail, isError: detailError } = useArtifactDetail(artifactId);
   const effectiveVersion = version ?? detail?.latestVersion;
@@ -84,6 +86,7 @@ export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEm
               version={displayVersion}
               scaled
               interactive={false}
+              onPageErrors={setPageErrors}
               className="h-full w-full"
             />
           )}
@@ -103,6 +106,14 @@ export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEm
             {title}
           </button>
 
+          <ArtifactErrorsButton
+            errors={pageErrors}
+            workspaceId={detail?.workspaceId}
+            title={title}
+            directory={detail?.directory}
+            version={displayVersion}
+            className="relative z-10 shrink-0"
+          />
           <span className="bg-muted text-muted-foreground relative z-10 shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px]">
             v{displayVersion}
           </span>
@@ -145,14 +156,6 @@ export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEm
             >
               <Download className="h-3.5 w-3.5" />
             </Button>
-            <ArtifactSharePopover
-              artifactId={artifactId}
-              version={displayVersion}
-              title={title}
-              html={versionData?.html}
-              theme={theme}
-              compact
-            />
             <ChevronRight
               className="text-muted-foreground group-hover/artifact:text-foreground h-3.5 w-3.5 shrink-0 transition-colors"
               aria-hidden="true"

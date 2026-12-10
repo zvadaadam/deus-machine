@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  ARTIFACT_ERROR_EVENT,
   ARTIFACT_SANDBOX_POLICY,
   ARTIFACT_SNAPSHOT_ELEMENT_ID,
   artifactContentSecurityPolicy,
   artifactPermissionsPolicy,
   bakeStaticArtifactHtml,
+  buildPreparedArtifactHtml,
   compileArtifactSource,
   fallbackArtifactTheme,
   hasArtifactEmbeds,
@@ -54,6 +56,64 @@ describe("shared/artifacts", () => {
     expect(compiled.warnings.some((w) => w.includes("example.com/pic.png"))).toBe(true);
     expect(compiled.warnings.some((w) => w.includes("fetch"))).toBe(true);
     expect(compiled.warnings.some((w) => w.includes("--background"))).toBe(true);
+  });
+
+  it("warns about what the sandbox blocks: storage, dialogs and forms", () => {
+    const warningsFor = (body: string) =>
+      compileArtifactSource({ directory: "probe", html: `<!doctype html><title>t</title>${body}` })
+        .warnings;
+
+    expect(warningsFor("<script>localStorage.setItem('k', '1')</script>")).toEqual([
+      expect.stringContaining("browser storage"),
+    ]);
+    expect(warningsFor("<script>const c = document.cookie;</script>")).toEqual([
+      expect.stringContaining("browser storage"),
+    ]);
+    expect(warningsFor("<script>window.alert('saved')</script>")).toEqual([
+      expect.stringContaining("`alert`"),
+    ]);
+    expect(warningsFor("<script>if (confirm('Delete?')) remove();</script>")).toEqual([
+      expect.stringContaining("`alert`"),
+    ]);
+    expect(warningsFor("<form><input /><button>Go</button></form>")).toEqual([
+      expect.stringContaining("`<form>`"),
+    ]);
+    expect(warningsFor('<script>h(React.createElement("form", { onSubmit }))</script>')).toEqual([
+      expect.stringContaining("`<form>`"),
+    ]);
+
+    // A method of the page's own (`dialog.confirm(...)`) or a word in prose is not a call to warn about.
+    expect(warningsFor("<script>dialog.confirm(); const formatted = 1;</script>")).toEqual([]);
+    expect(warningsFor("<p>Keep state in memory, not localStorage or a form.</p>")).toEqual([]);
+  });
+
+  it("reports page errors from every prepared page, ahead of the page's own scripts", () => {
+    const html =
+      "<!doctype html><html><head><title>t</title></head><body><script>boom()</script></body></html>";
+    for (const forSrcDoc of [false, true]) {
+      for (const interactive of [false, true]) {
+        const prepared = buildPreparedArtifactHtml({
+          html,
+          title: "t",
+          theme: fallbackArtifactTheme("dark"),
+          interactive,
+          thumbnail: false,
+          disableScripts: false,
+          forSrcDoc,
+        });
+        const bridge = prepared.indexOf(ARTIFACT_ERROR_EVENT);
+        expect(bridge).toBeGreaterThan(-1);
+        expect(bridge).toBeLessThan(prepared.indexOf("boom()"));
+        // The web's srcdoc shell passes the inner page's reports up to the app.
+        if (forSrcDoc)
+          expect(prepared.lastIndexOf(ARTIFACT_ERROR_EVENT)).toBeGreaterThan(
+            prepared.indexOf("boom()")
+          );
+      }
+    }
+    expect(bakeStaticArtifactHtml({ html, theme: fallbackArtifactTheme("dark") })).not.toContain(
+      ARTIFACT_ERROR_EVENT
+    );
   });
 
   it("merges React 19 + deus SDK into an existing importmap without clobbering author mappings", () => {

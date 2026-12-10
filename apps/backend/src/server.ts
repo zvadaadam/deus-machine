@@ -1,5 +1,5 @@
 import { pruneBoardAttachments } from "./services/boards/attachments";
-import { pruneArtifactSnapshots, setArtifactShareLocalPort } from "./services/artifacts";
+import { pruneArtifactSnapshots } from "./services/artifacts";
 import { initDatabase, closeDatabase, DB_PATH } from "./lib/database";
 import * as Sentry from "@sentry/node";
 import { serve } from "@hono/node-server";
@@ -129,7 +129,6 @@ const allowAgentless = allowAgentlessForEnv();
 
 async function onListening(port: number): Promise<void> {
   actualServerPort = port;
-  setArtifactShareLocalPort(port);
   // Customize: app sign-ins return here, and agents reach apps through its app proxy.
   void startIntegrations(port);
 

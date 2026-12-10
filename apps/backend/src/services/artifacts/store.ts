@@ -9,7 +9,6 @@ import {
   type ArtifactCommentMark,
   type ArtifactDetail,
   type ArtifactEmbedAspect,
-  type ArtifactShareRecord,
   type ArtifactSummary,
   type ArtifactVersionHtml,
   type ArtifactVersionSummary,
@@ -20,47 +19,11 @@ import { NotFoundError, ValidationError } from "../../lib/errors";
 import { loadWorkspace } from "../../middleware/workspace-loader";
 import { invalidate } from "../query-engine";
 import { artifactsStorageDir } from "./paths";
-import { unpublishArtifactShare } from "./share";
 
 export { artifactsStorageDir };
 
 function snapshotFilePath(artifactId: string, version: number): string {
   return path.join(artifactsStorageDir(), `${artifactId}-v${version}.html`);
-}
-
-function parseVersionsJson(raw: string): number[] {
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((v): v is number => typeof v === "number" && Number.isInteger(v) && v > 0);
-  } catch {
-    return [];
-  }
-}
-
-function rowToShare(
-  row:
-    | {
-        artifact_id: string;
-        share_id: string;
-        share_url: string;
-        published_versions_json: string;
-        latest_published_version: number;
-        visibility: string;
-        updated_at_ms: number;
-      }
-    | undefined
-): ArtifactShareRecord | null {
-  if (!row) return null;
-  return {
-    artifactId: row.artifact_id,
-    shareId: row.share_id,
-    shareUrl: row.share_url,
-    visibility: "link",
-    publishedVersions: parseVersionsJson(row.published_versions_json),
-    latestPublishedVersion: row.latest_published_version,
-    updatedAtMs: row.updated_at_ms,
-  };
 }
 
 async function readOptionalTextFile(filePath: string): Promise<string | null> {
@@ -154,7 +117,6 @@ async function withPublishLock<T>(workspaceId: string, fn: () => Promise<T>): Pr
 export function publishWorkspaceArtifact(params: {
   workspaceId: string;
   directory: string;
-  title?: string;
   template?: string;
   templateVersion?: number;
 }): Promise<PublishArtifactResult> {
@@ -164,7 +126,6 @@ export function publishWorkspaceArtifact(params: {
 async function publishWorkspaceArtifactLocked(params: {
   workspaceId: string;
   directory: string;
-  title?: string;
   template?: string;
   templateVersion?: number;
 }): Promise<PublishArtifactResult> {
@@ -217,7 +178,6 @@ async function publishWorkspaceArtifactLocked(params: {
   const compiled = compileArtifactSource({
     directory,
     html,
-    titleOverride: params.title,
     dataJson,
     themeCss,
     tokensCss,
@@ -367,15 +327,12 @@ export function listWorkspaceArtifacts(workspaceId: string): ArtifactSummary[] {
         latest_version: number;
         embed_aspect: string;
         updated_at_ms: number;
-        share_url: string | null;
       }
     >(
-      `SELECT a.id, a.workspace_id, a.directory, a.title, a.latest_version, a.embed_aspect, a.updated_at_ms,
-              s.share_url
-       FROM artifacts a
-       LEFT JOIN artifact_shares s ON s.artifact_id = a.id
-       WHERE a.workspace_id = ?
-       ORDER BY a.updated_at_ms DESC`
+      `SELECT id, workspace_id, directory, title, latest_version, embed_aspect, updated_at_ms
+       FROM artifacts
+       WHERE workspace_id = ?
+       ORDER BY updated_at_ms DESC`
     )
     .all(workspaceId);
 
@@ -387,7 +344,6 @@ export function listWorkspaceArtifacts(workspaceId: string): ArtifactSummary[] {
     latestVersion: row.latest_version,
     embedAspect: row.embed_aspect as ArtifactEmbedAspect,
     publishedAtMs: row.updated_at_ms,
-    shareUrl: row.share_url,
   }));
 }
 
@@ -431,24 +387,6 @@ export function getArtifactDetail(artifactId: string): ArtifactDetail | null {
     )
     .all(artifactId);
 
-  const shareRow = db
-    .prepare<
-      [string],
-      {
-        artifact_id: string;
-        share_id: string;
-        share_url: string;
-        published_versions_json: string;
-        latest_published_version: number;
-        visibility: string;
-        updated_at_ms: number;
-      }
-    >(
-      `SELECT artifact_id, share_id, share_url, published_versions_json, latest_published_version, visibility, updated_at_ms
-       FROM artifact_shares WHERE artifact_id = ?`
-    )
-    .get(artifactId);
-
   const versions: ArtifactVersionSummary[] = versionRows.map((v) => ({
     version: v.version,
     title: v.title,
@@ -467,7 +405,6 @@ export function getArtifactDetail(artifactId: string): ArtifactDetail | null {
     latestVersion: row.latest_version,
     embedAspect: row.embed_aspect as ArtifactEmbedAspect,
     versions,
-    share: rowToShare(shareRow),
   };
 }
 
@@ -701,10 +638,6 @@ export async function deleteWorkspaceArtifact(artifactId: string): Promise<{ del
 
   if (!row) return { deleted: false };
 
-  // Revoke any remote/local static share before cascading the DB row away so a
-  // failed revocation stops deletion and keeps the share retryable.
-  await unpublishArtifactShare(artifactId);
-
   const versions = db
     .prepare<
       [string],
@@ -734,7 +667,7 @@ export async function deleteWorkspaceArtifact(artifactId: string): Promise<{ del
     // Workspace may already be archived/removed — archival DB cleanup already succeeded.
   }
 
-  invalidate(["artifacts", "artifactDetail", "artifactComments", "artifactShare"], {
+  invalidate(["artifacts", "artifactDetail", "artifactComments"], {
     workspaceIds: [row.workspace_id],
     artifactIds: [artifactId],
   });
@@ -762,26 +695,6 @@ export function pruneArtifactSnapshots(): void {
       if (!match) continue;
       if (!exists.get(match[1], Number(match[2]))) {
         await rm(path.join(dir, entry.name), { force: true });
-      }
-    }
-
-    // Also reclaim local static share files whose share row was deleted.
-    const sharesDir = path.join(dir, "shares");
-    const shareEntries = await readdir(sharesDir, { withFileTypes: true }).catch(
-      (err: NodeJS.ErrnoException) => {
-        if (err.code === "ENOENT") return [];
-        throw err;
-      }
-    );
-    if (shareEntries.length > 0) {
-      const shareExists = getDatabase().prepare("SELECT 1 FROM artifact_shares WHERE share_id = ?");
-      for (const entry of shareEntries) {
-        if (!entry.isFile()) continue;
-        const match = /^([a-z0-9_-]{4,64})-v(\d+)\.html$/i.exec(entry.name);
-        if (!match) continue;
-        if (!shareExists.get(match[1])) {
-          await rm(path.join(sharesDir, entry.name), { force: true });
-        }
       }
     }
   })().catch((err) => console.warn("[Artifacts] Could not prune snapshots", err));

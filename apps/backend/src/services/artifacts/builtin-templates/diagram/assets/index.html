@@ -236,8 +236,8 @@ flowchart LR
   client[Web / Desktop UI] -->|WS q:mutate| api[Backend API]
   api -->|compile + lint| store[(SQLite + Blobs)]
   api -->|broadcast| sub[Live Subscribers]
-  api -.->|optional publish| edge[Static Share Worker]
-  class store,edge new
+  api -.->|download| file[Standalone HTML]
+  class store,file new
 </pre
         >
       </div>
@@ -257,8 +257,7 @@ flowchart LR
             versions.
           </li>
           <li>
-            External sharing uploads the exact static HTML bundle to an isolated origin with zero
-            app access.
+            Pages run sandboxed with no origin of their own, no app access and no network calls.
           </li>
         </ol>
       </div>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Globe, Layers, Loader2, Sparkles, Trash2 } from "lucide-react";
+import { Layers, Loader2, Sparkles, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import type { ArtifactSummary } from "@shared/artifacts";
 import { getErrorMessage } from "@shared/lib/errors";
@@ -106,11 +106,6 @@ function ArtifactGridCard({
           </div>
         </button>
         <div className="relative z-10 flex shrink-0 items-center gap-1">
-          {artifact.shareUrl && (
-            <span className="text-primary flex items-center" title={`Shared: ${artifact.shareUrl}`}>
-              <Globe className="h-3.5 w-3.5" />
-            </span>
-          )}
           <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 font-mono text-[10px]">
             v{artifact.latestVersion}
           </span>

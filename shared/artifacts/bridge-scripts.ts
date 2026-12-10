@@ -4,6 +4,11 @@ export const ARTIFACT_KEY_EVENT = "deus:artifact-key";
 export const ARTIFACT_THEME_EVENT = "deus:artifact-theme";
 export const ARTIFACT_ANNOTATION_REQUEST = "deus:artifact-annotation-request";
 export const ARTIFACT_ANNOTATION_REPLY = "deus:artifact-annotation";
+export const ARTIFACT_ERROR_EVENT = "deus:artifact-error";
+
+/** A page reports at most this many distinct errors, each at most this long. */
+export const MAX_ARTIFACT_PAGE_ERRORS = 20;
+export const MAX_ARTIFACT_PAGE_ERROR_CHARS = 500;
 
 const MAX_SNAPSHOT_ELEMENTS = 20_000;
 const MAX_DESCRIBE_ELEMENTS = 1_000;
@@ -13,6 +18,47 @@ const MAX_LABEL_CHARS = 200;
 const MAX_OUTER_HTML_CHARS = 400;
 const RESOLVE_DEADLINE_MS = 1_500;
 const RESOLVE_RETRY_MS = 100;
+
+/**
+ * Reports the page's failures to Deus, one line each: uncaught errors, rejected
+ * promises nobody handled, a script or stylesheet that didn't load (a failed
+ * module import included), and what the sandbox's CSP blocked. A `<script>` or
+ * `<link>` stylesheet the CSP blocks is reported once, by its error event, as
+ * failing to load. The CSP's event reaches the document, never the element, so
+ * a stylesheet's link is found by its URL; an `@import` in a `<style>` has no
+ * link, so its block is reported. First in `<head>`, so it hears the page's own
+ * scripts fail.
+ */
+const ERROR_BRIDGE_SCRIPT = `<script>(function(){
+var seen={},count=0;
+function report(m){
+  m=String(m).slice(0,${MAX_ARTIFACT_PAGE_ERROR_CHARS});
+  if(seen[m]||count>=${MAX_ARTIFACT_PAGE_ERRORS})return;
+  seen[m]=1;count++;
+  parent.postMessage({type:${JSON.stringify(ARTIFACT_ERROR_EVENT)},message:m},"*");
+}
+addEventListener("error",function(e){
+  var t=e.target;
+  if(t&&t!==window){
+    var url=t.tagName==="SCRIPT"?t.src:t.tagName==="LINK"&&/stylesheet/i.test(t.rel)?t.href:null;
+    if(url!==null)report(url?"Couldn't load "+url:"A script couldn't load one of its imports.");
+    return;
+  }
+  report((e.message||"Script error")+(/^https?:/.test(e.filename||"")?" ("+e.filename+")":""));
+},true);
+addEventListener("unhandledrejection",function(e){
+  var r=e.reason;
+  report("Uncaught (in promise) "+(r&&r.message?(r.name?r.name+": ":"")+r.message:String(r)));
+});
+document.addEventListener("securitypolicyviolation",function(e){
+  var d=e.effectiveDirective,u=e.blockedURI;
+  if(/^script-src/.test(d))return;
+  if(/^style-src/.test(d)&&[].some.call(document.getElementsByTagName("link"),function(l){
+    return /stylesheet/i.test(l.rel)&&l.href.split("#")[0]===u;
+  }))return;
+  report("Blocked by the sandbox ("+d+"): "+(u||"inline"));
+});
+})();</script>`;
 
 /**
  * Forwards keydown events (Escape, `c`, Cmd+Shift+C, etc.) out of the sandboxed
@@ -64,7 +110,7 @@ addEventListener("message",function(e){
 /**
  * Conductor-inspired DOM geometry, stacking-context paint order, clip-rect, and
  * live position observer injected only into interactive in-app previews (never
- * included in Download `.html` or External Share!).
+ * included in a downloaded `.html`).
  */
 const ANNOTATION_INSPECTOR_SCRIPT = `<script>(function(){
 var host=parent,ids=new WeakMap(),elements=new Map(),nextId=1,observed=new Map(),watcher=null,frame=0;
@@ -241,8 +287,8 @@ addEventListener("message",function(e){
 })();</script>`;
 
 /**
- * Adds in-app bridges (live theme updates, keyboard forwarding, DOM annotation inspector)
- * to an interactive artifact document. Never added to downloaded or externally shared HTML.
+ * Adds in-app bridges (error reports, live theme updates, keyboard forwarding, DOM
+ * annotation inspector) to an artifact document. Never added to downloaded HTML.
  */
 export function withArtifactPreviewBridges(
   html: string,
@@ -250,10 +296,14 @@ export function withArtifactPreviewBridges(
 ): string {
   const interactive = options?.interactive !== false;
   if (!interactive) {
-    return insertAtHeadStart({ html, snippet: LIVE_THEME_BRIDGE_SCRIPT });
+    return insertAtHeadStart({ html, snippet: ERROR_BRIDGE_SCRIPT + LIVE_THEME_BRIDGE_SCRIPT });
   }
   return insertAtHeadStart({
     html,
-    snippet: ANNOTATION_INSPECTOR_SCRIPT + KEYBOARD_BRIDGE_SCRIPT + LIVE_THEME_BRIDGE_SCRIPT,
+    snippet:
+      ERROR_BRIDGE_SCRIPT +
+      ANNOTATION_INSPECTOR_SCRIPT +
+      KEYBOARD_BRIDGE_SCRIPT +
+      LIVE_THEME_BRIDGE_SCRIPT,
   });
 }
