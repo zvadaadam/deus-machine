@@ -483,7 +483,7 @@ A publish whose page changed is a new version, kept as a snapshot beside the dat
 Agents read the guide `builtin-templates/artifacts-skill/SKILL.md`, which each turn writes beside the database and names in the prompt with the template list.
 After changing the guide or a template, `bun run sync:artifact-templates` regenerates `manifest.generated.ts`.
 The page runs with `sandbox="allow-scripts"` and the CSP in `shared/artifacts/sandbox-policy.ts`: on the desktop through `deus-artifact://` (`apps/desktop/main/artifact-protocol.ts`), on the web inside a second srcdoc shell.
-With no origin of its own, its storage, cookies, forms, dialogs and clipboard fail, and `PublishArtifact` warns about them (`shared/artifacts/compile.ts`).
+With no origin of its own, its storage, cookies, forms, dialogs and clipboard fail. `PublishArtifact` warns about all but the clipboard (`shared/artifacts/compile.ts`).
 The page reports its errors to its card (`shared/artifacts/bridge-scripts.ts`). Fix adds them to the draft of the workspace's open chat, where comments go too.
 Nothing shares an artifact: it leaves Deus only as a downloaded file.
 

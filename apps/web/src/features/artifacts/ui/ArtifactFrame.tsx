@@ -258,12 +258,12 @@ export function ArtifactFrame({
     onPageErrorsRef.current = onPageErrors;
   }, [onPageErrors]);
 
-  // Each document (a new key remounts the iframe) starts with no errors.
+  // The errors are the shown document's (a new key remounts the iframe): they
+  // go with it, on a new key, a pending one or the frame unmounting.
   const renderKey = target.kind === "pending" ? null : target.renderKey;
   useEffect(() => {
     if (renderKey === null) return;
     const errors: string[] = [];
-    onPageErrorsRef.current?.([]);
     const handleMessage = (event: MessageEvent) => {
       if (event.source !== frameRef.current?.contentWindow) return;
       const data = event.data as Record<string, unknown> | null;
@@ -274,7 +274,10 @@ export function ArtifactFrame({
       onPageErrorsRef.current?.([...errors]);
     };
     window.addEventListener("message", handleMessage);
-    return () => window.removeEventListener("message", handleMessage);
+    return () => {
+      window.removeEventListener("message", handleMessage);
+      if (errors.length > 0) onPageErrorsRef.current?.([]);
+    };
   }, [renderKey]);
 
   const syncTheme = useCallback(() => {

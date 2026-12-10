@@ -96,7 +96,7 @@ sequenceDiagram
   participant Backend
   participant Renderer
   participant Main as Electron Main
-  Agent->>Backend: publish_artifact(dir)
+  Agent->>Backend: PublishArtifact(directory)
   Backend-->>Agent: { id, version, embed, warnings }
   Renderer->>Main: artifact_set_page(pageId, html)
   Renderer->>Main: iframe src="deus-artifact://pageId/1"
