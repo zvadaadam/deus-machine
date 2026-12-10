@@ -68,7 +68,7 @@
     "test:relay:watch": "cd apps/cloud-relay && bun run test:watch",
     "typecheck:relay": "cd apps/cloud-relay && bun run typecheck",
     "test:preview-relay": "cd apps/preview-relay && bun run test",
-    "test:preview-relay:workerd": "bunx tsx --tsconfig apps/backend/tsconfig.json apps/preview-relay/test/workerd-preview-stress.manual.mjs",
+    "test:preview-relay:workerd": "bun run preview:cli matrix",
     "preview:cli": "bunx tsx --tsconfig apps/backend/tsconfig.json scripts/preview-cli.ts",
     "typecheck:preview-relay": "cd apps/preview-relay && bun run typecheck",
     "typecheck:all": "bun run typecheck && bun run typecheck:backend && bun run typecheck:agent-server && bun run typecheck:relay && bun run typecheck:preview-relay",

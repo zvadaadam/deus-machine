@@ -18,6 +18,18 @@ const webProtocolRestrictedPaths = [
   },
 ];
 
+const webCrossAppRestrictedPatterns = [
+  {
+    group: [
+      "**/apps/backend/**",
+      "**/apps/desktop/**",
+      "**/apps/cloud-relay/**",
+      "**/apps/preview-relay/**",
+    ],
+    message: "Renderer code cannot import server, desktop, or worker internals; use shared/.",
+  },
+];
+
 const tsFiles = [
   "apps/**/*.{ts,tsx}",
   "packages/**/*.{ts,tsx}",
@@ -95,6 +107,7 @@ export default tseslint.config(
         "error",
         {
           paths: webProtocolRestrictedPaths,
+          patterns: webCrossAppRestrictedPatterns,
         },
       ],
     },
@@ -113,6 +126,7 @@ export default tseslint.config(
         {
           paths: webProtocolRestrictedPaths,
           patterns: [
+            ...webCrossAppRestrictedPatterns,
             {
               group: ["@/app", "@/app/*", "@/app/**"],
               message:
@@ -131,6 +145,7 @@ export default tseslint.config(
         {
           paths: webProtocolRestrictedPaths,
           patterns: [
+            ...webCrossAppRestrictedPatterns,
             {
               group: ["@/app", "@/app/*", "@/app/**"],
               message: "Platform layer must not import from @/app.",
@@ -166,6 +181,45 @@ export default tseslint.config(
                 "@tanstack/react-query/*",
               ],
               message: "Keep this package framework-independent; /query uses @tanstack/query-core.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["apps/backend/src/**/*.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: [
+                "**/apps/web/**",
+                "**/apps/desktop/**",
+                "**/apps/cloud-relay/**",
+                "**/apps/preview-relay/**",
+              ],
+              message:
+                "Backend source cannot import frontend, desktop, or Cloudflare Worker internals; share contracts via shared/.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["apps/cloud-relay/src/**/*.ts", "apps/preview-relay/src/**/*.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["**/apps/backend/**", "**/apps/web/**", "**/apps/desktop/**"],
+              message:
+                "Cloudflare Workers must stay isolated from Node backend, web, and desktop code; share contracts via shared/.",
             },
           ],
         },

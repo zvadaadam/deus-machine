@@ -6,10 +6,12 @@ export {
   setLocalPreviewChangeListener,
   setPreviewBlockedBackendPort,
   _dropPreviewTunnelForTest,
+  _inspectPreviewTunnelForTest,
   _setPreviewTunnelTransportForTest,
   type OpenLocalPreviewOptions,
   type PreviewGrantInfo,
   type PreviewTunnelConfig,
+  type PreviewTunnelPhaseKind,
 } from "./tunnel";
 export {
   DEUS_FRAME_ANCESTORS,

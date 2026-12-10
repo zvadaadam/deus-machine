@@ -62,9 +62,14 @@
     "packages/runtime-client": {
       "entry": ["test/**/*.ts"],
       "project": ["src/**/*.ts", "test/**/*.ts"]
+    },
+    "apps/preview-relay": {
+      "entry": ["test/**/*.ts"],
+      "project": ["src/**/*.ts", "test/**/*.ts"],
+      "ignoreDependencies": ["cloudflare"]
     }
   },
-  "ignore": ["apps/cloud-relay/**", "apps/preview-relay/**", "apps/landing/**"],
+  "ignore": ["apps/cloud-relay/**", "apps/landing/**"],
   "ignoreDependencies": [
     "yallist",
     "esbuild",

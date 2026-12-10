@@ -619,6 +619,11 @@ async function runMatrix(): Promise<void> {
             res.end();
             return;
           }
+          if (req.url?.startsWith("/mod/")) {
+            res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+            res.end(`export const id = ${JSON.stringify(req.url.slice(5))};`);
+            return;
+          }
           res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
           res.end(`<!doctype html><html><body><ul id="events"></ul></body></html>`);
         })
@@ -689,10 +694,24 @@ async function runMatrix(): Promise<void> {
       assert.equal((await page.request.get(`${grant.url}/304`)).status(), 304);
       assert.equal((await page.request.head(`${grant.url}/`)).status(), 200);
 
+      // 150 concurrent ESM burst (exceeds 64-stream ceiling to exercise queueing + flow control)
+      const burstStart = performance.now();
+      const burstResults = await Promise.all(
+        Array.from({ length: 150 }, async (_, i) => {
+          const res = await page.request.get(`${grant.url}/mod/file-${i}.js`);
+          assert.equal(res.status(), 200);
+          const body = await res.text();
+          assert.ok(body.includes(`"file-${i}.js"`));
+          return body.length;
+        })
+      );
+      assert.equal(burstResults.length, 150);
+      const burstMs = Math.round(performance.now() - burstStart);
+
       await context.close();
       closeLocalPreview(streamPort);
       console.log(
-        "  PASS App 3: Chromium EventSource SSE + abort, 3 MiB upload/download SHA-256, raw gzip, 204/304/HEAD"
+        `  PASS App 3: Chromium EventSource SSE + abort, 3 MiB upload/download SHA-256, raw gzip, 204/304/HEAD, 150-ESM burst (${burstMs}ms)`
       );
     }
 

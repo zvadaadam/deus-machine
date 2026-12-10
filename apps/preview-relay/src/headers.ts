@@ -76,8 +76,9 @@ export function buildResponseHeaders(tuples: HeaderTuple[]): Headers {
       // Ignore invalid header syntax from eccentric local dev servers.
     }
   }
+  // Always enforce preview isolation & non-indexing headers regardless of local server defaults.
   for (const [k, v] of Object.entries(PREVIEW_SECURITY_HEADERS)) {
-    if (!headers.has(k)) headers.set(k, v);
+    headers.set(k, v);
   }
   const existingPolicy = (headers.get("referrer-policy") ?? "").trim().toLowerCase();
   if (!SAFE_REFERRER_POLICIES.has(existingPolicy)) {

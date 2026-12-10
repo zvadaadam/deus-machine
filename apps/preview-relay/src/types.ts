@@ -7,12 +7,13 @@ export type Bindings = {
   RELAY_TICKET_JWKS: string;
 };
 
+export type HostConnectionState = "registering" | "ready" | "retired";
+
 export interface HostConnection {
   ws: WebSocket;
   accountId: string;
   serverName: string | null;
-  registered: boolean;
-  retired: boolean;
+  state: HostConnectionState;
   grants: Map<number, string>;
 }
 

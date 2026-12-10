@@ -1,11 +1,16 @@
 // backend/src/services/preview/tunnel.ts
 // On-demand outbound preview tunnel from this Mac to apps/preview-relay (PreviewDO).
 //
+// Modeled as an explicit discriminated-union state machine (`TunnelPhase`) so
+// mutually exclusive socket/timer/proxy resources can never drift or leak across
+// reconnects, cancellations, or account switches.
+//
 // Idle Macs hold ZERO preview sockets: the tunnel opens only when a user opens
 // a localhost preview (via openLocalPreview), syncs stable per-port capability grants live,
 // skips idle eviction while HTTP/SSE or HMR WebSocket streams are active, and tears down
 // cleanly when closed, when remote access turns off, or when the account changes.
 
+import { match } from "ts-pattern";
 import { WebSocket } from "ws";
 import {
   buildPreviewOrigin,
@@ -62,6 +67,40 @@ export interface PreviewTunnelConfig {
   relayPort: number | null;
 }
 
+/**
+ * Mutually exclusive tunnel connection phases. Every socket, proxy, abort controller,
+ * and timer lives strictly on the phase that owns it and is cleaned up exhaustively
+ * by `exitPhase` whenever leaving that phase.
+ */
+type TunnelPhase =
+  | { kind: "off"; reconnectTimer: ReturnType<typeof setTimeout> | null }
+  | { kind: "acquiring_ticket"; accountId: string; controller: AbortController }
+  | {
+      kind: "registering";
+      machineId: string;
+      accountId: string;
+      ws: WebSocket;
+      httpProxy: PreviewHttpProxy;
+      connectTimer: ReturnType<typeof setTimeout>;
+    }
+  | {
+      kind: "ready";
+      machineId: string;
+      accountId: string;
+      ws: WebSocket;
+      httpProxy: PreviewHttpProxy;
+      pingInterval: ReturnType<typeof setInterval>;
+      pongTimer: ReturnType<typeof setTimeout> | null;
+    };
+
+export type PreviewTunnelPhaseKind = TunnelPhase["kind"];
+
+interface ReadyWaiter {
+  promise: Promise<string>;
+  resolve: (machineId: string) => void;
+  reject: (err: Error) => void;
+}
+
 function defaultConfig(): PreviewTunnelConfig {
   const relayWsUrl = DEFAULT_PREVIEW_RELAY_URL.replace(/\/+$/, "");
   const hostSuffix = process.env.DEUS_PREVIEW_HOST_SUFFIX || DEFAULT_PREVIEW_HOST_SUFFIX;
@@ -93,23 +132,15 @@ const defaultTransport: PreviewTransport = {
 let transport: PreviewTransport = defaultTransport;
 let backendOwnPort: number | null = null;
 
-// ---- Runtime state ----
+// ---- State machine & owned runtime state ----
 
 const grants = new Map<number, ActiveGrant>();
-let tunnelWs: WebSocket | null = null;
-let httpProxy: PreviewHttpProxy | null = null;
+let phase: TunnelPhase = { kind: "off", reconnectTimer: null };
+/** Preserved across transient control-tunnel reconnects while grants stay open. */
+let sessionIdentity: { machineId: string; accountId: string } | null = null;
+/** Survives transient control-tunnel blips so live Vite/Next HMR sockets stay up. */
 let wsSplicer: PreviewWsSplicer | null = null;
-let registered = false;
-let activeMachineId: string | null = null;
-let activeAccountId: string | null = null;
-let dialController: AbortController | null = null;
-let readyPromise: Promise<string> | null = null;
-let resolveReady: ((machineId: string) => void) | null = null;
-let rejectReady: ((err: Error) => void) | null = null;
-let connectTimer: ReturnType<typeof setTimeout> | null = null;
-let pingInterval: ReturnType<typeof setInterval> | null = null;
-let pongTimer: ReturnType<typeof setTimeout> | null = null;
-let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let readyWaiter: ReadyWaiter | null = null;
 let idleSweepTimer: ReturnType<typeof setInterval> | null = null;
 let reconnectAttempt = 0;
 let nextGrantSeq = 1;
@@ -118,6 +149,23 @@ const pendingGrantAcks = new Map<
   { resolve: () => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
 >();
 let onPreviewsChanged: (() => void) | null = null;
+
+function activeHttpProxy(): PreviewHttpProxy | null {
+  return phase.kind === "registering" || phase.kind === "ready" ? phase.httpProxy : null;
+}
+
+function activeSocket(): WebSocket | null {
+  return phase.kind === "registering" || phase.kind === "ready" ? phase.ws : null;
+}
+
+function isPhaseSocket(ws: WebSocket): boolean {
+  return (phase.kind === "registering" || phase.kind === "ready") && phase.ws === ws;
+}
+
+function currentAccountId(): string | null {
+  if (phase.kind !== "off") return phase.accountId;
+  return sessionIdentity?.accountId ?? null;
+}
 
 function notifyPreviewsChanged(): void {
   try {
@@ -141,9 +189,10 @@ function rejectPendingGrantAcks(err: Error): void {
 }
 
 function syncGrantsAndWait(): Promise<void> {
-  if (!registered || !tunnelWs || tunnelWs.readyState !== WebSocket.OPEN) {
+  if (phase.kind !== "ready" || phase.ws.readyState !== WebSocket.OPEN) {
     return Promise.reject(new AppError(503, "Preview relay connection closed."));
   }
+  const ws = phase.ws;
   const seq = nextGrantSeq++;
   return new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -151,7 +200,7 @@ function syncGrantsAndWait(): Promise<void> {
       reject(new AppError(504, "Preview relay timed out confirming grant update."));
     }, GRANT_ACK_TIMEOUT_MS);
     pendingGrantAcks.set(seq, { resolve, reject, timer });
-    sendJson({ type: "preview_grants", grants: currentGrantsList(), seq });
+    sendJson({ type: "preview_grants", grants: currentGrantsList(), seq }, ws);
   });
 }
 
@@ -159,10 +208,15 @@ function logPreview(
   event: string,
   extra?: { port?: number; reason?: string; code?: number; attempt?: number; delayMs?: number }
 ): void {
+  const state = match(phase)
+    .with({ kind: "ready" }, () => "connected" as const)
+    .with({ kind: "off" }, () => "off" as const)
+    .with({ kind: "acquiring_ticket" }, { kind: "registering" }, () => "connecting" as const)
+    .exhaustive();
   recordRelayEvent({
     event,
-    state: registered ? "connected" : tunnelWs || dialController ? "connecting" : "off",
-    machineId: activeMachineId,
+    state,
+    machineId: sessionIdentity?.machineId ?? null,
     ...extra,
   });
 }
@@ -200,7 +254,7 @@ function buildUrl(port: number, key: string, machineId: string): string {
   });
 }
 
-function sendJson(frame: PreviewHostFrame, ws = tunnelWs): void {
+function sendJson(frame: PreviewHostFrame, ws = activeSocket()): void {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   try {
     ws.send(JSON.stringify(frame));
@@ -221,82 +275,6 @@ function sendBinary(chunk: Uint8Array, ws: WebSocket): Promise<void> {
   });
 }
 
-function clearTimers(): void {
-  if (connectTimer) {
-    clearTimeout(connectTimer);
-    connectTimer = null;
-  }
-  if (pingInterval) {
-    clearInterval(pingInterval);
-    pingInterval = null;
-  }
-  if (pongTimer) {
-    clearTimeout(pongTimer);
-    pongTimer = null;
-  }
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-  }
-}
-
-function hasActiveTraffic(port: number): boolean {
-  return Boolean(httpProxy?.hasActivePort(port) || wsSplicer?.hasActivePort(port));
-}
-
-function ensureIdleSweep(): void {
-  if (idleSweepTimer) return;
-  idleSweepTimer = setInterval(() => {
-    const now = Date.now();
-    let changed = false;
-    for (const [port, grant] of grants) {
-      if (hasActiveTraffic(port)) {
-        grant.lastUsedAt = now;
-        continue;
-      }
-      if (now - grant.lastUsedAt >= GRANT_IDLE_TTL_MS) {
-        grants.delete(port);
-        httpProxy?.revokePort(port);
-        wsSplicer?.revokePort(port);
-        logPreview("preview.idle_expired", { port });
-        changed = true;
-      }
-    }
-    if (changed) {
-      if (grants.size === 0) {
-        teardownTunnel(false);
-      } else if (registered) {
-        sendJson({ type: "preview_grants", grants: currentGrantsList() });
-      }
-      notifyPreviewsChanged();
-    }
-  }, IDLE_SWEEP_MS);
-  idleSweepTimer.unref();
-}
-
-function stopIdleSweep(): void {
-  if (idleSweepTimer) {
-    clearInterval(idleSweepTimer);
-    idleSweepTimer = null;
-  }
-}
-
-function settleReadyError(err: Error): void {
-  const reject = rejectReady;
-  resolveReady = null;
-  rejectReady = null;
-  readyPromise = null;
-  reject?.(err);
-}
-
-function settleReadyOk(machineId: string): void {
-  const resolve = resolveReady;
-  resolveReady = null;
-  rejectReady = null;
-  readyPromise = null;
-  resolve?.(machineId);
-}
-
 /**
  * Safely close a retired WebSocket, ALWAYS keeping a no-op error listener attached so
  * closing a still-CONNECTING socket in `ws` never emits an uncaught error on the next tick.
@@ -315,27 +293,103 @@ function closeSocketSafely(ws: WebSocket, reason: string): void {
   }
 }
 
+/**
+ * Exhaustively release every resource owned by `current` before moving to a new phase.
+ * Pass `closeReason = null` only when the socket has already emitted `"close"`.
+ */
+function exitPhase(current: TunnelPhase, closeReason: string | null): boolean {
+  return match(current)
+    .with({ kind: "off" }, (s) => {
+      if (s.reconnectTimer) clearTimeout(s.reconnectTimer);
+      return false;
+    })
+    .with({ kind: "acquiring_ticket" }, (s) => {
+      s.controller.abort();
+      return false;
+    })
+    .with({ kind: "registering" }, (s) => {
+      clearTimeout(s.connectTimer);
+      s.httpProxy.dispose();
+      if (closeReason !== null) closeSocketSafely(s.ws, closeReason);
+      return true;
+    })
+    .with({ kind: "ready" }, (s) => {
+      clearInterval(s.pingInterval);
+      if (s.pongTimer) clearTimeout(s.pongTimer);
+      s.httpProxy.dispose();
+      if (closeReason !== null) closeSocketSafely(s.ws, closeReason);
+      return true;
+    })
+    .exhaustive();
+}
+
+function hasActiveTraffic(port: number): boolean {
+  return Boolean(activeHttpProxy()?.hasActivePort(port) || wsSplicer?.hasActivePort(port));
+}
+
+function ensureIdleSweep(): void {
+  if (idleSweepTimer) return;
+  idleSweepTimer = setInterval(() => {
+    const now = Date.now();
+    let changed = false;
+    for (const [port, grant] of grants) {
+      if (hasActiveTraffic(port)) {
+        grant.lastUsedAt = now;
+        continue;
+      }
+      if (now - grant.lastUsedAt >= GRANT_IDLE_TTL_MS) {
+        grants.delete(port);
+        activeHttpProxy()?.revokePort(port);
+        wsSplicer?.revokePort(port);
+        logPreview("preview.idle_expired", { port });
+        changed = true;
+      }
+    }
+    if (changed) {
+      if (grants.size === 0) {
+        teardownTunnel(false);
+      } else if (phase.kind === "ready") {
+        sendJson({ type: "preview_grants", grants: currentGrantsList() }, phase.ws);
+      }
+      notifyPreviewsChanged();
+    }
+  }, IDLE_SWEEP_MS);
+  idleSweepTimer.unref();
+}
+
+function stopIdleSweep(): void {
+  if (idleSweepTimer) {
+    clearInterval(idleSweepTimer);
+    idleSweepTimer = null;
+  }
+}
+
+function settleReadyError(err: Error): void {
+  const waiter = readyWaiter;
+  readyWaiter = null;
+  waiter?.reject(err);
+}
+
+function settleReadyOk(machineId: string): void {
+  const waiter = readyWaiter;
+  readyWaiter = null;
+  waiter?.resolve(machineId);
+}
+
 function teardownTunnel(clearGrants: boolean): void {
-  dialController?.abort();
-  dialController = null;
-  clearTimers();
-  registered = false;
-  httpProxy?.dispose();
-  httpProxy = null;
+  const hadSocket = exitPhase(phase, "Preview stopped");
+  phase = { kind: "off", reconnectTimer: null };
   wsSplicer?.dispose();
   wsSplicer = null;
   rejectPendingGrantAcks(new Error("Preview tunnel closed"));
-  const ws = tunnelWs;
-  tunnelWs = null;
-  if (ws) {
-    closeSocketSafely(ws, "Preview stopped");
+  if (hadSocket) {
     logPreview("preview.tunnel.closed", { reason: clearGrants ? "cleared" : "idle" });
   }
   const hadGrants = grants.size > 0;
   if (clearGrants) {
     grants.clear();
-    activeMachineId = null;
-    activeAccountId = null;
+    sessionIdentity = null;
+    reconnectAttempt = 0;
   }
   if (grants.size === 0) {
     stopIdleSweep();
@@ -347,26 +401,65 @@ function teardownTunnel(clearGrants: boolean): void {
 }
 
 function scheduleReconnect(): void {
-  if (reconnectTimer || grants.size === 0) return;
+  if (phase.kind !== "off" || phase.reconnectTimer || grants.size === 0) return;
   if (!transport.getRemoteAccessEnabled()) return;
   const base = Math.min(BASE_RECONNECT_MS * 2 ** reconnectAttempt, MAX_RECONNECT_MS);
   const delay = Math.min(MAX_RECONNECT_MS, Math.round(base * (0.8 + Math.random() * 0.4)));
   reconnectAttempt += 1;
   logPreview("preview.tunnel.reconnect_scheduled", { attempt: reconnectAttempt, delayMs: delay });
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
-    if (grants.size > 0) void openTunnel();
-  }, delay);
+  phase = {
+    kind: "off",
+    reconnectTimer: setTimeout(() => {
+      if (phase.kind === "off") phase = { kind: "off", reconnectTimer: null };
+      if (grants.size > 0) void openTunnel();
+    }, delay),
+  };
+}
+
+function promoteToReady(ws: WebSocket): void {
+  if (phase.kind !== "registering" || phase.ws !== ws) return;
+  clearTimeout(phase.connectTimer);
+  const { machineId, accountId, httpProxy } = phase;
+  const pingInterval = setInterval(() => {
+    if (phase.kind !== "ready" || phase.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+    if (phase.pongTimer) return;
+    sendJson({ type: "preview_ping" }, ws);
+    const pongTimer = setTimeout(() => {
+      if (phase.kind === "ready" && phase.ws === ws) {
+        phase.pongTimer = null;
+        logPreview("preview.tunnel.ping_timeout");
+        ws.terminate();
+      }
+    }, PONG_TIMEOUT_MS);
+    phase.pongTimer = pongTimer;
+  }, PING_INTERVAL_MS);
+  pingInterval.unref();
+
+  phase = {
+    kind: "ready",
+    machineId,
+    accountId,
+    ws,
+    httpProxy,
+    pingInterval,
+    pongTimer: null,
+  };
+  reconnectAttempt = 0;
+  logPreview("preview.tunnel.registered");
+  settleReadyOk(machineId);
 }
 
 async function openTunnel(): Promise<void> {
-  if (
-    tunnelWs &&
-    (tunnelWs.readyState === WebSocket.OPEN || tunnelWs.readyState === WebSocket.CONNECTING)
-  ) {
-    return;
-  }
-  if (dialController) return;
+  const alreadyOpeningOrOpen = match(phase)
+    .with({ kind: "acquiring_ticket" }, () => true)
+    .with(
+      { kind: "registering" },
+      (s) => s.ws.readyState === WebSocket.OPEN || s.ws.readyState === WebSocket.CONNECTING
+    )
+    .with({ kind: "ready" }, (s) => s.ws.readyState === WebSocket.OPEN)
+    .with({ kind: "off" }, () => false)
+    .exhaustive();
+  if (alreadyOpeningOrOpen) return;
 
   const session = transport.currentAccountSession();
   if (!session) {
@@ -392,8 +485,11 @@ async function openTunnel(): Promise<void> {
     return;
   }
 
+  // Clean up any stale reconnect timer or CLOSING socket before dialing.
+  exitPhase(phase, "Reconnecting preview tunnel");
   const controller = new AbortController();
-  dialController = controller;
+  phase = { kind: "acquiring_ticket", accountId: session.accountId, controller };
+
   const rawServerName = transport.getServerName();
   const boundedServerName =
     rawServerName.trim().slice(0, MAX_PREVIEW_SERVER_NAME_CHARS) || undefined;
@@ -407,7 +503,9 @@ async function openTunnel(): Promise<void> {
       controller.signal
     ));
   } catch (err) {
-    if (dialController === controller) dialController = null;
+    if (phase.kind === "acquiring_ticket" && phase.controller === controller) {
+      phase = { kind: "off", reconnectTimer: null };
+    }
     if (controller.signal.aborted) return;
     const message = err instanceof Error ? err.message : "Failed to authorize preview tunnel";
     logPreview("preview.tunnel.ticket_error", { reason: message });
@@ -416,40 +514,27 @@ async function openTunnel(): Promise<void> {
     return;
   }
 
-  if (dialController !== controller || controller.signal.aborted) return;
-  dialController = null;
-  activeMachineId = machineId;
-  activeAccountId = session.accountId;
+  if (
+    phase.kind !== "acquiring_ticket" ||
+    phase.controller !== controller ||
+    controller.signal.aborted
+  ) {
+    return;
+  }
 
   const url = `${cfg.relayWsUrl}/api/preview/${encodeURIComponent(machineId)}/tunnel`;
   let ws: WebSocket;
   try {
     ws = new WebSocket(url, [PREVIEW_PROTOCOL, ticket]);
   } catch (err) {
+    phase = { kind: "off", reconnectTimer: null };
     const message = err instanceof Error ? err.message : "Failed to create preview WebSocket";
     logPreview("preview.tunnel.config_error", { reason: message });
     settleReadyError(new AppError(500, message));
     return;
   }
 
-  // Clean up any lingering CLOSING socket/proxy/timers before installing the replacement.
-  clearTimers();
-  if (httpProxy) {
-    httpProxy.dispose();
-    httpProxy = null;
-  }
-  if (tunnelWs) {
-    const stale = tunnelWs;
-    tunnelWs = null;
-    try {
-      stale.terminate();
-    } catch {
-      /* ignore */
-    }
-  }
-
-  tunnelWs = ws;
-  registered = false;
+  sessionIdentity = { machineId, accountId: session.accountId };
 
   const isPortAllowed = (port: number) =>
     grants.has(port) && port !== backendOwnPort && !ALWAYS_BLOCKED_PORTS.has(port);
@@ -464,7 +549,6 @@ async function openTunnel(): Promise<void> {
     isPortAllowed,
     onActivity,
   });
-  httpProxy = nextHttp;
 
   // Keep spliced WebSockets alive across transient control-tunnel reconnects so live
   // Vite/Next HMR sockets aren't interrupted by a brief control-socket blip.
@@ -475,7 +559,7 @@ async function openTunnel(): Promise<void> {
       isPortAllowed,
       dialBackBaseUrl: () => {
         const currentCfg = transport.getConfig();
-        const mid = activeMachineId ?? machineId;
+        const mid = sessionIdentity?.machineId ?? machineId;
         return `${currentCfg.relayWsUrl}/api/preview/${encodeURIComponent(mid)}`;
       },
       onActivity,
@@ -484,16 +568,25 @@ async function openTunnel(): Promise<void> {
     wsSplicer = activeWsSplicer;
   }
 
-  connectTimer = setTimeout(() => {
-    if (tunnelWs === ws && !registered) {
+  const connectTimer = setTimeout(() => {
+    if (phase.kind === "registering" && phase.ws === ws) {
       logPreview("preview.tunnel.timeout");
       ws.terminate();
       settleReadyError(new AppError(504, "Preview relay connection timed out."));
     }
   }, CONNECT_TIMEOUT_MS);
 
+  phase = {
+    kind: "registering",
+    machineId,
+    accountId: session.accountId,
+    ws,
+    httpProxy: nextHttp,
+    connectTimer,
+  };
+
   ws.on("open", () => {
-    if (tunnelWs !== ws) return;
+    if (!isPhaseSocket(ws)) return;
     sendJson(
       {
         type: "preview_register",
@@ -505,7 +598,7 @@ async function openTunnel(): Promise<void> {
   });
 
   ws.on("message", (data, isBinary) => {
-    if (tunnelWs !== ws) return;
+    if (!isPhaseSocket(ws)) return;
     if (isBinary) {
       const buf = Buffer.isBuffer(data)
         ? data
@@ -523,15 +616,7 @@ async function openTunnel(): Promise<void> {
     }
     switch (parsed.type) {
       case "preview_registered":
-        if (connectTimer) {
-          clearTimeout(connectTimer);
-          connectTimer = null;
-        }
-        registered = true;
-        reconnectAttempt = 0;
-        startKeepalive(ws);
-        logPreview("preview.tunnel.registered");
-        settleReadyOk(machineId);
+        promoteToReady(ws);
         return;
       case "preview_grants_ack": {
         const waiter = pendingGrantAcks.get(parsed.seq);
@@ -543,9 +628,9 @@ async function openTunnel(): Promise<void> {
         return;
       }
       case "preview_pong":
-        if (pongTimer) {
-          clearTimeout(pongTimer);
-          pongTimer = null;
+        if (phase.kind === "ready" && phase.ws === ws && phase.pongTimer) {
+          clearTimeout(phase.pongTimer);
+          phase.pongTimer = null;
         }
         return;
       case "http_open":
@@ -568,18 +653,14 @@ async function openTunnel(): Promise<void> {
     }
   });
 
-  const handleClose = (code?: number, reasonBuf?: Buffer) => {
-    if (tunnelWs !== ws) return;
-    clearTimers();
-    registered = false;
-    tunnelWs = null;
-    if (httpProxy === nextHttp) {
-      nextHttp.dispose();
-      httpProxy = null;
-    }
+  ws.on("close", (code?: number, reasonBuf?: Buffer) => {
+    if (!isPhaseSocket(ws)) return;
+    exitPhase(phase, null);
+    phase = { kind: "off", reconnectTimer: null };
     if (grants.size === 0 && wsSplicer === activeWsSplicer) {
       activeWsSplicer.dispose();
       wsSplicer = null;
+      stopIdleSweep();
     }
     rejectPendingGrantAcks(new AppError(503, "Preview relay connection closed."));
     logPreview("preview.tunnel.disconnected", {
@@ -590,46 +671,31 @@ async function openTunnel(): Promise<void> {
     if (grants.size > 0) {
       scheduleReconnect();
     }
-  };
+  });
 
-  ws.on("close", handleClose);
   ws.on("error", () => {
-    if (tunnelWs === ws && !registered) {
+    if (phase.kind === "registering" && phase.ws === ws) {
       ws.terminate();
     }
   });
 }
 
-function startKeepalive(ws: WebSocket): void {
-  if (pingInterval) clearInterval(pingInterval);
-  pingInterval = setInterval(() => {
-    if (tunnelWs !== ws || ws.readyState !== WebSocket.OPEN) return;
-    if (pongTimer) return;
-    sendJson({ type: "preview_ping" }, ws);
-    pongTimer = setTimeout(() => {
-      pongTimer = null;
-      if (tunnelWs === ws) {
-        logPreview("preview.tunnel.ping_timeout");
-        ws.terminate();
-      }
-    }, PONG_TIMEOUT_MS);
-  }, PING_INTERVAL_MS);
-  pingInterval.unref();
-}
-
 function ensureTunnelReady(): Promise<string> {
-  if (registered && tunnelWs?.readyState === WebSocket.OPEN && activeMachineId) {
-    return Promise.resolve(activeMachineId);
+  if (phase.kind === "ready" && phase.ws.readyState === WebSocket.OPEN) {
+    return Promise.resolve(phase.machineId);
   }
-  if (!readyPromise) {
-    readyPromise = new Promise<string>((resolve, reject) => {
-      resolveReady = resolve;
-      rejectReady = reject;
+  if (!readyWaiter) {
+    let resolve!: (machineId: string) => void;
+    let reject!: (err: Error) => void;
+    const promise = new Promise<string>((res, rej) => {
+      resolve = res;
+      reject = rej;
     });
+    readyWaiter = { promise, resolve, reject };
     // Defer start by one microtask so synchronous config errors never reject before caller awaits.
     queueMicrotask(() => void openTunnel());
   }
-  return readyPromise;
+  return readyWaiter.promise;
 }
 
 // ---- Public API ----
@@ -652,7 +718,8 @@ export async function openLocalPreview(
   if (!transport.getRemoteAccessEnabled()) {
     throw new AppError(403, "Turn on Remote access on this computer to share previews.");
   }
-  if (activeAccountId && activeAccountId !== session.accountId) {
+  const activeAccount = currentAccountId();
+  if (activeAccount && activeAccount !== session.accountId) {
     teardownTunnel(true);
   }
 
@@ -676,7 +743,7 @@ export async function openLocalPreview(
     };
     grants.set(port, grant);
     // Tear down any streams running on the old key immediately on this Mac too.
-    httpProxy?.revokePort(port);
+    activeHttpProxy()?.revokePort(port);
     wsSplicer?.revokePort(port);
     logPreview("preview.rotated", { port });
   } else if (!existing) {
@@ -695,14 +762,14 @@ export async function openLocalPreview(
 
   try {
     const machineId =
-      registered && tunnelWs?.readyState === WebSocket.OPEN && activeMachineId
-        ? activeMachineId
+      phase.kind === "ready" && phase.ws.readyState === WebSocket.OPEN
+        ? phase.machineId
         : await ensureTunnelReady();
-    const expectedWs = tunnelWs;
+    const expectedWs = phase.kind === "ready" ? phase.ws : null;
     // Confirm the latest grant snapshot on PreviewDO before returning the URL so the
     // caller's very first HTTP/WS request can never race `preview_grants` on the wire.
     await syncGrantsAndWait();
-    if (grants.get(port) !== grant || tunnelWs !== expectedWs || !registered) {
+    if (grants.get(port) !== grant || phase.kind !== "ready" || phase.ws !== expectedWs) {
       throw new AppError(409, "Preview changed before it finished opening.");
     }
     notifyPreviewsChanged();
@@ -714,15 +781,15 @@ export async function openLocalPreview(
       if (grants.size === 0) {
         teardownTunnel(false);
         stopIdleSweep();
-      } else if (registered && tunnelWs?.readyState === WebSocket.OPEN) {
-        sendJson({ type: "preview_grants", grants: currentGrantsList() });
+      } else if (phase.kind === "ready" && phase.ws.readyState === WebSocket.OPEN) {
+        sendJson({ type: "preview_grants", grants: currentGrantsList() }, phase.ws);
       }
       notifyPreviewsChanged();
     } else if (options?.rotate && grants.get(port) === grant) {
       // Rotation already persisted the new key locally; if confirmation failed (e.g. ACK timeout),
       // force-reconnect the tunnel so PreviewDO cannot keep serving the old key and notifies clients.
-      if (tunnelWs && tunnelWs.readyState === WebSocket.OPEN) {
-        tunnelWs.terminate();
+      if (phase.kind === "ready" && phase.ws.readyState === WebSocket.OPEN) {
+        phase.ws.terminate();
       }
       notifyPreviewsChanged();
     }
@@ -734,14 +801,14 @@ export async function openLocalPreview(
 export function closeLocalPreview(port: number): { closed: boolean } {
   const existed = grants.delete(port);
   if (!existed) return { closed: false };
-  httpProxy?.revokePort(port);
+  activeHttpProxy()?.revokePort(port);
   wsSplicer?.revokePort(port);
   logPreview("preview.closed", { port });
   if (grants.size === 0) {
     teardownTunnel(false);
     stopIdleSweep();
-  } else if (registered) {
-    sendJson({ type: "preview_grants", grants: currentGrantsList() });
+  } else if (phase.kind === "ready") {
+    sendJson({ type: "preview_grants", grants: currentGrantsList() }, phase.ws);
   }
   notifyPreviewsChanged();
   return { closed: true };
@@ -749,8 +816,8 @@ export function closeLocalPreview(port: number): { closed: boolean } {
 
 /** Currently active localhost preview grants on this computer. */
 export function listLocalPreviews(): PreviewGrantInfo[] {
-  if (!activeMachineId) return [];
-  const machineId = activeMachineId;
+  if (!sessionIdentity) return [];
+  const { machineId } = sessionIdentity;
   return [...grants.values()].map(({ port, key }) => ({
     port,
     url: buildUrl(port, key, machineId),
@@ -762,10 +829,34 @@ export function closeAllLocalPreviews(): void {
   teardownTunnel(true);
 }
 
+/** Test-only helper: inspect internal state machine for invariant & model-based tests. */
+export function _inspectPreviewTunnelForTest(): {
+  phase: PreviewTunnelPhaseKind;
+  grantCount: number;
+  pendingAckCount: number;
+  hasWsSplicer: boolean;
+  hasIdleSweep: boolean;
+  hasReconnectTimer: boolean;
+  machineId: string | null;
+  accountId: string | null;
+} {
+  return {
+    phase: phase.kind,
+    grantCount: grants.size,
+    pendingAckCount: pendingGrantAcks.size,
+    hasWsSplicer: wsSplicer !== null,
+    hasIdleSweep: idleSweepTimer !== null,
+    hasReconnectTimer: phase.kind === "off" && phase.reconnectTimer !== null,
+    machineId: sessionIdentity?.machineId ?? null,
+    accountId: currentAccountId(),
+  };
+}
+
 /** Test-only helper: simulate a transient tunnel socket drop without clearing grants (for reconnect testing). */
 export function _dropPreviewTunnelForTest(): boolean {
-  if (!tunnelWs) return false;
-  tunnelWs.terminate();
+  const ws = activeSocket();
+  if (!ws) return false;
+  ws.terminate();
   return true;
 }
 

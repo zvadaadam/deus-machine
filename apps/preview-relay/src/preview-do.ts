@@ -81,8 +81,7 @@ export class PreviewDO extends DurableObject<Bindings> {
       ws: server,
       accountId: result.admission.accountId,
       serverName: null,
-      registered: false,
-      retired: false,
+      state: "registering",
       grants: new Map(),
     };
     this.host = next;
@@ -93,7 +92,7 @@ export class PreviewDO extends DurableObject<Bindings> {
     }
 
     if (prev) {
-      prev.retired = true;
+      prev.state = "retired";
       this.httpBridge.teardownHost(prev, "Preview tunnel replaced");
       this.wsBridge.teardownPendingDials(prev, "Preview tunnel replaced");
       if (prev.accountId !== next.accountId) {
@@ -103,7 +102,7 @@ export class PreviewDO extends DurableObject<Bindings> {
     }
 
     server.addEventListener("message", (event) => {
-      if (next.retired || this.host !== next) return;
+      if (next.state === "retired" || this.host !== next) return;
       if (typeof event.data === "string") {
         this.handleHostJson(next, event.data);
       } else if (event.data instanceof ArrayBuffer) {
@@ -117,8 +116,8 @@ export class PreviewDO extends DurableObject<Bindings> {
     });
 
     const onEnd = () => {
-      if (next.retired) return;
-      next.retired = true;
+      if (next.state === "retired") return;
+      next.state = "retired";
       if (this.host === next) this.host = null;
       this.httpBridge.teardownHost(next, "Computer disconnected");
       this.wsBridge.teardownPendingDials(next, "Computer disconnected");
@@ -143,7 +142,7 @@ export class PreviewDO extends DurableObject<Bindings> {
   }
 
   private sendHostJson(host: HostConnection, frame: PreviewRelayFrame): boolean {
-    if (host.retired || this.host !== host) return false;
+    if (host.state === "retired" || this.host !== host) return false;
     try {
       host.ws.send(JSON.stringify(frame));
       return true;
@@ -153,7 +152,7 @@ export class PreviewDO extends DurableObject<Bindings> {
   }
 
   private sendHostBinary(host: HostConnection, data: Uint8Array): boolean {
-    if (host.retired || this.host !== host) return false;
+    if (host.state === "retired" || this.host !== host) return false;
     try {
       host.ws.send(data);
       return true;
@@ -175,7 +174,7 @@ export class PreviewDO extends DurableObject<Bindings> {
 
     switch (frame.type) {
       case "preview_register":
-        host.registered = true;
+        host.state = "ready";
         if (frame.serverName !== undefined) host.serverName = frame.serverName;
         this.applyGrants(host, frame.grants);
         this.sendHostJson(host, { type: "preview_registered" });
@@ -222,7 +221,7 @@ export class PreviewDO extends DurableObject<Bindings> {
     port: number,
     key: string
   ): host is HostConnection {
-    if (!host || host.retired) return false;
+    if (!host || host.state !== "ready") return false;
     const expected = host.grants.get(port);
     return expected !== undefined && constantTimeEqual(expected, key);
   }
@@ -243,15 +242,15 @@ export class PreviewDO extends DurableObject<Bindings> {
     }
 
     const host = this.host;
-    if (!host || host.retired || !host.registered) {
+    if (!host || host.state !== "ready") {
+      const reconnecting = host?.state === "registering";
       return previewErrorResponse({
         request,
         status: 503,
-        title: host && !host.retired ? "Preview reconnecting" : "Preview isn't connected",
-        detail:
-          host && !host.retired
-            ? `Your computer is reconnecting the preview tunnel for port ${port}. Reload in a moment.`
-            : `No active preview tunnel is connected for port ${port}. Reopen the preview from Deus on your computer or phone.`,
+        title: reconnecting ? "Preview reconnecting" : "Preview isn't connected",
+        detail: reconnecting
+          ? `Your computer is reconnecting the preview tunnel for port ${port}. Reload in a moment.`
+          : `No active preview tunnel is connected for port ${port}. Reopen the preview from Deus on your computer or phone.`,
       });
     }
 

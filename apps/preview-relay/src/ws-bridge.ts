@@ -157,11 +157,11 @@ export class PreviewWsBridge {
     // revocation or disconnect in that microtask can never attach a live spliced WebSocket.
     if (
       request.signal.aborted ||
-      host.retired ||
+      host.state !== "ready" ||
       !this.sender.isCurrentHost(host) ||
       !this.sender.hasGrant(host, port, grantKey)
     ) {
-      const revoked = !host.retired && this.sender.isCurrentHost(host);
+      const revoked = host.state === "ready" && this.sender.isCurrentHost(host);
       outcome.abortDial(revoked ? "Preview closed" : "Preview tunnel closed");
       return previewErrorResponse({
         request,
@@ -207,7 +207,7 @@ export class PreviewWsBridge {
     if (!dial || !constantTimeEqual(dial.dialSecret, secret)) {
       return new Response("Invalid or expired dial", { status: 401 });
     }
-    if (dial.host.retired || !this.sender.isCurrentHost(dial.host)) {
+    if (dial.host.state !== "ready" || !this.sender.isCurrentHost(dial.host)) {
       this.settleDial(dial, { ok: false, status: 503, reason: "Preview tunnel closed" });
       return new Response("Host offline", { status: 503 });
     }
@@ -292,7 +292,7 @@ export class PreviewWsBridge {
 
     const attachBrowser = (browserServer: WebSocket): boolean => {
       if (
-        dial.host.retired ||
+        dial.host.state !== "ready" ||
         !this.sender.isCurrentHost(dial.host) ||
         !this.sender.hasGrant(dial.host, dial.port, dial.grantKey)
       ) {
