@@ -119,9 +119,17 @@ export function useBrowserDevtoolsAndEmulation({
     // Flip state first so the lazily created DevTools <webview> mounts and
     // sizes to full docked bounds before Electron loads the DevTools UI.
     onUpdateTab(tabId, { devtoolsOpen: true });
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-
-    const dtWv = getDevtoolsWebview();
+    let dtWv = getDevtoolsWebview();
+    for (let attempt = 0; !dtWv && attempt < 20; attempt++) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 25);
+        requestAnimationFrame(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      dtWv = getDevtoolsWebview();
+    }
     const devtoolsWebContentsId = dtWv ? await waitForWebContentsId(dtWv) : undefined;
     const result = await openDevtoolsMain(webContentsId, { devtoolsWebContentsId });
     if (!result.success) {

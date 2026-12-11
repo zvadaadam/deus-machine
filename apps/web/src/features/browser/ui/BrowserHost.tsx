@@ -394,10 +394,8 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
     if (!handle) return;
     const action = activeTab.devtoolsOpen ? handle.closeDevtools : handle.openDevtools;
     if (!action) return;
-    action()
-      .then(() => handleUpdateTab(activeTab.id, { devtoolsOpen: !activeTab.devtoolsOpen }))
-      .catch((err) => handleAddLog(activeTab.id, "error", `DevTools toggle failed: ${err}`));
-  }, [activeTab, handleUpdateTab, handleAddLog]);
+    action().catch((err) => handleAddLog(activeTab.id, "error", `DevTools toggle failed: ${err}`));
+  }, [activeTab, handleAddLog]);
 
   const handleClearCookies = useCallback(() => {
     if (!activeTab?.currentUrl) return;

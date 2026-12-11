@@ -200,13 +200,9 @@ here=$(dirname "$0")
 bin="$here/agent-browser-bin"
 
 if [ -n "\${DEUS_AGENT_BROWSER_SESSION:-}" ]; then
-  unset AGENT_BROWSER_CDP AGENT_BROWSER_AUTO_CONNECT AGENT_BROWSER_PROFILE \
-    AGENT_BROWSER_ALLOW_FILE_ACCESS AGENT_BROWSER_EXECUTABLE_PATH \
-    AGENT_BROWSER_EXTENSIONS AGENT_BROWSER_USER_DATA_DIR AGENT_BROWSER_PROVIDER \
-    AGENT_BROWSER_ARGS AGENT_BROWSER_PLUGINS AGENT_BROWSER_SESSION_NAME \
-    AGENT_BROWSER_PROXY AGENT_BROWSER_PROXY_BYPASS AGENT_BROWSER_CONFIG \
-    AGENT_BROWSER_SESSION AGENT_BROWSER_HEADED AGENT_BROWSER_STREAM_PORT \
-    AGENT_BROWSER_RESTORE
+  for var in $(env | awk -F= '/^AGENT_BROWSER_[A-Za-z0-9_]+=/ { print $1 }'); do
+    unset "$var"
+  done
 
   export AGENT_BROWSER_SESSION="$DEUS_AGENT_BROWSER_SESSION"
   if [ -n "\${DEUS_AGENT_BROWSER_CONFIG:-}" ]; then
@@ -228,7 +224,7 @@ if [ -n "\${DEUS_AGENT_BROWSER_SESSION:-}" ]; then
         continue
       fi
       case "$arg" in
-        --cdp|--cdp=*|--auto-connect|--auto-connect=*|--profile|--profile=*)
+        --cdp|--cdp=*|--cdp-headers|--cdp-headers=*|--auto-connect|--auto-connect=*|--profile|--profile=*)
           echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
           exit 2
           ;;
@@ -240,15 +236,15 @@ if [ -n "\${DEUS_AGENT_BROWSER_SESSION:-}" ]; then
           echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
           exit 2
           ;;
-        --config|--config=*|--session|--session=*|--session-name|--session-name=*)
+        --config|--config=*|--session|--session=*|--session-name|--session-name=*|--namespace|--namespace=*)
           echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
           exit 2
           ;;
-        --args|--args=*|--proxy|--proxy=*|--proxy-bypass|--proxy-bypass=*)
+        --args|--args=*|--proxy|--proxy=*|--proxy-bypass|--proxy-bypass=*|--idle-timeout|--idle-timeout=*)
           echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
           exit 2
           ;;
-        --plugin|--plugin=*|--plugins|--plugins=*|--restore|--restore=*|--pin-tab|--pin-tab=*|--all)
+        --plugin|--plugin=*|--plugins|--plugins=*|--restore|--restore=*|--restore-*|--pin-tab|--pin-tab=*|--all)
           echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
           exit 2
           ;;
@@ -271,7 +267,7 @@ if [ -n "\${DEUS_AGENT_BROWSER_SESSION:-}" ]; then
   done
 
   case "$pos1" in
-    connect|profiles)
+    connect|profiles|dashboard|plugin)
       echo "agent-browser: '$pos1' is not allowed in a managed Deus session." >&2
       exit 2
       ;;
