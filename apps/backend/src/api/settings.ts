@@ -36,6 +36,7 @@ import {
   saveSkill,
 } from "../services/agent-config.service";
 import { syncKeepAwake } from "../services/keep-awake.service";
+import { closeAllLocalPreviews } from "../services/preview";
 import { reconcileRelay } from "../services/relay.service";
 import { getAllSettings, saveSetting } from "../services/settings.service";
 import { disconnectDirectDevices } from "../services/ws.service";
@@ -50,6 +51,9 @@ function writeSetting(key: string, value: unknown): void {
     // Turning it on is also how a computer removed from the account is added again.
     reconcileRelay({ restart: value === true });
     if (value !== true) disconnectDirectDevices();
+  }
+  if (key === "remote_preview" && value !== true) {
+    closeAllLocalPreviews();
   }
   if (key === "remote_access_enabled" || key === "remote_keep_awake") syncKeepAwake();
 }

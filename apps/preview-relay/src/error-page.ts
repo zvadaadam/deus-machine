@@ -1,6 +1,6 @@
 // Branded preview error responses.
 // Intentionally uses 404 or 503 (never 502) so Cloudflare's edge doesn't replace
-// the response with a generic Cloudflare 502 page (lesson from T3 Code).
+// the response with a generic Cloudflare 502 page.
 
 function escapeHtml(text: string): string {
   return text

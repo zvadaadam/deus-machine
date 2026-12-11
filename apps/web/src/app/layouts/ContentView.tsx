@@ -16,6 +16,7 @@ import { TerminalHost } from "@/features/terminal";
 import { BrowserHost } from "@/features/browser";
 import { RemoteLocalPreviewPanel } from "@/features/browser/ui/RemoteLocalPreviewPanel";
 import { capabilities } from "@/platform/capabilities";
+import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 import { cloudGateStage } from "@/features/workspace/lib/cloudPresence";
 import { CloudSandboxGate } from "@/features/workspace/ui/CloudSandboxGate";
 import { CloudPreviewPanel } from "@/features/browser/ui/CloudPreviewPanel";
@@ -91,6 +92,8 @@ export function ContentView({
   onOpenFile,
 }: ContentViewProps) {
   const cloud = workspace.kind === "cloud";
+  const remotePreviewSetting = useExperimentalFeature("remote_preview");
+  const remotePreviewEnabled = visibility?.remotePreviewEnabled ?? remotePreviewSetting;
 
   // Freeze local hosts on the last local workspace while viewing a cloud workspace
   // so local PTYs and webviews survive local ↔ cloud switches.
@@ -173,7 +176,7 @@ export function ContentView({
         )}
         {!capabilities.nativeBrowser &&
           !cloud &&
-          hasRemoteLocalPreview() &&
+          hasRemoteLocalPreview(remotePreviewEnabled) &&
           (localBrowserTabId !== null || isBrowserActive) && (
             <div className="h-full w-full">
               <RemoteLocalPreviewPanel

@@ -224,6 +224,7 @@ describe("preview port SSRF guards & lifecycle edge cases", () => {
     setPreviewBlockedBackendPort(14201);
     _setPreviewTunnelTransportForTest({
       getRemoteAccessEnabled: () => true,
+      getRemotePreviewEnabled: () => true,
       currentAccountSession: () => ({
         accountId: "user_a",
         cloudUrl: "https://cloud.test",
@@ -237,9 +238,10 @@ describe("preview port SSRF guards & lifecycle edge cases", () => {
     await expect(openLocalPreview(70000)).rejects.toThrow(/between 1 and 65535/);
   });
 
-  it("refuses when remote access is disabled or signed out", async () => {
+  it("refuses when remote access is disabled, experimental remote preview is off, or signed out", async () => {
     _setPreviewTunnelTransportForTest({
       getRemoteAccessEnabled: () => false,
+      getRemotePreviewEnabled: () => true,
       currentAccountSession: () => ({
         accountId: "user_a",
         cloudUrl: "https://cloud.test",
@@ -250,6 +252,18 @@ describe("preview port SSRF guards & lifecycle edge cases", () => {
 
     _setPreviewTunnelTransportForTest({
       getRemoteAccessEnabled: () => true,
+      getRemotePreviewEnabled: () => false,
+      currentAccountSession: () => ({
+        accountId: "user_a",
+        cloudUrl: "https://cloud.test",
+        sessionToken: "tok",
+      }),
+    });
+    await expect(openLocalPreview(3000)).rejects.toThrow(/Experimental → Remote localhost preview/);
+
+    _setPreviewTunnelTransportForTest({
+      getRemoteAccessEnabled: () => true,
+      getRemotePreviewEnabled: () => true,
       currentAccountSession: () => null,
     });
     await expect(openLocalPreview(3000)).rejects.toThrow(/Sign in to Deus Cloud/);
@@ -259,6 +273,7 @@ describe("preview port SSRF guards & lifecycle edge cases", () => {
     _resetPreviewKeysForTest(null);
     _setPreviewTunnelTransportForTest({
       getRemoteAccessEnabled: () => true,
+      getRemotePreviewEnabled: () => true,
       currentAccountSession: () => ({
         accountId: "user_a",
         cloudUrl: "https://cloud.test",
@@ -293,6 +308,7 @@ describe("preview port SSRF guards & lifecycle edge cases", () => {
     try {
       _setPreviewTunnelTransportForTest({
         getRemoteAccessEnabled: () => true,
+        getRemotePreviewEnabled: () => true,
         currentAccountSession: () => ({
           accountId: "user_a",
           cloudUrl: "https://cloud.test",
@@ -361,6 +377,7 @@ describe("preview port SSRF guards & lifecycle edge cases", () => {
     try {
       _setPreviewTunnelTransportForTest({
         getRemoteAccessEnabled: () => true,
+        getRemotePreviewEnabled: () => true,
         currentAccountSession: () => ({
           accountId: "user_a",
           cloudUrl: "https://cloud.test",
@@ -395,6 +412,80 @@ describe("preview port SSRF guards & lifecycle edge cases", () => {
       closeAllLocalPreviews();
       expect(changes).toBe(5);
     } finally {
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+  });
+
+  it("ignores malformed or out-of-range relay frames without throwing uncaught exceptions", async () => {
+    _resetPreviewKeysForTest(null);
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => wss.once("listening", resolve));
+    const addr = wss.address();
+    const wsPort = typeof addr === "object" && addr ? addr.port : 0;
+
+    let relaySocket: import("ws").WebSocket | null = null;
+    wss.on("connection", (ws) => {
+      relaySocket = ws;
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as { type: string; seq?: number };
+        if (msg.type === "preview_register") {
+          ws.send(JSON.stringify({ type: "preview_registered" }));
+        } else if (msg.type === "preview_grants" && msg.seq !== undefined) {
+          ws.send(JSON.stringify({ type: "preview_grants_ack", seq: msg.seq }));
+        }
+      });
+    });
+
+    try {
+      _setPreviewTunnelTransportForTest({
+        getRemoteAccessEnabled: () => true,
+        getRemotePreviewEnabled: () => true,
+        currentAccountSession: () => ({
+          accountId: "user_a",
+          cloudUrl: "https://cloud.test",
+          sessionToken: "tok",
+        }),
+        getServerName: () => "Test Mac",
+        obtainHostTicket: async () => ({
+          machineId: "0123456789abcdef",
+          ticket: "dummy.ticket.sig",
+        }),
+        getConfig: () => ({
+          relayWsUrl: `ws://127.0.0.1:${wsPort}`,
+          hostSuffix: "localhost",
+          scheme: "http",
+          relayPort: wsPort,
+        }),
+      });
+
+      await openLocalPreview(5173);
+      expect(relaySocket).not.toBeNull();
+
+      // Send malformed frames that previously would throw RangeError in createSenderWindow or TypeError.
+      relaySocket!.send(
+        JSON.stringify({
+          type: "http_open",
+          streamId: 1,
+          port: 5173,
+          method: "GET",
+          path: "/",
+          previewOrigin: "http://5173-0123456789abcdef-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.localhost",
+          headers: [],
+          hasBody: false,
+          credit: -1,
+        })
+      );
+      relaySocket!.send(JSON.stringify({ type: "http_open", streamId: 2, credit: "bad" }));
+      relaySocket!.send(JSON.stringify({ type: "http_credit", streamId: 1, bytes: 0 }));
+      relaySocket!.send("not-json");
+
+      // Tunnel remains healthy and responds to subsequent grant syncs.
+      const second = await openLocalPreview(3000);
+      expect(second.port).toBe(3000);
+      expect(getPreviewDiagnostics().phase).toBe("ready");
+      expect(getPreviewDiagnostics().activeHttpStreams).toBe(0);
+    } finally {
+      closeAllLocalPreviews();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
     }
   });

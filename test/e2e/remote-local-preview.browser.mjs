@@ -182,6 +182,7 @@ try {
       expiresAt: Date.now() + 3600_000,
     }),
     getRemoteAccessEnabled: () => true,
+    getRemotePreviewEnabled: () => true,
     getServerName: () => "Adam's MacBook Pro",
     getConfig: () => ({
       relayWsUrl: `ws://127.0.0.1:${relay.port}`,
@@ -219,6 +220,7 @@ import { SidebarProvider } from "@/components/ui/sidebar";
 import { ThemeProvider } from "@/app/providers/ThemeProvider";
 import { Toaster } from "@/components/ui/sonner";
 import { MainContent } from "@/app/layouts/MainContent";
+import { setActiveQueryClient } from "@/shared/api/queryClient";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { workspaceLayoutActions } from "@/features/workspace/store/workspaceLayoutStore";
 import { openAddressFromChat } from "@/features/session/lib/openFromChat";
@@ -228,7 +230,8 @@ import { emptyConversation } from "@zvada/agent-server/protocol";
 import "@/global.css";
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-client.setQueryData(queryKeys.settings.all, {});
+setActiveQueryClient(client);
+client.setQueryData(queryKeys.settings.all, { remote_preview: true });
 const workspace = {
   id: ${JSON.stringify(WORKSPACE_ID)},
   repository_id: "repo-1",
@@ -469,7 +472,7 @@ createRoot(document.getElementById("root")!).render(<App />);
                   refreshedAt: Date.now(),
                 });
               }
-              if (opName === "settings") return sendJson({});
+              if (opName === "settings") return sendJson({ remote_preview: true });
               if (opName === "gateways") return sendJson([]);
               if (opName === "session") {
                 return sendJson({

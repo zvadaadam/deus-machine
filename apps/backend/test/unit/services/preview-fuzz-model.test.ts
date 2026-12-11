@@ -201,6 +201,7 @@ describe("deterministic model-based state-machine simulation for preview tunnel"
 
     _setPreviewTunnelTransportForTest({
       getRemoteAccessEnabled: () => remoteEnabled,
+      getRemotePreviewEnabled: () => true,
       currentAccountSession: () => ({
         accountId: currentAccount,
         cloudUrl: "https://cloud.test",

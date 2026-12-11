@@ -4,6 +4,8 @@ import {
   formatLocalPreviewAddress,
   partitionLocalServers,
   resolveLocalPreviewUrl,
+  shouldConsumePendingLocalPreview,
+  shouldSyncRemotePreviewTabMeta,
 } from "@/features/browser/lib/localPreview";
 import {
   localPreviewActions,
@@ -118,5 +120,21 @@ describe("localPreviewStore", () => {
 
     localPreviewActions.portChosen("ws-1");
     expect(useLocalPreviewStore.getState().fromChat["ws-1"]).toBeUndefined();
+  });
+});
+
+describe("RemoteLocalPreviewPanel background BrowserShow guards", () => {
+  it("defers consuming pending requests until the panel is visible", () => {
+    expect(shouldConsumePendingLocalPreview(false, true)).toBe(false);
+    expect(shouldConsumePendingLocalPreview(false, false)).toBe(false);
+    expect(shouldConsumePendingLocalPreview(true, false)).toBe(false);
+    expect(shouldConsumePendingLocalPreview(true, true)).toBe(true);
+  });
+
+  it("preserves background tab title while a pending request is waiting on a hidden panel", () => {
+    expect(shouldSyncRemotePreviewTabMeta(null, true)).toBe(false);
+    expect(shouldSyncRemotePreviewTabMeta(null, false)).toBe(true);
+    expect(shouldSyncRemotePreviewTabMeta(5173, true)).toBe(true);
+    expect(shouldSyncRemotePreviewTabMeta(5173, false)).toBe(true);
   });
 });

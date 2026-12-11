@@ -12,6 +12,7 @@ import { readFileUrl } from "@/features/file-browser/api/fileUrl";
 import { getErrorMessage } from "@shared/lib/errors";
 import { visitFile } from "@/features/workspace/lib/fileVisit";
 import { isMobileViewport } from "@/shared/hooks/use-mobile";
+import { isExperimentalFeatureEnabledNow } from "@/shared/hooks/useExperimentalFeature";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { hasRemoteLocalPreview, isTabVisible, tabsFor } from "@/features/workspace-tabs/registry";
 import {
@@ -70,11 +71,14 @@ export function offeredActions(resource: ChatResource, place: ChatPlace): Resour
  */
 export function chatPlaceNow(
   workspaceId: string,
-  place: Pick<ChatPlace, "cloud" | "folder">
+  place: Pick<ChatPlace, "cloud" | "folder">,
+  options?: { remotePreviewEnabled?: boolean }
 ): ChatPlace {
   const fileTab = !isMobileViewport();
   if (!place.cloud) {
-    if (hasRemoteLocalPreview()) {
+    const remotePreviewEnabled =
+      options?.remotePreviewEnabled ?? isExperimentalFeatureEnabledNow("remote_preview");
+    if (hasRemoteLocalPreview(remotePreviewEnabled)) {
       return {
         ...place,
         browserTab: false,

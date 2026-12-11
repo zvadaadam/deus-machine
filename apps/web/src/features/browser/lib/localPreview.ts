@@ -103,3 +103,22 @@ export function storeLocalPreviewPort(workspaceId: string, port: number): void {
     /* localStorage unavailable */
   }
 }
+
+/**
+ * Only consume a queued preview navigation (e.g. background `BrowserShow`) when the
+ * preview panel is visible, so hidden panels never open a remote tunnel without a click.
+ */
+export function shouldConsumePendingLocalPreview(visible: boolean, hasPending: boolean): boolean {
+  return visible && hasPending;
+}
+
+/**
+ * Skip resetting the desktop tab title/URL to blank `"Browser"` while a background
+ * `BrowserShow` request is still waiting for the user to focus the preview tab.
+ */
+export function shouldSyncRemotePreviewTabMeta(
+  selectedPort: number | null,
+  hasPending: boolean
+): boolean {
+  return selectedPort !== null || !hasPending;
+}

@@ -110,6 +110,18 @@ describe("headers, schemas, tickets & error page helpers", () => {
     expect(noReferrerKept.get("referrer-policy")).toBe("no-referrer");
   });
 
+  it("strips Domain= from Set-Cookie at the Worker edge to prevent cross-tenant cookie tossing", () => {
+    const headers = buildResponseHeaders([
+      ["Set-Cookie", "sid=abc; Domain=.deuspreview.dev; Path=/; HttpOnly; Secure"],
+      ["Set-Cookie", "theme=dark; Path=/; domain = deuspreview.dev; SameSite=Lax"],
+    ]);
+    const cookies = headers.getSetCookie();
+    expect(cookies).toEqual([
+      "sid=abc; Path=/; HttpOnly; Secure",
+      "theme=dark; Path=/; SameSite=Lax",
+    ]);
+  });
+
   it("truncates long computer names cleanly instead of rejecting preview_register", () => {
     const longName = "A".repeat(200);
     const parsed = previewHostFrameSchema.safeParse({

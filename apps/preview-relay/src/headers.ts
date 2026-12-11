@@ -43,6 +43,14 @@ const STRIPPED_RES_HEADERS = new Set([
 /** Only referrer policies guaranteed never to leak the preview origin (which carries the capability key). */
 const SAFE_REFERRER_POLICIES = new Set(["no-referrer", "same-origin"]);
 
+/**
+ * Strip `Domain=` attributes from `Set-Cookie` at the Worker edge so a buggy or
+ * modified host can never toss cookies onto parent `.deuspreview.dev` across tenants.
+ */
+function stripSetCookieDomain(cookie: string): string {
+  return cookie.replace(/;\s*domain\s*=\s*[^;]*/gi, "");
+}
+
 export function filterRequestHeaders(headers: Headers): HeaderTuple[] {
   const out: HeaderTuple[] = [];
   headers.forEach((value, key) => {
@@ -62,6 +70,7 @@ export function filterRequestHeaders(headers: Headers): HeaderTuple[] {
 /**
  * Build Worker response headers from Mac-forwarded tuples while enforcing:
  * - No hop-by-hop headers
+ * - Host-only `Set-Cookie` (strips any `Domain=` attribute at the edge)
  * - Origin-Agent-Cluster + X-Robots-Tag security headers
  * - Non-leaking Referrer-Policy (`same-origin` by default, preserving `no-referrer` if requested),
  *   so external scripts/images/links never receive the preview origin containing the capability key.
@@ -69,9 +78,11 @@ export function filterRequestHeaders(headers: Headers): HeaderTuple[] {
 export function buildResponseHeaders(tuples: HeaderTuple[]): Headers {
   const headers = new Headers();
   for (const [name, value] of tuples) {
-    if (STRIPPED_RES_HEADERS.has(name.toLowerCase())) continue;
+    const lower = name.toLowerCase();
+    if (STRIPPED_RES_HEADERS.has(lower)) continue;
+    const safeValue = lower === "set-cookie" ? stripSetCookieDomain(value) : value;
     try {
-      headers.append(name, value);
+      headers.append(name, safeValue);
     } catch {
       // Ignore invalid header syntax from eccentric local dev servers.
     }

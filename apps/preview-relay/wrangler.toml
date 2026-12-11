@@ -4,9 +4,17 @@ main = "src/index.ts"
 compatibility_date = "2025-01-01"
 compatibility_flags = ["nodejs_compat", "enable_request_signal"]
 
-# Routes stay empty until the preview wildcard domain is bound in Cloudflare
-# (e.g. `*.deuspreview.dev/*` for free 1st-level Universal SSL + cross-site isolation).
+# Routes stay empty until the preview domain is provisioned in Cloudflare.
+# Before enabling production traffic, bind BOTH the apex/control route (for host
+# `/api/preview/:machineId/tunnel` and `/ws-dial/:dialId` WebSockets) AND the
+# wildcard route (for `<port>-<machineId>-<key>.deuspreview.dev` previews), with
+# proxied DNS records (`@` and `*`) and Universal SSL covering both:
+#   routes = [
+#     { pattern = "deuspreview.dev/*", zone_name = "deuspreview.dev" },
+#     { pattern = "*.deuspreview.dev/*", zone_name = "deuspreview.dev" },
+#   ]
 routes = []
+workers_dev = false
 
 [observability.logs]
 # Never retain request URLs/hosts containing ephemeral preview capability keys.

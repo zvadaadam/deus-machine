@@ -1,11 +1,10 @@
 // backend/src/services/local-port-scanner.ts
-// OS-level listening TCP socket discovery (macOS `lsof` + Linux `ss`), combining:
-// - Rex's `portscan` (`r0015_terminal_ports` / `r0016_terminal_ports_changed`): real OS socket
-//   inspection + complete-only removal so transient scan errors never flicker active servers.
-// - Paradev's `PortManager` + `DetachedProcessResolver`: workspace attribution that survives
-//   detached background dev servers reparented to PID 1.
-// - T3 Code's noise filters: never surface headless Chromium `--remote-debugging-port`,
-//   Node `--inspect` debuggers, internal workerd/Miniflare ephemeral ports, or IDE RPC daemons.
+// OS-level listening TCP socket discovery (macOS `lsof` + Linux `ss`):
+// - Real OS socket inspection with complete-only removal so transient scan errors
+//   never flicker active servers.
+// - Canonical `cwd` workspace attribution that survives detached background dev servers.
+// - Noise filtering for headless Chromium `--remote-debugging-port`, Node `--inspect`
+//   debuggers, internal workerd/Miniflare ephemeral ports, and IDE RPC daemons.
 
 import { execFile } from "node:child_process";
 import fsSync from "node:fs";
@@ -110,11 +109,7 @@ const IGNORED_PROCESS_NAMES = new Set([
   "tv",
   "ollama",
   "ollama_llama_server",
-  "cursor",
   "code helper",
-  "conductor",
-  "rex",
-  "antigravity",
   "chromium",
   "chrome",
   "google chrome",
@@ -129,7 +124,6 @@ const IGNORED_CMDLINE_PATTERNS: readonly RegExp[] = [
   /--remote-debugging-port(?:=|\s|$)/i,
   /--inspect(?:-brk|-wait)?(?:=|\s|$)/i,
   /\b(?:tsserver|typescript-language-server|eslint_d|prettierd|pyright-langserver|rust-analyzer)\b/i,
-  /\bconductor-native-server\b/i,
   /\bagent-browser\b/i,
   /\bchrome-headless-shell\b/i,
 ];
@@ -281,6 +275,39 @@ export function matchWorkspaceForCwd(
   return matchWorkspaceForCanonicalCwd(canonicalPath(cwd), canonicalWorkspaces);
 }
 
+export type MacLsofRunner = (
+  file: string,
+  args: string[],
+  options: { timeout: number; maxBuffer: number }
+) => Promise<{ stdout: string }>;
+
+/**
+ * Resolve process `cwd` paths on macOS via batched `lsof -w -a -p <pids> -d cwd -F pn`.
+ * If a single PID exits mid-scan, `lsof` exits 1 while still printing valid records for
+ * remaining PIDs on `stdout`; recover any partial `stdout` instead of wiping attribution.
+ */
+export async function resolveMacLsofCwds(
+  pids: number[],
+  runExec: MacLsofRunner = execFileAsync
+): Promise<Map<number, string>> {
+  const unique = [...new Set(pids.filter((p) => p > 0))];
+  if (unique.length === 0) return new Map();
+  try {
+    const { stdout } = await runExec(
+      "lsof",
+      ["-w", "-a", "-p", unique.join(","), "-d", "cwd", "-F", "pn"],
+      { timeout: OS_SCAN_TIMEOUT_MS, maxBuffer: MAX_BUFFER_BYTES }
+    );
+    return parseMacLsofCwds(stdout);
+  } catch (err) {
+    const partialStdout =
+      typeof (err as { stdout?: unknown })?.stdout === "string"
+        ? (err as { stdout: string }).stdout
+        : "";
+    return partialStdout ? parseMacLsofCwds(partialStdout) : new Map();
+  }
+}
+
 async function resolveCwds(
   pids: number[],
   platform: NodeJS.Platform
@@ -289,16 +316,7 @@ async function resolveCwds(
   if (unique.length === 0) return new Map();
 
   if (platform === "darwin") {
-    try {
-      const { stdout } = await execFileAsync(
-        "lsof",
-        ["-a", "-p", unique.join(","), "-d", "cwd", "-F", "pn"],
-        { timeout: OS_SCAN_TIMEOUT_MS, maxBuffer: MAX_BUFFER_BYTES }
-      );
-      return parseMacLsofCwds(stdout);
-    } catch {
-      return new Map();
-    }
+    return resolveMacLsofCwds(unique);
   }
 
   if (platform === "linux") {

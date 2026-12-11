@@ -42,6 +42,8 @@ import {
   useLocalPreviewStore,
 } from "@/features/browser/local/localPreviewStore";
 import * as backendConfig from "@/shared/config/backend.config";
+import { queryClient } from "@/shared/api/queryClient";
+import { queryKeys } from "@/shared/api/queryKeys";
 import { CLOUD_LOCALHOST } from "@/features/workspace/lib/reach";
 import { isMobileViewport } from "@/shared/hooks/use-mobile";
 import {
@@ -218,6 +220,19 @@ describe("a localhost address clicked in a relayed local chat", () => {
 
   beforeEach(() => {
     vi.spyOn(backendConfig, "getDeploymentMode").mockReturnValue("web-production");
+    queryClient.setQueryData(queryKeys.settings.all, { remote_preview: true });
+  });
+
+  afterAll(() => {
+    queryClient.removeQueries({ queryKey: queryKeys.settings.all });
+  });
+
+  it("stays off by default when Experimental remote_preview is not enabled", async () => {
+    queryClient.setQueryData(queryKeys.settings.all, {});
+    const to = await openAddressFromChat("ws-1", "http://localhost:5173/pricing", local);
+    expect(to).toBe("external");
+    expect(mocks.call).not.toHaveBeenCalled();
+    expect(useLocalPreviewStore.getState().pendingByWorkspace["ws-1"]).toBeUndefined();
   });
 
   it("opens in the singleton desktop Browser tab and queues localPreviewStore without popup", async () => {

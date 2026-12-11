@@ -7,9 +7,11 @@
  * card with an explicit Open button.
  */
 import type { QueryClient } from "@tanstack/react-query";
+import { isExperimentalFeatureEnabled } from "@shared/experimental";
 import type { SessionEvent } from "@shared/api/sessions";
 import { isUnknownEvent } from "@shared/protocol-types";
 import type { Session } from "@shared/types/session";
+import type { Settings } from "@shared/types/settings";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { workspaceLayoutActions } from "@/features/workspace/store/workspaceLayoutStore";
 import { openAddress } from "@/features/workspace/lib/reach";
@@ -91,7 +93,12 @@ function deliverShow(entry: ReplayedShow): void {
   );
   if (!session?.workspace_id || session.provider_session_id) return;
 
-  const place = chatPlaceNow(session.workspace_id, { cloud: false, folder: null });
+  const settings = entry.queryClient.getQueryData<Settings>(queryKeys.settings.all);
+  const place = chatPlaceNow(
+    session.workspace_id,
+    { cloud: false, folder: null },
+    { remotePreviewEnabled: isExperimentalFeatureEnabled(settings, "remote_preview") }
+  );
   if (place.remoteLocalPreview && place.localPreviewTab) {
     const opening = openAddress(entry.url, place);
     if (opening.to !== "local-preview") return;

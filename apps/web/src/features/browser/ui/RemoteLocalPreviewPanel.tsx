@@ -25,6 +25,8 @@ import {
   partitionLocalServers,
   readStoredLocalPreviewPort,
   resolveLocalPreviewUrl,
+  shouldConsumePendingLocalPreview,
+  shouldSyncRemotePreviewTabMeta,
   storeLocalPreviewPort,
 } from "../lib/localPreview";
 import { localPreviewActions, useLocalPreviewStore } from "../local/localPreviewStore";
@@ -160,8 +162,10 @@ export function RemoteLocalPreviewPanel({
   );
 
   // Consume navigation requests from chat links, New Tab, or live BrowserShow.
+  // Defer until visible so background BrowserShow events never open a tunnel
+  // (or expose a localhost port) before the user actually opens the preview tab.
   useEffect(() => {
-    if (!pending) return;
+    if (!shouldConsumePendingLocalPreview(visible, pending !== null) || !pending) return;
     const prev = lastNavRef.current;
     const samePortNewPath =
       currentStateRef.current.selectedPort === pending.port &&
@@ -173,7 +177,7 @@ export function RemoteLocalPreviewPanel({
     // When switching paths on an already-loaded port, changing `fromChat.rest` updates the
     // iframe `src` directly — skip `forceReload` to avoid double-loading the page.
     void openPort(pending.port, { forceReload: !samePortNewPath });
-  }, [pending, workspaceId, openPort]);
+  }, [visible, pending, workspaceId, openPort]);
 
   // Zero-click auto-open: 1 running server in this workspace, or previously used port still live.
   useEffect(() => {
@@ -224,8 +228,10 @@ export function RemoteLocalPreviewPanel({
   );
 
   // Keep desktop WorkspaceTabBar tab title synced to the active localhost server (and reset on picker).
+  // Skip resetting to "Browser" while a background BrowserShow request is still queued.
   useEffect(() => {
     if (!tabId) return;
+    if (!shouldSyncRemotePreviewTabMeta(selectedPort, pending !== null)) return;
     const nextTitle =
       selectedPort === null ? "Browser" : resolvedTitle || `localhost:${selectedPort}`;
     const nextUrl =
@@ -237,7 +243,7 @@ export function RemoteLocalPreviewPanel({
         ? tab
         : { ...tab, title: nextTitle, url: nextUrl }
     );
-  }, [tabId, workspaceId, selectedPort, resolvedTitle, chatRest]);
+  }, [tabId, workspaceId, selectedPort, pending, resolvedTitle, chatRest]);
 
   const handleManualPortSubmit = useCallback(
     (event: FormEvent) => {

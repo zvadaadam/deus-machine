@@ -1,14 +1,13 @@
 /**
  * Local server discovery — finds running localhost dev servers on this computer.
  *
- * Strategy (upgraded with Rex's `portscan` + Conductor's workspace attribution):
+ * Strategy:
  *  1. Inspect actual listening TCP sockets via OS tooling (`lsof` on macOS, `ss` on Linux),
  *     catching ANY dev runtime port (including dynamic worktree ports outside KNOWN_PORTS)
  *     with zero repeated HTTP spam. Falls back to curated KNOWN_PORTS HTTP probing on
  *     platforms where OS socket inspection is unavailable.
- *  2. Reliability invariant (from Rex's `r0016_terminal_ports_changed`): if an OS scan fails
- *     transiently, preserve the previous known server list instead of flickering or dropping
- *     active servers.
+ *  2. Reliability invariant: if an OS scan fails transiently, preserve the previous known
+ *     server list instead of flickering or dropping active servers.
  *  3. Lazily fetch HTML `<title>` and CSS theme ONCE per `(port, pid)` when a new listening
  *     server appears (never hammering `GET /` on every tick), and synthesize a tiny SVG card.
  *  4. Match each process's `cwd` against active Deus workspaces so remote/mobile previews
@@ -116,7 +115,7 @@ const ignoredPorts = new Set<number>();
 const HINT_SCAN_DELAY_MS = 500;
 /**
  * High-precision terminal output hints that a dev server just bound a port
- * (inspired by Paradev's PortManager — avoids matching noisy SSH banners or timestamps).
+ * (avoids matching noisy SSH banners or timestamps).
  */
 const PORT_HINT_PATTERNS: readonly RegExp[] = [
   /listening\s+on\s+(?:port\s+)?(\d{2,5})/i,
@@ -185,7 +184,7 @@ export function refreshDiscovery(): Promise<LocalServersSnapshot> {
   cache.inflight = discoverServers()
     .then((outcome) => {
       if (outcome.status === "error") {
-        // Rex reliability invariant: keep the previous known list on transient OS scan errors.
+        // Complete-only removal: keep the previous known list on transient OS scan errors.
         const preserved: LocalServersSnapshot = {
           ...cache.snapshot,
           isLoading: false,

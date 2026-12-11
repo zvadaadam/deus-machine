@@ -12,10 +12,14 @@
 
 import { match } from "ts-pattern";
 import { WebSocket } from "ws";
+import { z } from "zod";
 import {
   buildPreviewOrigin,
   DEFAULT_PREVIEW_HOST_SUFFIX,
   MAX_PREVIEW_GRANTS,
+  MAX_PREVIEW_HEADER_NAME,
+  MAX_PREVIEW_HEADER_VALUE,
+  MAX_PREVIEW_HEADERS,
   MAX_PREVIEW_SERVER_NAME_CHARS,
   PREVIEW_PROTOCOL,
   type PreviewHostFrame,
@@ -45,6 +49,45 @@ const MAX_THROTTLED_ERROR_KEYS = 64;
 
 /** Ports that are never allowed to be forwarded for localhost preview. */
 const ALWAYS_BLOCKED_PORTS = new Set([22]);
+
+const streamIdSchema = z.number().int().min(0).max(0xffff_ffff);
+const portSchema = z.number().int().min(1).max(65535);
+const creditBytesSchema = z.number().int().min(1).max(0x4000_0000);
+const headerTupleSchema = z.tuple([
+  z.string().min(1).max(MAX_PREVIEW_HEADER_NAME),
+  z.string().max(MAX_PREVIEW_HEADER_VALUE),
+]);
+
+const previewRelayFrameSchema: z.ZodType<PreviewRelayFrame> = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("preview_registered") }),
+  z.object({ type: z.literal("preview_grants_ack"), seq: streamIdSchema }),
+  z.object({ type: z.literal("preview_pong") }),
+  z.object({
+    type: z.literal("http_open"),
+    streamId: streamIdSchema,
+    port: portSchema,
+    method: z.string().min(1).max(32),
+    path: z.string().max(65_536),
+    previewOrigin: z.string().min(1).max(2048),
+    headers: z.array(headerTupleSchema).max(MAX_PREVIEW_HEADERS),
+    hasBody: z.boolean(),
+    credit: creditBytesSchema,
+  }),
+  z.object({ type: z.literal("http_req_end"), streamId: streamIdSchema }),
+  z.object({ type: z.literal("http_credit"), streamId: streamIdSchema, bytes: creditBytesSchema }),
+  z.object({ type: z.literal("http_cancel"), streamId: streamIdSchema }),
+  z.object({
+    type: z.literal("ws_dial"),
+    dialId: z.string().min(1).max(128),
+    dialSecret: z.string().min(1).max(256),
+    port: portSchema,
+    path: z.string().max(65_536),
+    previewOrigin: z.string().min(1).max(2048),
+    headers: z.array(headerTupleSchema).max(MAX_PREVIEW_HEADERS),
+    protocols: z.array(z.string().max(256)).max(32),
+  }),
+  z.object({ type: z.literal("error"), message: z.string().max(4096) }),
+]);
 
 export interface PreviewGrantInfo {
   port: number;
@@ -119,6 +162,7 @@ export interface PreviewTransport {
   obtainHostTicket: typeof obtainHostTicket;
   currentAccountSession: typeof currentAccountSession;
   getRemoteAccessEnabled: () => boolean;
+  getRemotePreviewEnabled: () => boolean;
   getServerName: () => string;
   getConfig: () => PreviewTunnelConfig;
 }
@@ -127,6 +171,7 @@ const defaultTransport: PreviewTransport = {
   obtainHostTicket,
   currentAccountSession,
   getRemoteAccessEnabled: () => getSetting("remote_access_enabled") === true,
+  getRemotePreviewEnabled: () => getSetting("remote_preview") === true,
   getServerName,
   getConfig: defaultConfig,
 };
@@ -416,7 +461,7 @@ function teardownTunnel(clearGrants: boolean): void {
 
 function scheduleReconnect(): void {
   if (phase.kind !== "off" || phase.reconnectTimer || grants.size === 0) return;
-  if (!transport.getRemoteAccessEnabled()) return;
+  if (!transport.getRemoteAccessEnabled() || !transport.getRemotePreviewEnabled()) return;
   const base = Math.min(BASE_RECONNECT_MS * 2 ** reconnectAttempt, MAX_RECONNECT_MS);
   const delay = Math.min(MAX_RECONNECT_MS, Math.round(base * (0.8 + Math.random() * 0.4)));
   reconnectAttempt += 1;
@@ -485,6 +530,15 @@ async function openTunnel(): Promise<void> {
   if (!transport.getRemoteAccessEnabled()) {
     settleReadyError(
       new AppError(403, "Turn on Remote access on this computer to share previews.")
+    );
+    return;
+  }
+  if (!transport.getRemotePreviewEnabled()) {
+    settleReadyError(
+      new AppError(
+        403,
+        "Turn on Experimental → Remote localhost preview on this computer to share previews."
+      )
     );
     return;
   }
@@ -624,48 +678,61 @@ async function openTunnel(): Promise<void> {
       nextHttp.receiveBinary(buf);
       return;
     }
-    let parsed: PreviewRelayFrame;
+    let rawParsed: unknown;
     try {
-      parsed = JSON.parse(data.toString()) as PreviewRelayFrame;
+      rawParsed = JSON.parse(data.toString());
     } catch {
       return;
     }
-    switch (parsed.type) {
-      case "preview_registered":
-        promoteToReady(ws);
-        return;
-      case "preview_grants_ack": {
-        const waiter = pendingGrantAcks.get(parsed.seq);
-        if (waiter) {
-          clearTimeout(waiter.timer);
-          pendingGrantAcks.delete(parsed.seq);
-          waiter.resolve();
+    const checked = previewRelayFrameSchema.safeParse(rawParsed);
+    if (!checked.success) {
+      logPreview("preview.tunnel.invalid_frame", { reason: "Malformed relay frame ignored" });
+      return;
+    }
+    const parsed = checked.data;
+    try {
+      switch (parsed.type) {
+        case "preview_registered":
+          promoteToReady(ws);
+          return;
+        case "preview_grants_ack": {
+          const waiter = pendingGrantAcks.get(parsed.seq);
+          if (waiter) {
+            clearTimeout(waiter.timer);
+            pendingGrantAcks.delete(parsed.seq);
+            waiter.resolve();
+          }
+          return;
         }
-        return;
+        case "preview_pong":
+          if (phase.kind === "ready" && phase.ws === ws && phase.pongTimer) {
+            clearTimeout(phase.pongTimer);
+            phase.pongTimer = null;
+          }
+          return;
+        case "http_open":
+          nextHttp.open(parsed);
+          return;
+        case "http_req_end":
+          nextHttp.endRequest(parsed.streamId);
+          return;
+        case "http_credit":
+          nextHttp.grantResponseCredit(parsed.streamId, parsed.bytes);
+          return;
+        case "http_cancel":
+          nextHttp.cancel(parsed.streamId);
+          return;
+        case "ws_dial":
+          void activeWsSplicer.handleDial(parsed);
+          return;
+        case "error":
+          logPreview("preview.tunnel.relay_error", { reason: parsed.message });
+          return;
       }
-      case "preview_pong":
-        if (phase.kind === "ready" && phase.ws === ws && phase.pongTimer) {
-          clearTimeout(phase.pongTimer);
-          phase.pongTimer = null;
-        }
-        return;
-      case "http_open":
-        nextHttp.open(parsed);
-        return;
-      case "http_req_end":
-        nextHttp.endRequest(parsed.streamId);
-        return;
-      case "http_credit":
-        nextHttp.grantResponseCredit(parsed.streamId, parsed.bytes);
-        return;
-      case "http_cancel":
-        nextHttp.cancel(parsed.streamId);
-        return;
-      case "ws_dial":
-        void activeWsSplicer.handleDial(parsed);
-        return;
-      default:
-        return;
+    } catch (err) {
+      logPreview("preview.tunnel.frame_error", {
+        reason: err instanceof Error ? err.message : "Error handling relay frame",
+      });
     }
   });
 
@@ -733,6 +800,12 @@ export async function openLocalPreview(
   }
   if (!transport.getRemoteAccessEnabled()) {
     throw new AppError(403, "Turn on Remote access on this computer to share previews.");
+  }
+  if (!transport.getRemotePreviewEnabled()) {
+    throw new AppError(
+      403,
+      "Turn on Experimental → Remote localhost preview on this computer to share previews."
+    );
   }
   const activeAccount = currentAccountId();
   if (activeAccount && activeAccount !== session.accountId) {

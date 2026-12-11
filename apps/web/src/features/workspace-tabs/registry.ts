@@ -30,14 +30,17 @@ export interface ContentTabVisibility {
   cloud?: boolean;
   /** This backend can install and stream local devices. */
   deviceAvailable?: boolean;
+  /** Experimental remote localhost preview tunnel is enabled in Settings → Experimental. */
+  remotePreviewEnabled?: boolean;
 }
 
 /** The visibility input for a workspace: the one place a tab reads local or cloud. */
 export function tabsFor(
   workspace: { kind: string } | null | undefined,
-  deviceAvailable = false
+  deviceAvailable = false,
+  remotePreviewEnabled = false
 ): ContentTabVisibility {
-  return { cloud: workspace?.kind === "cloud", deviceAvailable };
+  return { cloud: workspace?.kind === "cloud", deviceAvailable, remotePreviewEnabled };
 }
 
 export interface ToolDefinition {
@@ -153,9 +156,12 @@ export function getWorkspaceTabTitle(tab: WorkspaceTab): string {
     .exhaustive();
 }
 
-/** Remote web/mobile viewer connected to a paired Mac through the relay. */
-export function hasRemoteLocalPreview(mode: DeploymentMode = getDeploymentMode()): boolean {
-  return !capabilities.nativeBrowser && mode === "web-production";
+/** Remote web/mobile viewer connected to a paired Mac through the relay (gated by Experimental → remote_preview). */
+export function hasRemoteLocalPreview(
+  remotePreviewEnabled = false,
+  mode: DeploymentMode = getDeploymentMode()
+): boolean {
+  return remotePreviewEnabled && !capabilities.nativeBrowser && mode === "web-production";
 }
 
 /** Check if a tool tab should be visible given platform capabilities and workspace visibility. */
@@ -164,7 +170,12 @@ export function isTabVisible(tab: ContentTab, visibility: ContentTabVisibility =
   const item = TOOL_DEFINITIONS[tab];
   if (!item) return false;
   if (item.localGates && visibility.cloud === true) return true;
-  if (tab === "browser" && !visibility.cloud && hasRemoteLocalPreview()) return true;
+  if (
+    tab === "browser" &&
+    !visibility.cloud &&
+    hasRemoteLocalPreview(visibility.remotePreviewEnabled)
+  )
+    return true;
   if (item.capabilityGate && !capabilities[item.capabilityGate]) return false;
   if (
     item.requiresDeviceView &&

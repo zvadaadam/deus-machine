@@ -51,15 +51,23 @@ describe("workspace tools", () => {
     expect(isTabVisible("browser")).toBe(false);
     expect(isTabVisible("browser", tabsFor({ kind: "cloud" }))).toBe(true);
   });
-  it("enables Browser (remote local preview) in relay web-production mode without nativeBrowser", () => {
+  it("gates Browser (remote local preview) in relay web-production mode behind Experimental remote_preview", () => {
     platform.nativeBrowser = false;
     vi.spyOn(config, "getDeploymentMode").mockReturnValue("web-production");
-    const local = tabsFor({ kind: "worktree" });
-    expect(isTabVisible("browser", local)).toBe(true);
-    expect(getVisibleTools(local).some((tool) => tool.id === "browser")).toBe(true);
 
+    // Default off until Settings → Experimental → Remote localhost preview is enabled.
+    const defaultOff = tabsFor({ kind: "worktree" });
+    expect(isTabVisible("browser", defaultOff)).toBe(false);
+    expect(getVisibleTools(defaultOff).some((tool) => tool.id === "browser")).toBe(false);
+
+    // Enabled when the experimental toggle is on in web-production mode.
+    const enabled = tabsFor({ kind: "worktree" }, false, true);
+    expect(isTabVisible("browser", enabled)).toBe(true);
+    expect(getVisibleTools(enabled).some((tool) => tool.id === "browser")).toBe(true);
+
+    // Still hidden outside web-production without nativeBrowser.
     vi.spyOn(config, "getDeploymentMode").mockReturnValue("web-dev");
-    expect(isTabVisible("browser", local)).toBe(false);
+    expect(isTabVisible("browser", enabled)).toBe(false);
   });
   it("keeps hosted web chat-only even when a workspace has devices", () => {
     platform.nativeBrowser = true;

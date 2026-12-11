@@ -175,6 +175,7 @@ function wireTunnelTransport(relay: LocalPreviewRelayHandle, blockedBackendPort:
   setPreviewBlockedBackendPort(blockedBackendPort);
   _setPreviewTunnelTransportForTest({
     getRemoteAccessEnabled: () => true,
+    getRemotePreviewEnabled: () => true,
     getServerName: () => "Deus Preview CLI Mac",
     currentAccountSession: () => ({
       accountId: ACCOUNT_ID,

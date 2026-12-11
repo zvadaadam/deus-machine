@@ -9,6 +9,7 @@ import {
   parseMacLsofCwds,
   parseMacLsofListeners,
   parsePsCommandLines,
+  resolveMacLsofCwds,
 } from "../../../src/services/local-port-scanner";
 import { readActiveWorkspaces } from "../../../src/services/local-servers.service";
 
@@ -63,6 +64,23 @@ describe("OS local port scanner parsers", () => {
     const map = parseMacLsofCwds(sample);
     expect(map.get(1026)).toBe("/Users/dev/workspaces/app/web");
     expect(map.get(3001)).toBe("/Users/dev/workspaces/api");
+  });
+
+  it("passes -w to lsof and recovers partial stdout when a PID exits mid-batch (exit 1)", async () => {
+    let receivedArgs: string[] = [];
+    const partialStdout = ["p1026", "fcwd", "n/Users/dev/workspaces/app/web"].join("\n");
+    const map = await resolveMacLsofCwds([1026, 99999], async (_file, args) => {
+      receivedArgs = args;
+      const err = Object.assign(new Error("lsof exited 1"), {
+        code: 1,
+        stdout: partialStdout,
+      });
+      throw err;
+    });
+
+    expect(receivedArgs).toContain("-w");
+    expect(map.get(1026)).toBe("/Users/dev/workspaces/app/web");
+    expect(map.has(99999)).toBe(false);
   });
 
   it("parses Linux ss -tlnpH output cleanly", () => {

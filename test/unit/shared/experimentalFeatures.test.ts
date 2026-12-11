@@ -28,6 +28,7 @@ describe("experimental feature registry", () => {
       "experimental_automations",
       "experimental_customize",
       "bots",
+      "remote_preview",
     ]);
 
     for (const key of EXPERIMENTAL_FEATURE_KEYS) {

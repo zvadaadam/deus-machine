@@ -112,6 +112,7 @@ export function MainContent({
   // The header chip opens run history for the automation that holds this workspace.
   const workspaceAutomation = useAutomationForWorkspace(selectedWorkspaceId);
   const automationsEnabled = useExperimentalFeature("experimental_automations");
+  const remotePreviewEnabled = useExperimentalFeature("remote_preview");
   const { panelMode, setPanelMode } = useWorkspacePanelMode(selectedWorkspaceId);
   const hasUnseenBrowserTab = useWorkspaceLayoutStore((s) => {
     if (!selectedWorkspaceId) return false;
@@ -124,8 +125,13 @@ export function MainContent({
     "available";
   const workspaceKind = selectedWorkspace?.kind;
   const tabVisibility = useMemo(
-    () => tabsFor(workspaceKind ? { kind: workspaceKind } : null, deviceAvailable),
-    [workspaceKind, deviceAvailable]
+    () =>
+      tabsFor(
+        workspaceKind ? { kind: workspaceKind } : null,
+        deviceAvailable,
+        remotePreviewEnabled
+      ),
+    [workspaceKind, deviceAvailable, remotePreviewEnabled]
   );
 
   const visibleTools = useMemo(() => getVisibleTools(tabVisibility), [tabVisibility]);
