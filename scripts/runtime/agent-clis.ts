@@ -183,6 +183,111 @@ async function installEngineClis(
 }
 
 /**
+ * Locked launcher for `agent-browser`.
+ *
+ * Outside a Deus agent turn (`DEUS_AGENT_BROWSER_SESSION` unset), forwards
+ * straight to the bundled native binary (`agent-browser-bin`).
+ *
+ * Inside a Deus agent turn, strips any caller-supplied `AGENT_BROWSER_*`
+ * overrides, locks `AGENT_BROWSER_SESSION` and `AGENT_BROWSER_CONFIG` to the
+ * Deus-managed values, and rejects flags/subcommands that could attach to the
+ * person's Chrome, read host browser profiles, load extensions/files, or
+ * affect other chats' sessions.
+ */
+export const AGENT_BROWSER_LAUNCHER = `#!/bin/sh
+set -eu
+here=$(dirname "$0")
+bin="$here/agent-browser-bin"
+
+if [ -n "\${DEUS_AGENT_BROWSER_SESSION:-}" ]; then
+  unset AGENT_BROWSER_CDP AGENT_BROWSER_AUTO_CONNECT AGENT_BROWSER_PROFILE \
+    AGENT_BROWSER_ALLOW_FILE_ACCESS AGENT_BROWSER_EXECUTABLE_PATH \
+    AGENT_BROWSER_EXTENSIONS AGENT_BROWSER_USER_DATA_DIR AGENT_BROWSER_PROVIDER \
+    AGENT_BROWSER_ARGS AGENT_BROWSER_PLUGINS AGENT_BROWSER_SESSION_NAME \
+    AGENT_BROWSER_PROXY AGENT_BROWSER_PROXY_BYPASS AGENT_BROWSER_CONFIG \
+    AGENT_BROWSER_SESSION AGENT_BROWSER_HEADED AGENT_BROWSER_STREAM_PORT \
+    AGENT_BROWSER_RESTORE
+
+  export AGENT_BROWSER_SESSION="$DEUS_AGENT_BROWSER_SESSION"
+  if [ -n "\${DEUS_AGENT_BROWSER_CONFIG:-}" ]; then
+    export AGENT_BROWSER_CONFIG="$DEUS_AGENT_BROWSER_CONFIG"
+  fi
+  export AGENT_BROWSER_IDLE_TIMEOUT_MS="\${DEUS_AGENT_BROWSER_IDLE_TIMEOUT_MS:-900000}"
+  export AGENT_BROWSER_NO_VERSION_CHECK="1"
+  if [ "\${DEUS_AGENT_BROWSER_HEADED:-}" = "1" ]; then
+    export AGENT_BROWSER_HEADED="1"
+  fi
+
+  end_opts=0
+  pos1=""
+  pos2=""
+  for arg in "$@"; do
+    if [ "$end_opts" -eq 0 ]; then
+      if [ "$arg" = "--" ]; then
+        end_opts=1
+        continue
+      fi
+      case "$arg" in
+        --cdp|--cdp=*|--auto-connect|--auto-connect=*|--profile|--profile=*)
+          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
+          exit 2
+          ;;
+        -p|--provider|--provider=*|--allow-file-access|--allow-file-access=*)
+          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
+          exit 2
+          ;;
+        --executable-path|--executable-path=*|--extension|--extension=*|--user-data-dir|--user-data-dir=*)
+          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
+          exit 2
+          ;;
+        --config|--config=*|--session|--session=*|--session-name|--session-name=*)
+          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
+          exit 2
+          ;;
+        --args|--args=*|--proxy|--proxy=*|--proxy-bypass|--proxy-bypass=*)
+          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
+          exit 2
+          ;;
+        --plugin|--plugin=*|--plugins|--plugins=*|--restore|--restore=*|--pin-tab|--pin-tab=*|--all)
+          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
+          exit 2
+          ;;
+        --headed|--headed=*)
+          if [ "\${DEUS_AGENT_BROWSER_HEADED:-}" != "1" ]; then
+            echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
+            exit 2
+          fi
+          ;;
+        -*)
+          continue
+          ;;
+      esac
+    fi
+    if [ -z "$pos1" ]; then
+      pos1="$arg"
+    elif [ -z "$pos2" ]; then
+      pos2="$arg"
+    fi
+  done
+
+  case "$pos1" in
+    connect|profiles)
+      echo "agent-browser: '$pos1' is not allowed in a managed Deus session." >&2
+      exit 2
+      ;;
+    session)
+      if [ "$pos2" = "list" ]; then
+        echo "agent-browser: 'session list' is not allowed in a managed Deus session." >&2
+        exit 2
+      fi
+      ;;
+  esac
+fi
+
+exec "$bin" "$@"
+`;
+
+/**
  * agent-device is JavaScript: its package goes in `agent-device-package/` and
  * `agent-device` is a launcher that runs it with the runtime Deus ships beside
  * it (`deus-runtime` behaving as Bun), or with `bun` in a checkout's staged
@@ -264,8 +369,11 @@ export async function prepareAgentClis(options: PrepareAgentCliOptions = {}): Pr
     try {
       copyExecutable(
         path.join(agentBrowserPackage.packageRoot, target.agentBrowserEntry),
-        resolveStagedAgentCliPath(projectRoot, target.runtimeKey, "agent-browser")
+        resolveStagedAgentCliPath(projectRoot, target.runtimeKey, "agent-browser-bin")
       );
+      const launcher = resolveStagedAgentCliPath(projectRoot, target.runtimeKey, "agent-browser");
+      writeFileSync(launcher, AGENT_BROWSER_LAUNCHER);
+      chmodSync(launcher, 0o755);
       log(
         `✓ ${target.runtimeKey}/agent-browser staged from ${agentBrowserPackage.sourceDescription}`
       );

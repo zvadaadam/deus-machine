@@ -42,7 +42,7 @@ function toolsFor(sessionId: string): AgentTools {
         const page = await browserFor(sessionId).getRecordingTarget();
         if (!page) {
           throw new Error(
-            "No browser page to record. Open one with BrowserNavigate, then call recording_start."
+            "No browser page to record. Open one with `agent-browser open <url>`, then call recording_start."
           );
         }
         return {

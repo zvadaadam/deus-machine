@@ -1,10 +1,16 @@
-// Per-chat client for the agent-browser CLI.
+// Per-chat client and lifecycle coordinator for the agent-browser CLI.
 //
-// Each chat gets one AgentBrowser with a serial queue, an isolated headless
-// browser session scoped to this Deus instance (`deus-<instance hash>-<chat hash>`), an
-// idle timeout, abort cancellation, and single-process batch metadata fetching.
-// It never attaches to the Deus app or the person's Chrome: the agent's browser
-// is its private workbench, and BrowserShow hands a page to the Browser tab.
+// Agents drive their private headless browser directly with the bundled
+// `agent-browser` CLI on PATH (scoped via `buildAgentBrowserTurnEnv`), while
+// Deus uses this client for:
+//   - `BrowserShow` (reading the active page URL/title when omitted)
+//   - `recording_*` (resolving CDP endpoint & element bounding boxes)
+//   - session cleanup (`closeBrowserSession`, `closeAllBrowserSessions`,
+//     `sweepStaleBrowserSessions`)
+//
+// Each chat's browser daemon is scoped to this Deus instance
+// (`deus-<instance hash>-<chat hash>`) with an empty Deus-owned config JSON
+// file and 15-minute idle timeout.
 
 import { spawn } from "child_process";
 import { createHash } from "crypto";
@@ -39,14 +45,6 @@ export interface ElementBox {
   height: number;
 }
 
-export interface SnapshotResponse {
-  snapshot?: string;
-  url?: string;
-  title?: string;
-  error?: string;
-  elementBox?: ElementBox | null;
-}
-
 export interface ExecOptions {
   stdinData?: string;
   timeoutMs?: number;
@@ -72,15 +70,18 @@ const DAEMON_DEAD_PATTERN =
   /daemon may be busy|os error 35|resource temporarily unavailable|failed to connect to daemon|connection reset|broken pipe/i;
 
 const BINARY = (() => {
+  // Prefer the unwrapped native binary so backend lifecycle calls (`session list`,
+  // `close`, `get cdp-url`) bypass the agent shell launcher while remaining
+  // isolated via buildAgentBrowserEnv().
+  const bundledNative = resolveBundledCliPath("agent-browser-bin");
+  if (bundledNative) return bundledNative;
   const bundled = resolveBundledCliPath("agent-browser");
   if (bundled) return bundled;
-  if (process.env.DEUS_PACKAGED === "1") return resolveCliExecutable("agent-browser");
+  if (process.env.DEUS_PACKAGED === "1") return resolveCliExecutable("agent-browser-bin");
 
   try {
     const require = createRequire(import.meta.url);
     const manifest = require.resolve("agent-browser/package.json");
-    // Use the pinned launcher's own lookup for nested optional dependencies,
-    // package-local builds and musl. Stop then signals the native CLI directly.
     const { findNativeBinary, nativeTarget } = createRequire(manifest)("./scripts/native.js");
     const target = nativeTarget();
     if (target) return findNativeBinary(dirname(manifest), target) ?? "agent-browser";
@@ -142,7 +143,9 @@ export function browserSessionName(sessionId: string): string {
 export function buildAgentBrowserEnv(sessionName?: string): NodeJS.ProcessEnv {
   const env = createBackendChildEnv();
   for (const key of Object.keys(env)) {
-    if (key.startsWith("AGENT_BROWSER_")) delete env[key];
+    if (key.startsWith("AGENT_BROWSER_") || key.startsWith("DEUS_AGENT_BROWSER_")) {
+      delete env[key];
+    }
   }
   env.AGENT_BROWSER_CONFIG = ensureEmptyConfigPath();
   env.AGENT_BROWSER_IDLE_TIMEOUT_MS = String(IDLE_TIMEOUT_MS);
@@ -152,6 +155,29 @@ export function buildAgentBrowserEnv(sessionName?: string): NodeJS.ProcessEnv {
     env.AGENT_BROWSER_HEADED = "1";
   }
   return env;
+}
+
+/**
+ * Locked environment variables injected into every agent turn (`run-config.ts`)
+ * so shell invocations of `agent-browser` automatically share this chat's
+ * isolated session and are enforced by the bundled `agent-browser` launcher.
+ */
+export function buildAgentBrowserTurnEnv(sessionId: string): Record<string, string> {
+  const sessionName = browserSessionName(sessionId);
+  const configPath = ensureEmptyConfigPath();
+  const idleMs = String(IDLE_TIMEOUT_MS);
+  return {
+    AGENT_BROWSER_SESSION: sessionName,
+    AGENT_BROWSER_CONFIG: configPath,
+    AGENT_BROWSER_IDLE_TIMEOUT_MS: idleMs,
+    AGENT_BROWSER_NO_VERSION_CHECK: "1",
+    DEUS_AGENT_BROWSER_SESSION: sessionName,
+    DEUS_AGENT_BROWSER_CONFIG: configPath,
+    DEUS_AGENT_BROWSER_IDLE_TIMEOUT_MS: idleMs,
+    ...(process.env.DEUS_AGENT_BROWSER_HEADED === "1"
+      ? { AGENT_BROWSER_HEADED: "1", DEUS_AGENT_BROWSER_HEADED: "1" }
+      : {}),
+  };
 }
 
 /** Parse the last JSON value from stdout (agent-browser may print status lines before JSON). */
@@ -321,25 +347,11 @@ function runChild(
     });
 
     if (options.stdinData !== undefined && child.stdin) {
-      // Guard against EPIPE when the child exits before reading stdin.
       child.stdin.on("error", () => {});
       child.stdin.write(options.stdinData);
       child.stdin.end();
     }
   });
-}
-
-export interface AtomicBrowserOps {
-  run: (args: string[], options?: ExecOptions) => Promise<AgentBrowserResult>;
-  batch: (
-    commands: string[][],
-    options?: { bail?: boolean; timeoutMs?: number; signal?: AbortSignal }
-  ) => Promise<BatchExecResult>;
-  getSnapshot: (
-    options?: { interactive?: boolean; compact?: boolean; depth?: number; selector?: string },
-    execOptions?: ExecOptions
-  ) => Promise<SnapshotResponse>;
-  getElementBox: (ref: string, signal?: AbortSignal) => Promise<ElementBox | null>;
 }
 
 /** Wait for the startup sweep while honoring AbortSignal. */
@@ -365,10 +377,23 @@ async function waitForBarrier(barrier: Promise<void>, signal?: AbortSignal): Pro
   });
 }
 
+/** Check whether a named `agent-browser` daemon is currently live without starting one. */
+async function isDaemonActive(sessionName: string, signal?: AbortSignal): Promise<boolean> {
+  try {
+    const { result } = await runChild(sessionName, ["session", "info", "--json"], {
+      timeoutMs: CLOSE_TIMEOUT_MS,
+      signal,
+    });
+    return result.success && result.data?.active === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Serialized browser controller for one chat session.
- * All calls for a chat queue behind each other so parallel tool invocations,
- * sub-agents, and screen recording never race on the daemon.
+ * All host calls for a chat queue behind each other so BrowserShow, recording
+ * resolution, and teardown never race on the daemon.
  */
 export class AgentBrowser {
   readonly sessionName: string;
@@ -400,8 +425,6 @@ export class AgentBrowser {
   private scheduleIdleEviction(): void {
     this.clearIdleTimer();
     if (!this.started || this.inFlight > 0) return;
-    // Matches the daemon's own idle timeout so long-lived sessions don't leak
-    // controller entries in the process-wide map after the daemon exits.
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
       if (this.inFlight > 0) return;
@@ -480,67 +503,6 @@ export class AgentBrowser {
     return { success: true, items: raw as BatchItemResult[], error: null };
   }
 
-  private async getSnapshotQueued(
-    options?: { interactive?: boolean; compact?: boolean; depth?: number; selector?: string },
-    execOptions?: ExecOptions
-  ): Promise<SnapshotResponse> {
-    try {
-      const snapArgs = ["snapshot"];
-      if (options?.interactive) snapArgs.push("-i");
-      if (options?.compact) snapArgs.push("-c");
-      if (options?.depth !== undefined) snapArgs.push("-d", String(options.depth));
-      if (options?.selector) snapArgs.push("-s", options.selector);
-
-      const batch = await this.batchQueued([snapArgs, ["get", "url"], ["get", "title"]], {
-        timeoutMs: execOptions?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        signal: execOptions?.signal,
-      });
-      if (!batch.success) return { error: batch.error };
-
-      const [snapItem, urlItem, titleItem] = batch.items;
-      if (!snapItem?.success) return { error: snapItem?.error || "Snapshot failed" };
-
-      return {
-        snapshot:
-          (snapItem.result?.snapshot as string | undefined) ||
-          (snapItem.result?.text as string | undefined),
-        ...parsePageMeta(urlItem, titleItem),
-      };
-    } catch (err: unknown) {
-      return { error: err instanceof Error ? err.message : String(err) };
-    }
-  }
-
-  private async getElementBoxQueued(ref: string, signal?: AbortSignal): Promise<ElementBox | null> {
-    if (!ref || ref.startsWith("-")) return null;
-    try {
-      const result = await this.runQueued(["get", "box", ref, "--json"], {
-        timeoutMs: 5_000,
-        signal,
-      });
-      return result.success ? parseBox(result.data) : null;
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Run a multi-step sequence inside one queue turn so concurrent tool calls
-   * cannot interleave between an action and its follow-up snapshot/metadata.
-   */
-  async runAtomic<T>(fn: (ops: AtomicBrowserOps) => Promise<T>, signal?: AbortSignal): Promise<T> {
-    return this.enqueue(
-      () =>
-        fn({
-          run: (args, opts) => this.runQueued(args, opts),
-          batch: (cmds, opts) => this.batchQueued(cmds, opts),
-          getSnapshot: (opts, execOpts) => this.getSnapshotQueued(opts, execOpts),
-          getElementBox: (ref, sig) => this.getElementBoxQueued(ref, sig),
-        }),
-      signal
-    );
-  }
-
   async run(args: string[], options?: ExecOptions): Promise<AgentBrowserResult> {
     try {
       return await this.enqueue(() => this.runQueued(args, options), options?.signal);
@@ -566,58 +528,18 @@ export class AgentBrowser {
     }
   }
 
-  /** Keep the action and its snapshot in the same queue slot, with independent deadlines. */
-  async execWithSnapshot(
-    actionArgs: string[],
-    options?: { timeoutMs?: number; interactedRef?: string; signal?: AbortSignal }
-  ): Promise<SnapshotResponse> {
-    try {
-      return await this.enqueue(async () => {
-        const commands = options?.interactedRef
-          ? [["get", "box", options.interactedRef], actionArgs]
-          : [actionArgs];
-        const batch = await this.batchQueued(commands, options);
-        if (!batch.success) return { error: batch.error };
-
-        const action = batch.items[commands.length - 1];
-        if (!action?.success) return { error: action?.error || "Unknown error" };
-
-        const snapshot = await this.getSnapshotQueued(undefined, { signal: options?.signal });
-        if (snapshot.error)
-          return { error: `Action succeeded but snapshot failed: ${snapshot.error}` };
-        const box = options?.interactedRef ? batch.items[0] : undefined;
-        return { ...snapshot, elementBox: box?.success ? parseBox(box.result) : null };
-      }, options?.signal);
-    } catch (err: unknown) {
-      return { error: err instanceof Error ? err.message : String(err) };
-    }
-  }
-
-  /** Capture a snapshot with URL and title in one process. */
-  async getSnapshot(
-    options?: {
-      interactive?: boolean;
-      compact?: boolean;
-      depth?: number;
-      selector?: string;
-    },
-    execOptions?: ExecOptions
-  ): Promise<SnapshotResponse> {
-    try {
-      return await this.enqueue(
-        () => this.getSnapshotQueued(options, execOptions),
-        execOptions?.signal
-      );
-    } catch (err: unknown) {
-      return { error: err instanceof Error ? err.message : String(err) };
-    }
-  }
-
-  /** Return the active page URL and title (or null if no browser session is active). */
+  /**
+   * Return the active page URL and title (or null if no browser daemon is active).
+   * Probes `session info` first when not started via this controller so pages
+   * opened directly by the agent's shell CLI are discovered without spawning an
+   * empty browser.
+   */
   async getCurrentPage(signal?: AbortSignal): Promise<{ url: string; title?: string } | null> {
     try {
       return await this.enqueue(async () => {
-        if (!this.started) return null;
+        if (!this.started && !(await isDaemonActive(this.sessionName, signal))) {
+          return null;
+        }
         const batch = await this.batchQueued(
           [
             ["get", "url"],
@@ -635,8 +557,15 @@ export class AgentBrowser {
   }
 
   async getElementBox(ref: string, signal?: AbortSignal): Promise<ElementBox | null> {
+    if (!ref || ref.startsWith("-")) return null;
     try {
-      return await this.enqueue(() => this.getElementBoxQueued(ref, signal), signal);
+      return await this.enqueue(async () => {
+        const result = await this.runQueued(["get", "box", ref, "--json"], {
+          timeoutMs: 5_000,
+          signal,
+        });
+        return result.success ? parseBox(result.data) : null;
+      }, signal);
     } catch {
       return null;
     }
@@ -646,35 +575,36 @@ export class AgentBrowser {
     signal?: AbortSignal
   ): Promise<{ endpoint: string; url?: string } | null> {
     try {
-      const batch = await this.batch(
-        [
-          ["get", "cdp-url"],
-          ["get", "url"],
-        ],
-        {
-          timeoutMs: 15_000,
-          signal,
+      return await this.enqueue(async () => {
+        if (!this.started && !(await isDaemonActive(this.sessionName, signal))) {
+          return null;
         }
-      );
-      if (!batch.success) return null;
-      const [cdpItem, pageItem] = batch.items;
-      const endpoint =
-        cdpItem?.success && typeof cdpItem.result?.cdpUrl === "string"
-          ? cdpItem.result.cdpUrl
-          : null;
-      if (!endpoint) return null;
-      const { url } = parsePageMeta(pageItem, undefined);
-      return { endpoint, ...(url ? { url } : {}) };
+        const batch = await this.batchQueued(
+          [
+            ["get", "cdp-url"],
+            ["get", "url"],
+          ],
+          { timeoutMs: 15_000, signal }
+        );
+        if (!batch.success) return null;
+        const [cdpItem, pageItem] = batch.items;
+        const endpoint =
+          cdpItem?.success && typeof cdpItem.result?.cdpUrl === "string"
+            ? cdpItem.result.cdpUrl
+            : null;
+        if (!endpoint) return null;
+        const { url } = parsePageMeta(pageItem, undefined);
+        return { endpoint, ...(url ? { url } : {}) };
+      }, signal);
     } catch {
       return null;
     }
   }
 
   /** Close this chat's browser daemon, serialized through its queue. */
-  async close(): Promise<void> {
+  async close(checkExternal = false): Promise<void> {
     await this.enqueue(async () => {
-      if (!this.started) return;
-      // Retry an unconfirmed close before admitting any subsequent command.
+      if (!this.started && (!checkExternal || !(await isDaemonActive(this.sessionName)))) return;
       for (let attempt = 0; attempt < 2; attempt++) {
         const closed = await runChild(this.sessionName, ["close", "--json"], {
           timeoutMs: CLOSE_TIMEOUT_MS,
@@ -691,11 +621,6 @@ export class AgentBrowser {
 
 const browsers = new Map<string, AgentBrowser>();
 
-/** Return an existing per-chat AgentBrowser without allocating one. */
-export function existingBrowserFor(sessionId: string): AgentBrowser | undefined {
-  return browsers.get(sessionId);
-}
-
 /** Return the single per-chat AgentBrowser instance, creating it on first use. */
 export function browserFor(sessionId: string): AgentBrowser {
   let browser = browsers.get(sessionId);
@@ -709,16 +634,26 @@ export function browserFor(sessionId: string): AgentBrowser {
   return browser;
 }
 
-/** Cleanup shares the command queue so a retry always precedes later work. */
+/** Cleanup shares the command queue and also closes daemons launched from the agent's shell. */
 export async function closeBrowserSession(sessionId: string): Promise<void> {
-  await browsers.get(sessionId)?.close();
+  const existing = browsers.get(sessionId);
+  if (existing) {
+    await existing.close(true);
+    return;
+  }
+  const name = browserSessionName(sessionId);
+  if (await isDaemonActive(name)) {
+    await runChild(name, ["close", "--json"], { timeoutMs: CLOSE_TIMEOUT_MS }).catch(() => null);
+  }
 }
 
 export async function closeAllBrowserSessions(): Promise<void> {
   await Promise.allSettled([
     activeSweep,
-    ...[...browsers.values()].map((browser) => browser.close()),
+    ...[...browsers.values()].map((browser) => browser.close(true)),
   ]);
+  // Also close any CLI-started daemons scoped to this Deus instance.
+  await sweepStaleBrowserSessions();
   // A session started during shutdown can still be using the shared config.
   if (
     emptyConfigPath &&
@@ -755,7 +690,6 @@ export async function sweepStaleBrowserSessions(
       const rawSessions = listed.data?.sessions;
       if (!Array.isArray(rawSessions)) return;
 
-      // Exclude sessions registered in `browsers` right before closing as well.
       for (const browser of browsers.values()) {
         activeNames.add(browser.sessionName);
       }

@@ -1,9 +1,9 @@
 // agent-server/agents/deus-tools/index.ts
-// Composes workspace + browser + recording + automation tools into one source
-// the engine gives every harness (`hostTools`): Claude runs it in process,
-// Codex reaches it at the engine's loopback. Agents drive a simulator with the
-// agent-device CLI, which Deus ships and the turn's instructions brief them on,
-// not with tools of Deus's own.
+// Composes workspace + BrowserShow + recording + automation + artifact tools
+// into one source the engine gives every harness (`hostTools`): Claude runs it
+// in process, Codex and Gemini reach it at the engine's loopback. Agents drive
+// both browsers (`agent-browser`) and simulators (`agent-device`) with the
+// bundled CLIs Deus ships on PATH and briefs them on in turn instructions.
 
 import type { HostToolSource } from "@zvada/agent-server/core";
 import { z } from "zod";

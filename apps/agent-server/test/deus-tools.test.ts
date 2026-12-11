@@ -93,10 +93,10 @@ describe("deusTools", () => {
     expect(mockFrontendAPI.requestGetDiff).not.toHaveBeenCalled();
   });
 
-  it("registers all workspace + browser + recording + artifact tools", () => {
+  it("registers all workspace + browser handoff + recording + artifact tools", () => {
     const tools = getRegisteredTools(server);
     const toolNames = Object.keys(tools);
-    expect(toolNames).toHaveLength(34);
+    expect(toolNames).toHaveLength(16);
     expect(toolNames).not.toContain(TELL_USER);
     // Workspace tools (questions are Claude's own AskUserQuestion, through the engine)
     expect(toolNames).not.toContain("AskUserQuestion");
@@ -111,33 +111,33 @@ describe("deusTools", () => {
     expect(toolNames).toContain("GetArtifactTemplate");
     expect(toolNames).toContain("SaveArtifactTemplate");
     expect(toolNames).toContain("DeleteArtifactTemplate");
-    // Browser tools
+    // Browser handoff tool only (driving uses the bundled locked `agent-browser` CLI)
     expect(toolNames).toContain("BrowserShow");
-    expect(toolNames).toContain("BrowserSnapshot");
-    expect(toolNames).toContain("BrowserClick");
-    expect(toolNames).toContain("BrowserType");
-    expect(toolNames).toContain("BrowserNavigate");
-    expect(toolNames).toContain("BrowserWaitFor");
-    expect(toolNames).toContain("BrowserBatchActions");
-    expect(toolNames).toContain("BrowserEvaluate");
-    expect(toolNames).toContain("BrowserPressKey");
-    expect(toolNames).toContain("BrowserHover");
-    expect(toolNames).toContain("BrowserSelectOption");
-    expect(toolNames).toContain("BrowserNavigateBack");
-    expect(toolNames).toContain("BrowserConsoleMessages");
-    expect(toolNames).toContain("BrowserScreenshot");
-    expect(toolNames).toContain("BrowserNetworkRequests");
-    expect(toolNames).toContain("BrowserScroll");
-    expect(toolNames).toContain("BrowserSetViewport");
-    expect(toolNames).toContain("BrowserSetDevice");
-    expect(toolNames).toContain("BrowserSetMedia");
+    for (const retired of [
+      "BrowserSnapshot",
+      "BrowserClick",
+      "BrowserType",
+      "BrowserNavigate",
+      "BrowserWaitFor",
+      "BrowserBatchActions",
+      "BrowserEvaluate",
+      "BrowserPressKey",
+      "BrowserHover",
+      "BrowserSelectOption",
+      "BrowserNavigateBack",
+      "BrowserConsoleMessages",
+      "BrowserScreenshot",
+      "BrowserNetworkRequests",
+      "BrowserScroll",
+      "BrowserSetViewport",
+      "BrowserSetDevice",
+      "BrowserSetMedia",
+    ]) {
+      expect(toolNames).not.toContain(retired);
+    }
     // Read-only annotations for plan mode and Gemini
     for (const readOnlyName of [
       "BrowserShow",
-      "BrowserSnapshot",
-      "BrowserScreenshot",
-      "BrowserConsoleMessages",
-      "BrowserNetworkRequests",
       "PublishArtifact",
       "ListArtifactTemplates",
       "GetArtifactTemplate",

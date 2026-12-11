@@ -47,6 +47,14 @@ function setupInstructions(setup?: WorkspaceSetup | null): string {
   return `Workspace setup failed.\n${quote(setup.reason)}\n${output}Deus runs setup with the project's environment and checks its required variables. Running it by hand skips that preparation and leaves this status unchanged.\nAfter a repair, ask the person to choose "Run again" on the workspace's start line.\n`;
 }
 
+/** How to drive the private headless browser: Deus ships a locked `agent-browser` CLI (scripts/runtime/agent-clis.ts). */
+const AGENT_BROWSER =
+  "Test web apps in your private headless browser with the `agent-browser` CLI (the person does not see it; session and isolation are preconfigured). " +
+  "Start with `agent-browser open <url>`, then `agent-browser snapshot -i` to get `@refs`. " +
+  "Act with `click|fill|type|press|scroll|wait` on `@refs`, inspect with `screenshot`, `console`, `network requests`, or `eval`, " +
+  "and call `BrowserShow` whenever you want to open a page for the person in Deus's Browser tab. " +
+  "`agent-browser skills get core` prints the full CLI reference.\n";
+
 /** How to drive a simulator: Deus ships agent-device (scripts/runtime/agent-clis.ts), whose own help carries the rest. */
 const AGENT_DEVICE =
   "Drive iOS Simulators and Android emulators with the `agent-device` CLI. " +
@@ -106,7 +114,7 @@ export function buildWorkspaceContext(
     `Your working directory is a git worktree at \`${cwd}\` — the directory name is the workspace name, not the project name. ` +
     `You can only edit files within this worktree${beside}. Each workspace has a .context directory (gitignored) for cross-agent collaboration.\n` +
     setupInstructions(setup) +
-    `You have \`Browser*\` tools for testing UI changes in your own private headless browser (the person does not see it). Call \`BrowserShow\` whenever you want to open a page for the person in Deus's Browser tab.\n` +
+    AGENT_BROWSER +
     AGENT_DEVICE +
     deviceInstructions(device) +
     renameInstructions(options) +
