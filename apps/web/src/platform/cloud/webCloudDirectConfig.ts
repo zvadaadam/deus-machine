@@ -16,6 +16,7 @@
  */
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { queryClient } from "@/shared/api/queryClient";
+import { markReturningUser } from "@/shared/lib/returningUser";
 import { notifyAuthChange } from "@/platform/ws/device-auth";
 import {
   clearCloudSessionBearer,
@@ -86,6 +87,7 @@ export function captureCloudSessionFromFragment(): boolean {
     if (!echoed || !expected || echoed !== expected) return false;
 
     writeCloudSessionBearer(decodeURIComponent(match[1]));
+    markReturningUser();
     notifyAuthChange();
     // Anchor the 401 cooldown to the CALLBACK, not the outbound redirect: a
     // hosted login that takes longer than the cooldown would otherwise return
@@ -104,6 +106,13 @@ export function captureCloudSessionFromFragment(): boolean {
  */
 export function beginWebCloudLogin(returnPath = "/"): void {
   const returnTo = new URL(returnPath, window.location.origin);
+  // The root domain's edge router serves the landing page at `/` until the
+  // `deus_user=1` marker cookie is set (after sign-in). Always land root login
+  // callbacks on `/login`, which routes straight to the app regardless of
+  // cookies; once the fragment token is captured on boot, `/login` redirects to `/`.
+  if (returnTo.pathname === "/") {
+    returnTo.pathname = "/login";
+  }
   const nonce = crypto.randomUUID();
   try {
     sessionStorage.setItem(LOGIN_STATE_KEY, nonce);

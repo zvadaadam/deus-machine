@@ -34,10 +34,12 @@ import { appHistory } from "@/shared/lib/appHistory";
 import { boardSearch } from "@/features/board/address";
 import { RootLayout } from "./routes/root";
 import { ConnectPage } from "./routes/connect";
+import { LoginRedirectRoute } from "./routes/login";
 import { ServerLayout } from "./shells/ServerLayout";
 import { WorkspaceRoute } from "./routes/workspace";
 import { workspaceSearch } from "@/features/workspace/lib/workspaceAddress";
 import { SettingsRoute } from "./routes/settings";
+import { readRelayAccount } from "@/platform/ws/cloud-session";
 import { getDeploymentMode } from "@/shared/config/backend.config";
 
 // --- Root route ---
@@ -163,17 +165,22 @@ const directSettingsRoute = createRoute({
 });
 
 // The product ENTRY for a browser the edge router doesn't know yet: `/` serves
-// the landing until the `deus_user` marker cookie exists (set on first product
-// mount), so the landing's "Open App" links point here — any non-root path
-// reaches the app. In web-direct it normalizes to `/` client-side (no worker
-// round-trip); when signed out, ServerLayout renders the branded WebSignInGate.
+// the landing until the `deus_user` marker cookie exists (set on sign-in /
+// first product mount), so the landing's "Open App" links and root login
+// callbacks target `/login`, which always reaches the app. Keep `/login` in
+// the address bar while signed out so refreshing the sign-in screen never
+// bounces back to the landing; once signed in (including right after fragment
+// capture on boot), redirect cleanly to `/`.
 const directLoginRoute = createRoute({
   getParentRoute: () => directLayoutRoute,
   path: "/login",
   beforeLoad: ({ location }) => {
     guardWebDirect(location.pathname);
-    throw redirect({ to: "/" });
+    if (readRelayAccount()) {
+      throw redirect({ to: "/", search: true, replace: true });
+    }
   },
+  component: LoginRedirectRoute,
 });
 
 // --- Route tree ---

@@ -26,7 +26,7 @@ export default {
     const url = new URL(request.url);
     const proxyEnabled = !import.meta.env.DEV;
     const destination = proxyEnabled
-      ? decideRootRequest(url.pathname, request.headers.get("cookie"))
+      ? decideRootRequest(url.pathname, request.headers.get("cookie"), url.search)
       : "landing";
 
     if (destination === "app") {
