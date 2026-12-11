@@ -71,6 +71,11 @@ export function RemoteLocalPreviewPanel({
 
   const [selectedPort, setSelectedPort] = useState<number | null>(null);
   const [grantedUrl, setGrantedUrl] = useState<string | null>(null);
+  const [appliedNav, setAppliedNav] = useState<{
+    port: number;
+    rest: string;
+    title?: string;
+  } | null>(() => (pending ? null : fromChat));
   const [busyMode, setBusyMode] = useState<"idle" | "opening" | "rotating" | "closing">("idle");
   const [error, setError] = useState<string | null>(null);
   const [portDraft, setPortDraft] = useState("");
@@ -80,6 +85,7 @@ export function RemoteLocalPreviewPanel({
   // Refs keep `openPort` referentially stable so live grant/server updates never re-trigger effects.
   const requestSeqRef = useRef(0);
   const lastNavRef = useRef<{ port: number; rest: string } | null>(null);
+  const supersededUrlByPortRef = useRef<Map<number, string>>(new Map());
   const currentStateRef = useRef({ selectedPort, grantedUrl, activePreviewByPort });
   useEffect(() => {
     currentStateRef.current = { selectedPort, grantedUrl, activePreviewByPort };
@@ -103,13 +109,15 @@ export function RemoteLocalPreviewPanel({
       if (!options?.rotate) setError(null);
       storeLocalPreviewPort(workspaceId, port);
       if (options?.manual) {
+        setAppliedNav(null);
         localPreviewActions.portChosen(workspaceId);
       }
 
-      const existingUrl = !options?.rotate
-        ? (snapshot.activePreviewByPort.get(port) ??
-          (snapshot.selectedPort === port ? snapshot.grantedUrl : null))
-        : null;
+      const previousUrl =
+        snapshot.selectedPort === port
+          ? (snapshot.grantedUrl ?? snapshot.activePreviewByPort.get(port) ?? null)
+          : (snapshot.activePreviewByPort.get(port) ?? null);
+      const existingUrl = !options?.rotate ? previousUrl : null;
       if (options?.rotate) {
         setBusyMode("rotating");
       } else if (existingUrl) {
@@ -128,6 +136,12 @@ export function RemoteLocalPreviewPanel({
         const state = runtime.getState();
         if (requestSeqRef.current !== seq || state === "disposed" || state === "revoked") {
           return;
+        }
+        if (options?.rotate && previousUrl && previousUrl !== grant.url) {
+          // Ignore any pre-refetch cache entry still carrying the rotated-out URL.
+          supersededUrlByPortRef.current.set(port, previousUrl);
+        } else {
+          supersededUrlByPortRef.current.delete(port);
         }
         setGrantedUrl(grant.url);
         setError(null);
@@ -173,10 +187,15 @@ export function RemoteLocalPreviewPanel({
       prev?.port === pending.port &&
       prev.rest !== pending.rest;
     lastNavRef.current = { port: pending.port, rest: pending.rest };
+    setAppliedNav({
+      port: pending.port,
+      rest: pending.rest,
+      ...(pending.title ? { title: pending.title } : {}),
+    });
     localPreviewActions.taken(workspaceId, pending.requestId);
     // Clear unseen immediately when a BrowserShow arrives while Preview is already visible.
     localPreviewActions.markSeen(workspaceId);
-    // When switching paths on an already-loaded port, changing `fromChat.rest` updates the
+    // When switching paths on an already-loaded port, changing `appliedNav.rest` updates the
     // iframe `src` directly — skip `forceReload` to avoid double-loading the page.
     void openPort(pending.port, { forceReload: !samePortNewPath });
   }, [visible, pending, workspaceId, openPort]);
@@ -210,6 +229,11 @@ export function RemoteLocalPreviewPanel({
   useEffect(() => {
     if (selectedPort === null || busyMode !== "idle") return;
     const liveUrl = activePreviewByPort.get(selectedPort);
+    const superseded = supersededUrlByPortRef.current.get(selectedPort);
+    if (superseded) {
+      if (liveUrl === superseded) return;
+      supersededUrlByPortRef.current.delete(selectedPort);
+    }
     if (liveUrl && grantedUrl && liveUrl !== grantedUrl) {
       setGrantedUrl(liveUrl);
       setReloadGen((g) => g + 1);
@@ -221,7 +245,7 @@ export function RemoteLocalPreviewPanel({
     [servers, selectedPort]
   );
 
-  const chatMatch = fromChat && fromChat.port === selectedPort ? fromChat : null;
+  const chatMatch = appliedNav && appliedNav.port === selectedPort ? appliedNav : null;
   const chatRest = chatMatch?.rest;
   const resolvedTitle = activeServer?.title ?? chatMatch?.title ?? null;
   const iframeUrl = useMemo(
@@ -274,6 +298,7 @@ export function RemoteLocalPreviewPanel({
       if (requestSeqRef.current === seq) {
         setSelectedPort(null);
         setGrantedUrl(null);
+        setAppliedNav(null);
         setError(null);
         setDismissedAutoOpen(true);
       }
@@ -300,6 +325,7 @@ export function RemoteLocalPreviewPanel({
     requestSeqRef.current++;
     setSelectedPort(null);
     setGrantedUrl(null);
+    setAppliedNav(null);
     setError(null);
     setBusyMode("idle");
     setDismissedAutoOpen(true);
@@ -379,7 +405,7 @@ export function RemoteLocalPreviewPanel({
           </div>
         ) : iframeUrl ? (
           <iframe
-            key={`${iframeUrl}:${reloadGen}`}
+            key={`${grantedUrl ?? ""}:${reloadGen}`}
             src={iframeUrl}
             title={`Preview of ${displayAddress}`}
             allow="clipboard-read; clipboard-write"

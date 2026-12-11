@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import {
@@ -504,5 +507,59 @@ describe("preview port SSRF guards & lifecycle edge cases", () => {
     expect(out.length).toBeLessThanOrEqual(MAX_PREVIEW_HEADERS);
     const csp = out.find(([k]) => k.toLowerCase() === "content-security-policy");
     expect(csp?.[1]).toBe(`default-src 'self'; frame-ancestors ${DEUS_FRAME_ANCESTORS}`);
+  });
+
+  it("preserves non-framing CSP headers at the 128-header limit and rewrites scheme-relative Location redirects", () => {
+    const previewOrigin =
+      "https://3000-0123456789abcdef-a1b2c3d4e5f60718293a4b5c6d7e8f90.deuspreview.dev";
+    const raw: string[] = [];
+    for (let i = 0; i < MAX_PREVIEW_HEADERS; i++) {
+      raw.push(`X-Extra-${i}`, `v${i}`);
+    }
+    raw.push("Content-Security-Policy", "script-src 'self'");
+    raw.push("X-Frame-Options", "DENY");
+
+    const out = rewriteResponseHeaders(raw, 3000, previewOrigin);
+    expect(out.length).toBeLessThanOrEqual(MAX_PREVIEW_HEADERS);
+    const csps = out
+      .filter(([k]) => k.toLowerCase() === "content-security-policy")
+      .map(([, v]) => v);
+    expect(csps).toContain("script-src 'self'");
+    expect(csps).toContain(`frame-ancestors ${DEUS_FRAME_ANCESTORS}`);
+
+    const redirectOut = rewriteResponseHeaders(
+      ["Location", "//localhost:3000/login?next=/app", "X-External", "1"],
+      3000,
+      previewOrigin
+    );
+    expect(redirectOut.find(([k]) => k === "Location")?.[1]).toBe(
+      `${previewOrigin}/login?next=/app`
+    );
+
+    const externalOut = rewriteResponseHeaders(
+      ["Location", "//example.com:3000/login"],
+      3000,
+      previewOrigin
+    );
+    expect(externalOut.find(([k]) => k === "Location")?.[1]).toBe("//example.com:3000/login");
+  });
+
+  it("rejects a key store with corrupt port generations instead of resetting generation to zero", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "deus-preview-corrupt-gen-"));
+    const file = path.join(dir, "preview-keys.json");
+    try {
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          secret: "a".repeat(64),
+          generations: { "user_a:3000": "corrupt" },
+        })
+      );
+      _resetPreviewKeysForTest(file);
+      expect(() => derivePreviewKey("user_a", 3000)).toThrow(/Corrupt preview key store/i);
+    } finally {
+      _resetPreviewKeysForTest(null);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

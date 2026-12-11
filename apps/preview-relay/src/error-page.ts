@@ -18,12 +18,13 @@ export const PREVIEW_SECURITY_HEADERS: Record<string, string> = {
 
 export function previewErrorResponse(args: {
   request: Request;
-  status: 400 | 404 | 413 | 429 | 503 | 504;
+  status: 400 | 404 | 413 | 429 | 431 | 503 | 504;
   title: string;
   detail: string;
 }): Response {
   const accept = args.request.headers.get("accept") ?? "";
   const wantsHtml = accept.includes("text/html") || accept.includes("*/*") || accept === "";
+  const isHead = args.request.method === "HEAD";
   const baseHeaders: Record<string, string> = {
     ...PREVIEW_SECURITY_HEADERS,
     "Cache-Control": "no-store",
@@ -31,16 +32,21 @@ export function previewErrorResponse(args: {
     "X-Deus-Preview-Error": String(args.status),
   };
 
-  if (!wantsHtml || args.request.method === "HEAD") {
+  if (!wantsHtml) {
     return new Response(
-      args.request.method === "HEAD"
-        ? null
-        : JSON.stringify({ error: args.title, detail: args.detail }),
+      isHead ? null : JSON.stringify({ error: args.title, detail: args.detail }),
       {
         status: args.status,
         headers: { ...baseHeaders, "Content-Type": "application/json; charset=utf-8" },
       }
     );
+  }
+
+  if (isHead) {
+    return new Response(null, {
+      status: args.status,
+      headers: { ...baseHeaders, "Content-Type": "text/html; charset=utf-8" },
+    });
   }
 
   const html = `<!doctype html>

@@ -171,11 +171,16 @@ export class PreviewHttpProxy {
       }
       stream.res = res;
       this.host.onActivity(frame.port);
-      const responseHeaders = rewriteResponseHeaders(
-        res.rawHeaders,
-        frame.port,
-        frame.previewOrigin
-      );
+      let responseHeaders;
+      try {
+        responseHeaders = rewriteResponseHeaders(res.rawHeaders, frame.port, frame.previewOrigin);
+      } catch (err) {
+        this.finish(
+          stream,
+          err instanceof Error ? err.message : "Invalid local response security headers"
+        );
+        return;
+      }
       const statusCode = res.statusCode ?? 200;
       const safeStatus = statusCode >= 200 && statusCode <= 599 ? statusCode : 502;
       this.host.sendJson({

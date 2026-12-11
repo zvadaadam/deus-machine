@@ -32,7 +32,10 @@ function exceedsSendBudget(
   proxies: ReadonlySet<LiveWsProxy>
 ): boolean {
   if (payloadBytes > MAX_PREVIEW_WS_MESSAGE_BYTES) return true;
-  if (socketBufferedBytes(target) + payloadBytes > MAX_WS_BUFFERED_BYTES) return true;
+  const queued = socketBufferedBytes(target);
+  // Allow one admissible message (up to MAX_PREVIEW_WS_MESSAGE_BYTES) when the destination
+  // queue is empty; once bytes are already queued, enforce the tighter per-socket cap.
+  if (queued > 0 && queued + payloadBytes > MAX_WS_BUFFERED_BYTES) return true;
   let totalQueued = payloadBytes;
   for (const proxy of proxies) {
     totalQueued += socketBufferedBytes(proxy.browser) + socketBufferedBytes(proxy.dial);

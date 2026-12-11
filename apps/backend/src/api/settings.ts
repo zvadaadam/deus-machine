@@ -45,6 +45,9 @@ import { handle } from "./registry";
 /** Store one preference and do what follows from it. */
 function writeSetting(key: string, value: unknown): void {
   if (!isPublicSetting(key)) throw new ValidationError(`${key} is not a setting`);
+  if (key === "remote_preview" && typeof value !== "boolean") {
+    throw new ValidationError("remote_preview must be a boolean");
+  }
   saveSetting(key, value);
 
   if (key === "remote_access_enabled") {
@@ -52,7 +55,7 @@ function writeSetting(key: string, value: unknown): void {
     reconcileRelay({ restart: value === true });
     if (value !== true) disconnectDirectDevices();
   }
-  if (key === "remote_preview" && value !== true) {
+  if (key === "remote_preview" && value === false) {
     closeAllLocalPreviews();
   }
   if (key === "remote_access_enabled" || key === "remote_keep_awake") syncKeepAwake();

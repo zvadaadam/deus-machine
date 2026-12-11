@@ -103,6 +103,7 @@ interface ActiveGrant {
   port: number;
   key: string;
   lastUsedAt: number;
+  confirmed?: boolean;
 }
 
 export interface PreviewTunnelConfig {
@@ -688,6 +689,28 @@ async function openTunnel(): Promise<void> {
     const checked = previewRelayFrameSchema.safeParse(rawParsed);
     if (!checked.success) {
       logPreview("preview.tunnel.invalid_frame", { reason: "Malformed relay frame ignored" });
+      if (
+        rawParsed &&
+        typeof rawParsed === "object" &&
+        (rawParsed as { type?: unknown }).type === "http_open"
+      ) {
+        const rawStreamId = (rawParsed as { streamId?: unknown }).streamId;
+        if (
+          typeof rawStreamId === "number" &&
+          Number.isInteger(rawStreamId) &&
+          rawStreamId >= 0 &&
+          rawStreamId <= 0xffff_ffff
+        ) {
+          sendJson(
+            {
+              type: "http_end",
+              streamId: rawStreamId,
+              error: "Preview request headers exceeded allowed limits.",
+            },
+            ws
+          );
+        }
+      }
       return;
     }
     const parsed = checked.data;
@@ -850,18 +873,20 @@ export async function openLocalPreview(
   }
   ensureIdleSweep();
 
+  let expectedWs: WebSocket | null = null;
   try {
     const machineId =
       phase.kind === "ready" && phase.ws.readyState === WebSocket.OPEN
         ? phase.machineId
         : await ensureTunnelReady();
-    const expectedWs = phase.kind === "ready" ? phase.ws : null;
+    expectedWs = phase.kind === "ready" ? phase.ws : null;
     // Confirm the latest grant snapshot on PreviewDO before returning the URL so the
     // caller's very first HTTP/WS request can never race `preview_grants` on the wire.
     await syncGrantsAndWait();
     if (grants.get(port) !== grant || phase.kind !== "ready" || phase.ws !== expectedWs) {
       throw new AppError(409, "Preview changed before it finished opening.");
     }
+    grant.confirmed = true;
     notifyPreviewsChanged();
     return { port, url: buildUrl(port, grant.key, machineId) };
   } catch (err) {
@@ -869,7 +894,7 @@ export async function openLocalPreview(
       port,
       reason: err instanceof Error ? err.message : String(err),
     });
-    if (isNewGrant && grants.get(port) === grant) {
+    if (isNewGrant && grants.get(port) === grant && !grant.confirmed) {
       // Roll back unconfirmed brand-new grants cleanly on BOTH already-open and fresh tunnels.
       grants.delete(port);
       if (grants.size === 0) {
@@ -881,8 +906,13 @@ export async function openLocalPreview(
       notifyPreviewsChanged();
     } else if (options?.rotate && grants.get(port) === grant) {
       // Rotation already persisted the new key locally; if confirmation failed (e.g. ACK timeout),
-      // force-reconnect the tunnel so PreviewDO cannot keep serving the old key and notifies clients.
-      if (phase.kind === "ready" && phase.ws.readyState === WebSocket.OPEN) {
+      // force-reconnect ONLY the socket whose confirmation failed so PreviewDO cannot keep serving
+      // the old key without interrupting a newer replacement tunnel.
+      if (
+        phase.kind === "ready" &&
+        phase.ws === expectedWs &&
+        phase.ws.readyState === WebSocket.OPEN
+      ) {
         phase.ws.terminate();
       }
       notifyPreviewsChanged();

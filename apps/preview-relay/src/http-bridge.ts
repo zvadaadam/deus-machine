@@ -12,6 +12,9 @@ import {
   MAX_CHUNK_BYTES,
 } from "../../../shared/tunnel";
 import {
+  MAX_PREVIEW_HEADER_NAME,
+  MAX_PREVIEW_HEADER_VALUE,
+  MAX_PREVIEW_HEADERS,
   MAX_PREVIEW_REQUEST_BODY_BYTES,
   type HeaderTuple,
 } from "../../../shared/types/preview-tunnel";
@@ -87,6 +90,22 @@ export class PreviewHttpBridge {
     const method = request.method.toUpperCase();
     const hasBody = request.body !== null && method !== "GET" && method !== "HEAD";
     const headers = filterRequestHeaders(request.headers);
+    if (
+      headers.length > MAX_PREVIEW_HEADERS ||
+      headers.some(
+        ([name, value]) =>
+          name.length === 0 ||
+          name.length > MAX_PREVIEW_HEADER_NAME ||
+          value.length > MAX_PREVIEW_HEADER_VALUE
+      )
+    ) {
+      return previewErrorResponse({
+        request,
+        status: 431,
+        title: "Request headers too large",
+        detail: "This request's headers exceeded the preview relay size limit.",
+      });
+    }
 
     return new Promise<Response>((resolve) => {
       const abort = () =>

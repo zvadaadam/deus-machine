@@ -89,7 +89,7 @@ function rewriteSetCookie(cookie: string, isHttps: boolean): string {
 
 function rewriteLocation(location: string, port: number, previewOrigin: string): string {
   const re = new RegExp(
-    `^https?://(?:localhost|127\\.0\\.0\\.1|\\[::1\\]):${port}(?=[/?#]|$)`,
+    `^(?:https?:)?//(?:localhost|127\\.0\\.0\\.1|\\[::1\\]):${port}(?=[/?#]|$)`,
     "i"
   );
   if (!re.test(location)) return location;
@@ -137,6 +137,16 @@ export function rewriteResponseHeaders(
   let sawFrameRestriction = false;
   let sawCspFrameAncestors = false;
 
+  const evictOrdinaryHeader = (): boolean => {
+    for (let i = out.length - 1; i >= 0; i--) {
+      if (out[i]![0].toLowerCase() !== "content-security-policy") {
+        out.splice(i, 1);
+        return true;
+      }
+    }
+    return false;
+  };
+
   const pushHeader = (name: string, value: string, reserveSlot = false): boolean => {
     if (
       name.length === 0 ||
@@ -147,7 +157,7 @@ export function rewriteResponseHeaders(
     }
     if (out.length >= MAX_PREVIEW_HEADERS) {
       if (!reserveSlot) return false;
-      out.pop();
+      if (!evictOrdinaryHeader()) return false;
     }
     out.push([name, value]);
     return true;
@@ -167,8 +177,11 @@ export function rewriteResponseHeaders(
     if (lower === "content-security-policy") {
       const nextCsp = rewriteCspFrameAncestors(value);
       const hasFrameAncestors = nextCsp !== value;
-      const emitted = pushHeader(name, nextCsp, hasFrameAncestors);
-      if (hasFrameAncestors && emitted) sawCspFrameAncestors = true;
+      const emitted = pushHeader(name, nextCsp, true);
+      if (!emitted) {
+        throw new Error("Local server response exceeded Content-Security-Policy header limits");
+      }
+      if (hasFrameAncestors) sawCspFrameAncestors = true;
       continue;
     }
 
@@ -182,8 +195,9 @@ export function rewriteResponseHeaders(
   }
 
   if (sawFrameRestriction && !sawCspFrameAncestors) {
-    if (out.length >= MAX_PREVIEW_HEADERS) out.pop();
-    out.push(["Content-Security-Policy", `frame-ancestors ${DEUS_FRAME_ANCESTORS}`]);
+    if (!pushHeader("Content-Security-Policy", `frame-ancestors ${DEUS_FRAME_ANCESTORS}`, true)) {
+      throw new Error("Local server response exceeded Content-Security-Policy header limits");
+    }
   }
 
   return out;

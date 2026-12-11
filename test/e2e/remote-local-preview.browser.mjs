@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer } from "vite";
@@ -35,6 +36,32 @@ const SCREENSHOT_DIR = path.join(REPO_ROOT, ".context");
 const MACHINE_ID = "a1b2c3d4e5f60708";
 const ACCOUNT_ID = "acct-e2e-preview";
 const WORKSPACE_ID = "ws-remote";
+
+/**
+ * Probe a generated `*.localhost` preview URL directly against 127.0.0.1 with an explicit
+ * `Host` header so environments whose OS resolver does not resolve `*.localhost` still work.
+ */
+function probePreviewUrlStatus(rawUrl) {
+  const parsed = new URL(rawUrl);
+  const port = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: "GET",
+        headers: { Host: parsed.host },
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      }
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
 
 /** Boot a real Vite HMR dev server inside its own workspace folder, emitting strict anti-iframe headers. */
 async function startRealViteWorkspaceApp() {
@@ -128,18 +155,8 @@ if (import.meta.hot) {
   proc.stdout.on("data", (d) => logs.push(d.toString()));
   proc.stderr.on("data", (d) => logs.push(d.toString()));
 
-  await waitForHttp(`http://127.0.0.1:${port}/`, 15_000, () => logs.join(""));
-
-  return {
-    port,
-    appDir,
-    updateBanner: async (text) => {
-      await writeFile(
-        path.join(appDir, "src/banner.js"),
-        `export const BANNER = ${JSON.stringify(text)};\n`
-      );
-    },
-    stop: async () => {
+  const stop = async () => {
+    if (proc.exitCode === null && !proc.killed) {
       proc.kill("SIGTERM");
       await new Promise((resolve) => {
         const t = setTimeout(() => {
@@ -151,8 +168,38 @@ if (import.meta.hot) {
           resolve();
         });
       });
-      await rm(appDir, { recursive: true, force: true }).catch(() => {});
+    }
+    await rm(appDir, { recursive: true, force: true }).catch(() => {});
+  };
+
+  let onSpawnError;
+  const spawnFailed = new Promise((_, reject) => {
+    onSpawnError = (err) => reject(err);
+    proc.once("error", onSpawnError);
+  });
+
+  try {
+    await Promise.race([
+      waitForHttp(`http://127.0.0.1:${port}/`, 15_000, () => logs.join("")),
+      spawnFailed,
+    ]);
+  } catch (err) {
+    await stop();
+    throw err;
+  } finally {
+    proc.off("error", onSpawnError);
+  }
+
+  return {
+    port,
+    appDir,
+    updateBanner: async (text) => {
+      await writeFile(
+        path.join(appDir, "src/banner.js"),
+        `export const BANNER = ${JSON.stringify(text)};\n`
+      );
     },
+    stop,
   };
 }
 
@@ -602,8 +649,8 @@ createRoot(document.getElementById("root")!).render(<App />);
     .locator('[data-slot="remote-local-preview"] iframe')
     .getAttribute("src");
   assert.notEqual(rotatedIframeUrl, firstIframeUrl);
-  const revokedRes = await fetch(firstIframeUrl);
-  assert.equal(revokedRes.status, 404, `Expected rotated-out URL to return 404, got ${revokedRes.status}`);
+  const revokedStatus = await probePreviewUrlStatus(firstIframeUrl);
+  assert.equal(revokedStatus, 404, `Expected rotated-out URL to return 404, got ${revokedStatus}`);
   await iframe.locator("#banner").waitFor({ timeout: 10_000 });
   console.log("[e2e][desktop] Rotate link revoked old URL (404) and seamlessly reloaded iframe");
 
@@ -612,11 +659,11 @@ createRoot(document.getElementById("root")!).render(<App />);
   await page.getByRole("menuitem", { name: new RegExp(`Stop sharing :${viteApp.port}`) }).click();
   await page.locator('[data-slot="remote-local-preview-picker"]').waitFor({ timeout: 10_000 });
   await page.getByText("Running in this workspace").waitFor({ timeout: 5_000 });
-  const closedRes = await fetch(rotatedIframeUrl);
+  const closedStatus = await probePreviewUrlStatus(rotatedIframeUrl);
   assert.equal(
-    closedRes.status,
+    closedStatus,
     503,
-    `Expected stopped last-port URL to tear down tunnel and return 503, got ${closedRes.status}`
+    `Expected stopped last-port URL to tear down tunnel and return 503, got ${closedStatus}`
   );
   console.log("[e2e][desktop] Stop sharing closed tunnel (503 offline, zero idle sockets) and returned cleanly to workspace picker");
 

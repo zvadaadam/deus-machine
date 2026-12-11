@@ -167,6 +167,18 @@ describe("headers, schemas, tickets & error page helpers", () => {
     });
     expect(jsonRes.headers.get("content-type")).toContain("application/json");
     expect(await jsonRes.json()).toEqual({ error: "Offline", detail: "Not listening" });
+
+    const headHtmlRes = previewErrorResponse({
+      request: new Request("https://example.test/", {
+        method: "HEAD",
+        headers: { Accept: "text/html" },
+      }),
+      status: 503,
+      title: "Offline",
+      detail: "Not listening",
+    });
+    expect(headHtmlRes.headers.get("content-type")).toContain("text/html");
+    expect(await headHtmlRes.text()).toBe("");
   });
 
   it("rejects 1xx status codes in http_head frames", () => {

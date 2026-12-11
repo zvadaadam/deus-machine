@@ -83,6 +83,20 @@ describe("OS local port scanner parsers", () => {
     expect(map.has(99999)).toBe(false);
   });
 
+  it("propagates macOS lsof cwd timeout errors instead of returning an empty attribution map", async () => {
+    await expect(
+      resolveMacLsofCwds([1026], async () => {
+        const err = Object.assign(new Error("lsof timed out"), {
+          killed: true,
+          signal: "SIGTERM",
+          stdout: "",
+          stderr: "",
+        });
+        throw err;
+      })
+    ).rejects.toThrow("lsof timed out");
+  });
+
   it("parses Linux ss -tlnpH output cleanly", () => {
     const sample = [
       'LISTEN 0 511 127.0.0.1:5173 0.0.0.0:* users:(("node",pid=4102,fd=21))',

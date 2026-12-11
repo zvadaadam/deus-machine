@@ -60,22 +60,40 @@ function loadStore(): KeyStoreData {
       }
     }
     if (raw !== null) {
+      let parsed: Partial<KeyStoreData>;
       try {
-        const parsed = JSON.parse(raw) as Partial<KeyStoreData>;
-        if (typeof parsed.secret === "string" && SECRET_HEX_RE.test(parsed.secret)) {
-          const generations: Record<string, number> = {};
-          if (parsed.generations && typeof parsed.generations === "object") {
-            for (const [k, v] of Object.entries(parsed.generations)) {
-              if (typeof v === "number" && Number.isInteger(v) && v >= 0) {
-                generations[k] = v;
-              }
-            }
-          }
-          cachedStore = { secret: parsed.secret, generations };
-          return cachedStore;
-        }
+        parsed = JSON.parse(raw) as Partial<KeyStoreData>;
       } catch {
-        // Corrupt JSON — regenerate cleanly below.
+        // Unparseable JSON — regenerate a fresh random secret (invalidating all prior URLs).
+        cachedStore = createFreshStore();
+        persistStore(cachedStore);
+        return cachedStore;
+      }
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        typeof parsed.secret === "string" &&
+        SECRET_HEX_RE.test(parsed.secret)
+      ) {
+        const generations: Record<string, number> = {};
+        if (parsed.generations !== undefined) {
+          if (
+            !parsed.generations ||
+            typeof parsed.generations !== "object" ||
+            Array.isArray(parsed.generations)
+          ) {
+            throw new Error("Corrupt preview key store: invalid generations map");
+          }
+          for (const [k, v] of Object.entries(parsed.generations)) {
+            if (typeof v !== "number" || !Number.isInteger(v) || v < 0) {
+              // Never silently reset a rotated port's generation to 0 (which could revive a revoked URL).
+              throw new Error(`Corrupt preview key store: invalid generation for ${k}`);
+            }
+            generations[k] = v;
+          }
+        }
+        cachedStore = { secret: parsed.secret, generations };
+        return cachedStore;
       }
     }
   }

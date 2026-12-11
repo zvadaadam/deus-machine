@@ -300,11 +300,21 @@ export async function resolveMacLsofCwds(
     );
     return parseMacLsofCwds(stdout);
   } catch (err) {
-    const partialStdout =
-      typeof (err as { stdout?: unknown })?.stdout === "string"
-        ? (err as { stdout: string }).stdout
-        : "";
-    return partialStdout ? parseMacLsofCwds(partialStdout) : new Map();
+    const execErr = err as {
+      stdout?: unknown;
+      stderr?: unknown;
+      code?: unknown;
+      killed?: unknown;
+      signal?: unknown;
+    };
+    const partialStdout = typeof execErr?.stdout === "string" ? execErr.stdout : "";
+    if (partialStdout) return parseMacLsofCwds(partialStdout);
+    const stderr = typeof execErr?.stderr === "string" ? execErr.stderr : "";
+    // All candidate PIDs exited cleanly before lsof inspected them: exit 1 with empty stdout/stderr.
+    if (execErr?.code === 1 && !execErr.killed && !execErr.signal && stderr.trim() === "") {
+      return new Map();
+    }
+    throw err;
   }
 }
 
@@ -422,10 +432,16 @@ export async function scanOsListeningPorts(options: {
 
   const deduped = [...byPort.values()];
   const candidatePids = deduped.map((d) => d.pid);
-  const [cwds, cmdLines] = await Promise.all([
-    resolveCwds(candidatePids, platform),
-    resolveCommandLines(candidatePids),
-  ]);
+  let cwds: Map<number, string>;
+  let cmdLines: Map<number, string>;
+  try {
+    [cwds, cmdLines] = await Promise.all([
+      resolveCwds(candidatePids, platform),
+      resolveCommandLines(candidatePids),
+    ]);
+  } catch {
+    return { status: "error" };
+  }
   const canonicalWorkspaces = (options.workspaces ?? [])
     .filter((ws) => Boolean(ws.path))
     .map((ws) => ({ id: ws.id, path: canonicalPath(ws.path) }));

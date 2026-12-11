@@ -19,6 +19,7 @@ function makeServer(overrides: Partial<LocalServer> & { port: number }): LocalSe
     title: null,
     status: "running",
     previewImageDataUrl: null,
+    source: "os-listener",
     ...overrides,
   };
 }

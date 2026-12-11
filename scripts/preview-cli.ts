@@ -135,7 +135,27 @@ if (import.meta.hot) {
   proc.stdout.on("data", (d) => logs.push(d.toString()));
   proc.stderr.on("data", (d) => logs.push(d.toString()));
 
-  await waitForHttp(`http://127.0.0.1:${port}/`, 20_000, () => logs.join(""));
+  const stop = async () => {
+    proc.kill("SIGTERM");
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(() => {
+        proc.kill("SIGKILL");
+        resolve();
+      }, 3_000);
+      proc.once("exit", () => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  };
+
+  try {
+    await waitForHttp(`http://127.0.0.1:${port}/`, 20_000, () => logs.join(""));
+  } catch (err) {
+    await stop();
+    throw err;
+  }
 
   const updateApp = async (version: number, accentHex: string) => {
     await writeFile(
@@ -150,21 +170,6 @@ export const version = ${version};
 #heading { color: ${accentHex}; }
 `
     );
-  };
-
-  const stop = async () => {
-    proc.kill("SIGTERM");
-    await new Promise<void>((resolve) => {
-      const t = setTimeout(() => {
-        proc.kill("SIGKILL");
-        resolve();
-      }, 3_000);
-      proc.once("exit", () => {
-        clearTimeout(t);
-        resolve();
-      });
-    });
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
   };
 
   return { port, dir, proc, updateApp, stop };
@@ -261,32 +266,43 @@ async function runDev(args: string[]): Promise<void> {
       if (process.stdin.isTTY) {
         process.stdin.setRawMode(true);
         process.stdin.resume();
-        process.stdin.on("data", async (buf) => {
-          const ch = buf.toString("utf8");
-          if (ch === "\u0003" || ch === "q") {
-            done();
-            return;
-          }
-          if (ch === "r" && demo) {
-            versionCounter += 1;
-            const colors = [
-              "rgb(56, 189, 248)",
-              "rgb(74, 222, 128)",
-              "rgb(251, 191, 36)",
-              "rgb(244, 114, 182)",
-            ];
-            const accent = colors[versionCounter % colors.length]!;
-            await demo.updateApp(versionCounter, accent);
-            console.log(`[hmr] Updated src/content.ts -> Vite HMR v${versionCounter} (${accent})`);
-          } else if (ch === "d") {
-            const dropped = _dropPreviewTunnelForTest();
-            console.log(`[fault] Dropped preview tunnel socket=${dropped}; watching reconnect...`);
-          } else if (ch === "k") {
-            grant = await openLocalPreview(targetPort, { rotate: true });
-            console.log(`[rotate] New Preview URL: ${grant.url}`);
-          } else if (ch === "l") {
-            console.log(JSON.stringify(getRecentRelayEvents().slice(-10), null, 2));
-          }
+        process.stdin.on("data", (buf) => {
+          void (async () => {
+            const ch = buf.toString("utf8");
+            if (ch === "\u0003" || ch === "q") {
+              done();
+              return;
+            }
+            if (ch === "r" && demo) {
+              versionCounter += 1;
+              const colors = [
+                "rgb(56, 189, 248)",
+                "rgb(74, 222, 128)",
+                "rgb(251, 191, 36)",
+                "rgb(244, 114, 182)",
+              ];
+              const accent = colors[versionCounter % colors.length]!;
+              await demo.updateApp(versionCounter, accent);
+              console.log(
+                `[hmr] Updated src/content.ts -> Vite HMR v${versionCounter} (${accent})`
+              );
+            } else if (ch === "d") {
+              const dropped = _dropPreviewTunnelForTest();
+              console.log(
+                `[fault] Dropped preview tunnel socket=${dropped}; watching reconnect...`
+              );
+            } else if (ch === "k") {
+              grant = await openLocalPreview(targetPort, { rotate: true });
+              console.log(`[rotate] New Preview URL: ${grant.url}`);
+            } else if (ch === "l") {
+              console.log(JSON.stringify(getRecentRelayEvents().slice(-10), null, 2));
+            }
+          })().catch((err) => {
+            console.error(
+              "[preview-cli] command failed:",
+              err instanceof Error ? err.message : err
+            );
+          });
         });
       }
     });
@@ -393,6 +409,8 @@ async function runMatrix(): Promise<void> {
         ignoredPorts: new Set([blockedPort]),
         workspaces: [{ id: "ws-vite-demo", path: viteDemo.dir }],
       });
+      assert.notEqual(osScan.status, "error", "OS port scanner failed during matrix run");
+      let osScanLabel = "OS auto-port detection skipped (unsupported platform)";
       if (osScan.status === "ok") {
         const found = osScan.listeners.find((l) => l.port === viteDemo!.port);
         assert.ok(found, `OS port scanner should find Vite on dynamic port :${viteDemo.port}`);
@@ -401,11 +419,12 @@ async function runMatrix(): Promise<void> {
           "ws-vite-demo",
           `Expected Vite cwd attribution to ws-vite-demo (cwd=${found.cwd}, dir=${viteDemo.dir})`
         );
+        osScanLabel = `OS auto-port detection (:${viteDemo.port})`;
       }
 
       await context.close();
       console.log(
-        `  PASS App 1: Real Vite HMR (v1 -> v2 in-place without reload -> tunnel drop -> v3 auto-updated) + OS auto-port detection (:${viteDemo.port})`
+        `  PASS App 1: Real Vite HMR (v1 -> v2 in-place without reload -> tunnel drop -> v3 auto-updated) + ${osScanLabel}`
       );
     }
 
@@ -659,11 +678,15 @@ async function runMatrix(): Promise<void> {
 
       await page.evaluate(
         () =>
-          new Promise<void>((resolve) => {
+          new Promise<void>((resolve, reject) => {
             const es = new EventSource("/sse-open");
             es.onmessage = () => {
               es.close();
               resolve();
+            };
+            es.onerror = () => {
+              es.close();
+              reject(new Error("/sse-open failed"));
             };
           })
       );
