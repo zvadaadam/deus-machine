@@ -16,6 +16,8 @@ import { serveOperations } from "./services/query-engine";
 import { registry } from "./api";
 import { getRelayStatus } from "./services/relay.service";
 import { getRecentRelayEvents, getRelayLogPath } from "./services/relay-log";
+import { getPreviewDiagnostics } from "./services/preview";
+import { getLocalServerScanDiagnostics } from "./services/local-servers.service";
 import { isLocalhost, getClientIp } from "./lib/network";
 import healthRoutes from "./routes/health";
 import workspaceRoutes from "./routes/workspaces";
@@ -73,6 +75,10 @@ export function createApp() {
     }
     return c.json({
       status: getRelayStatus(),
+      preview: {
+        ...getPreviewDiagnostics(),
+        portScan: getLocalServerScanDiagnostics(),
+      },
       logPath: getRelayLogPath(),
       recentEvents: getRecentRelayEvents(),
     });

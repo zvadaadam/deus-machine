@@ -1,27 +1,19 @@
 /**
- * Local server discovery — finds running localhost dev servers.
+ * Local server discovery — finds running localhost dev servers on this computer.
  *
- * Strategy (cribbed from Codex):
- *  1. Probe a curated list of common dev ports in parallel via plain
- *     `http.request` (no port scanning of all 65k — just the ones that
- *     matter for dev work).
- *  2. ANY HTTP response counts as "running". For 2xx HTML responses we
- *     additionally extract the `<title>` and the page's `body`/`html` CSS
- *     background/text colors so the card has a richer preview.
- *  3. Synthesize a tiny SVG "browser window" preview using those colors —
- *     no real screenshot capture needed.
- *
- * Each probe runs under a single AbortController so the request, its body
- * read, and any nested CSS fetches share one 800ms time budget and tear
- * down together — no orphaned sockets outliving the sweep.
- *
- * Public API:
- *   - getDiscoveredServers(): synchronous read of the cached snapshot.
- *   - refreshDiscovery(): triggers a re-probe; calls listener when done.
- *   - startBackgroundRefresh(): kicks off the 60s interval.
- *
- * The cache lives in module state. v1 has no disk persistence — every
- * app start re-probes (it takes <1s). Add persistence in v2 if needed.
+ * Strategy:
+ *  1. Inspect actual listening TCP sockets via OS tooling (`lsof` on macOS, `ss` on Linux),
+ *     catching ANY dev runtime port (including dynamic worktree ports outside KNOWN_PORTS)
+ *     with zero repeated HTTP spam. Falls back to curated KNOWN_PORTS HTTP probing on
+ *     platforms where OS socket inspection is unavailable.
+ *  2. Reliability invariant: if an OS scan fails transiently, preserve the previous known
+ *     server list instead of flickering or dropping active servers.
+ *  3. Lazily fetch HTML `<title>` and CSS theme ONCE per `(port, pid)` when a new listening
+ *     server appears (never hammering `GET /` on every tick), and synthesize a tiny SVG card.
+ *  4. Match each process's `cwd` against active Deus workspaces so remote/mobile previews
+ *     know which workspace owns each port.
+ *  5. Adaptive background cadence (5s → 10s → 20s → 30s while quiet; resets to 5s on change
+ *     or client read) and notify subscribers ONLY when the server list actually changes.
  */
 
 import http from "node:http";
@@ -30,20 +22,25 @@ import type { IncomingMessage } from "node:http";
 import { URL } from "node:url";
 
 import type { LocalServer, LocalServerTheme, LocalServersSnapshot } from "@shared/types";
+import { getDatabase } from "../lib/database";
+import { computeWorkspacePath } from "../middleware/workspace-loader";
+import { recordRelayEvent } from "./relay-log";
+import {
+  scanOsListeningPorts,
+  type OsPortListener,
+  type WorkspacePathEntry,
+} from "./local-port-scanner";
 
 // ---- Tuning constants ----
 
-/** Per-request timeout. Codex uses 800ms; matches well to dev servers' first-byte time. */
+/** Per-request timeout for lazy HTML title/theme probing. */
 const PROBE_TIMEOUT_MS = 800;
-/**
- * Read-freshness window. When a caller (WS subscribe, HTTP query) hits the
- * cache and it's older than this, kick off a background re-probe so a server
- * the user just started shows up within a couple of seconds — without a
- * manual refresh. The background sweep handles the no-active-reader case.
- */
-const READ_FRESHNESS_MS = 5_000;
-/** Background sweep interval — keeps already-subscribed clients fresh while idle. */
-const BACKGROUND_REFRESH_MS = 60_000;
+/** Re-probe when a caller reads a snapshot older than this. */
+const READ_FRESHNESS_MS = 4_000;
+/** Adaptive background sweep intervals (ms): fast when active, quiet when idle. */
+const ADAPTIVE_CADENCE_MS = [5_000, 10_000, 20_000, 30_000] as const;
+/** Retry metadata probe once after a few seconds if a server was still booting when first seen. */
+const METADATA_RETRY_MS = 3_000;
 /** Cap HTML body read so a misbehaving page can't blow up memory. */
 const MAX_HTML_BYTES = 128 * 1024;
 /** Cap CSS body read; we only need theme colors. */
@@ -52,9 +49,8 @@ const MAX_CSS_BYTES = 64 * 1024;
 const MAX_STYLESHEETS = 2;
 
 /**
- * Curated dev-port allowlist. We probe these in parallel; anything outside
- * this list is invisible. Add ports here when a new framework comes up —
- * the cost of a probe is one localhost GET with an 800ms timeout.
+ * Curated dev-port set used both as a fallback probe list when OS scanning is
+ * unavailable and as a signal for recognizing non-standard dev binaries.
  */
 const KNOWN_PORTS: readonly number[] = [
   ...range(3000, 3020), // Next.js, Express, Rails
@@ -69,33 +65,42 @@ const KNOWN_PORTS: readonly number[] = [
   1111,
   1234,
   1313, // Hugo
-  1420, // Tauri default
+  1420, // Tauri / Deus web dev
+  4200, // Angular
   4321, // Astro
+  5555, // Prisma Studio
   8787, // Cloudflare Wrangler / workerd
   19000,
   19001,
   19002, // Expo classic
   24678, // Vite HMR
 ];
+const KNOWN_PORTS_SET: ReadonlySet<number> = new Set(KNOWN_PORTS);
 
 /** Hostnames we consider "local". */
 const LOCAL_HOSTS: readonly string[] = ["localhost", "127.0.0.1"];
 
 /**
  * macOS AirPlay Receiver listens on 5000 and 7000 by default and responds
- * to HTTP enough to pass our generic probe. Distinguish it from real dev
- * servers by inspecting the `Server` response header: AirPlay always
- * identifies as `AirTunes/<version>`. Mirrors Codex's check verbatim.
+ * to HTTP enough to pass a fallback HTTP probe.
  */
 const AIRPLAY_PORTS: ReadonlySet<number> = new Set([5000, 7000]);
 const AIRPLAY_SERVER_PREFIX = "airtunes/";
 
-// ---- Module state (singleton-style, matches existing services) ----
+// ---- Module state ----
 
 interface CacheEntry {
   snapshot: LocalServersSnapshot;
-  /** Promise of an in-flight refresh; null if none running. */
   inflight: Promise<LocalServersSnapshot> | null;
+}
+
+interface MetadataCacheItem {
+  title: string | null;
+  theme: LocalServerTheme | null;
+  serverHeader: string | null;
+  /** True once we got an HTML title/theme or already retried once after boot. */
+  settled: boolean;
+  probedAt: number;
 }
 
 const cache: CacheEntry = {
@@ -103,15 +108,54 @@ const cache: CacheEntry = {
   inflight: null,
 };
 
-let backgroundTimer: NodeJS.Timeout | null = null;
+const metadataCache = new Map<string, MetadataCacheItem>();
+const ignoredPorts = new Set<number>();
 
+/** Delay before re-scanning after a PTY prints a dev-server startup phrase (ms). */
+const HINT_SCAN_DELAY_MS = 500;
 /**
- * Optional callback invoked after each refresh completes. Wired up by
- * query-engine to push updates to subscribers.
+ * High-precision terminal output hints that a dev server just bound a port
+ * (avoids matching noisy SSH banners or timestamps).
  */
+const PORT_HINT_PATTERNS: readonly RegExp[] = [
+  /listening\s+on\s+(?:port\s+)?(\d{2,5})/i,
+  /server\s+(?:started|running)\s+(?:on|at)\s+(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0)?:?(\d{2,5})/i,
+  /ready\s+on\s+(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0)?:?(\d{2,5})/i,
+  /\bLocal:\s+https?:\/\//i,
+  /development\s+server\s+at\s+https?:\/\//i,
+  /Serving\s+HTTP\s+on\s+/i,
+];
+
+let backgroundTimer: NodeJS.Timeout | null = null;
+let hintTimer: NodeJS.Timeout | null = null;
+let backgroundRunning = false;
+let cadenceIndex = 0;
+let lastFingerprint = "";
+let lastOsScanStatus: "idle" | "ok" | "error" | "unsupported" = "idle";
 let onRefreshComplete: (() => void) | null = null;
 
+/** Secret-free snapshot of local dev-server discovery health for `/api/relay/diagnostics`. */
+export function getLocalServerScanDiagnostics(): {
+  osScanStatus: "idle" | "ok" | "error" | "unsupported";
+  serverCount: number;
+  refreshedAt: number | null;
+} {
+  return {
+    osScanStatus: lastOsScanStatus,
+    serverCount: cache.snapshot.servers.length,
+    refreshedAt: cache.snapshot.refreshedAt,
+  };
+}
+
 // ---- Public API ----
+
+/** Exclude Deus's own backend HTTP port from discovered dev servers. */
+export function setIgnoredLocalPort(port: number | null): void {
+  ignoredPorts.clear();
+  if (port !== null && Number.isInteger(port) && port > 0) {
+    ignoredPorts.add(port);
+  }
+}
 
 /**
  * Read the current snapshot. Triggers a background refresh if cache is
@@ -119,28 +163,48 @@ let onRefreshComplete: (() => void) | null = null;
  */
 export function getDiscoveredServers(): LocalServersSnapshot {
   if (isCacheStale() && cache.inflight === null) {
+    cadenceIndex = 0;
     void refreshDiscovery();
   }
   return cache.snapshot;
 }
 
 /**
- * Force a re-probe. Returns the new snapshot.
+ * Force a refresh. Returns the new snapshot.
  * Concurrent calls dedupe on the same in-flight promise.
  */
 export function refreshDiscovery(): Promise<LocalServersSnapshot> {
   if (cache.inflight) return cache.inflight;
 
-  cache.snapshot = { ...cache.snapshot, isLoading: true };
+  const hadPrevious = cache.snapshot.refreshedAt !== null;
+  if (!hadPrevious) {
+    cache.snapshot = { ...cache.snapshot, isLoading: true };
+  }
 
-  cache.inflight = probeAllPorts()
-    .then((servers) => {
+  cache.inflight = discoverServers()
+    .then((outcome) => {
+      if (outcome.status === "error") {
+        // Complete-only removal: keep the previous known list on transient OS scan errors.
+        const preserved: LocalServersSnapshot = {
+          ...cache.snapshot,
+          isLoading: false,
+        };
+        cache.snapshot = preserved;
+        return preserved;
+      }
       const next: LocalServersSnapshot = {
-        servers,
+        servers: outcome.servers,
         isLoading: false,
         refreshedAt: Date.now(),
       };
+      const nextFingerprint = fingerprintServers(outcome.servers);
+      const changed = nextFingerprint !== lastFingerprint || !hadPrevious;
+      lastFingerprint = nextFingerprint;
       cache.snapshot = next;
+      cadenceIndex = changed ? 0 : Math.min(cadenceIndex + 1, ADAPTIVE_CADENCE_MS.length - 1);
+      if (changed) {
+        onRefreshComplete?.();
+      }
       return next;
     })
     .catch((err) => {
@@ -154,45 +218,220 @@ export function refreshDiscovery(): Promise<LocalServersSnapshot> {
     })
     .finally(() => {
       cache.inflight = null;
-      onRefreshComplete?.();
+      if (backgroundRunning) {
+        scheduleNextBackgroundTick();
+      }
     });
 
   return cache.inflight;
 }
 
 /**
- * Register a callback fired after each completed refresh.
+ * Register a callback fired after a refresh changes the discovered server list.
  * Used by query-engine to invalidate("localServers") subscribers.
  */
 export function setRefreshListener(listener: (() => void) | null): void {
   onRefreshComplete = listener;
 }
 
-/** Start the periodic background sweep. Idempotent. */
+/** Start the adaptive background sweep. Idempotent. */
 export function startBackgroundRefresh(): void {
-  if (backgroundTimer) return;
-  // Don't pin the event loop open.
-  backgroundTimer = setInterval(() => {
-    void refreshDiscovery();
-  }, BACKGROUND_REFRESH_MS);
-  backgroundTimer.unref();
+  if (backgroundRunning) return;
+  backgroundRunning = true;
+  cadenceIndex = 0;
+  scheduleNextBackgroundTick();
 }
 
-/** Stop the periodic background sweep. Used by tests. */
+/**
+ * Inspect a PTY output chunk for dev-server startup phrases (Vite `Local:`, Next.js `ready on`,
+ * Python `Serving HTTP on`, etc.) and trigger a prompt 500ms scan so newly started servers
+ * appear on remote/mobile previews immediately rather than waiting for the next cadence tick.
+ */
+// Strip ANSI CSI sequences (e.g. Vite's bold/cyan "Local: http://localhost:5173/") before matching.
+// eslint-disable-next-line no-control-regex
+const ANSI_CSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+
+export function notifyLocalServerHint(chunkText: string): void {
+  if (hintTimer) return;
+  const plain = chunkText.includes("\x1b") ? chunkText.replace(ANSI_CSI_RE, "") : chunkText;
+  if (!PORT_HINT_PATTERNS.some((p) => p.test(plain))) return;
+  cadenceIndex = 0;
+  hintTimer = setTimeout(() => {
+    hintTimer = null;
+    void refreshDiscovery();
+  }, HINT_SCAN_DELAY_MS);
+  hintTimer.unref();
+}
+
+/** Stop the adaptive background sweep. Used on shutdown and by tests. */
 export function stopBackgroundRefresh(): void {
+  backgroundRunning = false;
   if (backgroundTimer) {
-    clearInterval(backgroundTimer);
+    clearTimeout(backgroundTimer);
     backgroundTimer = null;
+  }
+  if (hintTimer) {
+    clearTimeout(hintTimer);
+    hintTimer = null;
   }
 }
 
-// ---- Probing ----
+function scheduleNextBackgroundTick(): void {
+  if (backgroundTimer) clearTimeout(backgroundTimer);
+  const delay = ADAPTIVE_CADENCE_MS[cadenceIndex] ?? ADAPTIVE_CADENCE_MS.at(-1)!;
+  backgroundTimer = setTimeout(() => {
+    backgroundTimer = null;
+    if (backgroundRunning) void refreshDiscovery();
+  }, delay);
+  backgroundTimer.unref();
+}
+
+// ---- Discovery ----
+
+export function readActiveWorkspaces(db?: ReturnType<typeof getDatabase>): WorkspacePathEntry[] {
+  try {
+    const targetDb = db ?? getDatabase();
+    const rows = targetDb
+      .prepare(
+        `SELECT w.id, w.slug, w.kind, r.root_path
+         FROM workspaces w
+         JOIN repositories r ON r.id = w.repository_id
+         WHERE w.state != 'archived' AND w.kind != 'cloud'`
+      )
+      .all() as Array<{
+      id: string;
+      slug: string | null;
+      kind: string | null;
+      root_path: string | null;
+    }>;
+    const entries: WorkspacePathEntry[] = [];
+    for (const row of rows) {
+      const wsPath = computeWorkspacePath(row);
+      if (wsPath) entries.push({ id: row.id, path: wsPath });
+    }
+    return entries;
+  } catch {
+    return [];
+  }
+}
+
+async function discoverServers(): Promise<
+  { status: "ok"; servers: LocalServer[] } | { status: "error" }
+> {
+  const osScan = await scanOsListeningPorts({
+    knownPorts: KNOWN_PORTS_SET,
+    ignoredPorts,
+    workspaces: readActiveWorkspaces(),
+  });
+
+  if (osScan.status === "error") {
+    if (lastOsScanStatus !== "error") {
+      recordRelayEvent({
+        event: "preview.port_scan_error",
+        state: "off",
+        reason: "OS listening-port scan failed; preserving previous server list",
+      });
+    }
+    lastOsScanStatus = "error";
+    return { status: "error" };
+  }
+
+  if (lastOsScanStatus === "error") {
+    recordRelayEvent({
+      event: "preview.port_scan_recovered",
+      state: "off",
+      reason: `OS port scan recovered (${osScan.status})`,
+    });
+  }
+  lastOsScanStatus = osScan.status;
+
+  if (osScan.status === "ok") {
+    const servers = await hydrateOsListeners(osScan.listeners);
+    return { status: "ok", servers };
+  }
+
+  // Fallback for platforms without lsof/ss (e.g. Windows): curated port HTTP scan.
+  const servers = await probeAllKnownPorts();
+  return { status: "ok", servers };
+}
+
+async function hydrateOsListeners(listeners: OsPortListener[]): Promise<LocalServer[]> {
+  const now = Date.now();
+  const activeKeys = new Set<string>();
+
+  const entries: Array<LocalServer | null> = await Promise.all(
+    listeners.map(async (listener): Promise<LocalServer | null> => {
+      const key = `${listener.port}:${listener.pid}`;
+      activeKeys.add(key);
+
+      let meta = metadataCache.get(key);
+      const shouldProbe = !meta || (!meta.settled && now - meta.probedAt >= METADATA_RETRY_MS);
+
+      if (shouldProbe) {
+        const url = `http://localhost:${listener.port}/`;
+        const probe = await probeUrl(url);
+        if (probe.status === "running") {
+          const gotRichMetadata = probe.title !== null || probe.theme !== null;
+          meta = {
+            title: probe.title,
+            theme: probe.theme,
+            serverHeader: probe.serverHeader,
+            settled: gotRichMetadata || meta !== undefined,
+            probedAt: now,
+          };
+        } else {
+          // Port is listening on TCP (may still be booting or non-HTTP); avoid hammering it.
+          meta = {
+            title: null,
+            theme: null,
+            serverHeader: null,
+            settled: meta !== undefined,
+            probedAt: now,
+          };
+        }
+        metadataCache.set(key, meta);
+      }
+
+      const resolvedMeta = meta!;
+      if (isAirPlay(listener.port, resolvedMeta.serverHeader)) return null;
+
+      const url = `http://localhost:${listener.port}/`;
+      const fallbackTitle = listener.processName
+        ? `${listener.processName} :${listener.port}`
+        : `localhost:${listener.port}`;
+      const title = resolvedMeta.title ?? fallbackTitle;
+
+      return {
+        url,
+        host: "localhost",
+        port: listener.port,
+        title,
+        theme: resolvedMeta.theme,
+        previewImageDataUrl: synthesizePreviewSvg({ title, url, theme: resolvedMeta.theme }),
+        status: "running",
+        source: "os-listener",
+        pid: listener.pid,
+        processName: listener.processName,
+        ...(listener.cwd ? { cwd: listener.cwd } : {}),
+        ...(listener.workspaceId ? { workspaceId: listener.workspaceId } : {}),
+      };
+    })
+  );
+
+  // Prune metadata cache entries for processes that stopped listening.
+  for (const key of metadataCache.keys()) {
+    if (!activeKeys.has(key)) metadataCache.delete(key);
+  }
+
+  return entries.filter((s): s is LocalServer => s !== null).sort((a, b) => a.port - b.port);
+}
+
+// ---- Fallback HTTP Probing ----
 
 interface ProbeSuccess {
   status: "running";
   title: string | null;
   theme: LocalServerTheme | null;
-  /** Raw `Server:` header — used to disambiguate macOS AirPlay from real servers. */
   serverHeader: string | null;
 }
 
@@ -202,10 +441,8 @@ interface ProbeFailure {
 
 type ProbeResult = ProbeSuccess | ProbeFailure;
 
-async function probeAllPorts(): Promise<LocalServer[]> {
-  // One probe per (host, port) — `localhost` is enough; both hostnames
-  // resolve to the same socket.
-  const targets = KNOWN_PORTS.map((port) => ({
+async function probeAllKnownPorts(): Promise<LocalServer[]> {
+  const targets = KNOWN_PORTS.filter((port) => !ignoredPorts.has(port)).map((port) => ({
     host: "localhost",
     port,
     url: `http://localhost:${port}/`,
@@ -243,15 +480,6 @@ function buildServerEntry(args: {
   };
 }
 
-/**
- * HTTP GET the URL with a strict total time budget. On any HTTP response,
- * report `running` and parse title/theme if it's a 2xx HTML reply. On
- * timeout, refused, or DNS error, report `offline` so the caller drops it.
- *
- * One AbortController bounds the entire probe (request + body read + CSS
- * fetches inside extractTheme). When it fires, every in-flight socket and
- * stream is torn down together — no orphaned work that outlives the sweep.
- */
 async function probeUrl(url: string): Promise<ProbeResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
@@ -259,7 +487,6 @@ async function probeUrl(url: string): Promise<ProbeResult> {
     return await probeWithSignal(url, 2, controller.signal);
   } finally {
     clearTimeout(timer);
-    // Cancel anything still mid-flight (e.g. a CSS fetch we no longer need).
     controller.abort();
   }
 }
@@ -291,7 +518,7 @@ async function probeWithSignal(
       parsed,
       {
         method: "GET",
-        signal, // Node tears the request down automatically when signal fires
+        signal,
         headers: {
           Accept: "text/html,application/xhtml+xml,*/*;q=0.1",
           "User-Agent": "Deus local server discovery",
@@ -306,10 +533,6 @@ async function probeWithSignal(
           return;
         }
 
-        // ANY HTTP response — even 404, 401, 500 — proves something is
-        // listening. Backends and bundlers often have no root route; we
-        // still want them in the list. Only the HTML metadata (title,
-        // theme) requires a 2xx HTML response.
         const status = res.statusCode ?? 0;
         const contentType = String(res.headers["content-type"] ?? "").toLowerCase();
         const serverHeader = headerString(res.headers["server"]);
@@ -328,7 +551,6 @@ async function probeWithSignal(
       }
     );
 
-    // Covers DNS errors, ECONNREFUSED, and AbortError on signal abort.
     req.on("error", () => finish({ status: "offline" }));
     req.end();
   });
@@ -341,7 +563,6 @@ function redirectTarget(res: IncomingMessage, base: URL): string | null {
   if (!location) return null;
   try {
     const next = new URL(location, base);
-    // Only follow same-host redirects to a local target.
     if (!isLocalHost(next.hostname)) return null;
     return next.toString();
   } catch {
@@ -365,11 +586,6 @@ function headerString(value: string | string[] | undefined): string | null {
   return Array.isArray(value) ? (value[0] ?? null) : value;
 }
 
-/**
- * Read up to `maxBytes` of a response body. Always resolves — never rejects,
- * since a partial body is better than an unhandled rejection for theme
- * extraction. Stops early on abort, hitting the byte cap, or stream end.
- */
 async function readBody(
   res: IncomingMessage,
   maxBytes: number,
@@ -387,7 +603,7 @@ async function readBody(
       try {
         res.destroy();
       } catch {
-        // Stream may already be torn down by Node when the parent req aborted.
+        // Stream may already be torn down when the parent req aborted.
       }
       resolve(Buffer.concat(chunks).toString("utf8"));
     };
@@ -425,11 +641,6 @@ function extractTitle(html: string): string | null {
   return text.slice(0, 120);
 }
 
-/**
- * Pull background-color and color out of inline `<style>` blocks plus up
- * to MAX_STYLESHEETS external `<link rel="stylesheet">` files. Looks at
- * `html` / `body` rules only — that's where dev-server defaults live.
- */
 async function extractTheme(
   html: string,
   base: URL,
@@ -447,7 +658,6 @@ async function extractTheme(
     if (css) styleSources.push(css);
   }
 
-  // Inline `style="..."` on <html> / <body>.
   for (const tag of ["html", "body"] as const) {
     const inline = extractInlineStyleAttr(html, tag);
     if (inline) styleSources.push(inline);
@@ -503,7 +713,7 @@ async function fetchCss(url: string, signal: AbortSignal): Promise<string | null
       parsed,
       {
         method: "GET",
-        signal, // shared with the parent probe — same time budget
+        signal,
         headers: {
           Accept: "text/css,*/*;q=0.1",
           "User-Agent": "Deus local server discovery",
@@ -520,7 +730,6 @@ async function fetchCss(url: string, signal: AbortSignal): Promise<string | null
         resolve(css);
       }
     );
-    // Covers AbortError on signal abort + connection errors.
     req.on("error", () => resolve(null));
     req.end();
   });
@@ -540,19 +749,12 @@ function extractInlineStyleAttr(html: string, tag: "html" | "body"): string | nu
   return m[2] ?? m[3] ?? null;
 }
 
-/**
- * Find the *last* declaration matching any of `properties` inside a rule
- * whose selector mentions any of `selectors`. Last-wins matches CSS
- * cascade for rules at the same specificity.
- */
 function readDeclaration(
   css: string,
   properties: readonly string[],
   selectors: readonly string[]
 ): string | null {
   let match: string | null = null;
-  // Naive rule splitter — fine for theme extraction since we don't need
-  // perfect CSS parsing, just `body { background: #fff; }` style declarations.
   const ruleRe = /([^{}]+)\{([^}]*)\}/g;
   let m: RegExpExecArray | null;
   while ((m = ruleRe.exec(css)) !== null) {
@@ -567,8 +769,6 @@ function readDeclaration(
     }
   }
 
-  // Also scan as if the entire CSS string were a single rule body — that
-  // covers inline `style="..."` cases passed through here.
   if (!match) {
     for (const prop of properties) {
       const re = new RegExp(`(?:^|[;\\s])${prop}\\s*:\\s*([^;]+?)(?:!important)?\\s*(?:;|$)`, "i");
@@ -592,11 +792,6 @@ function decodeEntities(s: string): string {
 
 // ---- SVG preview ----
 
-/**
- * Build a tiny "browser window" SVG using the page's actual colors plus
- * the title and URL. Returns a `data:image/svg+xml;base64,...` URL safe
- * for `<img src=...>`. ~1 KB per preview.
- */
 function synthesizePreviewSvg(args: {
   title: string;
   url: string;
@@ -624,6 +819,12 @@ function truncate(s: string, max: number): string {
 }
 
 // ---- Helpers ----
+
+function fingerprintServers(servers: LocalServer[]): string {
+  return servers
+    .map((s) => `${s.port}:${s.pid ?? 0}:${s.title ?? ""}:${s.workspaceId ?? ""}`)
+    .join("|");
+}
 
 function isCacheStale(): boolean {
   const t = cache.snapshot.refreshedAt;

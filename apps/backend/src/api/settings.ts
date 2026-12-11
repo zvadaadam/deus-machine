@@ -36,6 +36,7 @@ import {
   saveSkill,
 } from "../services/agent-config.service";
 import { syncKeepAwake } from "../services/keep-awake.service";
+import { closeAllLocalPreviews } from "../services/preview";
 import { reconcileRelay } from "../services/relay.service";
 import { getAllSettings, saveSetting } from "../services/settings.service";
 import { disconnectDirectDevices } from "../services/ws.service";
@@ -44,12 +45,18 @@ import { handle } from "./registry";
 /** Store one preference and do what follows from it. */
 function writeSetting(key: string, value: unknown): void {
   if (!isPublicSetting(key)) throw new ValidationError(`${key} is not a setting`);
+  if (key === "remote_preview" && typeof value !== "boolean") {
+    throw new ValidationError("remote_preview must be a boolean");
+  }
   saveSetting(key, value);
 
   if (key === "remote_access_enabled") {
     // Turning it on is also how a computer removed from the account is added again.
     reconcileRelay({ restart: value === true });
     if (value !== true) disconnectDirectDevices();
+  }
+  if (key === "remote_preview" && value === false) {
+    closeAllLocalPreviews();
   }
   if (key === "remote_access_enabled" || key === "remote_keep_awake") syncKeepAwake();
 }

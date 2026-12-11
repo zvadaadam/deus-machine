@@ -37,6 +37,13 @@ export const EXPERIMENTAL_FEATURES = {
       "Tag a bot in a chat. The chat’s agent asks it and tells you what it said. Chats already running get bots after Deus restarts; new chats have them at once.",
     keywords: ["bots", "reviewer", "mention", "ask"],
   },
+  remote_preview: {
+    id: "remote-preview",
+    label: "Remote localhost preview",
+    description:
+      "Preview local dev servers running on this computer from remote web and mobile browsers over an on-demand tunnel.",
+    keywords: ["preview", "remote", "localhost", "tunnel", "mobile", "browser"],
+  },
 } as const satisfies Record<string, ExperimentalFeatureDefinition>;
 
 export type ExperimentalFeatureKey = keyof typeof EXPERIMENTAL_FEATURES;

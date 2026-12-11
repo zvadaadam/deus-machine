@@ -180,11 +180,16 @@ function reuseExistingBrowserTab(
   if (!existing) return null;
 
   const cleaned = dropLauncherIfEmpty(state.tabs, options?.replaceTabId);
-  const tabs = options?.cloud
-    ? cleaned.map((t) =>
-        t.id === existing.id && t.kind === "browser" && !t.cloud ? { ...t, cloud: true } : t
-      )
-    : cleaned;
+  const clearUnseen = !options?.background;
+  const tabs = cleaned.map((t) => {
+    if (t.id !== existing.id || t.kind !== "browser") return t;
+    const needsCloud = Boolean(options?.cloud && !t.cloud);
+    const needsClearUnseen = Boolean(clearUnseen && t.unseen);
+    if (!needsCloud && !needsClearUnseen) return t;
+    const next = { ...t, ...(needsCloud ? { cloud: true } : {}) };
+    if (needsClearUnseen) delete next.unseen;
+    return next;
+  });
   return {
     tabs,
     activeTabId: options?.background ? state.activeTabId : existing.id,
@@ -196,10 +201,10 @@ export function openBrowserTabState(
   state: TabListState,
   workspaceId: string,
   url: string,
-  options?: { background?: boolean; replaceTabId?: string; cloud?: boolean }
+  options?: { background?: boolean; replaceTabId?: string; cloud?: boolean; singleton?: boolean }
 ): TabMutationResult {
-  // Cloud workspaces share one sandbox preview guest — treat cloud Browser as a singleton.
-  if (options?.cloud) {
+  // Cloud workspaces and remote local previews share one preview panel — treat as a singleton.
+  if (options?.cloud || options?.singleton) {
     const reused = reuseExistingBrowserTab(state, options);
     if (reused) return reused;
   }
@@ -234,12 +239,38 @@ export function showUrlInBrowserTabState(
   state: TabListState,
   workspaceId: string,
   url: string,
-  options: { panelVisible: boolean; title?: string }
+  options: { panelVisible: boolean; title?: string; singleton?: boolean }
 ): TabMutationResult & { reusedExisting: boolean } {
   const cleanUrl = isBlankUrl(url) ? "" : url;
   const resolvedTitle =
     options.title?.trim() || (cleanUrl ? deriveTitleFromUrl(cleanUrl) : "Browser");
   const active = state.tabs.find((t) => t.id === state.activeTabId);
+
+  if (options.singleton) {
+    const existing = state.tabs.find((t) => t.kind === "browser" && !t.cloud);
+    if (existing) {
+      const isVisibleActive = options.panelVisible && active?.id === existing.id;
+      const nextTabs = state.tabs.map((t) =>
+        t.id === existing.id && t.kind === "browser"
+          ? {
+              ...t,
+              url: cleanUrl,
+              title: resolvedTitle,
+              agentShown: true,
+              loopbackLocked: true,
+              unseen: isVisibleActive ? undefined : true,
+            }
+          : t
+      );
+      return {
+        tabs: nextTabs,
+        activeTabId: state.activeTabId,
+        tabId: existing.id,
+        reusedExisting: true,
+      };
+    }
+  }
+
   const onVisibleBrowser = options.panelVisible && active?.kind === "browser" && !active.cloud;
 
   if (onVisibleBrowser && active.kind === "browser") {
@@ -363,6 +394,7 @@ export function openToolTabState(
     replaceTabId?: string;
     nextTerminalNum: number;
     cloud?: boolean;
+    singleton?: boolean;
   }
 ): TabMutationResult & { consumedTerminalNum: boolean } {
   if (kind === "terminal") {
@@ -386,8 +418,8 @@ export function openToolTabState(
   }
 
   if (kind === "browser") {
-    // Cloud browser is always singleton; local browser respects `forceNew`.
-    if (options.cloud || !options.forceNew) {
+    // Cloud and remote local previews are always singleton; local desktop browser respects `forceNew`.
+    if (options.cloud || options.singleton || !options.forceNew) {
       const reused = reuseExistingBrowserTab(state, {
         replaceTabId: options.replaceTabId,
         cloud: options.cloud,
@@ -397,6 +429,7 @@ export function openToolTabState(
     const res = openBrowserTabState(state, workspaceId, "", {
       replaceTabId: options.replaceTabId,
       cloud: options.cloud,
+      singleton: options.singleton,
     });
     return { ...res, consumedTerminalNum: false };
   }

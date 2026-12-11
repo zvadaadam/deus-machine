@@ -16,6 +16,8 @@ import { localFolder } from "@/features/workspace/lib/reach";
 import { openAddressFromChat } from "@/features/session/lib/openFromChat";
 import { showWorkspace } from "@/features/workspace/lib/openWorkspace";
 import { isMobileViewport } from "@/shared/hooks/use-mobile";
+import { isExperimentalFeatureEnabledNow } from "@/shared/hooks/useExperimentalFeature";
+import { hasRemoteLocalPreview } from "@/features/workspace-tabs/registry";
 import { isRelayMode } from "@/shared/config/backend.config";
 import { native } from "@/platform/native";
 import { ChatMarkdown } from "@/components/markdown";
@@ -123,11 +125,21 @@ export function BoardMarkdown({
 
 async function openBoardAddress(url: string, workspace: Workspace | undefined) {
   if (!isLoopbackHttpUrl(url)) return native.window.openExternal(url);
-  if (isRelayMode() && workspace?.kind !== "cloud") {
+  if (
+    isRelayMode() &&
+    workspace?.kind !== "cloud" &&
+    !hasRemoteLocalPreview(isExperimentalFeatureEnabledNow("remote_preview"))
+  ) {
     toast("Open this preview on the computer running the workspace.");
     return;
   }
-  if (!workspace) return native.window.openExternal(url);
+  if (!workspace) {
+    if (isRelayMode()) {
+      toast("Open this preview from a workspace on the computer running it.");
+      return;
+    }
+    return native.window.openExternal(url);
+  }
   const to = await openAddressFromChat(
     workspace.id,
     url,
@@ -137,7 +149,9 @@ async function openBoardAddress(url: string, workspace: Workspace | undefined) {
     },
     { external: workspace.kind === "cloud" && isMobileViewport() }
   );
-  if (to === "browser-tab" || to === "cloud-preview") showWorkspace(workspace.id);
+  if (to === "browser-tab" || to === "cloud-preview" || to === "local-preview") {
+    showWorkspace(workspace.id);
+  }
 }
 
 function linkText(node: ReactNode): string {

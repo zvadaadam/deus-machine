@@ -32,6 +32,7 @@ export { disposeBrowserTab };
 
 interface BrowserTabProps {
   tab: BrowserTabState;
+  workspaceId?: string;
   onUpdateTab: (tabId: string, updates: Partial<BrowserTabState>) => void;
   onAddLog: (tabId: string, level: ConsoleLog["level"], message: string) => void;
   visible: boolean;
@@ -39,7 +40,7 @@ interface BrowserTabProps {
 }
 
 export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function BrowserTab(
-  { tab, onUpdateTab, onAddLog, visible, onElementSelected },
+  { tab, workspaceId, onUpdateTab, onAddLog, visible, onElementSelected },
   ref
 ) {
   const tabId = tab.id;
@@ -187,7 +188,9 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
       )}
 
       {/* Empty state — shown whenever the tab has no real URL loaded. */}
-      {visible && isOnEmptyState && <BrowserEmptyState onOpen={navigateToUrl} />}
+      {visible && isOnEmptyState && (
+        <BrowserEmptyState onOpen={navigateToUrl} workspaceId={workspaceId} />
+      )}
 
       {/* Loading overlay during first page load */}
       {visible && tab.loading && !hasLoaded && (

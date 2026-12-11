@@ -26,6 +26,7 @@ import {
 import { fileHandles } from "./relay-file-handles";
 import { RelayFileStreams } from "./relay-file-streams";
 import { recordRelayEvent, type RelayLogEvent } from "./relay-log";
+import { closeAllLocalPreviews } from "./preview";
 import { getSetting } from "./settings.service";
 import { getServerName } from "./server-name";
 import {
@@ -137,8 +138,10 @@ export function reconcileRelay({ restart = false }: { restart?: boolean } = {}):
   const session = enabled ? currentAccountSession() : null;
   if (session && restart) forgetRemovedMachine(session.accountId);
   if (!session || isMachineRemoved(session.accountId)) {
+    closeAllLocalPreviews();
     if (hostAccount !== null || tunnelWs || dial || reconnectTimer) resetTunnel();
   } else if (hostAccount !== session.accountId || !(tunnelWs || dial || reconnectTimer)) {
+    if (hostAccount && hostAccount !== session.accountId) closeAllLocalPreviews();
     resetTunnel();
     hostAccount = session.accountId;
     machineId = getMachineId(session.accountId);
@@ -160,6 +163,7 @@ export function reconcileRelay({ restart = false }: { restart?: boolean } = {}):
 }
 
 export function disconnectFromRelay(): void {
+  closeAllLocalPreviews();
   resetTunnel();
   invalidate(["relayStatus"]);
 }

@@ -17,6 +17,7 @@ export {
   CONTENT_TABS,
   TAB_KIND_ICONS,
   tabsFor,
+  hasRemoteLocalPreview,
   isTabVisible,
   isWorkspaceTabVisible,
   getVisibleTools,

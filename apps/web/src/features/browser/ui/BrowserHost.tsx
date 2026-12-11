@@ -463,6 +463,7 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
               key={tab.id}
               ref={setTabRef(tab.id)}
               tab={tab}
+              workspaceId={workspaceId ?? undefined}
               onUpdateTab={handleUpdateTab}
               onAddLog={handleAddLog}
               onElementSelected={handleElementSelected}

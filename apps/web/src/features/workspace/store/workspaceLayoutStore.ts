@@ -507,7 +507,7 @@ export const workspaceLayoutActions = {
     return next.tabId;
   },
 
-  /** Open a browser tab (local: multi-instance; cloud: singleton preview). */
+  /** Open a browser tab (local desktop: multi-instance; cloud or remote preview: singleton). */
   openBrowserTab: (
     workspaceId: string,
     url = "",
@@ -516,6 +516,7 @@ export const workspaceLayoutActions = {
       replaceTabId?: string;
       reveal?: boolean;
       cloud?: boolean;
+      singleton?: boolean;
     }
   ) => {
     const store = useWorkspaceLayoutStore.getState();
@@ -531,15 +532,21 @@ export const workspaceLayoutActions = {
   },
 
   /** Non-focus-stealing handoff from a live local BrowserShow tool call. */
-  showUrlInBrowserTab: (workspaceId: string, url: string, options?: { title?: string }) => {
+  showUrlInBrowserTab: (
+    workspaceId: string,
+    url: string,
+    options?: { title?: string; singleton?: boolean }
+  ) => {
     const store = useWorkspaceLayoutStore.getState();
     const layout = store.getLayout(workspaceId);
     const next = showUrlInBrowserTabState(currentTabState(layout), workspaceId, url, {
       panelVisible: layout.panelMode !== "chat",
       title: options?.title,
+      singleton: options?.singleton,
     });
     const target = next.tabs.find((tab) => tab.id === next.tabId);
     if (
+      !options?.singleton &&
       target?.kind === "browser" &&
       handoffBrowserTab(next.tabId, url, {
         reusedExisting: next.reusedExisting,
@@ -592,7 +599,13 @@ export const workspaceLayoutActions = {
   openToolTab: (
     workspaceId: string,
     kind: ContentTab,
-    options?: { reveal?: boolean; forceNew?: boolean; replaceTabId?: string; cloud?: boolean }
+    options?: {
+      reveal?: boolean;
+      forceNew?: boolean;
+      replaceTabId?: string;
+      cloud?: boolean;
+      singleton?: boolean;
+    }
   ) => {
     const store = useWorkspaceLayoutStore.getState();
     const layout = store.getLayout(workspaceId);
@@ -601,6 +614,7 @@ export const workspaceLayoutActions = {
       replaceTabId: options?.replaceTabId,
       nextTerminalNum: layout.nextTerminalNum,
       cloud: options?.cloud,
+      singleton: options?.singleton,
     });
     store.setLayout(workspaceId, {
       workspaceTabs: next.tabs,

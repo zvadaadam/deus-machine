@@ -20,7 +20,7 @@ import {
 import { match } from "ts-pattern";
 import { capabilities, type CapabilityName } from "@/platform/capabilities";
 import { localDeviceRenderer } from "@/features/device/useDeviceSupport";
-import { getDeploymentMode } from "@/shared/config/backend.config";
+import { getDeploymentMode, type DeploymentMode } from "@/shared/config/backend.config";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { deriveTitleFromUrl, isBlankUrl } from "@/features/browser/types";
 import { basenameOfPath, type ContentTab, type WorkspaceTab, type WorkspaceTabKind } from "./types";
@@ -30,14 +30,17 @@ export interface ContentTabVisibility {
   cloud?: boolean;
   /** This backend can install and stream local devices. */
   deviceAvailable?: boolean;
+  /** Experimental remote localhost preview tunnel is enabled in Settings → Experimental. */
+  remotePreviewEnabled?: boolean;
 }
 
 /** The visibility input for a workspace: the one place a tab reads local or cloud. */
 export function tabsFor(
   workspace: { kind: string } | null | undefined,
-  deviceAvailable = false
+  deviceAvailable = false,
+  remotePreviewEnabled = false
 ): ContentTabVisibility {
-  return { cloud: workspace?.kind === "cloud", deviceAvailable };
+  return { cloud: workspace?.kind === "cloud", deviceAvailable, remotePreviewEnabled };
 }
 
 export interface ToolDefinition {
@@ -153,12 +156,26 @@ export function getWorkspaceTabTitle(tab: WorkspaceTab): string {
     .exhaustive();
 }
 
+/** Remote web/mobile viewer connected to a paired Mac through the relay (gated by Experimental → remote_preview). */
+export function hasRemoteLocalPreview(
+  remotePreviewEnabled = false,
+  mode: DeploymentMode = getDeploymentMode()
+): boolean {
+  return remotePreviewEnabled && !capabilities.nativeBrowser && mode === "web-production";
+}
+
 /** Check if a tool tab should be visible given platform capabilities and workspace visibility. */
 export function isTabVisible(tab: ContentTab, visibility: ContentTabVisibility = {}): boolean {
   if (isCloudDirectWebMode()) return false;
   const item = TOOL_DEFINITIONS[tab];
   if (!item) return false;
   if (item.localGates && visibility.cloud === true) return true;
+  if (
+    tab === "browser" &&
+    !visibility.cloud &&
+    hasRemoteLocalPreview(visibility.remotePreviewEnabled)
+  )
+    return true;
   if (item.capabilityGate && !capabilities[item.capabilityGate]) return false;
   if (
     item.requiresDeviceView &&

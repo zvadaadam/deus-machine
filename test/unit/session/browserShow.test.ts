@@ -33,6 +33,10 @@ import {
   handleLiveBrowserShow,
   resetLiveBrowserShowState,
 } from "@/features/browser/liveShow";
+import {
+  localPreviewActions,
+  useLocalPreviewStore,
+} from "@/features/browser/local/localPreviewStore";
 import * as openFromChat from "@/features/session/lib/openFromChat";
 
 function toolPart(
@@ -1076,5 +1080,97 @@ describe("webview auto-handoff external redirect guard", () => {
     });
     // Ephemeral `unseen` is stripped, while security-critical `loopbackLocked` persists.
     expect(tab?.kind === "browser" && tab.unseen).toBeUndefined();
+  });
+
+  it("delivers live BrowserShow handoffs into localPreviewStore on relayed web and mobile", () => {
+    resetLiveBrowserShowState();
+    workspaceLayoutActions.resetAll();
+    localPreviewActions.reset();
+
+    const qc = new QueryClient();
+    qc.setQueryData<Partial<Session>>(queryKeys.sessions.detail("sess-remote"), {
+      id: "sess-remote",
+      workspace_id: "ws-remote",
+      provider_session_id: null,
+    });
+    const fold = { state: emptyConversation(), dirtyMessages: new Set<string>() };
+
+    // Desktop relayed web: queues localPreviewStore + creates singleton background browser tab.
+    vi.spyOn(openFromChat, "chatPlaceNow").mockReturnValueOnce({
+      cloud: false,
+      folder: null,
+      browserTab: false,
+      remoteLocalPreview: true,
+      localPreviewTab: true,
+      fileTab: true,
+    });
+    const desktopPart = toolPart(
+      "remote-desktop-show",
+      "BrowserShow",
+      { url: "http://localhost:5173/dashboard" },
+      JSON.stringify({
+        browserShow: { url: "http://localhost:5173/dashboard", title: "Dashboard" },
+      })
+    );
+    desktopPart.sessionId = "sess-remote";
+    handleLiveBrowserShow(qc, "sess-remote", livePartEvent(desktopPart), () => fold);
+
+    expect(useLocalPreviewStore.getState().pendingByWorkspace["ws-remote"]).toMatchObject({
+      workspaceId: "ws-remote",
+      port: 5173,
+      rest: "/dashboard",
+      focusTab: false,
+    });
+    expect(useLocalPreviewStore.getState().unseenByWorkspace["ws-remote"]).toBe(true);
+    const tabs = useWorkspaceLayoutStore.getState().getLayout("ws-remote").workspaceTabs;
+    expect(tabs.filter((t) => t.kind === "browser")).toHaveLength(1);
+    expect(tabs.find((t) => t.kind === "browser")).toMatchObject({
+      url: "http://localhost:5173/dashboard",
+      title: "Dashboard",
+      unseen: true,
+    });
+
+    // Explicitly focusing the singleton browser tab clears its unseen indicator.
+    workspaceLayoutActions.openBrowserTab("ws-remote", "", { singleton: true });
+    const focused = useWorkspaceLayoutStore
+      .getState()
+      .getLayout("ws-remote")
+      .workspaceTabs.find((t) => t.kind === "browser");
+    expect(focused?.kind === "browser" && focused.unseen).toBeUndefined();
+
+    // Mobile relayed web: queues localPreviewStore + marks unseen without creating desktop tabs.
+    workspaceLayoutActions.resetAll();
+    localPreviewActions.reset();
+    vi.spyOn(openFromChat, "chatPlaceNow").mockReturnValueOnce({
+      cloud: false,
+      folder: null,
+      browserTab: false,
+      remoteLocalPreview: true,
+      localPreviewTab: true,
+      fileTab: false,
+    });
+    const mobilePart = toolPart(
+      "remote-mobile-show",
+      "BrowserShow",
+      { url: "http://localhost:3000/mobile-view" },
+      JSON.stringify({
+        browserShow: { url: "http://localhost:3000/mobile-view", title: "Mobile View" },
+      })
+    );
+    mobilePart.sessionId = "sess-remote";
+    handleLiveBrowserShow(qc, "sess-remote", livePartEvent(mobilePart), () => fold);
+
+    expect(useLocalPreviewStore.getState().pendingByWorkspace["ws-remote"]).toMatchObject({
+      workspaceId: "ws-remote",
+      port: 3000,
+      rest: "/mobile-view",
+      focusTab: false,
+    });
+    expect(useLocalPreviewStore.getState().unseenByWorkspace["ws-remote"]).toBe(true);
+    expect(useWorkspaceLayoutStore.getState().getLayout("ws-remote").workspaceTabs).toEqual([]);
+
+    vi.restoreAllMocks();
+    resetLiveBrowserShowState();
+    localPreviewActions.reset();
   });
 });

@@ -3,7 +3,7 @@
 import { z } from "zod";
 import type { BrowserId, BrowserProfile, ImportCookie } from "../types/browser-import";
 import type { LocalServersSnapshot } from "../types/local-server";
-import { live, out, read } from "./op";
+import { live, out, read, write } from "./op";
 import { stream } from "./stream";
 import type { CloudPreviewEvent } from "../events";
 
@@ -42,4 +42,27 @@ export const browserCookies = read({
     profileDir: z.string().min(1),
   }),
   output: out<ImportCookie[]>(),
+});
+
+/** Open or reuse a remote HTTPS preview tunnel for a localhost port on this computer. */
+export const openLocalPreview = write({
+  name: "openLocalPreview",
+  input: z.object({
+    port: z.number().int().min(1).max(65535),
+    rotate: z.boolean().optional(),
+  }),
+  output: out<{ port: number; url: string }>(),
+});
+
+/** Close a remote localhost preview grant and terminate its live HTTP/WS streams. */
+export const closeLocalPreview = write({
+  name: "closeLocalPreview",
+  input: z.object({ port: z.number().int().min(1).max(65535) }),
+  output: out<{ closed: boolean }>(),
+});
+
+/** Active remote localhost preview grants currently served by this computer. */
+export const localPreviews = live({
+  name: "localPreviews",
+  output: out<Array<{ port: number; url: string }>>(),
 });

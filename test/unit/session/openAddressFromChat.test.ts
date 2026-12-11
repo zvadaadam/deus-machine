@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   runtimeState: vi.fn(() => "online"),
   openExternal: vi.fn(async () => {}),
   openExternalPending: vi.fn(),
-  toast: vi.fn(),
+  toast: Object.assign(vi.fn(), { error: vi.fn() }),
 }));
 vi.hoisted(() =>
   vi.stubGlobal("window", { localStorage: { getItem: () => null, setItem: () => {} } })
@@ -37,6 +37,13 @@ import {
   ensureCloudPreviewSubscription,
   useCloudPreviewStore,
 } from "@/features/browser/cloud/cloudPreviewStore";
+import {
+  localPreviewActions,
+  useLocalPreviewStore,
+} from "@/features/browser/local/localPreviewStore";
+import * as backendConfig from "@/shared/config/backend.config";
+import { queryClient } from "@/shared/api/queryClient";
+import { queryKeys } from "@/shared/api/queryKeys";
 import { CLOUD_LOCALHOST } from "@/features/workspace/lib/reach";
 import { isMobileViewport } from "@/shared/hooks/use-mobile";
 import {
@@ -55,8 +62,10 @@ function reservedTab() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.restoreAllMocks();
   mocks.runtimeState.mockReturnValue("online");
   workspaceLayoutActions.resetAll();
+  localPreviewActions.reset();
   // This window has not heard the computer's preview address.
   useCloudPreviewStore.setState({ byWorkspace: {}, pending: null, generation: 0 });
 });
@@ -203,5 +212,88 @@ describe("a cloud card's Open in External Browser on a localhost address", () =>
     await done;
     expect(tab.open).toHaveBeenCalledWith("https://3000-sbx.e2b.app/a");
     expect(tab.cancel).not.toHaveBeenCalled();
+  });
+});
+
+describe("a localhost address clicked in a relayed local chat", () => {
+  const local = { cloud: false, folder: "/r/.deus/a" };
+
+  beforeEach(() => {
+    vi.spyOn(backendConfig, "getDeploymentMode").mockReturnValue("web-production");
+    queryClient.setQueryData(queryKeys.settings.all, { remote_preview: true });
+  });
+
+  afterAll(() => {
+    queryClient.removeQueries({ queryKey: queryKeys.settings.all });
+  });
+
+  it("stays off by default when Experimental remote_preview is not enabled", async () => {
+    queryClient.setQueryData(queryKeys.settings.all, {});
+    const to = await openAddressFromChat("ws-1", "http://localhost:5173/pricing", local);
+    expect(to).toBe("external");
+    expect(mocks.call).not.toHaveBeenCalled();
+    expect(useLocalPreviewStore.getState().pendingByWorkspace["ws-1"]).toBeUndefined();
+  });
+
+  it("opens in the singleton desktop Browser tab and queues localPreviewStore without popup", async () => {
+    const launcher = resolveWorkspaceTabs(workspaceLayoutActions.getLayout("ws-1")).activeTabId;
+    const to = await openAddressFromChat("ws-1", "http://localhost:5173/pricing?x=1", local, {
+      replaceTabId: launcher,
+    });
+    expect(to).toBe("local-preview");
+    expect(mocks.openExternalPending).not.toHaveBeenCalled();
+    expect(workspaceLayoutActions.getLayout("ws-1").workspaceTabs).toEqual([
+      expect.objectContaining({ kind: "browser" }),
+    ]);
+    expect(useLocalPreviewStore.getState().pendingByWorkspace["ws-1"]).toMatchObject({
+      workspaceId: "ws-1",
+      port: 5173,
+      rest: "/pricing?x=1",
+      focusTab: true,
+    });
+  });
+
+  it("queues a focused mobile preview handoff without mutating desktop workspaceTabs", async () => {
+    vi.mocked(isMobileViewport).mockReturnValue(true);
+    const to = await openAddressFromChat("ws-1", "http://localhost:5173/dash", local);
+    expect(to).toBe("local-preview");
+    expect(workspaceLayoutActions.getLayout("ws-1").workspaceTabs).toEqual([]);
+    expect(useLocalPreviewStore.getState().pendingByWorkspace["ws-1"]).toMatchObject({
+      workspaceId: "ws-1",
+      port: 5173,
+      rest: "/dash",
+      focusTab: true,
+    });
+  });
+
+  it("reserves a browser tab synchronously before awaiting openLocalPreview on external click", async () => {
+    const tab = reservedTab();
+    const reply = Promise.withResolvers<{ port: number; url: string }>();
+    mocks.call.mockReturnValue(reply.promise);
+
+    const done = openAddressFromChat("ws-1", "http://localhost:5173/pricing?a=1", local, {
+      external: true,
+    });
+    expect(mocks.openExternalPending).toHaveBeenCalledOnce();
+    reply.resolve({
+      port: 5173,
+      url: "https://5173-a1b2c3d4e5f60708-0123456789abcdef0123456789abcdef.deuspreview.dev",
+    });
+    await expect(done).resolves.toBe("external");
+    expect(tab.open).toHaveBeenCalledWith(
+      "https://5173-a1b2c3d4e5f60708-0123456789abcdef0123456789abcdef.deuspreview.dev/pricing?a=1"
+    );
+    expect(tab.cancel).not.toHaveBeenCalled();
+  });
+
+  it("cancels the reserved tab and shows an error toast if openLocalPreview fails", async () => {
+    const tab = reservedTab();
+    mocks.call.mockRejectedValue(new Error("Turn on Remote access"));
+    await expect(
+      openAddressFromChat("ws-1", "http://localhost:5173", local, { external: true })
+    ).resolves.toBe("none");
+    expect(tab.cancel).toHaveBeenCalledOnce();
+    expect(tab.open).not.toHaveBeenCalled();
+    expect(mocks.toast.error).toHaveBeenCalledWith("Turn on Remote access");
   });
 });

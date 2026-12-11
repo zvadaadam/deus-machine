@@ -56,6 +56,14 @@ const cloud: ChatPlace = {
 };
 const cloudNoAddress: ChatPlace = { ...cloud, previewTemplate: null };
 const cloudNoTab: ChatPlace = { ...cloud, previewTab: false };
+const relayedLocal: ChatPlace = {
+  cloud: false,
+  folder: "/r/.deus/a",
+  browserTab: false,
+  remoteLocalPreview: true,
+  localPreviewTab: true,
+};
+const relayedLocalNoTab: ChatPlace = { ...relayedLocal, localPreviewTab: false };
 
 describe("openAddress", () => {
   it("opens a local chat's address in the person's browser where this client has no Browser tab", () => {
@@ -192,14 +200,54 @@ describe("openAddress", () => {
       }
     }
   });
+
+  it("routes relayed local workspace localhost URLs through the remote preview tunnel and keeps external URLs external", () => {
+    expect(openAddress("https://example.com/x", relayedLocal)).toEqual({
+      to: "external",
+      url: "https://example.com/x",
+    });
+    expect(openAddress("http://localhost:5173/pricing?a=1#top", relayedLocal)).toEqual({
+      to: "local-preview",
+      port: 5173,
+      rest: "/pricing?a=1#top",
+    });
+    expect(openAddress("http://[::1]:3000/", relayedLocal)).toEqual({
+      to: "local-preview",
+      port: 3000,
+      rest: "/",
+    });
+    expect(openAddress("http://localhost:5173/pricing", relayedLocal, true)).toEqual({
+      to: "local-preview-external",
+      port: 5173,
+      rest: "/pricing",
+    });
+    expect(openAddress("http://localhost:5173/pricing", relayedLocalNoTab, false)).toEqual({
+      to: "local-preview-external",
+      port: 5173,
+      rest: "/pricing",
+    });
+    // Security invariant: never open the remote device's own localhost directly.
+    for (const place of [relayedLocal, relayedLocalNoTab]) {
+      for (const external of [false, true]) {
+        const opening = openAddress("http://localhost:3000", place, external);
+        expect(JSON.stringify(opening)).not.toContain("localhost");
+      }
+    }
+  });
 });
 
 describe("needsPreviewAddress", () => {
-  it("is only a cloud chat's address on localhost: everything else is decided in the click", () => {
+  it("is only a cloud chat's or relayed Mac's address on localhost: everything else is decided in the click", () => {
     expect(needsPreviewAddress("http://localhost:3000/a", { cloud: true })).toBe(true);
     expect(needsPreviewAddress("http://127.0.0.1:8080", { cloud: true })).toBe(true);
     expect(needsPreviewAddress("https://example.com/x", { cloud: true })).toBe(false);
     expect(needsPreviewAddress("http://localhost:3000/a", { cloud: false })).toBe(false);
+    expect(
+      needsPreviewAddress("http://localhost:5173/a", { cloud: false, remoteLocalPreview: true })
+    ).toBe(true);
+    expect(
+      needsPreviewAddress("https://example.com/a", { cloud: false, remoteLocalPreview: true })
+    ).toBe(false);
   });
 });
 

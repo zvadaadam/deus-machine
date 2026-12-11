@@ -12,11 +12,15 @@ import { readFileUrl } from "@/features/file-browser/api/fileUrl";
 import { getErrorMessage } from "@shared/lib/errors";
 import { visitFile } from "@/features/workspace/lib/fileVisit";
 import { isMobileViewport } from "@/shared/hooks/use-mobile";
-import { isTabVisible, tabsFor } from "@/features/workspace-tabs/registry";
+import { isExperimentalFeatureEnabledNow } from "@/shared/hooks/useExperimentalFeature";
+import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
+import { hasRemoteLocalPreview, isTabVisible, tabsFor } from "@/features/workspace-tabs/registry";
 import {
   cloudPreviewActions,
   useCloudPreviewStore,
 } from "@/features/browser/cloud/cloudPreviewStore";
+import { localPreviewActions } from "@/features/browser/local/localPreviewStore";
+import { resolveLocalPreviewUrl } from "@/features/browser/lib/localPreview";
 import { workspaceLayoutActions } from "@/features/workspace/store/workspaceLayoutStore";
 import {
   needsPreviewAddress,
@@ -67,10 +71,22 @@ export function offeredActions(resource: ChatResource, place: ChatPlace): Resour
  */
 export function chatPlaceNow(
   workspaceId: string,
-  place: Pick<ChatPlace, "cloud" | "folder">
+  place: Pick<ChatPlace, "cloud" | "folder">,
+  options?: { remotePreviewEnabled?: boolean }
 ): ChatPlace {
   const fileTab = !isMobileViewport();
   if (!place.cloud) {
+    const remotePreviewEnabled =
+      options?.remotePreviewEnabled ?? isExperimentalFeatureEnabledNow("remote_preview");
+    if (hasRemoteLocalPreview(remotePreviewEnabled)) {
+      return {
+        ...place,
+        browserTab: false,
+        remoteLocalPreview: true,
+        localPreviewTab: !isCloudDirectWebMode(),
+        fileTab,
+      };
+    }
     // This client's Browser tab, as the tab bar decides it (`tabsFor`).
     const browserTab = fileTab && isTabVisible("browser", tabsFor({ kind: "worktree" }));
     return { ...place, browserTab, fileTab };
@@ -84,9 +100,37 @@ export function chatPlaceNow(
   };
 }
 
+async function openLocalPreviewExternally(
+  port: number,
+  rest: string
+): Promise<"external" | "none"> {
+  const tab = native.window.openExternalPending();
+  const runtime = getRuntimeClient();
+  try {
+    const grant = await runtime.call(api.openLocalPreview, { port });
+    const state = runtime.getState();
+    if (state === "disposed" || state === "revoked") {
+      tab.cancel();
+      return "none";
+    }
+    const previewUrl = resolveLocalPreviewUrl(grant.url, rest);
+    if (!previewUrl) {
+      tab.cancel();
+      toast.error("Could not build preview URL for this port.");
+      return "none";
+    }
+    await tab.open(previewUrl);
+    return "external";
+  } catch (error) {
+    tab.cancel();
+    toast.error(getErrorMessage(error));
+    return "none";
+  }
+}
+
 /**
  * A browser allows a new tab during the original gesture. If an external action
- * must first ask for the cloud computer's preview address, reserve that tab now.
+ * must first ask for the cloud or Mac preview address, reserve that tab now.
  */
 export async function openAddressFromChat(
   workspaceId: string,
@@ -95,6 +139,14 @@ export async function openAddressFromChat(
   { external = false, replaceTabId }: { external?: boolean; replaceTabId?: string } = {}
 ) {
   const place = chatPlaceNow(workspaceId, base);
+  if (!place.cloud) {
+    const opening = openAddress(url, place, external);
+    if (opening.to === "local-preview-external") {
+      return openLocalPreviewExternally(opening.port, opening.rest);
+    }
+    await openFromChat(workspaceId, opening, replaceTabId);
+    return opening.to;
+  }
   const tab =
     external && place.previewTemplate === undefined && needsPreviewAddress(url, place)
       ? native.window.openExternalPending()
@@ -148,6 +200,15 @@ export async function openFromChat(
     .with({ to: "browser-tab" }, ({ url }) =>
       workspaceLayoutActions.openBrowserTab(workspaceId, url, { replaceTabId })
     )
+    .with({ to: "local-preview" }, ({ port, rest }) => {
+      localPreviewActions.show(workspaceId, port, rest, { focusTab: true });
+      if (!isMobileViewport()) {
+        workspaceLayoutActions.openBrowserTab(workspaceId, "", { replaceTabId, singleton: true });
+      }
+    })
+    .with({ to: "local-preview-external" }, async ({ port, rest }) => {
+      await openLocalPreviewExternally(port, rest);
+    })
     .with({ to: "cloud-preview" }, ({ port, rest }) => {
       cloudPreviewActions.show(workspaceId, port, rest);
       workspaceLayoutActions.openBrowserTab(workspaceId, "", { cloud: true, replaceTabId });

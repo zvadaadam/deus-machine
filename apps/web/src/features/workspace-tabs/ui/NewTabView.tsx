@@ -34,6 +34,7 @@ import { useFiles } from "@/features/file-browser/api/useFiles";
 import { PierreFileIcon } from "@/features/file-browser/lib/pierreIcons";
 import { useFileChanges } from "@/features/workspace/api/workspace.queries";
 import { useLocalServers } from "@/features/browser/api/browser.queries";
+import { partitionLocalServers } from "@/features/browser/lib/localPreview";
 import { useDeviceActive } from "@/features/device/useDeviceActive";
 import { cloudGateStage } from "@/features/workspace/lib/cloudPresence";
 import { locationOf } from "@/features/sidebar/lib/location";
@@ -67,10 +68,23 @@ function stepStyle(step: number): CSSProperties {
 }
 
 /** Mounted only when the local Browser tab is available so cloud/web modes skip the subscription. */
-function RunningLocallyStrip({ onOpenUrl }: { onOpenUrl: (url: string) => void }) {
+function RunningLocallyStrip({
+  workspaceId,
+  onOpenUrl,
+}: {
+  workspaceId: string;
+  onOpenUrl: (url: string) => void;
+}) {
   const { data } = useLocalServers();
-  const servers = data.servers;
-  if (servers.length === 0) return null;
+  const partitioned = useMemo(
+    () => partitionLocalServers(data.servers, workspaceId),
+    [data.servers, workspaceId]
+  );
+  const orderedServers = useMemo(
+    () => [...partitioned.workspace, ...partitioned.other],
+    [partitioned]
+  );
+  if (orderedServers.length === 0) return null;
 
   return (
     <div style={stepStyle(2)} className="enter-step mt-6">
@@ -78,7 +92,7 @@ function RunningLocallyStrip({ onOpenUrl }: { onOpenUrl: (url: string) => void }
         <span className="text-text-muted text-xs font-medium">Running locally</span>
       </div>
       <div className="flex flex-wrap gap-2">
-        {servers.map((server) => (
+        {orderedServers.map((server) => (
           <button
             key={server.url}
             type="button"
@@ -188,7 +202,11 @@ export function NewTabView({
       { cloud, folder: localFolder(workspace) },
       { replaceTabId: tabId }
     );
-    if (destination === "browser-tab" || destination === "cloud-preview") {
+    if (
+      destination === "browser-tab" ||
+      destination === "cloud-preview" ||
+      destination === "local-preview"
+    ) {
       track("browser_opened", { workspace_id: workspace.id });
     }
   }
@@ -449,7 +467,7 @@ export function NewTabView({
             </div>
 
             {panelVisible && !cloud && browserVisible && (
-              <RunningLocallyStrip onOpenUrl={openUrl} />
+              <RunningLocallyStrip workspaceId={workspace.id} onOpenUrl={openUrl} />
             )}
           </>
         )}

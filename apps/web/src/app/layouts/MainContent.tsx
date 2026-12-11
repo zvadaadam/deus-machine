@@ -31,6 +31,7 @@ import type { PRActionState } from "@/features/workspace/lib/prState";
 import { useUpdateWorkspaceStatus } from "@/features/workspace/api";
 import { REVIEW_CODE } from "@/features/session/lib/sessionPrompts";
 import { track } from "@/platform/analytics";
+import { capabilities } from "@/platform/capabilities";
 import { ConnectionBanner, useConnectionState } from "@/features/connection";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { ChatArea } from "./ChatArea";
@@ -111,6 +112,7 @@ export function MainContent({
   // The header chip opens run history for the automation that holds this workspace.
   const workspaceAutomation = useAutomationForWorkspace(selectedWorkspaceId);
   const automationsEnabled = useExperimentalFeature("experimental_automations");
+  const remotePreviewEnabled = useExperimentalFeature("remote_preview");
   const { panelMode, setPanelMode } = useWorkspacePanelMode(selectedWorkspaceId);
   const hasUnseenBrowserTab = useWorkspaceLayoutStore((s) => {
     if (!selectedWorkspaceId) return false;
@@ -123,8 +125,13 @@ export function MainContent({
     "available";
   const workspaceKind = selectedWorkspace?.kind;
   const tabVisibility = useMemo(
-    () => tabsFor(workspaceKind ? { kind: workspaceKind } : null, deviceAvailable),
-    [workspaceKind, deviceAvailable]
+    () =>
+      tabsFor(
+        workspaceKind ? { kind: workspaceKind } : null,
+        deviceAvailable,
+        remotePreviewEnabled
+      ),
+    [workspaceKind, deviceAvailable, remotePreviewEnabled]
   );
 
   const visibleTools = useMemo(() => getVisibleTools(tabVisibility), [tabVisibility]);
@@ -172,10 +179,13 @@ export function MainContent({
   const openTool = useCallback(
     (tool: ContentTab, replaceTabId?: string) => {
       if (!selectedWorkspaceId) return;
+      const singletonBrowser =
+        tool === "browser" && workspaceKind !== "cloud" && !capabilities.nativeBrowser;
       workspaceLayoutActions.openToolTab(selectedWorkspaceId, tool, {
         replaceTabId,
-        forceNew: !!replaceTabId,
+        forceNew: !singletonBrowser && !!replaceTabId,
         cloud: workspaceKind === "cloud",
+        singleton: singletonBrowser,
       });
       const event = toolOpenedEvent[tool];
       if (event) track(event, { workspace_id: selectedWorkspaceId });
