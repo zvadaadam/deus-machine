@@ -58,13 +58,29 @@ export function useBrowserInspectBridge({
       if (e.channel !== "inspect" || !tabRef.current.selectorActive) return;
       const evt = e.args[0] as { type?: unknown; data?: Record<string, unknown> } | undefined;
       if (!evt || typeof evt.type !== "string" || !evt.data) return;
+      const data = evt.data;
 
       match(evt.type)
         .with("element-event", () => {
-          onElementSelectedRef.current?.(tabId, evt.data as unknown as ElementSelectedEvent);
+          const kind = data.type;
+          if (kind !== "element-selected" && kind !== "area-selected") return;
+          const el = data.element as { rect?: Record<string, unknown> } | undefined;
+          if (kind === "element-selected" || el !== undefined) {
+            const rect = el?.rect;
+            if (
+              !rect ||
+              typeof rect.left !== "number" ||
+              typeof rect.top !== "number" ||
+              typeof rect.width !== "number" ||
+              typeof rect.height !== "number"
+            ) {
+              return;
+            }
+          }
+          onElementSelectedRef.current?.(tabId, data as unknown as ElementSelectedEvent);
         })
         .with("selection-mode", () => {
-          const modeData = evt.data as { active: boolean };
+          const modeData = data as { active: boolean };
           onUpdateTab(tabId, { selectorActive: Boolean(modeData.active) });
         })
         .otherwise(() => {});
@@ -130,7 +146,7 @@ export function useBrowserInspectBridge({
   const setInspectOverlaysVisible = useCallback(
     async (visible: boolean): Promise<void> => {
       const wv = getWebview();
-      if (!wv || !automationInjectedRef.current) return;
+      if (!wv) return;
       try {
         await wv.executeJavaScript(
           visible ? INSPECT_MODE_SHOW_OVERLAYS : INSPECT_MODE_HIDE_OVERLAYS
@@ -145,7 +161,7 @@ export function useBrowserInspectBridge({
   const clearInspectSelection = useCallback(
     async (expectedSelectionKey?: string): Promise<void> => {
       const wv = getWebview();
-      if (!wv || !automationInjectedRef.current) return;
+      if (!wv) return;
       try {
         await wv.executeJavaScript(buildInspectModeClearSelection(expectedSelectionKey));
       } catch {

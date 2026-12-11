@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useWebview } from "@/features/browser/hooks/useWebview";
 import { useBrowserInspectBridge } from "@/features/browser/hooks/useBrowserInspectBridge";
+import { useBrowserNavigation } from "@/features/browser/hooks/useBrowserNavigation";
 import {
   browserRuntimeActions,
   useBrowserRuntimeStore,
@@ -189,6 +190,12 @@ describe("Phase 1 browser decoupling & lazy lifecycles", () => {
       selectionKey: "deus-1@1",
       url: "http://localhost:3000",
       timestamp: 123,
+      element: {
+        tagName: "button",
+        path: "button#cta",
+        rect: { left: 10, top: 20, width: 100, height: 40 },
+        styles: {},
+      },
     };
     act(() => {
       fakeWv.emit("ipc-message", {
@@ -209,11 +216,28 @@ describe("Phase 1 browser decoupling & lazy lifecycles", () => {
     });
     expect(onUpdateTab).toHaveBeenCalledWith(currentTab.id, { selectorActive: true });
 
-    // Once active, push ipc-message delivers immediately without any polling timer.
+    // Once active, malformed element-event missing numeric rect is dropped safely.
     currentTab = makeTabState({ injected: true, selectorActive: true });
     act(() => {
       root.render(createElement(Harness, { tab: currentTab }));
     });
+    act(() => {
+      fakeWv.emit("ipc-message", {
+        channel: "inspect",
+        args: [
+          {
+            type: "element-event",
+            data: {
+              type: "element-selected",
+              element: { tagName: "div", path: "div", styles: {} },
+            },
+          },
+        ],
+      });
+    });
+    expect(onElementSelected).not.toHaveBeenCalled();
+
+    // Valid element-event with numeric rect delivers immediately without any polling timer.
     act(() => {
       fakeWv.emit("ipc-message", {
         channel: "inspect",
@@ -230,5 +254,51 @@ describe("Phase 1 browser decoupling & lazy lifecycles", () => {
       });
     });
     expect(onUpdateTab).toHaveBeenCalledWith(currentTab.id, { selectorActive: false });
+  });
+
+  it("reconciles stale loading state and background URL navigation when a retained guest reattaches", () => {
+    const fakeWv = Object.assign(makeFakeElement("webview"), {
+      getURL: () => "http://localhost:3000/after-handoff",
+      getTitle: () => "After Handoff",
+      isLoading: () => false,
+    });
+    const onUpdateTab = vi.fn();
+    const onAddLog = vi.fn();
+    const staleTab = makeTabState({
+      url: "http://localhost:3000/before",
+      currentUrl: "http://localhost:3000/before",
+      history: ["http://localhost:3000/before"],
+      historyIndex: 0,
+      loading: true,
+    });
+
+    function NavHarness({ tab }: { tab: BrowserTabState }) {
+      const tabRef = useRef(tab);
+      tabRef.current = tab;
+      useBrowserNavigation({
+        tabId: tab.id,
+        tabRef,
+        getWebview: () => fakeWv as unknown as WebviewElement,
+        onUpdateTab,
+        onAddLog,
+      });
+      return null;
+    }
+
+    act(() => {
+      root.render(createElement(NavHarness, { tab: staleTab }));
+    });
+
+    expect(onUpdateTab).toHaveBeenCalledWith(
+      staleTab.id,
+      expect.objectContaining({
+        loading: false,
+        url: "http://localhost:3000/after-handoff",
+        currentUrl: "http://localhost:3000/after-handoff",
+        title: "After Handoff",
+        history: ["http://localhost:3000/before", "http://localhost:3000/after-handoff"],
+        historyIndex: 1,
+      })
+    );
   });
 });

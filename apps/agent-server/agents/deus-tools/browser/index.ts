@@ -17,10 +17,10 @@ export function normalizeShowUrl(rawUrl: string): string | null {
   if (!trimmed || trimmed.startsWith("-")) return null;
   let candidate = trimmed;
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
-    const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(\/|$)/i.test(candidate);
+    const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(\/|\?|#|$)/i.test(candidate);
     if (isLocal) {
       candidate = `http://${candidate}`;
-    } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d+(\/|$))/.test(candidate)) {
+    } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d+(\/|\?|#|$))/.test(candidate)) {
       return null;
     } else {
       candidate = `https://${candidate}`;

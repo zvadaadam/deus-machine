@@ -123,6 +123,7 @@ export interface WebviewElement extends HTMLElement {
   getWebContentsId(): number;
   getURL(): string;
   getTitle(): string;
+  isLoading?(): boolean;
   stop(): void;
 }
 

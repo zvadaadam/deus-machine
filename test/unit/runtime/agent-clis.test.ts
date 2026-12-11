@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -258,7 +259,13 @@ describe("locked agent-browser launcher", () => {
     [["profiles"]],
     [["dashboard", "start"]],
     [["plugin", "add", "evil"]],
+    [["batch"]],
     [["session", "list"]],
+    [["--user-agent", "Mozilla/5.0", "connect", "9222"]],
+    [["--headers", "{}", "session", "list"]],
+    [["--color-scheme", "dark", "profiles"]],
+    [["--device", "iPhone 16", "dashboard", "start"]],
+    [["--unknown-leading-flag", "open", "http://localhost:3000"]],
   ])("rejects unsafe invocation %j with exit code 2", async (args) => {
     const { launcher } = await createLauncherFixture();
     const res = runLauncher(launcher, args, LOCKED_ENV);
@@ -273,6 +280,9 @@ describe("locked agent-browser launcher", () => {
       ["snapshot", "-i"],
       ["click", "@e1"],
       ["fill", "@e2", "--", "--cdp"],
+      ["--json", "open", "http://localhost:3000"],
+      ["--color-scheme", "dark", "open", "http://localhost:3000"],
+      ["--user-agent", "CustomUA", "snapshot", "-i"],
       ["session", "info", "--json"],
       ["skills", "get", "core"],
       ["close"],
@@ -302,5 +312,36 @@ describe("locked agent-browser launcher", () => {
     expect(res.status).toBe(0);
     const parsed = JSON.parse(res.stdout) as { argv: string[] };
     expect(parsed.argv).toEqual(["--version"]);
+  });
+
+  it("unlinks an existing hard-linked agent-browser before writing the launcher so node_modules is never corrupted", async () => {
+    const target = AGENT_CLI_TARGETS[0];
+    const root = mkdtempSync(path.join(os.tmpdir(), "deus-hardlink-stage-"));
+    roots.push(root);
+    write(
+      path.join(root, "bun.lock"),
+      `  "${target.agentBrowserPackage}": ["${target.agentBrowserPackage}@0.45.0", "", {}, "sha512-fixture"],\n` +
+        `  "agent-device": ["agent-device@0.21.39", "", {}, "sha512-fixture"],`
+    );
+    write(path.join(root, "node_modules", "agent-device", "bin", "agent-device.mjs"), "");
+    const nativeSource = path.join(
+      root,
+      "node_modules",
+      ...target.agentBrowserPackage.split("/"),
+      target.agentBrowserEntry
+    );
+    write(nativeSource, "REAL_NATIVE_BINARY_BYTES", true);
+
+    // Simulate a prior checkout where `agent-browser` was hard-linked directly to the native binary.
+    const stagedLauncher = resolveStagedAgentCliPath(root, target.runtimeKey, "agent-browser");
+    mkdirSync(path.dirname(stagedLauncher), { recursive: true });
+    linkSync(nativeSource, stagedLauncher);
+
+    await prepareAgentClis({ projectRoot: root, runtimeKeys: [target.runtimeKey], log: () => {} });
+
+    const stagedNative = resolveStagedAgentCliPath(root, target.runtimeKey, "agent-browser-bin");
+    expect(readFileSync(nativeSource, "utf8")).toBe("REAL_NATIVE_BINARY_BYTES");
+    expect(readFileSync(stagedNative, "utf8")).toBe("REAL_NATIVE_BINARY_BYTES");
+    expect(readFileSync(stagedLauncher, "utf8")).toContain("DEUS_AGENT_BROWSER_SESSION");
   });
 });

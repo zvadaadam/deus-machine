@@ -552,6 +552,11 @@ describe("BrowserShow tool", () => {
     const showTool = toolsList[0]!;
 
     expect(normalizeShowUrl("localhost:3000/settings")).toBe("http://localhost:3000/settings");
+    expect(normalizeShowUrl("localhost:3000?view=preview")).toBe(
+      "http://localhost:3000/?view=preview"
+    );
+    expect(normalizeShowUrl("localhost:3000#tab")).toBe("http://localhost:3000/#tab");
+    expect(normalizeShowUrl("localhost?view=preview")).toBe("http://localhost/?view=preview");
     expect(normalizeShowUrl("example.com")).toBe("https://example.com/");
     expect(normalizeShowUrl("javascript:alert(1)")).toBeNull();
     expect(normalizeShowUrl("file:///etc/passwd")).toBeNull();

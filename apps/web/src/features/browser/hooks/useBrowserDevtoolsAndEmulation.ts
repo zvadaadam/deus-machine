@@ -3,7 +3,7 @@
  * lazily allocated docked DevTools <webview> open/close for one BrowserTab.
  */
 
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import {
   clearEmulation,
   closeDevtools as closeDevtoolsMain,
@@ -67,6 +67,9 @@ export function useBrowserDevtoolsAndEmulation({
   onUpdateTab,
   onAddLog,
 }: UseBrowserDevtoolsAndEmulationOptions) {
+  // Incremented by each open/close request so a superseding close cancels any
+  // pending open waiting for the lazily created DevTools <webview> to attach.
+  const devtoolsRequestRef = useRef(0);
   // Desktop mode → no CDP override (responsive CSS sees natural panel width).
   // Mobile mode → CDP override at 390×852 with mobile UA, touch, DPR 3.
   useEffect(() => {
@@ -105,6 +108,7 @@ export function useBrowserDevtoolsAndEmulation({
   }, [isMobileView, hasLoaded, getWebview]);
 
   const openDevtools = useCallback(async () => {
+    const requestId = ++devtoolsRequestRef.current;
     const wv = getWebview();
     if (!wv) return;
     let webContentsId: number;
@@ -128,10 +132,13 @@ export function useBrowserDevtoolsAndEmulation({
           resolve();
         });
       });
+      if (requestId !== devtoolsRequestRef.current) return;
       dtWv = getDevtoolsWebview();
     }
     const devtoolsWebContentsId = dtWv ? await waitForWebContentsId(dtWv) : undefined;
+    if (requestId !== devtoolsRequestRef.current) return;
     const result = await openDevtoolsMain(webContentsId, { devtoolsWebContentsId });
+    if (requestId !== devtoolsRequestRef.current) return;
     if (!result.success) {
       onAddLog(tabId, "error", `Open devtools failed: ${result.error ?? "unknown"}`);
       onUpdateTab(tabId, { devtoolsOpen: false });
@@ -139,6 +146,7 @@ export function useBrowserDevtoolsAndEmulation({
   }, [getWebview, getDevtoolsWebview, tabId, onUpdateTab, onAddLog]);
 
   const closeDevtools = useCallback(async () => {
+    devtoolsRequestRef.current++;
     const wv = getWebview();
     if (!wv) {
       onUpdateTab(tabId, { devtoolsOpen: false });

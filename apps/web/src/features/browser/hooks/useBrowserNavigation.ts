@@ -166,7 +166,43 @@ export function useBrowserNavigation({
     wv.addEventListener("console-message", onConsoleMessage);
     wv.addEventListener("ipc-message", onIpcMessage);
 
+    let cancelled = false;
+    // Reconcile a retained guest's live loading/URL state when reattaching
+    // after a workspace switch (events fired while unmounted were missed).
+    try {
+      const liveUrl = wv.getURL();
+      const liveLoading = typeof wv.isLoading === "function" ? wv.isLoading() : undefined;
+      const current = tabRef.current;
+      const recordedHistoryUrl = current.history[current.historyIndex];
+      const updates: Partial<BrowserTabState> = {};
+
+      if (liveUrl && !isBlankUrl(liveUrl)) {
+        sawInitialBlank = true;
+        if (liveUrl !== current.currentUrl || liveUrl !== recordedHistoryUrl) {
+          Object.assign(updates, computeNavigatedTabUpdate(current, liveUrl));
+          const liveTitle = wv.getTitle();
+          if (liveTitle && !isBlankUrl(liveTitle)) updates.title = liveTitle;
+        }
+        if (liveLoading === false) {
+          queueMicrotask(() => {
+            if (!cancelled) setHasLoaded(true);
+          });
+        }
+      }
+      if (liveLoading === false && current.loading) {
+        updates.loading = false;
+      } else if (liveLoading === true && !current.loading && liveUrl && !isBlankUrl(liveUrl)) {
+        updates.loading = true;
+      }
+      if (Object.keys(updates).length > 0) {
+        onUpdateTab(tabId, updates);
+      }
+    } catch {
+      // Guest has not attached yet; normal lifecycle events will update state.
+    }
+
     return () => {
+      cancelled = true;
       wv.removeEventListener("did-start-loading", onStartLoading);
       wv.removeEventListener("did-stop-loading", onStopLoading);
       wv.removeEventListener("did-fail-load", onFailLoad);
