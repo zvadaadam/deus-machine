@@ -169,7 +169,6 @@ sequenceDiagram
           wrap.innerHTML = svg;
           if (!wrap.isConnected) canvas.appendChild(wrap);
         }
-        await renderDiagram();
         new MutationObserver(() => {
           requestAnimationFrame(() => {
             void renderDiagram();
@@ -178,6 +177,7 @@ sequenceDiagram
           attributes: true,
           attributeFilter: ["data-theme"],
         });
+        await renderDiagram();
       } catch (err) {
         status.classList.add("is-error");
         status.textContent = String(err);

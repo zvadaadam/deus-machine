@@ -123,4 +123,23 @@ describe("Workspace Chat pasted-text UI, store, and queue restoration", () => {
     expect(remaining).toHaveLength(1);
     expect(remaining[0]!.content).toContain("Second paste");
   });
+
+  it("preserves paste edits made while a board post submission is still in flight while clearing unchanged pastes", () => {
+    const store = composerStore();
+    sessionComposerActions.addPastedText("board:b1", "Original log line\n".repeat(16));
+    sessionComposerActions.addPastedText("board:b1", "Unchanged log line\n".repeat(16));
+    const [editedPaste, unchangedPaste] = store.getState().pendingContent["board:b1"]!.pastedTexts;
+
+    const postId = sessionComposerActions.beginSubmission("board:b1", "Check this");
+    // User edits the first staged paste before the board mutation ACK arrives
+    const edited = "Edited log line\n".repeat(16);
+    sessionComposerActions.updatePastedText("board:b1", editedPaste!.id, edited);
+
+    expect(sessionComposerActions.finishSubmission("board:b1", postId)).toBe(true);
+    const remaining = store.getState().pendingContent["board:b1"]!.pastedTexts;
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]!.id).toBe(editedPaste!.id);
+    expect(remaining[0]!.content).toBe(edited);
+    expect(remaining.some((p) => p.id === unchangedPaste!.id)).toBe(false);
+  });
 });

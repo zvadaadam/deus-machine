@@ -93,10 +93,12 @@ async function formatDeliveredTextAttachment(
       formatMarkdownCodeBlock(body, lang)
     );
   }
-  const body = truncated ? `${preview}\n… (truncated)` : preview;
+  const body = truncated
+    ? `${preview}\n… (truncated; call read_board with attachment "${item.id}" to read the full content)`
+    : preview;
   return (
-    `**Pasted ${item.textKind}: ${item.name}** (${stats})\n` +
-    `Preview (truncated; no local workspace checkout available):\n` +
+    `**Pasted ${item.textKind}: ${item.name}** (${stats}, attachment \`${item.id}\`) — call \`read_board\` with \`attachment: "${item.id}"\` for the full content\n` +
+    `Preview (first 15 lines):\n` +
     formatMarkdownCodeBlock(body, lang)
   );
 }
@@ -105,19 +107,15 @@ async function deliver(boardId: string, post: BoardPost, retry = false) {
   if (readingImages.has(post.id)) return { seq: post.seq };
 
   let recipient = post.delivery_session_id;
+  if (post.attachments?.length) readingImages.add(post.id);
   try {
     let images: PartInput[] = [];
     let textAttachments: LoadedBoardTextAttachment[] = [];
     if (post.attachments?.length) {
-      readingImages.add(post.id);
-      try {
-        [images, textAttachments] = await Promise.all([
-          attachmentImageParts(post.attachments),
-          attachmentTextContents(post.attachments),
-        ]);
-      } finally {
-        readingImages.delete(post.id);
-      }
+      [images, textAttachments] = await Promise.all([
+        attachmentImageParts(post.attachments),
+        attachmentTextContents(post.attachments),
+      ]);
     }
     const board = store.getBoard(boardId);
     // We record the recipient before every send, so only the last attempted chat can have this post's turn.
@@ -163,6 +161,8 @@ async function deliver(boardId: string, post: BoardPost, retry = false) {
       recipient,
       error instanceof Error ? error.message : "The chat could not receive this post."
     );
+  } finally {
+    readingImages.delete(post.id);
   }
   invalidate(["boards", "boardChannel", "boardThread"], { boardIds: [boardId] });
   return { seq: post.seq };

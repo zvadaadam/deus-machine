@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@shared/api";
 import { getErrorMessage } from "@shared/lib/errors";
 import {
@@ -6,6 +6,7 @@ import {
   formatPastedTextForCopy,
   type ParsedPastedText,
 } from "@shared/pasted-text";
+import { getRuntimeClient, runtimeForQueryClient } from "@/platform/ws";
 import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
 import { tempo } from "@/shared/lib/tempo";
 import type { Message } from "@/shared/types";
@@ -89,6 +90,8 @@ export const MessageItem = memo(function MessageItem({
   previous,
   next,
 }: MessageItemProps) {
+  const { workspaceId, cloud } = useSession();
+  const queryClient = useQueryClient();
   const { copy, copied } = useCopyToClipboard();
   const [isExpanded, toggle] = useTranscriptFold("message", message.id);
   const [shouldCollapse, setShouldCollapse] = useState(false);
@@ -138,7 +141,44 @@ export const MessageItem = memo(function MessageItem({
     return () => observer.disconnect();
   }, [images, texts]);
 
-  const handleCopy = () => copy(formatPastedTextForCopy(rawTexts));
+  const handleCopy = () => {
+    const materializedPaths =
+      workspaceId && !cloud
+        ? Array.from(
+            new Set(
+              pastedTexts
+                .filter((paste): paste is ParsedPastedText & { path: string } =>
+                  Boolean(paste.truncated && paste.path)
+                )
+                .map((paste) => paste.path)
+            )
+          )
+        : [];
+    if (materializedPaths.length === 0) {
+      void copy(formatPastedTextForCopy(rawTexts));
+      return;
+    }
+    const runtime = runtimeForQueryClient(queryClient) ?? getRuntimeClient();
+    void (async () => {
+      const resolved = new Map<string, string>();
+      const results = await Promise.allSettled(
+        materializedPaths.map(async (path) => {
+          const file = await queryClient.fetchQuery({
+            queryKey: [api.fileContent.name, workspaceId, path],
+            queryFn: () => runtime.call(api.fileContent, { workspaceId: workspaceId!, path }),
+            staleTime: Infinity,
+          });
+          return { path, content: file.content };
+        })
+      );
+      for (const result of results) {
+        if (result.status === "fulfilled" && typeof result.value.content === "string") {
+          resolved.set(result.value.path, result.value.content);
+        }
+      }
+      await copy(formatPastedTextForCopy(rawTexts, resolved));
+    })();
+  };
 
   const copyAction = hasCopyableContent && (
     <ActionButton

@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -320,7 +321,7 @@ export function ArtifactFrame({
   // so a blocked `/page` never leaves a blank black preview.
   const protocolUrl = target.kind === "protocol" ? target.url : null;
   const protocolRenderKey = target.kind === "protocol" ? target.renderKey : null;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!protocolUrl || !protocolRenderKey) return;
     let settled = false;
     const handleReady = (event: MessageEvent) => {

@@ -111,6 +111,9 @@ describe("shared/pasted-text", () => {
       expect(utf8ByteLength("hello")).toBe(5);
       expect(utf8ByteLength("é")).toBe(2);
       expect(utf8ByteLength("🔥")).toBe(4);
+      // Unpaired high surrogate must count 3 bytes without skipping the following code unit
+      expect(utf8ByteLength("\uD800\u0800")).toBe(6);
+      expect(utf8ByteLength("\uD800a")).toBe(4);
       expect(formatByteSize(512)).toBe("512 B");
       expect(formatByteSize(2048)).toBe("2 KB");
       expect(formatByteSize(1536)).toBe("1.5 KB");
@@ -191,6 +194,27 @@ describe("shared/pasted-text", () => {
         pasteCount: 1,
         firstPasteTitle: `LOG: ${meta.title}`,
       });
+    });
+
+    it("resolves materialized paste files when formatting a message for Copy", () => {
+      const fullLog = "ERROR: Full payload\n" + "line-body\n".repeat(300);
+      const meta = classifyPastedText(fullLog);
+      const wire = `${serializePastedTextTag({
+        ...meta,
+        path: ".context/pastes/error-full-12345678.txt",
+        truncated: true,
+        content: "Saved to .context/pastes/error-full-12345678.txt. Preview:\nERROR: Full payload",
+      })}\n\nInvestigate please`;
+
+      const resolved = new Map([[".context/pastes/error-full-12345678.txt", fullLog]]);
+      const copied = formatPastedTextForCopy([wire], resolved);
+      expect(copied).toBe(`${fullLog}\n\nInvestigate please`);
+      expect(copied).not.toContain("Saved to .context/pastes/");
+
+      // Falls back gracefully to stored preview when file resolution is unavailable
+      const fallback = formatPastedTextForCopy([wire]);
+      expect(fallback).toContain("Saved to .context/pastes/");
+      expect(fallback).toContain("Investigate please");
     });
   });
 });

@@ -140,14 +140,25 @@ function matchesStoredParts(
 }
 
 /** Compare the content the echo kept, independent of the ids assigned to its parts. */
-function matchesEcho(messageId: string, input: AgentInput, kind: "turn" | "steer") {
+function resolveEchoInput(
+  messageId: string,
+  input: AgentInput,
+  kind: "turn" | "steer"
+): AgentInput | null {
   const stored = getDatabase()
     .prepare<[string], { data: string }>("SELECT data FROM parts WHERE message_id = ? ORDER BY seq")
     .all(messageId)
     .map(({ data }) => JSON.parse(data) as Record<string, unknown>);
-  if (matchesStoredParts(stored, input, kind)) return true;
+  if (matchesStoredParts(stored, input, kind)) return input;
   const materialized = dryRunMaterializeAgentInput(input);
-  return materialized !== input && matchesStoredParts(stored, materialized, kind);
+  if (materialized !== input && matchesStoredParts(stored, materialized, kind)) {
+    return materialized;
+  }
+  return null;
+}
+
+function matchesEcho(messageId: string, input: AgentInput, kind: "turn" | "steer") {
+  return resolveEchoInput(messageId, input, kind) !== null;
 }
 
 /** A durable read receipt belongs to one turn and sender. A live turn knows the input it took. */
@@ -166,14 +177,16 @@ export function retryReadSteer(
   if (echo.turn_id !== turnId || echo.origin !== encodeOrigin(origin))
     throw new DifferentTurnMessageError();
   const input = toEngineInput(content);
-  if (holdingTurn(sessionId)?.turnId === turnId)
+  if (holdingTurn(sessionId)?.turnId === turnId) {
+    const delivered = resolveEchoInput(echo.id, input, "steer") ?? input;
     return agentService.steerTurn(agentHarness, {
       sessionId,
       turnId,
       steerId,
-      input,
+      input: delivered,
       origin,
     });
+  }
   if (!matchesEcho(echo.id, input, "steer")) throw new DifferentTurnMessageError();
   return true;
 }

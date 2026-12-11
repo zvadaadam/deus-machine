@@ -33,7 +33,7 @@ const storedRow = z.object({
       imageIds: z.array(z.string()).optional(),
       missingImages: z.number().int().nonnegative().optional(),
       pastedTextIds: z.array(z.string()).optional(),
-      pastedTextSig: z.string().optional(),
+      pastedTextHashes: z.record(z.string(), z.string()).optional(),
       missingPastedTexts: z.number().int().nonnegative().optional(),
     })
     .optional(),
@@ -121,7 +121,7 @@ function createDraftStore(name: string) {
                             missingPastedTexts:
                               (pending.missingPastedTexts ?? 0) +
                               content.pastedTexts.filter((paste) =>
-                                pending.pastedTextIds?.includes(paste.id)
+                                matchesSubmittedPaste(paste, pending)
                               ).length,
                           }
                         : {}),
@@ -231,6 +231,19 @@ function hashContent(text: string): string {
     hash = Math.imul(hash, 0x01000193);
   }
   return (hash >>> 0).toString(16);
+}
+
+function pasteDigest(content: string): string {
+  return `${content.length}:${hashContent(content)}`;
+}
+
+function matchesSubmittedPaste(
+  paste: { id: string; content: string },
+  pending: NonNullable<KeptDraft["pendingSubmission"]>
+): boolean {
+  if (!pending.pastedTextIds?.includes(paste.id)) return false;
+  const expected = pending.pastedTextHashes?.[paste.id];
+  return expected === undefined || expected === pasteDigest(paste.content);
 }
 
 export const sessionComposerActions = {
@@ -379,22 +392,21 @@ export const sessionComposerActions = {
     edit(key, (c) => {
       const imageIds = c.imageAttachments.map((image) => image.id);
       const pastedTextIds = c.pastedTexts.map((paste) => paste.id);
-      const pastedTextSig = pastedTextIds.length
-        ? c.pastedTexts
-            .map((paste) => `${paste.id}:${paste.content.length}:${hashContent(paste.content)}`)
-            .join("|")
+      const pastedTextHashes = pastedTextIds.length
+        ? Object.fromEntries(c.pastedTexts.map((paste) => [paste.id, pasteDigest(paste.content)]))
         : undefined;
       if (
         c.pendingSubmission?.text !== text ||
         JSON.stringify(c.pendingSubmission.imageIds ?? []) !== JSON.stringify(imageIds) ||
         JSON.stringify(c.pendingSubmission.pastedTextIds ?? []) !== JSON.stringify(pastedTextIds) ||
-        c.pendingSubmission.pastedTextSig !== pastedTextSig
+        JSON.stringify(c.pendingSubmission.pastedTextHashes ?? {}) !==
+          JSON.stringify(pastedTextHashes ?? {})
       )
         c.pendingSubmission = {
           id: uuidv7(),
           text,
           imageIds,
-          ...(pastedTextIds.length ? { pastedTextIds, pastedTextSig } : {}),
+          ...(pastedTextIds.length ? { pastedTextIds, pastedTextHashes } : {}),
         };
       id = c.pendingSubmission.id;
     });
@@ -413,7 +425,7 @@ export const sessionComposerActions = {
       }
       const sentPastes = pending.pastedTextIds;
       if (sentPastes?.length) {
-        c.pastedTexts = c.pastedTexts.filter((paste) => !sentPastes.includes(paste.id));
+        c.pastedTexts = c.pastedTexts.filter((paste) => !matchesSubmittedPaste(paste, pending));
         c.missingPastedTexts = Math.max(
           0,
           c.missingPastedTexts - (pending.missingPastedTexts ?? 0)
@@ -428,7 +440,8 @@ export const sessionComposerActions = {
   clearSent: (key: Target, sent: StagedContent) =>
     edit(key, (c) => {
       if (c.draft.startsWith(sent.draft)) c.draft = c.draft.slice(sent.draft.length);
-      c.pastedTexts = unsent(c.pastedTexts, sent.pastedTexts);
+      const sentPastes = new Map(sent.pastedTexts.map((paste) => [paste.id, paste.content]));
+      c.pastedTexts = c.pastedTexts.filter((paste) => sentPastes.get(paste.id) !== paste.content);
       c.fileMentions = unsent(c.fileMentions, sent.fileMentions);
       c.skillMentions = unsent(c.skillMentions, sent.skillMentions);
       c.inspectedElements = unsent(c.inspectedElements, sent.inspectedElements);

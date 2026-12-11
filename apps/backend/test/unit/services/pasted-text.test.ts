@@ -54,6 +54,7 @@ import {
   withAttachments,
 } from "../../../src/services/boards/attachments";
 import * as store from "../../../src/services/boards/store";
+import { boardSource } from "../../../src/services/boards/tools";
 import {
   dryRunMaterializeAgentInput,
   materializeLocalChatPastedTexts,
@@ -210,6 +211,56 @@ describe("Board pasted-text attachments & coordinator delivery", () => {
       expect(att2.textKind).toBe("JSON");
       const fetched2 = await readBoardAttachmentText(board, att2.id);
       expect(fetched2.content).toBe(largeJson);
+
+      // 3. When no local checkout exists, delivery points the agent to read_board(attachment), which paginates full content
+      await rm(checkout, { recursive: true, force: true });
+      const postId3 = crypto.randomUUID();
+      await runBoardOp(postBoardMessageOp, {
+        boardId: board,
+        postId: postId3,
+        body: "Read via board tool",
+        texts: [{ content: largeJson }],
+      });
+
+      await vi.waitFor(() => expect(mocks.sendOrQueue).toHaveBeenCalledTimes(3));
+      const saved3 = store.getPost(board, 3);
+      const att3 = saved3.attachments![0]!;
+      const delivered3 = mocks.sendOrQueue.mock.calls[2]![0].content as string;
+      expect(delivered3).toContain(`attachment: "${att3.id}"`);
+      expect(delivered3).toContain("read_board");
+
+      const source = boardSource("s")!;
+      const callBoard = async (args: Record<string, unknown>) => {
+        const res = await source.call(
+          "read_board",
+          args,
+          {
+            sessionId: "s",
+            turnId: "t-read",
+            harness: "claude-code",
+            permissionMode: "bypass_permissions",
+          },
+          new AbortController().signal
+        );
+        return JSON.parse(res.content[0]!.type === "text" ? res.content[0]!.text : "{}") as Record<
+          string,
+          unknown
+        >;
+      };
+
+      const chunk1 = await callBoard({ board, attachment: att3.id, limit: 4000 });
+      expect(chunk1.content).toBe(largeJson.slice(0, 4000));
+      expect(chunk1.next_offset).toBe(4000);
+      expect(chunk1.total_chars).toBe(largeJson.length);
+
+      const chunk2 = await callBoard({
+        board,
+        attachment: att3.id,
+        offset: chunk1.next_offset,
+        limit: 64_000,
+      });
+      expect(`${chunk1.content as string}${chunk2.content as string}`).toBe(largeJson);
+      expect(chunk2.next_offset).toBeUndefined();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

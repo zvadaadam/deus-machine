@@ -411,7 +411,6 @@ flowchart LR
           status.hidden = true;
           if (!touched) fit(false);
         }
-        await renderDiagram();
         new MutationObserver(() => {
           requestAnimationFrame(() => {
             void renderDiagram();
@@ -420,6 +419,7 @@ flowchart LR
           attributes: true,
           attributeFilter: ["data-theme"],
         });
+        await renderDiagram();
       } catch (err) {
         status.classList.add("is-error");
         status.textContent = String(err);

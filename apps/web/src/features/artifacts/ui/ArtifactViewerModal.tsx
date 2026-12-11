@@ -154,11 +154,6 @@ function ArtifactViewerModalBody({
   const [selectedVersion, setSelectedVersion] = useState<number | undefined>(initialVersion);
   const [commentMode, setCommentMode] = useState(initialCommentMode);
   const [confirmDelete, setConfirmDelete] = useState(false);
-
-  useEffect(() => {
-    onCommentModeChange(commentMode);
-    return () => onCommentModeChange(false);
-  }, [commentMode, onCommentModeChange]);
   // The errors keep the version whose page made them, so while another version
   // loads they are neither shown under its number nor sent by Fix as its errors.
   const [pageErrors, setPageErrors] = useState<{ version: number; errors: string[] } | null>(null);
@@ -167,6 +162,12 @@ function ArtifactViewerModalBody({
   const effectiveVersion = selectedVersion ?? detail?.latestVersion ?? initialVersion ?? 1;
   const shownErrors = pageErrors?.version === effectiveVersion ? pageErrors.errors : [];
   const { data: versionData, isLoading } = useArtifactVersionHtml(artifactId, effectiveVersion);
+  const overlayHandlesEscape = commentMode && !isLoading && Boolean(versionData?.html);
+
+  useEffect(() => {
+    onCommentModeChange(overlayHandlesEscape);
+    return () => onCommentModeChange(false);
+  }, [overlayHandlesEscape, onCommentModeChange]);
   const { data: comments = [] } = useArtifactComments(artifactId, effectiveVersion);
   const addComment = useAddArtifactComment();
   const saveComments = useSaveArtifactComments();

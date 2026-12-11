@@ -83,9 +83,15 @@ export function utf8ByteLength(text: string): number {
     } else if (code <= 0x7ff) {
       bytes += 2;
     } else if (code >= 0xd800 && code <= 0xdbff) {
-      // Surrogate pair → 4 UTF-8 bytes
-      bytes += 4;
-      i++;
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        // Surrogate pair → 4 UTF-8 bytes
+        bytes += 4;
+        i++;
+      } else {
+        // Unpaired high surrogate encodes as U+FFFD (3 UTF-8 bytes)
+        bytes += 3;
+      }
     } else {
       bytes += 3;
     }
@@ -470,12 +476,22 @@ export function extractPastedTextsFromTexts(texts: readonly string[]): {
 }
 
 /** Unwrap `<pasted-text>` tags into clean plain text when the user clicks Copy on a chat bubble. */
-export function formatPastedTextForCopy(texts: readonly string[]): string {
+export function formatPastedTextForCopy(
+  texts: readonly string[],
+  resolvedByPath?: ReadonlyMap<string, string>
+): string {
   return texts
     .map((block) => {
       if (!hasPastedTextTag(block)) return block;
       return parsePastedTextTags(block)
-        .map((seg) => (seg.type === "text" ? seg.text : seg.paste.content))
+        .map((seg) => {
+          if (seg.type === "text") return seg.text;
+          if (seg.paste.truncated && seg.paste.path) {
+            const resolved = resolvedByPath?.get(seg.paste.path);
+            if (resolved !== undefined) return resolved;
+          }
+          return seg.paste.content;
+        })
         .join("");
     })
     .join("\n");

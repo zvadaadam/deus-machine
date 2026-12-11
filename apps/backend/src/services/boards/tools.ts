@@ -1,12 +1,13 @@
 import { z } from "zod";
 import type { HostToolSource } from "@zvada/agent-server/core";
 import { OperatorError, refuse, type SessionCaller } from "@zvada/agent-server/operator";
-import { withAttachments } from "./attachments";
+import { readBoardAttachmentText, withAttachments } from "./attachments";
 import {
   BOARD_ATTACHMENT_LIMIT,
   boardEmoji,
   boardPostFields,
   boardReadOnlyReason,
+  isTextAttachment,
 } from "@shared/boards";
 import { tool } from "@shared/host-tool";
 import { TitleSchema } from "@shared/title";
@@ -101,26 +102,74 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
     ),
     tool(
       "read_board",
-      "Read threads by latest activity or messages in one thread. For the next page pass the returned cursor as after.",
+      "Read threads by latest activity, messages in one thread, or a pasted text attachment by ID. For the next page pass the returned cursor as after (or next_offset as offset for attachments).",
       {
         board: boardArg,
         thread: boardPostFields.shape.thread,
         after: z.number().int().nonnegative().optional(),
+        attachment: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Text attachment ID to read in bounded chunks."),
+        offset: z
+          .number()
+          .int()
+          .nonnegative()
+          .optional()
+          .describe("Character offset when reading an attachment (default 0)."),
+        limit: z
+          .number()
+          .int()
+          .positive()
+          .max(128_000)
+          .optional()
+          .describe("Maximum characters to return when reading an attachment (default 64000)."),
       },
-      async ({ board, thread, after }) => {
+      async ({ board, thread, after, attachment, offset, limit }) => {
         const id = store.boardForChat(sessionId, board);
         const { name } = store.getBoard(id);
+        if (attachment) {
+          const text = await readBoardAttachmentText(id, attachment);
+          const start = Math.min(offset ?? 0, text.content.length);
+          const maxChars = limit ?? 64_000;
+          const end = Math.min(start + maxChars, text.content.length);
+          return result({
+            board: id,
+            name,
+            attachment: text.id,
+            attachment_name: text.name,
+            content: text.content.slice(start, end),
+            offset: start,
+            total_chars: text.content.length,
+            ...(end < text.content.length && { next_offset: end }),
+          });
+        }
         if (thread) {
           const posts = store.readThread(id, thread, after);
           return result({
             board: id,
             name,
-            messages: posts.map(({ seq, body, author_kind, reactions }) => ({
-              seq,
-              body,
-              author: author_kind,
-              reactions,
-            })),
+            messages: posts.map(({ seq, body, author_kind, reactions, attachments }) => {
+              const textFiles = attachments?.filter(isTextAttachment);
+              return {
+                seq,
+                body,
+                author: author_kind,
+                reactions,
+                ...(textFiles?.length
+                  ? {
+                      attachments: textFiles.map((file) => ({
+                        id: file.id,
+                        name: file.name,
+                        kind: file.textKind,
+                        lines: file.lineCount,
+                        bytes: file.sizeBytes,
+                      })),
+                    }
+                  : {}),
+              };
+            }),
             cursor: posts.at(-1)?.seq,
           });
         }

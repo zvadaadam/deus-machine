@@ -448,12 +448,25 @@ function steerInto(q: Queue, item: Row, chat: LocalChat, turnId: string, unread:
   async function admit(): Promise<SteerReceipt> {
     let delivered = item.message.content;
     if (hasPastedTextTag(delivered)) {
-      const db = getDatabase();
-      const session = getSessionRaw(db, q.sessionId);
-      const workspace = session ? getWorkspaceForMiddleware(db, session.workspace_id) : undefined;
-      const cwd =
-        workspace && workspace.kind !== "cloud" ? computeWorkspacePath(workspace) : undefined;
-      delivered = await materializeLocalChatPastedTexts(delivered, cwd);
+      try {
+        const db = getDatabase();
+        const session = getSessionRaw(db, q.sessionId);
+        const workspace = session ? getWorkspaceForMiddleware(db, session.workspace_id) : undefined;
+        const cwd =
+          workspace && workspace.kind !== "cloud" ? computeWorkspacePath(workspace) : undefined;
+        delivered = await materializeLocalChatPastedTexts(delivered, cwd);
+      } catch (error) {
+        if (item.steer?.live === live) {
+          delete item.steer;
+          item.state = "waiting";
+          if (item.ownTurn) {
+            const idx = q.items.indexOf(item);
+            if (idx >= 0) q.items.splice(idx, 1);
+          }
+          changed(q);
+        }
+        throw error;
+      }
     }
     const result = await steerTurn(chat.agent_harness, {
       sessionId: q.sessionId,
