@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { createJSONStorage, devtools, persist, type StateStorage } from "zustand/middleware";
 import { isBlankUrl } from "@/features/browser/types";
-import { webviewManager } from "@/features/browser/webview-manager";
+import { disposeBrowserTab, handoffBrowserTab } from "@/features/browser/browserTabLifecycle";
 import {
   clearTerminalInitialCommand,
   setTerminalInitialCommand,
@@ -170,8 +170,7 @@ function revealedMode(mode: WorkspacePanelMode): WorkspacePanelMode {
 /** Tear down native resources owned by a closed or cleared workspace tab. */
 function disposeTabResources(tab: WorkspaceTab): void {
   if (tab.kind === "browser" && !tab.cloud) {
-    webviewManager.dispose(tab.id);
-    webviewManager.dispose(`${tab.id}__devtools`);
+    disposeBrowserTab(tab.id);
   } else if (tab.kind === "terminal") {
     clearTerminalInitialCommand(tab.id);
   }
@@ -540,10 +539,10 @@ export const workspaceLayoutActions = {
       title: options?.title,
     });
     const target = next.tabs.find((tab) => tab.id === next.tabId);
-    if (next.reusedExisting && target?.kind === "browser" && webviewManager.get(next.tabId)) {
-      // Keep the mounted guest's current address until its navigation guard is armed.
-      webviewManager.navigate(next.tabId, url, {
-        autoHandoff: true,
+    if (
+      target?.kind === "browser" &&
+      handoffBrowserTab(next.tabId, url, {
+        reusedExisting: next.reusedExisting,
         onArmed: () => {
           const current = store.getLayout(workspaceId);
           const visible =
@@ -557,10 +556,10 @@ export const workspaceLayoutActions = {
             unseen: visible ? undefined : true,
           }));
         },
-      });
+      })
+    ) {
       return next.tabId;
     }
-    webviewManager.markAutoHandoff(next.tabId);
     store.setLayout(workspaceId, {
       workspaceTabs: next.tabs,
       activeWorkspaceTabId: next.activeTabId,

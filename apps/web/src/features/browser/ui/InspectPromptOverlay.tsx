@@ -82,8 +82,8 @@ function placeOverlay(anchor: ScreenAnchor): OverlayPlacement {
   const width = Math.min(OVERLAY_MAX_WIDTH, Math.max(0, viewportW - VIEWPORT_PADDING * 2));
 
   // Horizontal: align the overlay's left with the element's left by default;
-  // if the element is wider than the overlay, align left-to-left anyway
-  // (visually anchors to the element's start, matches Cursor).
+  // if the element is wider than the overlay, keep left-to-left alignment so
+  // the prompt visually anchors to the element's leading edge.
   let left = anchor.x;
   left = Math.max(VIEWPORT_PADDING, left);
   left = Math.min(left, viewportW - width - VIEWPORT_PADDING);

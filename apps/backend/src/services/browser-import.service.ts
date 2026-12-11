@@ -2,14 +2,15 @@
  * Browser import service (macOS).
  *
  * Enumerates local Chromium-based browser profiles and extracts their cookies
- * so the agent's in-app browser can reuse sessions the user is already logged
- * into. This mirrors what "Energy" does: read the profile list from each
- * browser's `Local State`, then decrypt the cookie DB with the AES key stored
- * in the macOS Keychain ("<Browser> Safe Storage").
+ * so Deus's in-app Browser tab can reuse sessions the user is already logged
+ * into: read the profile list from each browser's `Local State`, then decrypt
+ * the cookie DB with the AES key stored in the macOS Keychain
+ * ("<Browser> Safe Storage").
  *
  * Read-only: we never write to the source browser's files. Decrypted cookies
  * are handed back to the caller, which forwards them to the desktop main
- * process for injection into the `persist:browser` <webview> session.
+ * process for injection into the `persist:browser` <webview> session. The
+ * agent's own headless browser stays isolated and never shares these cookies.
  *
  * Scope: macOS + Chromium engines only (Chrome/Brave/Edge/Arc). Safari is
  * intentionally excluded — its cookie container is TCC-protected and uses a

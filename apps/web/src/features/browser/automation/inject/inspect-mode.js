@@ -1,5 +1,6 @@
 // inject/inspect-mode.js
-// Browser inspect/design mode — runs inside WKWebView page context.
+// Browser inspect/design mode — lazily injected into a <webview> page world
+// only when the user activates Inspect Mode.
 //
 // Plain JavaScript IIFE — imported directly via Vite's ?raw suffix.
 // When eval'd, creates interactive element selection:
@@ -9,15 +10,11 @@
 // - Custom SVG cursor replacing system cursor
 // - Escape to exit
 //
-// Communication back to frontend via event buffer:
-//   JS pushes events to window.__DEUS_INSPECT_EVENTS__ array.
-//   React drains the buffer every 200ms via eval_browser_webview_with_result
-//   (WKWebView's native evaluateJavaScript:completionHandler:).
-//
-// We do NOT use the title-channel (document.title) for inspect events —
-// BROWSER_INIT_SCRIPT already uses it for SPA nav detection, and two
-// independent writers on document.title causes WKWebView KVO to silently
-// coalesce/drop messages. Buffer+drain is simple and 200ms is imperceptible.
+// Communication back to the host shell uses push messaging:
+//   window.postMessage({ __deusInspectEvent: true, type, data }, "*")
+//   -> apps/desktop/preload/browser-preload.ts validates and forwards via
+//      ipcRenderer.sendToHost("inspect", { type, data })
+//   -> useBrowserInspectBridge receives it on the <webview> `ipc-message` event.
 
 (function() {
 // Guard: prevent double-injection if eval'd multiple times
@@ -46,29 +43,10 @@ window.__deusInspectMode = true;
   var pinnedSelectionKey = null;
 
   // ========================================================================
-  // Event Buffer — sole communication path to React
+  // Push Bridge — forwards events to browser-preload.ts -> sendToHost
   // ========================================================================
-  // Events are pushed to an in-page array and drained every 200ms by the
-  // React side via eval_browser_webview_with_result (native completion handler).
-  // This avoids the title-channel race condition (see architecture note below).
-
-  var eventBuffer = [];
-  window.__DEUS_INSPECT_EVENTS__ = eventBuffer;
-
-  // ARCHITECTURE NOTE — DO NOT use document.title for inspect events.
-  //
-  // BrowserView communication has two patterns:
-  //   1. Title-channel: JS sets document.title -> page-title-updated event
-  //   2. Buffer+drain:  JS pushes to array -> executeJavaScript reads it back every 200ms
-  //
-  // The title-channel is used by BROWSER_INIT_SCRIPT (webview.rs) for SPA nav
-  // detection. Adding a second writer (this script) causes a race: WKWebView's
-  // KVO coalesces rapid title changes, silently dropping messages. We tried
-  // serializing with queues and delays — it's fundamentally unreliable with
-  // two independent writers. Buffer+drain is simple and 200ms is imperceptible.
-
   function sendToFrontend(type, data) {
-    eventBuffer.push({ type: type, data: data });
+    window.postMessage({ __deusInspectEvent: true, type: type, data: data }, "*");
   }
 
   // ========================================================================
@@ -1007,9 +985,8 @@ window.__deusInspectMode = true;
         });
       } else {
         // Click-like interaction (<=5px movement) — capture the element.
-        // Done here in mouseup instead of handleClick because WKWebView
-        // may not synthesize a click event when mousedown and mouseup
-        // targets differ (common with tiny trackpad movements).
+        // Handled on mouseup so tiny trackpad movements between mousedown and
+        // mouseup still register reliably as an element click.
         var captured = captureElement(dragStartX, dragStartY);
         if (captured) {
           // Pin the blue border to the selected element so the user keeps
@@ -1041,8 +1018,7 @@ window.__deusInspectMode = true;
     }
   }
 
-  // handleClick only blocks the event from reaching the page.
-  // Element selection is done in handleMouseUp (more reliable in WKWebView).
+  // handleClick only blocks the event from reaching the page; selection runs in handleMouseUp.
   function handleClick(e) {
     if (!selectionMode) return;
     e.preventDefault();
@@ -1068,12 +1044,6 @@ window.__deusInspectMode = true;
     enable: enableSelectionMode,
     disable: disableSelectionMode,
     isActive: function() { return selectionMode; },
-    /** Drain all buffered events and return them as a JSON string.
-     *  Called by the React side via eval_browser_webview_with_result. */
-    drainEvents: function() {
-      var events = eventBuffer.splice(0, eventBuffer.length);
-      return JSON.stringify(events);
-    },
     /** Hide or show the hover overlay + label + custom cursor. The host
      *  toggles these OFF briefly before capturing a region screenshot so
      *  the inspector's paint doesn't appear on top of the element, then

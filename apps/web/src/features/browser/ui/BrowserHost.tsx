@@ -17,6 +17,11 @@ import { FocusModeOverlay } from "./FocusModeOverlay";
 import { InspectPromptOverlay } from "./InspectPromptOverlay";
 import { useBrowserInspection } from "../hooks/useBrowserInspection";
 import { webviewManager } from "../webview-manager";
+import {
+  browserRuntimeActions,
+  defaultBrowserRuntime,
+  useBrowserRuntimeStore,
+} from "../store/browserRuntimeStore";
 import type { BrowserTabState, BrowserTabHandle, ConsoleLog } from "../types";
 import { deriveTitleFromUrl, isBlankUrl, FOCUS_URL_BAR_EVENT } from "../types";
 import {
@@ -33,37 +38,8 @@ import { toast } from "sonner";
 import { BROWSER_NEW_TAB_REQUESTED } from "@shared/events";
 
 const EMPTY_TABS: WorkspaceTab[] = [];
-const MAX_LOGS = 500;
 
 type PersistedBrowserTabItem = Extract<WorkspaceTab, { kind: "browser" }>;
-
-interface EphemeralBrowserRuntime {
-  urlDraft?: string;
-  history: string[];
-  historyIndex: number;
-  loading: boolean;
-  error: string | null;
-  injected: boolean;
-  injectionFailed: boolean;
-  selectorActive: boolean;
-  devtoolsOpen: boolean;
-  consoleLogs: ConsoleLog[];
-}
-
-function defaultRuntime(url: string): EphemeralBrowserRuntime {
-  const cleanUrl = isBlankUrl(url) ? "" : url;
-  return {
-    history: cleanUrl ? [cleanUrl] : [],
-    historyIndex: cleanUrl ? 0 : -1,
-    loading: false,
-    error: null,
-    injected: false,
-    injectionFailed: false,
-    selectorActive: false,
-    devtoolsOpen: false,
-    consoleLogs: [],
-  };
-}
 
 interface BrowserHostProps {
   workspaceId: string | null;
@@ -83,28 +59,26 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
     [workspaceTabs]
   );
 
-  const [runtimeByTabId, setRuntimeByTabId] = useState<Record<string, EphemeralBrowserRuntime>>({});
+  const runtimeByTabId = useBrowserRuntimeStore((s) => s.byTabId);
 
-  // Prune stale runtime entries whenever tabs are closed so long sessions never leak memory.
+  // Prune stale runtime entries whenever tabs are removed from the workspace store
+  // (including direct store mutations in tests) so long sessions never leak memory.
   useEffect(() => {
-    const liveIds = new Set(browserItems.map((item) => item.id));
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- prune closed tabs from ephemeral runtime map when store tab list shrinks
-    setRuntimeByTabId((prev) => {
-      const keys = Object.keys(prev);
-      if (keys.every((k) => liveIds.has(k))) return prev;
-      const next: Record<string, EphemeralBrowserRuntime> = {};
-      for (const key of keys) {
-        if (liveIds.has(key)) next[key] = prev[key];
+    const allLayouts = useWorkspaceLayoutStore.getState().layouts;
+    const liveIds = new Set<string>();
+    for (const layout of Object.values(allLayouts)) {
+      for (const tab of layout.workspaceTabs) {
+        if (tab.kind === "browser") liveIds.add(tab.id);
       }
-      return next;
-    });
+    }
+    browserRuntimeActions.pruneTabs(liveIds);
   }, [browserItems]);
 
   // Merge store tabs with ephemeral runtime state into BrowserTabState[] for BrowserTab children.
   const tabs: BrowserTabState[] = useMemo(
     () =>
       browserItems.map((item) => {
-        const rt = runtimeByTabId[item.id] ?? defaultRuntime(item.url);
+        const rt = runtimeByTabId[item.id] ?? defaultBrowserRuntime(item.url);
         const cleanUrl = isBlankUrl(item.url) ? "" : item.url;
         return {
           id: item.id,
@@ -234,29 +208,7 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
       if (hasRuntimeUpdate) {
         const liveTab = findLiveBrowserTab(tabId);
         if (liveTab) {
-          setRuntimeByTabId((prev) => {
-            const existing = prev[tabId] ?? defaultRuntime(liveTab.url);
-            const next: EphemeralBrowserRuntime = {
-              ...existing,
-              ...(updates.url !== undefined ? { urlDraft: updates.url } : {}),
-              ...(updates.currentUrl !== undefined && updates.url === undefined
-                ? { urlDraft: updates.currentUrl }
-                : {}),
-              ...(updates.history !== undefined ? { history: updates.history } : {}),
-              ...(updates.historyIndex !== undefined ? { historyIndex: updates.historyIndex } : {}),
-              ...(updates.loading !== undefined ? { loading: updates.loading } : {}),
-              ...(updates.error !== undefined ? { error: updates.error } : {}),
-              ...(updates.injected !== undefined ? { injected: updates.injected } : {}),
-              ...(updates.injectionFailed !== undefined
-                ? { injectionFailed: updates.injectionFailed }
-                : {}),
-              ...(updates.selectorActive !== undefined
-                ? { selectorActive: updates.selectorActive }
-                : {}),
-              ...(updates.devtoolsOpen !== undefined ? { devtoolsOpen: updates.devtoolsOpen } : {}),
-            };
-            return { ...prev, [tabId]: next };
-          });
+          browserRuntimeActions.updateTab(tabId, liveTab.url, updates);
         }
       }
 
@@ -313,18 +265,7 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
     (tabId: string, level: ConsoleLog["level"], message: string) => {
       const liveTab = findLiveBrowserTab(tabId);
       if (!liveTab) return;
-      setRuntimeByTabId((prev) => {
-        const existing = prev[tabId] ?? defaultRuntime(liveTab.url);
-        const nextLogs = [...existing.consoleLogs, { timestamp: new Date(), level, message }];
-        return {
-          ...prev,
-          [tabId]: {
-            ...existing,
-            consoleLogs:
-              nextLogs.length > MAX_LOGS ? nextLogs.slice(nextLogs.length - MAX_LOGS) : nextLogs,
-          },
-        };
-      });
+      browserRuntimeActions.addLog(tabId, liveTab.url, level, message);
     },
     [findLiveBrowserTab]
   );
