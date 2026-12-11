@@ -127,8 +127,9 @@ export function BrowserSection() {
       <div>
         <h3 className="text-base font-semibold">Connect your browser</h3>
         <p className="text-muted-foreground mt-1 text-base">
-          Import a browser profile so the agent works in the sessions you&apos;re already logged
-          into. Cookies are copied into the in-app browser; your other browsers aren&apos;t changed.
+          Import a browser profile so pages opened in Deus&apos;s in-app Browser tab stay signed in.
+          Cookies are copied into the Browser tab only &mdash; the agent&apos;s own headless browser
+          stays isolated, and your other browsers aren&apos;t changed.
         </p>
       </div>
 

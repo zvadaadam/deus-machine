@@ -57,8 +57,8 @@ export function formatBrowserChipLabel(url: string): string {
   return full.length > 32 ? `${full.slice(0, 31)}…` : full;
 }
 
-/** Parse `- Page URL:`, `- Page Title:`, or `Screenshot of <url>` from browser tool text. */
-export function parseBrowserPageText(text: string): { url?: string; title?: string } {
+/** Parse `- Page URL:`, `- Page Title:`, or `Screenshot of <url>` from historical browser tool text. */
+function parseBrowserPageText(text: string): { url?: string; title?: string } {
   const urlMatch = text.match(/(?:^|\n)-\s*Page URL:\s*(\S+)/);
   const screenshotMatch = urlMatch ? null : text.match(/Screenshot of (https?:\/\/\S+)/);
   const titleMatch = text.match(/(?:^|\n)-\s*Page Title:\s*(.+)/);

@@ -19,11 +19,12 @@ const PACKAGE_RECOVERY_TIMEOUT_MS = 60_000;
 const PROJECT_ROOT = path.resolve(__dirname, "../..");
 
 // The executables Resources/bin ships, built for their target, and the CLIs:
-// those and agent-device, a script that runs its package (agent-device-package/)
-// with deus-runtime. The packaged runtime smoke runs each CLI; electron-builder.yml's
-// filters, which cannot read this, copy them.
-const BUNDLED_BINARIES = ["deus-runtime", "gh", "codex", "claude", "rg", "agent-browser"];
-const BUNDLED_CLIS = [...BUNDLED_BINARIES, "agent-device"];
+// those, agent-browser (a locked launcher wrapping agent-browser-bin), and
+// agent-device (a script that runs agent-device-package/ with deus-runtime).
+// The packaged runtime smoke runs each CLI; electron-builder.yml's filters,
+// which cannot read this, copy them.
+const BUNDLED_BINARIES = ["deus-runtime", "gh", "codex", "claude", "rg", "agent-browser-bin"];
+const BUNDLED_CLIS = [...BUNDLED_BINARIES, "agent-browser", "agent-device"];
 
 function codexHelpers(runtimeKey) {
   return [

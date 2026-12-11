@@ -89,23 +89,43 @@ describe.each(LOCAL_HARNESSES)("%s and the Device tab", (harness) => {
   });
 });
 
-describe.each(LOCAL_HARNESSES)("%s and agent-device", (harness) => {
-  it("briefs the agent on the bundled CLI and runs it in the workspace's session", () => {
+describe.each(LOCAL_HARNESSES)("%s and bundled agent CLIs", (harness) => {
+  it("briefs the agent on agent-device and agent-browser and locks their session env", () => {
     const params = buildTurnStartParams("chat-1", "turn", harness, "Open Settings", {
       ...workspace,
       agentDeviceSession: "workspace-1",
-      env: { CODEX_HOME: "/homes/chat-1" },
+      env: {
+        CODEX_HOME: "/homes/chat-1",
+        // Caller env must not override locked browser isolation variables.
+        AGENT_BROWSER_SESSION: "hijacked",
+        DEUS_AGENT_BROWSER_SESSION: "hijacked",
+      },
     });
     expect(params.config.systemPromptAppend).toContain(
       "`agent-device open <app or bundle id> --foreground`"
     );
+    expect(params.config.systemPromptAppend).toContain("`agent-browser open <url>`");
+    expect(params.config.systemPromptAppend).toContain("`BrowserShow`");
     // Every harness has the Deus tools, so every one is briefed on them.
     expect(params.config.systemPromptAppend).toContain("# Screen Recording");
-    // Every chat of the workspace shares it, and a simulator recording joins it.
-    expect(params.config.env).toEqual({
+    // Workspace shares agent-device; chat gets its own locked agent-browser session.
+    expect(params.config.env).toMatchObject({
       AGENT_DEVICE_SESSION: "workspace-1",
       CODEX_HOME: "/homes/chat-1",
+      AGENT_BROWSER_IDLE_TIMEOUT_MS: "900000",
+      AGENT_BROWSER_NO_VERSION_CHECK: "1",
+      DEUS_AGENT_BROWSER_IDLE_TIMEOUT_MS: "900000",
     });
+    expect(params.config.env?.AGENT_BROWSER_SESSION).toMatch(
+      /^deus-(?:[0-9a-f]{8}-)?[0-9a-f]{16}$/
+    );
+    expect(params.config.env?.DEUS_AGENT_BROWSER_SESSION).toBe(
+      params.config.env?.AGENT_BROWSER_SESSION
+    );
+    expect(params.config.env?.AGENT_BROWSER_CONFIG).toBeTruthy();
+    expect(params.config.env?.DEUS_AGENT_BROWSER_CONFIG).toBe(
+      params.config.env?.AGENT_BROWSER_CONFIG
+    );
   });
 });
 

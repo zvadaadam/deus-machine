@@ -44,7 +44,7 @@ mac:
     - "/Contents/Resources/bin/codex-runtime/"
   binaries:
     - "Contents/Resources/bin/deus-runtime"
-    - "Contents/Resources/bin/agent-browser"
+    - "Contents/Resources/bin/agent-browser-bin"
   extraResources:
     # The app file collector excludes bun.lock even under asarUnpack.
     - from: "resources/device-hub/bun.lock"
@@ -59,6 +59,7 @@ mac:
         - "claude"
         - "rg"
         - "agent-browser"
+        - "agent-browser-bin"
         - "agent-device"
         - "agent-device-package/**/*"
   target:
@@ -97,6 +98,7 @@ linux:
         - "claude"
         - "rg"
         - "agent-browser"
+        - "agent-browser-bin"
         - "agent-device"
         - "agent-device-package/**/*"
 publish:

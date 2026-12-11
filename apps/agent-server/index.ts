@@ -18,6 +18,7 @@ import { setHost, type DeusHost } from "./host-link";
 import { observeLifecycleEvent, observeTurnStart, trackedSessions } from "./session-tracker";
 import { maybeFetchTitle } from "./title-watch";
 import {
+  buildAgentBrowserTurnEnv,
   closeAllBrowserSessions,
   closeBrowserSession,
   setBrowserInstanceScope,
@@ -26,6 +27,7 @@ import {
 
 export type { DeusHost, SessionTitle } from "./host-link";
 export {
+  buildAgentBrowserTurnEnv,
   closeAllBrowserSessions,
   closeBrowserSession,
   setBrowserInstanceScope,

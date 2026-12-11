@@ -16,6 +16,7 @@ import type { ThinkingLevel, PermissionMode } from "@shared/protocol";
 import { buildSystemPromptAppend } from "./system-prompt";
 import { getEnabledArtifactTemplateBriefSync } from "../artifacts/templates";
 import type { WorkspaceDevice, WorkspaceSetup } from "./workspace-context";
+import { buildAgentBrowserTurnEnv } from "../../../../agent-server/index";
 
 /**
  * The composer speaks the canonical `PartInput` vocabulary: a text-only send is
@@ -184,9 +185,14 @@ export function buildTurnStartParams(
       ...(options.mcpServers && Object.keys(options.mcpServers).length
         ? { mcpServers: options.mcpServers }
         : {}),
-      // The workspace's agent-device session: every chat of it shares the
-      // device, and a simulator recording joins it to see the agent's touches.
-      env: { AGENT_DEVICE_SESSION: options.agentDeviceSession ?? sessionId, ...options.env },
+      // The workspace's agent-device session (shared across chats in this workspace
+      // so simulator recordings see the agent's touches) and this chat's locked
+      // agent-browser session (placed last so caller env cannot override isolation).
+      env: {
+        AGENT_DEVICE_SESSION: options.agentDeviceSession ?? sessionId,
+        ...options.env,
+        ...buildAgentBrowserTurnEnv(sessionId),
+      },
     },
   };
 }

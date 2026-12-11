@@ -16,28 +16,8 @@ export { TaskToolRenderer } from "./TaskToolRenderer";
 export { LSToolRenderer } from "./LSToolRenderer";
 export { EnterPlanModeToolRenderer, ExitPlanModeToolRenderer } from "./PlanModeToolRenderer";
 
-// Deus MCP tools — Browser automation
-export {
-  BrowserShowToolRenderer,
-  BrowserSnapshotToolRenderer,
-  BrowserNavigateToolRenderer,
-  BrowserNavigateBackToolRenderer,
-  BrowserClickToolRenderer,
-  BrowserTypeToolRenderer,
-  BrowserPressKeyToolRenderer,
-  BrowserHoverToolRenderer,
-  BrowserSelectOptionToolRenderer,
-  BrowserWaitForToolRenderer,
-  BrowserBatchActionsToolRenderer,
-  BrowserEvaluateToolRenderer,
-  BrowserConsoleMessagesToolRenderer,
-  BrowserScreenshotToolRenderer,
-  BrowserNetworkRequestsToolRenderer,
-  BrowserScrollToolRenderer,
-  BrowserSetViewportToolRenderer,
-  BrowserSetDeviceToolRenderer,
-  BrowserSetMediaToolRenderer,
-} from "./BrowserToolRenderers";
+// Deus MCP tools — Browser handoff
+export { BrowserShowToolRenderer } from "./BrowserToolRenderers";
 
 // Deus MCP tools — Workspace
 export {

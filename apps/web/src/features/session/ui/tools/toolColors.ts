@@ -39,24 +39,6 @@ export const TOOL_COLORS: Record<string, string> = {
 
   // Browser MCP
   BrowserShow: TOOL_ICON_MUTED_CLS,
-  BrowserSnapshot: TOOL_ICON_MUTED_CLS,
-  BrowserNavigate: TOOL_ICON_MUTED_CLS,
-  BrowserNavigateBack: TOOL_ICON_MUTED_CLS,
-  BrowserClick: TOOL_ICON_MUTED_CLS,
-  BrowserType: TOOL_ICON_MUTED_CLS,
-  BrowserPressKey: TOOL_ICON_MUTED_CLS,
-  BrowserHover: TOOL_ICON_MUTED_CLS,
-  BrowserSelectOption: TOOL_ICON_MUTED_CLS,
-  BrowserWaitFor: TOOL_ICON_MUTED_CLS,
-  BrowserBatchActions: TOOL_ICON_MUTED_CLS,
-  BrowserEvaluate: TOOL_ICON_MUTED_CLS,
-  BrowserConsoleMessages: TOOL_ICON_MUTED_CLS,
-  BrowserScreenshot: TOOL_ICON_MUTED_CLS,
-  BrowserNetworkRequests: TOOL_ICON_MUTED_CLS,
-  BrowserScroll: TOOL_ICON_MUTED_CLS,
-  BrowserSetViewport: TOOL_ICON_MUTED_CLS,
-  BrowserSetDevice: TOOL_ICON_MUTED_CLS,
-  BrowserSetMedia: TOOL_ICON_MUTED_CLS,
 
   // Workspace MCP
   AskUserQuestion: TOOL_ICON_MUTED_CLS,

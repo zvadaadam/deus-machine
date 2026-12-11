@@ -183,6 +183,134 @@ async function installEngineClis(
 }
 
 /**
+ * Locked launcher for `agent-browser`.
+ *
+ * Outside a Deus agent turn (`DEUS_AGENT_BROWSER_SESSION` unset), forwards
+ * straight to the bundled native binary (`agent-browser-bin`).
+ *
+ * Inside a Deus agent turn, strips any caller-supplied `AGENT_BROWSER_*`
+ * overrides, locks `AGENT_BROWSER_SESSION` and `AGENT_BROWSER_CONFIG` to the
+ * Deus-managed values, and rejects flags/subcommands that could attach to the
+ * person's Chrome, read host browser profiles, load extensions/files, or
+ * affect other chats' sessions.
+ */
+export const AGENT_BROWSER_LAUNCHER = `#!/bin/sh
+set -eu
+here=$(dirname "$0")
+bin="$here/agent-browser-bin"
+
+if [ -n "\${DEUS_AGENT_BROWSER_SESSION:-}" ]; then
+  for var in $(env | awk -F= '/^AGENT_BROWSER_[A-Za-z0-9_]+=/ { print $1 }'); do
+    unset "$var"
+  done
+
+  export AGENT_BROWSER_SESSION="$DEUS_AGENT_BROWSER_SESSION"
+  if [ -n "\${DEUS_AGENT_BROWSER_CONFIG:-}" ]; then
+    export AGENT_BROWSER_CONFIG="$DEUS_AGENT_BROWSER_CONFIG"
+  fi
+  export AGENT_BROWSER_IDLE_TIMEOUT_MS="\${DEUS_AGENT_BROWSER_IDLE_TIMEOUT_MS:-900000}"
+  export AGENT_BROWSER_NO_VERSION_CHECK="1"
+  if [ "\${DEUS_AGENT_BROWSER_HEADED:-}" = "1" ]; then
+    export AGENT_BROWSER_HEADED="1"
+  fi
+
+  end_opts=0
+  skip_next=0
+  pos1=""
+  pos2=""
+  for arg in "$@"; do
+    if [ "$skip_next" -eq 1 ]; then
+      skip_next=0
+      continue
+    fi
+    if [ "$end_opts" -eq 0 ]; then
+      if [ "$arg" = "--" ]; then
+        end_opts=1
+        continue
+      fi
+      case "$arg" in
+        --cdp|--cdp=*|--cdp-headers|--cdp-headers=*|--auto-connect|--auto-connect=*|--profile|--profile=*)
+          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
+          exit 2
+          ;;
+        -p|--provider|--provider=*|--allow-file-access|--allow-file-access=*)
+          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
+          exit 2
+          ;;
+        --executable-path|--executable-path=*|--extension|--extension=*|--user-data-dir|--user-data-dir=*)
+          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
+          exit 2
+          ;;
+        --config|--config=*|--session|--session=*|--session-name|--session-name=*|--namespace|--namespace=*)
+          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
+          exit 2
+          ;;
+        --args|--args=*|--proxy|--proxy=*|--proxy-bypass|--proxy-bypass=*|--idle-timeout|--idle-timeout=*)
+          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
+          exit 2
+          ;;
+        --plugin|--plugin=*|--plugins|--plugins=*|--restore|--restore=*|--restore-*|--pin-tab|--pin-tab=*|--all)
+          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
+          exit 2
+          ;;
+        --headed|--headed=*)
+          if [ "\${DEUS_AGENT_BROWSER_HEADED:-}" != "1" ]; then
+            echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
+            exit 2
+          fi
+          continue
+          ;;
+      esac
+      if [ -z "$pos1" ]; then
+        case "$arg" in
+          --headers|--user-agent|--download-path|--max-output|--color-scheme|--screenshot-dir|--screenshot-quality|--screenshot-format|--input-mode|--device|--engine|--ca-cert|--init-script|--enable|--allowed-domains|--capture|--action-policy|--confirm-actions|--model|--state|--hide-scrollbars)
+            skip_next=1
+            continue
+            ;;
+          --headers=*|--user-agent=*|--download-path=*|--max-output=*|--color-scheme=*|--screenshot-dir=*|--screenshot-quality=*|--screenshot-format=*|--input-mode=*|--device=*|--engine=*|--ca-cert=*|--init-script=*|--enable=*|--allowed-domains=*|--capture=*|--action-policy=*|--confirm-actions=*|--model=*|--state=*|--hide-scrollbars=*)
+            continue
+            ;;
+          --json|--debug|--annotate|--content-boundaries|--ignore-https-errors|--no-ca-cert|--use-system-ca|--webgpu|--no-webmcp|--no-auto-connect|--no-pin-tab|--no-auto-dialog|--relaunch|--version|-V|--help|-h|-v|--verbose|-q|--quiet)
+            continue
+            ;;
+          -*)
+            echo "agent-browser: leading option '$arg' is not allowed in a managed Deus session." >&2
+            exit 2
+            ;;
+        esac
+      else
+        case "$arg" in
+          -*)
+            continue
+            ;;
+        esac
+      fi
+    fi
+    if [ -z "$pos1" ]; then
+      pos1="$arg"
+    elif [ -z "$pos2" ]; then
+      pos2="$arg"
+    fi
+  done
+
+  case "$pos1" in
+    batch|connect|profiles|dashboard|plugin)
+      echo "agent-browser: '$pos1' is not allowed in a managed Deus session." >&2
+      exit 2
+      ;;
+    session)
+      if [ "$pos2" = "list" ]; then
+        echo "agent-browser: 'session list' is not allowed in a managed Deus session." >&2
+        exit 2
+      fi
+      ;;
+  esac
+fi
+
+exec "$bin" "$@"
+`;
+
+/**
  * agent-device is JavaScript: its package goes in `agent-device-package/` and
  * `agent-device` is a launcher that runs it with the runtime Deus ships beside
  * it (`deus-runtime` behaving as Bun), or with `bun` in a checkout's staged
@@ -264,8 +392,13 @@ export async function prepareAgentClis(options: PrepareAgentCliOptions = {}): Pr
     try {
       copyExecutable(
         path.join(agentBrowserPackage.packageRoot, target.agentBrowserEntry),
-        resolveStagedAgentCliPath(projectRoot, target.runtimeKey, "agent-browser")
+        resolveStagedAgentCliPath(projectRoot, target.runtimeKey, "agent-browser-bin")
       );
+      const launcher = resolveStagedAgentCliPath(projectRoot, target.runtimeKey, "agent-browser");
+      // Unlink first so incremental staging never truncates a hard-linked native binary.
+      rmSync(launcher, { force: true });
+      writeFileSync(launcher, AGENT_BROWSER_LAUNCHER);
+      chmodSync(launcher, 0o755);
       log(
         `✓ ${target.runtimeKey}/agent-browser staged from ${agentBrowserPackage.sourceDescription}`
       );

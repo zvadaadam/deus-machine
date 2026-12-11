@@ -67,7 +67,6 @@ it.each([
   ["fixture_read", { toolSummary: "Read fixture counter" }],
   ["fixture_mark", { toolSummary: "Increment fixture counter" }],
   ["GetWorkspaceDiff", { stat: true, toolSummary: "Get workspace diff stat" }],
-  ["BrowserSnapshot", { toolSummary: "Inspect the page" }],
 ] as const)(
   "shows the recorded %s call and its input when the completed host part has no result",
   (tool, input) => {
@@ -78,16 +77,12 @@ it.each([
     expect(html).toContain("No result recorded");
     expect(html).not.toContain("Output:");
     expect(html).not.toContain("No changes found");
-    expect(html).not.toContain("No snapshot captured");
     expect(html).not.toContain("tool-loading-shimmer");
   }
 );
 
 it.each([
   ["GetWorkspaceDiff", "No changes found"],
-  ["BrowserSnapshot", "No snapshot captured"],
-  ["BrowserConsoleMessages", "No console messages"],
-  ["BrowserNetworkRequests", "No network requests"],
   ["GetTerminalOutput", "No terminal output available"],
 ])("shows %s's empty result only after the call finishes", (tool, emptyLabel) => {
   const part = completed(tool, tool, {}, "", [{ type: "text", text: "" }]);
@@ -115,15 +110,15 @@ it("shows the glob input without a file count when the result is absent", () => 
 });
 
 it("keeps in-progress calls and recorded errors out of the missing-result state", () => {
-  const part = completed("BrowserSnapshot", "BrowserSnapshot", {});
+  const part = completed("GetWorkspaceDiff", "GetWorkspaceDiff", {});
   const time = { start: 1, end: 2 };
   const pending = expanded({ ...part, state: { status: "in_progress", input: {}, time } });
   const failed = expanded({
     ...part,
-    state: { status: "failed", input: {}, time, error: "Tab closed" },
+    state: { status: "failed", input: {}, time, error: "Repo closed" },
   });
   expect(pending).not.toContain("No result recorded");
-  expect(failed).toContain("Tab closed");
+  expect(failed).toContain("Repo closed");
   expect(failed).not.toContain("No result recorded");
 });
 
