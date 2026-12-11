@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { pickCloudDirectTokenSource } from "@/features/session/cloud/cloudDirectToken";
 import {
+  beginWebCloudLogin,
   captureCloudSessionFromFragment,
   readWebCloudSessionBearer,
   isCloudDirectWebMode,
@@ -115,13 +116,16 @@ describe("isCloudDirectWebMode", () => {
 });
 
 describe("captureCloudSessionFromFragment", () => {
-  it("captures a #token= bearer when the echoed login-state nonce matches, and scrubs both", () => {
+  it("captures a #token= bearer when the echoed login-state nonce matches, marks returning user, and scrubs both", () => {
     const replaceState = vi.fn();
+    const doc = { cookie: "" };
+    vi.stubGlobal("document", doc as unknown as Document);
     sessionStorage.setItem("deus.cloudLoginState", "nonce-1");
     vi.stubGlobal("window", {
       location: {
         hash: "#token=abc.def.ghi",
-        pathname: "/callback",
+        hostname: "deusmachine.ai",
+        pathname: "/login",
         search: "?deus_login_state=nonce-1",
       },
       history: { replaceState },
@@ -130,18 +134,22 @@ describe("captureCloudSessionFromFragment", () => {
     expect(captureCloudSessionFromFragment()).toBe(true);
     expect(localStorage.getItem("deus_cloud_session")).toBe("abc.def.ghi");
     expect(sessionStorage.getItem("deus_cloud_session")).toBeNull();
+    expect(doc.cookie).toContain("deus_user=1");
     // Credential AND state marker scrubbed from the address bar / history entry.
-    expect(replaceState).toHaveBeenCalledWith(null, "", "/callback");
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/login");
     // The nonce is single-use and stays in sessionStorage.
     expect(sessionStorage.getItem("deus.cloudLoginState")).toBeNull();
   });
 
   it("REJECTS a #token= this tab's login didn't mint (login-CSRF link), still scrubbing it", () => {
     const replaceState = vi.fn();
+    const doc = { cookie: "" };
+    vi.stubGlobal("document", doc as unknown as Document);
     // No stored nonce — the victim never started a login here.
     vi.stubGlobal("window", {
       location: {
         hash: "#token=attacker.token.here",
+        hostname: "deusmachine.ai",
         pathname: "/",
         search: "?deus_login_state=attacker-nonce",
       },
@@ -151,6 +159,7 @@ describe("captureCloudSessionFromFragment", () => {
     expect(captureCloudSessionFromFragment()).toBe(false);
     expect(localStorage.getItem("deus_cloud_session")).toBeNull();
     expect(sessionStorage.getItem("deus_cloud_session")).toBeNull();
+    expect(doc.cookie).toBe("");
     // The hostile token must not linger in the address bar either.
     expect(replaceState).toHaveBeenCalledWith(null, "", "/");
   });
@@ -193,5 +202,42 @@ describe("redirectToWebCloudLogin (loop guard)", () => {
     loc.href = "";
     expect(redirectToWebCloudLogin("/w/x")).toBe(false);
     expect(loc.href).toBe("");
+  });
+});
+
+describe("beginWebCloudLogin", () => {
+  function stubOrigin(origin = "https://deusmachine.ai") {
+    const loc = { href: "", origin, pathname: "/", search: "" };
+    vi.stubGlobal("window", { location: loc } as unknown as Window & typeof globalThis);
+    return loc;
+  }
+
+  it("routes root callbacks through /login so the landing worker never hijacks them", () => {
+    const loc = stubOrigin();
+    beginWebCloudLogin("/");
+    const authUrl = new URL(loc.href);
+    const returnTo = new URL(authUrl.searchParams.get("return_to")!);
+    expect(returnTo.origin).toBe("https://deusmachine.ai");
+    expect(returnTo.pathname).toBe("/login");
+    expect(returnTo.searchParams.get("deus_login_state")).toBe(
+      sessionStorage.getItem("deus.cloudLoginState")
+    );
+  });
+
+  it("preserves query params when rewriting root callbacks to /login", () => {
+    const loc = stubOrigin();
+    beginWebCloudLogin("/?session=chat-1");
+    const returnTo = new URL(new URL(loc.href).searchParams.get("return_to")!);
+    expect(returnTo.pathname).toBe("/login");
+    expect(returnTo.searchParams.get("session")).toBe("chat-1");
+    expect(returnTo.searchParams.get("deus_login_state")).toBeTruthy();
+  });
+
+  it("keeps non-root return paths intact", () => {
+    const loc = stubOrigin();
+    beginWebCloudLogin("/connect");
+    const returnTo = new URL(new URL(loc.href).searchParams.get("return_to")!);
+    expect(returnTo.pathname).toBe("/connect");
+    expect(returnTo.searchParams.get("deus_login_state")).toBeTruthy();
   });
 });

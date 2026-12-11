@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import {
   decideRootRequest,
+  hasLoginCallbackParam,
   hasReturningUserMarker,
 } from "../../../apps/landing/src/worker-routing";
 
@@ -13,6 +14,13 @@ describe("decideRootRequest (the deusmachine.ai edge split)", () => {
     expect(decideRootRequest("/", "a=b; deus_user=1; c=d")).toBe("app");
     // A different cookie whose VALUE contains the marker must not match.
     expect(decideRootRequest("/", "not_deus_user=1")).toBe("landing");
+    // A fresh browser completing WorkOS login back to `/` carries `deus_login_state`
+    // before `deus_user=1` exists — route it to the app so boot can capture `#token=`.
+    expect(decideRootRequest("/", null, "?deus_login_state=nonce-123")).toBe("app");
+    expect(decideRootRequest("/", null, "?foo=1&deus_login_state=nonce-123")).toBe("app");
+    expect(decideRootRequest("/", null, "?deus_login_state=")).toBe("landing");
+    expect(decideRootRequest("/", null, "?other=1")).toBe("landing");
+    expect(decideRootRequest("/login", null, "?deus_login_state=nonce-123")).toBe("app");
   });
 
   it("keeps landing-owned assets and statics with the landing", () => {
@@ -73,5 +81,15 @@ describe("hasReturningUserMarker", () => {
     expect(hasReturningUserMarker("x=1; deus_user=1")).toBe(true);
     expect(hasReturningUserMarker("deus_user=0")).toBe(false);
     expect(hasReturningUserMarker("xdeus_user=1")).toBe(false);
+  });
+});
+
+describe("hasLoginCallbackParam", () => {
+  it("matches only a non-empty deus_login_state query param", () => {
+    expect(hasLoginCallbackParam("")).toBe(false);
+    expect(hasLoginCallbackParam("?other=1")).toBe(false);
+    expect(hasLoginCallbackParam("?deus_login_state=")).toBe(false);
+    expect(hasLoginCallbackParam("?deus_login_state=abc-123")).toBe(true);
+    expect(hasLoginCallbackParam("?a=1&deus_login_state=abc-123")).toBe(true);
   });
 });

@@ -36,9 +36,27 @@ export function hasReturningUserMarker(cookieHeader: string | null): boolean {
   return /(?:^|;\s*)deus_user=1(?:;|$)/.test(cookieHeader);
 }
 
-export function decideRootRequest(pathname: string, cookieHeader: string | null): RootDestination {
+/**
+ * A fresh browser completing Deus Cloud login on `/` returns with
+ * `?deus_login_state=<nonce>#token=<jwt>` before the `deus_user=1` marker
+ * cookie has ever been set. Route that callback to the app so boot can capture
+ * and scrub the `#token=` fragment instead of stranding the user on the landing.
+ */
+export function hasLoginCallbackParam(search: string): boolean {
+  if (!search) return false;
+  const value = new URLSearchParams(search).get("deus_login_state");
+  return value !== null && value.length > 0;
+}
+
+export function decideRootRequest(
+  pathname: string,
+  cookieHeader: string | null,
+  search = ""
+): RootDestination {
   if (pathname === "/") {
-    return hasReturningUserMarker(cookieHeader) ? "app" : "landing";
+    return hasReturningUserMarker(cookieHeader) || hasLoginCallbackParam(search)
+      ? "app"
+      : "landing";
   }
   if (pathname.startsWith("/assets/")) return "landing";
   if (pathname.startsWith("/_") || pathname.startsWith("/@")) return "landing";
