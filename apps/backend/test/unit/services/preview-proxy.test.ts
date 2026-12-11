@@ -489,4 +489,20 @@ describe("preview port SSRF guards & lifecycle edge cases", () => {
       await new Promise<void>((resolve) => wss.close(() => resolve()));
     }
   });
+
+  it("preserves Deus CSP frame-ancestors even when 128 headers precede X-Frame-Options and CSP", () => {
+    const previewOrigin =
+      "https://3000-0123456789abcdef-a1b2c3d4e5f60718293a4b5c6d7e8f90.deuspreview.dev";
+    const raw: string[] = [];
+    for (let i = 0; i < MAX_PREVIEW_HEADERS; i++) {
+      raw.push(`X-Extra-${i}`, `v${i}`);
+    }
+    raw.push("X-Frame-Options", "DENY");
+    raw.push("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'");
+
+    const out = rewriteResponseHeaders(raw, 3000, previewOrigin);
+    expect(out.length).toBeLessThanOrEqual(MAX_PREVIEW_HEADERS);
+    const csp = out.find(([k]) => k.toLowerCase() === "content-security-policy");
+    expect(csp?.[1]).toBe(`default-src 'self'; frame-ancestors ${DEUS_FRAME_ANCESTORS}`);
+  });
 });

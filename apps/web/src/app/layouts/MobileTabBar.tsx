@@ -9,6 +9,7 @@
  * Safe-area aware for notched iOS devices.
  */
 
+import { useRef, type KeyboardEvent } from "react";
 import { MessageSquare, GitBranch, Globe, Smartphone } from "lucide-react";
 import { cn } from "@/shared/lib/utils";
 
@@ -50,11 +51,29 @@ export function MobileTabBar({
     ...(showPreview ? [PREVIEW_TAB] : []),
     ...(showDevice ? [DEVICE_TAB] : []),
   ];
+  const buttonRefs = useRef<Partial<Record<MobileTab, HTMLButtonElement | null>>>({});
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const currentIndex = tabs.findIndex((t) => t.id === activeTab);
+    if (currentIndex === -1 || tabs.length <= 1) return;
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % tabs.length;
+    else if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = tabs.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextTab = tabs[nextIndex]!.id;
+    onTabChange(nextTab);
+    buttonRefs.current[nextTab]?.focus();
+  };
+
   return (
     <div
       data-slot="mobile-tab-bar"
       role="tablist"
       aria-label="View"
+      onKeyDown={handleKeyDown}
       className="border-border-subtle bg-bg-surface flex min-h-12 flex-shrink-0 items-start border-t pt-2 pb-[env(safe-area-inset-bottom)]"
     >
       {tabs.map((tab) => {
@@ -65,6 +84,9 @@ export function MobileTabBar({
         return (
           <button
             key={tab.id}
+            ref={(el) => {
+              buttonRefs.current[tab.id] = el;
+            }}
             id={`mobile-tab-${tab.id}`}
             type="button"
             role="tab"

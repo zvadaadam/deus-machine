@@ -16,12 +16,29 @@ import type { HostConnection, HostSender } from "./types";
 const MAX_WS_DIALS = 16;
 const MAX_WS_PROXIES = 32;
 const WS_DIAL_TIMEOUT_MS = 10_000;
-const MAX_WS_BUFFERED_BYTES = 8 * 1024 * 1024;
+/** Per-socket cap kept small enough that even MAX_WS_PROXIES slow receivers stay well inside the 128 MiB isolate budget. */
+const MAX_WS_BUFFERED_BYTES = 2 * 1024 * 1024;
+/** Aggregate cap across every live spliced socket in this Durable Object isolate. */
+const MAX_TOTAL_WS_BUFFERED_BYTES = 32 * 1024 * 1024;
 
-function exceedsSendBudget(target: WebSocket, payloadBytes: number): boolean {
+function socketBufferedBytes(ws: WebSocket): number {
+  const queued = (ws as WebSocket & { bufferedAmount?: number }).bufferedAmount;
+  return typeof queued === "number" && Number.isFinite(queued) && queued > 0 ? queued : 0;
+}
+
+function exceedsSendBudget(
+  target: WebSocket,
+  payloadBytes: number,
+  proxies: ReadonlySet<LiveWsProxy>
+): boolean {
   if (payloadBytes > MAX_PREVIEW_WS_MESSAGE_BYTES) return true;
-  const queued = (target as WebSocket & { bufferedAmount?: number }).bufferedAmount;
-  return typeof queued === "number" && queued + payloadBytes > MAX_WS_BUFFERED_BYTES;
+  if (socketBufferedBytes(target) + payloadBytes > MAX_WS_BUFFERED_BYTES) return true;
+  let totalQueued = payloadBytes;
+  for (const proxy of proxies) {
+    totalQueued += socketBufferedBytes(proxy.browser) + socketBufferedBytes(proxy.dial);
+    if (totalQueued > MAX_TOTAL_WS_BUFFERED_BYTES) return true;
+  }
+  return false;
 }
 
 interface PendingWsDial {
@@ -241,7 +258,7 @@ export class PreviewWsBridge {
       const payload = event.data as string | ArrayBuffer;
       const size = payloadByteLength(payload);
       if (browserSocket) {
-        if (exceedsSendBudget(browserSocket, size)) {
+        if (exceedsSendBudget(browserSocket, size, this.liveProxies)) {
           cleanup();
           safeClose(browserSocket, 1000, "WebSocket backpressure limit exceeded");
           safeClose(dialServer, 1000, "WebSocket backpressure limit exceeded");
@@ -333,7 +350,7 @@ export class PreviewWsBridge {
       browserServer.addEventListener("message", (event) => {
         const payload = event.data as string | ArrayBuffer;
         const size = payloadByteLength(payload);
-        if (exceedsSendBudget(dialServer, size)) {
+        if (exceedsSendBudget(dialServer, size, this.liveProxies)) {
           cleanup();
           safeClose(browserServer, 1000, "WebSocket backpressure limit exceeded");
           safeClose(dialServer, 1000, "WebSocket backpressure limit exceeded");

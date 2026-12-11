@@ -174,6 +174,8 @@ export function RemoteLocalPreviewPanel({
       prev.rest !== pending.rest;
     lastNavRef.current = { port: pending.port, rest: pending.rest };
     localPreviewActions.taken(workspaceId, pending.requestId);
+    // Clear unseen immediately when a BrowserShow arrives while Preview is already visible.
+    localPreviewActions.markSeen(workspaceId);
     // When switching paths on an already-loaded port, changing `fromChat.rest` updates the
     // iframe `src` directly — skip `forceReload` to avoid double-loading the page.
     void openPort(pending.port, { forceReload: !samePortNewPath });

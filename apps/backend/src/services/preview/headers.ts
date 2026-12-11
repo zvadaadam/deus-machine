@@ -137,16 +137,20 @@ export function rewriteResponseHeaders(
   let sawFrameRestriction = false;
   let sawCspFrameAncestors = false;
 
-  const pushHeader = (name: string, value: string): void => {
+  const pushHeader = (name: string, value: string, reserveSlot = false): boolean => {
     if (
       name.length === 0 ||
       name.length > MAX_PREVIEW_HEADER_NAME ||
       value.length > MAX_PREVIEW_HEADER_VALUE
     ) {
-      return;
+      return false;
     }
-    if (out.length >= MAX_PREVIEW_HEADERS) return;
+    if (out.length >= MAX_PREVIEW_HEADERS) {
+      if (!reserveSlot) return false;
+      out.pop();
+    }
     out.push([name, value]);
+    return true;
   };
 
   for (const [name, value] of pairs) {
@@ -162,8 +166,9 @@ export function rewriteResponseHeaders(
 
     if (lower === "content-security-policy") {
       const nextCsp = rewriteCspFrameAncestors(value);
-      if (nextCsp !== value) sawCspFrameAncestors = true;
-      pushHeader(name, nextCsp);
+      const hasFrameAncestors = nextCsp !== value;
+      const emitted = pushHeader(name, nextCsp, hasFrameAncestors);
+      if (hasFrameAncestors && emitted) sawCspFrameAncestors = true;
       continue;
     }
 

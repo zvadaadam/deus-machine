@@ -47,23 +47,36 @@ function loadStore(): KeyStoreData {
   if (cachedStore) return cachedStore;
 
   const file = keyStorePath();
-  if (file && fs.existsSync(file)) {
+  if (file) {
+    let raw: string | null = null;
     try {
-      const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<KeyStoreData>;
-      if (typeof parsed.secret === "string" && SECRET_HEX_RE.test(parsed.secret)) {
-        const generations: Record<string, number> = {};
-        if (parsed.generations && typeof parsed.generations === "object") {
-          for (const [k, v] of Object.entries(parsed.generations)) {
-            if (typeof v === "number" && Number.isInteger(v) && v >= 0) {
-              generations[k] = v;
+      raw = fs.readFileSync(file, "utf8");
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        // Never overwrite an existing unreadable key store (e.g. EACCES/EIO);
+        // propagating keeps existing saved preview origins intact on disk.
+        throw err;
+      }
+    }
+    if (raw !== null) {
+      try {
+        const parsed = JSON.parse(raw) as Partial<KeyStoreData>;
+        if (typeof parsed.secret === "string" && SECRET_HEX_RE.test(parsed.secret)) {
+          const generations: Record<string, number> = {};
+          if (parsed.generations && typeof parsed.generations === "object") {
+            for (const [k, v] of Object.entries(parsed.generations)) {
+              if (typeof v === "number" && Number.isInteger(v) && v >= 0) {
+                generations[k] = v;
+              }
             }
           }
+          cachedStore = { secret: parsed.secret, generations };
+          return cachedStore;
         }
-        cachedStore = { secret: parsed.secret, generations };
-        return cachedStore;
+      } catch {
+        // Corrupt JSON — regenerate cleanly below.
       }
-    } catch {
-      // Corrupt file — regenerate cleanly below.
     }
   }
 

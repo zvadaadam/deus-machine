@@ -558,13 +558,14 @@ async function openTunnel(): Promise<void> {
   const controller = new AbortController();
   phase = { kind: "acquiring_ticket", accountId: session.accountId, controller };
 
-  const rawServerName = transport.getServerName();
-  const boundedServerName =
-    rawServerName.trim().slice(0, MAX_PREVIEW_SERVER_NAME_CHARS) || undefined;
-
+  let rawServerName = "";
+  let boundedServerName: string | undefined;
   let machineId: string;
   let ticket: string;
   try {
+    const candidateName: unknown = transport.getServerName();
+    rawServerName = typeof candidateName === "string" ? candidateName : "";
+    boundedServerName = rawServerName.trim().slice(0, MAX_PREVIEW_SERVER_NAME_CHARS) || undefined;
     ({ machineId, ticket } = await transport.obtainHostTicket(
       session,
       rawServerName,

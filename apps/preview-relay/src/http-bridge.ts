@@ -22,6 +22,7 @@ import type { HostConnection, HostSender } from "./types";
 const MAX_HTTP_STREAMS = 64;
 const MAX_HTTP_WAITERS = 256;
 const HEAD_TIMEOUT_MS = 30_000;
+const BODY_IDLE_TIMEOUT_MS = 120_000;
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 interface HttpStream {
@@ -191,12 +192,27 @@ export class PreviewHttpBridge {
 
     const writer = writable.getWriter();
     stream.body = { writer };
+    this.armBodyIdleTimer(item);
     void writer.closed.catch(() => {
       if (item.stream === stream && !stream.ending) {
         this.fail(item, 503, "Client closed", "Browser closed response stream.");
       }
     });
     item.resolve(response);
+  }
+
+  private armBodyIdleTimer(item: HttpStream): void {
+    clearTimeout(item.timer);
+    item.timer = setTimeout(() => {
+      if (item.stream) {
+        this.fail(
+          item,
+          504,
+          "Response stream stalled",
+          `Local server on localhost:${item.port} stopped making progress on this response.`
+        );
+      }
+    }, BODY_IDLE_TIMEOUT_MS);
   }
 
   handleHostBinary(host: HostConnection, buffer: ArrayBuffer): void {
@@ -212,11 +228,13 @@ export class PreviewHttpBridge {
       return;
     }
 
+    this.armBodyIdleTimer(item);
     const copy = new Uint8Array(n);
     copy.set(chunk.payload);
     void stream.body.writer.write(copy).then(
       () => {
         if (item.stream !== stream || stream.ending) return;
+        this.armBodyIdleTimer(item);
         if (
           stream.resWindow.consume(n) &&
           !this.sender.sendJson(host, { type: "http_credit", streamId: stream.id, bytes: n })
