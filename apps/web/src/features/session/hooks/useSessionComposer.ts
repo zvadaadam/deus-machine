@@ -31,6 +31,7 @@ function useDraftActions(target: ComposerTarget, draft: typeof emptyDraft) {
       finishSubmission: (id: string) => actions.finishSubmission(target, id),
       setDraft: (v: string) => actions.setDraft(target, v),
       addPastedText: (text: string) => actions.addPastedText(target, text),
+      updatePastedText: (id: string, text: string) => actions.updatePastedText(target, id, text),
       removePastedText: (id: string) => actions.removePastedText(target, id),
       addFileMention: (v: Parameters<typeof actions.addFileMention>[1]) =>
         actions.addFileMention(target, v),

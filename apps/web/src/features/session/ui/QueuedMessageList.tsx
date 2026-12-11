@@ -8,11 +8,21 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { AnimatePresence, useIsPresent } from "framer-motion";
-import { ArrowUp, ArrowUpToLine, GripVertical, Image, Loader2, Pencil, X } from "lucide-react";
+import {
+  ArrowUp,
+  ArrowUpToLine,
+  FileText,
+  GripVertical,
+  Image,
+  Loader2,
+  Pencil,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { match } from "ts-pattern";
 import { api } from "@shared/api";
 import { isBotAnswers, queuedWords } from "@shared/bot-messages";
+import { summarizeQueuedPastedText } from "@shared/pasted-text";
 import type { QueuedMessages, SteerQueuedOutcome } from "@shared/api/sessions";
 import { getErrorMessage } from "@shared/lib/errors";
 import { Button } from "@/components/ui/button";
@@ -65,6 +75,37 @@ function ImageCount({ count, besideText }: { count: number; besideText: boolean 
   );
 }
 
+function PastedTextCount({
+  count,
+  firstTitle,
+  besideText,
+}: {
+  count: number;
+  firstTitle?: string;
+  besideText: boolean;
+}) {
+  const label = `${count} pasted ${count === 1 ? "text" : "texts"}`;
+  if (!besideText) {
+    return (
+      <span className="inline-flex min-w-0 items-center gap-1 truncate" title={firstTitle ?? label}>
+        <FileText aria-hidden="true" className="text-text-muted size-3 shrink-0" />
+        <span className="truncate">{count === 1 && firstTitle ? firstTitle : label}</span>
+      </span>
+    );
+  }
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={firstTitle ?? label}
+      className="text-text-muted inline-flex shrink-0 items-center gap-0.5 text-xs"
+    >
+      <FileText aria-hidden="true" className="size-3" />
+      {count}
+    </span>
+  );
+}
+
 interface QueueControls {
   sessionId: string;
   turnId?: string;
@@ -102,7 +143,9 @@ function QueuedRow({
     origin?.kind === "session" ? queuedWords(text, { fromBot: !!from?.bot_id, inBot }) : undefined;
   // In a bot's chat, Deus's words are another chat's ask: Remove stops it, so it reads as stopped.
   const ask = inBot && deus !== undefined;
-  const words = deus ?? text;
+  const rawWords = deus ?? text;
+  const pasteSummary = summarizeQueuedPastedText(rawWords);
+  const words = pasteSummary.text;
   const present = useIsPresent();
   const sortable = waiting && present;
   const [steering, setSteering] = useState(false);
@@ -196,7 +239,16 @@ function QueuedRow({
               </span>
             )}
             {reason && <span className="text-warning col-span-full text-xs">{reason}</span>}
-            {images > 0 && <ImageCount count={images} besideText={Boolean(words)} />}
+            {pasteSummary.pasteCount > 0 && (
+              <PastedTextCount
+                count={pasteSummary.pasteCount}
+                firstTitle={pasteSummary.firstPasteTitle}
+                besideText={Boolean(words)}
+              />
+            )}
+            {images > 0 && (
+              <ImageCount count={images} besideText={Boolean(words || pasteSummary.pasteCount)} />
+            )}
           </div>
           <div className="flex shrink-0 items-center justify-end">
             {waiting ? (

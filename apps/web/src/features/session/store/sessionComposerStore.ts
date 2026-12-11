@@ -32,6 +32,9 @@ const storedRow = z.object({
       text: z.string(),
       imageIds: z.array(z.string()).optional(),
       missingImages: z.number().int().nonnegative().optional(),
+      pastedTextIds: z.array(z.string()).optional(),
+      pastedTextSig: z.string().optional(),
+      missingPastedTexts: z.number().int().nonnegative().optional(),
     })
     .optional(),
   fileMentions: storedObjects<FileMention>(),
@@ -100,16 +103,30 @@ function createDraftStore(name: string) {
             const pending = content.pendingSubmission;
             const row = {
               draft: oversized ? "" : content.draft,
-              pendingSubmission: pending?.imageIds?.length
-                ? {
-                    ...pending,
-                    missingImages:
-                      (pending.missingImages ?? 0) +
-                      content.imageAttachments.filter((image) =>
-                        pending.imageIds?.includes(image.id)
-                      ).length,
-                  }
-                : pending,
+              pendingSubmission:
+                pending && (pending.imageIds?.length || pending.pastedTextIds?.length)
+                  ? {
+                      ...pending,
+                      ...(pending.imageIds?.length
+                        ? {
+                            missingImages:
+                              (pending.missingImages ?? 0) +
+                              content.imageAttachments.filter((image) =>
+                                pending.imageIds?.includes(image.id)
+                              ).length,
+                          }
+                        : {}),
+                      ...(pending.pastedTextIds?.length
+                        ? {
+                            missingPastedTexts:
+                              (pending.missingPastedTexts ?? 0) +
+                              content.pastedTexts.filter((paste) =>
+                                pending.pastedTextIds?.includes(paste.id)
+                              ).length,
+                          }
+                        : {}),
+                    }
+                  : pending,
               fileMentions: content.fileMentions,
               skillMentions: content.skillMentions,
               inspectedElements: content.inspectedElements,
@@ -292,6 +309,11 @@ export const sessionComposerActions = {
     edit(key, (c) => {
       c.pastedTexts.push({ id: crypto.randomUUID(), content });
     }),
+  updatePastedText: (key: Target, id: string, content: string) =>
+    edit(key, (c) => {
+      const target = c.pastedTexts.find((p) => p.id === id);
+      if (target) target.content = content;
+    }),
   removePastedText: (key: Target, id: string) =>
     edit(key, (c) => {
       c.pastedTexts = c.pastedTexts.filter((p) => p.id !== id);
@@ -337,18 +359,37 @@ export const sessionComposerActions = {
     edit(key, (c) => {
       c.missingPictures = 0;
       c.missingPastedTexts = 0;
-      if (c.pendingSubmission) delete c.pendingSubmission.missingImages;
+      if (c.pendingSubmission) {
+        delete c.pendingSubmission.missingImages;
+        delete c.pendingSubmission.missingPastedTexts;
+      }
     }),
 
   beginSubmission(key: Target, text: string) {
     let id: string;
     edit(key, (c) => {
       const imageIds = c.imageAttachments.map((image) => image.id);
+      const pastedTextIds = c.pastedTexts.map((paste) => paste.id);
+      const pastedTextSig = pastedTextIds.length
+        ? c.pastedTexts
+            .map(
+              (paste) =>
+                `${paste.id}:${paste.content.length}:${paste.content.slice(0, 64)}:${paste.content.slice(-64)}`
+            )
+            .join("|")
+        : undefined;
       if (
         c.pendingSubmission?.text !== text ||
-        JSON.stringify(c.pendingSubmission.imageIds ?? []) !== JSON.stringify(imageIds)
+        JSON.stringify(c.pendingSubmission.imageIds ?? []) !== JSON.stringify(imageIds) ||
+        JSON.stringify(c.pendingSubmission.pastedTextIds ?? []) !== JSON.stringify(pastedTextIds) ||
+        c.pendingSubmission.pastedTextSig !== pastedTextSig
       )
-        c.pendingSubmission = { id: uuidv7(), text, imageIds };
+        c.pendingSubmission = {
+          id: uuidv7(),
+          text,
+          imageIds,
+          ...(pastedTextIds.length ? { pastedTextIds, pastedTextSig } : {}),
+        };
       id = c.pendingSubmission.id;
     });
     return id!;
@@ -363,6 +404,14 @@ export const sessionComposerActions = {
       if (sentImages?.length) {
         c.imageAttachments = c.imageAttachments.filter((image) => !sentImages.includes(image.id));
         c.missingPictures = Math.max(0, c.missingPictures - (pending.missingImages ?? 0));
+      }
+      const sentPastes = pending.pastedTextIds;
+      if (sentPastes?.length) {
+        c.pastedTexts = c.pastedTexts.filter((paste) => !sentPastes.includes(paste.id));
+        c.missingPastedTexts = Math.max(
+          0,
+          c.missingPastedTexts - (pending.missingPastedTexts ?? 0)
+        );
       }
       delete c.pendingSubmission;
       finished = true;

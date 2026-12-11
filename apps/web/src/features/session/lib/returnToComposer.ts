@@ -9,6 +9,7 @@
  * `agentEventFold` and `useCloudDirectSession`). Nothing is resent.
  */
 import type { QueryClient } from "@tanstack/react-query";
+import { extractPastedTextsFromTexts } from "@shared/pasted-text";
 import type { Message } from "../types";
 import { createOptimisticUserMessage, dropOptimisticMessage } from "./optimisticMessage";
 import { readUserMessageContent } from "./userMessageContent";
@@ -20,7 +21,7 @@ import {
   type DraftStore,
 } from "../store/sessionComposerStore";
 
-/** Put a message into the chat's composer: text and images, ahead of anything
+/** Put a message into the chat's composer: text, pasted-text chips, and images, ahead of anything
  *  typed there since (it was written first), which is kept. */
 async function returnMessageToComposer(
   sessionId: string,
@@ -28,13 +29,21 @@ async function returnMessageToComposer(
   store: DraftStore
 ): Promise<void> {
   const { texts, images } = readUserMessageContent(message);
+  const { pastedTexts, remainingTexts } = extractPastedTextsFromTexts(texts);
   const target = composerTarget(sessionId, store);
   const { composers, pendingContent } = store.getState();
   const typed = (composers[sessionId] ?? pendingContent[sessionId])?.draft ?? "";
-  sessionComposerActions.setDraft(
-    target,
-    [...texts, ...(typed.trim() ? [typed] : [])].join("\n\n")
-  );
+  for (const paste of pastedTexts) {
+    if (!paste.truncated) {
+      sessionComposerActions.addPastedText(target, paste.content);
+    } else {
+      remainingTexts.push(paste.content);
+    }
+  }
+  const nextDraft = [...remainingTexts, ...(typed.trim() ? [typed] : [])].join("\n\n");
+  if (nextDraft || pastedTexts.length === 0) {
+    sessionComposerActions.setDraft(target, nextDraft);
+  }
   if (images.length === 0) return;
   const files = await Promise.all(
     images.map(async (src, index) => {
