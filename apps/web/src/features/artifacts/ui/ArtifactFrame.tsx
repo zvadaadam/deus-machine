@@ -106,15 +106,16 @@ function hashContent(value: string): string {
 function sanitizePageId(pageKey: string, instanceId: string): string {
   const prefix = pageKey
     .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, "-")
-    .replace(/^[^a-z0-9]+/, "")
-    .slice(0, 56);
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 46)
+    .replace(/-+$/g, "");
   const suffix = instanceId
     .toLowerCase()
     .replace(/[^a-z0-9]/g, "")
     .slice(0, 16);
   const combined = prefix && suffix ? `${prefix}-${suffix}` : prefix || suffix;
-  return combined.replace(/^[^a-z0-9]+/, "") || "artifact";
+  return combined.replace(/^-+|-+$/g, "") || "artifact";
 }
 
 function isEditableElement(el: Element | null): boolean {

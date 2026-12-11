@@ -4,23 +4,18 @@
 //   2. Packaged `app://deus` origin — 8 simultaneous built-in templates (Settings -> Artifacts)
 //   3. Dev `http://127.0.0.1:<port>` origin — 8 simultaneous artifacts
 //   4. Security boundaries: separate OS renderer processes, opaque origin ("null"),
-//      blocked direct `/page` skip, blocked external & cross-artifact navigations,
-//      and blocked parent DOM / electronAPI / localStorage / fetch access.
+//      preload isolation (host sees `electronAPI`, artifact does not), blocked direct `/page` skip,
+//      blocked external & cross-artifact navigations, and blocked parent DOM / localStorage / fetch access.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
 import { BUILTIN_ARTIFACT_TEMPLATES } from "../../apps/backend/src/services/artifacts/builtin-templates/manifest.generated.ts";
 import { buildPreparedArtifactHtml } from "../../shared/artifacts/srcdoc.ts";
+import { spawnElectronInBackground } from "./lib/launch-in-background.mjs";
 
-const require = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
-const electronBinary = require("electron");
-const backgroundShim = fileURLToPath(new URL("./lib/background-shim.cjs", import.meta.url));
 
 const THEME = {
   colorScheme: "dark",
@@ -58,10 +53,18 @@ const SINGLE_ARTIFACT_HTML = `<!doctype html>
 </body>
 </html>`;
 
+// Inert preload matching the production window's contextBridge exposure so the test genuinely
+// proves the host sees `window.electronAPI` while sandboxed `deus-artifact://` frames do not.
+const ELECTRON_PRELOAD_SOURCE = `
+const { contextBridge } = require("electron");
+contextBridge.exposeInMainWorld("electronAPI", { sentinel: "host-only" });
+`;
+
 const ELECTRON_MAIN_SOURCE = `
 const fs = require("node:fs");
 const http = require("node:http");
-const { app, BrowserWindow, protocol } = require("electron");
+const path = require("node:path");
+const { app, BrowserWindow, protocol, webFrameMain } = require("electron");
 const {
   ARTIFACT_PRIVILEGED_SCHEME,
   ArtifactPages,
@@ -102,11 +105,7 @@ app.whenReady().then(async () => {
       )
       .join("\\n");
     return \`<!doctype html><html><body>\${iframes}\${extraIframes}<script>
-      for (const frame of document.querySelectorAll("iframe")) {
-        frame.addEventListener("load", () => {
-          console.log("TEST_IFRAME_LOAD:" + frame.dataset.key);
-        });
-      }
+      console.log("TEST_HOST_BRIDGE:" + JSON.stringify(window.electronAPI?.sentinel ?? null));
       window.addEventListener("message", (e) => {
         console.log("TEST_HOST_MSG:" + JSON.stringify(e.data));
       });
@@ -143,8 +142,10 @@ app.whenReady().then(async () => {
     height: 800,
     show: false,
     webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
     },
   });
 
@@ -155,6 +156,17 @@ app.whenReady().then(async () => {
   const pageErrors = [];
   const failedLoads = [];
   const blockedNavs = [];
+  let hostBridge = null;
+
+  win.webContents.on("did-frame-finish-load", (_event, isMainFrame, frameProcessId, frameRoutingId) => {
+    if (isMainFrame) return;
+    const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+    const url = frame?.url ?? "";
+    const match = registered.find((entry) => url === \`\${entry.url}/page\`);
+    if (match) {
+      loadedKeys.add(match.key);
+    }
+  });
 
   win.webContents.on("will-frame-navigate", (details) => {
     if (details.defaultPrevented) {
@@ -168,8 +180,8 @@ app.whenReady().then(async () => {
 
   win.webContents.on("console-message", (event) => {
     const text = event.message;
-    if (text.startsWith("TEST_IFRAME_LOAD:")) {
-      loadedKeys.add(text.slice("TEST_IFRAME_LOAD:".length));
+    if (text.startsWith("TEST_HOST_BRIDGE:")) {
+      hostBridge = JSON.parse(text.slice("TEST_HOST_BRIDGE:".length));
     } else if (text.startsWith("TEST_HOST_MSG:")) {
       const parsed = JSON.parse(text.slice("TEST_HOST_MSG:".length));
       if (parsed.type === "deus:artifact-error") {
@@ -180,18 +192,24 @@ app.whenReady().then(async () => {
     }
   });
 
-  const finish = () => {
+  const finish = (timedOut) => {
     const mainFrame = win.webContents.mainFrame;
     const mainPid = mainFrame.processId;
     const childFrames = mainFrame.frames.map((frame) => ({
       url: frame.url,
       processId: frame.processId,
     }));
+    const missingKeys = registered
+      .filter(({ key }) => !loadedKeys.has(key))
+      .map(({ key }) => key);
     const result = {
       appOrigin,
+      hostBridge,
       mainPid,
       childFrames,
       loadedKeys: [...loadedKeys],
+      missingKeys,
+      timedOut,
       messages,
       pageErrors,
       failedLoads,
@@ -210,11 +228,13 @@ app.whenReady().then(async () => {
     const singleReady =
       !config.waitForMessageType ||
       messages.some((m) => m.type === config.waitForMessageType);
-    const navChecked = !config.waitForBlockedNavCount || blockedNavs.length >= config.waitForBlockedNavCount;
-    if ((allRegisteredLoaded && singleReady && navChecked) || Date.now() >= deadline) {
+    const navChecked =
+      !config.waitForBlockedNavCount || blockedNavs.length >= config.waitForBlockedNavCount;
+    const ready = allRegisteredLoaded && singleReady && navChecked;
+    if (ready || Date.now() >= deadline) {
       clearInterval(poll);
       // Give any trailing async script errors a brief window to surface.
-      setTimeout(finish, 150);
+      setTimeout(() => finish(!ready), 150);
     }
   }, 50);
 });
@@ -227,18 +247,14 @@ async function runScenario(bundleDir, name, scenarioConfig) {
   const resultPath = path.join(scenarioDir, "result.json");
   await writeFile(configPath, JSON.stringify(scenarioConfig), "utf8");
 
-  const args = [
-    "--require",
-    backgroundShim,
-    path.join(bundleDir, "main.cjs"),
-    `--user-data-dir=${userDataDir}`,
-  ];
+  const args = [path.join(bundleDir, "main.cjs"), `--user-data-dir=${userDataDir}`];
   if (process.platform === "darwin") {
     args.push("-ApplePersistenceIgnoreState", "YES");
   }
 
   return new Promise((resolve, reject) => {
-    const child = spawn(electronBinary, args, {
+    let settled = false;
+    const child = spawnElectronInBackground(args, {
       env: {
         ...process.env,
         DEUS_TEST_USER_DATA: userDataDir,
@@ -252,11 +268,22 @@ async function runScenario(bundleDir, name, scenarioConfig) {
       stderr += chunk.toString();
     });
     const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
       child.kill("SIGKILL");
       reject(new Error(`Scenario "${name}" timed out after 15s.\n${stderr}`));
     }, 15_000);
 
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`Scenario "${name}" failed to launch Electron: ${err.message}\n${stderr}`));
+    });
+
     child.on("exit", async (code, signal) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       if (signal || code !== 0) {
         reject(
@@ -267,7 +294,7 @@ async function runScenario(bundleDir, name, scenarioConfig) {
         return;
       }
       try {
-        const raw = await import("node:fs/promises").then((fs) => fs.readFile(resultPath, "utf8"));
+        const raw = await readFile(resultPath, "utf8");
         resolve(JSON.parse(raw));
       } catch (err) {
         reject(new Error(`Scenario "${name}" produced no result file: ${err}\n${stderr}`));
@@ -279,19 +306,28 @@ async function runScenario(bundleDir, name, scenarioConfig) {
 async function run() {
   const workDir = await mkdtemp(path.join(tmpdir(), "deus-artifact-protocol-desktop-"));
   try {
-    // Bundle the REAL production `apps/desktop/main/artifact-protocol.ts` so this
-    // regression test exercises the exact headers, guards, and protocol handlers shipped in Deus.
-    await build({
-      entryPoints: [path.join(root, "apps/desktop/main/artifact-protocol.ts")],
-      outfile: path.join(workDir, "artifact-protocol.cjs"),
-      bundle: true,
-      platform: "node",
-      format: "cjs",
-      external: ["electron"],
-    });
+    // Bundle the REAL production `apps/desktop/main/artifact-protocol.ts` with Bun so this
+    // regression test exercises the exact headers, guards, and protocol handlers shipped in Deus
+    // without depending on an unlisted bundler package.
+    execFileSync(
+      "bun",
+      [
+        "build",
+        path.join(root, "apps/desktop/main/artifact-protocol.ts"),
+        "--outfile",
+        path.join(workDir, "artifact-protocol.cjs"),
+        "--target=node",
+        "--format=cjs",
+        "--external=electron",
+      ],
+      { cwd: root, stdio: "pipe" }
+    );
+    await writeFile(path.join(workDir, "preload.cjs"), ELECTRON_PRELOAD_SOURCE, "utf8");
     await writeFile(path.join(workDir, "main.cjs"), ELECTRON_MAIN_SOURCE, "utf8");
 
-    // 1. Packaged app://deus origin — single inline artifact + security probes + forbidden direct /page skip
+    // 1. Packaged app://deus origin — single inline artifact + security probes + forbidden direct /page skip.
+    // `offlineOnly: true` with `forSrcDoc: false` omits the public Google Fonts stylesheet while keeping
+    // Electron's real `deus-artifact://` response CSP and intentional `connect-src` probe active.
     const singlePrepared = buildPreparedArtifactHtml({
       html: SINGLE_ARTIFACT_HTML,
       title: "Single Artifact",
@@ -299,7 +335,7 @@ async function run() {
       interactive: true,
       thumbnail: false,
       disableScripts: false,
-      offlineOnly: false,
+      offlineOnly: true,
       forSrcDoc: false,
     });
     const single = await runScenario(workDir, "single-app", {
@@ -309,6 +345,17 @@ async function run() {
       waitForMessageType: "test:single-ready",
       waitForBlockedNavCount: 2,
     });
+    assert.equal(
+      single.timedOut,
+      false,
+      `Single scenario timed out waiting for readiness; missing=${JSON.stringify(single.missingKeys)}`
+    );
+    assert.equal(
+      single.hostBridge,
+      "host-only",
+      "Expected host window to expose preload electronAPI bridge"
+    );
+    assert.deepEqual(single.loadedKeys, ["embed-single"]);
     assert.deepEqual(
       single.pageErrors,
       ["Blocked by the sandbox (connect-src): http://127.0.0.1:1/"],
@@ -352,7 +399,7 @@ async function run() {
       `Expected cross-artifact navigation to be blocked, got ${JSON.stringify(single.blockedNavs)}`
     );
 
-    // 2. Packaged app://deus origin — 8 simultaneous built-in templates (Settings -> Artifacts)
+    // 2. Packaged app://deus + dev http://127.0.0.1 origins — 8 simultaneous built-in templates (Settings -> Artifacts)
     const templateEntries = BUILTIN_ARTIFACT_TEMPLATES.map((tpl) => ({
       pageId: `tpl-${tpl.id}`,
       version: 1,
@@ -363,17 +410,33 @@ async function run() {
         interactive: false,
         thumbnail: true,
         disableScripts: false,
-        offlineOnly: false,
+        offlineOnly: true,
         forSrcDoc: false,
       }),
     }));
     assert.equal(templateEntries.length, 8, "Expected 8 built-in artifact templates");
+    const expectedTemplateKeys = templateEntries.map((entry) => entry.pageId).sort();
 
     for (const hostMode of ["app", "http"]) {
       const multi = await runScenario(workDir, `templates-${hostMode}`, {
         hostMode,
         entries: templateEntries,
       });
+      assert.equal(
+        multi.timedOut,
+        false,
+        `Templates (${hostMode}) timed out waiting for /page loads; missing=${JSON.stringify(multi.missingKeys)}`
+      );
+      assert.equal(
+        multi.hostBridge,
+        "host-only",
+        `Expected host window in ${hostMode} to expose preload electronAPI bridge`
+      );
+      assert.deepEqual(
+        [...multi.loadedKeys].sort(),
+        expectedTemplateKeys,
+        `Expected every template /page document to finish loading in ${hostMode}`
+      );
       assert.deepEqual(
         multi.pageErrors,
         [],

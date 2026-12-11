@@ -42,6 +42,7 @@ export const groups = {
   "agent-server": ["bun run test:agent-server"],
   "runtime-macos": [
     "bun run test:bun",
+    "bun run test:e2e:artifact-protocol",
     "bun run build:runtime",
     "bun run build",
     "bun run package:mac:dir",
