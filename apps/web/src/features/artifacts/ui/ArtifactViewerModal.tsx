@@ -59,12 +59,18 @@ export function ArtifactViewerModal({
   const Content = mobile ? SheetContent : DialogContent;
   const Title = mobile ? SheetTitle : DialogTitle;
   const triggerRef = useRef<HTMLElement | null>(null);
+  const commentModeRef = useRef(initialCommentMode);
   const [fullscreen, setFullscreen] = useState(false);
 
   const handleClose = useCallback(() => {
+    commentModeRef.current = false;
     setFullscreen(false);
     onOpenChange(false);
   }, [onOpenChange]);
+
+  const handleCommentModeChange = useCallback((active: boolean) => {
+    commentModeRef.current = active;
+  }, []);
 
   if (!artifactId) return null;
 
@@ -78,6 +84,11 @@ export function ArtifactViewerModal({
       <Content
         aria-describedby={undefined}
         showCloseButton={false}
+        onEscapeKeyDown={(event) => {
+          if (commentModeRef.current) {
+            event.preventDefault();
+          }
+        }}
         onOpenAutoFocus={() => {
           triggerRef.current =
             document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -105,6 +116,7 @@ export function ArtifactViewerModal({
           mobile={mobile}
           fullscreen={fullscreen}
           setFullscreen={setFullscreen}
+          onCommentModeChange={handleCommentModeChange}
           onClose={handleClose}
         />
       </Content>
@@ -121,6 +133,7 @@ interface BodyProps {
   mobile: boolean;
   fullscreen: boolean;
   setFullscreen: React.Dispatch<React.SetStateAction<boolean>>;
+  onCommentModeChange: (active: boolean) => void;
   onClose: () => void;
 }
 
@@ -133,6 +146,7 @@ function ArtifactViewerModalBody({
   mobile,
   fullscreen,
   setFullscreen,
+  onCommentModeChange,
   onClose,
 }: BodyProps) {
   const theme = useArtifactTheme();
@@ -148,6 +162,12 @@ function ArtifactViewerModalBody({
   const effectiveVersion = selectedVersion ?? detail?.latestVersion ?? initialVersion ?? 1;
   const shownErrors = pageErrors?.version === effectiveVersion ? pageErrors.errors : [];
   const { data: versionData, isLoading } = useArtifactVersionHtml(artifactId, effectiveVersion);
+  const overlayHandlesEscape = commentMode && !isLoading && Boolean(versionData?.html);
+
+  useEffect(() => {
+    onCommentModeChange(overlayHandlesEscape);
+    return () => onCommentModeChange(false);
+  }, [overlayHandlesEscape, onCommentModeChange]);
   const { data: comments = [] } = useArtifactComments(artifactId, effectiveVersion);
   const addComment = useAddArtifactComment();
   const saveComments = useSaveArtifactComments();

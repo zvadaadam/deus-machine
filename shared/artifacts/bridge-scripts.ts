@@ -5,6 +5,7 @@ export const ARTIFACT_THEME_EVENT = "deus:artifact-theme";
 export const ARTIFACT_ANNOTATION_REQUEST = "deus:artifact-annotation-request";
 export const ARTIFACT_ANNOTATION_REPLY = "deus:artifact-annotation";
 export const ARTIFACT_ERROR_EVENT = "deus:artifact-error";
+export const ARTIFACT_READY_EVENT = "deus:artifact-ready";
 
 /** A page reports at most this many distinct errors, each at most this long. */
 export const MAX_ARTIFACT_PAGE_ERRORS = 20;
@@ -286,8 +287,11 @@ addEventListener("message",function(e){
 });
 })();</script>`;
 
+/** Signals to Deus that the actual `/page` document (not the redirect stub) has booted. */
+const READY_BRIDGE_SCRIPT = `<script>(function(){try{parent.postMessage({type:${JSON.stringify(ARTIFACT_READY_EVENT)}},"*");}catch{}})();</script>`;
+
 /**
- * Adds in-app bridges (error reports, live theme updates, keyboard forwarding, DOM
+ * Adds in-app bridges (error reports, ready signal, live theme updates, keyboard forwarding, DOM
  * annotation inspector) to an artifact document. Never added to downloaded HTML.
  */
 export function withArtifactPreviewBridges(
@@ -296,12 +300,16 @@ export function withArtifactPreviewBridges(
 ): string {
   const interactive = options?.interactive !== false;
   if (!interactive) {
-    return insertAtHeadStart({ html, snippet: ERROR_BRIDGE_SCRIPT + LIVE_THEME_BRIDGE_SCRIPT });
+    return insertAtHeadStart({
+      html,
+      snippet: ERROR_BRIDGE_SCRIPT + READY_BRIDGE_SCRIPT + LIVE_THEME_BRIDGE_SCRIPT,
+    });
   }
   return insertAtHeadStart({
     html,
     snippet:
       ERROR_BRIDGE_SCRIPT +
+      READY_BRIDGE_SCRIPT +
       ANNOTATION_INSPECTOR_SCRIPT +
       KEYBOARD_BRIDGE_SCRIPT +
       LIVE_THEME_BRIDGE_SCRIPT,

@@ -6,15 +6,31 @@ import {
   type BoardPostInput,
   type BoardRow,
 } from "@shared/boards";
-import { receivedUserTurns } from "../../db";
+import {
+  PASTE_INLINE_MAX_BYTES,
+  buildPastedTextPreview,
+  formatMarkdownCodeBlock,
+  formatPastedTextStats,
+  markdownLangForKind,
+} from "@shared/pasted-text";
+import { getWorkspaceForMiddleware, receivedUserTurns } from "../../db";
 import { getDatabase } from "../../lib/database";
 import { ConflictError } from "../../lib/errors";
+import { computeWorkspacePath } from "../../middleware/workspace-loader";
 import { isSendPending, sendOrQueue } from "../agent/queue";
 import { continuedPermissionMode, continuedSettings } from "../agent/turn-settings";
 import { requireUnusedTurn } from "../agent/turns";
+import { materializePasteFile } from "../pasted-text";
 import { invalidate, onInvalidate } from "../query-engine";
 import type { PartInput } from "@shared/protocol-types";
-import { attachmentImageParts, withAttachments, type BoardImageUpload } from "./attachments";
+import {
+  attachmentImageParts,
+  attachmentTextContents,
+  withAttachments,
+  type BoardImageUpload,
+  type BoardTextUpload,
+  type LoadedBoardTextAttachment,
+} from "./attachments";
 import * as store from "./store";
 
 const readingImages = new Set<string>();
@@ -52,19 +68,54 @@ export function withReceipts<T extends BoardPost>(posts: T[]): BoardRow<T>[] {
   });
 }
 
+async function formatDeliveredTextAttachment(
+  item: LoadedBoardTextAttachment,
+  workspacePath: string | undefined
+): Promise<string> {
+  const stats = formatPastedTextStats(item.lineCount, item.sizeBytes);
+  const lang = markdownLangForKind(item.textKind);
+  if (item.sizeBytes <= PASTE_INLINE_MAX_BYTES) {
+    return (
+      `**Pasted ${item.textKind}: ${item.name}** (${stats})\n` +
+      formatMarkdownCodeBlock(item.content, lang)
+    );
+  }
+  const relPath = await materializePasteFile(workspacePath, item.content, {
+    title: item.name,
+    kind: item.textKind,
+  });
+  const { preview, truncated } = buildPastedTextPreview(item.content);
+  if (relPath) {
+    const body = truncated ? `${preview}\n… (truncated; read full file at ${relPath})` : preview;
+    return (
+      `**Pasted ${item.textKind}: ${item.name}** (${stats}) — saved to \`${relPath}\` (read this file for the full content)\n` +
+      `Preview (first 15 lines):\n` +
+      formatMarkdownCodeBlock(body, lang)
+    );
+  }
+  const body = truncated
+    ? `${preview}\n… (truncated; call read_board with attachment "${item.id}" to read the full content)`
+    : preview;
+  return (
+    `**Pasted ${item.textKind}: ${item.name}** (${stats}, attachment \`${item.id}\`) — call \`read_board\` with \`attachment: "${item.id}"\` for the full content\n` +
+    `Preview (first 15 lines):\n` +
+    formatMarkdownCodeBlock(body, lang)
+  );
+}
+
 async function deliver(boardId: string, post: BoardPost, retry = false) {
   if (readingImages.has(post.id)) return { seq: post.seq };
 
   let recipient = post.delivery_session_id;
+  if (post.attachments?.length) readingImages.add(post.id);
   try {
     let images: PartInput[] = [];
+    let textAttachments: LoadedBoardTextAttachment[] = [];
     if (post.attachments?.length) {
-      readingImages.add(post.id);
-      try {
-        images = await attachmentImageParts(post.attachments);
-      } finally {
-        readingImages.delete(post.id);
-      }
+      [images, textAttachments] = await Promise.all([
+        attachmentImageParts(post.attachments),
+        attachmentTextContents(post.attachments),
+      ]);
     }
     const board = store.getBoard(boardId);
     // We record the recipient before every send, so only the last attempted chat can have this post's turn.
@@ -81,7 +132,17 @@ async function deliver(boardId: string, post: BoardPost, retry = false) {
     const root = post.thread_seq && store.getPost(boardId, post.thread_seq);
     const excerpt = root && root.body.replace(/\s+/gu, " ").slice(0, 72).trimEnd();
     const thread = `thread ${post.thread_seq ?? post.seq}${excerpt ? ` “${excerpt}”` : ""}`;
-    const text = boardDeliveryText(channelName(board.name), thread, post.body);
+    let deliveredBody = post.body;
+    if (textAttachments.length > 0) {
+      const workspace = getWorkspaceForMiddleware(getDatabase(), board.workspace_id);
+      const cwd =
+        workspace && workspace.kind !== "cloud" ? computeWorkspacePath(workspace) : undefined;
+      const sections = await Promise.all(
+        textAttachments.map((item) => formatDeliveredTextAttachment(item, cwd))
+      );
+      deliveredBody = [post.body.trim(), ...sections].filter(Boolean).join("\n\n");
+    }
+    const text = boardDeliveryText(channelName(board.name), thread, deliveredBody);
     const content = images.length
       ? JSON.stringify([{ type: "text", text }, ...images] satisfies PartInput[])
       : text;
@@ -100,6 +161,8 @@ async function deliver(boardId: string, post: BoardPost, retry = false) {
       recipient,
       error instanceof Error ? error.message : "The chat could not receive this post."
     );
+  } finally {
+    readingImages.delete(post.id);
   }
   invalidate(["boards", "boardChannel", "boardThread"], { boardIds: [boardId] });
   return { seq: post.seq };
@@ -117,13 +180,13 @@ export function postBoardMessage(boardId: string, postId: string, input: BoardPo
   return deliverSavedPost(boardId, store.savePost(boardId, input, { kind: "person", postId }));
 }
 
-export async function postBoardImages(
+export async function postBoardAttachments(
   boardId: string,
   postId: string,
   input: BoardPostInput,
-  images: BoardImageUpload[]
+  attachments: { images?: BoardImageUpload[]; texts?: BoardTextUpload[] }
 ) {
-  const saved = await withAttachments({ images }, (files) =>
+  const saved = await withAttachments(attachments, (files) =>
     store.savePost(boardId, input, { kind: "person", postId }, files)
   );
   return deliverSavedPost(boardId, saved);

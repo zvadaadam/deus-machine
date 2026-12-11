@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -12,6 +13,7 @@ import {
   ARTIFACT_ERROR_EVENT,
   ARTIFACT_FRAME_SANDBOX,
   ARTIFACT_KEY_EVENT,
+  ARTIFACT_READY_EVENT,
   ARTIFACT_THEME_EVENT,
   MAX_ARTIFACT_PAGE_ERROR_CHARS,
   MAX_ARTIFACT_PAGE_ERRORS,
@@ -72,6 +74,8 @@ export interface ArtifactFrameProps {
   /** Optional externally provided theme snapshot (defaults to live Deus theme). */
   themeOverride?: ArtifactThemeSnapshot;
 }
+
+const PROTOCOL_READY_TIMEOUT_MS = 3_000;
 
 type ProtocolRegistration =
   | { kind: "pending" }
@@ -170,15 +174,19 @@ export function ArtifactFrame({
 
   const [registration, setRegistration] = useState<ProtocolRegistration>({ kind: "pending" });
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [readyKey, setReadyKey] = useState<string | null>(null);
+  const [fallbackUrl, setFallbackUrl] = useState<string | null>(null);
   const revisionRef = useRef(0);
 
+  // `forSrcDoc: false` omits the outer srcDoc iframe wrapper so `title` is unused here;
+  // excluding `title` prevents transient title updates from triggering a releasePage/setPage race.
   const preparedForProtocol = useMemo(
     () =>
       forceSrcDoc
         ? ""
         : buildPreparedArtifactHtml({
             html,
-            title,
+            title: "",
             theme: initialTheme,
             interactive,
             thumbnail,
@@ -186,7 +194,7 @@ export function ArtifactFrame({
             offlineOnly: false,
             forSrcDoc: false,
           }),
-    [forceSrcDoc, html, initialTheme, interactive, thumbnail, title]
+    [forceSrcDoc, html, initialTheme, interactive, thumbnail]
   );
 
   useEffect(() => {
@@ -215,7 +223,7 @@ export function ArtifactFrame({
     if (!forceSrcDoc && registration.kind === "pending") {
       return { kind: "pending" };
     }
-    if (!forceSrcDoc && registration.kind === "protocol") {
+    if (!forceSrcDoc && registration.kind === "protocol" && fallbackUrl !== registration.url) {
       return {
         kind: "protocol",
         url: registration.url,
@@ -242,6 +250,7 @@ export function ArtifactFrame({
   }, [
     contentSignature,
     disableScripts,
+    fallbackUrl,
     forceSrcDoc,
     html,
     interactive,
@@ -254,7 +263,10 @@ export function ArtifactFrame({
     version,
   ]);
 
-  const isLoaded = target.kind !== "pending" && loadedKey === target.renderKey;
+  const isLoaded =
+    target.kind === "protocol"
+      ? readyKey === target.renderKey
+      : target.kind === "srcdoc" && loadedKey === target.renderKey;
 
   const onPageErrorsRef = useRef(onPageErrors);
   useEffect(() => {
@@ -298,6 +310,43 @@ export function ArtifactFrame({
     // Notify legacy board HTML artifacts listening for `deus:theme`.
     win.postMessage({ type: "deus:theme", theme: theme.colorScheme }, "*");
   }, [disableScripts, theme]);
+
+  const syncThemeRef = useRef(syncTheme);
+  useEffect(() => {
+    syncThemeRef.current = syncTheme;
+  }, [syncTheme]);
+
+  // Wait for `/page` (not the redirect stub's `onLoad`) to signal readiness on
+  // `deus-artifact://` frames; if it never arrives, fall back to sandboxed `srcDoc`
+  // so a blocked `/page` never leaves a blank black preview.
+  const protocolUrl = target.kind === "protocol" ? target.url : null;
+  const protocolRenderKey = target.kind === "protocol" ? target.renderKey : null;
+  useLayoutEffect(() => {
+    if (!protocolUrl || !protocolRenderKey) return;
+    let settled = false;
+    const handleReady = (event: MessageEvent) => {
+      if (event.source !== frameRef.current?.contentWindow) return;
+      const data = event.data as Record<string, unknown> | null;
+      if (data?.type !== ARTIFACT_READY_EVENT) return;
+      settled = true;
+      window.clearTimeout(timer);
+      setReadyKey(protocolRenderKey);
+      syncThemeRef.current();
+    };
+    window.addEventListener("message", handleReady);
+    const timer = window.setTimeout(() => {
+      if (!settled) {
+        console.warn(
+          `[artifacts] ${protocolUrl} did not report ready within ${PROTOCOL_READY_TIMEOUT_MS}ms; falling back to sandboxed srcDoc`
+        );
+        setFallbackUrl(protocolUrl);
+      }
+    }, PROTOCOL_READY_TIMEOUT_MS);
+    return () => {
+      window.removeEventListener("message", handleReady);
+      window.clearTimeout(timer);
+    };
+  }, [protocolRenderKey, protocolUrl]);
 
   useEffect(() => {
     syncTheme();

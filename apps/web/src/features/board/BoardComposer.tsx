@@ -3,6 +3,7 @@ import { AnimatePresence } from "framer-motion";
 import { AtSign, ImagePlus } from "lucide-react";
 import { ImageDropTarget } from "@/features/session/ui/ImageDropTarget";
 import { PastedImageCard } from "@/features/session/ui/PastedImageCard";
+import { PastedTextCard } from "@/features/session/ui/PastedTextCard";
 import { MissingAttachments } from "@/features/session/ui/MissingAttachments";
 import { attachImageFiles } from "@/features/session/store/sessionComposerStore";
 import {
@@ -14,13 +15,14 @@ import { useRef, useEffect, useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "@shared/api";
 import {
+  boardAttachmentIssue,
   boardImageUpload,
-  boardImageIssue,
   boardReadOnlyReason,
   channelName,
   type BoardDetail,
   type BoardPost,
 } from "@shared/boards";
+import { classifyPastedText, shouldCollapsePastedText, utf8ByteLength } from "@shared/pasted-text";
 import { getErrorMessage } from "@shared/lib/errors";
 import {
   ComposerInputGroup,
@@ -57,7 +59,12 @@ export function BoardComposer({
     pendingSubmission,
     imageAttachments,
     removeImageAttachment,
+    pastedTexts,
+    addPastedText,
+    updatePastedText,
+    removePastedText,
     missingPictures,
+    missingPastedTexts,
     dismissMissingAttachments,
   } = useComposerDraft(composerId);
   const [reads, setReads] = useState(0);
@@ -93,15 +100,19 @@ export function BoardComposer({
       <p className="text-text-muted px-4 py-3 text-sm">{boardReadOnlyReason[board.read_only]}</p>
     );
   const label = thread ? "Reply…" : "Message #" + channelName(board.name);
-  const hasContent = !!draft.trim() || imageAttachments.length > 0;
-  const sizes = imageAttachments.map((image) => image.file.size);
-  const sizeIssue = boardImageIssue(sizes);
+  const hasContent = !!draft.trim() || imageAttachments.length > 0 || pastedTexts.length > 0;
+  const imageSizes = imageAttachments.map((image) => image.file.size);
+  const textSizes = pastedTexts.map((paste) => utf8ByteLength(paste.content));
+  const sizeIssue = boardAttachmentIssue(imageSizes, textSizes);
   const canSend = hasContent && !send.isPending && !reads && !sizeIssue;
   const attach = async (files: File[]) => {
     const allowed = files.filter((file) => SUPPORTED_IMAGE_TYPES.has(file.type));
     if (allowed.length < files.length) toast.error("Attach PNG, JPEG, GIF, or WebP images.");
     if (!allowed.length) return;
-    const issue = boardImageIssue([...sizes, ...allowed.map((file) => file.size)]);
+    const issue = boardAttachmentIssue(
+      [...imageSizes, ...allowed.map((file) => file.size)],
+      textSizes
+    );
     if (issue) {
       toast.error(issue);
       return;
@@ -113,6 +124,31 @@ export function BoardComposer({
       setReads((count) => count - 1);
     }
   };
+  const stagePastedText = (text: string) => {
+    if (text.includes("\0")) {
+      toast.error("Pasted text must be valid UTF-8 text.");
+      return;
+    }
+    const issue = boardAttachmentIssue(imageSizes, [...textSizes, utf8ByteLength(text)]);
+    if (issue) {
+      toast.error(issue);
+      return;
+    }
+    addPastedText(text);
+  };
+  const expandPastedText = (id: string) => {
+    const paste = pastedTexts.find((item) => item.id === id);
+    if (!paste) return;
+    const nextDraft = draft.trim() ? `${draft}\n\n${paste.content}` : paste.content;
+    if (nextDraft.length > MAX_LENGTH) {
+      toast.error(
+        `Expanded text exceeds the ${MAX_LENGTH.toLocaleString("en-US")}-character message limit.`
+      );
+      return;
+    }
+    setDraft(nextDraft);
+    removePastedText(id);
+  };
   const submit = () => {
     if (canSend)
       send.mutate({
@@ -120,11 +156,19 @@ export function BoardComposer({
         thread,
         postId: beginSubmission(draft),
         body: draft,
-        images: imageAttachments.map((image) => ({
-          name: image.file.name,
-          mimeType: boardImageUpload.shape.mimeType.parse(image.type),
-          data: image.preview.slice(image.preview.indexOf(",") + 1),
-        })),
+        ...(imageAttachments.length > 0 && {
+          images: imageAttachments.map((image) => ({
+            name: image.file.name,
+            mimeType: boardImageUpload.shape.mimeType.parse(image.type),
+            data: image.preview.slice(image.preview.indexOf(",") + 1),
+          })),
+        }),
+        ...(pastedTexts.length > 0 && {
+          texts: pastedTexts.map((paste) => ({
+            name: classifyPastedText(paste.content).title,
+            content: paste.content,
+          })),
+        }),
       });
   };
   return (
@@ -151,7 +195,7 @@ export function BoardComposer({
         <ComposerInputGroup>
           <MissingAttachments
             pictures={missingPictures}
-            pastedTexts={0}
+            pastedTexts={missingPastedTexts}
             onDismiss={dismissMissingAttachments}
           />
           {imageAttachments.length > 0 && (
@@ -167,6 +211,34 @@ export function BoardComposer({
               ))}
             </div>
           )}
+          {pastedTexts.length > 0 && (
+            <div
+              className={cn(
+                "flex w-full flex-wrap gap-1.5 px-4 pt-3",
+                imageAttachments.length > 0 && "pt-2"
+              )}
+            >
+              <AnimatePresence mode="popLayout" initial={false}>
+                {pastedTexts.map((paste) => {
+                  const expandedLen = (draft.trim() ? draft.length + 2 : 0) + paste.content.length;
+                  return (
+                    <PastedTextCard
+                      key={paste.id}
+                      content={paste.content}
+                      onRemove={() => removePastedText(paste.id)}
+                      onUpdate={(next) => updatePastedText(paste.id, next)}
+                      onExpand={() => expandPastedText(paste.id)}
+                      expandDisabledReason={
+                        expandedLen > MAX_LENGTH
+                          ? `Exceeds ${MAX_LENGTH.toLocaleString("en-US")}-character message limit`
+                          : undefined
+                      }
+                    />
+                  );
+                })}
+              </AnimatePresence>
+            </div>
+          )}
           <InputGroupTextarea
             {...mention.textareaProps}
             aria-label={label}
@@ -179,6 +251,12 @@ export function BoardComposer({
               if (files.length) {
                 event.preventDefault();
                 void attach(files);
+                return;
+              }
+              const text = event.clipboardData.getData("text/plain");
+              if (text && shouldCollapsePastedText(text)) {
+                event.preventDefault();
+                stagePastedText(text);
               }
             }}
             onChange={(event) => {

@@ -17,6 +17,7 @@ import { uuidv7 } from "@shared/lib/uuid";
 import { readPermissionMode, readThinkingLevel } from "@shared/protocol";
 import { readCloudTurnSelection, type CloudTurnSelection } from "@shared/cloud-models";
 import { canPlan, HARNESSES } from "@shared/harnesses";
+import { hasPastedTextTag } from "@shared/pasted-text";
 import { ACTIVE_TURN_STATUSES } from "@shared/enums";
 import { chatHasStarted } from "@shared/session";
 import { requireRevision } from "../gateways/connections";
@@ -53,6 +54,7 @@ import {
 } from "./chat-turn";
 import * as agentService from "./service";
 import { toEngineInput, withoutImageParts } from "./run-config";
+import { dryRunMaterializeAgentInput, materializeLocalChatPastedTexts } from "../pasted-text";
 import {
   startCloudTurn,
   cancelCloudTurn,
@@ -110,12 +112,11 @@ export function requireSameHarness(current: string, requested: string): void {
     );
 }
 
-/** Compare the content the echo kept, independent of the ids assigned to its parts. */
-function matchesEcho(messageId: string, input: AgentInput, kind: "turn" | "steer") {
-  const stored = getDatabase()
-    .prepare<[string], { data: string }>("SELECT data FROM parts WHERE message_id = ? ORDER BY seq")
-    .all(messageId)
-    .map(({ data }) => JSON.parse(data) as Record<string, unknown>);
+function matchesStoredParts(
+  stored: Record<string, unknown>[],
+  input: AgentInput,
+  kind: "turn" | "steer"
+) {
   const received = stored.some((part) => part.type === "image") ? input : withoutImageParts(input);
   if (typeof received === "string") {
     if (stored.some((part) => part.type !== "text")) return false;
@@ -138,6 +139,28 @@ function matchesEcho(messageId: string, input: AgentInput, kind: "turn" | "steer
   );
 }
 
+/** Compare the content the echo kept, independent of the ids assigned to its parts. */
+function resolveEchoInput(
+  messageId: string,
+  input: AgentInput,
+  kind: "turn" | "steer"
+): AgentInput | null {
+  const stored = getDatabase()
+    .prepare<[string], { data: string }>("SELECT data FROM parts WHERE message_id = ? ORDER BY seq")
+    .all(messageId)
+    .map(({ data }) => JSON.parse(data) as Record<string, unknown>);
+  if (matchesStoredParts(stored, input, kind)) return input;
+  const materialized = dryRunMaterializeAgentInput(input);
+  if (materialized !== input && matchesStoredParts(stored, materialized, kind)) {
+    return materialized;
+  }
+  return null;
+}
+
+function matchesEcho(messageId: string, input: AgentInput, kind: "turn" | "steer") {
+  return resolveEchoInput(messageId, input, kind) !== null;
+}
+
 /** A durable read receipt belongs to one turn and sender. A live turn knows the input it took. */
 export function retryReadSteer(
   { sessionId, turnId, content, agentHarness }: ParsedInputOf<typeof api.steerMessage>,
@@ -154,14 +177,16 @@ export function retryReadSteer(
   if (echo.turn_id !== turnId || echo.origin !== encodeOrigin(origin))
     throw new DifferentTurnMessageError();
   const input = toEngineInput(content);
-  if (holdingTurn(sessionId)?.turnId === turnId)
+  if (holdingTurn(sessionId)?.turnId === turnId) {
+    const delivered = resolveEchoInput(echo.id, input, "steer") ?? input;
     return agentService.steerTurn(agentHarness, {
       sessionId,
       turnId,
       steerId,
-      input,
+      input: delivered,
       origin,
     });
+  }
   if (!matchesEcho(echo.id, input, "steer")) throw new DifferentTurnMessageError();
   return true;
 }
@@ -441,7 +466,11 @@ async function sendMessageOnce(
     try {
       if (!agentService.isConnected()) throw new AgentServerDisconnectedError();
       if (!cwd) throw new ConflictError("Session has no resolvable workspace");
-      const ack = await agentService.startTurn(sessionId, turnId, agentHarness, content, {
+      const deliveredContent = hasPastedTextTag(content)
+        ? await materializeLocalChatPastedTexts(content, cwd)
+        : content;
+      setup.controller.signal.throwIfAborted();
+      const ack = await agentService.startTurn(sessionId, turnId, agentHarness, deliveredContent, {
         cwd,
         signal: setup.controller.signal,
         model,

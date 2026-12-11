@@ -32,6 +32,9 @@ const storedRow = z.object({
       text: z.string(),
       imageIds: z.array(z.string()).optional(),
       missingImages: z.number().int().nonnegative().optional(),
+      pastedTextIds: z.array(z.string()).optional(),
+      pastedTextHashes: z.record(z.string(), z.string()).optional(),
+      missingPastedTexts: z.number().int().nonnegative().optional(),
     })
     .optional(),
   fileMentions: storedObjects<FileMention>(),
@@ -100,16 +103,30 @@ function createDraftStore(name: string) {
             const pending = content.pendingSubmission;
             const row = {
               draft: oversized ? "" : content.draft,
-              pendingSubmission: pending?.imageIds?.length
-                ? {
-                    ...pending,
-                    missingImages:
-                      (pending.missingImages ?? 0) +
-                      content.imageAttachments.filter((image) =>
-                        pending.imageIds?.includes(image.id)
-                      ).length,
-                  }
-                : pending,
+              pendingSubmission:
+                pending && (pending.imageIds?.length || pending.pastedTextIds?.length)
+                  ? {
+                      ...pending,
+                      ...(pending.imageIds?.length
+                        ? {
+                            missingImages:
+                              (pending.missingImages ?? 0) +
+                              content.imageAttachments.filter((image) =>
+                                pending.imageIds?.includes(image.id)
+                              ).length,
+                          }
+                        : {}),
+                      ...(pending.pastedTextIds?.length
+                        ? {
+                            missingPastedTexts:
+                              (pending.missingPastedTexts ?? 0) +
+                              content.pastedTexts.filter((paste) =>
+                                matchesSubmittedPaste(paste, pending)
+                              ).length,
+                          }
+                        : {}),
+                    }
+                  : pending,
               fileMentions: content.fileMentions,
               skillMentions: content.skillMentions,
               inspectedElements: content.inspectedElements,
@@ -207,6 +224,28 @@ function unsent<T extends { id: string }>(current: T[], sent: T[]): T[] {
   return current.filter((item) => !ids.has(item.id));
 }
 
+function hashContent(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16);
+}
+
+function pasteDigest(content: string): string {
+  return `${content.length}:${hashContent(content)}`;
+}
+
+function matchesSubmittedPaste(
+  paste: { id: string; content: string },
+  pending: NonNullable<KeptDraft["pendingSubmission"]>
+): boolean {
+  if (!pending.pastedTextIds?.includes(paste.id)) return false;
+  const expected = pending.pastedTextHashes?.[paste.id];
+  return expected === undefined || expected === pasteDigest(paste.content);
+}
+
 export const sessionComposerActions = {
   seedIfAbsent(target: Target, initial: ComposerState) {
     const { id, store } = resolve(target);
@@ -292,6 +331,11 @@ export const sessionComposerActions = {
     edit(key, (c) => {
       c.pastedTexts.push({ id: crypto.randomUUID(), content });
     }),
+  updatePastedText: (key: Target, id: string, content: string) =>
+    edit(key, (c) => {
+      const target = c.pastedTexts.find((p) => p.id === id);
+      if (target) target.content = content;
+    }),
   removePastedText: (key: Target, id: string) =>
     edit(key, (c) => {
       c.pastedTexts = c.pastedTexts.filter((p) => p.id !== id);
@@ -337,18 +381,33 @@ export const sessionComposerActions = {
     edit(key, (c) => {
       c.missingPictures = 0;
       c.missingPastedTexts = 0;
-      if (c.pendingSubmission) delete c.pendingSubmission.missingImages;
+      if (c.pendingSubmission) {
+        delete c.pendingSubmission.missingImages;
+        delete c.pendingSubmission.missingPastedTexts;
+      }
     }),
 
   beginSubmission(key: Target, text: string) {
     let id: string;
     edit(key, (c) => {
       const imageIds = c.imageAttachments.map((image) => image.id);
+      const pastedTextIds = c.pastedTexts.map((paste) => paste.id);
+      const pastedTextHashes = pastedTextIds.length
+        ? Object.fromEntries(c.pastedTexts.map((paste) => [paste.id, pasteDigest(paste.content)]))
+        : undefined;
       if (
         c.pendingSubmission?.text !== text ||
-        JSON.stringify(c.pendingSubmission.imageIds ?? []) !== JSON.stringify(imageIds)
+        JSON.stringify(c.pendingSubmission.imageIds ?? []) !== JSON.stringify(imageIds) ||
+        JSON.stringify(c.pendingSubmission.pastedTextIds ?? []) !== JSON.stringify(pastedTextIds) ||
+        JSON.stringify(c.pendingSubmission.pastedTextHashes ?? {}) !==
+          JSON.stringify(pastedTextHashes ?? {})
       )
-        c.pendingSubmission = { id: uuidv7(), text, imageIds };
+        c.pendingSubmission = {
+          id: uuidv7(),
+          text,
+          imageIds,
+          ...(pastedTextIds.length ? { pastedTextIds, pastedTextHashes } : {}),
+        };
       id = c.pendingSubmission.id;
     });
     return id!;
@@ -364,6 +423,14 @@ export const sessionComposerActions = {
         c.imageAttachments = c.imageAttachments.filter((image) => !sentImages.includes(image.id));
         c.missingPictures = Math.max(0, c.missingPictures - (pending.missingImages ?? 0));
       }
+      const sentPastes = pending.pastedTextIds;
+      if (sentPastes?.length) {
+        c.pastedTexts = c.pastedTexts.filter((paste) => !matchesSubmittedPaste(paste, pending));
+        c.missingPastedTexts = Math.max(
+          0,
+          c.missingPastedTexts - (pending.missingPastedTexts ?? 0)
+        );
+      }
       delete c.pendingSubmission;
       finished = true;
     });
@@ -373,7 +440,8 @@ export const sessionComposerActions = {
   clearSent: (key: Target, sent: StagedContent) =>
     edit(key, (c) => {
       if (c.draft.startsWith(sent.draft)) c.draft = c.draft.slice(sent.draft.length);
-      c.pastedTexts = unsent(c.pastedTexts, sent.pastedTexts);
+      const sentPastes = new Map(sent.pastedTexts.map((paste) => [paste.id, paste.content]));
+      c.pastedTexts = c.pastedTexts.filter((paste) => sentPastes.get(paste.id) !== paste.content);
       c.fileMentions = unsent(c.fileMentions, sent.fileMentions);
       c.skillMentions = unsent(c.skillMentions, sent.skillMentions);
       c.inspectedElements = unsent(c.inspectedElements, sent.inspectedElements);

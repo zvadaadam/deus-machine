@@ -1,15 +1,17 @@
 import { z } from "zod";
 import {
+  boardAttachmentIssue,
   boardEmoji,
   boardPostFields,
   boardImageUpload,
+  boardTextUpload,
   BOARD_ATTACHMENT_LIMIT,
-  boardImageIssue,
   type Board,
   type BoardAttachmentText,
   type BoardChannelPage,
   type BoardThreadPage,
 } from "../boards";
+import { utf8ByteLength } from "../pasted-text";
 import { live, out, read, write } from "./op";
 import { TitleSchema } from "../title";
 
@@ -34,20 +36,24 @@ export const postBoardMessage = write({
       ...boardPostFields.shape,
       body: z.string().trim().max(8000),
       postId: z.uuid(),
-      images: z
-        .array(boardImageUpload)
-        .max(BOARD_ATTACHMENT_LIMIT)
-        .superRefine((images, ctx) => {
-          const sizes = images.map(
-            ({ data }) =>
-              (3 * data.length) / 4 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0)
-          );
-          const message = boardImageIssue(sizes);
-          if (message) ctx.addIssue({ code: "custom", message });
-        })
-        .optional(),
+      images: z.array(boardImageUpload).max(BOARD_ATTACHMENT_LIMIT).optional(),
+      texts: z.array(boardTextUpload).max(BOARD_ATTACHMENT_LIMIT).optional(),
     })
-    .refine((post) => post.body || post.images?.length, "Write a message or attach an image."),
+    .superRefine((post, ctx) => {
+      if (!post.body && !post.images?.length && !post.texts?.length) {
+        ctx.addIssue({
+          code: "custom",
+          message: "Write a message or attach an image or pasted text.",
+        });
+        return;
+      }
+      const imageSizes = (post.images ?? []).map(
+        ({ data }) => (3 * data.length) / 4 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0)
+      );
+      const textSizes = (post.texts ?? []).map(({ content }) => utf8ByteLength(content));
+      const issue = boardAttachmentIssue(imageSizes, textSizes);
+      if (issue) ctx.addIssue({ code: "custom", message: issue });
+    }),
   output: out<{ seq: number }>(),
 });
 export const setBoardReaction = write({

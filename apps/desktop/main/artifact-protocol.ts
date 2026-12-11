@@ -190,6 +190,53 @@ function topFrame(frame: ArtifactFrameLike): ArtifactFrameLike {
   return current;
 }
 
+export type ArtifactRequestRejection =
+  | "invalid-url"
+  | "resource-type"
+  | "missing-frame"
+  | "parent-origin"
+  | "stub-url"
+  | "same-process"
+  | "disposed-frame";
+
+export type ArtifactRequestDecision =
+  | { allowed: true }
+  | { allowed: false; reason: ArtifactRequestRejection };
+
+export function checkArtifactRequest(input: {
+  url: string;
+  resourceType?: string;
+  frame?: ArtifactFrameLike | null;
+  appOrigin: string;
+  requireSeparateProcess?: boolean;
+}): ArtifactRequestDecision {
+  const { url, resourceType, frame, appOrigin, requireSeparateProcess = true } = input;
+  const parsed = parseArtifactUrl(url);
+  if (!parsed) return { allowed: false, reason: "invalid-url" };
+  if (resourceType !== "subFrame") return { allowed: false, reason: "resource-type" };
+  if (!frame || !frame.parent) return { allowed: false, reason: "missing-frame" };
+  if (originOf(frame.parent.url) !== appOrigin) return { allowed: false, reason: "parent-origin" };
+
+  if (!parsed.isPage) {
+    return { allowed: true };
+  }
+
+  // `/page` must only be reached by the stub jumping to its own `/page` URL.
+  if (frame.url !== parsed.stubUrl) {
+    return { allowed: false, reason: "stub-url" };
+  }
+
+  // Enforce OS-level renderer process isolation from the main app page.
+  if (requireSeparateProcess) {
+    const root = topFrame(frame);
+    if (frame.processId === root.processId) {
+      return { allowed: false, reason: "same-process" };
+    }
+  }
+
+  return { allowed: true };
+}
+
 export function isArtifactRequestAllowed(input: {
   url: string;
   resourceType?: string;
@@ -197,31 +244,7 @@ export function isArtifactRequestAllowed(input: {
   appOrigin: string;
   requireSeparateProcess?: boolean;
 }): boolean {
-  const { url, resourceType, frame, appOrigin, requireSeparateProcess = true } = input;
-  const parsed = parseArtifactUrl(url);
-  if (!parsed) return false;
-  if (resourceType !== "subFrame") return false;
-  if (!frame || !frame.parent) return false;
-  if (originOf(frame.parent.url) !== appOrigin) return false;
-
-  if (!parsed.isPage) {
-    return true;
-  }
-
-  // `/page` must only be reached by the stub jumping to its own `/page` URL.
-  if (frame.url !== parsed.stubUrl) {
-    return false;
-  }
-
-  // Enforce OS-level renderer process isolation from the main app page.
-  if (requireSeparateProcess) {
-    const root = topFrame(frame);
-    if (frame.processId === root.processId) {
-      return false;
-    }
-  }
-
-  return true;
+  return checkArtifactRequest(input).allowed;
 }
 
 export function isArtifactFrameNavigationAllowed(input: {
@@ -243,13 +266,16 @@ export function registerArtifactProtocol(pages: ArtifactPages): void {
   protocol.handle(ARTIFACT_SCHEME, (request) => pages.respond(request.url));
 }
 
-export function guardArtifactRequests(appOrigin: string): void {
+export function guardArtifactRequests(
+  appOrigin: string,
+  onReject?: (info: { url: string; reason: ArtifactRequestRejection }) => void
+): void {
   session.defaultSession.webRequest?.onBeforeRequest(
     { urls: [`${ARTIFACT_SCHEME}://*/*`] },
     (details, callback) => {
-      let allowed = false;
+      let decision: ArtifactRequestDecision;
       try {
-        allowed = isArtifactRequestAllowed({
+        decision = checkArtifactRequest({
           url: details.url,
           resourceType: details.resourceType,
           frame: details.frame as ArtifactFrameLike | null | undefined,
@@ -257,9 +283,12 @@ export function guardArtifactRequests(appOrigin: string): void {
         });
       } catch {
         // Detached/disposed WebFrameMain getters can throw mid-navigation; fail closed.
-        allowed = false;
+        decision = { allowed: false, reason: "disposed-frame" };
       }
-      callback({ cancel: !allowed });
+      if (!decision.allowed) {
+        onReject?.({ url: details.url, reason: decision.reason });
+      }
+      callback({ cancel: !decision.allowed });
     }
   );
 }

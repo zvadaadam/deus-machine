@@ -374,38 +374,52 @@ flowchart LR
       try {
         await document.fonts.ready;
         const { default: mermaid } = await import("https://esm.sh/mermaid@11");
-        mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: "strict",
-          theme: "base",
-          themeVariables: {
-            fontFamily: rootStyle.getPropertyValue("--font-sans").trim() || "sans-serif",
-            fontSize: "13px",
-            background: themeColor("--background"),
-            mainBkg: themeColor("--card"),
-            primaryColor: themeColor("--card"),
-            primaryTextColor: themeColor("--foreground"),
-            primaryBorderColor: themeColor("--border"),
-            nodeBorder: themeColor("--border"),
-            nodeTextColor: themeColor("--foreground"),
-            textColor: themeColor("--foreground"),
-            lineColor: themeColor("--muted-foreground"),
-            edgeLabelBackground: themeColor("--canvas"),
-            secondaryColor: themeColor("--muted"),
-            tertiaryColor: themeColor("--background"),
-          },
-          flowchart: { curve: "basis", padding: 14, nodeSpacing: 40, rankSpacing: 56 },
-        });
-        const { svg: rendered } = await mermaid.render("deus-diagram", source);
-        viewport.innerHTML = rendered;
-        svg = viewport.querySelector("svg");
-        const { width, height } = svg.viewBox.baseVal;
-        if (width && height) {
-          svg.setAttribute("width", String(width));
-          svg.setAttribute("height", String(height));
+        let renderSeq = 0;
+        async function renderDiagram() {
+          const seq = ++renderSeq;
+          mermaid.initialize({
+            startOnLoad: false,
+            securityLevel: "strict",
+            theme: "base",
+            themeVariables: {
+              fontFamily: rootStyle.getPropertyValue("--font-sans").trim() || "sans-serif",
+              fontSize: "13px",
+              background: themeColor("--background"),
+              mainBkg: themeColor("--card"),
+              primaryColor: themeColor("--card"),
+              primaryTextColor: themeColor("--foreground"),
+              primaryBorderColor: themeColor("--border"),
+              nodeBorder: themeColor("--border"),
+              nodeTextColor: themeColor("--foreground"),
+              textColor: themeColor("--foreground"),
+              lineColor: themeColor("--muted-foreground"),
+              edgeLabelBackground: themeColor("--canvas"),
+              secondaryColor: themeColor("--muted"),
+              tertiaryColor: themeColor("--background"),
+            },
+            flowchart: { curve: "basis", padding: 14, nodeSpacing: 40, rankSpacing: 56 },
+          });
+          const { svg: rendered } = await mermaid.render(`deus-diagram-${seq}`, source);
+          if (seq !== renderSeq) return;
+          viewport.innerHTML = rendered;
+          svg = viewport.querySelector("svg");
+          const { width, height } = svg.viewBox.baseVal;
+          if (width && height) {
+            svg.setAttribute("width", String(width));
+            svg.setAttribute("height", String(height));
+          }
+          status.hidden = true;
+          if (!touched) fit(false);
         }
-        status.hidden = true;
-        fit(false);
+        new MutationObserver(() => {
+          requestAnimationFrame(() => {
+            void renderDiagram();
+          });
+        }).observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ["data-theme"],
+        });
+        await renderDiagram();
       } catch (err) {
         status.classList.add("is-error");
         status.textContent = String(err);

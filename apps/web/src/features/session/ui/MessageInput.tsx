@@ -52,6 +52,11 @@ import {
 import { Button } from "@/components/ui/button";
 import { isImeComposing } from "@/shared/lib/keyboard";
 import { cn } from "@/shared/lib/utils";
+import {
+  classifyPastedText,
+  serializePastedTextTag,
+  shouldCollapsePastedText,
+} from "@shared/pasted-text";
 import { PastedTextCard } from "./PastedTextCard";
 import { MissingAttachments } from "./MissingAttachments";
 import { QueuedMessageList } from "./QueuedMessageList";
@@ -70,9 +75,6 @@ import { gatewayEffort } from "@shared/gateways";
 import { ModelPicker } from "./model-picker/ModelPicker";
 import { PlanModeToggle } from "./PlanModeToggle";
 import { ContextTokenIndicator } from "./ContextTokenIndicator";
-
-// Long pastes (20+ lines) are shown as collapsed cards instead of inline text
-const PASTE_LINE_THRESHOLD = 20;
 
 interface MessageInputProps {
   /** Active session — state lives in `sessionComposerStore[sessionId]`. */
@@ -132,6 +134,8 @@ interface ComposerStagedContentProps {
   onRemoveFileMention: (id: string) => void;
   onRemoveImage: (id: string) => void;
   onRemovePastedText: (id: string) => void;
+  onUpdatePastedText: (id: string, content: string) => void;
+  onExpandPastedText: (id: string) => void;
 }
 
 function ComposerStagedContent({
@@ -147,6 +151,8 @@ function ComposerStagedContent({
   onRemoveFileMention,
   onRemoveImage,
   onRemovePastedText,
+  onUpdatePastedText,
+  onExpandPastedText,
 }: ComposerStagedContentProps) {
   const hasPills =
     skillMentions.length > 0 ||
@@ -212,10 +218,7 @@ function ComposerStagedContent({
 
       {hasPastes && (
         <div
-          className={cn(
-            "flex gap-2 overflow-x-auto pt-2 pb-0.5",
-            !hasPills && !hasImages && "pt-0"
-          )}
+          className={cn("flex flex-wrap gap-1.5 pt-2 pb-0.5", !hasPills && !hasImages && "pt-0")}
         >
           <AnimatePresence mode="popLayout" initial={false}>
             {pastedTexts.map((paste) => (
@@ -223,6 +226,8 @@ function ComposerStagedContent({
                 key={paste.id}
                 content={paste.content}
                 onRemove={() => onRemovePastedText(paste.id)}
+                onUpdate={(next) => onUpdatePastedText(paste.id, next)}
+                onExpand={() => onExpandPastedText(paste.id)}
               />
             ))}
           </AnimatePresence>
@@ -302,7 +307,8 @@ export function MessageInput({
       textParts.push(fileMentions.map((fm) => `@${fm.path}`).join(" "));
     }
     for (const paste of pastedTexts) {
-      textParts.push(paste.content);
+      const meta = classifyPastedText(paste.content);
+      textParts.push(serializePastedTextTag({ ...meta, content: paste.content }));
     }
     if (typed) textParts.push(typed);
     const combinedText = textParts.join("\n\n");
@@ -425,15 +431,22 @@ export function MessageInput({
       await attachImageFiles(sessionId, imageFiles);
       return;
     }
-    // Long text paste: preventDefault + stash as a card. Short pastes fall
-    // through to native textarea handling.
+    // Long text paste (>= 15 lines or >= 1,200 chars): preventDefault + stash as a chip.
+    // Short pastes fall through to native textarea handling.
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
-    const lineCount = text.split("\n").length;
-    if (lineCount >= PASTE_LINE_THRESHOLD) {
+    if (shouldCollapsePastedText(text)) {
       e.preventDefault();
       composer.addPastedText(text);
     }
+  };
+
+  const handleExpandPastedText = (id: string) => {
+    const paste = pastedTexts.find((item) => item.id === id);
+    if (!paste) return;
+    const nextDraft = draft.trim() ? `${draft}\n\n${paste.content}` : paste.content;
+    composer.setDraft(nextDraft);
+    composer.removePastedText(id);
   };
 
   // A level the model lacks runs as the nearest it has: once the model list is
@@ -558,6 +571,8 @@ export function MessageInput({
             onRemoveFileMention={composer.removeFileMention}
             onRemoveImage={composer.removeImageAttachment}
             onRemovePastedText={composer.removePastedText}
+            onUpdatePastedText={composer.updatePastedText}
+            onExpandPastedText={handleExpandPastedText}
           />
 
           <InputGroupTextarea

@@ -55,6 +55,7 @@ export const ADDITIVE_COLUMNS: Record<string, Record<string, string>> = {
   },
   turns: { cancelled_by: "TEXT", end_seq: "INTEGER", requested_turn_id: "TEXT" },
   messages: { origin: "TEXT", steer_id: "TEXT" },
+  board_attachments: { size_bytes: "INTEGER", line_count: "INTEGER", text_kind: "TEXT" },
 };
 
 export const SCHEMA_SQL = `
@@ -203,7 +204,10 @@ export const SCHEMA_SQL = `
     post_id TEXT NOT NULL REFERENCES board_messages(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     mime_type TEXT NOT NULL,
-    digest TEXT NOT NULL
+    digest TEXT NOT NULL,
+    size_bytes INTEGER,
+    line_count INTEGER,
+    text_kind TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_board_attachments_post ON board_attachments(post_id);
 

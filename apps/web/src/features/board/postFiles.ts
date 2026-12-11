@@ -1,5 +1,10 @@
 import { useMemo } from "react";
-import { isHtmlAttachment, type BoardAttachment, type BoardPost } from "@shared/boards";
+import {
+  isHtmlAttachment,
+  isTextAttachment,
+  type BoardAttachment,
+  type BoardPost,
+} from "@shared/boards";
 import { mediaKind, type FileLocation } from "@/features/file-browser/api/fileUrl";
 import { extractMarkdownLinkDestinations } from "@/features/session/lib/chatResources";
 import { useWorkspaceLinks } from "@/features/workspace/lib/useWorkspaceLinks";
@@ -12,6 +17,7 @@ export interface BoardPreview {
 }
 
 export type BoardArtifact = BoardAttachment;
+export type BoardPaste = BoardAttachment;
 
 /** Turn a kebab/snake `.html` filename into a clean readable fallback title before `<title>` loads. */
 export function humanizeArtifactName(filename: string): string {
@@ -58,9 +64,12 @@ export function usePostFiles(post: Pick<BoardPost, "body" | "attachments">, work
   return useMemo(() => {
     const media: BoardPreview[] = [];
     const artifacts: BoardArtifact[] = [];
+    const pastes: BoardPaste[] = [];
     for (const file of post.attachments ?? []) {
       if (isHtmlAttachment(file)) {
         artifacts.push(file);
+      } else if (isTextAttachment(file)) {
+        pastes.push(file);
       } else {
         media.push({
           file: ["boardAttachment", file.id],
@@ -85,6 +94,6 @@ export function usePostFiles(post: Pick<BoardPost, "body" | "attachments">, work
         kind,
       });
     }
-    return { media, artifacts, mediaIndex, parents: distinguishingParents(paths) };
+    return { media, artifacts, pastes, mediaIndex, parents: distinguishingParents(paths) };
   }, [post.body, post.attachments, workspaceId, resolveFileLink]);
 }

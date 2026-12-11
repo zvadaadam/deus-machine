@@ -1,11 +1,24 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "@shared/api";
+import { getErrorMessage } from "@shared/lib/errors";
+import {
+  extractPastedTextsFromTexts,
+  formatPastedTextForCopy,
+  type ParsedPastedText,
+} from "@shared/pasted-text";
+import { getRuntimeClient, runtimeForQueryClient } from "@/platform/ws";
+import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
 import { tempo } from "@/shared/lib/tempo";
 import type { Message } from "@/shared/types";
+import { useSession } from "../context";
 import { readUserMessageContent } from "../lib/userMessageContent";
 import { useTranscriptFold } from "../lib/openChat";
 import { TextBlock } from "./blocks/TextBlock";
 import { bubbleClass, type BubbleJoins } from "./bubble";
 import { SentFrom } from "./SentFrom";
 import { AttachedConversation } from "./AttachedConversation";
+import { PastedTextChip } from "./PastedTextCard";
+import { PastedTextModal } from "./PastedTextModal";
 import { readAsk } from "@shared/bot-messages";
 
 import { cn } from "@/shared/lib/utils";
@@ -28,6 +41,45 @@ interface MessageItemProps extends BubbleJoins {
   botChat?: boolean;
 }
 
+function MessagePastedTextModal({
+  paste,
+  open,
+  onClose,
+}: {
+  paste: ParsedPastedText;
+  open: boolean;
+  onClose: () => void;
+}) {
+  const { workspaceId, cloud } = useSession();
+  const runtime = useRuntimeClient();
+  const shouldFetch = Boolean(open && paste.truncated && paste.path && workspaceId && !cloud);
+  const { data, isLoading, error } = useQuery({
+    queryKey: [api.fileContent.name, workspaceId, paste.path],
+    queryFn: () => runtime.call(api.fileContent, { workspaceId: workspaceId!, path: paste.path! }),
+    enabled: shouldFetch,
+    staleTime: Infinity,
+  });
+
+  const fullContent = shouldFetch ? (data?.content ?? null) : paste.content;
+  return (
+    <PastedTextModal
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
+      title={paste.title}
+      kind={paste.kind}
+      lines={paste.lines}
+      bytes={paste.bytes}
+      path={paste.path}
+      content={fullContent}
+      fallbackContent={shouldFetch ? paste.content : null}
+      isLoading={shouldFetch && isLoading}
+      loadError={shouldFetch && error ? getErrorMessage(error) : null}
+    />
+  );
+}
+
 /**
  * The person's message, including attachments and its joins with adjacent user bubbles. In a
  * bot's chat, a message another chat's agent sent is the ask: its question, the conversation attached.
@@ -38,9 +90,15 @@ export const MessageItem = memo(function MessageItem({
   previous,
   next,
 }: MessageItemProps) {
+  const { workspaceId, cloud } = useSession();
+  const queryClient = useQueryClient();
   const { copy, copied } = useCopyToClipboard();
   const [isExpanded, toggle] = useTranscriptFold("message", message.id);
   const [shouldCollapse, setShouldCollapse] = useState(false);
+  const [activePaste, setActivePaste] = useState<ParsedPastedText | null>(null);
+  const [lastPaste, setLastPaste] = useState<ParsedPastedText | null>(null);
+  if (activePaste && activePaste !== lastPaste) setLastPaste(activePaste);
+  const shownPaste = activePaste ?? lastPaste;
   const reduced = useReducedMotion();
   const contentRef = useRef<HTMLDivElement>(null);
 
@@ -48,14 +106,23 @@ export const MessageItem = memo(function MessageItem({
    * `parts` is the source of truth — the engine's user echo, and the composer's
    * optimistic bubble, which builds the same shapes locally.
    */
-  const { images, texts, ask } = useMemo(() => {
+  const { images, rawTexts, pastedTexts, texts, ask } = useMemo(() => {
     const content = readUserMessageContent(message);
     const ask =
       botChat && message.origin?.kind === "session" ? readAsk(content.texts.join("\n")) : undefined;
-    return { ...content, ...(ask && { texts: [ask.question] }), ask };
+    const rawTexts = ask ? [ask.question] : content.texts;
+    const { pastedTexts, remainingTexts } = extractPastedTextsFromTexts(rawTexts);
+    return {
+      images: content.images,
+      rawTexts,
+      pastedTexts,
+      texts: remainingTexts,
+      ask,
+    };
   }, [message, botChat]);
 
   const hasTextContent = texts.length > 0;
+  const hasCopyableContent = hasTextContent || pastedTexts.length > 0;
   const collapsed = shouldCollapse && !isExpanded;
 
   useLayoutEffect(() => {
@@ -74,9 +141,46 @@ export const MessageItem = memo(function MessageItem({
     return () => observer.disconnect();
   }, [images, texts]);
 
-  const handleCopy = () => copy(texts.join("\n"));
+  const handleCopy = () => {
+    const materializedPaths =
+      workspaceId && !cloud
+        ? Array.from(
+            new Set(
+              pastedTexts
+                .filter((paste): paste is ParsedPastedText & { path: string } =>
+                  Boolean(paste.truncated && paste.path)
+                )
+                .map((paste) => paste.path)
+            )
+          )
+        : [];
+    if (materializedPaths.length === 0) {
+      void copy(formatPastedTextForCopy(rawTexts));
+      return;
+    }
+    const runtime = runtimeForQueryClient(queryClient) ?? getRuntimeClient();
+    void (async () => {
+      const resolved = new Map<string, string>();
+      const results = await Promise.allSettled(
+        materializedPaths.map(async (path) => {
+          const file = await queryClient.fetchQuery({
+            queryKey: [api.fileContent.name, workspaceId, path],
+            queryFn: () => runtime.call(api.fileContent, { workspaceId: workspaceId!, path }),
+            staleTime: Infinity,
+          });
+          return { path, content: file.content };
+        })
+      );
+      for (const result of results) {
+        if (result.status === "fulfilled" && typeof result.value.content === "string") {
+          resolved.set(result.value.path, result.value.content);
+        }
+      }
+      await copy(formatPastedTextForCopy(rawTexts, resolved));
+    })();
+  };
 
-  const copyAction = hasTextContent && (
+  const copyAction = hasCopyableContent && (
     <ActionButton
       icon={copied ? Check : Copy}
       label={copied ? "Copied" : "Copy"}
@@ -106,7 +210,12 @@ export const MessageItem = memo(function MessageItem({
           )}
         >
           {images.length > 0 && (
-            <div className={cn("flex flex-wrap gap-1.5", hasTextContent && "mb-2")}>
+            <div
+              className={cn(
+                "flex flex-wrap gap-1.5",
+                (pastedTexts.length > 0 || hasTextContent) && "mb-2"
+              )}
+            >
               {images.map((src, idx) => (
                 <div
                   key={`${message.id}:img:${idx}`}
@@ -114,6 +223,22 @@ export const MessageItem = memo(function MessageItem({
                 >
                   <img src={src} alt="Pasted image" className="h-full w-full object-cover" />
                 </div>
+              ))}
+            </div>
+          )}
+
+          {pastedTexts.length > 0 && (
+            <div className={cn("flex flex-wrap gap-1.5", hasTextContent && "mb-2")}>
+              {pastedTexts.map((paste, idx) => (
+                <PastedTextChip
+                  key={`${message.id}:paste:${idx}`}
+                  kind={paste.kind}
+                  title={paste.title}
+                  lines={paste.lines}
+                  bytes={paste.bytes}
+                  variant="bubble"
+                  onClick={() => setActivePaste(paste)}
+                />
               ))}
             </div>
           )}
@@ -174,6 +299,14 @@ export const MessageItem = memo(function MessageItem({
         <div className={cn("absolute top-full right-0 z-10 pt-1", copyVisibility)}>
           {copyAction}
         </div>
+      )}
+
+      {shownPaste && (
+        <MessagePastedTextModal
+          paste={shownPaste}
+          open={Boolean(activePaste)}
+          onClose={() => setActivePaste(null)}
+        />
       )}
     </div>
   );

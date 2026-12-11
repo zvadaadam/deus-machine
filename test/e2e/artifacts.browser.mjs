@@ -82,6 +82,7 @@ else await run();
 
 async function backendFixture() {
   const call = (tool, args) => ({ call: { server: DEUS_TOOLS_SERVER, tool, arguments: args } });
+  let metricsV1Embed = "";
 
   async function* turn({ input }) {
     const workspaceDir = process.env.DEUS_E2E_WORKSPACE_DIR;
@@ -111,6 +112,7 @@ async function backendFixture() {
       const parsed1 = JSON.parse(pub1.output);
       assert.equal(parsed1.version, 1);
       assert.deepEqual(parsed1.warnings, []);
+      metricsV1Embed = parsed1.embed;
 
       await writeFile(
         path.join(artifactDir, "data.json"),
@@ -133,7 +135,9 @@ async function backendFixture() {
       const broken = JSON.parse(
         (yield call("PublishArtifact", { directory: "broken-chart" })).output
       );
-      yield { say: `Updated spacing and added p99 latency.\n\n${broken.embed}` };
+      yield {
+        say: `Updated spacing and added p99 latency.\n\n${metricsV1Embed}\n\n${broken.embed}`,
+      };
     }
     yield { end: true };
   }
@@ -349,11 +353,18 @@ async function run() {
 
     const draftInput = modal.getByPlaceholder(/Describe what to change/i);
     await draftInput.waitFor();
+    // Draft popover should display captured human-readable element text prominently
+    await modal.getByText(/42 \/ 42|Checks Passing/i).waitFor();
     await draftInput.fill("Tighten spacing and add p99");
     await modal.getByRole("button", { name: "Attach to chat" }).click();
+    await draftInput.waitFor({ state: "detached" });
 
-    // Exit Comment Mode and close modal via Escape
-    await toolbar.getByRole("button", { name: "Done" }).click();
+    // First Escape while focus is on the parent modal controls exits Comment Mode without closing the modal;
+    // second Escape closes the modal cleanly.
+    await modal.getByRole("button", { name: /^Comment/ }).focus();
+    await page.keyboard.press("Escape");
+    await toolbar.waitFor({ state: "detached" });
+    assert.equal(await modal.isVisible(), true, "First Escape should exit Comment Mode, not close modal");
     await page.keyboard.press("Escape");
     await modal.waitFor({ state: "detached" });
 
@@ -379,7 +390,21 @@ async function run() {
     await page.keyboard.press("Escape");
     await pillModal.waitFor({ state: "detached" });
 
-    // 6. The broken page reports its error to its card; Fix puts it in the chat's draft
+    // 6. Outdated v1 embed's "v2 available" button opens the modal directly on v2
+    const outdatedCard = page.locator('[data-no-thread-open="true"]').filter({
+      hasText: "v2 available",
+    });
+    await outdatedCard.getByRole("button", { name: "v2 available" }).click();
+    const latestModal = page.getByRole("dialog");
+    await latestModal.waitFor();
+    const latestInner = latestModal
+      .frameLocator('iframe[sandbox="allow-scripts"]')
+      .frameLocator("#deus-artifact");
+    await latestInner.locator("#heading").filter({ hasText: "Release Metrics v2" }).waitFor();
+    await page.keyboard.press("Escape");
+    await latestModal.waitFor({ state: "detached" });
+
+    // 7. The broken page reports its error to its card and in ArtifactsTabView; Fix puts it in the chat's draft
     const brokenCard = page.locator('[data-no-thread-open="true"]').filter({
       hasText: "Broken Chart",
     });
@@ -391,7 +416,16 @@ async function run() {
       `Got draft ${JSON.stringify(draft)}`
     );
 
-    // 7. Settings -> Artifacts: verify all 8 built-ins + custom template CRUD + @-mention
+    await page.getByRole("button", { name: "New tab" }).click();
+    await page.locator('[data-slot="new-tab-tile"]').filter({ hasText: "Artifacts" }).click();
+    const brokenGridCard = page
+      .getByRole("tabpanel")
+      .locator("div.group")
+      .filter({ hasText: "broken-chart" })
+      .first();
+    await brokenGridCard.getByRole("button", { name: "Fix 1 error" }).waitFor();
+
+    // 8. Settings -> Artifacts: verify all 8 built-ins + custom template CRUD + editor fixes + @-mention
     await page.keyboard.press("Escape");
     await page.keyboard.press("Control+,");
     await page.getByRole("button", { name: "Artifacts", exact: true }).click();
@@ -416,11 +450,45 @@ async function run() {
     await tplDialog.waitFor({ state: "detached" });
     await page.getByText("@release-brief", { exact: true }).waitFor();
 
+    // Verify Hide preview expands editor full-width & Cancel resets unsaved edits cleanly
+    await page.getByRole("button", { name: "Edit @release-brief template" }).click();
+    const editDialog = page.getByRole("dialog");
+    await editDialog.getByRole("heading", { name: "Edit @release-brief" }).waitFor();
+    await editDialog.getByRole("button", { name: "Hide preview" }).click();
+    const hasTwoCols = await editDialog.locator(".md\\:grid-cols-2").count();
+    assert.equal(hasTwoCols, 0, "Hiding preview must expand the editor to a single full-width column");
+    await editDialog.locator("#tpl-desc").fill("Unsaved dirty draft that must not stick");
+    await editDialog.getByRole("button", { name: "Cancel" }).click();
+    await editDialog.waitFor({ state: "detached" });
+
+    await page.getByRole("button", { name: "Edit @release-brief template" }).click();
+    const reopenedDialog = page.getByRole("dialog");
+    await reopenedDialog.getByRole("heading", { name: "Edit @release-brief" }).waitFor();
+    assert.equal(
+      await reopenedDialog.locator("#tpl-desc").inputValue(),
+      "Executive launch readiness summary.",
+      "Reopening after Cancel must restore saved template values"
+    );
+    await reopenedDialog.getByRole("button", { name: "Cancel" }).click();
+    await reopenedDialog.waitFor({ state: "detached" });
+
     // Return to workspace and verify @release-brief appears in composer mention popover
     await page.getByRole("button", { name: "Back to app" }).click();
     await composer.waitFor();
     await composer.fill("@release-br");
     await page.getByText("Executive launch readiness summary.").waitFor();
+
+    // Return to Settings -> Artifacts and verify custom template Delete requires inline confirmation
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+,");
+    await page.getByRole("button", { name: "Artifacts", exact: true }).click();
+    const deleteCard = page.locator("div.rounded-xl").filter({ hasText: "@release-brief" }).first();
+    await deleteCard.getByRole("button", { name: "Delete release-brief" }).click();
+    await deleteCard.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.getByText("@release-brief", { exact: true }).waitFor();
+    await deleteCard.getByRole("button", { name: "Delete release-brief" }).click();
+    await deleteCard.getByRole("button", { name: "Delete", exact: true }).click();
+    await page.getByText("@release-brief", { exact: true }).waitFor({ state: "detached" });
 
     passed = true;
     console.log("Artifacts journey passed");

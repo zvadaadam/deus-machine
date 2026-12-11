@@ -12,6 +12,7 @@ import { BoardOptions } from "./BoardOptions";
 import { usePostFiles, type BoardArtifact } from "./postFiles";
 import { BoardArtifacts } from "./BoardArtifacts";
 import { BoardMedia } from "./BoardMedia";
+import { BoardPastes } from "./BoardPastes";
 import { BoardMarkdown } from "./BoardMarkdown";
 import type { SidebarProfile } from "@/features/sidebar/model/types";
 import { profileName } from "@/features/sidebar/ui/ProfileAvatar";
@@ -252,6 +253,7 @@ function BoardMessage({
         ) : (
           markdown(post.body)
         )}
+        <BoardPastes boardId={board.id} pastes={files.pastes} />
         <BoardMedia media={files.media} activeIndex={activeIndex} select={setActiveIndex} />
         <BoardArtifacts
           boardId={board.id}

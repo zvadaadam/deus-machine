@@ -3,6 +3,7 @@ import {
   ARTIFACT_ANNOTATION_REQUEST,
   ARTIFACT_ERROR_EVENT,
   ARTIFACT_KEY_EVENT,
+  ARTIFACT_READY_EVENT,
   ARTIFACT_THEME_EVENT,
   withArtifactPreviewBridges,
 } from "./bridge-scripts";
@@ -43,7 +44,7 @@ const SRC_DOC_HOST_BRIDGE_SCRIPT =
   `else if(d.type==="deus:theme"){pendingLegacyTheme=d;if(frame&&frame.contentWindow)frame.contentWindow.postMessage(d,"*");}` +
   `else if(d.type===${JSON.stringify(ARTIFACT_ANNOTATION_REQUEST)}){if(frame&&frame.contentWindow)frame.contentWindow.postMessage(d,"*");}` +
   `}else if(frame&&e.source===frame.contentWindow){` +
-  `if(d.type===${JSON.stringify(ARTIFACT_KEY_EVENT)}||d.type===${JSON.stringify(ARTIFACT_ANNOTATION_REPLY)}||d.type===${JSON.stringify(ARTIFACT_ERROR_EVENT)}){window.parent.postMessage(d,"*");}` +
+  `if(d.type===${JSON.stringify(ARTIFACT_KEY_EVENT)}||d.type===${JSON.stringify(ARTIFACT_ANNOTATION_REPLY)}||d.type===${JSON.stringify(ARTIFACT_ERROR_EVENT)}||d.type===${JSON.stringify(ARTIFACT_READY_EVENT)}){window.parent.postMessage(d,"*");}` +
   `}` +
   `});` +
   `})();</script>`;

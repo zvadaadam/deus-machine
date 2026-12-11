@@ -3,9 +3,19 @@ import { agentOrigin, inputToText, type Origin } from "@zvada/agent-server/proto
 import type * as api from "@shared/api/sessions";
 import type { ParsedInputOf } from "@shared/api/op";
 import { knownHarness } from "@shared/harnesses";
+import { hasPastedTextTag } from "@shared/pasted-text";
 import { uuidv7 } from "@shared/lib/uuid";
-import { encodeOrigin, getSessionRaw, recentTurns, sameOrigin, type SessionRow } from "../../db";
+import {
+  encodeOrigin,
+  getSessionRaw,
+  getWorkspaceForMiddleware,
+  recentTurns,
+  sameOrigin,
+  type SessionRow,
+} from "../../db";
 import { getDatabase } from "../../lib/database";
+import { computeWorkspacePath } from "../../middleware/workspace-loader";
+import { materializeLocalChatPastedTexts } from "../pasted-text";
 import {
   AgentServerDisconnectedError,
   AppError,
@@ -436,11 +446,33 @@ function steerInto(q: Queue, item: Row, chat: LocalChat, turnId: string, unread:
   return answer.promise;
 
   async function admit(): Promise<SteerReceipt> {
+    let delivered = item.message.content;
+    if (hasPastedTextTag(delivered)) {
+      try {
+        const db = getDatabase();
+        const session = getSessionRaw(db, q.sessionId);
+        const workspace = session ? getWorkspaceForMiddleware(db, session.workspace_id) : undefined;
+        const cwd =
+          workspace && workspace.kind !== "cloud" ? computeWorkspacePath(workspace) : undefined;
+        delivered = await materializeLocalChatPastedTexts(delivered, cwd);
+      } catch (error) {
+        if (item.steer?.live === live) {
+          delete item.steer;
+          item.state = "waiting";
+          if (item.ownTurn) {
+            const idx = q.items.indexOf(item);
+            if (idx >= 0) q.items.splice(idx, 1);
+          }
+          changed(q);
+        }
+        throw error;
+      }
+    }
     const result = await steerTurn(chat.agent_harness, {
       sessionId: q.sessionId,
       turnId,
       steerId: id,
-      input: toEngineInput(item.message.content),
+      input: toEngineInput(delivered),
       ...(item.origin && { origin: item.origin }),
     }).catch((error: unknown) => {
       if (error instanceof DifferentTurnMessageError && item.steer?.live === live) {

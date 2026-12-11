@@ -26,6 +26,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/shared/lib/utils";
 import {
   useArtifactTemplateDetail,
   useArtifactTemplates,
@@ -88,6 +89,7 @@ function TemplateCard({
 }) {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
     const el = cardRef.current;
@@ -112,12 +114,16 @@ function TemplateCard({
   return (
     <div
       ref={cardRef}
-      className="border-border bg-bg-surface flex flex-col overflow-hidden rounded-xl border"
+      className={cn(
+        "border-border bg-bg-surface flex flex-col overflow-hidden rounded-xl border transition-opacity",
+        !template.enabled && "opacity-70"
+      )}
     >
       {/* Live edge-to-edge 2x scaled preview */}
       <button
         type="button"
         onClick={() => onEdit(template.id)}
+        aria-label={`Edit @${template.id} template`}
         className="bg-background border-border/60 relative aspect-[16/10] w-full overflow-hidden border-b text-left"
       >
         {detail?.html ? (
@@ -195,18 +201,41 @@ function TemplateCard({
               <span>Reset</span>
             </Button>
           )}
-          {template.source === "custom" && (
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className="text-muted-foreground hover:text-destructive ml-auto"
-              onClick={() => onDelete(template.id)}
-              title="Delete custom template"
-              aria-label={`Delete ${template.id}`}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </Button>
-          )}
+          {template.source === "custom" &&
+            (confirmDelete ? (
+              <div className="ml-auto flex items-center gap-0.5">
+                <Button
+                  variant="destructive"
+                  size="xs"
+                  className="h-6 px-1.5 text-[11px]"
+                  onClick={() => {
+                    setConfirmDelete(false);
+                    onDelete(template.id);
+                  }}
+                >
+                  Delete
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 px-1.5 text-[11px]"
+                  onClick={() => setConfirmDelete(false)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            ) : (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className="text-muted-foreground hover:text-destructive ml-auto"
+                onClick={() => setConfirmDelete(true)}
+                title="Delete custom template"
+                aria-label={`Delete ${template.id}`}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+            ))}
         </div>
       </div>
     </div>
@@ -234,9 +263,24 @@ function TemplateEditorDialog({
   const [instructions, setInstructions] = useState("");
   const [html, setHtml] = useState(NEW_TEMPLATE_STARTER_HTML);
   const [syncedKey, setSyncedKey] = useState<string | null>(null);
+  const [lastTemplateId, setLastTemplateId] = useState<string | null>(templateId);
   const [showPreview, setShowPreview] = useState(true);
 
-  const incomingKey = isNew ? "__new__" : detail ? `${detail.id}:${detail.version}` : null;
+  if (templateId && templateId !== lastTemplateId) {
+    setLastTemplateId(templateId);
+  }
+  const displayTemplateId = templateId ?? lastTemplateId;
+
+  if (!open && syncedKey !== null) {
+    setSyncedKey(null);
+  }
+  const incomingKey = !open
+    ? null
+    : isNew
+      ? "__new__"
+      : detail
+        ? `${detail.id}:${detail.version}`
+        : null;
   if (incomingKey && incomingKey !== syncedKey) {
     setSyncedKey(incomingKey);
     if (isNew) {
@@ -282,7 +326,9 @@ function TemplateEditorDialog({
       <DialogContent className="flex h-[min(90dvh,56rem)] w-[min(94vw,76rem)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none">
         <DialogHeader className="border-border flex flex-row items-center justify-between border-b px-5 py-3.5">
           <DialogTitle className="flex items-center gap-2 text-sm font-medium">
-            <span>{isNew ? "New artifact template" : `Edit @${templateId}`}</span>
+            <span>
+              {isNew ? "New artifact template" : `Edit @${displayTemplateId ?? "template"}`}
+            </span>
             {detail && (
               <span className="text-muted-foreground font-mono text-xs">v{detail.version}</span>
             )}
@@ -351,7 +397,12 @@ function TemplateEditorDialog({
             <span>Loading template…</span>
           </div>
         ) : (
-          <div className="grid min-h-0 flex-1 grid-cols-1 divide-y md:grid-cols-2 md:divide-x md:divide-y-0">
+          <div
+            className={cn(
+              "grid min-h-0 flex-1 grid-cols-1 divide-y",
+              showPreview && "md:grid-cols-2 md:divide-x md:divide-y-0"
+            )}
+          >
             <div className="flex min-h-0 flex-col gap-3 overflow-y-auto p-5">
               {isNew && (
                 <div className="space-y-1.5">

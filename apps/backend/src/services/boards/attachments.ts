@@ -7,17 +7,22 @@ import { BOARD_MEDIA_SUFFIX } from "@shared/schema";
 import type { z } from "zod";
 import {
   BOARD_HTML_MAX_BYTES,
+  BOARD_TEXT_MAX_BYTES,
   extractHtmlTitle,
+  isTextAttachment,
   type BoardAttachment,
   type BoardAttachmentText,
   type boardImageUpload,
+  type boardTextUpload,
 } from "@shared/boards";
+import { classifyPastedText, isPastedTextKind, type PastedTextKind } from "@shared/pasted-text";
 import { canonicalDatabaseFile, getDatabase } from "../../lib/database";
 import { NotFoundError, ValidationError } from "../../lib/errors";
 import { loadWorkspace } from "../../middleware/workspace-loader";
 import { resolveWorkspaceFile } from "../files.service";
 
 export type BoardImageUpload = z.infer<typeof boardImageUpload>;
+export type BoardTextUpload = z.infer<typeof boardTextUpload>;
 export type StagedAttachment = BoardAttachment & { digest: string };
 const memoryDirectory = path.join(tmpdir(), "deus-board-" + randomUUID());
 const staging = new Set<string>();
@@ -90,6 +95,18 @@ function validateHtmlAttachment(data: Buffer): string {
   return text;
 }
 
+function validateTextAttachment(data: Buffer): string {
+  if (data.length === 0) throw new ValidationError("Pasted text cannot be empty.");
+  if (data.length > BOARD_TEXT_MAX_BYTES)
+    throw new ValidationError("Each pasted text must be 2 MiB or smaller.");
+  if (data.includes(0)) throw new ValidationError("Pasted text must be valid UTF-8 text.");
+  try {
+    return utf8Fatal.decode(data);
+  } catch {
+    throw new ValidationError("Pasted text must be valid UTF-8 text.");
+  }
+}
+
 async function workspaceMedia(workspaceId: string, relative: string) {
   const { workspacePath } = loadWorkspace(workspaceId);
   if (!workspacePath || path.isAbsolute(relative))
@@ -124,7 +141,9 @@ async function workspaceMedia(workspaceId: string, relative: string) {
 
 /** Stage private files first. Only the message transaction makes them addressable. */
 export async function withAttachments<T extends { created: boolean }>(
-  source: { images: BoardImageUpload[] } | { workspaceId: string; paths: string[] },
+  source:
+    | { images?: BoardImageUpload[]; texts?: BoardTextUpload[] }
+    | { workspaceId: string; paths: string[] },
   commit: (files: StagedAttachment[]) => T
 ): Promise<T> {
   const dir = directory();
@@ -135,7 +154,17 @@ export async function withAttachments<T extends { created: boolean }>(
     async function stage(data: Buffer, name: string, expectedType?: string) {
       const isHtmlFile = !expectedType && /\.html?$/i.test(name);
       let mimeType: string;
-      if (isHtmlFile) {
+      let resolvedName = name;
+      let lineCount: number | undefined;
+      let textKind: PastedTextKind | undefined;
+      if (expectedType === "text/plain") {
+        const text = validateTextAttachment(data);
+        const meta = classifyPastedText(text);
+        mimeType = "text/plain";
+        resolvedName = (name.trim() || meta.title).slice(0, 255);
+        lineCount = meta.lines;
+        textKind = meta.kind;
+      } else if (isHtmlFile) {
         validateHtmlAttachment(data);
         mimeType = "text/html";
       } else {
@@ -146,17 +175,27 @@ export async function withAttachments<T extends { created: boolean }>(
       }
       const id = randomUUID();
       staging.add(id);
-      files.push({ id, name, mimeType, digest: createHash("sha256").update(data).digest("hex") });
+      files.push({
+        id,
+        name: resolvedName,
+        mimeType,
+        sizeBytes: data.length,
+        ...(lineCount !== undefined && { lineCount }),
+        ...(textKind !== undefined && { textKind }),
+        digest: createHash("sha256").update(data).digest("hex"),
+      });
       await writeFile(path.join(dir, id), data, { flag: "wx", mode: 0o600 });
     }
-    if ("images" in source) {
-      for (const image of source.images)
-        await stage(Buffer.from(image.data, "base64"), image.name, image.mimeType);
-    } else {
+    if ("paths" in source) {
       for (const relative of source.paths) {
         const { data, name } = await workspaceMedia(source.workspaceId, relative);
         await stage(data, name);
       }
+    } else {
+      for (const image of source.images ?? [])
+        await stage(Buffer.from(image.data, "base64"), image.name, image.mimeType);
+      for (const item of source.texts ?? [])
+        await stage(Buffer.from(item.content, "utf8"), item.name ?? "", "text/plain");
     }
     const result = commit(files);
     keep = result.created;
@@ -197,24 +236,60 @@ export async function readBoardAttachmentText(
     )
     .get(attachmentId, boardId);
   if (!row) throw new NotFoundError("Attachment not found");
-  if (row.mime_type !== "text/html")
-    throw new ValidationError("Only HTML attachments can be read as text.");
+  if (row.mime_type !== "text/html" && row.mime_type !== "text/plain")
+    throw new ValidationError("Only text and HTML attachments can be read as text.");
   const realPath = path.join(directory(), row.id);
   const info = await stat(realPath).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") throw new NotFoundError("Attachment file not found");
     throw error;
   });
-  if (!info.isFile() || info.size > BOARD_HTML_MAX_BYTES)
-    throw new ValidationError("HTML artifacts must be 2 MiB or smaller.");
+  const maxBytes = row.mime_type === "text/html" ? BOARD_HTML_MAX_BYTES : BOARD_TEXT_MAX_BYTES;
+  if (!info.isFile() || info.size > maxBytes)
+    throw new ValidationError(
+      row.mime_type === "text/html"
+        ? "HTML artifacts must be 2 MiB or smaller."
+        : "Each pasted text must be 2 MiB or smaller."
+    );
   const data = await readFile(realPath);
-  const content = validateHtmlAttachment(data);
+  const content =
+    row.mime_type === "text/html" ? validateHtmlAttachment(data) : validateTextAttachment(data);
   return {
     id: row.id,
     name: row.name,
-    title: extractHtmlTitle(content, row.name),
+    title: row.mime_type === "text/html" ? extractHtmlTitle(content, row.name) : row.name,
     content,
     sizeBytes: info.size,
   };
+}
+
+export interface LoadedBoardTextAttachment {
+  id: string;
+  name: string;
+  content: string;
+  sizeBytes: number;
+  lineCount: number;
+  textKind: PastedTextKind;
+}
+
+export async function attachmentTextContents(
+  files: BoardAttachment[]
+): Promise<LoadedBoardTextAttachment[]> {
+  const dir = directory();
+  return Promise.all(
+    files.filter(isTextAttachment).map(async (file) => {
+      const data = await readFile(path.join(dir, file.id));
+      const content = validateTextAttachment(data);
+      const meta = classifyPastedText(content);
+      return {
+        id: file.id,
+        name: file.name || meta.title,
+        content,
+        sizeBytes: file.sizeBytes ?? data.length,
+        lineCount: file.lineCount ?? meta.lines,
+        textKind: isPastedTextKind(file.textKind) ? file.textKind : meta.kind,
+      };
+    })
+  );
 }
 
 export async function attachmentImageParts(files: BoardAttachment[]) {

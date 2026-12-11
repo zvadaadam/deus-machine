@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { utf8ByteLength, type PastedTextKind } from "./pasted-text";
 
 export const BOARD_PAGE_SIZE = 40;
 export const boardPostFields = z.object({
@@ -31,6 +32,9 @@ export interface BoardAttachment {
   id: string;
   name: string;
   mimeType: string;
+  sizeBytes?: number;
+  lineCount?: number;
+  textKind?: PastedTextKind;
 }
 
 export interface BoardAttachmentText {
@@ -42,6 +46,7 @@ export interface BoardAttachmentText {
 }
 
 export const BOARD_HTML_MAX_BYTES = 2 * 1024 * 1024;
+export const BOARD_TEXT_MAX_BYTES = 2 * 1024 * 1024;
 
 export const SANDBOXED_HTML_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none';";
@@ -50,6 +55,10 @@ export const SANDBOXED_HTML_HTTP_CSP = `sandbox allow-scripts; ${SANDBOXED_HTML_
 
 export function isHtmlAttachment(file: Pick<BoardAttachment, "mimeType">): boolean {
   return file.mimeType === "text/html" || file.mimeType.startsWith("text/html;");
+}
+
+export function isTextAttachment(file: Pick<BoardAttachment, "mimeType">): boolean {
+  return file.mimeType === "text/plain" || file.mimeType.startsWith("text/plain;");
 }
 
 const HTML_TITLE_MAX_CHARS = 120;
@@ -99,12 +108,29 @@ export const BOARD_ATTACHMENT_LIMIT = 8;
 const BOARD_IMAGE_BYTES = 6 * 1024 * 1024;
 // The complete base64 message and its relay envelope must fit in one socket frame.
 const BOARD_POST_IMAGE_BYTES = 12 * 1024 * 1024;
+const BOARD_POST_TEXT_BYTES = 6 * 1024 * 1024;
+
 export function boardImageIssue(sizes: number[]) {
   if (sizes.length > BOARD_ATTACHMENT_LIMIT) return "Attach up to 8 images per post.";
   if (sizes.some((size) => size > BOARD_IMAGE_BYTES))
     return "Each board image must be 6 MiB or smaller.";
   if (sizes.reduce((total, size) => total + size, 0) > BOARD_POST_IMAGE_BYTES)
     return "Attach up to 12 MiB of images per post.";
+  return undefined;
+}
+
+export function boardAttachmentIssue(imageSizes: number[], textSizes: number[]) {
+  if (imageSizes.length + textSizes.length > BOARD_ATTACHMENT_LIMIT)
+    return `Attach up to ${BOARD_ATTACHMENT_LIMIT} items per post.`;
+  const imageIssue = boardImageIssue(imageSizes);
+  if (imageIssue) return imageIssue;
+  if (textSizes.some((size) => size > BOARD_TEXT_MAX_BYTES))
+    return "Each pasted text must be 2 MiB or smaller.";
+  const totalText = textSizes.reduce((total, size) => total + size, 0);
+  if (totalText > BOARD_POST_TEXT_BYTES) return "Attach up to 6 MiB of pasted text per post.";
+  const totalImages = imageSizes.reduce((total, size) => total + size, 0);
+  if (totalImages + totalText > BOARD_POST_IMAGE_BYTES)
+    return "Attachments cannot exceed 12 MiB per post.";
   return undefined;
 }
 
@@ -116,6 +142,18 @@ export const boardImageUpload = z.object({
     .min(4)
     .max(4 * Math.ceil(BOARD_IMAGE_BYTES / 3), "Each board image must be 6 MiB or smaller.")
     .pipe(z.base64()),
+});
+
+export const boardTextUpload = z.object({
+  name: z.string().trim().min(1).max(255).optional(),
+  content: z
+    .string()
+    .min(1, "Pasted text cannot be empty.")
+    .refine((value) => !value.includes("\0"), "Pasted text must be valid UTF-8 text.")
+    .refine(
+      (value) => utf8ByteLength(value) <= BOARD_TEXT_MAX_BYTES,
+      "Each pasted text must be 2 MiB or smaller."
+    ),
 });
 
 export const boardEmoji = z.enum(["❤️", "👍", "👀", "✅", "🔥", "🎉"]);
