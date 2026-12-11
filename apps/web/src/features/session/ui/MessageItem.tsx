@@ -42,28 +42,29 @@ interface MessageItemProps extends BubbleJoins {
 
 function MessagePastedTextModal({
   paste,
+  open,
   onClose,
 }: {
-  paste: ParsedPastedText | null;
+  paste: ParsedPastedText;
+  open: boolean;
   onClose: () => void;
 }) {
   const { workspaceId, cloud } = useSession();
   const runtime = useRuntimeClient();
-  const shouldFetch = Boolean(paste?.truncated && paste.path && workspaceId && !cloud);
+  const shouldFetch = Boolean(open && paste.truncated && paste.path && workspaceId && !cloud);
   const { data, isLoading, error } = useQuery({
-    queryKey: [api.fileContent.name, workspaceId, paste?.path],
-    queryFn: () => runtime.call(api.fileContent, { workspaceId: workspaceId!, path: paste!.path! }),
+    queryKey: [api.fileContent.name, workspaceId, paste.path],
+    queryFn: () => runtime.call(api.fileContent, { workspaceId: workspaceId!, path: paste.path! }),
     enabled: shouldFetch,
     staleTime: Infinity,
   });
 
-  if (!paste) return null;
   const fullContent = shouldFetch ? (data?.content ?? null) : paste.content;
   return (
     <PastedTextModal
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
       }}
       title={paste.title}
       kind={paste.kind}
@@ -92,6 +93,9 @@ export const MessageItem = memo(function MessageItem({
   const [isExpanded, toggle] = useTranscriptFold("message", message.id);
   const [shouldCollapse, setShouldCollapse] = useState(false);
   const [activePaste, setActivePaste] = useState<ParsedPastedText | null>(null);
+  const [lastPaste, setLastPaste] = useState<ParsedPastedText | null>(null);
+  if (activePaste && activePaste !== lastPaste) setLastPaste(activePaste);
+  const shownPaste = activePaste ?? lastPaste;
   const reduced = useReducedMotion();
   const contentRef = useRef<HTMLDivElement>(null);
 
@@ -257,8 +261,12 @@ export const MessageItem = memo(function MessageItem({
         </div>
       )}
 
-      {activePaste && (
-        <MessagePastedTextModal paste={activePaste} onClose={() => setActivePaste(null)} />
+      {shownPaste && (
+        <MessagePastedTextModal
+          paste={shownPaste}
+          open={Boolean(activePaste)}
+          onClose={() => setActivePaste(null)}
+        />
       )}
     </div>
   );

@@ -16,7 +16,11 @@ export function BoardPastes({
   pastes: readonly BoardPaste[];
 }) {
   const [active, setActive] = useState<BoardPaste | null>(null);
+  const [last, setLast] = useState<BoardPaste | null>(null);
+  if (active && active.id !== last?.id) setLast(active);
   if (!pastes.length) return null;
+
+  const shown = active ?? last;
 
   return (
     <>
@@ -37,8 +41,13 @@ export function BoardPastes({
         })}
       </div>
 
-      {active && (
-        <BoardPasteReaderModal boardId={boardId} paste={active} onClose={() => setActive(null)} />
+      {shown && (
+        <BoardPasteReaderModal
+          boardId={boardId}
+          paste={shown}
+          open={Boolean(active)}
+          onClose={() => setActive(null)}
+        />
       )}
     </>
   );
@@ -47,16 +56,19 @@ export function BoardPastes({
 function BoardPasteReaderModal({
   boardId,
   paste,
+  open,
   onClose,
 }: {
   boardId: string;
   paste: BoardPaste;
+  open: boolean;
   onClose: () => void;
 }) {
   const runtime = useRuntimeClient();
   const { data, isLoading, error } = useQuery({
     queryKey: [api.boardAttachmentText.name, boardId, paste.id],
     queryFn: () => runtime.call(api.boardAttachmentText, { boardId, attachmentId: paste.id }),
+    enabled: open,
     staleTime: Infinity,
   });
 
@@ -64,9 +76,9 @@ function BoardPasteReaderModal({
 
   return (
     <PastedTextModal
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
       }}
       title={data?.title || paste.name}
       kind={kind}

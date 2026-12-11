@@ -103,10 +103,18 @@ describe("Workspace Chat pasted-text UI, store, and queue restoration", () => {
     const pasteId = store.getState().pendingContent["board:b1"]!.pastedTexts[0]!.id;
 
     const firstPostId = sessionComposerActions.beginSubmission("board:b1", "");
-    // Editing staged paste invalidates previous failed submission id
-    sessionComposerActions.updatePastedText("board:b1", pasteId, "Edited log\n".repeat(16));
+    // Editing staged paste (even same-length middle-of-content edit) invalidates previous failed submission id
+    const base = `${"A".repeat(80)}foo${"Z".repeat(80)}`;
+    sessionComposerActions.updatePastedText("board:b1", pasteId, base);
+    const midPostId = sessionComposerActions.beginSubmission("board:b1", "");
+    sessionComposerActions.updatePastedText(
+      "board:b1",
+      pasteId,
+      `${"A".repeat(80)}bar${"Z".repeat(80)}`
+    );
     const secondPostId = sessionComposerActions.beginSubmission("board:b1", "");
-    expect(secondPostId).not.toBe(firstPostId);
+    expect(midPostId).not.toBe(firstPostId);
+    expect(secondPostId).not.toBe(midPostId);
 
     // Adding another paste while sending is preserved when the first submission finishes
     sessionComposerActions.addPastedText("board:b1", "Second paste\n".repeat(16));

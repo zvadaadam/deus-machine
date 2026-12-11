@@ -224,6 +224,15 @@ function unsent<T extends { id: string }>(current: T[], sent: T[]): T[] {
   return current.filter((item) => !ids.has(item.id));
 }
 
+function hashContent(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16);
+}
+
 export const sessionComposerActions = {
   seedIfAbsent(target: Target, initial: ComposerState) {
     const { id, store } = resolve(target);
@@ -372,10 +381,7 @@ export const sessionComposerActions = {
       const pastedTextIds = c.pastedTexts.map((paste) => paste.id);
       const pastedTextSig = pastedTextIds.length
         ? c.pastedTexts
-            .map(
-              (paste) =>
-                `${paste.id}:${paste.content.length}:${paste.content.slice(0, 64)}:${paste.content.slice(-64)}`
-            )
+            .map((paste) => `${paste.id}:${paste.content.length}:${hashContent(paste.content)}`)
             .join("|")
         : undefined;
       if (
