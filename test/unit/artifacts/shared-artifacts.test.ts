@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ARTIFACT_ERROR_EVENT,
+  ARTIFACT_READY_EVENT,
   ARTIFACT_SANDBOX_POLICY,
   ARTIFACT_SNAPSHOT_ELEMENT_ID,
   artifactContentSecurityPolicy,
@@ -104,16 +105,23 @@ describe("shared/artifacts", () => {
         const bridge = prepared.indexOf(ARTIFACT_ERROR_EVENT);
         expect(bridge).toBeGreaterThan(-1);
         expect(bridge).toBeLessThan(prepared.indexOf("boom()"));
-        // The web's srcdoc shell passes the inner page's reports up to the app.
-        if (forSrcDoc)
+        const readyBridge = prepared.indexOf(ARTIFACT_READY_EVENT);
+        expect(readyBridge).toBeGreaterThan(-1);
+        expect(readyBridge).toBeLessThan(prepared.indexOf("boom()"));
+        // The web's srcdoc shell passes the inner page's reports and ready signal up to the app.
+        if (forSrcDoc) {
           expect(prepared.lastIndexOf(ARTIFACT_ERROR_EVENT)).toBeGreaterThan(
             prepared.indexOf("boom()")
           );
+          expect(prepared.lastIndexOf(ARTIFACT_READY_EVENT)).toBeGreaterThan(
+            prepared.indexOf("boom()")
+          );
+        }
       }
     }
-    expect(bakeStaticArtifactHtml({ html, theme: fallbackArtifactTheme("dark") })).not.toContain(
-      ARTIFACT_ERROR_EVENT
-    );
+    const baked = bakeStaticArtifactHtml({ html, theme: fallbackArtifactTheme("dark") });
+    expect(baked).not.toContain(ARTIFACT_ERROR_EVENT);
+    expect(baked).not.toContain(ARTIFACT_READY_EVENT);
   });
 
   it("merges React 19 + deus SDK into an existing importmap without clobbering author mappings", () => {

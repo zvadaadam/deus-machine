@@ -56,20 +56,24 @@ const SINGLE_ARTIFACT_HTML = `<!doctype html>
 // Inert preload matching the production window's contextBridge exposure so the test genuinely
 // proves the host sees `window.electronAPI` while sandboxed `deus-artifact://` frames do not.
 const ELECTRON_PRELOAD_SOURCE = `
-const { contextBridge } = require("electron");
-contextBridge.exposeInMainWorld("electronAPI", { sentinel: "host-only" });
+const { contextBridge, ipcRenderer } = require("electron");
+contextBridge.exposeInMainWorld("electronAPI", {
+  sentinel: "host-only",
+  invoke: (channel, args) => ipcRenderer.invoke(channel, args),
+});
 `;
 
 const ELECTRON_MAIN_SOURCE = `
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
-const { app, BrowserWindow, protocol, webFrameMain } = require("electron");
+const { app, BrowserWindow, protocol, session, webFrameMain } = require("electron");
 const {
   ARTIFACT_PRIVILEGED_SCHEME,
   ArtifactPages,
   guardArtifactFrames,
   guardArtifactRequests,
+  registerArtifactIpcHandlers,
   registerArtifactProtocol,
 } = require("./artifact-protocol.cjs");
 
@@ -92,6 +96,15 @@ app.whenReady().then(async () => {
   }
 
   const hostHtml = () => {
+    if (config.frameTestHtml) {
+      return \`<!doctype html><html><body style="margin:0;width:640px;height:400px"><div id="root" style="width:640px;height:400px"></div><script>
+        console.log("TEST_HOST_BRIDGE:" + JSON.stringify(window.electronAPI?.sentinel ?? null));
+        window.__TEST_ARTIFACT_HTML__ = \${JSON.stringify(config.frameTestHtml)};
+        window.addEventListener("message", (e) => {
+          console.log("TEST_HOST_MSG:" + JSON.stringify(e.data));
+        });
+      </script><script type="module" src="/frame-bundle.js"></script></body></html>\`;
+    }
     const iframes = registered
       .map(
         ({ key, url }) =>
@@ -126,16 +139,40 @@ app.whenReady().then(async () => {
     appOrigin = \`http://127.0.0.1:\${port}\`;
     startUrl = \`\${appOrigin}/\`;
   } else {
-    protocol.handle("app", () =>
-      new Response(hostHtml(), {
+    protocol.handle("app", (req) => {
+      if (new URL(req.url).pathname === "/frame-bundle.js") {
+        return new Response(fs.readFileSync(path.join(__dirname, "frame-bundle.js"), "utf8"), {
+          status: 200,
+          headers: { "Content-Type": "text/javascript; charset=utf-8" },
+        });
+      }
+      return new Response(hostHtml(), {
         status: 200,
         headers: { "Content-Type": "text/html; charset=utf-8" },
-      })
-    );
+      });
+    });
   }
 
+  const rejections = [];
   registerArtifactProtocol(pages);
-  guardArtifactRequests(appOrigin);
+  if (config.frameTestHtml) {
+    registerArtifactIpcHandlers(pages);
+  }
+  if (config.blockPageRequests) {
+    session.defaultSession.webRequest.onBeforeRequest(
+      { urls: ["deus-artifact://*/*"] },
+      (details, callback) => {
+        if (details.url.endsWith("/page")) {
+          rejections.push({ url: details.url, reason: "simulated-block" });
+          callback({ cancel: true });
+          return;
+        }
+        callback({ cancel: false });
+      }
+    );
+  } else {
+    guardArtifactRequests(appOrigin, (info) => rejections.push(info));
+  }
 
   const win = new BrowserWindow({
     width: 1200,
@@ -156,6 +193,8 @@ app.whenReady().then(async () => {
   const pageErrors = [];
   const failedLoads = [];
   const blockedNavs = [];
+  const consoleLogs = [];
+  const frameStates = [];
   let hostBridge = null;
 
   win.webContents.on("did-frame-finish-load", (_event, isMainFrame, frameProcessId, frameRoutingId) => {
@@ -180,8 +219,11 @@ app.whenReady().then(async () => {
 
   win.webContents.on("console-message", (event) => {
     const text = event.message;
+    consoleLogs.push(text);
     if (text.startsWith("TEST_HOST_BRIDGE:")) {
       hostBridge = JSON.parse(text.slice("TEST_HOST_BRIDGE:".length));
+    } else if (text.startsWith("TEST_FRAME_STATE:")) {
+      frameStates.push(JSON.parse(text.slice("TEST_FRAME_STATE:".length)));
     } else if (text.startsWith("TEST_HOST_MSG:")) {
       const parsed = JSON.parse(text.slice("TEST_HOST_MSG:".length));
       if (parsed.type === "deus:artifact-error") {
@@ -214,6 +256,9 @@ app.whenReady().then(async () => {
       pageErrors,
       failedLoads,
       blockedNavs,
+      rejections,
+      consoleLogs,
+      frameStates,
     };
     fs.writeFileSync(process.env.DEUS_TEST_RESULT, JSON.stringify(result, null, 2));
     if (server) server.close();
@@ -230,7 +275,11 @@ app.whenReady().then(async () => {
       messages.some((m) => m.type === config.waitForMessageType);
     const navChecked =
       !config.waitForBlockedNavCount || blockedNavs.length >= config.waitForBlockedNavCount;
-    const ready = allRegisteredLoaded && singleReady && navChecked;
+    const frameFallbackDone =
+      !config.waitForSrcDocFallback ||
+      frameStates.some((s) => s.hasSrcDoc && !s.spinnerVisible) &&
+        messages.some((m) => m.type === "deus:artifact-ready");
+    const ready = allRegisteredLoaded && singleReady && navChecked && frameFallbackDone;
     if (ready || Date.now() >= deadline) {
       clearInterval(poll);
       // Give any trailing async script errors a brief window to surface.
@@ -363,6 +412,10 @@ async function run() {
     );
     const singleMsg = single.messages.find((m) => m.type === "test:single-ready");
     assert.ok(singleMsg, "Expected single artifact to load and post test:single-ready");
+    assert.ok(
+      single.messages.some((m) => m.type === "deus:artifact-ready"),
+      `Expected /page to emit deus:artifact-ready, got ${JSON.stringify(single.messages)}`
+    );
     assert.equal(singleMsg.probe.origin, "null", "Sandboxed artifact must have opaque origin");
     assert.deepEqual(singleMsg.probe.data, { status: "ready", count: 42 });
     assert.equal(singleMsg.probe.parentDom, "blocked");
@@ -383,6 +436,12 @@ async function run() {
         (f) => f.url === "deus-artifact://embed-single/1/page" && f.desc === "ERR_BLOCKED_BY_CLIENT"
       ),
       `Expected direct /page skip to be blocked, got ${JSON.stringify(single.failedLoads)}`
+    );
+    assert.ok(
+      single.rejections.some(
+        (r) => r.url === "deus-artifact://embed-single/1/page" && r.reason === "stub-url"
+      ),
+      `Expected onReject to report stub-url for direct /page skip, got ${JSON.stringify(single.rejections)}`
     );
     assert.ok(
       single.blockedNavs.some(
@@ -447,6 +506,17 @@ async function run() {
         0,
         `Templates (${hostMode}) had failed loads: ${JSON.stringify(multi.failedLoads)}`
       );
+      assert.deepEqual(
+        multi.rejections,
+        [],
+        `Templates (${hostMode}) had guard rejections: ${JSON.stringify(multi.rejections)}`
+      );
+      const readyCount = multi.messages.filter((m) => m.type === "deus:artifact-ready").length;
+      assert.equal(
+        readyCount,
+        8,
+        `Expected 8 deus:artifact-ready events in ${hostMode}, got ${readyCount}`
+      );
       const loadedPages = multi.childFrames.filter((f) => f.url.endsWith("/page"));
       assert.equal(
         loadedPages.length,
@@ -467,8 +537,96 @@ async function run() {
       );
     }
 
+    // 3. Real ArtifactFrame automatic srcDoc fallback when `/page` is blocked in Electron
+    const frameEntryPath = path.join(workDir, "frame-entry.tsx");
+    await writeFile(
+      frameEntryPath,
+      `import React from ${JSON.stringify(path.join(root, "node_modules/react/index.js"))};
+import { createRoot } from ${JSON.stringify(path.join(root, "node_modules/react-dom/client.js"))};
+import { ThemeProvider } from ${JSON.stringify(path.join(root, "apps/web/src/shared/theme/ThemeProvider.tsx"))};
+import { ArtifactFrame } from ${JSON.stringify(path.join(root, "apps/web/src/features/artifacts/ui/ArtifactFrame.tsx"))};
+
+const html = (window as unknown as { __TEST_ARTIFACT_HTML__: string }).__TEST_ARTIFACT_HTML__;
+const rootEl = document.getElementById("root")!;
+createRoot(rootEl).render(
+  React.createElement(
+    ThemeProvider,
+    null,
+    React.createElement(ArtifactFrame, {
+      html,
+      title: "Fallback Proof",
+      pageKey: "fallback-proof",
+      version: 1,
+      interactive: false,
+    })
+  )
+);
+
+setInterval(() => {
+  const iframe = document.querySelector("iframe");
+  const spinner = document.querySelector('[role="status"]');
+  console.log("TEST_FRAME_STATE:" + JSON.stringify({
+    src: iframe?.getAttribute("src") ?? null,
+    hasSrcDoc: Boolean(iframe?.getAttribute("srcdoc")),
+    spinnerVisible: Boolean(spinner),
+  }));
+}, 150);
+`,
+      "utf8"
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        frameEntryPath,
+        "--outfile",
+        path.join(workDir, "frame-bundle.js"),
+        "--target=browser",
+        "--define",
+        "import.meta.env={}",
+        "--tsconfig-override",
+        path.join(root, "tsconfig.web.json"),
+      ],
+      { cwd: root, stdio: "pipe" }
+    );
+
+    const fallback = await runScenario(workDir, "fallback-app", {
+      hostMode: "app",
+      entries: [],
+      frameTestHtml:
+        "<!doctype html><html><head><title>Fallback Proof</title></head><body><h1>Fallback OK</h1></body></html>",
+      blockPageRequests: true,
+      waitForSrcDocFallback: true,
+    });
+    assert.equal(
+      fallback.timedOut,
+      false,
+      `Fallback scenario timed out; states=${JSON.stringify(fallback.frameStates.slice(-5))}, logs=${JSON.stringify(fallback.consoleLogs.slice(-5))}`
+    );
+    assert.ok(
+      fallback.rejections.some((r) => r.url.endsWith("/page") && r.reason === "simulated-block"),
+      `Expected simulated /page rejection, got ${JSON.stringify(fallback.rejections)}`
+    );
+    assert.ok(
+      fallback.frameStates.some(
+        (s) => typeof s.src === "string" && s.src.startsWith("deus-artifact://") && s.spinnerVisible
+      ),
+      `Expected loading spinner to remain visible while protocol /page was blocked, got ${JSON.stringify(fallback.frameStates)}`
+    );
+    assert.ok(
+      fallback.consoleLogs.some((line) => line.includes("falling back to sandboxed srcDoc")),
+      `Expected srcDoc fallback warning log, got ${JSON.stringify(fallback.consoleLogs)}`
+    );
+    const lastState = fallback.frameStates[fallback.frameStates.length - 1];
+    assert.equal(lastState?.hasSrcDoc, true, "Expected ArtifactFrame to switch to srcDoc");
+    assert.equal(lastState?.spinnerVisible, false, "Expected spinner to clear after srcDoc load");
+    assert.ok(
+      fallback.messages.some((m) => m.type === "deus:artifact-ready"),
+      `Expected deus:artifact-ready from srcDoc fallback, got ${JSON.stringify(fallback.messages)}`
+    );
+
     console.log(
-      "Electron artifact-protocol regression test passed (app://deus + http dev, 1 + 8 templates, security checks)"
+      "Electron artifact-protocol regression test passed (app://deus + http dev, 1 + 8 templates, security checks, srcDoc fallback)"
     );
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => {});

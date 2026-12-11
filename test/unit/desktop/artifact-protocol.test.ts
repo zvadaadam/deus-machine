@@ -10,6 +10,7 @@ vi.mock("electron", () => ({
 
 import {
   ArtifactPages,
+  checkArtifactRequest,
   guardArtifactFrames,
   guardArtifactRequests,
   isArtifactFrameNavigationAllowed,
@@ -144,6 +145,64 @@ describe("desktop artifact-protocol process isolation", () => {
         appOrigin,
       })
     ).toBe(false);
+
+    // Structured checkArtifactRequest returns exact rejection reasons for diagnostics
+    expect(
+      checkArtifactRequest({
+        url: "https://example.com/",
+        resourceType: "subFrame",
+        frame: isolatedStubFrame,
+        appOrigin,
+      })
+    ).toEqual({ allowed: false, reason: "invalid-url" });
+    expect(
+      checkArtifactRequest({
+        url: "deus-artifact://card/1",
+        resourceType: "mainFrame",
+        frame: isolatedStubFrame,
+        appOrigin,
+      })
+    ).toEqual({ allowed: false, reason: "resource-type" });
+    expect(
+      checkArtifactRequest({
+        url: "deus-artifact://card/1",
+        resourceType: "subFrame",
+        frame: mainFrame,
+        appOrigin,
+      })
+    ).toEqual({ allowed: false, reason: "missing-frame" });
+    expect(
+      checkArtifactRequest({
+        url: "deus-artifact://card/1",
+        resourceType: "subFrame",
+        frame: { url: "about:blank", processId: 42, parent: evilParent },
+        appOrigin,
+      })
+    ).toEqual({ allowed: false, reason: "parent-origin" });
+    expect(
+      checkArtifactRequest({
+        url: "deus-artifact://card/1/page",
+        resourceType: "subFrame",
+        frame: { url: "about:blank", processId: 42, parent: mainFrame },
+        appOrigin,
+      })
+    ).toEqual({ allowed: false, reason: "stub-url" });
+    expect(
+      checkArtifactRequest({
+        url: "deus-artifact://card/1/page",
+        resourceType: "subFrame",
+        frame: sameProcessFrame,
+        appOrigin,
+      })
+    ).toEqual({ allowed: false, reason: "same-process" });
+    expect(
+      checkArtifactRequest({
+        url: "deus-artifact://card/1/page",
+        resourceType: "subFrame",
+        frame: isolatedStubFrame,
+        appOrigin,
+      })
+    ).toEqual({ allowed: true });
   });
 
   it("blocks all navigations inside an artifact frame except stub -> own /page", () => {
@@ -176,7 +235,8 @@ describe("desktop artifact-protocol process isolation", () => {
 
   it("fails closed when a disposed WebFrameMain throws during request or navigation guards", () => {
     mockOnBeforeRequest.mockClear();
-    guardArtifactRequests("app://deus");
+    const onReject = vi.fn();
+    guardArtifactRequests("app://deus", onReject);
     const onBeforeRequest = mockOnBeforeRequest.mock.calls[0]?.[1] as (
       details: Record<string, unknown>,
       callback: (response: { cancel: boolean }) => void
@@ -204,6 +264,26 @@ describe("desktop artifact-protocol process isolation", () => {
       callback
     );
     expect(callback).toHaveBeenCalledWith({ cancel: true });
+    expect(onReject).toHaveBeenCalledWith({
+      url: "deus-artifact://card/1/page",
+      reason: "disposed-frame",
+    });
+
+    const sameProcCallback = vi.fn();
+    const mainFrame: ArtifactFrameLike = { url: "app://deus/", processId: 10, parent: null };
+    onBeforeRequest(
+      {
+        url: "deus-artifact://card/1/page",
+        resourceType: "subFrame",
+        frame: { url: "deus-artifact://card/1", processId: 10, parent: mainFrame },
+      },
+      sameProcCallback
+    );
+    expect(sameProcCallback).toHaveBeenCalledWith({ cancel: true });
+    expect(onReject).toHaveBeenCalledWith({
+      url: "deus-artifact://card/1/page",
+      reason: "same-process",
+    });
 
     let willFrameNavigate: ((details: Record<string, unknown>) => void) | undefined;
     guardArtifactFrames({

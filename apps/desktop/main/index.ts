@@ -433,7 +433,9 @@ app.whenReady().then(async () => {
   registerBrowserCookieHandlers();
   registerUpdateHandlers(quitAfterStopping);
   registerArtifactProtocol(artifactPages);
-  guardArtifactRequests(windowOrigin);
+  guardArtifactRequests(windowOrigin, ({ url, reason }) => {
+    logMainProcess(`[artifacts] blocked ${url} (${reason})`);
+  });
   registerArtifactIpcHandlers(artifactPages);
 
   limitPermissions(session.defaultSession, windowOrigin);
