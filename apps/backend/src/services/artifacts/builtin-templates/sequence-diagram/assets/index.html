@@ -139,31 +139,45 @@ sequenceDiagram
       }
       try {
         const { default: mermaid } = await import("https://esm.sh/mermaid@11");
-        mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: "strict",
-          theme: "base",
-          themeVariables: {
-            fontFamily: rootStyle.getPropertyValue("--font-sans").trim() || "sans-serif",
-            fontSize: "13px",
-            actorBkg: themeColor("--card"),
-            actorBorder: themeColor("--border"),
-            actorTextColor: themeColor("--foreground"),
-            actorLineColor: themeColor("--border"),
-            signalColor: themeColor("--foreground"),
-            signalTextColor: themeColor("--foreground"),
-            labelBoxBkgColor: themeColor("--muted"),
-            labelTextColor: themeColor("--foreground"),
-            noteBkgColor: themeColor("--card"),
-            noteBorderColor: themeColor("--border"),
-            noteTextColor: themeColor("--muted-foreground"),
-          },
-        });
-        const { svg } = await mermaid.render("deus-seq", source);
-        status.remove();
         const wrap = document.createElement("div");
-        wrap.innerHTML = svg;
-        canvas.appendChild(wrap);
+        let renderSeq = 0;
+        async function renderDiagram() {
+          const seq = ++renderSeq;
+          mermaid.initialize({
+            startOnLoad: false,
+            securityLevel: "strict",
+            theme: "base",
+            themeVariables: {
+              fontFamily: rootStyle.getPropertyValue("--font-sans").trim() || "sans-serif",
+              fontSize: "13px",
+              actorBkg: themeColor("--card"),
+              actorBorder: themeColor("--border"),
+              actorTextColor: themeColor("--foreground"),
+              actorLineColor: themeColor("--border"),
+              signalColor: themeColor("--foreground"),
+              signalTextColor: themeColor("--foreground"),
+              labelBoxBkgColor: themeColor("--muted"),
+              labelTextColor: themeColor("--foreground"),
+              noteBkgColor: themeColor("--card"),
+              noteBorderColor: themeColor("--border"),
+              noteTextColor: themeColor("--muted-foreground"),
+            },
+          });
+          const { svg } = await mermaid.render(`deus-seq-${seq}`, source);
+          if (seq !== renderSeq) return;
+          status.remove();
+          wrap.innerHTML = svg;
+          if (!wrap.isConnected) canvas.appendChild(wrap);
+        }
+        await renderDiagram();
+        new MutationObserver(() => {
+          requestAnimationFrame(() => {
+            void renderDiagram();
+          });
+        }).observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ["data-theme"],
+        });
       } catch (err) {
         status.classList.add("is-error");
         status.textContent = String(err);

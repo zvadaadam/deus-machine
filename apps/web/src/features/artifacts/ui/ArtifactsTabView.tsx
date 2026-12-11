@@ -10,6 +10,7 @@ import {
   useDeleteArtifact,
   useWorkspaceArtifacts,
 } from "../api/artifacts.queries";
+import { ArtifactErrorsButton } from "./ArtifactErrorsButton";
 import { ArtifactFrame } from "./ArtifactFrame";
 import { ArtifactViewerModal } from "./ArtifactViewerModal";
 
@@ -30,16 +31,19 @@ function formatRelative(ms: number): string {
 
 function ArtifactGridCard({
   artifact,
+  workspaceId,
   onOpen,
   onDelete,
 }: {
   artifact: ArtifactSummary;
+  workspaceId: string;
   onOpen: (artifact: ArtifactSummary) => void;
   onDelete: (artifact: ArtifactSummary) => void;
 }) {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [pageErrors, setPageErrors] = useState<string[]>([]);
 
   useEffect(() => {
     const el = cardRef.current;
@@ -80,6 +84,7 @@ function ArtifactGridCard({
             thumbnail
             scaled
             interactive={false}
+            onPageErrors={setPageErrors}
             className="h-full w-full"
           />
         ) : (
@@ -106,7 +111,14 @@ function ArtifactGridCard({
           </div>
         </button>
         <div className="relative z-10 flex shrink-0 items-center gap-1">
-          <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 font-mono text-[10px]">
+          <ArtifactErrorsButton
+            errors={pageErrors}
+            workspaceId={workspaceId}
+            title={artifact.title}
+            directory={artifact.directory}
+            version={artifact.latestVersion}
+          />
+          <span className="bg-muted text-muted-foreground pointer-events-none rounded px-1.5 py-0.5 font-mono text-[10px]">
             v{artifact.latestVersion}
           </span>
           {confirmDelete ? (
@@ -135,7 +147,7 @@ function ArtifactGridCard({
             <Button
               variant="ghost"
               size="icon-xs"
-              className="text-muted-foreground hover:text-destructive opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+              className="text-muted-foreground hover:text-destructive opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
               title="Delete artifact"
               aria-label={`Delete ${artifact.title}`}
               onClick={(e) => {
@@ -202,6 +214,7 @@ export function ArtifactsTabView({ workspaceId }: ArtifactsTabViewProps) {
               <ArtifactGridCard
                 key={artifact.id}
                 artifact={artifact}
+                workspaceId={workspaceId}
                 onOpen={(item) => setActiveArtifact(item)}
                 onDelete={(item) => void handleDelete(item)}
               />

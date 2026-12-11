@@ -32,6 +32,7 @@ const ASPECT_CLASS: Record<ArtifactEmbedAspect, string> = {
 export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEmbedCardProps) {
   const theme = useArtifactTheme();
   const [modalOpen, setModalOpen] = useState(false);
+  const [modalVersion, setModalVersion] = useState<number | undefined>(undefined);
   const [openInCommentMode, setOpenInCommentMode] = useState(false);
   const [pageErrors, setPageErrors] = useState<string[]>([]);
 
@@ -98,6 +99,7 @@ export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEm
           <button
             type="button"
             onClick={() => {
+              setModalVersion(effectiveVersion);
               setOpenInCommentMode(false);
               setModalOpen(true);
             }}
@@ -114,13 +116,21 @@ export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEm
             version={displayVersion}
             className="relative z-10 shrink-0"
           />
-          <span className="bg-muted text-muted-foreground relative z-10 shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px]">
+          <span className="bg-muted text-muted-foreground pointer-events-none relative z-10 shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px]">
             v{displayVersion}
           </span>
           {hasNewerVersion && (
-            <span className="text-primary relative z-10 shrink-0 text-[10px] font-medium">
+            <button
+              type="button"
+              onClick={() => {
+                setModalVersion(detail!.latestVersion);
+                setOpenInCommentMode(false);
+                setModalOpen(true);
+              }}
+              className="text-primary relative z-10 shrink-0 cursor-pointer text-[10px] font-medium outline-none hover:underline focus-visible:underline"
+            >
               v{detail!.latestVersion} available
-            </span>
+            </button>
           )}
 
           <div className="relative z-10 flex shrink-0 items-center gap-0.5">
@@ -131,6 +141,7 @@ export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEm
               title="Add comments"
               aria-label="Add comments"
               onClick={() => {
+                setModalVersion(effectiveVersion);
                 setOpenInCommentMode(true);
                 setModalOpen(true);
               }}
@@ -166,7 +177,7 @@ export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEm
 
       <ArtifactViewerModal
         artifactId={artifactId}
-        initialVersion={effectiveVersion}
+        initialVersion={modalVersion ?? effectiveVersion}
         initialCommentMode={openInCommentMode}
         open={modalOpen}
         onOpenChange={setModalOpen}

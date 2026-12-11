@@ -127,13 +127,25 @@ export function AnnotationDraftPopover({
           <X className="h-3.5 w-3.5" />
         </Button>
       </div>
-      {draft.mark.kind === "element" && draft.mark.selectors.length > 0 && (
-        <div className="bg-muted/60 text-muted-foreground mb-2 max-h-16 space-y-0.5 overflow-y-auto rounded px-2 py-1 font-mono text-[10px]">
-          {draft.mark.selectors.map((sel, idx) => (
-            <div key={idx} className="truncate" title={sel}>
-              {sel}
+      {draft.mark.kind === "element" && (draft.elementText || draft.mark.selectors.length > 0) && (
+        <div className="bg-muted/60 mb-2 space-y-0.5 rounded px-2 py-1.5">
+          {draft.elementText && (
+            <div
+              className="text-foreground/90 truncate text-[11px] font-medium"
+              title={draft.elementText}
+            >
+              {draft.elementText}
             </div>
-          ))}
+          )}
+          {draft.mark.selectors.length > 0 && (
+            <div className="text-muted-foreground/80 max-h-12 space-y-0.5 overflow-y-auto font-mono text-[10px]">
+              {draft.mark.selectors.map((sel, idx) => (
+                <div key={idx} className="truncate" title={sel}>
+                  {sel}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
       <Textarea
@@ -148,6 +160,7 @@ export function AnnotationDraftPopover({
             onSubmit();
           } else if (e.key === "Escape") {
             e.preventDefault();
+            e.stopPropagation();
             onCancel();
           }
         }}
