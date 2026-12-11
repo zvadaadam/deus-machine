@@ -1,13 +1,20 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { _electron } from "playwright";
 
+const require = createRequire(import.meta.url);
 const run = promisify(execFile);
 const shim = fileURLToPath(new URL("./background-shim.cjs", import.meta.url));
 
 export function launchInBackground({ args = [], ...options } = {}) {
   return _electron.launch({ ...options, args: ["--require", shim, ...args] });
+}
+
+export function spawnElectronInBackground(args = [], options = {}) {
+  const electronBinary = require("electron");
+  return spawn(electronBinary, ["--require", shim, ...args], options);
 }
 
 // LaunchServices can read the active PID without activating an app.

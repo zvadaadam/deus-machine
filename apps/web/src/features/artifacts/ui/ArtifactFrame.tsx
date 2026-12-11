@@ -45,9 +45,9 @@ export interface ArtifactFrameProps {
    */
   offlineOnly?: boolean;
   /**
-   * Renders the iframe at 200% × 200% and scales it down to 50% (matching
-   * Conductor's `scale-50` preview cards) so desktop layouts fill cards edge-to-edge
-   * cleanly without ResizeObserver layout jitter.
+   * Renders the iframe at 200% × 200% and scales it down to 50% so desktop
+   * layouts fill preview cards edge-to-edge cleanly without ResizeObserver
+   * layout jitter.
    */
   scaled?: boolean;
   /** Enable pointer/keyboard interaction + DOM annotation inspector bridge. */
@@ -103,13 +103,19 @@ function hashContent(value: string): string {
   return (hash >>> 0).toString(36);
 }
 
-function sanitizePageId(raw: string): string {
-  const cleaned = raw
+function sanitizePageId(pageKey: string, instanceId: string): string {
+  const prefix = pageKey
     .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, "-")
-    .replace(/^-+/, "")
-    .slice(0, 72);
-  return cleaned || "artifact";
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 46)
+    .replace(/-+$/g, "");
+  const suffix = instanceId
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .slice(0, 16);
+  const combined = prefix && suffix ? `${prefix}-${suffix}` : prefix || suffix;
+  return combined.replace(/^-+|-+$/g, "") || "artifact";
 }
 
 function isEditableElement(el: Element | null): boolean {
@@ -154,10 +160,7 @@ export function ArtifactFrame({
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const didAutoFocusRef = useRef(false);
   const instanceId = useId();
-  const pageId = useMemo(
-    () => sanitizePageId(`${pageKey}-${instanceId.replace(/[^a-z0-9]/gi, "")}`),
-    [pageKey, instanceId]
-  );
+  const pageId = useMemo(() => sanitizePageId(pageKey, instanceId), [pageKey, instanceId]);
 
   // Freeze initial theme for interactive documents so light/dark switches update
   // via postMessage without resetting JS state; scriptless thumbnails rebuild instead.
