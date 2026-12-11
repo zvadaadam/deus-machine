@@ -17,6 +17,7 @@ import { uuidv7 } from "@shared/lib/uuid";
 import { readPermissionMode, readThinkingLevel } from "@shared/protocol";
 import { readCloudTurnSelection, type CloudTurnSelection } from "@shared/cloud-models";
 import { canPlan, HARNESSES } from "@shared/harnesses";
+import { hasPastedTextTag } from "@shared/pasted-text";
 import { ACTIVE_TURN_STATUSES } from "@shared/enums";
 import { chatHasStarted } from "@shared/session";
 import { requireRevision } from "../gateways/connections";
@@ -53,6 +54,7 @@ import {
 } from "./chat-turn";
 import * as agentService from "./service";
 import { toEngineInput, withoutImageParts } from "./run-config";
+import { dryRunMaterializeAgentInput, materializeLocalChatPastedTexts } from "../pasted-text";
 import {
   startCloudTurn,
   cancelCloudTurn,
@@ -110,12 +112,11 @@ export function requireSameHarness(current: string, requested: string): void {
     );
 }
 
-/** Compare the content the echo kept, independent of the ids assigned to its parts. */
-function matchesEcho(messageId: string, input: AgentInput, kind: "turn" | "steer") {
-  const stored = getDatabase()
-    .prepare<[string], { data: string }>("SELECT data FROM parts WHERE message_id = ? ORDER BY seq")
-    .all(messageId)
-    .map(({ data }) => JSON.parse(data) as Record<string, unknown>);
+function matchesStoredParts(
+  stored: Record<string, unknown>[],
+  input: AgentInput,
+  kind: "turn" | "steer"
+) {
   const received = stored.some((part) => part.type === "image") ? input : withoutImageParts(input);
   if (typeof received === "string") {
     if (stored.some((part) => part.type !== "text")) return false;
@@ -136,6 +137,17 @@ function matchesEcho(messageId: string, input: AgentInput, kind: "turn" | "steer
       );
     })
   );
+}
+
+/** Compare the content the echo kept, independent of the ids assigned to its parts. */
+function matchesEcho(messageId: string, input: AgentInput, kind: "turn" | "steer") {
+  const stored = getDatabase()
+    .prepare<[string], { data: string }>("SELECT data FROM parts WHERE message_id = ? ORDER BY seq")
+    .all(messageId)
+    .map(({ data }) => JSON.parse(data) as Record<string, unknown>);
+  if (matchesStoredParts(stored, input, kind)) return true;
+  const materialized = dryRunMaterializeAgentInput(input);
+  return materialized !== input && matchesStoredParts(stored, materialized, kind);
 }
 
 /** A durable read receipt belongs to one turn and sender. A live turn knows the input it took. */
@@ -441,7 +453,11 @@ async function sendMessageOnce(
     try {
       if (!agentService.isConnected()) throw new AgentServerDisconnectedError();
       if (!cwd) throw new ConflictError("Session has no resolvable workspace");
-      const ack = await agentService.startTurn(sessionId, turnId, agentHarness, content, {
+      const deliveredContent = hasPastedTextTag(content)
+        ? await materializeLocalChatPastedTexts(content, cwd)
+        : content;
+      setup.controller.signal.throwIfAborted();
+      const ack = await agentService.startTurn(sessionId, turnId, agentHarness, deliveredContent, {
         cwd,
         signal: setup.controller.signal,
         model,

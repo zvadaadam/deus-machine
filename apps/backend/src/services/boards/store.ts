@@ -10,6 +10,7 @@ import {
   type BoardThread,
   type BoardReaction,
 } from "@shared/boards";
+import { isPastedTextKind } from "@shared/pasted-text";
 import { invalidate } from "../query-engine";
 import { uuidv7 } from "@shared/lib/uuid";
 import { getDatabase } from "../../lib/database";
@@ -205,13 +206,34 @@ function withAttachments<T extends BoardPost>(posts: T[]) {
   if (!posts.length) return posts;
   const byId = new Map(posts.map((post) => [post.id, post]));
   const rows = getDatabase()
-    .prepare<[string], BoardAttachment & { post_id: string }>(
-      `SELECT post_id, id, name, mime_type AS mimeType FROM board_attachments
-     WHERE post_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`
+    .prepare<
+      [string],
+      {
+        post_id: string;
+        id: string;
+        name: string;
+        mimeType: string;
+        sizeBytes: number | null;
+        lineCount: number | null;
+        textKind: string | null;
+      }
+    >(
+      `SELECT post_id, id, name, mime_type AS mimeType, size_bytes AS sizeBytes, line_count AS lineCount, text_kind AS textKind
+       FROM board_attachments
+       WHERE post_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`
     )
     .all(JSON.stringify([...byId.keys()]));
-  for (const { post_id, ...attachment } of rows)
+  for (const { post_id, id, name, mimeType, sizeBytes, lineCount, textKind } of rows) {
+    const attachment: BoardAttachment = {
+      id,
+      name,
+      mimeType,
+      ...(sizeBytes !== null && { sizeBytes }),
+      ...(lineCount !== null && { lineCount }),
+      ...(isPastedTextKind(textKind) && { textKind }),
+    };
     (byId.get(post_id)!.attachments ??= []).push(attachment);
+  }
   return posts;
 }
 
@@ -303,8 +325,17 @@ export function savePost(
     );
     for (const file of files)
       db.prepare(
-        "INSERT INTO board_attachments (id,post_id,name,mime_type,digest) VALUES (?,?,?,?,?)"
-      ).run(file.id, postId, file.name, file.mimeType, file.digest);
+        "INSERT INTO board_attachments (id,post_id,name,mime_type,digest,size_bytes,line_count,text_kind) VALUES (?,?,?,?,?,?,?,?)"
+      ).run(
+        file.id,
+        postId,
+        file.name,
+        file.mimeType,
+        file.digest,
+        file.sizeBytes ?? null,
+        file.lineCount ?? null,
+        file.textKind ?? null
+      );
     if (thread)
       db.prepare(
         `UPDATE board_messages SET reply_count = reply_count + 1, last_seq = ?

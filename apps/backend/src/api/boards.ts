@@ -1,7 +1,7 @@
 import * as api from "@shared/api/boards";
 import { readBoardAttachmentText } from "../services/boards/attachments";
 import {
-  postBoardImages,
+  postBoardAttachments,
   postBoardMessage,
   retryBoardMessage,
   withReceipts,
@@ -20,9 +20,9 @@ export default [
     const [root, ...replies] = withReceipts([page.root, ...page.replies]);
     return { root: root!, replies, hasEarlier: page.hasEarlier };
   }),
-  handle(api.postBoardMessage, ({ boardId, postId, images, ...post }) =>
-    images?.length
-      ? postBoardImages(boardId, postId, post, images)
+  handle(api.postBoardMessage, ({ boardId, postId, images, texts, ...post }) =>
+    images?.length || texts?.length
+      ? postBoardAttachments(boardId, postId, post, { images, texts })
       : postBoardMessage(boardId, postId, post)
   ),
   handle(api.setBoardReaction, ({ boardId, seq, emoji, active }) =>
