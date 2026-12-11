@@ -9,27 +9,6 @@ const { load } = require("js-yaml") as { load: (text: string) => unknown };
 
 describe("release workflow", () => {
   const workflow = readFileSync(path.join(process.cwd(), ".github/workflows/release.yml"), "utf8");
-
-  it("passes macOS simulator helper paths before lipo -verify_arch flags", () => {
-    const lipoVerifyLines = workflow
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line.startsWith("lipo ") && line.includes("-verify_arch"));
-
-    expect(lipoVerifyLines).toContain(
-      'lipo "$resources_dir/simulator/simbridge" -verify_arch arm64 x86_64'
-    );
-    expect(lipoVerifyLines).toContain(
-      'lipo "$resources_dir/simulator/siminspector.dylib" -verify_arch arm64 x86_64'
-    );
-    expect(lipoVerifyLines).not.toContain(
-      'lipo -verify_arch arm64 x86_64 "$resources_dir/simulator/simbridge"'
-    );
-    expect(lipoVerifyLines).not.toContain(
-      'lipo -verify_arch arm64 x86_64 "$resources_dir/simulator/siminspector.dylib"'
-    );
-  });
-
   const parsed = load(workflow) as {
     jobs: Record<string, { steps: Array<{ name?: string; run?: string }> }>;
   };
@@ -69,6 +48,37 @@ describe("release workflow", () => {
     });
     return { ...result, output: readFileSync(output, "utf8") };
   }
+
+  it("deploys the published release tag to the web", () => {
+    expect(parsed.jobs["deploy-web"]).toMatchObject({
+      needs: expect.arrayContaining(["publish-release", "validate-and-bump"]),
+      if: "${{ !inputs.dry_run }}",
+      uses: "./.github/workflows/deploy.yml",
+      with: { service: "web", ref: "${{ needs.validate-and-bump.outputs.tag }}" },
+    });
+    const deploy = load(readFileSync(".github/workflows/deploy.yml", "utf8")) as {
+      on: { push: { paths: string[] } };
+      jobs: {
+        "deploy-web": {
+          if: string;
+          steps: Array<{ uses?: string; run?: string; with?: { ref: string } }>;
+        };
+      };
+    };
+    const web = deploy.jobs["deploy-web"];
+    expect(web.if).toBe("inputs.service == 'web'");
+    expect(web.steps.find((step) => step.uses?.startsWith("actions/checkout@"))?.with?.ref).toBe(
+      "refs/tags/${{ inputs.ref }}"
+    );
+    expect(web.steps.find((step) => step.run === "bun run build:web")).toMatchObject({
+      env: { VITE_CLOUD_DIRECT: "1" },
+    });
+    expect(deploy.on.push.paths.toSorted()).toEqual([
+      "apps/cloud-relay/**",
+      "apps/landing/**",
+      "shared/types/relay.ts",
+    ]);
+  });
 
   it("releases the pushed tag without incrementing it", () => {
     const result = resolve({ tag: "v0.3.10" });

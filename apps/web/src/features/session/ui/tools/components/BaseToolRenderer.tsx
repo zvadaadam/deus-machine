@@ -13,12 +13,15 @@
  * - Backward compatible with existing tool renderers
  */
 
-import { useCallback, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Collapse } from "@/components/ui/collapse";
+import { useTranscriptFold } from "@/features/session/lib/openChat";
+import type { KeyboardEvent, ReactNode } from "react";
 import { ChevronRight, X } from "lucide-react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence } from "framer-motion";
 import { cn } from "@/shared/lib/utils";
 import type { ToolUseBlock, ToolResultBlock } from "../types";
 import { ToolError } from "./ToolError";
+import { ToolInput, ToolInputSummary } from "./ToolInput";
 
 export interface BaseToolRendererProps {
   // Identity
@@ -36,40 +39,51 @@ export interface BaseToolRendererProps {
   // Content rendering (choose one)
   children?: ReactNode; // NEW API: Single children slot
   renderContent?: (props: { toolUse: ToolUseBlock; toolResult?: ToolResultBlock }) => ReactNode; // OLD API
-  renderSummary?: () => ReactNode; // Persistent context shown in header
+  renderSummary?: (state: { expanded: boolean }) => ReactNode; // Persistent context shown in header
+  renderTrailing?: () => ReactNode; // Optional right-aligned header action (does not toggle expand)
 }
-
-const expandTransition = { duration: 0.15, ease: [0.165, 0.84, 0.44, 1] as const };
 
 export function BaseToolRenderer({
   toolName,
   icon,
   toolUse,
   toolResult,
-  defaultExpanded = false, // Collapsed by default (explicit is better than implicit)
+  defaultExpanded,
   isLoading = false,
   showContentOnError = false,
   children,
   renderContent,
   renderSummary,
+  renderTrailing,
 }: BaseToolRendererProps) {
   const isError = toolResult?.is_error;
+  const missingResult = !toolResult && !isLoading;
 
-  // Errors never auto-expand — agents self-correct and errors are transient.
-  // The X icon swap on the collapsed row is the error signal; users expand when they want details.
-  const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
-  const isExpanded = manualExpanded !== null ? manualExpanded : defaultExpanded;
-  const toggleExpanded = useCallback(() => {
-    setManualExpanded(!isExpanded);
-  }, [isExpanded]);
+  const [isExpanded, toggleExpanded] = useTranscriptFold("tool", toolUse.id, defaultExpanded);
 
-  const handleKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
-      event.preventDefault();
-      toggleExpanded();
-    },
-    [toggleExpanded]
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    toggleExpanded();
+  }
+
+  function details() {
+    if (missingResult) {
+      return (
+        <div className="space-y-3 px-2 pb-2">
+          <ToolInput input={toolUse.input} />
+          <div className="text-muted-foreground text-xs italic">No result recorded</div>
+        </div>
+      );
+    }
+    if (toolResult?.is_error && !showContentOnError)
+      return <ToolError content={toolResult.content} />;
+    return children ?? renderContent?.({ toolUse, toolResult });
+  }
+  const summary = missingResult ? (
+    <ToolInputSummary input={toolUse.input} />
+  ) : (
+    renderSummary?.({ expanded: isExpanded })
   );
 
   return (
@@ -84,7 +98,7 @@ export function BaseToolRenderer({
         className={cn(
           "group flex items-center gap-2 px-2 py-1.5 text-sm",
           "w-full cursor-pointer text-left",
-          "transition-opacity duration-150 ease-out",
+          "transition-opacity",
           "opacity-80 hover:opacity-100",
           "focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none"
         )}
@@ -98,7 +112,7 @@ export function BaseToolRenderer({
             {/* Tool icon or error X — default state (hides on hover or when expanded) */}
             <div
               className={cn(
-                "absolute top-0 left-0 transition-opacity duration-150 ease-out",
+                "absolute top-0 left-0 transition-opacity",
                 isExpanded ? "opacity-0" : "opacity-100 group-hover:opacity-0"
               )}
             >
@@ -112,7 +126,7 @@ export function BaseToolRenderer({
             {/* Chevron - shows on hover or when expanded */}
             <ChevronRight
               className={cn(
-                "text-muted-foreground/50 absolute top-0 left-0 h-3.5 w-3.5 transition-[transform,opacity] duration-150 ease-out",
+                "text-muted-foreground/50 absolute top-0 left-0 h-3.5 w-3.5 transition-[rotate,opacity]",
                 isExpanded && "rotate-90",
                 isExpanded ? "opacity-100" : "opacity-0 group-hover:opacity-100"
               )}
@@ -133,31 +147,22 @@ export function BaseToolRenderer({
           {/* Header context — stays visible when expanded so users keep orientation.
               Wrapped in a truncating span so the row never wraps: rightmost content
               (e.g. command preview) truncates first, then description. */}
-          {renderSummary && <span className="min-w-0 flex-1 truncate">{renderSummary()}</span>}
+          {summary && <span className="min-w-0 flex-1 truncate">{summary}</span>}
         </div>
+        {renderTrailing && (
+          <div
+            className="flex shrink-0 items-center"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            {renderTrailing()}
+          </div>
+        )}
       </div>
 
       {/* Expanded content — AnimatePresence for smooth height + opacity transition. */}
       <AnimatePresence initial={false}>
-        {isExpanded && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={expandTransition}
-            style={{ overflow: "hidden" }}
-            className="mt-0.5 w-full min-w-0"
-          >
-            {isError && toolResult && !showContentOnError ? (
-              <ToolError content={toolResult.content} />
-            ) : (
-              <>
-                {children}
-                {!children && renderContent && renderContent({ toolUse, toolResult })}
-              </>
-            )}
-          </motion.div>
-        )}
+        {isExpanded && <Collapse className="mt-0.5 w-full min-w-0">{details()}</Collapse>}
       </AnimatePresence>
     </div>
   );

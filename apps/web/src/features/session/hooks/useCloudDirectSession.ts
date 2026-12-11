@@ -1,16 +1,16 @@
 /**
  * useCloudDirectSession — render a cloud session by connecting DIRECTLY to agnt.
  *
- * Path B, slice 2. The Mac-backed path folds the `q:` `agent:event` stream
+ * Path B, slice 2. The Mac-backed path folds the host's `sessionEvents` stream
  * (`useAgentEvents`); this is its twin for "Mac closed": it opens the agnt
  * session socket in the browser and drives the SAME fold into the SAME cache key
  * (`queryKeys.sessions.messages(sessionId)`), so `SessionPanel`/`useMessages`
- * render it with no UI change. The `q:` singleton is untouched — this is a
- * parallel lane.
+ * render it with no UI change. The direct transport shares its runtime
+ * cache ownership with the q: lane.
  *
  * A cloud session is rendered by EITHER lane, never both: use this hook instead
  * of `useAgentEvents` when the session is served direct. So it keeps its own
- * `folds`/`cursor` module state, isolated from the Mac lane's.
+ * folds per cache, isolated from the Mac lane's.
  *
  * The token is provided by the caller (`useCloudDirect`, minted at the backend
  * seam or via the dashboard exchange — `exchangeSessionToken.ts`). Where the
@@ -28,8 +28,8 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import { SessionErrorEventSchema } from "@deus-hq/api";
+import { isGenericTurnFailure, readSendRefusal } from "@shared/lib/send-refusal";
 import {
-  createStreamCursor,
   flushDeltas,
   patchSessionDetail,
   pruneFolds,
@@ -39,25 +39,26 @@ import {
   patchWorkspaceSessionStatus,
 } from "../lib/agentEventFold";
 import { connectCloudSessionSocket } from "../cloud/cloudSessionSocket";
-import { hasParkedDirectQuestion, setDirectQuestionParked } from "../cloud/directQuestionState";
+import { setDirectQuestionParked } from "../cloud/directQuestionState";
 import { makeCloudFrameHandler } from "../cloud/cloudFrameHandler";
-import { dropOptimisticMessage } from "../lib/optimisticMessage";
-import { match } from "ts-pattern";
+import { returnRefusedMessage } from "../lib/returnToComposer";
 import type { ToolRequestEventData } from "@shared/types/query-protocol";
 import {
   registerDirectSession,
   getDirectSession,
   buildMessageSendFrame,
   buildCancelFrame,
-  buildMcpAnswerFrame,
+  buildElicitationResponseFrame,
   buildPermissionResponseFrame,
-  askUserQuestionPermissionResult,
-  toolRequestFromMcpQuestion,
+  toolRequestFromElicitation,
 } from "../cloud/directSessionRegistry";
-import { questionsFromAskUserQuestionInput } from "@shared/ask-user-question";
-import { emitLocalEvent, setToolResponseInterceptor } from "@/platform/ws";
+import { getRuntimeClient, setToolResponseInterceptor } from "@/platform/ws";
+import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
+import { runtimeForQueryClient } from "@/platform/ws/runtime-client";
+import { api } from "@shared/api";
+import type { AnyStream, EventOf, ScopeOf } from "@shared/api/stream";
 import {
-  TOOL_CANCEL_EVENT,
+  CloudSimulatorEventSchema,
   CloudSimulatorStatusSchema,
   type CloudSimulatorEventKind,
   type CloudSimulatorPlatform,
@@ -70,36 +71,31 @@ import {
   selectPrimaryCloudSimulator,
 } from "@shared/cloud-simulator";
 import type { QueryClient } from "@tanstack/react-query";
+import type { ElicitationQuestion } from "@shared/protocol-types";
+import { unansweredRequests } from "@shared/agent-asks";
 
 // ---- Question round-trip ----------------------------------------------------
-// The agent's questions reach the browser as frames on the direct socket: the
-// sidecar's MCP question tool as `mcp.question`, Claude Code's built-in
-// AskUserQuestion as a `permission.request` (its answers ride back in
-// `updatedInput`). The Mac lane relays these to the renderer as a `tool:request`
-// q:event and answers over its own socket; here the renderer IS the client, so
-// each frame is handed to the same handlers locally and the answer goes back on
-// whichever socket serves the session WHEN the user answers — a remount, a
-// reconnect or a brief outage must not lose the correlation. One registry per
-// renderer, keyed by the LOCAL request id the overlay sees; `sendToolResponse`
-// consults it before the (dark) q: lane.
-type PendingQuestionKind =
-  | { kind: "mcp" }
-  | {
-      kind: "permission";
-      /** Echoed back with the answers folded in (the tool's own contract). */
-      input: unknown;
-    };
+// The agent's questions (Claude's AskUserQuestion, Codex's request_user_input)
+// reach the browser as `elicitation.requested` events on the direct socket. The
+// Mac lane relays these to the renderer as a request on `toolRequests` and answers
+// over its own socket; here the renderer IS the client, so each frame is handed
+// to the same handlers locally and the answer goes back on whichever socket
+// serves the session WHEN the user answers — a remount, a reconnect or a brief
+// outage must not lose the correlation. One registry per renderer, keyed by the
+// LOCAL request id the overlay sees; `sendToolResponse` consults it before the
+// (dark) q: lane.
 interface PendingDirectQuestion {
-  /** The id agnt correlates on (questionId / permission requestId). */
+  /** The id agnt correlates on (the elicitation's `requestId`). */
   wireRequestId: string;
+  /** The engine's questions, which turn the card's answers into the outcome. */
+  questions: ElicitationQuestion[];
   sessionId: string;
   providerSessionId: string;
   queryClient: QueryClient;
-  ask: PendingQuestionKind;
-  /** The turn that was live when the question arrived (the wire carries no
-   *  turn id; the fold's active turn is the binding). A reconnect snapshot
-   *  re-presents the question only for THAT turn — undefined (no admitted
-   *  turn in the fold yet) falls back to "any live turn". */
+  /** The turn that asked (the event's `turnId`, else the fold's active turn).
+   *  A reconnect snapshot re-presents the question only for THAT turn —
+   *  undefined (no admitted turn in the fold yet) falls back to "any live
+   *  turn". */
   turnId?: string;
   /** What the overlay was shown — re-emitted verbatim after a remount. */
   request: Omit<ToolRequestEventData, "requestId">;
@@ -112,15 +108,17 @@ let localRequestCounter = 0;
 function presentDirectQuestion(pending: PendingDirectQuestion): void {
   const localId = `${pending.wireRequestId}#${++localRequestCounter}`;
   pendingDirectQuestions.set(localId, pending);
-  emitLocalEvent("tool:request", { ...pending.request, requestId: localId });
+  publishFor(
+    pending.queryClient,
+    api.toolRequests,
+    { sessionId: pending.sessionId },
+    { type: "request", request: { ...pending.request, requestId: localId } }
+  );
 }
 
 function parkDirectQuestion(pending: PendingDirectQuestion): void {
-  setDirectQuestionParked(pending.sessionId, true);
+  setDirectQuestionParked(pending.sessionId, true, pending.queryClient);
   patchSessionDetail(pending.queryClient, pending.sessionId, { status: "needs_response" });
-  // The sidebar/home rows read the workspace projection, not the session
-  // detail — and discovery would keep saying "running" (see directQuestionState).
-  patchWorkspaceSessionStatus(pending.queryClient, pending.sessionId, "needs_response");
   presentDirectQuestion(pending);
 }
 
@@ -132,22 +130,28 @@ function settleDirectQuestionState(
   qc: QueryClient,
   liveOverride?: boolean
 ): void {
-  const stillParked = [...pendingDirectQuestions.values()].some((p) => p.sessionId === sessionId);
-  setDirectQuestionParked(sessionId, stillParked);
+  const stillParked = [...pendingDirectQuestions.values()].some(
+    (p) => p.sessionId === sessionId && p.queryClient === qc
+  );
+  setDirectQuestionParked(sessionId, stillParked, qc);
   if (stillParked) return;
   // Only a still-live turn goes back to "working": a stale overlay answered
   // after the turn ended (or was stopped) must not revive a finished session.
   const live =
     liveOverride ??
-    folds.get(sessionId)?.state.turns.some((turn) => turn.status === "active") ??
+    foldsFor(qc)
+      .get(sessionId)
+      ?.state.turns.some((turn) => turn.status === "active") ??
     false;
-  patchWorkspaceSessionStatus(qc, sessionId, live ? "working" : "idle");
   if (live) patchSessionDetail(qc, sessionId, { status: "working" });
+  else if (isCloudDirectWebMode()) patchWorkspaceSessionStatus(qc, sessionId, "idle");
 }
 
 /** The fold's active turn — what a freshly arrived question belongs to. */
-function activeTurnId(sessionId: string): string | undefined {
-  return folds.get(sessionId)?.state.turns.find((turn) => turn.status === "active")?.turnId;
+function activeTurnId(sessionId: string, qc: QueryClient): string | undefined {
+  return foldsFor(qc)
+    .get(sessionId)
+    ?.state.turns.find((turn) => turn.status === "active")?.turnId;
 }
 
 /** Retract a presented question: the registry forgets it AND the overlay
@@ -161,15 +165,22 @@ function retractDirectQuestion(
   live: boolean
 ): void {
   pendingDirectQuestions.delete(localId);
-  emitLocalEvent(TOOL_CANCEL_EVENT, { sessionId: pending.sessionId, requestId: localId });
+  const { sessionId } = pending;
+  publishFor(
+    pending.queryClient,
+    api.toolRequests,
+    { sessionId },
+    { type: "cancel", sessionId, requestId: localId }
+  );
   settleDirectQuestionState(pending.sessionId, pending.queryClient, live);
 }
 
 /** Drop every parked question of a session (its turn ended — a late answer
  *  must not revive it) without answering. */
-function dropDirectQuestions(sessionId: string): void {
+function dropDirectQuestions(sessionId: string, qc: QueryClient): void {
   for (const [id, pending] of [...pendingDirectQuestions]) {
-    if (pending.sessionId === sessionId) retractDirectQuestion(id, pending, false);
+    if (pending.sessionId === sessionId && pending.queryClient === qc)
+      retractDirectQuestion(id, pending, false);
   }
 }
 
@@ -177,34 +188,18 @@ setToolResponseInterceptor((requestId, result, error) => {
   const pending = pendingDirectQuestions.get(requestId);
   if (!pending) return false;
   pendingDirectQuestions.delete(requestId);
-  const answers =
-    error === undefined && result && typeof result === "object"
-      ? (result as { answers?: unknown }).answers
-      : undefined;
-  const frame = match(pending.ask)
-    .with({ kind: "permission" }, ({ input }) =>
-      // Built-in AskUserQuestion: the answers fold into the tool's input; a
-      // dismissal (empty, or the overlay's sentinel) is an honest deny.
-      buildPermissionResponseFrame(
-        pending.wireRequestId,
-        pending.providerSessionId,
-        askUserQuestionPermissionResult(input, answers)
-      )
-    )
-    .with({ kind: "mcp" }, () =>
-      // An error response still UNBLOCKS the agent (schema-valid cancellation).
-      buildMcpAnswerFrame(
-        pending.wireRequestId,
-        pending.providerSessionId,
-        error === undefined ? result : undefined
-      )
-    )
-    .exhaustive();
+  // An error response still UNBLOCKS the agent (schema-valid cancellation).
+  const frame = buildElicitationResponseFrame(
+    pending.wireRequestId,
+    pending.providerSessionId,
+    pending.questions,
+    error === undefined ? result : undefined
+  );
   // Whichever socket serves the session NOW — the one the question arrived on
   // may be gone. If none is open, keep the answer's question parked and put
   // the overlay back so the user can answer once the lane is up again.
   try {
-    const channel = getDirectSession(pending.sessionId);
+    const channel = getDirectSession(pending.sessionId, pending.queryClient);
     if (!channel) throw new Error("no direct channel");
     channel.sendRaw(frame);
   } catch {
@@ -219,11 +214,8 @@ setToolResponseInterceptor((requestId, result, error) => {
 const REFETCH_DEBOUNCE_MS = 250;
 
 // ---- Device frames ----------------------------------------------------------
-// The platform's simulator.* frames have no fold surface; the Simulator tab
-// reads them from the `cloud:simulator` store, which the Mac lane feeds through
-// the driver's q:event broadcast. Re-emit them locally so the SAME store serves
-// this lane. Web-direct rows are keyed by the session (the adapter's workspace
-// IS the session), hence workspaceId = sessionId.
+// Publish the platform’s device events on the same stream as the Mac backend.
+// A web-direct workspace is keyed by its session id.
 const SIMULATOR_FRAME_KINDS = new Map<string, CloudSimulatorEventKind>([
   ["simulator.status", "status"],
   ["simulator.screenshot", "screenshot"],
@@ -231,23 +223,54 @@ const SIMULATOR_FRAME_KINDS = new Map<string, CloudSimulatorEventKind>([
 ]);
 
 function emitSimulatorEvent(
+  qc: QueryClient,
   sessionId: string,
   kind: CloudSimulatorEventKind,
   frame: Record<string, unknown>
 ): void {
   const { type: _type, ...data } = frame;
-  emitLocalEvent("cloud:simulator", { workspaceId: sessionId, sessionId, kind, data });
+  // The platform's frame, unchecked until here: a malformed one is dropped.
+  const event = CloudSimulatorEventSchema.safeParse({
+    workspaceId: sessionId,
+    sessionId,
+    kind,
+    data,
+  });
+  if (event.success) {
+    publishFor(qc, api.cloudSimulatorEvents, { workspaceId: sessionId }, event.data);
+  }
 }
 
 /**
  * The direct-agnt lane's own fold set — module state, separate from the Mac
- * lane's in `useAgentEvents`, because the stream outlives the panel. Unlike the
- * Mac lane it keeps no cursor: agnt frames carry no seq, so `makeCloudFrameHandler`
- * folds straight through (see its header); the throwaway `cursor` below only
- * satisfies the shared `AgentStreamContext` type, which the Mac lane needs.
+ * lane's in `useAgentEvents`, because the stream outlives the panel.
  */
-const folds = new Map<string, SessionFold>();
-const cursor = createStreamCursor();
+const projections = new WeakMap<QueryClient, Map<string, SessionFold>>();
+function foldsFor(qc: QueryClient): Map<string, SessionFold> {
+  let folds = projections.get(qc);
+  if (!folds) {
+    projections.set(qc, (folds = new Map()));
+    const owned = folds;
+    runtimeForQueryClient(qc)?.onDispose(() => {
+      owned.clear();
+      for (const [id, pending] of pendingDirectQuestions) {
+        if (pending.queryClient !== qc) continue;
+        pendingDirectQuestions.delete(id);
+        setDirectQuestionParked(pending.sessionId, false, qc);
+      }
+    });
+  }
+  return folds;
+}
+/** Deliver an event this lane produced to whoever follows that stream on the cache's runtime. */
+function publishFor<S extends AnyStream>(
+  qc: QueryClient,
+  stream: S,
+  scope: ScopeOf<S>,
+  event: EventOf<S>
+): void {
+  (runtimeForQueryClient(qc) ?? getRuntimeClient()).publish(stream, scope, event);
+}
 
 export interface CloudDirectSessionParams {
   /** deus session id — the fold/cache key everywhere the UI reads. */
@@ -267,14 +290,14 @@ export type CloudDirectStatus = "idle" | "connecting" | "open" | "down" | "error
 export interface CloudDirectSessionState {
   status: CloudDirectStatus;
   error: string | null;
+  /** The error's category, when it has one (a refused send: `readSendRefusal`). */
+  errorCategory: string | null;
 }
 
 export function useCloudDirectSession(
   params: CloudDirectSessionParams | null
 ): CloudDirectSessionState {
   const queryClient = useQueryClient();
-  const [status, setStatus] = useState<CloudDirectStatus>("idle");
-  const [error, setError] = useState<string | null>(null);
   // Bumped when a terminally-down socket is asked to deliver something: the
   // effect below re-runs and opens a fresh socket (reconnect on demand, not
   // on a timer — a dead network would otherwise loop through retry cycles).
@@ -286,15 +309,39 @@ export function useCloudDirectSession(
   const token = params?.token ?? null;
   const tokenUpdatedAt = params?.tokenUpdatedAt;
 
+  const renderRuntime = runtimeForQueryClient(queryClient);
+  const runtimeClosed =
+    renderRuntime?.getState() === "disposed" || renderRuntime?.getState() === "revoked";
+  const connectionKey =
+    !runtimeClosed && sessionId && providerSessionId && baseUrl && token
+      ? `${sessionId}\0${providerSessionId}\0${baseUrl}\0${token}\0${tokenUpdatedAt ?? ""}\0${reconnectNonce}`
+      : null;
+
+  const [status, setStatus] = useState<CloudDirectStatus>(connectionKey ? "connecting" : "idle");
+  const [failure, setFailure] = useState<{ message: string; category: string | null } | null>(null);
+  const [prevConnectionKey, setPrevConnectionKey] = useState<string | null>(connectionKey);
+  if (prevConnectionKey !== connectionKey) {
+    setPrevConnectionKey(connectionKey);
+    setStatus(connectionKey ? "connecting" : "idle");
+    setFailure(null);
+  }
+
   useEffect(() => {
     if (!sessionId || !providerSessionId || !baseUrl || !token) {
-      setStatus("idle");
       return;
     }
 
+    const runtime = runtimeForQueryClient(queryClient);
+    if (runtime?.getState() === "disposed" || runtime?.getState() === "revoked") {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- avoid remaining stuck in "connecting" if the runtime closed between render and effect
+      setStatus("idle");
+      return;
+    }
+    const folds = foldsFor(queryClient);
+    let closed = false;
     pruneFolds(queryClient, folds);
-    setStatus("connecting");
-    setError(null);
+    const setError = (message: string | null, category: string | null = null) =>
+      setFailure(message === null ? null : { message, category });
 
     let frame: number | null = null;
     const refetchTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -303,7 +350,6 @@ export function useCloudDirectSession(
       queryClient,
       activeSessionId: sessionId,
       folds,
-      cursor,
       scheduleFlush: () => {
         if (frame !== null) return;
         frame = requestAnimationFrame(() => {
@@ -339,7 +385,7 @@ export function useCloudDirectSession(
     const emitPrimarySimulator = (before: CloudSimulatorStatus | null = null) => {
       const primary = primarySimulatorStatus();
       if (before && primary && sameCloudSimulatorStatus(before, primary)) return;
-      emitSimulatorEvent(sessionId, primary ? "status" : "gone", primary ?? {});
+      emitSimulatorEvent(queryClient, sessionId, primary ? "status" : "gone", primary ?? {});
     };
     const applySimulatorStatus = (frame: Record<string, unknown>, hydrate = false) => {
       const parsed = CloudSimulatorStatusSchema.safeParse(frame);
@@ -349,7 +395,7 @@ export function useCloudDirectSession(
       }
       if (parsed.data.platform === undefined) {
         // A command failure has no device slot; still surface its message.
-        emitSimulatorEvent(sessionId, "status", parsed.data);
+        emitSimulatorEvent(queryClient, sessionId, "status", parsed.data);
         return;
       }
       // Snapshots rehydrate the store even when unchanged. A live update on
@@ -371,75 +417,65 @@ export function useCloudDirectSession(
     const pendingTurnActive = () =>
       pendingTurn !== null && Date.now() - pendingTurn.at < PENDING_TURN_STALE_MS;
 
-    const onFrame = (frame: Record<string, unknown>) => {
-      // The agent asked the user something: park it for the overlay (the same
-      // `tool:request` the Mac lane delivers) and mark the row as waiting so
-      // the sidebar shows attention, not a spinner. Answered via the
-      // interceptor above; the sidecar's own timeout is the fallback.
-      if (frame.type === "mcp.question") {
-        const request = toolRequestFromMcpQuestion(frame, sessionId);
-        if (request) {
-          const { requestId: wireRequestId, ...rest } = request;
-          parkDirectQuestion({
-            wireRequestId,
-            sessionId,
-            providerSessionId,
-            queryClient,
-            turnId: activeTurnId(sessionId),
-            ask: { kind: "mcp" },
-            request: rest,
-          });
-        }
-        return;
-      }
-      // The permission bridge: the sidecar forwards EVERY SDK approval request.
-      // Claude Code's built-in AskUserQuestion is one of them — its questions
-      // ride `input`, its answers ride back in `updatedInput` — and it is the
-      // question tool the model actually reaches for. Everything else is
-      // allowed on the spot (the sandbox is the isolation boundary; parity
-      // with the Mac driver), or the agent would park on the sidecar's timeout.
-      if (frame.type === "permission.request") {
-        const data = (frame.data ?? {}) as {
-          requestId?: unknown;
-          toolName?: unknown;
-          input?: unknown;
-        };
-        if (typeof data.requestId !== "string" || !data.requestId) return;
-        const questions =
-          data.toolName === "AskUserQuestion" ? questionsFromAskUserQuestionInput(data.input) : [];
-        if (questions.length === 0) {
-          socket.send(
-            buildPermissionResponseFrame(data.requestId, providerSessionId, { behavior: "allow" })
-          );
-          return;
-        }
+    // The agent asked the user something: park it for the overlay (the same
+    // request the Mac lane delivers on `toolRequests`) and mark the row as waiting so
+    // the sidebar shows attention, not a spinner. Answered via the
+    // interceptor above; the sidecar's own timeout is the fallback.
+    const askUser = (event: Record<string, unknown>) => {
+      const asked = toolRequestFromElicitation(event, sessionId);
+      if (asked) {
+        const { requestId: wireRequestId, ...rest } = asked.request;
         parkDirectQuestion({
-          wireRequestId: data.requestId,
+          wireRequestId,
+          questions: asked.questions,
           sessionId,
           providerSessionId,
           queryClient,
-          turnId: activeTurnId(sessionId),
-          ask: { kind: "permission", input: data.input },
-          request: {
-            sessionId,
-            method: "askUserQuestion",
-            params: { sessionId, questions },
-            timeoutMs: 24 * 60 * 60 * 1000,
-          },
+          turnId:
+            typeof event.turnId === "string" ? event.turnId : activeTurnId(sessionId, queryClient),
+          request: rest,
         });
+      } else if (typeof event.requestId === "string" && event.requestId) {
+        // Deus has no card for this kind of request (a form, a URL): decline it.
+        socket.send(buildElicitationResponseFrame(event.requestId, providerSessionId, [], null));
+      }
+    };
+
+    const onFrame = (frame: Record<string, unknown>) => {
+      if (closed) return;
+      // The event also reaches the fold below, as on the local lane.
+      if (frame.type === "elicitation.requested") askUser(frame);
+      // Answered or retracted elsewhere (another client, the turn ending):
+      // drop the card so it can't be answered twice.
+      if (frame.type === "elicitation.resolved" && typeof frame.requestId === "string") {
+        for (const [id, pending] of [...pendingDirectQuestions]) {
+          if (pending.wireRequestId === frame.requestId && pending.queryClient === queryClient)
+            retractDirectQuestion(id, pending, true);
+        }
+      }
+      // An approval the sidecar asks for is allowed on the spot (the sandbox
+      // is the isolation boundary; parity with the Mac driver), or the agent
+      // would park on the sidecar's timeout.
+      if (frame.type === "permission.request") {
+        const data = (frame.data ?? {}) as { requestId?: unknown };
+        if (typeof data.requestId !== "string" || !data.requestId) return;
+        socket.send(
+          buildPermissionResponseFrame(data.requestId, providerSessionId, { behavior: "allow" })
+        );
         return;
       }
       // The computer's host template rides workspace.state: one store for every
-      // lane (the Mac lane's driver announces cloud:preview; here the frame is
+      // lane (the Mac lane's driver publishes on `cloudPreviewChanges`; here the frame is
       // re-emitted locally, keyed by the session like every web-direct row).
       if (frame.type === "workspace.state") {
         const data = (frame.data ?? {}) as { sandboxUrlTemplate?: string | null };
         if (data.sandboxUrlTemplate !== undefined) {
-          emitLocalEvent("cloud:preview", {
-            workspaceId: sessionId,
-            sessionId,
-            template: data.sandboxUrlTemplate || null,
-          });
+          publishFor(
+            queryClient,
+            api.cloudPreviewChanges,
+            { workspaceId: sessionId },
+            { workspaceId: sessionId, sessionId, template: data.sandboxUrlTemplate || null }
+          );
         }
       }
       // Device frames: one store for every lane (see emitSimulatorEvent); the
@@ -448,18 +484,22 @@ export function useCloudDirectSession(
         typeof frame.type === "string" ? SIMULATOR_FRAME_KINDS.get(frame.type) : undefined;
       if (simulatorKind) {
         if (simulatorKind === "status") applySimulatorStatus(frame);
-        else emitSimulatorEvent(sessionId, simulatorKind, frame);
+        else emitSimulatorEvent(queryClient, sessionId, simulatorKind, frame);
         return;
       }
-      // The (re)connect snapshot is the truth about a parked question's turn.
-      // Live turn: put the overlay back — the frame that asked is consumed
-      // (the snapshot won't replay it) and the agent is still waiting on the
-      // sidecar's clock. No live turn: it ended while this socket was down
-      // (stopped from another client, timed out) and the agent no longer
-      // accepts the answer — drop it, or a stale card lives across remounts.
-      // A question bound to a turn other than the live one (turn A ended and
-      // turn B started while disconnected) is stale too: its answer would
-      // carry A's request id to an agent already past it.
+      // The (re)connect snapshot is the truth about a parked question. A
+      // platform with durable replies lists what is still unanswered in the
+      // live turn: those go back on the overlay (the frame that asked is
+      // consumed — the snapshot won't replay it), and ones this page never
+      // saw (asked before it loaded) are parked now. The rest were answered
+      // on another device or ended with their turn, and are dropped.
+      // Otherwise the turn decides. Live turn: put the overlay back. No live
+      // turn: it ended while this socket was down (stopped from another
+      // client, timed out) and the agent no longer accepts the answer — drop
+      // it, or a stale card lives across remounts. A question bound to a turn
+      // other than the live one (turn A ended and turn B started while
+      // disconnected) is stale too: its answer would carry A's request id to
+      // an agent already past it.
       if (frame.type === "session.snapshot") {
         const state = frame.state as
           | {
@@ -468,11 +508,12 @@ export function useCloudDirectSession(
             }
           | undefined;
         if (typeof state?.sandboxUrlTemplate === "string" || state?.sandboxUrlTemplate === null) {
-          emitLocalEvent("cloud:preview", {
-            workspaceId: sessionId,
-            sessionId,
-            template: state.sandboxUrlTemplate || null,
-          });
+          publishFor(
+            queryClient,
+            api.cloudPreviewChanges,
+            { workspaceId: sessionId },
+            { workspaceId: sessionId, sessionId, template: state.sandboxUrlTemplate || null }
+          );
         }
         // A late joiner learns the device's current status here — the platform
         // does not replay the status frame it sent before this socket existed.
@@ -493,15 +534,31 @@ export function useCloudDirectSession(
           typeof state?.currentTurnId === "string" && state.currentTurnId
             ? state.currentTurnId
             : null;
+        const waiting = unansweredRequests(frame);
+        const unanswered = waiting?.elicitations ?? null;
+        const parked = new Set<string>();
         for (const [id, pending] of [...pendingDirectQuestions]) {
-          if (pending.sessionId !== sessionId) continue;
-          if (live && (pending.turnId === undefined || pending.turnId === live)) {
+          if (pending.sessionId !== sessionId || pending.queryClient !== queryClient) continue;
+          const open = unanswered
+            ? unanswered.some((request) => request.requestId === pending.wireRequestId)
+            : live !== null && (pending.turnId === undefined || pending.turnId === live);
+          if (open) {
             pendingDirectQuestions.delete(id);
             presentDirectQuestion(pending);
+            parked.add(pending.wireRequestId);
           } else {
             // The snapshot is the truth about the turn; the fold folds it next.
             retractDirectQuestion(id, pending, live !== null);
           }
+        }
+        for (const request of unanswered ?? []) {
+          if (!parked.has(request.requestId)) askUser(request);
+        }
+        // An approval asked while this socket was down: allowed, as it is live.
+        for (const requestId of waiting?.permissions ?? []) {
+          socket.send(
+            buildPermissionResponseFrame(requestId, providerSessionId, { behavior: "allow" })
+          );
         }
       }
       // A fresh turn proves the lane works — clear any earlier surfaced error
@@ -514,13 +571,15 @@ export function useCloudDirectSession(
       // The turn is over (finished or stopped): any question still parked for
       // it can no longer be answered meaningfully — drop it so a stale overlay
       // can't flip the finished session back to "working".
-      if (frame.type === "turn.ended") dropDirectQuestions(sessionId);
+      if (frame.type === "turn.ended") dropDirectQuestions(sessionId, queryClient);
       // A rejected send carries our turnId as its messageId. Only retire that
       // pending attempt; delayed rejections cannot affect an admitted turn.
       // CATEGORY-bearing error frames are the ENGINE's error events, not command
       // rejections — they fall through to the fold (which records them on the
       // turn), exactly as the Mac driver splits them.
       if (frame.type === "error" && typeof frame.category !== "string") {
+        // The platform's sentence, not its codes (and an account refusal's category).
+        const refusal = readSendRefusal(frame.code, frame.message ?? "Command failed");
         if (frame.code === "MESSAGE_SEND_FAILED") {
           if (
             !pendingTurn ||
@@ -528,19 +587,17 @@ export function useCloudDirectSession(
             folds.get(sessionId)?.state.turns.some((turn) => turn.turnId === pendingTurn?.turnId)
           )
             return;
-          dropOptimisticMessage(queryClient, sessionId, pendingTurn.turnId);
+          returnRefusedMessage(queryClient, sessionId, pendingTurn.turnId);
           pendingTurn = null;
-          if (activeTurnId(sessionId)) {
+          if (activeTurnId(sessionId, queryClient)) {
             // This command failed while another client's turn is still live.
             // Keep that execution visible and report only the rejected send.
-            toast.error(
-              typeof frame.message === "string" ? frame.message : "Failed to send message"
-            );
+            toast.error(refusal.message);
             return;
           }
+          patchSessionDetail(queryClient, sessionId, { status: "error" });
         }
-        const message = typeof frame.message === "string" ? frame.message : "Command failed";
-        setError(typeof frame.code === "string" ? `${frame.code}: ${message}` : message);
+        setError(refusal.message, refusal.category);
         return;
       }
       // A fatal agent error is its OWN ws event (`session.error`), not a fold
@@ -555,10 +612,11 @@ export function useCloudDirectSession(
         // The failed turn may already be ended. Protect a different admitted
         // or pending turn, without dropping the post-terminal error message.
         const live =
-          activeTurnId(sessionId) ?? (pendingTurnActive() ? pendingTurn?.turnId : undefined);
+          activeTurnId(sessionId, queryClient) ??
+          (pendingTurnActive() ? pendingTurn?.turnId : undefined);
         if (recoverable || (turnId !== undefined && live !== undefined && turnId !== live)) return;
         setStatus("error");
-        setError(error.message);
+        setError(error.message, isGenericTurnFailure(error.code) ? "internal" : error.code);
         return;
       }
       foldFrame(frame);
@@ -568,13 +626,6 @@ export function useCloudDirectSession(
         folds.get(sessionId)?.state.turns.some((turn) => turn.turnId === pendingTurn?.turnId)
       )
         pendingTurn = null;
-      // The snapshot's projection (`backfillSnapshot`) writes "working" for a
-      // session with a current turn — but a turn parked on a question is
-      // waiting on the user, not generating. Re-assert it after the fold.
-      if (frame.type === "session.snapshot" && hasParkedDirectQuestion(sessionId)) {
-        patchSessionDetail(queryClient, sessionId, { status: "needs_response" });
-        patchWorkspaceSessionStatus(queryClient, sessionId, "needs_response");
-      }
     };
 
     // Terminal failure (retries exhausted) leaves a dead socket registered.
@@ -587,6 +638,7 @@ export function useCloudDirectSession(
       setReconnectNonce((n) => n + 1);
     };
     const assertDeliverable = () => {
+      if (closed) throw new Error("Runtime access has ended");
       if (!terminallyDown) return;
       requestReconnect();
       throw new Error("The session lost its connection — reconnecting, try again in a moment.");
@@ -597,6 +649,7 @@ export function useCloudDirectSession(
       token,
       onFrame,
       onOpen: () => {
+        if (closed) return;
         // A (re)connect re-syncs turn truth from the snapshot — a pre-drop
         // pending marker must not block the first post-reconnect send.
         // Parked questions wait for that snapshot too (see onFrame).
@@ -604,6 +657,7 @@ export function useCloudDirectSession(
         setStatus("open");
       },
       onDown: (reason) => {
+        if (closed) return;
         terminallyDown = true;
         pendingTurn = null;
         setStatus("down");
@@ -615,35 +669,37 @@ export function useCloudDirectSession(
     // this session go straight to agnt (the Mac `q:` relay is closed). The frame
     // builders are the agnt ClientCommand wire; `socket.send` throws if the socket
     // is not open yet, which surfaces as the send mutation's normal rollback.
-    const disposeChannel = registerDirectSession(sessionId, {
-      sendMessage: (prompt, turnId, options) => {
-        // Enforce deus's one-live-turn contract here, where the fold state is in
-        // reach — agnt itself QUEUES overlapping sends, so without this a
-        // double-send starts a second turn (parity with the Mac driver's
-        // `liveTurnId` guard). The fold covers ADMITTED turns; `pendingTurn`
-        // covers the echo round-trip a double-Enter fits inside. The throw
-        // rolls the optimistic bubble back.
-        if (
-          pendingTurnActive() ||
-          folds.get(sessionId)?.state.turns.some((turn) => turn.status === "active")
-        ) {
-          throw new Error("The agent is still working — wait for the current turn to finish.");
-        }
-        assertDeliverable();
-        socket.send(buildMessageSendFrame(prompt, turnId, options));
-        pendingTurn = { turnId, at: Date.now() };
+    const disposeChannel = registerDirectSession(
+      sessionId,
+      {
+        sendMessage: (prompt, turnId, options) => {
+          // The platform queues overlapping sends. The fold holds an admitted turn, and pendingTurn
+          // covers a second Enter before its echo, as the Mac's turn record does.
+          if (
+            pendingTurnActive() ||
+            folds.get(sessionId)?.state.turns.some((turn) => turn.status === "active")
+          ) {
+            throw new Error("The agent is still working — wait for the current turn to finish.");
+          }
+          assertDeliverable();
+          socket.send(buildMessageSendFrame(prompt, turnId, options));
+          pendingTurn = { turnId, at: Date.now() };
+        },
+        cancel: (turnId) => {
+          assertDeliverable();
+          socket.send(buildCancelFrame(turnId));
+        },
+        sendRaw: (raw) => {
+          assertDeliverable();
+          socket.send(raw);
+        },
       },
-      cancel: (turnId) => {
-        assertDeliverable();
-        socket.send(buildCancelFrame(turnId));
-      },
-      sendRaw: (raw) => {
-        assertDeliverable();
-        socket.send(raw);
-      },
-    });
+      queryClient
+    );
 
-    return () => {
+    const dispose = () => {
+      if (closed) return;
+      closed = true;
       disposeChannel();
       socket.close();
       // Parked questions deliberately SURVIVE this teardown: the next socket
@@ -654,7 +710,12 @@ export function useCloudDirectSession(
       refetchTimers.forEach((timer) => clearTimeout(timer));
       refetchTimers.clear();
     };
+    const stopDisposal = runtime?.onDispose(dispose);
+    return () => {
+      stopDisposal?.();
+      dispose();
+    };
   }, [sessionId, providerSessionId, baseUrl, token, tokenUpdatedAt, queryClient, reconnectNonce]);
 
-  return { status, error };
+  return { status, error: failure?.message ?? null, errorCategory: failure?.category ?? null };
 }

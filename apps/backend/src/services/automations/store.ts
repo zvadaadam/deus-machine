@@ -4,7 +4,10 @@
 // instantly. Sync logic lives in service.ts; this file owns rows.
 
 import { uuidv7 } from "@shared/lib/uuid";
+import { attachAdoptedSession, insertAdoptedWorkspace } from "../workspace-lifecycle";
 import { getDatabase } from "../../lib/database";
+import { createChat, getRepositoryById } from "../../db";
+import { NotFoundError } from "../../lib/errors";
 import type { AutomationRow, AutomationRunRow, AutomationWithDetailsRow } from "../../db/types";
 
 // ─── automations ─────────────────────────────────────────────
@@ -38,11 +41,12 @@ const UPSERT_AUTOMATION_SQL = `
   INSERT INTO automations (
     id, name, prompt, cron, timezone, environment, repository_id, status,
     paused_reason, session_policy, model, thinking_level, next_run_at, last_run_at,
-    consecutive_failures, created_by, workspace_id, synced_at, updated_at
+    consecutive_failures, created_by, workspace_id, organization_id, synced_at, updated_at
   ) VALUES (
-    @id, @name, @prompt, @cron, @timezone, @environment, @repository_id, @status,
+    @id, @name, @prompt, @cron, @timezone, @environment,
+    (SELECT id FROM repositories WHERE id = @repository_id), @status,
     @paused_reason, @session_policy, @model, @thinking_level, @next_run_at, @last_run_at,
-    @consecutive_failures, @created_by, @workspace_id, @synced_at, @updated_at
+    @consecutive_failures, @created_by, @workspace_id, @organization_id, @synced_at, @updated_at
   )
   ON CONFLICT(id) DO UPDATE SET
     name = excluded.name, prompt = excluded.prompt, cron = excluded.cron,
@@ -53,6 +57,7 @@ const UPSERT_AUTOMATION_SQL = `
     next_run_at = excluded.next_run_at,
     last_run_at = excluded.last_run_at,
     consecutive_failures = excluded.consecutive_failures,
+    organization_id = COALESCE(excluded.organization_id, automations.organization_id),
     synced_at = excluded.synced_at, updated_at = excluded.updated_at`;
 
 export function upsertAutomation(row: Omit<AutomationRow, "synced_at">): void {
@@ -66,18 +71,30 @@ export function upsertAutomation(row: Omit<AutomationRow, "synced_at">): void {
  * platform no longer has (deleted elsewhere — another device, the SDK).
  * The deus-local columns (created_by, adopted workspace_id) survive upserts
  * by exclusion from the UPDATE set above.
+ *
+ * `scope` is the organization the list is of: only its rows are replaced.
+ * Without a scope, every row is (an account change).
  */
-export function replaceAutomationsCache(rows: Array<Omit<AutomationRow, "synced_at">>): void {
+export function replaceAutomationsCache(
+  rows: Array<Omit<AutomationRow, "synced_at">>,
+  scope?: { organizationId: string | null }
+): void {
   const db = getDatabase();
   const replace = db.transaction(() => {
     const keep = rows.map((r) => r.id);
-    if (keep.length === 0) {
-      db.prepare("DELETE FROM automations").run();
-    } else {
-      db.prepare(`DELETE FROM automations WHERE id NOT IN (${keep.map(() => "?").join(", ")})`).run(
-        ...keep
-      );
+    const conditions: string[] = [];
+    const values: unknown[] = [];
+    if (scope) {
+      conditions.push("organization_id IS ?");
+      values.push(scope.organizationId);
     }
+    if (keep.length > 0) {
+      conditions.push(`id NOT IN (${keep.map(() => "?").join(", ")})`);
+      values.push(...keep);
+    }
+    db.prepare(
+      `DELETE FROM automations${conditions.length > 0 ? ` WHERE ${conditions.join(" AND ")}` : ""}`
+    ).run(...values);
     const synced_at = new Date().toISOString();
     const upsert = db.prepare(UPSERT_AUTOMATION_SQL);
     for (const row of rows) upsert.run({ ...row, synced_at });
@@ -175,27 +192,12 @@ export function upsertRuns(rows: AutomationRunRow[]): void {
   apply();
 }
 
-// ─── Run adoption (find-or-create the deus rows for a platform run) ──
-
-/** Resurface an archived adopted workspace and repoint its current session.
- *  Returns true when anything changed (caller invalidates). */
-export function reviveAdoptedWorkspace(workspaceId: string, sessionId: string): boolean {
-  const db = getDatabase();
-  const revived = db
-    .prepare(
-      "UPDATE workspaces SET state = 'ready', updated_at = datetime('now') WHERE id = ? AND state = 'archived'"
-    )
-    .run(workspaceId);
-  db.prepare(
-    "UPDATE workspaces SET current_session_id = ?, updated_at = datetime('now') WHERE id = ? AND current_session_id IS NOT ?"
-  ).run(sessionId, workspaceId, sessionId);
-  return revived.changes > 0;
-}
-
 /** True when an adopted deus session row still exists. */
 export function sessionExists(sessionId: string): boolean {
   return getDatabase().prepare("SELECT 1 FROM sessions WHERE id = ?").get(sessionId) !== undefined;
 }
+
+export const MISSING_RUN_REPOSITORY = "This automation's repository isn't on this Mac.";
 
 /**
  * Find-or-create the deus workspace/session rows for a run's platform ids —
@@ -213,52 +215,41 @@ export function adoptRunRows(input: {
   automationName: string;
   providerSessionId: string;
   providerWorkspaceId: string;
+  /** The automation's organization: the run's workspace is in it. */
+  organizationId: string | null;
   newWorkspaceSlug: () => string;
-}): { workspaceId: string; sessionId: string } {
+}) {
   const db = getDatabase();
   const adopt = db.transaction(() => {
+    if (!getRepositoryById(db, input.repositoryId)) throw new NotFoundError(MISSING_RUN_REPOSITORY);
     let session = db
       .prepare("SELECT id, workspace_id FROM sessions WHERE provider_session_id = ?")
       .get(input.providerSessionId) as { id: string; workspace_id: string } | undefined;
 
-    let workspaceId: string;
-    if (session) {
-      workspaceId = session.workspace_id;
-      db.prepare(
-        "UPDATE workspaces SET state = 'ready', updated_at = datetime('now') WHERE id = ? AND state = 'archived'"
-      ).run(workspaceId);
-    } else {
-      const found = db
+    if (!session) {
+      const workspace = db
         .prepare(
-          "SELECT id FROM workspaces WHERE provider_workspace_id = ? AND state != 'archived'"
+          `SELECT id FROM workspaces WHERE provider_workspace_id = ?
+           ORDER BY state = 'archived', updated_at DESC, id LIMIT 1`
         )
         .get(input.providerWorkspaceId) as { id: string } | undefined;
-      if (found) {
-        workspaceId = found.id;
-      } else {
-        workspaceId = uuidv7();
-        db.prepare(
-          `INSERT INTO workspaces (id, repository_id, slug, title, state, kind, provider_workspace_id)
-           VALUES (?, ?, ?, ?, 'ready', 'cloud', ?)`
-        ).run(
-          workspaceId,
-          input.repositoryId,
-          input.newWorkspaceSlug(),
-          input.automationName,
-          input.providerWorkspaceId
-        );
+      const workspaceId = workspace?.id ?? uuidv7();
+      if (!workspace) {
+        insertAdoptedWorkspace({
+          id: workspaceId,
+          repository_id: input.repositoryId,
+          slug: input.newWorkspaceSlug(),
+          title: input.automationName,
+          provider_workspace_id: input.providerWorkspaceId,
+          organization_id: input.organizationId,
+        });
       }
-      const sessionId = uuidv7();
-      db.prepare(
-        `INSERT INTO sessions (id, workspace_id, agent_harness, provider_session_id, status)
-         VALUES (?, ?, 'claude-code', ?, 'idle')`
-      ).run(sessionId, workspaceId, input.providerSessionId);
+      const sessionId = createChat(db, workspaceId, { providerSessionId: input.providerSessionId });
       session = { id: sessionId, workspace_id: workspaceId };
     }
 
-    db.prepare(
-      "UPDATE workspaces SET current_session_id = ?, updated_at = datetime('now') WHERE id = ?"
-    ).run(session.id, workspaceId);
+    const workspaceId = session.workspace_id;
+    attachAdoptedSession(workspaceId, session.id, input.organizationId);
     db.prepare("UPDATE automation_runs SET session_id = ?, workspace_id = ? WHERE id = ?").run(
       session.id,
       workspaceId,

@@ -14,10 +14,21 @@
 
 import type { RepoGroup, Workspace } from "@shared/types/workspace";
 import type { Session } from "@shared/types/session";
-import type { SessionStatus, WorkspaceState } from "@shared/enums";
+import type { CloudOrganizations } from "@shared/types/environment-secrets";
+import type { AgentHarness, SessionStatus, WorkspaceState } from "@shared/enums";
+import { parseGitRepoRef, type ParsedGitRepoRef } from "@shared/git-origin";
+import { CLOUD_HARNESSES } from "@shared/harnesses";
+import { DEFAULT_AGENT_HARNESS } from "@shared/models";
 import { toast } from "sonner";
 import { setQueryRequestInterceptor } from "@/platform/ws";
+import { getRuntimeClient, onRuntimeChange } from "@/platform/ws/query-protocol-client";
+import type { RuntimeClient } from "@/platform/ws/runtime-client";
+import { runtimeForQueryClient } from "@/platform/ws/runtime-client";
 import { queryClient } from "@/shared/api/queryClient";
+import type { QueryClient } from "@tanstack/react-query";
+import { readWebDirectChatView } from "@/features/settings/lib/chatView";
+import { getDeploymentMode } from "@/shared/config/backend.config";
+import { servesCloudAtRoot } from "@/shared/config/webDirectMode";
 import { hasParkedDirectQuestion } from "./directQuestionState";
 import {
   resolveAgntBaseUrl,
@@ -41,15 +52,13 @@ interface AgntSession {
   harness?: string | null;
   created_at: string;
   updated_at: string;
+  /** The organization it was listed under (set here, not on the wire). */
+  organization_id?: string;
 }
 
-const KNOWN_HARNESSES = new Set(["claude-code", "codex-sdk", "codex-app-server"]);
-
-/** Discovery's harness, defended to the enum — legacy rows default to claude. */
-function mapHarness(harness: string | null | undefined): import("@/shared/agents").AgentHarness {
-  return (
-    harness && KNOWN_HARNESSES.has(harness) ? harness : "claude-code"
-  ) as import("@/shared/agents").AgentHarness;
+/** Discovery defaults to Claude for a cloud row without a recognized harness. */
+function mapHarness(harness: string | null | undefined): AgentHarness {
+  return CLOUD_HARNESSES.find((id) => id === harness) ?? DEFAULT_AGENT_HARNESS;
 }
 
 /** A 401 from agnt — the deus_cloud_session lapsed; the caller re-triggers login. */
@@ -62,9 +71,7 @@ export class CloudSessionExpiredError extends Error {
 
 // ---- agnt REST ----
 
-async function dashboardGet<T>(path: string): Promise<T> {
-  const bearer = await readWebCloudSessionBearer();
-  if (!bearer) throw new CloudSessionExpiredError();
+async function dashboardGet<T>(path: string, bearer: string): Promise<T> {
   const res = await fetch(`${resolveAgntBaseUrl()}${path}`, {
     headers: { authorization: `Bearer ${bearer}` },
   });
@@ -87,7 +94,11 @@ interface DashboardList<T> {
 let orgFailureNoticed = false;
 
 async function fetchAllCloudSessions(): Promise<AgntSession[]> {
-  const orgs = await dashboardGet<DashboardList<{ id: string }>>("/dashboard/orgs");
+  // Bind every request in the fan-out to the credential at admission. A sign-in
+  // during the org lookup must not mix one account's orgs with another's bearer.
+  const bearer = await readWebCloudSessionBearer();
+  if (!bearer) throw new CloudSessionExpiredError();
+  const orgs = await dashboardGet<DashboardList<{ id: string }>>("/dashboard/orgs", bearer);
   if (orgs.has_more) {
     console.warn(
       "[cloudDataAdapter] /dashboard/orgs truncated (has_more) — sessions in the orgs past the cap are not listed"
@@ -96,14 +107,15 @@ async function fetchAllCloudSessions(): Promise<AgntSession[]> {
   const results = await Promise.allSettled(
     (orgs.items ?? []).map(async (org) => {
       const page = await dashboardGet<DashboardList<AgntSession>>(
-        `/dashboard/orgs/${encodeURIComponent(org.id)}/sessions`
+        `/dashboard/orgs/${encodeURIComponent(org.id)}/sessions`,
+        bearer
       );
       if (page.has_more) {
         console.warn(
           `[cloudDataAdapter] org ${org.id} has more sessions than the server cap (has_more) — older ones are not listed`
         );
       }
-      return page.items ?? [];
+      return (page.items ?? []).map((item) => ({ ...item, organization_id: org.id }));
     })
   );
   // One org failing must not blank the others. An auth failure is not "one
@@ -133,29 +145,55 @@ async function fetchAllCloudSessions(): Promise<AgntSession[]> {
   return sessions;
 }
 
+/**
+ * The account's organizations, as the hosted web has them: the platform's own list,
+ * each ready (this browser acts in each with the person's session), the first the
+ * default. The same value a backend pushes (`cloudOrganizations`).
+ */
+async function fetchCloudOrganizations(): Promise<CloudOrganizations> {
+  const bearer = await readWebCloudSessionBearer();
+  if (!bearer) throw new CloudSessionExpiredError();
+  const orgs = await dashboardGet<
+    DashboardList<{ id: string; name?: string; role?: string }> & { account_id?: string }
+  >("/dashboard/orgs", bearer);
+  const items = (orgs.items ?? []).map((org) => ({
+    id: org.id,
+    name: org.name ?? "",
+    role: org.role ?? "member",
+    ready: true,
+  }));
+  return {
+    available: true,
+    accountId: orgs.account_id ?? null,
+    defaultOrganizationId: items[0]?.id ?? null,
+    items,
+  };
+}
+
 // A short in-flight cache so the near-simultaneous "workspaces" (sidebar) and
 // "session" (open panel) reads share one round-trip. TTL is tiny — freshness
 // comes from re-fetch on focus/interval, not from holding this.
 const LIST_TTL_MS = 3000;
-let listCache: { at: number; promise: Promise<AgntSession[]> } | null = null;
+const listCaches = new WeakMap<QueryClient, { at: number; promise: Promise<AgntSession[]> }>();
 
 /**
  * Drop the in-flight list cache so the NEXT read hits agnt. Event-driven
  * refreshes (turn boundaries) call this before invalidating — inside the TTL
  * they'd otherwise refetch the cached list and see the pre-event status.
  */
-export function bustCloudSessionsListCache(): void {
-  listCache = null;
+export function bustCloudSessionsListCache(owner: QueryClient = queryClient): void {
+  listCaches.delete(owner);
 }
 
-function getCloudSessions(): Promise<AgntSession[]> {
+function getCloudSessions(owner: QueryClient): Promise<AgntSession[]> {
   const now = Date.now();
+  const listCache = listCaches.get(owner);
   if (listCache && now - listCache.at < LIST_TTL_MS) return listCache.promise;
   const promise = fetchAllCloudSessions().catch((err) => {
-    listCache = null; // don't cache a failure
+    if (listCaches.get(owner)?.promise === promise) listCaches.delete(owner);
     throw err;
   });
-  listCache = { at: now, promise };
+  listCaches.set(owner, { at: now, promise });
   return promise;
 }
 
@@ -176,8 +214,12 @@ function mapWorkspaceState(agnt: string): WorkspaceState {
   return "ready";
 }
 
-function repoLabel(repo: string | null): string {
-  return repo ?? "Cloud";
+const CLOUD_FALLBACK_REPO = "Cloud";
+
+interface CloudRepoBucket {
+  repoId: string;
+  parsed: ParsedGitRepoRef | null;
+  sessions: AgntSession[];
 }
 
 /**
@@ -194,16 +236,27 @@ function parkedInitStage(workspaceStatus: string): string | null {
     : null;
 }
 
+/** Discovery still reports a session waiting on a direct question as running. */
+function sessionStatus(s: AgntSession, owner: QueryClient): SessionStatus {
+  return hasParkedDirectQuestion(s.id, owner) ? "needs_response" : mapSessionStatus(s.status);
+}
+
 /**
  * Each cloud session presents as its own sidebar item — 1:1 session↔item, keyed
  * by the agnt session id (which is also the provider session id the direct lane
  * connects to). Worktree-only fields (root_path, git worktree, PR) are
  * nulled/empty: a cloud sandbox has no local checkout.
  */
-function toWorkspace(s: AgntSession): Workspace {
+function toWorkspace(
+  s: AgntSession,
+  owner: QueryClient,
+  repoId: string,
+  repoName: string
+): Workspace {
+  const status = sessionStatus(s, owner);
   return {
     id: s.id,
-    repository_id: repoLabel(s.repo),
+    repository_id: repoId,
     // Not the title: under a titled row the sidebar shows `slug` as the
     // secondary line, where it would just repeat the title. The branch is
     // real context; the id prefix keeps untitled rows labelled.
@@ -216,17 +269,15 @@ function toWorkspace(s: AgntSession): Workspace {
     git_target_branch: null,
     kind: "cloud",
     provider_workspace_id: s.workspace_id,
+    organization_id: s.organization_id ?? null,
     state: mapWorkspaceState(s.workspace_status),
     status: "in-progress",
     current_session_id: s.id,
-    // A session blocked on a question is "running" to agnt; the renderer
-    // holding the question knows better (see directQuestionState).
-    session_status: hasParkedDirectQuestion(s.id) ? "needs_response" : mapSessionStatus(s.status),
-    session_error_category: null,
-    session_error_message: null,
+    chats: [{ id: s.id, status, error_category: null, last_user_message_at: s.updated_at }],
+    session_status: status,
     latest_message_sent_at: s.updated_at,
     updated_at: s.updated_at,
-    repo_name: repoLabel(s.repo),
+    repo_name: repoName,
     root_path: "",
     workspace_path: "",
     setup_status: "completed",
@@ -235,35 +286,86 @@ function toWorkspace(s: AgntSession): Workspace {
   };
 }
 
-export function mapToRepoGroups(agntSessions: AgntSession[]): RepoGroup[] {
-  const byRepo = new Map<string, Workspace[]>();
+export function mapToRepoGroups(
+  agntSessions: AgntSession[],
+  owner: QueryClient = queryClient
+): RepoGroup[] {
+  const buckets = new Map<string, CloudRepoBucket>();
   for (const s of agntSessions) {
-    const repo = repoLabel(s.repo);
-    let group = byRepo.get(repo);
-    if (!group) {
-      group = [];
-      byRepo.set(repo, group);
+    const parsed = s.repo ? parseGitRepoRef(s.repo) : null;
+    const repoId = parsed ? parsed.key : CLOUD_FALLBACK_REPO;
+    let bucket = buckets.get(repoId);
+    if (!bucket) {
+      bucket = { repoId, parsed, sessions: [] };
+      buckets.set(repoId, bucket);
     }
-    group.push(toWorkspace(s));
+    bucket.sessions.push(s);
   }
-  return [...byRepo.entries()].map(([repo, workspaces], index) => ({
-    repo_id: repo,
-    repo_name: repo,
-    sort_order: index,
-    workspaces,
-  }));
+
+  const shortNameCounts = new Map<string, number>();
+  for (const bucket of buckets.values()) {
+    const shortKey = (bucket.parsed?.shortName ?? CLOUD_FALLBACK_REPO).toLowerCase();
+    shortNameCounts.set(shortKey, (shortNameCounts.get(shortKey) ?? 0) + 1);
+  }
+
+  const candidateCounts = new Map<string, number>();
+  for (const bucket of buckets.values()) {
+    if (!bucket.parsed) continue;
+    const shortKey = bucket.parsed.shortName.toLowerCase();
+    if ((shortNameCounts.get(shortKey) ?? 0) > 1) {
+      const candidate = bucket.parsed.qualifiedName ?? bucket.parsed.hostQualifiedName;
+      if (candidate) {
+        const candidateKey = candidate.toLowerCase();
+        candidateCounts.set(candidateKey, (candidateCounts.get(candidateKey) ?? 0) + 1);
+      }
+    }
+  }
+
+  return [...buckets.values()].map((bucket, index) => {
+    const { repoId, parsed, sessions } = bucket;
+    let repoName = CLOUD_FALLBACK_REPO;
+    let disambiguated = false;
+
+    if (parsed) {
+      const shortCollides = (shortNameCounts.get(parsed.shortName.toLowerCase()) ?? 0) > 1;
+      if (shortCollides && parsed.qualifiedName) {
+        const candidateCollides =
+          (candidateCounts.get(parsed.qualifiedName.toLowerCase()) ?? 0) > 1;
+        repoName =
+          candidateCollides && parsed.hostQualifiedName
+            ? parsed.hostQualifiedName
+            : parsed.qualifiedName;
+        disambiguated = true;
+      } else if (shortCollides && parsed.hostQualifiedName) {
+        repoName = parsed.hostQualifiedName;
+        disambiguated = true;
+      } else {
+        repoName = parsed.shortName;
+      }
+    }
+
+    return {
+      repo_id: repoId,
+      repo_name: repoName,
+      ...(disambiguated ? { repo_name_disambiguated: true } : {}),
+      sort_order: index,
+      workspaces: sessions.map((s) => toWorkspace(s, owner, repoId, repoName)),
+    };
+  });
 }
 
 /** The session-detail shape the direct lane + header read (drives useIsDirectSession). */
-export function toSession(s: AgntSession): Session {
+export function toSession(s: AgntSession, owner: QueryClient = queryClient): Session {
   return {
     id: s.id,
     workspace_id: s.workspace_id,
     agent_harness: mapHarness(s.harness),
+    agent_messages: false,
+    bot_id: null,
     provider_session_id: s.id,
     workspace_kind: "cloud",
     title: s.title,
-    status: hasParkedDirectQuestion(s.id) ? "needs_response" : mapSessionStatus(s.status),
+    status: sessionStatus(s, owner),
     // Discovery carries no count, but the chat tabs hydrate ONCE from this row
     // and label `message_count === 0` "New chat" — a title is only ever minted
     // after the first turn, so it's an honest has-started proxy. The real count
@@ -272,7 +374,7 @@ export function toSession(s: AgntSession): Session {
     context_token_count: 0,
     context_used_percent: 0,
     is_hidden: false,
-    last_user_message_at: s.updated_at,
+    last_user_message_at: s.title ? s.updated_at : null,
     updated_at: s.updated_at,
   };
 }
@@ -289,18 +391,23 @@ export function cloudDataRequestInterceptor(
   resource: string,
   params?: Record<string, unknown>
 ): Promise<unknown> | null {
+  const owner = queryClient;
   switch (resource) {
     case "workspaces":
-      return withAuthGuard(getCloudSessions().then(mapToRepoGroups));
+      return withAuthGuard(
+        getCloudSessions(owner).then((list) => mapToRepoGroups(list, owner)),
+        owner
+      );
     case "session": {
       const sessionId = params?.sessionId as string | undefined;
       if (!sessionId) return null;
       return withAuthGuard(
-        getCloudSessions().then((list) => {
+        getCloudSessions(owner).then((list) => {
           const found = list.find((s) => s.id === sessionId);
           if (!found) throw new Error("Session not found");
-          return toSession(found);
-        })
+          return toSession(found, owner);
+        }),
+        owner
       );
     }
     case "sessions": {
@@ -308,15 +415,23 @@ export function cloudDataRequestInterceptor(
       // single session whose id === the workspace item id.
       const workspaceId = params?.workspaceId as string | undefined;
       return withAuthGuard(
-        getCloudSessions().then((list) =>
-          list.filter((s) => s.id === workspaceId || s.workspace_id === workspaceId).map(toSession)
-        )
+        getCloudSessions(owner).then((list) =>
+          list
+            .filter((s) => s.id === workspaceId || s.workspace_id === workspaceId)
+            .map((s) => toSession(s, owner))
+        ),
+        owner
       );
     }
+    case "cloudOrganizations":
+      return withAuthGuard(fetchCloudOrganizations(), owner);
     case "settings":
-      // The shell gates on this q: read; there is no local settings store in
-      // web-direct, and the user already onboarded (they signed into Deus Cloud).
-      return Promise.resolve({ onboarding_completed: true });
+      // The shell gates on this q: read; in web-direct, reading preferences live
+      // in browser localStorage and onboarding is already complete.
+      return Promise.resolve({
+        onboarding_completed: true,
+        chat_view: readWebDirectChatView(),
+      });
     default:
       // Everything else (messages — folded by the socket; and Mac-only
       // resources) falls through to the transport, which answers honestly that
@@ -326,9 +441,17 @@ export function cloudDataRequestInterceptor(
 }
 
 /** On an expired bearer (agnt 401), drop it + re-auth; the error still surfaces. */
-function withAuthGuard<T>(promise: Promise<T>): Promise<T> {
+function withAuthGuard<T>(promise: Promise<T>, owner: QueryClient): Promise<T> {
   return promise.catch((err) => {
-    if (err instanceof CloudSessionExpiredError) handleWebCloudSessionExpired();
+    const state = runtimeForQueryClient(owner)?.getState();
+    if (
+      err instanceof CloudSessionExpiredError &&
+      owner === queryClient &&
+      state !== "disposed" &&
+      state !== "revoked"
+    ) {
+      handleWebCloudSessionExpired();
+    }
     throw err;
   });
 }
@@ -343,27 +466,48 @@ function withAuthGuard<T>(promise: Promise<T>): Promise<T> {
  */
 const DISCOVERY_REFRESH_MS = 60_000;
 
-function refreshDiscovery(): void {
-  void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
-  void queryClient.invalidateQueries({ queryKey: ["sessions", "by-workspace"] });
-}
-
-function startDiscoveryRefresh(): void {
+function startDiscoveryRefresh(runtime: RuntimeClient): void {
+  const refreshDiscovery = () => {
+    void runtime.queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+    void runtime.queryClient.invalidateQueries({ queryKey: ["sessions", "by-workspace"] });
+    void runtime.queryClient.invalidateQueries({ queryKey: ["cloudOrganizations"] });
+  };
   // Hidden tabs skip the tick (a backgrounded tab shouldn't poll agnt all
   // day); regaining visibility refreshes immediately, so returning to the tab
   // never waits out the interval. A true push source is the agnt-side
   // follow-up — the dashboard has no event channel to subscribe to yet.
-  setInterval(() => {
+  const timer = setInterval(() => {
     if (!document.hidden) refreshDiscovery();
   }, DISCOVERY_REFRESH_MS);
-  document.addEventListener("visibilitychange", () => {
+  const visible = () => {
     if (!document.hidden) refreshDiscovery();
+  };
+  document.addEventListener("visibilitychange", visible);
+  runtime.onDispose(() => {
+    clearInterval(timer);
+    document.removeEventListener("visibilitychange", visible);
   });
 }
 
-/** Register the adapter — a no-op unless this is a fully Mac-closed web build. */
+let installed = false;
+/**
+ * Register the cloud data adapter for `"web-direct"` whenever this build serves
+ * Deus Cloud at `/`, even if the user first landed on `/connect` or `/s/:id`.
+ * That allows `selectRuntime()` to switch smoothly between Deus Cloud and a Mac
+ * in-memory with zero full-page reloads.
+ */
 export function installCloudDataAdapter(): void {
-  if (!isCloudDirectWebMode()) return;
-  setQueryRequestInterceptor(cloudDataRequestInterceptor);
-  startDiscoveryRefresh();
+  if (installed) return;
+  const servesRoot = servesCloudAtRoot();
+  if (!servesRoot && !isCloudDirectWebMode()) return;
+  installed = true;
+  const targetMode = servesRoot ? "web-direct" : getDeploymentMode();
+  setQueryRequestInterceptor(cloudDataRequestInterceptor, targetMode);
+  const configure = () => {
+    bustCloudSessionsListCache();
+    const runtime = getRuntimeClient();
+    if (runtime.identity.host === targetMode) startDiscoveryRefresh(runtime);
+  };
+  configure();
+  onRuntimeChange(configure);
 }

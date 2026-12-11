@@ -3,7 +3,7 @@
 // Handles agent-initiated RPC requests that require frontend interaction or data access.
 //
 // Architecture:
-//   Agent-server → Backend → q:event tool:request → this handler
+//   Agent-server → Backend → the `toolRequests` stream → this handler
 //   Handler responds via: sendToolResponse (q:tool_response frame)
 //
 // Handled methods:
@@ -16,13 +16,16 @@
 // Pending state is stored in a Map<sessionId, PendingRequest> so multiple concurrent
 // agent sessions can each have their own pending request simultaneously.
 
+import { useQueryClient } from "@tanstack/react-query";
 import { match } from "ts-pattern";
 import { useEffect, useLayoutEffect, useCallback, useRef, useState } from "react";
+import { hasParkedDirectQuestion } from "../cloud/directQuestionState";
 import { getErrorMessage } from "@shared/lib/errors";
-import { sendRequest } from "@/platform/ws";
+import { api } from "@shared/api";
+import { call } from "@/platform/ws";
 import { useWsToolRequest } from "@/shared/hooks/useWsToolRequest";
-import { onEvent, sendToolResponse } from "@/platform/ws";
-import { TOOL_CANCEL_EVENT } from "@shared/events";
+import { sendToolResponse } from "@/platform/ws";
+import { useStream } from "@/shared/hooks/useStream";
 
 // ============================================================================
 // Types
@@ -58,8 +61,8 @@ function normalizeQuestions(params: Record<string, unknown>): AskQuestionRequest
     }
     if (value && typeof value === "object") {
       const obj = value as Record<string, unknown>;
-      // `text`/`allowsMultiSelect` is the cloud sidecar's own AskUserQuestion
-      // shape (agnt's McpQuestionItem), which the Mac driver relays verbatim —
+      // `text`/`allowsMultiSelect` is agnt's question shape (McpQuestionItem),
+      // which the Mac driver relays verbatim —
       // without these spellings every cloud question normalized to nothing and
       // was cancelled on arrival, and the agent reported "no answer selected".
       const question =
@@ -71,19 +74,8 @@ function normalizeQuestions(params: Record<string, unknown>): AskQuestionRequest
               ? obj.text
               : null;
       if (!question || !question.trim()) return null;
-      // Options arrive as strings (the MCP tool) or as `{label, description}`
-      // objects (Claude Code's built-in AskUserQuestion, relayed through the
-      // permission bridge) — the chip shows the label either way.
       const options = Array.isArray(obj.options)
-        ? obj.options
-            .map((o) =>
-              typeof o === "string"
-                ? o
-                : o && typeof o === "object" && typeof (o as { label?: unknown }).label === "string"
-                  ? (o as { label: string }).label
-                  : ""
-            )
-            .filter((o) => o.trim().length > 0)
+        ? obj.options.filter((o): o is string => typeof o === "string" && o.trim().length > 0)
         : [];
       const multiSelect =
         typeof obj.multiSelect === "boolean"
@@ -142,7 +134,7 @@ export function useAgentRpcHandler(
   context: AgentRpcContext,
   onPendingChange?: (pending: Map<string, PendingAgentRequest>) => void
 ) {
-  // Map of sessionId → pending request awaiting user interaction
+  const queryClient = useQueryClient();
   const [pendingRequests, setPendingRequests] = useState<Map<string, PendingAgentRequest>>(
     () => new Map()
   );
@@ -176,35 +168,29 @@ export function useAgentRpcHandler(
     onPendingChangeRef.current?.(pendingRequests);
   }, [pendingRequests]);
 
-  const setPendingAndNotify = useCallback(
-    (updater: (prev: Map<string, PendingAgentRequest>) => Map<string, PendingAgentRequest>) => {
-      setPendingRequests((prev) => updater(prev));
-    },
-    []
-  );
-
-  // The direct lane retracts a question it can no longer answer (its turn
-  // ended while the socket was down): drop that request's overlay, or a stale
-  // card stays answerable for an agent that has moved on.
-  useEffect(
-    () =>
-      onEvent((event, data) => {
-        if (event !== TOOL_CANCEL_EVENT) return;
-        const { sessionId, requestId } = (data ?? {}) as {
-          sessionId?: unknown;
-          requestId?: unknown;
-        };
-        if (typeof sessionId !== "string" || typeof requestId !== "string") return;
-        setPendingAndNotify((prev) => {
-          const current = prev.get(sessionId);
-          if (!current || current.wsRequestId !== requestId) return prev;
-          const next = new Map(prev);
-          next.delete(sessionId);
-          return next;
-        });
-      }),
-    [setPendingAndNotify]
-  );
+  useStream(api.toolRequests, {}, (event) => {
+    if (event.type === "cancel") {
+      const { sessionId, requestId } = event;
+      setPendingRequests((prev) => {
+        if (prev.get(sessionId)?.wsRequestId !== requestId) return prev;
+        const next = new Map(prev);
+        next.delete(sessionId);
+        return next;
+      });
+    } else if (event.type === "pending") {
+      const pending = new Set(event.requestIds);
+      setPendingRequests((prev) => {
+        const kept = new Map(
+          [...prev].filter(
+            ([id, card]) =>
+              pending.has(card.wsRequestId) ||
+              (card.type === "askUserQuestion" && hasParkedDirectQuestion(id, queryClient))
+          )
+        );
+        return kept.size === prev.size ? prev : kept;
+      });
+    }
+  });
 
   // ============================================================================
   // exitPlanMode: store pending, wait for user approve/reject
@@ -224,7 +210,9 @@ export function useAgentRpcHandler(
         console.log("[AgentRPC] exitPlanMode pending for session:", sessionId);
       }
 
-      setPendingAndNotify((prev) => {
+      setPendingRequests((prev) => {
+        // Sent again to a window that follows the chat anew: already shown.
+        if (prev.get(sessionId)?.wsRequestId === wsRequestId) return prev;
         const next = new Map(prev);
         next.set(sessionId, {
           type: "exitPlanMode",
@@ -235,7 +223,7 @@ export function useAgentRpcHandler(
         return next;
       });
     },
-    [setPendingAndNotify]
+    [setPendingRequests]
   );
 
   // ============================================================================
@@ -270,7 +258,9 @@ export function useAgentRpcHandler(
         );
       }
 
-      setPendingAndNotify((prev) => {
+      setPendingRequests((prev) => {
+        // Sent again to a window that follows the chat anew: already shown.
+        if (prev.get(sessionId)?.wsRequestId === wsRequestId) return prev;
         const next = new Map(prev);
         next.set(sessionId, {
           type: "askUserQuestion",
@@ -281,7 +271,7 @@ export function useAgentRpcHandler(
         return next;
       });
     },
-    [setPendingAndNotify]
+    [setPendingRequests]
   );
 
   // ============================================================================
@@ -302,27 +292,17 @@ export function useAgentRpcHandler(
 
     try {
       if (file) {
-        // Single-file diff via q:request
-        const result = await sendRequest<{
-          diff: string;
-          old_content?: string | null;
-          new_content?: string | null;
-        }>("diffFile", { workspaceId: ws.workspaceId, file });
+        const result = await call(api.diffFile, { workspaceId: ws.workspaceId, file });
         respond({ diff: result.diff });
       } else if (stat) {
-        // File list with stats via q:request
-        const result = await sendRequest<{
-          files: Array<{ file: string; additions: number; deletions: number }>;
-        }>("diffFiles", { workspaceId: ws.workspaceId });
+        const result = await call(api.diffFiles, { workspaceId: ws.workspaceId });
         const statText = result.files
           .map((f) => `${f.file}: +${f.additions} -${f.deletions}`)
           .join("\n");
         respond({ diff: statText });
       } else {
         // All changed files list (summary, not full patch — patches can be huge)
-        const result = await sendRequest<{
-          files: Array<{ file: string }>;
-        }>("diffFiles", { workspaceId: ws.workspaceId });
+        const result = await call(api.diffFiles, { workspaceId: ws.workspaceId });
         const fileList = result.files.map((f) => f.file).join("\n");
         respond({ diff: fileList });
       }
@@ -355,7 +335,7 @@ export function useAgentRpcHandler(
   const handleGetTerminalOutput = useCallback(
     async (_params: Record<string, unknown>, respond: RespondFn) => {
       // Terminal output is not available via buffered read. node-pty streams data
-      // as it arrives (via q:event "pty-data" frames) and does not maintain a
+      // as it arrives (on the `terminalOutput` stream) and does not maintain a
       // scrollback buffer. There is no backend endpoint or Electron IPC handler
       // that can retrieve past output.
       //
@@ -382,7 +362,7 @@ export function useAgentRpcHandler(
       const pending = pendingRequestsRef.current.get(sessionId);
       if (!pending || pending.type !== "exitPlanMode") return;
 
-      setPendingAndNotify((prev) => {
+      setPendingRequests((prev) => {
         const next = new Map(prev);
         next.delete(sessionId);
         return next;
@@ -390,7 +370,7 @@ export function useAgentRpcHandler(
 
       sendToolResponse(pending.wsRequestId, { approved, turnId });
     },
-    [setPendingAndNotify]
+    [setPendingRequests]
   );
 
   /**
@@ -402,7 +382,7 @@ export function useAgentRpcHandler(
       const pending = pendingRequestsRef.current.get(sessionId);
       if (!pending || pending.type !== "askUserQuestion") return;
 
-      setPendingAndNotify((prev) => {
+      setPendingRequests((prev) => {
         const next = new Map(prev);
         next.delete(sessionId);
         return next;
@@ -410,11 +390,11 @@ export function useAgentRpcHandler(
 
       sendToolResponse(pending.wsRequestId, { answers });
     },
-    [setPendingAndNotify]
+    [setPendingRequests]
   );
 
   // ============================================================================
-  // WS event listener (agent-server → backend → q:event tool:request)
+  // WS event listener (agent-server → backend → the `toolRequests` stream)
   // ============================================================================
 
   useWsToolRequest((method, requestId, params, respond, _respondError) => {

@@ -10,24 +10,23 @@
 
 import * as window_ from "./window";
 import * as apps from "./apps";
-import * as cli from "./cli";
 import * as dialog from "./dialog";
 import * as browserViews from "./browser-views";
 import * as events from "./events";
 import * as files from "./files";
 import * as deusCloud from "./deus-cloud";
+import * as artifacts from "./artifacts";
 
 export const native = {
   window: window_,
   apps,
-  cli,
   dialog,
   browserViews,
   events,
   files,
   deusCloud,
+  artifacts,
 } as const;
 
 // Re-export types
 export type { InstalledApp } from "./apps";
-export type { CliCheckResult, GhAuthLoginResult, GhAuthLogoutResult } from "./cli";

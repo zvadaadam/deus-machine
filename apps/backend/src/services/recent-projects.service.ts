@@ -1,33 +1,23 @@
-import { execFileSync } from "node:child_process";
+import { runGit } from "@shared/lib/git-process";
 import {
   closeSync,
   existsSync,
   openSync,
   readSync,
   readdirSync,
+  realpathSync,
   statSync,
   type Dirent,
 } from "node:fs";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { RecentProject } from "@shared/types/onboarding";
 import { openSqliteDatabase } from "../lib/sqlite";
 
 const RECENT_PROJECT_LIMIT = 100;
 const CLAUDE_JSONL_SCAN_BYTES = 16 * 1024;
 const GIT_ROOT_TIMEOUT_MS = 1500;
-const IGNORED_PATH_SEGMENTS = [
-  "/.deus/",
-  "/.conductor/",
-  "/.claude/worktrees/",
-  "/.cursor/worktrees/",
-  "/copilot-worktree/",
-  "/.opendevs/",
-  "/.hive/",
-  "/.superset/worktrees/",
-  "/conductor/workspaces/",
-] as const;
 
 interface ReaderOptions {
   homeDir?: string;
@@ -81,39 +71,15 @@ interface ResolvedClaudeProject {
   activityMtimeMs: number;
 }
 
-function normalizePathForMatching(fsPath: string): string {
-  return fsPath.replace(/\\/g, "/");
-}
-
-function isAbsoluteNormalizedPath(normalizedPath: string): boolean {
-  return (
-    normalizedPath.startsWith("/") ||
-    normalizedPath.startsWith("//") ||
-    /^[A-Za-z]:\//.test(normalizedPath)
-  );
-}
-
 function parseFileUriPath(uri: string): string | null {
   try {
-    const parsed = new URL(uri);
-    const isUncPath = parsed.host !== "" && parsed.host !== "localhost";
-    return fileURLToPath(parsed, isUncPath ? { windows: true } : undefined);
+    return fileURLToPath(uri);
   } catch {
     return null;
   }
 }
 
 function getEditorStateDbPath(appName: string, homeDir: string): string {
-  if (process.platform === "win32") {
-    return join(
-      process.env.APPDATA || join(homeDir, "AppData", "Roaming"),
-      appName,
-      "User",
-      "globalStorage",
-      "state.vscdb"
-    );
-  }
-
   if (process.platform === "darwin") {
     return join(
       homeDir,
@@ -132,48 +98,97 @@ function getEditorStateDbPath(appName: string, homeDir: string): string {
 export function isIgnoredRecentProjectPath(fsPath: string, options: ReaderOptions = {}): boolean {
   if (!fsPath) return true;
 
-  const normalizedPath = normalizePathForMatching(fsPath);
-  const normalizedHome = normalizePathForMatching(options.homeDir ?? homedir());
+  if (!fsPath.startsWith("/")) return true;
+  if (fsPath === "/" || fsPath === (options.homeDir ?? homedir())) return true;
+  if (fsPath.endsWith(".app")) return true;
 
-  if (!isAbsoluteNormalizedPath(normalizedPath)) return true;
-  if (normalizedPath === "/" || normalizedPath === normalizedHome) return true;
-  if (normalizedPath.endsWith(".app")) return true;
-
-  return IGNORED_PATH_SEGMENTS.some((segment) => normalizedPath.includes(segment));
+  return false;
 }
 
-function resolveGitProjectRoot(fsPath: string): string | null {
+function isExistingDirectory(fsPath: string): boolean {
   try {
-    const rootPath = execFileSync("git", ["rev-parse", "--show-toplevel"], {
-      cwd: fsPath,
-      encoding: "utf8",
-      timeout: GIT_ROOT_TIMEOUT_MS,
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
+    return statSync(fsPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
 
-    return rootPath || null;
+/**
+ * Resolve any path inside a git repository or linked worktree to its primary
+ * working-tree root using Git's own `--git-common-dir`.
+ *
+ * Linked worktrees share `<primary>/.git` as their common git directory, so
+ * resolving `commonDir` relative to `cwd` collapses any worktree back to its
+ * primary repository. Bare repositories, worktrees attached to bare repos, and
+ * non-standard/detached common dirs without a `.git` directory are skipped.
+ */
+async function resolvePrimaryRepoRoot(candidatePath: string): Promise<string | null> {
+  if (!isExistingDirectory(candidatePath)) return null;
+
+  let output: string;
+  try {
+    output = await runGit(["rev-parse", "--show-toplevel", "--git-common-dir"], {
+      cwd: candidatePath,
+      timeoutMs: GIT_ROOT_TIMEOUT_MS,
+    });
+  } catch {
+    return null;
+  }
+
+  const lines = output.replace(/\r?\n$/, "").split(/\r?\n/);
+  if (lines.length !== 2) return null;
+
+  const [topLevel, commonDir] = lines;
+  if (!topLevel || !commonDir) return null;
+
+  const resolvedCommonDir = resolve(candidatePath, commonDir);
+  if (basename(resolvedCommonDir) !== ".git") return null;
+  if (!isExistingDirectory(resolvedCommonDir)) return null;
+
+  try {
+    const primaryRoot = realpathSync(dirname(resolvedCommonDir));
+    if (!isExistingDirectory(primaryRoot)) return null;
+    if (realpathSync(topLevel) !== primaryRoot) {
+      const primaryOutput = await runGit(
+        ["rev-parse", "--is-bare-repository", "--is-inside-work-tree", "--show-toplevel"],
+        {
+          cwd: primaryRoot,
+          timeoutMs: GIT_ROOT_TIMEOUT_MS,
+        }
+      );
+      const primaryLines = primaryOutput.replace(/\r?\n$/, "").split(/\r?\n/);
+      if (
+        primaryLines.length !== 3 ||
+        primaryLines[0] !== "false" ||
+        primaryLines[1] !== "true" ||
+        !primaryLines[2] ||
+        realpathSync(primaryLines[2]) !== primaryRoot
+      ) {
+        return null;
+      }
+    }
+    return primaryRoot;
   } catch {
     return null;
   }
 }
 
-function pushProject(
+async function pushProject(
   projects: RecentProject[],
   seenPaths: Set<string>,
   project: RecentProject,
   options: ReaderOptions = {}
-): void {
+): Promise<void> {
   if (!hasProjectCapacity(projects, options)) return;
   if (seenPaths.has(project.path)) return;
   if (isIgnoredRecentProjectPath(project.path, options)) return;
-  if (!existsSync(project.path)) return;
+  if (!isExistingDirectory(project.path)) return;
   if (!consumeGitProbeBudget(options)) return;
 
-  const projectRoot = resolveGitProjectRoot(project.path);
+  const projectRoot = await resolvePrimaryRepoRoot(project.path);
   if (!projectRoot) return;
   if (seenPaths.has(projectRoot)) return;
   if (isIgnoredRecentProjectPath(projectRoot, options)) return;
-  if (!existsSync(projectRoot)) return;
 
   seenPaths.add(projectRoot);
   projects.push({
@@ -183,20 +198,24 @@ function pushProject(
   });
 }
 
-function readVscdbProjects(
+async function readVscdbProjects(
   dbPath: string,
   source: "cursor" | "vscode",
   options: ReaderOptions
-): RecentProject[] {
+): Promise<RecentProject[]> {
   if (!existsSync(dbPath)) return [];
   if (!hasGitProbeBudgetRemaining(options)) return [];
 
-  let db: ReturnType<typeof openSqliteDatabase> | undefined;
   try {
-    db = openSqliteDatabase(dbPath, { readonly: true });
-    const row = db
-      .prepare("SELECT value FROM ItemTable WHERE key = 'history.recentlyOpenedPathsList'")
-      .get() as { value: string } | undefined;
+    const db = openSqliteDatabase(dbPath, { readonly: true });
+    let row: { value: string } | undefined;
+    try {
+      row = db
+        .prepare("SELECT value FROM ItemTable WHERE key = 'history.recentlyOpenedPathsList'")
+        .get() as typeof row;
+    } finally {
+      db.close();
+    }
 
     if (!row?.value) return [];
 
@@ -215,7 +234,7 @@ function readVscdbProjects(
       if (folderUri && folderUri.startsWith("file://")) {
         const fsPath = parseFileUriPath(folderUri);
         if (fsPath) {
-          pushProject(
+          await pushProject(
             projects,
             seenPaths,
             { path: fsPath, name: basename(fsPath), source },
@@ -231,7 +250,7 @@ function readVscdbProjects(
       if (!workspaceConfigPath) continue;
 
       const workspaceRoot = dirname(workspaceConfigPath);
-      pushProject(
+      await pushProject(
         projects,
         seenPaths,
         { path: workspaceRoot, name: basename(workspaceRoot), source },
@@ -242,8 +261,6 @@ function readVscdbProjects(
     return projects;
   } catch {
     return [];
-  } finally {
-    db?.close();
   }
 }
 
@@ -348,7 +365,10 @@ function resolveClaudeProject(
   return null;
 }
 
-export function readClaudeProjects(dir: string, options: ReaderOptions = {}): RecentProject[] {
+export async function readClaudeProjects(
+  dir: string,
+  options: ReaderOptions = {}
+): Promise<RecentProject[]> {
   if (!existsSync(dir)) return [];
   if (!hasGitProbeBudgetRemaining(options)) return [];
 
@@ -370,7 +390,7 @@ export function readClaudeProjects(dir: string, options: ReaderOptions = {}): Re
         break;
       }
 
-      pushProject(
+      await pushProject(
         projects,
         seenPaths,
         { path: project.path, name: basename(project.path), source: "claude" },
@@ -409,7 +429,9 @@ export function interleaveRecentProjects(
   return merged;
 }
 
-export function listRecentProjects(options: ListRecentProjectsOptions = {}): RecentProject[] {
+export async function listRecentProjects(
+  options: ListRecentProjectsOptions = {}
+): Promise<RecentProject[]> {
   const homeDir = options.homeDir ?? homedir();
   const limit = options.limit ?? RECENT_PROJECT_LIMIT;
   const readerOptions = {
@@ -421,15 +443,15 @@ export function listRecentProjects(options: ListRecentProjectsOptions = {}): Rec
 
   const cursorProjects =
     options.readers?.cursor?.() ??
-    readVscdbProjects(getEditorStateDbPath("Cursor", homeDir), "cursor", readerOptions);
+    (await readVscdbProjects(getEditorStateDbPath("Cursor", homeDir), "cursor", readerOptions));
 
   const vscodeProjects =
     options.readers?.vscode?.() ??
-    readVscdbProjects(getEditorStateDbPath("Code", homeDir), "vscode", readerOptions);
+    (await readVscdbProjects(getEditorStateDbPath("Code", homeDir), "vscode", readerOptions));
 
   const claudeProjects =
     options.readers?.claude?.() ??
-    readClaudeProjects(join(homeDir, ".claude/projects"), readerOptions);
+    (await readClaudeProjects(join(homeDir, ".claude/projects"), readerOptions));
 
   return interleaveRecentProjects([cursorProjects, vscodeProjects, claudeProjects], limit);
 }

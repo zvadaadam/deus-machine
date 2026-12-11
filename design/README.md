@@ -1,3 +1,5 @@
+> Retired on 2026-11-26: the Pencil file and its mapping below are kept only for reference. Do not update them (see AGENTS.md, Design).
+
 # design/
 
 `deus.pen` — the Deus Machine product, designed exactly as it is built.
@@ -14,17 +16,17 @@ tools only, never with plain file reads.
 Top-level frames are numbered so the layer list reads in order, and laid out in bands on
 the canvas — read left to right, top to bottom.
 
-| Band                    | Frames           | What's there                                                                                                                                                                                                                |
-| ----------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **00 — Overview**       | `00`             | The design ↔ code contract, on canvas                                                                                                                                                                                       |
-| **01–05 — Foundations** | `01`…`05`        | Colour / type / radius · motion & easing · elevation & materials · iconography · interaction states                                                                                                                         |
-| **10–25 — Components**  | `10`…`25`        | The `DS/*` library, grouped: buttons, inputs, overlays, display, sidebar, chat, composer, tools, changes, tool anatomy, shell, content-panel states, remaining surfaces, markdown, transient flows, provider & access parts |
-| **30 — States**         | `30`             | Every workspace-row state side by side                                                                                                                                                                                      |
-| **40–49 — Screens**     | `40`…`49`        | Workspace × each content tab, Home, Onboarding, light theme                                                                                                                                                                 |
-| **50–59 — Settings**    | `50`…`59a`       | Its own lane at x 19,000. Four bands: shipped sections · sub-pages · overlays · explorations                                                                                                                                |
-| **60–67 — Overlays**    | `60`…`67`        | ⌘K palette, every dialog, and Grant repository access                                                                                                                                                                       |
-| **70–75 — Mobile**      | `70`…`75`        | Chat, Code, sidebar drawer, PR-bar states, repository environments, web-direct chat                                                                                                                                         |
-| **80 · 85 · 90**        | `80`, `85`, `90` | The `/connect` web route, the web-direct surfaces, and the landing site (its own token set)                                                                                                                                 |
+| Band                    | Frames                | What's there                                                                                                                                                                                                                                 |
+| ----------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **00 — Overview**       | `00`                  | The design ↔ code contract, on canvas                                                                                                                                                                                                        |
+| **01–05 — Foundations** | `01`…`05`             | Colour / type / radius · motion & easing · elevation & materials · iconography · interaction states                                                                                                                                          |
+| **10–26 — Components**  | `10`…`26`             | The `DS/*` library, grouped: buttons, inputs, overlays, display, sidebar, chat, composer, tools, changes, tool anatomy, shell, content-panel states, remaining surfaces, markdown, transient flows, provider & access parts, Customize parts |
+| **30 — States**         | `30`                  | Every workspace-row state side by side                                                                                                                                                                                                       |
+| **40–49 — Screens**     | `40`…`49`             | Workspace × each content tab, Home, Automations, Customize, Onboarding, light theme                                                                                                                                                          |
+| **50–59 — Settings**    | `50`…`59a`            | Its own lane at x 19,000. Four bands: shipped sections · sub-pages · overlays · explorations                                                                                                                                                 |
+| **60–67 — Overlays**    | `60`…`67`             | ⌘K palette, every dialog, and Grant repository access                                                                                                                                                                                        |
+| **70–75 — Mobile**      | `70`…`75`             | Chat, Code, sidebar drawer, PR-bar states, repository environments, web-direct chat                                                                                                                                                          |
+| **80 · 85 · 90**        | `80`–`83`, `85`, `90` | The `/connect` web route and relay gates, the web-direct surfaces, and the landing site (its own token set)                                                                                                                                  |
 
 ### Workspace usability
 
@@ -59,9 +61,21 @@ connection state and navigation to the three setup owners; it has no duplicate c
 
 `DS/TurnStatsHeader` now summarizes **Activity**, not SDK message boundaries. The chat in
 `DS/SessionPanel` shows the default collapsed activity state. Expanding reveals tools and
-reasoning and stays open through completion and the next turn. Answer text, failed tools,
-questions, plans, and media stay visible outside it. `AssistantTurn.tsx` and nested
-`PartsRenderer.tsx` share `PartBlock.tsx`; turn details and provider attribution are unchanged.
+reasoning and stays open through completion and the next turn. Answer text, questions,
+plans, and media stay visible outside it; ordinary failed tools remain grouped inside
+Activity. `AssistantTurn.tsx` and nested `PartsRenderer.tsx` share `PartBlock.tsx`; turn
+details and provider attribution are unchanged.
+
+#### Chat bubbles (PR #453)
+
+`DS/UserBubble` (`Ntvyq`) and the light-sheet user bubbles in `48` and `49` fill with a
+bottom-to-top linear gradient from `user-bubble` to `user-bubble-top`, with a 1px inner
+`user-bubble-border` stroke (the code's `ring-1 ring-inset`). `DS/AgentBubble` (`Ag7Bb`,
+board `15`) is an agent's message in the bubbles chat view (`TextBlock.tsx` with `bubble`),
+filled with `agent-bubble`. The four variables mirror `--user-bubble`, `--user-bubble-top`,
+`--user-bubble-border` and `--agent-bubble` in `global.css`. The CSS mixes them from
+`--primary` with `color-mix(in oklch, …)`, which Pencil cannot express, so the file stores
+the values Chromium resolves them to (the border at 13% alpha).
 
 #### PR #383 canvas review (September 14)
 
@@ -99,10 +113,13 @@ deferred. The subsequent composer polish updates both the design and the app.
 - `15a` turn details: recorded accounts retain their existing metadata. Missing account
   information displays an em dash, and the explanatory history note is removed.
 - Composer spacing uses a 48px minimum textarea height, 12px vertical textarea padding,
-  16px horizontal padding, and a footer with 8px side/bottom padding. Model and thinking-effort
-  selectors share 32px controls, 8px horizontal padding, and the same text and menu styles.
-  `ThinkingPicker.tsx` replaces the animated cycling label with explicit choices from
-  the existing model catalog. `16` and `16b` show its selected radio item and menu.
+  16px horizontal padding, and a footer with 8px side/bottom padding. One 32px control
+  (`ModelPicker.tsx`) chooses the agent, the model and the thinking effort: its trigger reads
+  "Opus 5.5 High" (the level muted, absent for a model with no thinking control), and its menu
+  has the agents across the top, the shown agent's models on the left and the chat's model's
+  levels on the right, each marked on the right. `16` and `16b` show the trigger and the menu.
+  The home composer uses the same control (`45`), opening downward; the level picked there
+  rides with the first turn.
   The canvas's `tw-shadow-color` variable records the 10% black default used by
   Tailwind's small/medium shadow tokens.
 
@@ -149,6 +166,23 @@ revisions are historical metadata; credential values never appear in the panel.
   `w-1.5 bg-onboarding-foreground/50`, and the ones still ahead
   `w-1.5 bg-onboarding-foreground/20` — three states, not two.
 - `48` Light theme (the same surfaces with the `mode` axis flipped) · `49` Workspace in light
+- `48a`…`48f` — Customize (`features/customize/`), on their own row at y 6,400 because the
+  band's numbers are all taken; `48` itself stays the light sheet. Each board has the
+  sidebar's **Customize** row selected and the page in the main inset (`mt-2`, a bordered
+  `rounded-xl` card, an 832px column). `48a` the Apps tab (`CustomizePage.tsx`): search,
+  the three tabs, Featured and then one section per category, rows in two columns. `48b`–`48d`
+  one app's page (`AppDetail.tsx` inside `DetailPage.tsx`) in three account states: not
+  connected, with **Connect Gmail** in the header and the note that it signs in through
+  Composio; connected, with **Ready · 3 tools**, the account card with **Disconnect**, and
+  its tools split into read-only and can-make-changes; and waiting for the Deus account,
+  where the Account section holds **Sign in to Deus** and the header has no action. `48e` a
+  skill's page (`SkillDetail.tsx`) with its SKILL.md rendered through `.markdown-content`.
+  `48f` the Recommended Plugins tab, whose tiles are `PluginIcon` clusters. A long link in
+  the details column (a skill's source path) is cut with an ellipsis at the column's 220px.
+  `PluginDetail.tsx`, `AddCustomDialog.tsx`, the Skills tab, the Installed section and the
+  access-token form are not drawn yet. On a phone the page (and Automations) wears a 44px
+  bar with the sidebar toggle and its title, and its gutters narrow to `px-4`; the mobile
+  band has no Customize board yet.
 - `50` Account · `51` General · `52` GitHub · `53` Browser · `54` AI Providers · `55` Cloud ·
   `56` Environments · `57` Experimental · `58` Remote Access
 
@@ -158,13 +192,13 @@ Settings is the largest district in the file, so it has its own lane rather than
 the x 0 column with dialogs, mobile and onboarding. Origin **x 19,000**, pitch **1,560**
 (1,440 board + 120 gutter), four baselines:
 
-| Band | y     | Frames                                                     |
-| ---- | ----- | ---------------------------------------------------------- |
-| 1    | 6400  | `50`…`58` — shipped sections                               |
-| 2    | 7600  | `56a` `56b` `56c` `56e` `56f` `56g` `56h` `56i`            |
-| 3    | 8800  | `66a` `66b` — overlays; `54b` states; `54e` local accounts |
-| —    | 10000 | The `EXPLORATIONS — NOT BUILT` lane rule                   |
-| 4    | 10300 | `54a` `54c` `54d` `59` `59a`                               |
+| Band | y     | Frames                                                      |
+| ---- | ----- | ----------------------------------------------------------- |
+| 1    | 6400  | `50`…`58` — shipped sections                                |
+| 2    | 7600  | `56a` `56b` `56c` `56e` `56f` `56g` `56h` `56i` `58a` `58b` |
+| 3    | 8800  | `66a` `66b` — overlays; `54b` states; `54e` local accounts  |
+| —    | 10000 | The `EXPLORATIONS — NOT BUILT` lane rule                    |
+| 4    | 10300 | `54a` `54c` `54d` `59` `59a`                                |
 
 Explorations sit below the rule and each carries a `PROPOSAL — NOT BUILT YET` mark on the
 board, so nothing unshipped reads as a tenth section. A board that is not built says so on
@@ -173,10 +207,16 @@ repository-environments board is `74` and not `56d`. A number means one board: `
 `62` and `72` were each used twice, so the web-direct district moved to `85`/`85a`–`85e`,
 Grant repository access to `67`, and the web-direct mobile chat to `75`.
 
-- `58` labels the portal address **Access URL** without a copy button. **Connect a Device**
-  opens the existing pairing dialog (`66`); its Copy Link and QR code include the pairing
-  code. The link keeps that code through the browser redirect and targets the signed-in
-  iOS pairing flow when the native app is installed and associated with the domain.
+- `58` is remote access bound to the Deus account: the card reads **Open on another
+  device, signed in as …** over `https://deusmachine.ai/connect`, where any device signed
+  in to that account lists this computer. **Connect a Device** opens the pairing dialog
+  (`66`); its QR code and Copy Link carry the code in the URL fragment
+  (`/s/<computer>#pair=CODE`), which survives the sign-in redirect and never reaches a
+  server. A device paired before account binding reads **Local network only**. `58a` is
+  the same section while the desktop app is signed out of its Deus account
+  (`AccessSection.tsx` `SignInCard`); `58b` after the account removed this computer
+  (it stays off until **Add it again**). The dialog names the computer with an id
+  fingerprint (**For Studio Mac · 0123 4567**), and the approval page `83` repeats it.
 - `54a`, `54c` and `59`/`59a` are a **proposal, not built** — the settings revamp, parked in
   band 4. `54b` has been updated to the implemented local account states and moved to band 3.
   `54d` is the implemented cloud flow: it previously housed
@@ -207,10 +247,37 @@ Grant repository access to `67`, and the web-direct mobile chat to `75`.
   Board `54` puts cloud accounts before local CLI connections and removes the inert
   local API-key inputs; `55` shows cloud connection state and links to AI Providers, GitHub, and Environment.
   Hosted web exposes Account, AI Providers, and Environment, without desktop CLI controls.
-- `60` ⌘K palette · `61` New workspace · `62` New from PR or branch · `63` Clone repository ·
-  `64` Start new project · `65` System prompt · `66` Pair a device
+- `60` ⌘K palette · `62` New from PR or branch · `63` Clone repository ·
+  `64` Start new project · `65` System prompt · `66` Pair a device. There is no `61`: a
+  workspace is created on Home (`45`), reached from the sidebar's "New workspace" row or a
+  project's "+", never in a dialog.
+  `65` no longer has a counterpart in the app: nothing could open the dialog and
+  the backend ignored its save, so the code was removed. Delete the frame.
+- A workspace's start is told in its transcript (`15`, "Chat start — starting / failed /
+  ready, with a warning"), message first: the message that asked for the workspace (before
+  the chat exists, as the bubble it will be, `WorkspaceStartState.tsx`), then one environment
+  line (`EnvGroup.tsx`, shared with cloud provisioning; `WorkspaceStartGroup.tsx`). While it
+  runs the line is a shimmering title over a bordered card of its steps (always open); ready, it is one
+  quiet line (the steps open on a click) with any warning box under it; failed, the card
+  stays open (it cannot be folded) with the reason and, in its footer, Details when the tool
+  printed something, and Delete and Retry, or a sentence to archive it when it cannot be
+  retried. A workspace that
+  never started is the chat column alone:
+  no tools pane, no Create PR, no new-chat "+". Its sidebar row (`30`, "starting") names the
+  step in the words the chat uses ("Updating…", "Copying…", "Running setup…") and opens it.
+  **Not drawn yet:** the start states now end with the chat's composer
+  (`WorkspaceStartComposer.tsx`, a `DS/Composer` at the foot of the column) while the
+  workspace is starting or can be retried; `15`'s three "Chat start" samples still show them
+  without it, and still show the environment line as it was before the steps card (mono,
+  one line, a red failure box).
 - `70`…`73` Mobile: Chat · Code · sidebar drawer · PR-bar states
-- `80` Connect to Server — the `/connect` web route
+- `80` Your computers — the `/connect` web route (the account's computers, from Deus Cloud).
+  The relay gates in front of a computer's workspace, mobile size: `81` sign in
+  (`RelaySignInPage`), `82` computer not on this account (`MachineUnavailablePage`), `83`
+  approve this device (`PairGatePage`), `83a` a QR link's code that could not be used
+  because the computer is offline (`PairGatePage`'s auto-connect error; the relay sends that
+  message). `81` and `82` reuse `ConnectionIllustration`, which the boards mark rather than
+  redraw.
 - `90` Landing — `deusmachine.ai` (`apps/landing`)
 
 ### The landing site is a different product
@@ -241,8 +308,8 @@ below). If a third surface appears, revisit that.
 
 Boards `21` and `22` hold the surfaces that only ever appear as one state and so can't be
 components: every content tab's idle state (Files select/scanning/empty, Terminal with no
-tabs, Browser scanning / local-server list / nothing found, the Simulator device well, the
-Apps launcher cards, the Agent config rail), plus the FileViewer, `WorkspaceStatusDashboard`,
+tabs, Browser scanning / local-server list / nothing found, the Device panel, the
+Agent config rail), plus the FileViewer, `WorkspaceStatusDashboard`,
 the palette's workspace page, the AI-provider popover and the four update states.
 Board `22` also holds the Run app / environment settings controls and the cloud
 Computer ready row. The retired `TaskRow` editor has been removed.
@@ -259,7 +326,7 @@ Pencil variables are named after their custom property in `apps/web/src/global.c
 | `text-primary` … `text-disabled`                                         | `--text-*` — the five-level text hierarchy              |
 | `border-subtle` `border-default` `border-strong` `sidebar-border`        | `--border-*`, `--sidebar-border`                        |
 | `hover-overlay`                                                          | `hover:bg-foreground/[0.04]`                            |
-| `accent`                                                                 | `--accent` (the user bubble surface)                    |
+| `user-bubble` `user-bubble-top` `user-bubble-border` `agent-bubble`      | `--user-bubble*`, `--agent-bubble` — the chat bubbles   |
 | `composer-bg`                                                            | `bg-bg-muted/75` — the composer glass                   |
 | `primary` `primary-foreground` `success` `warning` `destructive`         | the semantic signals                                    |
 | `accent-green` `accent-red` `accent-gold` + `-muted` variants            | `--accent-*`                                            |
@@ -303,21 +370,39 @@ line heights and tracking are the real values; only the outlines differ.
 | `DS/StatusIcon-*`                                                    | `features/sidebar/ui/WorkflowStatusIcon.tsx`                                               |
 | `DS/PixelGrid-Working`                                               | `features/session/ui/CircularPixelGrid.tsx` (`variant="working"`)                          |
 | `DS/SessionTab-Active` / `-Idle`                                     | `components/ui/tab-pill.tsx` via `session/ui/tabs/SessionTab.tsx`                          |
-| `DS/ContentTab-Active` / `-Idle`                                     | `app/layouts/ContentTabBar.tsx`                                                            |
+| `DS/ContentTab-Active` / `-Idle`                                     | `features/workspace-tabs/ui/WorkspaceTabBar.tsx`                                           |
 | `DS/ToolRow`                                                         | `session/ui/tools/components/BaseToolRenderer.tsx` (header row)                            |
 | `DS/TurnStatsHeader`                                                 | `session/ui/TurnStatsHeader.tsx`                                                           |
 | `DS/UserBubble`                                                      | `session/ui/MessageItem.tsx` (`UserMessage`)                                               |
+| `DS/AgentBubble`                                                     | `session/ui/blocks/TextBlock.tsx` (`bubble`, the bubbles chat view)                        |
 | `DS/Composer`                                                        | `session/ui/MessageInput.tsx` — the glass pill + toolbar                                   |
 | `DS/HeaderRunButton`                                                 | `features/workspace/ui/HeaderRunButton.tsx`                                                |
 | `DS/CloudEnvProgress`                                                | `features/session/ui/CloudEnvProgress.tsx`                                                 |
 | `DS/DiffFileHeader`                                                  | `features/workspace/ui/ChangesDiffSection.tsx`                                             |
 | `DS/DiffLine-Add` / `-Del` / `-Ctx`                                  | the `diffs-theme` block in `global.css`                                                    |
 | `DS/FileTreeRow`                                                     | `features/workspace/ui/ChangesFilesPanel.tsx`                                              |
+| `DS/Customize-ItemIcon`                                              | `features/customize/ui/ItemIcon.tsx` — board `26`                                          |
+| `DS/Customize-ItemRow`                                               | `Row` in `features/customize/ui/CustomizePage.tsx` — board `26`                            |
+| `DS/Customize-DetailHeader`                                          | `features/customize/ui/DetailPage.tsx` (breadcrumb, header, fact strip) — board `26`       |
 
 Specimens that are drawn from primitives rather than instanced (because they appear once)
 live on the `12`–`19` boards and are captioned with the file they come from — dropdown /
 popover / tooltip / dialog / sheet, the sidebar hover card and status menu, the composer's
 staged-content cards and mention popovers, every tool renderer, and the changes filter.
+
+Board `26` holds the three Customize components and their states. `DS/Customize-ItemIcon`
+is the tile: a brand mark, or the two fallbacks as hidden children an instance turns on
+(`Letter` for the item's initial, `Glyph` for a lucide icon), at `sm` 28 / `md` 36 / `lg`
+48 with `rounded-md` / `lg` / `xl`. A plugin's tile replaces the mark with a cluster of up
+to four. `DS/Customize-ItemRow` instances the tile and carries the status text and the
+check as hidden children; its tone colours come from `lib/status.ts` (`ready`
+`accent-green`, `attention` `warning`, `muted` `text-muted`). `DS/Customize-DetailHeader`
+is the breadcrumb, header and four-fact strip of `DetailPage.tsx`; the primary button, the
+switch and the More button are all in it, and an instance shows the ones its state has.
+The brand marks are the paths in `shared/integrations/icons.ts`, rounded to the pixel and
+laid out on the board's last row. They are content: their colours are literals and no
+variable is made for them. `currentColor` marks (GitHub, Sentry, Vercel) are bound to the
+tile's text colour, as they are in dark mode. Hugging Face and Postman are simplified.
 
 Board `13` includes the cloud autosave warning from
 `features/session/cloud/notifyCloudAutosaveFailure.ts`, rendered by the existing
@@ -482,9 +567,7 @@ screenshot of the app at rest:
   composer's own pill chrome is the whole overlay.
 - **Inspect prompt** — clicking an element with the picker opens a floating composer
   anchored to it, carrying the element as a `primary/8` chip.
-- **Simulator** — `DeviceFrame` with real device geometry (iPhone 17 Pro is 1206 × 2622
-  native), a header floating 10px above the screen so it never eats the device bounds, and
-  the heaviest shadow in the app: `0 24px 80px` at `foreground/12` plus a 1px ring.
+- **Device** — the local panel groups devices by platform in one picker, alongside Start, Home and Screenshot. Cloud workspaces connected through the backend embed the EAS viewer.
 
 ### Light mode
 
@@ -510,6 +593,105 @@ in step with it:
   with `px-4 py-8 sm:px-8`; the nav rail reuses the 256px sidebar
 - Mobile is 390×844; the sidebar sheet is `100vw − 3.5rem` = 334px
 - Sidebar header is 48px (`px-1.5 py-1.5` around a 36px account button); footer is 46px (`p-3.5`)
+- The header's button is a menu that says where the window's workspaces run
+  (`features/sidebar/ui/SidebarHeader.tsx`). The trigger is a 24px tile (the avatar for
+  this computer, an organization's initial on a `bg-muted` tile, or the cloud glyph when no
+  organization is named), the place's name and a 14px chevron.
+  The menu is 256px (`w-64`): the account's email in muted text when signed in, this
+  computer's row, then one row per organization of the account (20px tile with its
+  initial, name, a check on the current one or its `⌃1`…`⌃9` hint), "Your computers" on
+  web builds, a separator, Settings. The hosted web has no computer row. An organization
+  not set up on this computer has a muted `text-xs` hint in the check's place: "Set up"
+  (or "Setting up…") in the desktop app, "Not set up" on a disabled row elsewhere. With no
+  list there is one "Deus Cloud" row whose hint says what choosing it does: in the desktop
+  app "Sign in", "Signing in…", "Setting up…" or "Retry"; elsewhere "Not signed in",
+  disabled. The Home composer's Cloud control
+  (`features/repository/ui/composer/ComposerControls.tsx`) is "☁ Cloud" and a switch
+  with one organization; with several, the glyph, label and a 10px chevron are a menu
+  trigger beside the switch, reading "Cloud" while off and the organization's name while
+  on (truncating, one line). Its menu (224px, `w-56`) lists the organizations with the
+  header's 20px tiles and hints, and a check on the one in use while the cloud is on.
+  **Not drawn yet:** `DS/Sidebar` and every board that instances it still show the old
+  button with no chevron; no board draws the open menu, its organization rows and their
+  states, the organization tile in the trigger, or the composer's control with several
+  organizations (off, on, its menu open). Draw them when the file is next edited
+- The header's location menu marks each place's kind after its name, in the cloud
+  workspace row's convention (a 12px `size-3` lucide icon in `text-text-muted`): `Monitor`
+  on this computer's row, `Cloud` on each organization's (the nameless "Deus Cloud" row
+  has none: its glyph is the cloud). The trigger shows the current place's mark between
+  its name and the chevron, hidden with the name when the sidebar is collapsed. **Not
+  drawn yet:** no board draws the marks on the rows or the trigger
+- Settings → GitHub (cloud repositories), Settings → Cloud and the Automations list name
+  the organization they show when the account has several: one muted `text-xs` line,
+  "In <organization>", under the section's description. Environments, Slack and cloud
+  usage open their organization select on the window's organization. **Not drawn yet:**
+  no settings or automations board shows that line
+- Adding a project follows the place. In the cloud, the sidebar's "Add project" opens
+  the dialog directly (one way to add, so no menu), and the command palette, Home's
+  zero-state card and footer link say "Add from GitHub" (the GitHub mark, "A repository
+  to work on in the cloud").
+  It opens `AddRepositoryDialog` (`features/repository/ui/AddRepositoryDialog.tsx`,
+  440px, the dialog of `CloneRepositoryModal`): title "Add repository", one muted
+  `text-xs` line naming whose GitHub access it is, a bordered list (`rounded-lg`) with a
+  search row and 36px rows of the GitHub mark and `owner/name`, a project already added
+  marked "✓ Added" in `text-text-disabled`; loading, an error with Retry, and an empty
+  state ("<organization>'s GitHub access reaches no repositories yet." with Connect
+  GitHub where the desktop can install the App, a sentence elsewhere); under it "Use a
+  public repository" (reveals a URL field and Add; Add is off until the text names a
+  GitHub repository, and reads "Open" with a muted "✓ <owner/name> is already a
+  project." under the field for one that is; anything else gets the muted line "Use
+  owner/name or a github.com address.") and a quiet "Manage GitHub access".
+  The composer's project picker shows `owner/name` where it shows a path for a project
+  with no folder, and its Cloud switch is on, disabled, with the tooltip "<name> is not
+  on this Mac". The composer lists only the projects that can run where its switch
+  points; with none, its picker reads "Add a project" and offers the place's add action.
+  A project with no folder lists its branches as plain names (no `origin/`, which only a
+  clone's remote-tracking refs carry). **Not drawn yet:** no board draws the dialog
+  (list, public address with its Open and hint states, empty), the cloud zero state, the
+  composer's "Add a project" picker, or the locked switch
+- A chat's session error card (`features/session/ui/SessionErrorCard.tsx`) keeps its
+  sentence's width: the action wraps under the text instead of squeezing it into a
+  column (`flex-wrap`, the text at least 16rem). A send the cloud refused for an AI
+  provider account reads "AI account needed", the platform's sentence without codes,
+  and an outline "Open AI Providers" button. A cloud
+  chat's placeholder names "/ skills" only when its `/` menu has something. **Not drawn
+  yet:** no board draws the account refusal card or the wrapped layout
+- A cloud workspace's things live on its computer. The header menu's rows carry a 6px dot
+  (`size-1.5`, before the shortcut) for a place with activity: `bg-accent-gold` for an
+  unread reply (the sidebar row's unread dot), `bg-muted-foreground` for a working agent
+  (the working pixel grid's colour); the trigger's glyph carries the same dot at its
+  top-right, ringed in `sidebar`, when a place other than the window's has one. A cloud
+  workspace's Agent tab is one centred state (`CloudBrowserUnavailable`'s layout: a 40px
+  muted tile with the cloud glyph and one `text-sm` line, "This workspace's agent runs in
+  the cloud, so this computer's configuration does not apply to it."). A local workspace's
+  Agent tab has one `text-2xs text-muted-foreground/60` line under its project scope's
+  label (`CategoryContentArea.tsx`): "Project settings are this workspace's own. Changes
+  here are part of its branch." (not drawn). In a browser the
+  cloud preview is a frame under the same port bar. **Not drawn yet:** no board draws the
+  activity dots, the cloud Agent tab, the cloud preview in a browser, or a cloud chat's
+  file card without "Reveal in Finder"
+- Settings → Remote access → Add an assistant (`AssistantsSection.tsx`, `sm:max-w-lg`,
+  scrolling inside itself past `100dvh - 2rem`), with its address, shows a row of 14px
+  `text-muted-foreground` marks under the description (ChatGPT, Claude, Grok, Meta AI;
+  each with a tooltip), then three numbered steps (20px `bg-muted` circles, `text-sm
+font-medium` text). Step 1, "Give your assistant this prompt", holds the prompt in a
+  read-only `bg-muted/30` `border-border/60` block (`text-xs`, wrapped, `max-h-40`
+  scrolling), a full-width primary "Copy prompt" button, and under it the quieter manual
+  route: a `text-xs` muted line "Or add a custom connector (MCP) named "Deus Machine"
+  yourself with this address" over a 32px mono address field and an outline 32px copy
+  icon button. Step 2 is "Sign in with your Deus account when it asks." with a `text-xs`
+  muted note under it, "If it asks for an organization, choose any. The assistant only
+  reaches this computer."; step 3 is "Come back here and allow it." **Not drawn yet:** no board draws this dialog's address state (marks row, prompt
+  step, address under it)
+- The sidebar's app nav (New workspace, Automations, Customize) is three 32px rows directly
+  under the header (`px-1.5 pb-1`, `gap-px`), a 14px icon in a 20px slot. New workspace is
+  Home, and active while Home is on screen; the header's "new session" icon it replaces is
+  gone. `DS/Sidebar` has the rows (so every board that instances it does), board `14` shows
+  them on their own, and boards `48a`–`48f` draw them by hand
+- Customize pages are `max-w-4xl` with `px-8`, an 832px column. The catalog is `pt-12` and
+  `gap-5`; its rows are 52px (`py-2` around a 36px tile) in two 408px columns, `gap-x-4` and
+  `gap-y-1`. An item's page is `pt-6` and `gap-6`, with a 572px main column beside a 220px
+  aside (`gap-10`)
 - Chat gutters are `px-6 pt-6` on desktop, `px-3 pt-4` on mobile. Turn rhythm is not a
   uniform gap: a user turn gets `pt-8` / `pb-8`, an assistant turn `pt-0` and `pb-1` only
   when another assistant turn follows. `TurnFooter` belongs **inside** the assistant turn.
@@ -521,8 +703,8 @@ in step with it:
   240px panel in from the right; pinning switches to a resizable 75 / 25 split with the
   diff still on the **left**. Both states are drawn on board `18`.
 - **The content tab bar overflows.** `ALWAYS_PRIMARY_TAB_IDS` is
-  `changes · files · terminal · browser`, plus whatever tab is active. Design, Simulator,
-  Apps and Agent live behind the `⋯` menu unless selected. Primary order follows
+  `changes · files · terminal · browser`, plus whatever tab is active. Design, Device
+  and Agent live behind the `⋯` menu unless selected. Primary order follows
   `CONTENT_TABS`, so an active Design tab sits between Terminal and Browser.
 - **`PRActions` is `#N` first, then state.** The PR number link comes before the status
   pill / action button, and both take their colour from the PR state — `ready_to_merge`
@@ -532,9 +714,12 @@ in step with it:
 - **The header Open button is an outlined split button**, not a filled pill: a bordered
   `h-7` container, quick-open on the left, a 1px divider, and a chevron on the right.
 - The Changes review CTA reads **"Review Changes"** with the file count after it.
+- **A model picker draws no list of its own.** Its rows are the engine's for the chat (this
+  computer's CLIs for a local one, the platform's for a cloud one), so board `16` draws the
+  first few of one agent and no "New" badge.
 - **A harness is drawn with its own logo, never a generic sparkle.** `apps/web/src/assets/agents/`
-  ships 18 brand SVGs and `getAgentLogo(harness)` resolves them in six places: `ModelPicker`
-  (trigger + every row), `ComposerControls`, `SessionTab`, `ClosedSessionsPopover`,
+  ships the two harness marks and `getAgentLogo(harness)` resolves them in six places: `ModelPicker`
+  (trigger + agent tabs), `ComposerControls`, `SessionTab`, `ClosedSessionsPopover`,
   `PlanApprovalOverlay` and `AgentQuestionOverlay`. The marks in this file are those exact
   paths, transcribed with their `viewBox="29 29 42 42"` and bound to a text colour the way
   `currentColor` behaves in code — so a `sparkles` icon in any of those slots is a bug.
@@ -549,9 +734,9 @@ in step with it:
   both `text-accent-red-muted`, both on board `30`. The row's hover retains the specific
   stored error, including provisioning failures.
 
-Motion values (curves, durations, press scales) are plotted on board `02`; overlay opacities
-and focus-ring rules on board `05`. Both are read straight out of `global.css` and the
-components — if you change an easing or a duration in code, change it there too.
+When the tempo tokens or a control's press scale change, update board `02`.
+Keep overlay opacity and focus rings on board `05`.
+Choose tiers, curves and list highlights from [the motion rules](./motion.md).
 
 ## Working on the file
 
@@ -566,6 +751,9 @@ components — if you change an easing or a duration in code, change it there to
    built from primitives rather than `DS/*` instances.
 6. Keep the numbering and the bands. New screens get the next number in their band; new
    components go on the board they belong to, not loose at the document root.
+7. Replacing the only child of an instance turns it into a `ref` with `children`, and every
+   `Get` visitor that reaches it throws (boards `22b` and `40d`–`40f` have such nodes). Build
+   that one control from primitives instead, as the Add your own button on `48a` is.
 
 ### Cloud wake recovery
 

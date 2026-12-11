@@ -25,8 +25,11 @@
 // signed-in user's default provider account when admitting the turn.
 
 import type { ToolRequestEventData } from "@shared/types/query-protocol";
-import { answeredAskUserQuestionInput, isCancelledAnswers } from "@shared/ask-user-question";
 import { readCloudTurnSelection } from "@shared/cloud-models";
+import { queryClient } from "@/shared/api/queryClient";
+import type { QueryClient } from "@tanstack/react-query";
+import type { ElicitationOutcome, ElicitationQuestion } from "@shared/protocol-types";
+import { askableQuestions, cardOutcome, cardQuestions } from "@shared/agent-asks";
 
 /** What the composer chose for this turn — never a credential (agnt resolves that). */
 export interface DirectTurnOptions {
@@ -49,7 +52,7 @@ export interface DirectSessionChannel {
   sendRaw(frame: Record<string, unknown>): void;
 }
 
-const channels = new Map<string, DirectSessionChannel>();
+const channelsByCache = new WeakMap<QueryClient, Map<string, DirectSessionChannel>>();
 
 /**
  * Register a session's direct channel; returns a disposer. The disposer only
@@ -59,8 +62,14 @@ const channels = new Map<string, DirectSessionChannel>();
  */
 export function registerDirectSession(
   sessionId: string,
-  channel: DirectSessionChannel
+  channel: DirectSessionChannel,
+  owner: QueryClient = queryClient
 ): () => void {
+  let channels = channelsByCache.get(owner);
+  if (!channels) {
+    channels = new Map();
+    channelsByCache.set(owner, channels);
+  }
   channels.set(sessionId, channel);
   return () => {
     if (channels.get(sessionId) === channel) channels.delete(sessionId);
@@ -68,8 +77,11 @@ export function registerDirectSession(
 }
 
 /** The live direct channel for a session, or undefined when the Mac lane owns it. */
-export function getDirectSession(sessionId: string): DirectSessionChannel | undefined {
-  return channels.get(sessionId);
+export function getDirectSession(
+  sessionId: string,
+  owner: QueryClient = queryClient
+): DirectSessionChannel | undefined {
+  return channelsByCache.get(owner)?.get(sessionId);
 }
 
 // ---- Wire frames (pure; the agnt ClientCommand shapes) ----
@@ -114,81 +126,72 @@ export function buildCancelFrame(turnId?: string): Record<string, unknown> {
   return { type: "agent.cancel", ...(turnId ? { turnId } : {}) };
 }
 
-// ---- Question round-trip (pure; the agnt mcp.question ↔ mcp.answer wire) ----
+// ---- Question round-trip (pure; agnt's elicitation.requested ↔ elicitation.respond) ----
 
-/** The `tool:request` payload the renderer's RPC handlers consume — the SAME
- *  contract the Mac lane's q:event carries, so the direct lane can't drift. */
+/** The tool request the renderer's RPC handlers consume — the SAME
+ *  contract the Mac lane's `toolRequests` stream carries, so the direct lane can't drift. */
 export type DirectToolRequest = ToolRequestEventData;
 
 /** Long: the sidecar owns the real deadline; this mirrors the Mac driver's relay. */
 const QUESTION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
 /**
- * An agnt `mcp.question` frame (the agent's AskUserQuestion) → the same
- * `tool:request` the Mac lane delivers via q:event, so `useAgentRpcHandler`
- * shows the existing overlay without knowing which lane asked. agnt's items
- * are `{text, options?, allowsMultiSelect?}`; the handler's tolerant reader
- * wants `{question, options, multiSelect}`. The deus session id replaces the
- * wire's provider id, exactly as the fold does. Returns null for a frame with
- * no usable question id.
+ * An agnt `elicitation.requested` event in question mode (Claude's
+ * AskUserQuestion, Codex's request_user_input) → the same tool request the
+ * Mac lane delivers on `toolRequests`, so `useAgentRpcHandler` shows the existing
+ * overlay without knowing which lane asked. The card's questions come from
+ * the shared converter (shared/agent-asks.ts), as on the local lane; the deus
+ * session id replaces the wire's provider id, exactly as the fold does. The
+ * engine's questions are kept to turn the card's answers into the outcome.
+ * Returns null for an event with no request id or nothing to ask.
  */
-export function toolRequestFromMcpQuestion(
+export function toolRequestFromElicitation(
   frame: Record<string, unknown>,
   deusSessionId: string
-): DirectToolRequest | null {
-  const data = (frame.data ?? {}) as {
-    questionId?: unknown;
-    questions?: unknown;
-  };
-  if (typeof data.questionId !== "string" || !data.questionId) return null;
-  const items = Array.isArray(data.questions) ? data.questions : [];
-  const questions = items.flatMap((item): Array<Record<string, unknown>> => {
-    if (!item || typeof item !== "object") return [];
-    const q = item as { text?: unknown; options?: unknown; allowsMultiSelect?: unknown };
-    if (typeof q.text !== "string" || !q.text.trim()) return [];
-    return [
-      {
-        question: q.text,
-        options: Array.isArray(q.options) ? q.options.filter((o) => typeof o === "string") : [],
-        ...(typeof q.allowsMultiSelect === "boolean" ? { multiSelect: q.allowsMultiSelect } : {}),
-      },
-    ];
-  });
+): { request: DirectToolRequest; questions: ElicitationQuestion[] } | null {
+  if (typeof frame.requestId !== "string" || !frame.requestId) return null;
+  if (frame.mode !== "question" || !Array.isArray(frame.questions)) return null;
+  const questions = askableQuestions(frame.questions);
+  if (questions.length === 0) return null;
   return {
-    requestId: data.questionId,
-    sessionId: deusSessionId,
-    method: "askUserQuestion",
-    params: { sessionId: deusSessionId, questions },
-    timeoutMs: QUESTION_TIMEOUT_MS,
+    request: {
+      requestId: frame.requestId,
+      sessionId: deusSessionId,
+      method: "askUserQuestion",
+      params: { sessionId: deusSessionId, questions: cardQuestions(questions) },
+      timeoutMs: QUESTION_TIMEOUT_MS,
+    },
+    questions,
   };
 }
 
 /**
- * The `mcp.answer` client command for a handled question. `result` is what the
- * RPC handler responded with (`{answers: string[]}`); anything else — including
- * an error response — becomes the schema-valid cancellation, which UNBLOCKS the
- * agent instead of leaving it on the sidecar's timeout.
+ * The `elicitation.respond` client command. `result` is what the RPC handler
+ * responded with (`{answers}`, one per question); anything else — including an
+ * error response — becomes a cancellation, which UNBLOCKS the agent instead of
+ * leaving it on the sidecar's timeout. A request Deus has no card for (a form,
+ * a URL) is declined, as the local lane does.
  */
-export function buildMcpAnswerFrame(
-  questionId: string,
+export function buildElicitationResponseFrame(
+  requestId: string,
   providerSessionId: string,
+  questions: readonly ElicitationQuestion[],
   result: unknown
 ): Record<string, unknown> {
-  const maybe =
-    result && typeof result === "object" ? (result as { answers?: unknown }).answers : undefined;
-  const answers = Array.isArray(maybe) && maybe.length > 0 ? maybe.map(String) : ["USER_CANCELLED"];
-  return { type: "mcp.answer", data: { questionId, sessionId: providerSessionId, answers } };
+  const outcome: ElicitationOutcome =
+    questions.length === 0 ? { action: "decline" } : cardOutcome(questions, result);
+  return {
+    type: "elicitation.respond",
+    data: { sessionId: providerSessionId, requestId, outcome },
+  };
 }
 
 /**
- * The `permission.response` client command. AskUserQuestion answers ride
- * `result.updatedInput` (see shared/ask-user-question); every other tool is
- * allowed as-is — parity with the Mac driver, since the sandbox VM is the
- * isolation boundary and deus has no interactive permission UI.
+ * The `permission.response` client command: every tool is allowed as-is —
+ * parity with the Mac driver, since the sandbox VM is the isolation boundary
+ * and deus has no interactive permission UI.
  */
-export type PermissionResponseResult =
-  | { behavior: "allow"; updatedInput?: Record<string, unknown> }
-  | { behavior: "deny"; message: string };
+export type PermissionResponseResult = { behavior: "allow" };
 
 export function buildPermissionResponseFrame(
   requestId: string,
@@ -196,21 +199,4 @@ export function buildPermissionResponseFrame(
   result: PermissionResponseResult
 ): Record<string, unknown> {
   return { type: "permission.response", data: { requestId, sessionId: providerSessionId, result } };
-}
-
-/**
- * The result that answers a built-in AskUserQuestion: allow with the answers
- * folded into the tool's input, or an honest deny when the overlay was
- * dismissed — its USER_CANCELLED sentinel must not ride along as an answer.
- */
-export function askUserQuestionPermissionResult(
-  input: unknown,
-  answers: unknown
-): PermissionResponseResult {
-  return isCancelledAnswers(answers)
-    ? { behavior: "deny", message: "The user dismissed the question" }
-    : {
-        behavior: "allow",
-        updatedInput: answeredAskUserQuestionInput(input, answers as unknown[]),
-      };
 }

@@ -1,13 +1,3 @@
-/**
- * Sidebar Component - Customized animation timing
- *
- * Modified from shadcn default to use 180ms/80ms transitions with ease-out cubic-bezier
- * for smooth, macOS-style animations. These timing changes affect internal primitives
- * (sidebar-gap, sidebar-container, SidebarRail, SidebarGroupLabel) globally.
- *
- * When updating from shadcn upstream, preserve these timing customizations.
- */
-
 import * as React from "react";
 import { Slot } from "@radix-ui/react-slot";
 import { cva, type VariantProps } from "class-variance-authority";
@@ -58,19 +48,25 @@ function useSidebar() {
   return context;
 }
 
-function SidebarProvider({
-  defaultOpen = true,
-  open: openProp,
-  onOpenChange: setOpenProp,
-  className,
-  style,
-  children,
-  ...props
-}: React.ComponentProps<"div"> & {
-  defaultOpen?: boolean;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
-}) {
+const SidebarProvider = React.forwardRef<
+  HTMLDivElement,
+  React.ComponentProps<"div"> & {
+    defaultOpen?: boolean;
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+  }
+>(function SidebarProvider(
+  {
+    defaultOpen = true,
+    open: openProp,
+    onOpenChange: setOpenProp,
+    className,
+    style,
+    children,
+    ...props
+  },
+  ref
+) {
   const isMobile = useIsMobile();
   const [openMobile, setOpenMobile] = React.useState(false);
   const [hoverOpen, setHoverOpen] = React.useState(false);
@@ -147,6 +143,7 @@ function SidebarProvider({
     <SidebarContext.Provider value={contextValue}>
       <TooltipProvider delayDuration={0}>
         <div
+          ref={ref}
           data-slot="sidebar-wrapper"
           style={
             {
@@ -165,24 +162,22 @@ function SidebarProvider({
       </TooltipProvider>
     </SidebarContext.Provider>
   );
-}
+});
 
 function Sidebar({
   side = "left",
-  variant = "sidebar",
-  collapsible = "offcanvas",
   className,
   children,
   ...props
 }: React.ComponentProps<"div"> & {
   side?: "left" | "right";
-  variant?: "sidebar" | "floating" | "inset";
-  collapsible?: "offcanvas" | "icon" | "none";
 }) {
   const { isMobile, state, open, hoverOpen, setHoverOpen, openMobile, setOpenMobile } =
     useSidebar();
   const hoverTimeoutRef = React.useRef<number | null>(null);
-  const enableHoverReveal = !isMobile && collapsible === "offcanvas" && !open;
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const enableHoverReveal = !isMobile && !open;
+  const isOffscreen = !isMobile && state === "collapsed" && !hoverOpen;
 
   const clearHoverTimeout = React.useCallback(() => {
     if (hoverTimeoutRef.current !== null) {
@@ -214,21 +209,13 @@ function Sidebar({
     if (hoverOpen) setHoverOpen(false);
   }, [open, hoverOpen, clearHoverTimeout, setHoverOpen]);
 
-  if (collapsible === "none") {
-    return (
-      <div
-        data-slot="sidebar"
-        data-sidebar="sidebar"
-        className={cn(
-          "bg-sidebar text-sidebar-foreground flex h-full w-(--sidebar-width) flex-col",
-          className
-        )}
-        {...props}
-      >
-        {children}
-      </div>
-    );
-  }
+  React.useEffect(() => {
+    if (!isOffscreen) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && containerRef.current?.contains(active)) {
+      active.blur();
+    }
+  }, [isOffscreen]);
 
   if (isMobile) {
     return (
@@ -255,13 +242,15 @@ function Sidebar({
     );
   }
 
+  const move = "var(--tempo-slow) var(--ease-move)";
+  const flyout = `${hoverOpen ? "var(--tempo-slow)" : "var(--tempo-slow-exit)"} var(--tempo-ease)`;
   return (
     <div
       className="group peer text-sidebar-foreground hidden md:block"
       data-state={state}
-      data-collapsible={state === "collapsed" ? collapsible : ""}
+      data-collapsible={state === "collapsed" ? "offcanvas" : ""}
       data-hover-reveal={hoverOpen ? "true" : "false"}
-      data-variant={variant}
+      data-variant="inset"
       data-side={side}
       data-slot="sidebar"
     >
@@ -288,29 +277,24 @@ function Sidebar({
       <div
         data-slot="sidebar-gap"
         className={cn(
-          "relative w-(--sidebar-width) bg-transparent transition-[width] ease-[cubic-bezier(.19,1,.22,1)]",
-          state === "expanded" ? "duration-[280ms]" : "duration-[200ms]",
+          "tempo-slow ease-move relative w-(--sidebar-width) bg-transparent transition-[width]",
           "group-data-[collapsible=offcanvas]:w-0",
           "group-data-[side=right]:rotate-180"
         )}
       />
       <div
+        ref={containerRef}
         data-slot="sidebar-container"
+        aria-hidden={isOffscreen || undefined}
+        {...(isOffscreen && { inert: "" })}
         className={cn(
-          "fixed inset-y-0 z-10 hidden w-(--sidebar-width) transition-[left,right,width,opacity,translate] md:flex",
-          // Unified ease-out-expo curve, duration varies by interaction
-          "ease-[cubic-bezier(.19,1,.22,1)]",
-          hoverOpen
-            ? "duration-[200ms]" // Flyout open
-            : state === "expanded"
-              ? "duration-[280ms]" // Normal open: layout reshaping, room to breathe
-              : "duration-[200ms]", // Close (normal + flyout dismiss)
+          "fixed inset-y-0 z-10 hidden w-(--sidebar-width) p-2 md:flex",
           // Collapsed positioning (off-screen)
           side === "left"
             ? "left-0 group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)]"
             : "right-0 group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)]",
           // Hidden when collapsed and NOT hover-revealed (prevents vibrancy bleed)
-          state === "collapsed" && !hoverOpen && "pointer-events-none opacity-0",
+          isOffscreen && "pointer-events-none opacity-0",
           // Hover-reveal: slide in, raise z-index, add shadow
           hoverOpen &&
             cn(
@@ -319,23 +303,20 @@ function Sidebar({
                 ? "translate-x-[var(--sidebar-width)]"
                 : "-translate-x-[var(--sidebar-width)]"
             ),
-          // Adjust the padding for floating and inset variants.
-          variant === "floating" || variant === "inset"
-            ? "p-2"
-            : "group-data-[side=left]:border-r group-data-[side=right]:border-l",
           className
         )}
         onPointerEnter={openHover}
         onPointerLeave={closeHover}
         {...props}
+        style={{
+          transition: `opacity ${flyout}, translate ${flyout}, left ${move}, right ${move}, width ${move}`,
+          ...props.style,
+        }}
       >
         <div
           data-sidebar="sidebar"
           data-slot="sidebar-inner"
-          className={cn(
-            "bg-sidebar flex h-full w-full flex-col",
-            "group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:rounded-xl group-data-[variant=floating]:border group-data-[variant=floating]:shadow-sm"
-          )}
+          className="bg-sidebar flex h-full w-full flex-col"
         >
           {children}
         </div>
@@ -366,6 +347,22 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<t
   );
 }
 
+/**
+ * The bar a full page (Automations, Customize) wears on a phone: the page
+ * replaces the workspace view, whose header held the only way back to the
+ * sidebar. Renders nothing on a wider screen, where the sidebar is beside it.
+ */
+function SidebarMobileBar({ title }: { title: string }) {
+  const { isMobile } = useSidebar();
+  if (!isMobile) return null;
+  return (
+    <div className="border-border-subtle flex h-11 shrink-0 items-center gap-2 border-b px-3">
+      <SidebarTrigger className="text-text-muted" />
+      <span className="text-text-secondary text-sm font-medium">{title}</span>
+    </div>
+  );
+}
+
 function SidebarRail({ className, ...props }: React.ComponentProps<"button">) {
   const { toggleSidebar } = useSidebar();
 
@@ -378,7 +375,7 @@ function SidebarRail({ className, ...props }: React.ComponentProps<"button">) {
       onClick={toggleSidebar}
       title="Toggle Sidebar"
       className={cn(
-        "hover:after:bg-sidebar-border absolute inset-y-0 z-20 hidden w-4 -translate-x-1/2 transition-[background-color,transform] delay-[60ms] duration-[180ms] ease-[cubic-bezier(0.165,0.84,0.44,1)] group-data-[side=left]:-right-4 group-data-[side=right]:left-0 after:absolute after:inset-y-0 after:left-1/2 after:w-[2px] sm:flex",
+        "hover:after:bg-sidebar-border tempo-slow ease-move absolute inset-y-0 z-20 hidden w-4 -translate-x-1/2 transition-[background-color,transform] group-data-[side=left]:-right-4 group-data-[side=right]:left-0 after:absolute after:inset-y-0 after:left-1/2 after:w-[2px] sm:flex",
         "in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize",
         "[[data-side=left][data-state=collapsed]_&]:cursor-e-resize [[data-side=right][data-state=collapsed]_&]:cursor-w-resize",
         "hover:group-data-[collapsible=offcanvas]:bg-sidebar group-data-[collapsible=offcanvas]:translate-x-0 group-data-[collapsible=offcanvas]:after:left-full",
@@ -396,7 +393,7 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
     <main
       data-slot="sidebar-inset"
       className={cn(
-        "bg-background relative flex w-full flex-1 flex-col transition-[margin,border-radius,box-shadow] duration-[280ms] ease-[cubic-bezier(.19,1,.22,1)]",
+        "bg-background tempo-slow ease-move relative flex w-full flex-1 flex-col transition-[margin,border-radius,box-shadow]",
         "md:peer-data-[variant=inset]:mt-2 md:peer-data-[variant=inset]:mr-0 md:peer-data-[variant=inset]:mb-0 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-tl-xl",
         "md:peer-data-[variant=inset]:peer-data-[state=collapsed]:m-0 md:peer-data-[variant=inset]:peer-data-[state=collapsed]:rounded-none",
         className
@@ -484,7 +481,7 @@ function SidebarGroupLabel({
       data-slot="sidebar-group-label"
       data-sidebar="group-label"
       className={cn(
-        "text-sidebar-foreground/70 ring-sidebar-ring flex h-8 shrink-0 items-center rounded-lg px-2 text-xs font-medium outline-hidden transition-[margin,opacity] duration-[80ms] ease-[cubic-bezier(0.165,0.84,0.44,1)] focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0",
+        "text-sidebar-foreground/70 ring-sidebar-ring flex h-8 shrink-0 items-center rounded-lg px-2 text-xs font-medium outline-hidden transition-[margin,opacity] focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0",
         className
       )}
       {...props}
@@ -548,13 +545,13 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
 }
 
 const sidebarMenuButtonVariants = cva(
-  "peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-lg p-2 text-left text-sm outline-hidden transition-colors duration-150 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:bg-sidebar-accent focus-visible:text-sidebar-accent-foreground focus-visible:outline-none active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 group-has-data-[sidebar=menu-action]/menu-item:pr-8 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:text-sidebar-accent-foreground data-[state=open]:hover:bg-sidebar-accent data-[state=open]:hover:text-sidebar-accent-foreground [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0",
+  "peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-lg p-2 text-left text-sm outline-hidden transition-colors hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:text-sidebar-accent-foreground focus-visible:outline-none active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 group-has-data-[sidebar=menu-action]/menu-item:pr-8 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:text-sidebar-accent-foreground data-[state=open]:hover:text-sidebar-accent-foreground [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0",
   {
     variants: {
       variant: {
-        default: "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+        default: "",
         outline:
-          "bg-background shadow-[0_0_0_1px_var(--sidebar-border)] hover:bg-sidebar-accent hover:text-sidebar-accent-foreground hover:shadow-[0_0_0_1px_var(--sidebar-accent)]",
+          "bg-background shadow-[0_0_0_1px_var(--sidebar-border)] hover:text-sidebar-accent-foreground hover:shadow-[0_0_0_1px_var(--sidebar-accent)]",
       },
       size: {
         default: "h-8 text-sm",
@@ -769,6 +766,7 @@ export {
   SidebarProvider,
   SidebarRail,
   SidebarSeparator,
+  SidebarMobileBar,
   SidebarTrigger,
   useSidebar,
 };

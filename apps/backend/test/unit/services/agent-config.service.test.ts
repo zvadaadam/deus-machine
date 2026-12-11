@@ -1,29 +1,28 @@
 import { vi, describe, it, expect, beforeEach } from "vitest";
 import path from "path";
-import os from "os";
 
 // vi.mock is hoisted to the top, so we cannot reference variables declared
 // outside the factory. Use vi.hoisted() to create mock functions that are
 // available at hoist time.
 const mockFs = vi.hoisted(() => ({
-  existsSync: vi.fn<(...args: any[]) => any>(() => true),
-  readFileSync: vi.fn<(...args: any[]) => any>(() => "{}"),
-  writeFileSync: vi.fn<(...args: any[]) => any>(),
-  mkdirSync: vi.fn<(...args: any[]) => any>(),
-  readdirSync: vi.fn<(...args: any[]) => any>(() => [] as string[]),
-  unlinkSync: vi.fn<(...args: any[]) => any>(),
-  rmSync: vi.fn<(...args: any[]) => any>(),
+  existsSync: vi.fn(() => true),
+  readFileSync: vi.fn(() => "{}"),
+  writeFileSync: vi.fn(),
+  mkdirSync: vi.fn(),
+  readdirSync: vi.fn((): unknown[] => []),
+  unlinkSync: vi.fn(),
+  rmSync: vi.fn(),
 }));
 
 vi.mock("fs", () => ({
   default: mockFs,
-  existsSync: (...args: any[]) => mockFs.existsSync(...args),
-  readFileSync: (...args: any[]) => mockFs.readFileSync(...args),
-  writeFileSync: (...args: any[]) => mockFs.writeFileSync(...args),
-  mkdirSync: (...args: any[]) => mockFs.mkdirSync(...args),
-  readdirSync: (...args: any[]) => mockFs.readdirSync(...args),
-  unlinkSync: (...args: any[]) => mockFs.unlinkSync(...args),
-  rmSync: (...args: any[]) => mockFs.rmSync(...args),
+  existsSync: (...args: unknown[]) => mockFs.existsSync(...(args as [])),
+  readFileSync: (...args: unknown[]) => mockFs.readFileSync(...(args as [])),
+  writeFileSync: (...args: unknown[]) => mockFs.writeFileSync(...args),
+  mkdirSync: (...args: unknown[]) => mockFs.mkdirSync(...args),
+  readdirSync: (...args: unknown[]) => mockFs.readdirSync(...(args as [])),
+  unlinkSync: (...args: unknown[]) => mockFs.unlinkSync(...args),
+  rmSync: (...args: unknown[]) => mockFs.rmSync(...args),
 }));
 
 // Import after mock so ensureDirectories() runs with mocked fs
@@ -44,7 +43,6 @@ import {
   CLAUDE_DIR,
   COMMANDS_DIR,
   AGENTS_DIR,
-  SETTINGS_PATH,
 } from "../../../src/services/agent-config.service";
 
 beforeEach(() => {
@@ -115,8 +113,8 @@ describe("saveMcpServers", () => {
 
 describe("getCommands", () => {
   it("reads .md files from commands directory", () => {
-    mockFs.readdirSync.mockReturnValue(["build.md", "deploy.md", "readme.txt"] as any);
-    mockFs.readFileSync.mockImplementation((filePath: any) => {
+    mockFs.readdirSync.mockReturnValue(["build.md", "deploy.md", "readme.txt"]);
+    mockFs.readFileSync.mockImplementation((filePath?: unknown) => {
       if (typeof filePath === "string" && filePath.includes("build.md")) {
         return "# Build Project\nbun run build";
       }
@@ -170,8 +168,8 @@ describe("deleteCommand", () => {
 
 describe("getAgents", () => {
   it("reads .json files from agents directory", () => {
-    mockFs.readdirSync.mockReturnValue(["agent-1.json", "agent-2.json", "notes.txt"] as any);
-    mockFs.readFileSync.mockImplementation((filePath: any) => {
+    mockFs.readdirSync.mockReturnValue(["agent-1.json", "agent-2.json", "notes.txt"]);
+    mockFs.readFileSync.mockImplementation((filePath?: unknown) => {
       if (typeof filePath === "string" && filePath.includes("agent-1.json")) {
         return JSON.stringify({ name: "Coder", tools: ["edit"] });
       }
@@ -276,8 +274,8 @@ describe("saveHooks", () => {
 
 describe("getSkills", () => {
   it("reads skills from directories containing SKILL.md", () => {
-    mockFs.readdirSync.mockReturnValue([{ name: "code-simplifier" }, { name: "notes.txt" }] as any);
-    mockFs.existsSync.mockImplementation((target: any) => {
+    mockFs.readdirSync.mockReturnValue([{ name: "code-simplifier" }, { name: "notes.txt" }]);
+    mockFs.existsSync.mockImplementation((target?: unknown) => {
       if (target === path.join(CLAUDE_DIR, "skills")) return true;
       if (target === path.join(CLAUDE_DIR, "skills", "code-simplifier", "SKILL.md")) return true;
       if (target === path.join(CLAUDE_DIR, "skills", "notes.txt", "SKILL.md")) return false;
@@ -297,8 +295,8 @@ describe("getSkills", () => {
   });
 
   it("supports symlinked skill directories", () => {
-    mockFs.readdirSync.mockReturnValue([{ name: "frontend-developer" }] as any);
-    mockFs.existsSync.mockImplementation((target: any) => {
+    mockFs.readdirSync.mockReturnValue([{ name: "frontend-developer" }]);
+    mockFs.existsSync.mockImplementation((target?: unknown) => {
       if (target === path.join(CLAUDE_DIR, "skills")) return true;
       if (target === path.join(CLAUDE_DIR, "skills", "frontend-developer", "SKILL.md")) {
         return true;
@@ -318,7 +316,7 @@ describe("getSkills", () => {
 
   it("returns empty array when skills directory does not exist", () => {
     mockFs.existsSync.mockImplementation(
-      (target: any) => target !== path.join(CLAUDE_DIR, "skills")
+      (target?: unknown) => target !== path.join(CLAUDE_DIR, "skills")
     );
 
     expect(getSkills()).toEqual([]);
@@ -338,7 +336,7 @@ describe("saveSkill", () => {
 
 describe("deleteSkill", () => {
   it("removes the skill directory when it exists", () => {
-    mockFs.existsSync.mockImplementation((target: any) => {
+    mockFs.existsSync.mockImplementation((target?: unknown) => {
       return target === path.join(CLAUDE_DIR, "skills", "test-skill");
     });
 

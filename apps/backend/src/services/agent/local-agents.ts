@@ -3,25 +3,33 @@
 // harness's CLI (`clis/*`: the one turns run, installed ahead of a turn with
 // its progress) and its login (`auth/*`: as the CLI says it, a sign-in
 // through the CLI's own flow, the code a sign-in from another device shows,
-// cancel and sign out). Every window hears q:event "agent:cli" while a CLI
-// installs, and "agent:auth" when a login changes or a sign-in starts or
-// ends, whoever caused it.
+// cancel and sign out). Clients follow `agentCliProgress` while a CLI installs,
+// and `agentAuthChanges` for a login that changes and a sign-in that starts
+// or ends, whoever caused it.
 
-import { LoginError, type AgentServerClient, type LoginHandle } from "@zvada/agent-server/client";
-import { signedInBy, type AuthLogin, type HarnessAuth } from "@zvada/agent-server/protocol";
 import {
-  LOCAL_HARNESSES,
-  type AgentAuthAnswer,
-  type AgentAuthEvent,
-  type AgentSignInAnswer,
-  type LocalHarness,
-} from "@shared/agent-auth";
+  ConnectionClosedError,
+  LoginError,
+  type AgentServerClient,
+  type LoginHandle,
+} from "@zvada/agent-server/client";
+import {
+  classifyError,
+  signedInBy,
+  type AuthLogin,
+  type HarnessAuth,
+  type HarnessCli,
+  type HarnessCliProgress,
+  type ModelList,
+} from "@zvada/agent-server/protocol";
+import type { AgentAuthAnswer, AgentSignInAnswer } from "@shared/agent-auth";
+import type { AgentHarness } from "@shared/enums";
+import { LOCAL_HARNESSES } from "@shared/harnesses";
+import { CATALOG_MODEL_LISTS } from "@shared/models";
+import { agentAuthChanges, agentCliProgress } from "@shared/api/settings";
+import { getErrorMessage } from "@shared/lib/errors";
 import { ValidationError } from "../../lib/errors";
-import { broadcast } from "../ws.service";
-
-function tell(event: "agent:auth" | "agent:cli", data: unknown): void {
-  broadcast(JSON.stringify({ type: "q:event", event, data }));
-}
+import { publish } from "../streams";
 
 /** What a sign-in's start answered, without the handle's functions. */
 function answerOf(handle: LoginHandle): AuthLogin {
@@ -32,6 +40,7 @@ function answerOf(handle: LoginHandle): AuthLogin {
 export class LocalAgents {
   /** Sign-ins this backend started and has not seen end: their code and cancel need the handle. */
   private readonly handles = new Map<string, LoginHandle>();
+  private readonly cliFailures = new Map<string, number>();
   private readonly offs: (() => void)[];
 
   constructor(private readonly client: AgentServerClient) {
@@ -39,18 +48,18 @@ export class LocalAgents {
       client.onAuthUpdated((update) => {
         // An ended sign-in leaves the list before the windows read it again.
         if (update.login) this.handles.delete(update.login.loginId);
-        tell("agent:auth", update satisfies AgentAuthEvent);
+        publish(agentAuthChanges, {}, update);
       }),
-      client.onCliProgress((progress) => tell("agent:cli", progress)),
+      client.onCliProgress((progress) => this.publishCliProgress(progress)),
     ];
   }
 
   /**
-   * Each harness's CLI and login, and the sign-ins under way. No `env`, as
-   * Deus's turns send none: the CLI and login they run on.
+   * One harness's CLI and login (all by default), and the sign-ins under way.
+   * No `env`, as Deus's turns send none: the CLI and login they run on.
    */
-  async status(): Promise<AgentAuthAnswer> {
-    const harnesses = [...LOCAL_HARNESSES];
+  async status(harness?: AgentHarness): Promise<AgentAuthAnswer> {
+    const harnesses = harness ? [harness] : [...LOCAL_HARNESSES];
     const [clis, auth] = await Promise.all([
       this.client.listClis(harnesses),
       this.client.authStatus({ harnesses }),
@@ -58,11 +67,75 @@ export class LocalAgents {
     return { auth, clis, logins: [...this.handles.values()].map(answerOf) };
   }
 
-  /** Install the CLIs turns run, now: answered at once, the install told on "agent:cli". */
-  prepareClis(): void {
-    this.client.prepareClis([...LOCAL_HARNESSES]).catch((error: unknown) => {
-      console.warn("[LocalAgents] CLI install failed:", error);
-    });
+  /**
+   * The models each harness offers a turn in `cwd`, as its CLI lists them for
+   * this computer's login (the engine keeps a list ten minutes and reads again
+   * when a login changes). A CLI that does not answer gets the engine's own
+   * catalog, with the reason. No `env`, as for `status`.
+   */
+  async models(cwd?: string, harness?: AgentHarness): Promise<ModelList[]> {
+    const harnesses = harness ? [harness] : LOCAL_HARNESSES;
+    const settled = await Promise.allSettled(
+      harnesses.map((id) => this.client.listModels({ harness: id, ...(cwd && { cwd }) }))
+    );
+    const closed = settled.find(
+      (result): result is PromiseRejectedResult =>
+        result.status === "rejected" && result.reason instanceof ConnectionClosedError
+    );
+    if (closed) throw closed.reason;
+    if (settled.every((result) => result.status === "rejected")) {
+      throw settled[0]!.reason;
+    }
+
+    const lists: ModelList[] = [];
+    for (const [index, result] of settled.entries()) {
+      if (result.status === "fulfilled") {
+        lists.push(result.value);
+        continue;
+      }
+      const id = harnesses[index]!;
+      const fallback = CATALOG_MODEL_LISTS.find((entry) => entry.harness === id);
+      lists.push({
+        harness: id,
+        models: fallback ? [...fallback.models] : [],
+        source: "catalog",
+        error: getErrorMessage(result.reason),
+        fetchedAt: Date.now(),
+      });
+    }
+    return lists;
+  }
+
+  private publishCliProgress(progress: HarnessCliProgress): void {
+    if (progress.phase === "failed") {
+      this.cliFailures.set(progress.harness, (this.cliFailures.get(progress.harness) ?? 0) + 1);
+    }
+    publish(agentCliProgress, {}, progress);
+  }
+
+  /** Start this agent's install. The engine reports progress on `agentCliProgress`. */
+  prepareCli(harness: AgentHarness): void {
+    const before = this.cliFailures.get(harness);
+    const report = (cli: Omit<HarnessCli, "harness" | "state">) => {
+      if (this.cliFailures.get(harness) !== before) return;
+      // The backend supplies this failure when the engine sent no failed progress.
+      this.publishCliProgress({
+        harness,
+        phase: "failed",
+        version: cli.version ?? "",
+        receivedBytes: cli.receivedBytes ?? 0,
+        totalBytes: cli.totalBytes,
+        error: cli.error,
+        category: cli.category,
+      });
+    };
+    this.client.prepareClis([harness]).then(
+      (clis) => {
+        const failed = clis.find((cli) => cli.harness === harness && cli.state === "failed");
+        if (failed) report(failed);
+      },
+      (error: unknown) => report({ error: getErrorMessage(error), category: classifyError(error) })
+    );
   }
 
   /**
@@ -70,7 +143,7 @@ export class LocalAgents {
    * terminal's, another app's) is picked up and nothing opens. Otherwise the
    * CLI's own sign-in starts.
    */
-  async signIn(harness: LocalHarness, method: string, apiKey?: string): Promise<AgentSignInAnswer> {
+  async signIn(harness: AgentHarness, method: string, apiKey?: string): Promise<AgentSignInAnswer> {
     if (!apiKey) {
       const [auth] = await this.client.authStatus({ harnesses: [harness] });
       const chosen = auth?.methods.find((candidate) => candidate.id === method);
@@ -80,16 +153,20 @@ export class LocalAgents {
     const login = answerOf(handle);
     this.handles.set(login.loginId, handle);
     // Every window shows it under way (Cancel, the code's form), not "Sign in".
-    tell("agent:auth", { started: login } satisfies AgentAuthEvent);
+    publish(agentAuthChanges, {}, { started: login });
     void handle.done.then(
       () => this.handles.delete(login.loginId),
       (error: unknown) => {
         this.handles.delete(login.loginId);
         // Its end was told on a connection that dropped: say so, and the UI reads again.
         if (error instanceof LoginError && error.outcome === "disconnected") {
-          tell("agent:auth", {
-            login: { loginId: login.loginId, outcome: "disconnected" },
-          } satisfies AgentAuthEvent);
+          publish(
+            agentAuthChanges,
+            {},
+            {
+              login: { loginId: login.loginId, outcome: "disconnected" },
+            }
+          );
         }
       }
     );
@@ -108,7 +185,7 @@ export class LocalAgents {
   }
 
   /** The CLI's own sign-out: the terminal's login too, as it is the same one. */
-  logout(harness: LocalHarness): Promise<HarnessAuth> {
+  logout(harness: AgentHarness): Promise<HarnessAuth> {
     return this.client.logout(harness);
   }
 

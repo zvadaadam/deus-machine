@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { useTheme } from "@/app/providers";
+import { useTheme } from "@/shared/theme/ThemeProvider";
 import { highlightCodeTokens } from "@/shared/lib/syntaxHighlighter";
 
 interface ShikiCodeBlockProps {

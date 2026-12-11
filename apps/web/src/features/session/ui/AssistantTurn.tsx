@@ -1,114 +1,111 @@
-import { useMemo, useState, useId, memo } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { memo, useMemo, type ReactElement } from "react";
+import type { BotAskRow } from "@shared/api/bots";
 import type { Message, SessionTurn } from "@/shared/types";
+import type { ChatView } from "@/features/settings/lib/chatView";
+import { getTurnFooterData } from "./utils";
 import { turnStopNotice } from "../lib/chatTimeline";
-import { PartBlock } from "./blocks/PartBlock";
-import { ChatResourceCards } from "./blocks/ChatResourceCards";
-import { assistantTurnContent } from "../lib/assistantTurnContent";
-import { extractChatResources } from "../lib/chatResources";
-import { useSession } from "../context";
-import { TurnFooter } from "./TurnFooter";
-import { TurnStatsHeader } from "./TurnStatsHeader";
-import { calculateTurnStats } from "./utils";
+import { assistantTurnContent, staysAtEnd, turnFold } from "../lib/assistantTurnContent";
+import { useTranscriptFold } from "../lib/openChat";
+import { formatTurnDurationLabel } from "./utils/formatTurnDurationLabel";
+import { PartsRenderer } from "./blocks/PartsRenderer";
+import { AnimatePresence } from "framer-motion";
+import { Collapse } from "@/components/ui/collapse";
+import { TurnFooter, TurnFooterSlot } from "./TurnFooter";
 import { Square, TriangleAlert } from "lucide-react";
 
 interface AssistantTurnProps {
+  rowId: string;
+  onOpenWorked?: () => void;
+  view: ChatView;
   messages: Message[];
   turn?: SessionTurn;
-  isLatest: boolean;
-  isWorking: boolean;
+  footerGroups?: Message[][];
+  ended: boolean;
+  streaming: boolean;
+  agentMessages?: boolean;
+  /** The current reply keeps its slot when a disconnect or error clears progress before its end. */
+  progressSlot?: ReactElement;
   startedAt?: string | null;
+  /** The bots this turn asked, for its "Asked" chips. */
+  asks?: readonly BotAskRow[];
 }
 
 export const AssistantTurn = memo(function AssistantTurn({
+  rowId,
+  onOpenWorked,
   messages,
+  view,
   turn,
-  isLatest,
-  isWorking,
+  footerGroups,
+  ended,
+  streaming,
+  agentMessages,
+  progressSlot,
   startedAt,
+  asks,
 }: AssistantTurnProps) {
-  const [isExpanded, setIsExpanded] = useState(false);
-  const activityId = useId();
-  const reducedMotion = useReducedMotion();
-  const { workspacePath } = useSession();
-  const projected = useMemo(() => assistantTurnContent(messages), [messages]);
-  const stats = useMemo(() => calculateTurnStats(messages), [messages]);
-  const isStreaming = isLatest && isWorking && !turn?.stopReason && turn?.endedAt === undefined;
-  const resources = useMemo(
-    () =>
-      extractChatResources({
-        parts: projected.parts,
-        isComplete: !isStreaming,
-        workspacePath,
-      }),
-    [projected.parts, isStreaming, workspacePath]
+  const parts = useMemo(() => messages.flatMap((message) => message.parts ?? []), [messages]);
+  const footer = useMemo(
+    () => footerGroups && getTurnFooterData(footerGroups, startedAt, turn),
+    [footerGroups, startedAt, turn]
   );
-  const lastPart = projected.parts.at(-1);
-  const streamingTextId = lastPart?.type === "text" ? lastPart.id : undefined;
-
-  const isCancelled = turn?.stopReason === "cancelled";
-  const stopNotice = turnStopNotice(turn?.stopReason);
-
+  const bubbles = view === "bubbles";
+  const condensed = bubbles && !ended && !!agentMessages;
+  const rows = useMemo(
+    () => assistantTurnContent(parts, { condensed, asks: bubbles }),
+    [parts, condensed, bubbles]
+  );
+  const stays = useMemo(() => (ended ? staysAtEnd(parts) : null), [parts, ended]);
+  const fold = bubbles ? turnFold(parts, rows, stays) : undefined;
+  const hasWorkedLine = fold === "worked";
+  // A turn that only asked bots folds under its "Asked" line, its footer included.
+  const [foldOpen] = useTranscriptFold("worked", rowId);
+  const showFooter = fold !== "asked" || foldOpen;
+  const workedTime =
+    hasWorkedLine && footerGroups?.length === 1 && footer?.durationMs != null
+      ? formatTurnDurationLabel(footer.durationMs)
+      : null;
+  const workedLabel = workedTime ? `Worked for ${workedTime}` : "Worked";
+  const cancelled = turn?.stopReason === "cancelled";
+  const notice = cancelled ? "Response stopped" : turnStopNotice(turn?.stopReason);
+  const NoticeIcon = cancelled ? Square : TriangleAlert;
   return (
     <div
       className="assistant-turn flex w-full min-w-0 flex-col"
       style={{ contain: "layout style" }}
     >
-      {projected.activity.length > 0 && (
-        <>
-          <TurnStatsHeader
-            stats={stats}
-            isExpanded={isExpanded}
-            onClick={() => setIsExpanded(!isExpanded)}
-            activityId={activityId}
-            label={isStreaming ? (projected.currentActivity ?? "Working") : "Activity"}
-          />
-          <AnimatePresence initial={false}>
-            {isExpanded && (
-              <motion.div
-                key="activity"
-                id={activityId}
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: "auto", opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: reducedMotion ? 0 : 0.2, ease: [0.165, 0.84, 0.44, 1] }}
-                className="border-border-subtle ml-3 flex min-w-0 flex-col gap-1 overflow-hidden border-l pl-2"
-              >
-                {projected.activity.map((part) => (
-                  <PartBlock key={part.id} part={part} isStreaming={isStreaming} />
-                ))}
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </>
-      )}
-      <div className="flex min-w-0 flex-col gap-1 overflow-x-hidden">
-        {projected.content.map((part) => (
-          <PartBlock
-            key={part.id}
-            part={part}
-            isStreaming={isStreaming && part.id === streamingTextId}
-          />
-        ))}
-        <ChatResourceCards resources={resources} />
-      </div>
-      {!isStreaming && (
-        <>
-          {isCancelled && (
+      <PartsRenderer
+        rowId={rowId}
+        onOpenWorked={onOpenWorked}
+        parts={parts}
+        rows={rows}
+        stays={stays}
+        bubbles={bubbles}
+        ended={ended}
+        streaming={streaming}
+        workedLabel={hasWorkedLine ? workedLabel : undefined}
+        askedFold={fold === "asked"}
+        asks={asks}
+      />
+      <AnimatePresence initial={false}>
+        {footer && notice && (
+          <Collapse key="notice">
             <div className="border-warning/20 border-l-warning bg-warning/5 mx-2 flex items-center gap-2.5 rounded-lg border border-l-2 px-3 py-2">
-              <Square className="text-warning/60 h-3.5 w-3.5 shrink-0 fill-current" />
-              <span className="text-warning text-sm font-medium">Response stopped</span>
+              <NoticeIcon
+                className={`text-warning/60 size-3.5 shrink-0 ${cancelled ? "fill-current" : ""}`}
+              />
+              <span className="text-warning text-sm font-medium">{notice}</span>
             </div>
-          )}
-          {!isCancelled && stopNotice && (
-            <div className="border-warning/20 border-l-warning bg-warning/5 mx-2 flex items-center gap-2.5 rounded-lg border border-l-2 px-3 py-2">
-              <TriangleAlert className="text-warning/60 h-3.5 w-3.5 shrink-0" />
-              <span className="text-warning text-sm font-medium">{stopNotice}</span>
-            </div>
-          )}
-          <TurnFooter messages={messages} turn={turn} startedAt={startedAt} />
-        </>
-      )}
+          </Collapse>
+        )}
+      </AnimatePresence>
+      {footer
+        ? showFooter && (
+            <TurnFooterSlot>
+              <TurnFooter {...footer} workedTime={workedTime} />
+            </TurnFooterSlot>
+          )
+        : progressSlot}
     </div>
   );
 });

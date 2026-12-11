@@ -1,42 +1,29 @@
-import { useState, useCallback, useEffect, useRef } from "react";
-import { useSettings } from "@/features/settings/api/settings.queries";
+import { useState, useEffect, useRef } from "react";
+import { m, useReducedMotion } from "framer-motion";
+import { match } from "ts-pattern";
 import { native } from "@/platform";
 import { cn } from "@/shared/lib/utils";
+import { tempo } from "@/shared/lib/tempo";
 import { track } from "@/platform/analytics";
 import { StepIndicator } from "./components/StepIndicator";
 import { WelcomeStep } from "./steps/WelcomeStep";
 import { CloudSignInStep } from "./steps/CloudSignInStep";
-import { GitHubSetupStep } from "./steps/GitHubSetupStep";
 import { AIToolsCheckStep } from "./steps/AIToolsCheckStep";
-import { DeusStep } from "./steps/DeusStep";
 import { ProjectSelectionStep } from "./steps/ProjectSelectionStep";
-import type { OnboardingStep } from "../types";
-
-const TOTAL_STEPS = 6;
-// Order must match the step switch below — analytics reads it by index, so a
-// step inserted without updating this silently mislabels every later step.
-const STEP_NAMES = [
-  "welcome",
-  "cloud-sign-in",
-  "github",
-  "ai-tools",
-  "project-selection",
-  "finish",
-];
+import { ONBOARDING_STEPS, advanceOnboardingStep, stepIndex, type OnboardingStep } from "../types";
 
 /** Full-screen onboarding view — dark, grain-textured, CLI-inspired. */
 export function OnboardingOverlay() {
-  const { refetch } = useSettings();
-
-  const [currentStep, setCurrentStep] = useState<OnboardingStep>(0);
-  const [animClass, setAnimClass] = useState("");
-  const [animating, setAnimating] = useState(false);
-  const [exiting, setExiting] = useState(false);
+  const [currentStep, setCurrentStep] = useState<OnboardingStep>("welcome");
+  const [direction, setDirection] = useState<1 | -1>(1);
+  const [phase, setPhase] = useState<"enter" | "exit">();
+  const prefersReducedMotion = Boolean(useReducedMotion());
   const onboardingStartRef = useRef(0);
 
   useEffect(() => {
     onboardingStartRef.current = Date.now();
     native.window.enterOnboarding().catch(console.error);
+    return () => void native.window.exitOnboarding().catch(console.error);
   }, []);
 
   const trackedRef = useRef(false);
@@ -46,54 +33,46 @@ export function OnboardingOverlay() {
     track("onboarding_started");
   }, []);
 
-  useEffect(() => {
-    if (!exiting) return;
-    const timer = setTimeout(() => void refetch(), 600);
-    return () => clearTimeout(timer);
-  }, [exiting, refetch]);
+  function commitStepChange(by: 1 | -1) {
+    const next = advanceOnboardingStep(currentStep, by);
+    setCurrentStep(next);
+    if (by === 1) {
+      track("onboarding_step_viewed", { step: stepIndex(next), step_name: next });
+    }
+  }
 
-  const goForward = useCallback(() => {
-    if (animating) return;
-    setAnimating(true);
-    setAnimClass(
-      "animate-[onboarding-step-exit-forward_160ms_cubic-bezier(.215,.61,.355,1)_forwards]"
-    );
-    setTimeout(() => {
-      const nextStep = Math.min(currentStep + 1, TOTAL_STEPS - 1) as OnboardingStep;
-      setCurrentStep(nextStep);
-      track("onboarding_step_viewed", { step: nextStep, step_name: STEP_NAMES[nextStep] });
-      setAnimClass("animate-[onboarding-step-enter-forward_240ms_cubic-bezier(.215,.61,.355,1)]");
-      setAnimating(false);
-    }, 160);
-  }, [animating, currentStep]);
+  function changeStep(by: 1 | -1) {
+    if (phase === "exit") return;
+    setDirection(by);
+    if (prefersReducedMotion) {
+      commitStepChange(by);
+      setPhase(undefined);
+      return;
+    }
+    setPhase("exit");
+  }
 
-  const goBack = useCallback(() => {
-    if (animating) return;
-    setAnimating(true);
-    setAnimClass(
-      "animate-[onboarding-step-exit-back_160ms_cubic-bezier(.215,.61,.355,1)_forwards]"
-    );
-    setTimeout(() => {
-      setCurrentStep((prev) => Math.max(prev - 1, 0) as OnboardingStep);
-      setAnimClass("animate-[onboarding-step-enter-back_240ms_cubic-bezier(.215,.61,.355,1)]");
-      setAnimating(false);
-    }, 160);
-  }, [animating]);
+  function finishStepExit(event: React.AnimationEvent) {
+    if (event.target !== event.currentTarget || event.animationName !== "onboarding-step-exit")
+      return;
+    commitStepChange(direction);
+    setPhase("enter");
+  }
 
-  const handleComplete = useCallback(() => {
-    if (exiting) return;
+  const goForward = () => changeStep(1);
+  const goBack = () => changeStep(-1);
+
+  function handleComplete() {
     track("onboarding_completed", { duration_ms: Date.now() - onboardingStartRef.current });
-    native.window.exitOnboarding().catch(console.error);
-    setExiting(true);
-  }, [exiting]);
+  }
 
   return (
-    <div
-      className={cn(
-        "fixed inset-0 flex items-center justify-center",
-        exiting && "opacity-0 transition-opacity duration-500 ease-out"
-      )}
+    <m.div
+      className="fixed inset-0 flex items-center justify-center"
       style={{ zIndex: 9999 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0, transition: tempo.slow.exit }}
+      transition={tempo.slow}
     >
       {/* Background: black → dark gray gradient (bottom up) */}
       <div
@@ -110,26 +89,42 @@ export function OnboardingOverlay() {
       <div
         className={cn(
           "relative z-10 w-full max-w-[560px] px-10",
-          currentStep === 0 ? "h-[80vh]" : "",
-          !exiting && "animate-[onboarding-card-enter_420ms_cubic-bezier(.215,.61,.355,1)_forwards]"
+          !prefersReducedMotion &&
+            "animate-[onboarding-card-enter_var(--tempo-slow)_var(--tempo-ease)]",
+          currentStep === "welcome" && "h-[80vh]"
         )}
-        style={{ opacity: exiting ? undefined : 0 }}
       >
-        {currentStep !== 0 && (
+        {currentStep !== "welcome" && (
           <div className="flex justify-center pb-6">
-            <StepIndicator currentStep={currentStep} totalSteps={TOTAL_STEPS} />
+            <StepIndicator
+              currentStep={stepIndex(currentStep)}
+              totalSteps={ONBOARDING_STEPS.length}
+            />
           </div>
         )}
 
-        <div className={cn("w-full", currentStep === 0 ? "h-full" : "", animClass)}>
-          {currentStep === 0 && <WelcomeStep onNext={goForward} />}
-          {currentStep === 1 && <CloudSignInStep onNext={goForward} onBack={goBack} />}
-          {currentStep === 2 && <GitHubSetupStep onNext={goForward} onBack={goBack} />}
-          {currentStep === 3 && <AIToolsCheckStep onNext={goForward} onBack={goBack} />}
-          {currentStep === 4 && <ProjectSelectionStep onBack={goBack} onNext={goForward} />}
-          {currentStep === 5 && <DeusStep onBack={goBack} onComplete={handleComplete} />}
+        <div
+          onAnimationEnd={finishStepExit}
+          className={cn(
+            "w-full",
+            currentStep === "welcome" && "h-full",
+            direction === -1 && "[--step-x:-60px]",
+            phase === "exit" &&
+              "animate-[onboarding-step-exit_var(--tempo-slow-exit)_var(--tempo-ease)_forwards]",
+            phase === "enter" &&
+              "animate-[onboarding-step-enter_var(--tempo-slow)_var(--tempo-ease)]"
+          )}
+        >
+          {match(currentStep)
+            .with("welcome", () => <WelcomeStep onNext={goForward} />)
+            .with("sign-in", () => <CloudSignInStep onNext={goForward} onBack={goBack} />)
+            .with("tools", () => <AIToolsCheckStep onNext={goForward} onBack={goBack} />)
+            .with("projects", () => (
+              <ProjectSelectionStep onBack={goBack} onComplete={handleComplete} />
+            ))
+            .exhaustive()}
         </div>
       </div>
-    </div>
+    </m.div>
   );
 }

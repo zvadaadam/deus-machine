@@ -10,6 +10,26 @@ import type { Plugin } from "vite";
 const pkg = JSON.parse(readFileSync(resolve(__dirname, "package.json"), "utf-8"));
 
 /**
+ * Build targets for the installed Electron. electron-vite derives them from a
+ * table that ends at Electron 35 and quietly uses 35's for any newer major, so
+ * they are named here, and an Electron this table lacks stops the build.
+ * `ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/.../Electron -p process.versions`
+ * prints the node and chrome versions of a new one.
+ */
+const ELECTRON_TARGETS: Record<string, { node: string; chrome: string }> = {
+  "45": { node: "node24.22", chrome: "chrome156" },
+};
+const electronMajor = JSON.parse(
+  readFileSync(resolve(__dirname, "node_modules/electron/package.json"), "utf-8")
+).version.split(".")[0];
+const targets = ELECTRON_TARGETS[electronMajor];
+if (!targets) {
+  throw new Error(
+    `electron.vite.config.ts has no build targets for Electron ${electronMajor}; add them to ELECTRON_TARGETS.`
+  );
+}
+
+/**
  * Vite plugin: serves the backend port file so Chrome tabs (without electronAPI)
  * can discover the backend port during Electron dev mode.
  *
@@ -26,8 +46,8 @@ function backendPortPlugin(): Plugin {
           try {
             if (existsSync(portFile)) {
               const port = readFileSync(portFile, "utf-8").trim();
+              // Same-origin only: no CORS header, so another site cannot read the port.
               res.setHeader("Content-Type", "application/json");
-              res.setHeader("Access-Control-Allow-Origin", "*");
               res.end(JSON.stringify({ port: parseInt(port, 10) }));
               return;
             }
@@ -50,35 +70,29 @@ export default defineConfig({
   // ---------------------------------------------------------------------------
   main: {
     build: {
+      target: targets.node,
       rollupOptions: {
         input: {
           index: resolve(__dirname, "apps/desktop/main/index.ts"),
         },
-        external: [
-          "better-sqlite3",
-          "node-pty",
-          // `ws` has optional native peer deps (`bufferutil`, `utf-8-validate`).
-          // Keep it external so Node resolves them at runtime instead of Vite
-          // inlining a stub that throws during Electron startup.
-          "ws",
-          "device-use",
-          "device-use/engine",
-        ],
       },
       outDir: "out/main",
     },
   },
 
   // ---------------------------------------------------------------------------
-  // Preload scripts (apps/desktop/preload/)
+  // Preload scripts (apps/desktop/preload/). Renderers are sandboxed, and a
+  // sandboxed preload is one CommonJS file that requires only `electron`.
   // ---------------------------------------------------------------------------
   preload: {
     build: {
+      target: targets.node,
       rollupOptions: {
         input: {
           index: resolve(__dirname, "apps/desktop/preload/index.ts"),
           "browser-preload": resolve(__dirname, "apps/desktop/preload/browser-preload.ts"),
         },
+        output: { format: "cjs", entryFileNames: "[name].cjs" },
       },
       outDir: "out/preload",
     },
@@ -89,7 +103,14 @@ export default defineConfig({
   // ---------------------------------------------------------------------------
   renderer: {
     root: resolve(__dirname, "apps/web"),
-    plugins: [react(), svgr(), tailwindcss(), backendPortPlugin()],
+    plugins: [
+      react(),
+      svgr(),
+      tailwindcss(),
+      backendPortPlugin(),
+      // electron-vite's build preset sets "./". app://deus serves assets from its root on every route.
+      { name: "deus-renderer-origin", apply: "build", config: () => ({ base: "/" }) },
+    ],
     define: {
       __APP_VERSION__: JSON.stringify(pkg.version),
     },
@@ -108,6 +129,7 @@ export default defineConfig({
       },
     },
     build: {
+      target: targets.chrome,
       chunkSizeWarningLimit: 2000,
       sourcemap: "hidden",
       outDir: resolve(__dirname, "out/renderer"),

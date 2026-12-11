@@ -9,6 +9,45 @@ const electronMocks = vi.hoisted(() => ({
   sentEvents: [] as Array<{ channel: string; payload: unknown }>,
 }));
 
+/**
+ * Seams on file reads/writes: allow tests to pause specific session or credential
+ * file I/O mid-flight to verify cancellation and sign-out races deterministically.
+ */
+const fileReads = vi.hoisted(() => ({
+  holdNextSessionRead: false,
+  held: null as null | (() => void),
+  holdNextCredentialsRead: false,
+  heldCredentialsRead: null as null | (() => void),
+  holdNextSessionWrite: false,
+  heldSessionWrite: null as null | (() => void),
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const readFile = (async (...args: Parameters<typeof actual.readFile>) => {
+    const filePath = String(args[0]);
+    if (fileReads.holdNextCredentialsRead && filePath.endsWith("deus-cloud-credentials.json")) {
+      fileReads.holdNextCredentialsRead = false;
+      await new Promise<void>((resolve) => (fileReads.heldCredentialsRead = resolve));
+    }
+    const content = await actual.readFile(...args);
+    if (fileReads.holdNextSessionRead && filePath.endsWith("deus-cloud-session.json")) {
+      fileReads.holdNextSessionRead = false;
+      await new Promise<void>((resolve) => (fileReads.held = resolve));
+    }
+    return content;
+  }) as typeof actual.readFile;
+  const rename = (async (...args: Parameters<typeof actual.rename>) => {
+    const destPath = String(args[1]);
+    if (fileReads.holdNextSessionWrite && destPath.endsWith("deus-cloud-session.json")) {
+      fileReads.holdNextSessionWrite = false;
+      await new Promise<void>((resolve) => (fileReads.heldSessionWrite = resolve));
+    }
+    return actual.rename(...args);
+  }) as typeof actual.rename;
+  return { ...actual, default: { ...actual, readFile, rename }, readFile, rename };
+});
+
 vi.mock("electron", () => ({
   app: {
     getPath: (name: string) => {
@@ -43,11 +82,22 @@ vi.mock("electron", () => ({
 }));
 
 import {
+  cancelDeusCloudLogin,
   getDeusCloudSessionStatus,
   getStoredDeusCloudSessionToken,
+  refreshDeusCloudSession,
+  setSessionRefreshedHandler,
   signOutDeusCloud,
   startDeusCloudLogin,
+  startSessionRefreshScheduler,
+  stopSessionRefreshScheduler,
 } from "../../../apps/desktop/main/deus-cloud-auth";
+import { listOrgKeys } from "../../../apps/desktop/main/cloud-credentials";
+import {
+  provisionAtStartup,
+  pushCloudCredentialsToBackend,
+  setBackendAuthToken,
+} from "../../../apps/desktop/main/deus-cloud-provision";
 
 const originalFetch = global.fetch;
 const originalEnv = { ...process.env };
@@ -55,11 +105,18 @@ const originalEnv = { ...process.env };
 beforeEach(async () => {
   vi.clearAllMocks();
   electronMocks.sentEvents = [];
+  fileReads.holdNextSessionRead = false;
+  fileReads.held = null;
+  fileReads.holdNextCredentialsRead = false;
+  fileReads.heldCredentialsRead = null;
+  fileReads.holdNextSessionWrite = false;
+  fileReads.heldSessionWrite = null;
   electronMocks.userDataDir = await mkdtemp(join(tmpdir(), "deus-cloud-auth-"));
   process.env.DEUS_MACHINE_CLOUD_URL = "https://cloud.test";
 });
 
 afterEach(async () => {
+  stopSessionRefreshScheduler();
   global.fetch = originalFetch;
   process.env = { ...originalEnv };
   await rm(electronMocks.userDataDir, { recursive: true, force: true });
@@ -411,5 +468,658 @@ describe("desktop Deus Cloud auth flow", () => {
       message: "Deus Cloud returned an invalid desktop session",
     });
     await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
+  });
+});
+
+describe("device keys of a session that ended", () => {
+  /**
+   * One scripted cloud, platform and backend. Each sign-in exchanges for the next
+   * session (`session-1`, `session-2`); a mint answers with a key named after the
+   * session that asked, and is held open for the sessions in `holdFor`.
+   */
+  function scriptedCloud() {
+    const script = {
+      exchanges: 0,
+      holdFor: new Set<string>(),
+      release: new Map<string, () => void>(),
+      mintedKeyIds: [] as string[],
+      revokedKeyIds: [] as string[],
+      pushes: [] as Array<{ orgKeys: Record<string, string> }>,
+    };
+    process.env.DEUS_BACKEND_PORT = "51999";
+    setBackendAuthToken("local-token");
+    global.fetch = vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      const bearer = String(
+        (init?.headers as Record<string, string> | undefined)?.authorization ?? ""
+      ).replace(/^Bearer /, "");
+      if (url.pathname === "/api/settings/cloud/credentials") {
+        script.pushes.push(JSON.parse(String(init?.body)));
+        return Response.json({ ok: true });
+      }
+      if (url.hostname === "127.0.0.1") return originalFetch(input, init);
+      if (url.pathname === "/auth/desktop/config") {
+        return Response.json({
+          authorization_endpoint: "https://api.workos.test/user_management/authorize",
+          client_id: "client_test",
+          provider: "authkit",
+          redirect_uri: "http://127.0.0.1:*/auth/callback",
+        });
+      }
+      if (url.pathname === "/auth/desktop/exchange") {
+        script.exchanges += 1;
+        return Response.json({
+          session_token: `session-${script.exchanges}`,
+          token_type: "Bearer",
+          expires_in_seconds: 24 * 60 * 60,
+          account_id: "user_test",
+          refresh_token: `refresh-${script.exchanges}`,
+        });
+      }
+      if (url.pathname === "/auth/desktop/refresh") return new Response(null, { status: 401 });
+      if (url.pathname === "/me") return Response.json({ account: { name: "Ada" } });
+      if (url.pathname === "/orgs") return Response.json({ items: [{ id: "org_1" }] });
+      if (url.pathname === "/secrets") return Response.json({ items: [] });
+      const revoke = url.pathname.match(/\/api-keys\/([^/]+)$/);
+      if (revoke && init?.method === "DELETE") {
+        script.revokedKeyIds.push(revoke[1]);
+        return Response.json({ ok: true });
+      }
+      if (url.pathname.endsWith("/api-keys") && init?.method === "POST") {
+        const minted = () => {
+          script.mintedKeyIds.push(`key_${bearer}`);
+          return Response.json(
+            { id: `key_${bearer}`, key: `agnt_sk_${bearer}`, label: "deus-desktop mac" },
+            { status: 201 }
+          );
+        };
+        if (!script.holdFor.has(bearer)) return minted();
+        return new Promise<Response>((resolve) =>
+          script.release.set(bearer, () => resolve(minted()))
+        );
+      }
+      throw new Error(`unexpected fetch: ${url.toString()}`);
+    }) as typeof fetch;
+    return script;
+  }
+
+  async function signIn(): Promise<void> {
+    const opened = electronMocks.openExternal.mock.calls.length;
+    const login = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(opened + 1));
+    const loginUrl = new URL(electronMocks.openExternal.mock.calls[opened]?.[0] as string);
+    const callbackUrl = new URL(loginUrl.searchParams.get("redirect_uri") ?? "");
+    callbackUrl.searchParams.set("code", "workos-code");
+    callbackUrl.searchParams.set("state", loginUrl.searchParams.get("state") ?? "");
+    await originalFetch(callbackUrl);
+    await expect(login).resolves.toMatchObject({ success: true });
+  }
+
+  /** Let background work that has nothing left to wait on finish. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 200));
+
+  it("a first sign-in's provisioning that ends last leaves the next sign-in's keys alone", async () => {
+    const script = scriptedCloud();
+    script.holdFor.add("session-1");
+
+    await signIn();
+    await vi.waitFor(() => expect(script.release.has("session-1")).toBe(true));
+    await signOutDeusCloud();
+    await signIn();
+    await vi.waitFor(() =>
+      expect(script.pushes.some((push) => push.orgKeys.org_1 === "agnt_sk_session-2")).toBe(true)
+    );
+
+    script.release.get("session-1")?.();
+    await vi.waitFor(() => expect(script.revokedKeyIds).toContain("key_session-1"));
+    await settle();
+
+    expect(await listOrgKeys()).toMatchObject([{ orgId: "org_1", keyId: "key_session-2" }]);
+    expect(script.revokedKeyIds).not.toContain("key_session-2");
+    expect(script.pushes.at(-1)?.orgKeys).toEqual({ org_1: "agnt_sk_session-2" });
+  });
+
+  it("a sign-out while sign-in's provisioning reads the session token leaves no key", async () => {
+    const script = scriptedCloud();
+    fileReads.holdNextSessionRead = true;
+
+    await signIn();
+    // Provisioning has read the session file and is held before it returns the token.
+    await vi.waitFor(() => expect(fileReads.held).not.toBeNull());
+    await signOutDeusCloud();
+
+    fileReads.held?.();
+    fileReads.held = null;
+    await settle();
+
+    expect(await listOrgKeys()).toEqual([]);
+    expect(script.pushes.every((push) => Object.keys(push.orgKeys).length === 0)).toBe(true);
+    for (const keyId of script.mintedKeyIds) expect(script.revokedKeyIds).toContain(keyId);
+  });
+
+  it("a session the server revokes ends a mint in flight: nothing stored, nothing pushed", async () => {
+    const script = scriptedCloud();
+    // Registers the session-revoked handler, as the app does at startup.
+    provisionAtStartup(async () => null, "https://cloud.test");
+    script.holdFor.add("session-1");
+
+    await signIn();
+    await vi.waitFor(() => expect(script.release.has("session-1")).toBe(true));
+
+    // A day later the refresh is refused: the server revoked the session.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+    try {
+      await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    script.release.get("session-1")?.();
+    await vi.waitFor(() => expect(script.revokedKeyIds).toContain("key_session-1"));
+    await settle();
+
+    expect(await listOrgKeys()).toEqual([]);
+    expect(script.pushes.every((push) => Object.keys(push.orgKeys).length === 0)).toBe(true);
+  });
+});
+
+describe("desktop login URL broadcast and cancellation", () => {
+  function mockAuthConfig() {
+    global.fetch = vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/auth/desktop/config") {
+        return Response.json({
+          authorization_endpoint: "https://api.workos.test/user_management/authorize",
+          client_id: "client_test",
+          provider: "authkit",
+          redirect_uri: "http://127.0.0.1:*/auth/callback",
+        });
+      }
+      if (url.hostname === "127.0.0.1") return originalFetch(input, init);
+      throw new Error(`unexpected fetch: ${url.toString()}`);
+    }) as typeof fetch;
+  }
+
+  it("broadcasts the login URL before opening the browser and clears it on cancel", async () => {
+    mockAuthConfig();
+
+    const login = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(1));
+
+    const openedUrl = electronMocks.openExternal.mock.calls[0]?.[0] as string;
+    expect(electronMocks.sentEvents).toContainEqual({
+      channel: "deus_cloud:login_url",
+      payload: openedUrl,
+    });
+
+    await cancelDeusCloudLogin();
+    await expect(login).resolves.toMatchObject({
+      success: false,
+      cancelled: true,
+      session: { signedIn: false },
+    });
+
+    expect(electronMocks.sentEvents.at(-1)).toEqual({
+      channel: "deus_cloud:login_url",
+      payload: null,
+    });
+
+    // A fresh login can start cleanly after cancellation.
+    const secondLogin = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(2));
+    await cancelDeusCloudLogin();
+    await expect(secondLogin).resolves.toMatchObject({ success: false, cancelled: true });
+  });
+
+  it("cancelling during callback server startup does not emit an unhandled rejection", async () => {
+    mockAuthConfig();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const login = startDeusCloudLogin();
+      await cancelDeusCloudLogin();
+      await expect(login).resolves.toMatchObject({
+        success: false,
+        cancelled: true,
+        session: { signedIn: false },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("does not persist, broadcast, or provision when cancelled during enrichWithCredentialStatus", async () => {
+    let minted = 0;
+    global.fetch = vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/auth/desktop/config") {
+        return Response.json({
+          authorization_endpoint: "https://api.workos.test/user_management/authorize",
+          client_id: "client_test",
+          provider: "authkit",
+          redirect_uri: "http://127.0.0.1:*/auth/callback",
+        });
+      }
+      if (url.hostname === "127.0.0.1") return originalFetch(input, init);
+      if (url.pathname === "/auth/desktop/exchange") {
+        return Response.json({
+          session_token: "stale-session-token",
+          token_type: "Bearer",
+          expires_in_seconds: 3600,
+          account_id: "user_stale",
+        });
+      }
+      if (url.pathname === "/me") return Response.json({ account: { name: "Stale" } });
+      if (url.pathname === "/orgs") {
+        minted += 1;
+        return Response.json({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${url.toString()}`);
+    }) as typeof fetch;
+
+    fileReads.holdNextCredentialsRead = true;
+    const login = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(1));
+    const loginUrl = new URL(electronMocks.openExternal.mock.calls[0]?.[0] as string);
+    const callbackUrl = new URL(loginUrl.searchParams.get("redirect_uri") ?? "");
+    callbackUrl.searchParams.set("code", "workos-code");
+    callbackUrl.searchParams.set("state", loginUrl.searchParams.get("state") ?? "");
+    await originalFetch(callbackUrl);
+
+    await vi.waitFor(() => expect(fileReads.heldCredentialsRead).not.toBeNull());
+    await cancelDeusCloudLogin();
+    await expect(login).resolves.toMatchObject({ success: false, cancelled: true });
+
+    fileReads.heldCredentialsRead?.();
+    fileReads.heldCredentialsRead = null;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
+    expect(
+      electronMocks.sentEvents.filter(
+        (event) =>
+          event.channel === "deus_cloud:changed" &&
+          (event.payload as { signedIn?: boolean }).signedIn === true
+      )
+    ).toEqual([]);
+    expect(minted).toBe(0);
+  });
+
+  it("rolls back a cancelled session write without deleting a newer login's session", async () => {
+    let exchangeCount = 0;
+    let orgChecks = 0;
+    global.fetch = vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/auth/desktop/config") {
+        return Response.json({
+          authorization_endpoint: "https://api.workos.test/user_management/authorize",
+          client_id: "client_test",
+          provider: "authkit",
+          redirect_uri: "http://127.0.0.1:*/auth/callback",
+        });
+      }
+      if (url.hostname === "127.0.0.1") return originalFetch(input, init);
+      if (url.pathname === "/auth/desktop/exchange") {
+        exchangeCount += 1;
+        return Response.json({
+          session_token: `session-${exchangeCount}`,
+          token_type: "Bearer",
+          expires_in_seconds: 3600,
+          account_id: `user_${exchangeCount}`,
+        });
+      }
+      if (url.pathname === "/me")
+        return Response.json({ account: { name: `User ${exchangeCount}` } });
+      if (url.pathname === "/orgs") {
+        orgChecks += 1;
+        return Response.json({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${url.toString()}`);
+    }) as typeof fetch;
+
+    fileReads.holdNextSessionWrite = true;
+    const firstLogin = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(1));
+    const firstUrl = new URL(electronMocks.openExternal.mock.calls[0]?.[0] as string);
+    const firstCallback = new URL(firstUrl.searchParams.get("redirect_uri") ?? "");
+    firstCallback.searchParams.set("code", "code-1");
+    firstCallback.searchParams.set("state", firstUrl.searchParams.get("state") ?? "");
+    await originalFetch(firstCallback);
+
+    await vi.waitFor(() => expect(fileReads.heldSessionWrite).not.toBeNull());
+    await cancelDeusCloudLogin();
+    await expect(firstLogin).resolves.toMatchObject({ success: false, cancelled: true });
+
+    // Start a second login while the cancelled first login's write is still paused.
+    const secondLogin = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(2));
+    const secondUrl = new URL(electronMocks.openExternal.mock.calls[1]?.[0] as string);
+    const secondCallback = new URL(secondUrl.searchParams.get("redirect_uri") ?? "");
+    secondCallback.searchParams.set("code", "code-2");
+    secondCallback.searchParams.set("state", secondUrl.searchParams.get("state") ?? "");
+    await originalFetch(secondCallback);
+
+    // Release the paused write from the cancelled first login.
+    fileReads.heldSessionWrite?.();
+    fileReads.heldSessionWrite = null;
+
+    await expect(secondLogin).resolves.toMatchObject({
+      success: true,
+      session: { signedIn: true, accountId: "user_2" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({
+      signedIn: true,
+      accountId: "user_2",
+    });
+    await expect(getStoredDeusCloudSessionToken()).resolves.toBe("session-2");
+    const signedInBroadcasts = electronMocks.sentEvents
+      .filter((event) => event.channel === "deus_cloud:changed")
+      .map((event) => (event.payload as { accountId?: string | null }).accountId);
+    expect(signedInBroadcasts).not.toContain("user_1");
+    expect(signedInBroadcasts).toContain("user_2");
+    expect(orgChecks).toBe(1);
+  });
+
+  it("preserves the existing session when a replacement login is cancelled mid-write, while sign-out still clears it", async () => {
+    let exchangeCount = 0;
+    global.fetch = vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/auth/desktop/config") {
+        return Response.json({
+          authorization_endpoint: "https://api.workos.test/user_management/authorize",
+          client_id: "client_test",
+          provider: "authkit",
+          redirect_uri: "http://127.0.0.1:*/auth/callback",
+        });
+      }
+      if (url.hostname === "127.0.0.1") return originalFetch(input, init);
+      if (url.pathname === "/auth/desktop/exchange") {
+        exchangeCount += 1;
+        return Response.json({
+          session_token: `session-${exchangeCount}`,
+          token_type: "Bearer",
+          expires_in_seconds: 3600,
+          account_id: `user_${exchangeCount}`,
+        });
+      }
+      if (url.pathname === "/me")
+        return Response.json({ account: { name: `User ${exchangeCount}` } });
+      if (url.pathname === "/orgs") return Response.json({ items: [] });
+      throw new Error(`unexpected fetch: ${url.toString()}`);
+    }) as typeof fetch;
+
+    // 1. Establish session A (user_1).
+    const firstLogin = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(1));
+    const firstUrl = new URL(electronMocks.openExternal.mock.calls[0]?.[0] as string);
+    const firstCallback = new URL(firstUrl.searchParams.get("redirect_uri") ?? "");
+    firstCallback.searchParams.set("code", "code-1");
+    firstCallback.searchParams.set("state", firstUrl.searchParams.get("state") ?? "");
+    await originalFetch(firstCallback);
+    await expect(firstLogin).resolves.toMatchObject({
+      success: true,
+      session: { signedIn: true, accountId: "user_1" },
+    });
+
+    // 2. Start replacement login B (user_2), pause mid-write, then cancel it.
+    fileReads.holdNextSessionWrite = true;
+    const replacementLogin = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(2));
+    const secondUrl = new URL(electronMocks.openExternal.mock.calls[1]?.[0] as string);
+    const secondCallback = new URL(secondUrl.searchParams.get("redirect_uri") ?? "");
+    secondCallback.searchParams.set("code", "code-2");
+    secondCallback.searchParams.set("state", secondUrl.searchParams.get("state") ?? "");
+    await originalFetch(secondCallback);
+
+    await vi.waitFor(() => expect(fileReads.heldSessionWrite).not.toBeNull());
+    await cancelDeusCloudLogin();
+    await expect(replacementLogin).resolves.toMatchObject({ success: false, cancelled: true });
+
+    // Release the paused write from the cancelled replacement login.
+    fileReads.heldSessionWrite?.();
+    fileReads.heldSessionWrite = null;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // Session A (user_1) must be restored rather than wiped.
+    await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({
+      signedIn: true,
+      accountId: "user_1",
+    });
+    await expect(getStoredDeusCloudSessionToken()).resolves.toBe("session-1");
+
+    // 3. Explicit sign-out remains authoritative and clears session A.
+    await signOutDeusCloud();
+    await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
+    await expect(getStoredDeusCloudSessionToken()).resolves.toBeNull();
+  });
+});
+
+describe("proactive background session refresh scheduler", () => {
+  async function writeTestSession(opts: {
+    sessionToken: string;
+    expiresInSeconds: number;
+    refreshToken?: string;
+  }): Promise<void> {
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(
+      join(electronMocks.userDataDir, "deus-cloud-session.json"),
+      JSON.stringify({
+        version: 1,
+        accountId: "user_bg",
+        accountName: "Ada",
+        tokenType: "Bearer",
+        expiresAt: new Date(Date.now() + opts.expiresInSeconds * 1000).toISOString(),
+        encryptedSessionToken: Buffer.from(opts.sessionToken, "utf8").toString("base64"),
+        ...(opts.refreshToken
+          ? { encryptedRefreshToken: Buffer.from(opts.refreshToken, "utf8").toString("base64") }
+          : {}),
+        cloudUrl: "https://cloud.test",
+        createdAt: new Date().toISOString(),
+      }),
+      "utf8"
+    );
+  }
+
+  it("refreshes a 24h session proactively 6h before expiry and pushes updated credentials", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      vi.setSystemTime(10_000_000);
+      await writeTestSession({
+        sessionToken: "session-day-1",
+        expiresInSeconds: 24 * 60 * 60,
+        refreshToken: "refresh-day-1",
+      });
+
+      const refreshedNotifications = vi.fn();
+      setSessionRefreshedHandler(refreshedNotifications);
+      let refreshCount = 0;
+      global.fetch = vi.fn(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/auth/desktop/refresh") {
+          refreshCount += 1;
+          return Response.json({
+            session_token: `session-day-${refreshCount + 1}`,
+            token_type: "Bearer",
+            expires_in_seconds: 24 * 60 * 60,
+            account_id: "user_bg",
+            refresh_token: `refresh-day-${refreshCount + 1}`,
+          });
+        }
+        throw new Error(`unexpected fetch: ${url.toString()}`);
+      }) as typeof fetch;
+
+      await startSessionRefreshScheduler();
+      expect(refreshCount).toBe(0);
+
+      // Just before the 18h mark: still no refresh.
+      await vi.advanceTimersByTimeAsync(18 * 60 * 60 * 1000 - 1_000);
+      expect(refreshCount).toBe(0);
+
+      // At 18h (6h before 24h expiry): proactively refreshes and notifies backend push handler.
+      vi.advanceTimersByTime(1_000);
+      await vi.waitFor(() => expect(refreshCount).toBe(1));
+      await vi.waitFor(() => expect(refreshedNotifications).toHaveBeenCalledTimes(1));
+      expect(await getStoredDeusCloudSessionToken()).toBe("session-day-2");
+
+      // Next cycle arms automatically for another 18h.
+      vi.advanceTimersByTime(18 * 60 * 60 * 1000);
+      await vi.waitFor(() => expect(refreshCount).toBe(2));
+      expect(await getStoredDeusCloudSessionToken()).toBe("session-day-3");
+    } finally {
+      stopSessionRefreshScheduler();
+      vi.useRealTimers();
+    }
+  });
+
+  it("backs off on transient refresh failures without signing out, then recovers cleanly", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      vi.setSystemTime(20_000_000);
+      await writeTestSession({
+        sessionToken: "session-initial",
+        expiresInSeconds: 24 * 60 * 60,
+        refreshToken: "refresh-1",
+      });
+
+      let attempts = 0;
+      global.fetch = vi.fn(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/auth/desktop/refresh") {
+          attempts += 1;
+          if (attempts <= 2) return new Response(null, { status: 503 });
+          return Response.json({
+            session_token: "session-recovered",
+            token_type: "Bearer",
+            expires_in_seconds: 24 * 60 * 60,
+            account_id: "user_bg",
+            refresh_token: "refresh-2",
+          });
+        }
+        throw new Error(`unexpected fetch: ${url.toString()}`);
+      }) as typeof fetch;
+
+      await startSessionRefreshScheduler();
+      vi.advanceTimersByTime(18 * 60 * 60 * 1000);
+      await vi.waitFor(() => expect(attempts).toBe(1));
+      // Allow catch/scheduleRefreshRetry microtask to arm the 1-minute retry timer.
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Retry #1 after 1 minute backoff -> still 503.
+      vi.advanceTimersByTime(60 * 1000);
+      await vi.waitFor(() => expect(attempts).toBe(2));
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Retry #2 uses 2-minute exponential backoff (still 2 attempts at 1m, 3rd at 2m).
+      vi.advanceTimersByTime(60 * 1000);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(attempts).toBe(2);
+
+      vi.advanceTimersByTime(60 * 1000);
+      await vi.waitFor(() => expect(attempts).toBe(3));
+      await vi.waitFor(async () =>
+        expect(await getStoredDeusCloudSessionToken()).toBe("session-recovered")
+      );
+    } finally {
+      stopSessionRefreshScheduler();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops background timers cleanly on stopSessionRefreshScheduler and supports forced 401 refresh with a 60s floor", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      vi.setSystemTime(30_000_000);
+      await writeTestSession({
+        sessionToken: "session-fresh",
+        expiresInSeconds: 20 * 60 * 60,
+        refreshToken: "refresh-1",
+      });
+
+      let refreshes = 0;
+      global.fetch = vi.fn(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/auth/desktop/refresh") {
+          refreshes += 1;
+          return Response.json({
+            session_token: `session-forced-${refreshes}`,
+            token_type: "Bearer",
+            expires_in_seconds: 24 * 60 * 60,
+            account_id: "user_bg",
+            refresh_token: `refresh-${refreshes + 1}`,
+          });
+        }
+        throw new Error(`unexpected fetch: ${url.toString()}`);
+      }) as typeof fetch;
+
+      // Forced refresh (backend got 401) renews even when not inside the 6h window.
+      await expect(refreshDeusCloudSession({ force: true })).resolves.toEqual({
+        token: "session-forced-1",
+        refreshed: true,
+      });
+      // Immediate second forced refresh hits the 60s floor and does not storm WorkOS.
+      await expect(refreshDeusCloudSession({ force: true })).resolves.toEqual({
+        token: "session-forced-1",
+        refreshed: false,
+      });
+      expect(refreshes).toBe(1);
+
+      // Stopping the scheduler prevents future background refreshes from firing.
+      await startSessionRefreshScheduler();
+      stopSessionRefreshScheduler();
+      vi.advanceTimersByTime(24 * 60 * 60 * 1000);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(refreshes).toBe(1);
+    } finally {
+      stopSessionRefreshScheduler();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not deadlock when a short-lived (<= 6h) renewed token triggers the backend credential push", async () => {
+    await writeTestSession({
+      sessionToken: "short-v1",
+      expiresInSeconds: 60,
+      refreshToken: "refresh-short-1",
+    });
+
+    process.env.DEUS_BACKEND_PORT = "51999";
+    setBackendAuthToken("short-token-secret");
+    // Wire the exact handler provisionAtStartup installs (and also test calling without override).
+    setSessionRefreshedHandler(async (renewedToken) => {
+      await pushCloudCredentialsToBackend(renewedToken);
+      // Even a re-entrant read during the callback must not deadlock on refreshInFlight.
+      expect(await getStoredDeusCloudSessionToken()).toBe("short-v2");
+    });
+
+    const pushedTokens: Array<string | null> = [];
+    global.fetch = vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/auth/desktop/refresh") {
+        return Response.json({
+          session_token: "short-v2",
+          token_type: "Bearer",
+          expires_in_seconds: 60, // <= 6h window!
+          account_id: "user_bg",
+          refresh_token: "refresh-short-2",
+        });
+      }
+      if (url.pathname === "/api/settings/cloud/credentials") {
+        pushedTokens.push(JSON.parse(String(init?.body)).deusCloudSessionToken);
+        return Response.json({ ok: true });
+      }
+      throw new Error(`unexpected fetch: ${url.toString()}`);
+    }) as typeof fetch;
+
+    await expect(refreshDeusCloudSession({ force: true })).resolves.toEqual({
+      token: "short-v2",
+      refreshed: true,
+    });
+    expect(pushedTokens).toEqual(["short-v2"]);
   });
 });

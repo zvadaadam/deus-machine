@@ -18,6 +18,7 @@ export { EnterPlanModeToolRenderer, ExitPlanModeToolRenderer } from "./PlanModeT
 
 // Deus MCP tools — Browser automation
 export {
+  BrowserShowToolRenderer,
   BrowserSnapshotToolRenderer,
   BrowserNavigateToolRenderer,
   BrowserNavigateBackToolRenderer,
@@ -27,27 +28,16 @@ export {
   BrowserHoverToolRenderer,
   BrowserSelectOptionToolRenderer,
   BrowserWaitForToolRenderer,
+  BrowserBatchActionsToolRenderer,
   BrowserEvaluateToolRenderer,
   BrowserConsoleMessagesToolRenderer,
   BrowserScreenshotToolRenderer,
   BrowserNetworkRequestsToolRenderer,
   BrowserScrollToolRenderer,
+  BrowserSetViewportToolRenderer,
+  BrowserSetDeviceToolRenderer,
+  BrowserSetMediaToolRenderer,
 } from "./BrowserToolRenderers";
-
-// xcode-mcp tools — iOS Simulator
-export {
-  XcodeMcpScreenshotToolRenderer,
-  XcodeMcpTapToolRenderer,
-  XcodeMcpTypeTextToolRenderer,
-  XcodeMcpSwipeToolRenderer,
-  XcodeMcpPressKeyToolRenderer,
-  XcodeMcpBuildToolRenderer,
-  XcodeMcpLaunchToolRenderer,
-  XcodeMcpReadScreenToolRenderer,
-  XcodeMcpWaitForToolRenderer,
-  XcodeMcpGetProjectInfoToolRenderer,
-  XcodeMcpRefreshDestinationsToolRenderer,
-} from "./XcodeMcpToolRenderers";
 
 // Deus MCP tools — Workspace
 export {

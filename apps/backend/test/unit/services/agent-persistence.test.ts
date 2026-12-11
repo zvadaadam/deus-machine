@@ -37,6 +37,8 @@ const describeWithDb = canUseDatabase ? describe : describe.skip;
 
 import { SCHEMA_SQL } from "@shared/schema";
 import { getTurn } from "../../../src/db/turns";
+import { attachParts } from "../../../src/db/queries";
+import type { MessageRow } from "../../../src/db/types";
 
 const { mockGetDatabase } = vi.hoisted(() => ({ mockGetDatabase: vi.fn() }));
 vi.mock("../../../src/lib/database", () => ({ getDatabase: mockGetDatabase }));
@@ -47,12 +49,12 @@ import {
   persistCompaction,
   persistMessage,
   persistPart,
-  persistSessionError,
+  persistSessionStatus,
   persistSessionTitle,
   persistSessionUsage,
   persistLastUserMessageAt,
-  persistSessionWorking,
   persistTurn,
+  settleInterruptedSessions,
   type TurnOutcomeWrite,
 } from "../../../src/services/agent/persistence";
 
@@ -162,6 +164,17 @@ describeWithDb("agent persistence (canonical events → SQLite)", () => {
     vi.restoreAllMocks();
   });
 
+  it("at startup, a chat a quit interrupted is settled, and its turn that never ended ends as failed", () => {
+    db.prepare("UPDATE sessions SET status = 'working' WHERE id = ?").run(SESSION);
+    db.prepare("INSERT INTO turns (session_id, turn_id, started_at) VALUES (?, 'cut', 1)").run(
+      SESSION
+    );
+    expect(settleInterruptedSessions()).toEqual({ ok: true, value: [SESSION] });
+    const turn = getTurn(db, SESSION, "cut")!;
+    expect(turn.endedAt).toBeGreaterThan(0);
+    expect(turn.stopReason).toBe("error");
+  });
+
   // --------------------------------------------------------------------------
   // messages
   // --------------------------------------------------------------------------
@@ -192,6 +205,29 @@ describeWithDb("agent persistence (canonical events → SQLite)", () => {
 
       const row = db.prepare(`SELECT role, turn_id FROM messages WHERE id = 'user-1'`).get();
       expect(row).toEqual({ role: "user", turn_id: TURN });
+    });
+
+    it("keeps a user message's origin as the engine echoed it, and reads it back", () => {
+      const origin = { kind: "session" as const, sessionId: "lead", name: "deus/voyager:1" };
+      writeMessage(started({ role: "user", outputIndex: 0, messageId: "from-agent", origin }));
+      writeMessage(started({ role: "user", outputIndex: 0, messageId: "from-person" }));
+      writeMessage(started({ messageId: "reply", origin }));
+      const stored = (id: string) =>
+        (
+          db.prepare(`SELECT origin FROM messages WHERE id = ?`).get(id) as {
+            origin: string | null;
+          }
+        ).origin;
+      expect(JSON.parse(stored("from-agent") as string)).toEqual(origin);
+      expect(stored("from-person")).toBeNull();
+      // Only a user message carries a sender: the reducer keeps none on the agent's.
+      expect(stored("reply")).toBeNull();
+      const rows = db
+        .prepare(`SELECT * FROM messages WHERE id IN ('from-agent', 'from-person')`)
+        .all();
+      const read = attachParts(db, rows as MessageRow[]);
+      expect(read.find((m) => m.id === "from-agent")?.origin).toEqual(origin);
+      expect(read.find((m) => m.id === "from-person")?.origin).toBeNull();
     });
 
     it("is idempotent on replay: parts, seq and turn accounting all survive", () => {
@@ -259,6 +295,14 @@ describeWithDb("agent persistence (canonical events → SQLite)", () => {
       expect(
         db.prepare(`SELECT model, parent_tool_call_id FROM messages WHERE id = 'msg-1'`).get()
       ).toEqual({ model: "claude-opus-5", parent_tool_call_id: "tool-7" });
+    });
+
+    it("keeps a user message's steer receipt through a thinner replay", () => {
+      writeMessage(started({ role: "user", steerId: "read" }));
+      writeMessage(started({ role: "user" }));
+      expect(db.prepare("SELECT steer_id FROM messages WHERE id = 'msg-1'").get()).toEqual({
+        steer_id: "read",
+      });
     });
 
     it("refuses a message for an unknown session instead of throwing", () => {
@@ -500,7 +544,7 @@ describeWithDb("agent persistence (canonical events → SQLite)", () => {
     });
 
     it("clears a stale error when the next turn ends cleanly", () => {
-      persistSessionError(SESSION, "boom", "internal");
+      persistSessionStatus(SESSION, "error", "boom", "internal");
       writeTurnEnded(ended(), { status: "idle" });
 
       expect(
@@ -565,11 +609,11 @@ describeWithDb("agent persistence (canonical events → SQLite)", () => {
     });
   });
 
-  describe("persistSessionWorking", () => {
+  describe("persisting a working session", () => {
     it("flips to working and clears the previous failure", () => {
-      persistSessionError(SESSION, "old failure", "network");
+      persistSessionStatus(SESSION, "error", "old failure", "network");
 
-      persistSessionWorking(SESSION);
+      persistSessionStatus(SESSION, "working");
 
       expect(
         db
@@ -583,7 +627,7 @@ describeWithDb("agent persistence (canonical events → SQLite)", () => {
     });
 
     it("leaves last_user_message_at alone — the flip runs before admission", () => {
-      persistSessionWorking(SESSION);
+      persistSessionStatus(SESSION, "working");
 
       expect(
         db.prepare(`SELECT last_user_message_at FROM sessions WHERE id = ?`).get(SESSION)
@@ -613,6 +657,12 @@ describeWithDb("agent persistence (canonical events → SQLite)", () => {
   });
 
   describe("persistSessionTitle", () => {
+    it("leaves both rows unnamed when the summary's first line is blank", () => {
+      expect(persistSessionTitle(SESSION, " \nSecond line").ok).toBe(true);
+      expect(db.prepare("SELECT title FROM sessions WHERE id = ?").pluck().get(SESSION)).toBeNull();
+      expect(db.prepare("SELECT title FROM workspaces WHERE id = 'w1'").pluck().get()).toBeNull();
+    });
+
     it("sets the session title and adopts it for an untitled workspace", () => {
       persistSessionTitle(SESSION, "Fix login");
 
@@ -699,7 +749,7 @@ describeWithDb("agent persistence (canonical events → SQLite)", () => {
     it("returns ok:false instead of throwing when the database is gone", () => {
       db.close();
 
-      expect(persistSessionError(SESSION, "x", "internal").ok).toBe(false);
+      expect(persistSessionStatus(SESSION, "error", "x", "internal").ok).toBe(false);
       expect(writeTurnEnded(ended(), { status: "idle" }).ok).toBe(false);
       expect(
         writeCompaction({

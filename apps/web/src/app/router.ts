@@ -8,10 +8,10 @@
  *   |   +-- /w/$workspaceId -> WorkspaceRoute
  *   |   +-- /settings       -> SettingsRoute
  *   +-- relay (Mac remote control), under its own URLs:
- *       +-- /connect            -> ConnectPage (enter server ID)
- *       +-- /connect/$serverId  -> ConnectPage (pre-filled server)
+ *       +-- /connect            -> ConnectPage (the account's computers)
+ *       +-- /connect/$serverId  -> redirect to /s/$serverId (older shared links)
  *       +-- /s/$serverId        -> ServerLayout (wraps nested routes)
- *           +-- /               -> redirects to last workspace
+ *           +-- /               -> Home
  *           +-- /w/$workspaceId -> WorkspaceRoute
  *           +-- /settings       -> SettingsRoute
  *
@@ -23,20 +23,31 @@
  * params and pass them as props.
  */
 
-import { createRouter, createRootRoute, createRoute, redirect } from "@tanstack/react-router";
+import {
+  createRouter,
+  createRootRoute,
+  createRoute,
+  redirect,
+  type HistoryLocation,
+} from "@tanstack/react-router";
+import { appHistory } from "@/shared/lib/appHistory";
+import { boardSearch } from "@/features/board/address";
 import { RootLayout } from "./routes/root";
 import { ConnectPage } from "./routes/connect";
 import { ServerLayout } from "./shells/ServerLayout";
 import { WorkspaceRoute } from "./routes/workspace";
+import { workspaceSearch } from "@/features/workspace/lib/workspaceAddress";
 import { SettingsRoute } from "./routes/settings";
 import { getDeploymentMode } from "@/shared/config/backend.config";
 
 // --- Root route ---
 const rootRoute = createRootRoute({
   component: RootLayout,
+  // Keep the history visit with the params and search of the match that actually renders.
+  beforeLoad: (): { visit: HistoryLocation } => ({ visit: webRouter.history.location }),
 });
 
-// --- /connect (no server ID) ---
+// --- /connect (the signed-in account's computers) ---
 const connectRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/connect",
@@ -59,7 +70,7 @@ const serverRoute = createRoute({
   component: ServerLayout,
 });
 
-// --- /s/$serverId/ (index -- redirect to last workspace or show default) ---
+// --- /s/$serverId/ (Home) ---
 const serverIndexRoute = createRoute({
   getParentRoute: () => serverRoute,
   path: "/",
@@ -70,6 +81,15 @@ const serverIndexRoute = createRoute({
 const workspaceRoute = createRoute({
   getParentRoute: () => serverRoute,
   path: "/w/$workspaceId",
+  validateSearch: workspaceSearch,
+  component: WorkspaceRoute,
+});
+
+// --- /s/$serverId/b/$boardId ---
+const boardRoute = createRoute({
+  getParentRoute: () => serverRoute,
+  path: "/b/$boardId",
+  validateSearch: boardSearch,
   component: WorkspaceRoute,
 });
 
@@ -87,8 +107,8 @@ const settingsRoute = createRoute({
 // route: on a non-web-direct build these paths bounce to the relay flows.
 
 /** Redirect a product-root path to where this deployment actually serves the app. */
-function guardWebDirect(): void {
-  const mode = getDeploymentMode();
+function guardWebDirect(pathname?: string): void {
+  const mode = getDeploymentMode(pathname);
   if (mode === "web-direct") return;
   // web-dev serves the app under its synthetic server path.
   if (mode === "web-dev") {
@@ -106,21 +126,39 @@ const directLayoutRoute = createRoute({
 const directIndexRoute = createRoute({
   getParentRoute: () => directLayoutRoute,
   path: "/",
-  beforeLoad: guardWebDirect,
+  beforeLoad: ({ location }) => guardWebDirect(location.pathname),
   component: WorkspaceRoute,
 });
 
 const directWorkspaceRoute = createRoute({
   getParentRoute: () => directLayoutRoute,
   path: "/w/$workspaceId",
-  beforeLoad: guardWebDirect,
+  beforeLoad: ({ location }) => guardWebDirect(location.pathname),
+  validateSearch: workspaceSearch,
+  component: WorkspaceRoute,
+});
+
+const directBoardRoute = createRoute({
+  getParentRoute: () => directLayoutRoute,
+  path: "/b/$boardId",
+  validateSearch: boardSearch,
+  beforeLoad: ({ params, search, location }) => {
+    const mode = getDeploymentMode(location.pathname);
+    if (mode === "web-dev")
+      throw redirect({
+        to: "/s/$serverId/b/$boardId",
+        params: { serverId: "local", boardId: params.boardId },
+        search,
+      });
+    if (mode === "web-direct") throw redirect({ to: "/connect" });
+  },
   component: WorkspaceRoute,
 });
 
 const directSettingsRoute = createRoute({
   getParentRoute: () => directLayoutRoute,
   path: "/settings",
-  beforeLoad: guardWebDirect,
+  beforeLoad: ({ location }) => guardWebDirect(location.pathname),
   component: SettingsRoute,
 });
 
@@ -128,12 +166,12 @@ const directSettingsRoute = createRoute({
 // the landing until the `deus_user` marker cookie exists (set on first product
 // mount), so the landing's "Open App" links point here — any non-root path
 // reaches the app. In web-direct it normalizes to `/` client-side (no worker
-// round-trip); the signed-out boot gate has already redirected to login by now.
+// round-trip); when signed out, ServerLayout renders the branded WebSignInGate.
 const directLoginRoute = createRoute({
   getParentRoute: () => directLayoutRoute,
   path: "/login",
-  beforeLoad: () => {
-    guardWebDirect();
+  beforeLoad: ({ location }) => {
+    guardWebDirect(location.pathname);
     throw redirect({ to: "/" });
   },
 });
@@ -143,18 +181,23 @@ const routeTree = rootRoute.addChildren([
   directLayoutRoute.addChildren([
     directIndexRoute,
     directWorkspaceRoute,
+    directBoardRoute,
     directSettingsRoute,
     directLoginRoute,
   ]),
   connectRoute,
   connectServerRoute,
-  serverRoute.addChildren([serverIndexRoute, workspaceRoute, settingsRoute]),
+  serverRoute.addChildren([serverIndexRoute, workspaceRoute, boardRoute, settingsRoute]),
 ]);
 
 // --- Router instance ---
 export const webRouter = createRouter({
   routeTree,
+  ...(typeof window !== "undefined" && { history: appHistory() }),
   defaultPreload: "intent",
+  // Let route render errors reach App.tsx's ErrorBoundary (ErrorFallback + Sentry)
+  // instead of TanStack Router's unstyled built-in CatchBoundary.
+  disableGlobalCatchBoundary: true,
 });
 
 // Register router types for type-safe navigation

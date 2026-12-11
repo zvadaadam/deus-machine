@@ -7,10 +7,12 @@
 
 import { ClockFading } from "lucide-react";
 import { BaseToolRenderer } from "../components";
+import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 import { uiActions } from "@/shared/stores/uiStore";
 import type { Automation } from "@/shared/types";
 import { humanizeSchedule } from "@/features/automations/lib/schedule";
-import { extractText, ICON_CLS, OutputBlock } from "./shared";
+import { OutputBlock } from "@/components/ui/output-block";
+import { extractText, ICON_CLS } from "./shared";
 import type { ToolRendererProps } from "../../chat-types";
 
 const MODE_LABELS: Record<string, string> = {
@@ -53,6 +55,7 @@ function automationMeta(automation: Automation): string {
 }
 
 function AutomationCard({ automation }: { automation: Automation }) {
+  const automationsEnabled = useExperimentalFeature("experimental_automations");
   return (
     <div className="border-border-subtle bg-bg-elevated mx-2 mb-2 flex flex-col gap-2 rounded-lg border p-3">
       <div className="flex items-center gap-2">
@@ -65,23 +68,25 @@ function AutomationCard({ automation }: { automation: Automation }) {
         </span>
       </div>
       <span className="text-text-tertiary text-xs">{automationMeta(automation)}</span>
-      <div>
-        <button
-          type="button"
-          onClick={() => uiActions.openAutomations(automation.id)}
-          className="control-interaction border-border-default bg-bg-base text-text-secondary hover:text-text-primary flex h-7 items-center rounded-lg border px-2.5 text-sm font-medium"
-        >
-          View
-        </button>
-      </div>
+      {automationsEnabled && (
+        <div>
+          <button
+            type="button"
+            onClick={() => uiActions.openAutomations(automation.id)}
+            className="control-interaction border-border-default bg-bg-base text-text-secondary hover:text-text-primary flex h-7 items-center rounded-lg border px-2.5 text-sm font-medium"
+          >
+            View
+          </button>
+        </div>
+      )}
     </div>
   );
 }
 
-export function AutomationToolRenderer({ toolUse, toolResult }: ToolRendererProps) {
-  const input = (toolUse.input ?? {}) as { mode?: string; name?: string };
+export function AutomationToolRenderer(props: ToolRendererProps) {
+  const input = (props.toolUse.input ?? {}) as { mode?: string; name?: string };
   const mode = typeof input.mode === "string" ? input.mode : "create";
-  const output = toolResult ? extractText(toolResult.content) : "";
+  const output = extractText(props.toolResult?.content);
   const payload = output ? parsePayload(output) : null;
 
   const summaryName =
@@ -93,8 +98,7 @@ export function AutomationToolRenderer({ toolUse, toolResult }: ToolRendererProp
     <BaseToolRenderer
       toolName={MODE_LABELS[mode] ?? "Automation"}
       icon={<ClockFading className={ICON_CLS} />}
-      toolUse={toolUse}
-      toolResult={toolResult}
+      {...props}
       renderSummary={() =>
         summaryName ? <span className="text-muted-foreground">{summaryName}</span> : null
       }

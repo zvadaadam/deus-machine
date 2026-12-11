@@ -4,10 +4,11 @@
  * Exposes a typed API to the renderer via contextBridge.
  * This is the ONLY way the renderer communicates with the main process.
  *
- * Security: contextIsolation=true, nodeIntegration=false, sandbox=false (ESM preload requires sandbox=false).
+ * Security: contextIsolation=true, nodeIntegration=false, sandboxed (so this
+ * builds to one CommonJS file that requires only `electron`).
  * The renderer has zero direct access to Node.js or Electron APIs.
  *
- * The generic invoke/on/send bridge is guarded by an allowlist so the renderer
+ * The generic invoke/on bridge is guarded by an allowlist so the renderer
  * cannot call arbitrary ipcMain handlers — only the channels listed below.
  */
 
@@ -16,31 +17,18 @@ import type { UpdateCheckResult, UpdateState } from "../../../shared/types/updat
 
 // ---------------------------------------------------------------------------
 // IPC channel allowlists — ONLY these channels may be used via the generic
-// invoke/on/send bridge. Every channel MUST have a registered ipcMain.handle()
+// invoke/on bridge. Every channel MUST have a registered ipcMain.handle()
 // or ipcMain.on() in the main process. Update these sets when adding new IPC.
 // ---------------------------------------------------------------------------
 
 const ALLOWED_INVOKE_CHANNELS = new Set([
   // Window visibility / onboarding
   "show_main_window",
+  "take_workspace_link",
   "enter_onboarding_mode",
   "exit_onboarding_mode",
 
-  // Folder dialog (snake_case alias)
-  "show_folder_dialog",
-
-  // Backend connection
-  "get_backend_port",
-
-  // CLI / environment checks (snake_case aliases)
-  "check_cli_tool",
-  "start_gh_auth_login",
-  "logout_gh_auth",
-  "deus_cloud:get_session",
-  "deus_cloud:start_login",
-  "deus_cloud:sign_out",
-  "deus_cloud:github_app_status",
-  "deus_cloud:github_app_install",
+  // CLI / environment checks
   "get_installed_apps",
   "open_in_app",
 
@@ -52,62 +40,40 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   "browser_webview_emulation_clear",
   "browser_webview_devtools_open",
   "browser_webview_devtools_close",
+  "browser_webview_loopback_lock",
 
   // Connect browser — inject decrypted cookies from a real profile into the
   // persist:browser session. Read/decrypt happens in the backend; only the
   // native session write lives on the main side. Clear wipes that session.
   "browser_import_cookies",
   "browser_clear_session",
+  "browser_clear_origin_data",
+
+  // Interactive artifacts — process-isolated `deus-artifact://` pages + region capture
+  "artifact_set_page",
+  "artifact_release_page",
+  "artifact_capture_region",
 
   // Native operations (called via generic invoke from platform layer)
   "native:pickFolder",
   "native:setZoom",
-  "native:setTitle",
   "native:homeDir",
   "native:openExternal",
   "native:openPath",
   "native:revealInFinder",
-
-  // iOS Simulator — all operations moved to backend (q:command protocol).
-  // No IPC channels needed.
 ]);
 
 const ALLOWED_EVENT_CHANNELS = new Set([
-  // Window state
-  "fullscreen-change",
-
   // Backend lifecycle
   "backend:port-changed",
-
-  // Workspace progress
-  "workspace:progress",
-
-  // File system events
-  "fs:changed",
-
-  // PTY events
-  "pty-data",
-  "pty-exit",
+  "workspace-link:available",
 
   // Browser — only popup requests (window.open / target="_blank") need
   // main→renderer forwarding. Everything else about the <webview> (load,
   // title, url, console, keyboard) is received directly as DOM events on
   // the element in the renderer, with no main-process round-trip.
   "browser:new-tab-requested",
-
-  // Simulator events — all moved to backend WS (q:event protocol)
-
-  // Chat insert events
-  "chat-insert",
-
-  // Git operations
-  "git-clone-progress",
-
-  // Auto-update state
-  "update:state",
-
-  // Deus Cloud account auth
-  "deus_cloud:changed",
+  "browser:loopback-lock-cleared",
 ]);
 
 const electronAPI = {
@@ -116,33 +82,20 @@ const electronAPI = {
   // ---------------------------------------------------------------------------
 
   getBackendPort: (): Promise<number> => ipcRenderer.invoke("native:getBackendPort"),
-  getAuthToken: (): Promise<string> => ipcRenderer.invoke("native:getAuthToken"),
 
   // ---------------------------------------------------------------------------
   // Native OS operations
   // ---------------------------------------------------------------------------
 
-  pickFolder: (): Promise<string | null> => ipcRenderer.invoke("native:pickFolder"),
   confirm: (message: string, detail?: string): Promise<boolean> =>
     ipcRenderer.invoke("native:confirm", { message, detail }),
-  setTheme: (theme: "light" | "dark" | "system"): Promise<void> =>
-    ipcRenderer.invoke("native:setTheme", { theme }),
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke("native:openExternal", { url }),
-  contextMenu: (
-    items: Array<{ id: string; label: string; type?: string; enabled?: boolean }>
-  ): Promise<string | null> => ipcRenderer.invoke("native:contextMenu", { items }),
 
   // ---------------------------------------------------------------------------
-  // Window visibility & control
+  // Window state
   // ---------------------------------------------------------------------------
 
-  showMainWindow: (): Promise<void> => ipcRenderer.invoke("show_main_window"),
-  minimize: (): Promise<void> => ipcRenderer.invoke("native:minimize"),
-  maximize: (): Promise<void> => ipcRenderer.invoke("native:maximize"),
-  close: (): Promise<void> => ipcRenderer.invoke("native:close"),
-  isMaximized: (): Promise<boolean> => ipcRenderer.invoke("native:isMaximized"),
   isFullscreen: (): Promise<boolean> => ipcRenderer.invoke("native:isFullscreen"),
-  toggleFullscreen: (): Promise<void> => ipcRenderer.invoke("native:toggleFullscreen"),
 
   // ---------------------------------------------------------------------------
   // Auto-update
@@ -158,39 +111,30 @@ const electronAPI = {
   },
 
   // ---------------------------------------------------------------------------
-  // CLI / Environment checks
+  // Deus Cloud account
   // ---------------------------------------------------------------------------
 
-  checkCliTool: (tool: string): Promise<{ installed: boolean; path: string | null }> =>
-    ipcRenderer.invoke("native:checkCliTool", { tool }),
-  startGhAuthLogin: (): Promise<{ success: boolean; path: string | null; error?: string }> =>
-    ipcRenderer.invoke("native:startGhAuthLogin"),
-  logoutGhAuth: (): Promise<{ success: boolean; path: string | null; error?: string }> =>
-    ipcRenderer.invoke("native:logoutGhAuth"),
   getDeusCloudSession: (): Promise<unknown> => ipcRenderer.invoke("deus_cloud:get_session"),
-  mintDeusCloudDirectToken: (providerSessionId: string): Promise<unknown> =>
-    ipcRenderer.invoke("deus_cloud:mint_direct_token", providerSessionId),
   startDeusCloudLogin: (): Promise<unknown> => ipcRenderer.invoke("deus_cloud:start_login"),
+  cancelDeusCloudLogin: (): Promise<void> => ipcRenderer.invoke("deus_cloud:cancel_login"),
   signOutDeusCloud: (): Promise<unknown> => ipcRenderer.invoke("deus_cloud:sign_out"),
   retryDeusCloudProvision: (): Promise<unknown> => ipcRenderer.invoke("deus_cloud:retry_provision"),
-  getGithubAppStatus: (): Promise<unknown> => ipcRenderer.invoke("deus_cloud:github_app_status"),
-  installGithubApp: (): Promise<unknown> => ipcRenderer.invoke("deus_cloud:github_app_install"),
   onDeusCloudAuthChanged: (callback: (session: unknown) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, session: unknown): void => callback(session);
     ipcRenderer.on("deus_cloud:changed", listener);
     return () => ipcRenderer.removeListener("deus_cloud:changed", listener);
   },
-  getInstalledApps: (): Promise<Array<{ name: string; path: string }>> =>
-    ipcRenderer.invoke("native:getInstalledApps"),
-  openInApp: (appPath: string, filePath: string): Promise<boolean> =>
-    ipcRenderer.invoke("native:openInApp", { appPath, filePath }),
+  onDeusCloudLoginUrl: (callback: (url: string | null) => void): (() => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, url: string | null): void => callback(url);
+    ipcRenderer.on("deus_cloud:login_url", listener);
+    return () => ipcRenderer.removeListener("deus_cloud:login_url", listener);
+  },
 
   // ---------------------------------------------------------------------------
   // App info
   // ---------------------------------------------------------------------------
 
   getAppVersion: (): Promise<string> => ipcRenderer.invoke("native:getAppVersion"),
-  getPlatform: (): Promise<string> => ipcRenderer.invoke("native:getPlatform"),
 
   // ---------------------------------------------------------------------------
   // Generic IPC bridge — guarded by allowlist to prevent the renderer from
@@ -212,24 +156,6 @@ const electronAPI = {
     const listener = (_e: Electron.IpcRendererEvent, ...args: unknown[]): void => callback(...args);
     ipcRenderer.on(event, listener);
     return () => ipcRenderer.removeListener(event, listener);
-  },
-  send: (channel: string, ...args: unknown[]): void => {
-    if (!ALLOWED_EVENT_CHANNELS.has(channel)) {
-      console.warn(`[preload] Send channel "${channel}" is not allowed`);
-      return;
-    }
-    ipcRenderer.send(channel, ...args);
-  },
-
-  // ---------------------------------------------------------------------------
-  // Backend lifecycle (main process sends this after backend crash + restart)
-  // ---------------------------------------------------------------------------
-
-  onBackendPortChanged: (callback: (payload: { port: number }) => void): (() => void) => {
-    const listener = (_e: Electron.IpcRendererEvent, payload: { port: number }): void =>
-      callback(payload);
-    ipcRenderer.on("backend:port-changed", listener);
-    return () => ipcRenderer.removeListener("backend:port-changed", listener);
   },
 
   // ---------------------------------------------------------------------------

@@ -4,17 +4,8 @@
 // External code (server.ts, query-engine.ts) imports from "./agent"
 // and gets a unified public API without knowing the internal file layout.
 
-export {
-  init,
-  shutdown,
-  startTurn,
-  stopSession,
-  isConnected,
-  getLocalAgents,
-  getAgents,
-  registerAapMcp,
-  unregisterAapMcp,
-} from "./service";
+export { init, shutdown, startTurn, stopSession, isConnected, getLocalAgents } from "./service";
 
-export { runCommand } from "./commands";
-export { resolve as resolveToolRelay, reject as rejectToolRelay } from "./tool-relay";
+export { closeBrowserSession } from "./client";
+
+export { answer as answerToolRequest } from "./tool-relay";

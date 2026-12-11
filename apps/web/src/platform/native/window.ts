@@ -1,14 +1,26 @@
 import { capabilities } from "../capabilities";
 import { invoke } from "../electron/invoke";
+import type { WorkspaceLink } from "@shared/workspace-link";
+
+// Whether this renderer has put the main window on screen (the app or
+// onboarding). The startup safety net in App.tsx acts only when nothing has:
+// showing an already visible window also focuses it, pulling Deus to the
+// front over whatever the user switched to.
+let revealed = false;
+
+export function hasRevealedWindow(): boolean {
+  return revealed;
+}
 
 export async function show(): Promise<void> {
   if (!capabilities.windowLifecycle) return;
+  revealed = true;
   await invoke("show_main_window");
 }
 
-export async function setTitle(title: string): Promise<void> {
-  if (!capabilities.windowLifecycle) return;
-  await invoke("native:setTitle", { title });
+export async function takeWorkspaceLink(): Promise<WorkspaceLink | null> {
+  if (!capabilities.windowLifecycle) return null;
+  return invoke<WorkspaceLink | null>("take_workspace_link");
 }
 
 export async function setZoom(level: number): Promise<void> {
@@ -95,6 +107,7 @@ function isHttpUrl(url: string): boolean {
 
 export async function enterOnboarding(): Promise<void> {
   if (!capabilities.nativeOnboarding) return;
+  revealed = true;
   await invoke("enter_onboarding_mode");
 }
 

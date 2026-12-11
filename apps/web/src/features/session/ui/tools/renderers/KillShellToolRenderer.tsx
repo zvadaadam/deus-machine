@@ -5,8 +5,8 @@ import { TOOL_COLORS, TOOL_ICON_CLS } from "../toolColors";
 import { cn } from "@/shared/lib/utils";
 
 export function KillShellToolRenderer({ toolUse, toolResult, isLoading }: ToolRendererProps) {
-  const { shell_id } = toolUse.input ?? {};
-  const isError = toolResult?.is_error;
+  const input = toolUse.input ?? {};
+  const shell_id = typeof input.shell_id === "string" ? input.shell_id : undefined;
 
   return (
     <BaseToolRenderer
@@ -21,21 +21,15 @@ export function KillShellToolRenderer({ toolUse, toolResult, isLoading }: ToolRe
         </span>
       )}
       renderContent={() => {
-        if (!toolResult) return null;
-
+        if (isLoading) return null;
+        if (toolResult?.content === "Cancelled") {
+          return <div className="text-muted-foreground px-2 pb-2 text-xs">Cancelled</div>;
+        }
         return (
           <div className="px-2 pb-2">
-            {!isError ? (
-              <div className="text-success-foreground bg-success/10 border-success/20 rounded-md border p-2 text-xs">
-                Background process terminated successfully
-              </div>
-            ) : (
-              <div className="text-muted-foreground border-border/60 bg-muted/50 rounded-md border p-2 font-mono text-xs break-words whitespace-pre-wrap">
-                {typeof toolResult.content === "object"
-                  ? JSON.stringify(toolResult.content, null, 2)
-                  : toolResult.content}
-              </div>
-            )}
+            <div className="text-success-foreground bg-success/10 border-success/20 rounded-md border p-2 text-xs">
+              Background process terminated successfully
+            </div>
           </div>
         );
       }}

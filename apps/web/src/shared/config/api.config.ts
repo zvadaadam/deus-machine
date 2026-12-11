@@ -4,7 +4,7 @@
  *
  * Port resolution:
  * - Electron app: Uses preload bridge via window.electronAPI.getBackendPort()
- * - Web dev: Uses VITE_BACKEND_PORT environment variable from dev.sh
+ * - Web dev: Uses VITE_BACKEND_PORT, set by `bun run dev:web` (scripts/runtime/dev.ts)
  */
 
 // Import directly from the source module (not the barrel) to avoid circular
@@ -122,28 +122,14 @@ export function setBackendPort(port: number): void {
 }
 
 /**
- * Get the backend origin URL (e.g. http://localhost:12345)
- * Throws in relay mode — HTTP goes through the WS bridge, not direct fetch.
- */
-export async function getBackendUrl(): Promise<string> {
-  // Lazy import to avoid circular dependency
-  const { isRelayMode } = await import("./backend.config");
-  if (isRelayMode()) {
-    throw new Error("getBackendUrl() unavailable in relay mode — use WS bridge");
-  }
-  const port = await getBackendPort();
-  return `http://localhost:${port}`;
-}
-
-/**
  * Get the base URL for API requests (async).
- * Throws in relay mode — HTTP is tunneled over WS via client.ts bridge.
+ * Direct backend HTTP routes require a local connection.
  */
 export async function getBaseURL(): Promise<string> {
   // Lazy import to avoid circular dependency
   const { isRelayMode } = await import("./backend.config");
   if (isRelayMode()) {
-    throw new Error("getBaseURL() unavailable in relay mode — use WS bridge");
+    throw new Error("Direct backend HTTP routes are unavailable through the relay");
   }
   const port = await getBackendPort();
   return `http://localhost:${port}/api`;

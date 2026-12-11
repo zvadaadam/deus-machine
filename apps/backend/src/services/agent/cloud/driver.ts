@@ -8,9 +8,9 @@
 // and handed to the one event handler; persistence, invalidation and the WS
 // push all run unchanged. The platform half becomes deus effects here:
 // workspace.state → workspace row, session.error → engine error event,
-// simulator.* → ./simulator (an in-memory device cache + q:event cloud:simulator),
-// sandboxUrlTemplate → ./preview (an in-memory template cache + q:event cloud:preview),
-// mcp.question → the existing askUserQuestion relay, permission.request →
+// simulator.* → ./simulator (an in-memory device cache + `cloudSimulatorEvents`),
+// sandboxUrlTemplate → ./preview (an in-memory template cache + `cloudPreviewChanges`),
+// elicitation.requested → the existing askUserQuestion relay (and the fold), permission.request →
 // auto-allow (parity with the local ClaudeToolPolicy, which answers every
 // tool-use question in-process — deus has no interactive permission UI).
 
@@ -20,9 +20,21 @@ import {
   SessionErrorEventSchema,
   SessionSnapshotEventSchema,
 } from "@deus-hq/api";
-import type { TurnCancelResult } from "@zvada/agent-server/protocol";
-import type { DecodedWireEventEnvelope } from "@shared/protocol-types";
+import type {
+  ElicitationOutcome,
+  ElicitationRequestedEvent,
+  TurnCancelResult,
+} from "@zvada/agent-server/protocol";
+import {
+  askableQuestions,
+  cardOutcome,
+  cardQuestions,
+  unansweredRequests,
+} from "@shared/agent-asks";
+import { claimTurn, holdingTurn, refuseTurn } from "../chat-turn";
+import { isLiveOnlyEvent, type DecodedWireEventEnvelope } from "@shared/protocol-types";
 import type { CloudTurnSelection } from "@shared/cloud-models";
+import { isGenericTurnFailure, readSendRefusal } from "@shared/lib/send-refusal";
 import {
   CloudEnvStateSchema,
   type CloudEnvEvent,
@@ -51,22 +63,29 @@ import {
   type CloudPreviewSource,
 } from "./preview";
 import {
-  answeredAskUserQuestionInput,
-  questionsFromAskUserQuestionInput,
-  isCancelledAnswers,
-} from "@shared/ask-user-question";
-import { getCloudConfig, runCloudConnectHook, setCloudIdentityChangedHandler } from "./config";
+  cloudAccount,
+  cloudOrgOf,
+  requireCloudOrg,
+  runCloudConnectHook,
+  setCloudIdentityChangedHandler,
+  type CloudOrg,
+} from "./config";
 import { connectSessionSocket, type SessionSocket } from "./session-socket";
 import { mintCloudSessionToken } from "./session-token";
 import type { AgentEventHandler } from "../event-handler";
-import { relay, cancelSessionRelays } from "../tool-relay";
+import { relay, cancelRelay, cancelSessionRelays } from "../tool-relay";
 import { persistSessionNeedsResponse, persistSessionBackToWorking } from "../persistence";
 import { invalidate } from "../../query-engine";
-import { broadcast } from "../../ws.service";
+import { sessionEvents } from "@shared/api/sessions";
+import { cloudEnvironment, cloudIdentity } from "@shared/api/workspaces";
+import { publish } from "../../streams";
 import { getDatabase } from "../../../lib/database";
+import { ConflictError, NotFoundError, ValidationError } from "../../../lib/errors";
 import { emitPtyData, emitPtyExit } from "../../pty.service";
 import { getSessionRaw } from "../../../db";
 import { clearGithubTokenRefreshFlights } from "../../cloud-workspace-init.service";
+import { applyCloudStatus } from "../../workspace-lifecycle";
+import { resolveCloudTurnExtensions } from "../../integrations";
 
 const LIFECYCLE_TYPES: ReadonlySet<string> = new Set(LIFECYCLE_EVENT_TYPES);
 const TRANSCRIPT_SNAPSHOT_SCHEMA = SessionSnapshotEventSchema.pick({
@@ -120,6 +139,7 @@ export function initCloudDriver(eventHandler: AgentEventHandler): void {
     identityGeneration += 1;
     connecting.clear();
     orphanedOutboxes.clear();
+    forgetElicitations();
     clearGithubTokenRefreshFlights();
     for (const s of sessions.values()) {
       rejectPendingDiffs(s, "platform identity changed");
@@ -137,13 +157,7 @@ export function initCloudDriver(eventHandler: AgentEventHandler): void {
     forgetCloudPreviewTemplates();
     // The clients hold the same account-scoped caches (device stores, host
     // templates, screenshots): tell them to start over.
-    broadcast(
-      JSON.stringify({
-        type: "q:event",
-        event: "cloud:identity",
-        data: { generation: identityGeneration },
-      })
-    );
+    publish(cloudIdentity, {}, { generation: identityGeneration });
   });
 }
 
@@ -191,40 +205,18 @@ export function shutdownCloudDriver(): void {
 
 // ---- Workspace row effects ----
 
-function updateCloudWorkspace(workspaceId: string, data: { status?: string; step?: string }): void {
-  const db = getDatabase();
-  const status = data.status ?? "";
-  if (status === "running") {
-    db.prepare(
-      "UPDATE workspaces SET state = 'ready', init_stage = NULL, error_message = NULL WHERE id = ? AND state != 'archived'"
-    ).run(workspaceId);
-  } else if (status === "provisioning") {
-    db.prepare(
-      "UPDATE workspaces SET state = 'initializing', init_stage = ? WHERE id = ? AND state != 'archived'"
-    ).run(data.step ?? "provisioning", workspaceId);
-  } else if (status === "error") {
-    db.prepare(
-      "UPDATE workspaces SET state = 'error', error_message = ? WHERE id = ? AND state != 'archived'"
-    ).run(data.step ?? "cloud workspace error", workspaceId);
-  } else {
-    // paused/stopped/resuming — surface as the init stage without leaving 'ready'.
-    db.prepare("UPDATE workspaces SET init_stage = ? WHERE id = ? AND state != 'archived'").run(
-      status || null,
-      workspaceId
-    );
-  }
-  // The hosted device attaches to the SANDBOX: agnt parks every device when
-  // the sandbox parks (stopped/paused/error) and settles a `stopped` status —
-  // but that settle rides the session socket, which is often exactly what is
-  // down when the sandbox dies. Park the cached device here too, so no client
-  // keeps a stream URL for a device the platform already billed off.
-  if (status === "stopped" || status === "paused" || status === "error") {
+function recordWorkspaceStatus(
+  workspaceId: string,
+  data: { status?: string; step?: string }
+): void {
+  applyCloudStatus(workspaceId, data);
+  // A dropped sandbox socket may never deliver the device's own stopped event.
+  if (data.status === "stopped" || data.status === "paused" || data.status === "error")
     parkCloudSimulator(workspaceId);
-  }
-  invalidate(["workspaces", "stats"], {});
+  invalidate(["workspaces"], {});
 }
 
-/** Push an environment event to connected clients (q:event "cloud:env").
+/** Tell the clients following a workspace's environment (`cloudEnvironment`).
  *  Ephemeral on purpose: the chat shows a live provisioning/wake progress
  *  stack from these; nothing is persisted and a refresh clears them.
  *  Validated at this seam — a malformed platform frame is dropped here, not
@@ -235,11 +227,22 @@ export function announceCloudEnv(workspaceId: string, sessionId: string, data: u
   const parsed = CloudEnvStateSchema.safeParse(data);
   if (!parsed.success) return;
   const payload: CloudEnvEvent = { workspaceId, sessionId, data: parsed.data };
-  broadcast(JSON.stringify({ type: "q:event", event: "cloud:env", data: payload }));
+  publish(cloudEnvironment, { workspaceId }, payload);
 }
 
-function broadcastCloudEnv(session: CloudSession, data: unknown): void {
+function tellCloudEnv(session: CloudSession, data: unknown): void {
   announceCloudEnv(session.deusWorkspaceId, session.deusSessionId, data);
+}
+
+/** Write the organization the platform says a cloud workspace is in, when its row says otherwise. */
+function recordWorkspaceOrganization(workspaceId: string, organizationId: unknown): void {
+  if (typeof organizationId !== "string" || !organizationId) return;
+  const changed = getDatabase()
+    .prepare(
+      "UPDATE workspaces SET organization_id = ? WHERE id = ? AND kind = 'cloud' AND organization_id IS NOT ?"
+    )
+    .run(organizationId, workspaceId, organizationId);
+  if (changed.changes > 0) invalidate(["workspaces"], {});
 }
 
 // ---- Frame dispatch ----
@@ -249,12 +252,19 @@ function frameSource(session: CloudSession): CloudSimulatorSource & CloudPreview
   return { workspaceId: session.deusWorkspaceId, sessionId: session.deusSessionId };
 }
 
-/** Wrap one event under the deus session id and feed the shared fold. */
+/**
+ * Wrap one event under the deus session id and feed the shared fold.
+ *
+ * Numbered the way the engine numbers its own log: a kept event takes the next
+ * seq; a token delta takes none and carries the seq of the kept event before
+ * it. Clients tell the two apart by that, and resume after the last kept one.
+ */
 function pushToFold(session: CloudSession, event: Record<string, unknown>): void {
   if (!handler) return;
+  const unkept = isLiveOnlyEvent(event as { type: string }) && session.seq > 0;
   const envelope: DecodedWireEventEnvelope = {
     sessionId: session.deusSessionId,
-    seq: ++session.seq,
+    seq: unkept ? session.seq : ++session.seq,
     event: { ...event, sessionId: session.deusSessionId } as DecodedWireEventEnvelope["event"],
   };
   handler.handle(envelope);
@@ -267,12 +277,13 @@ function pushCloudError(
   message: unknown,
   turnId?: string
 ): void {
+  // The platform's sentence, without its codes; a refusal the person can act
+  // on (an AI provider account to connect) is not an internal error.
+  const refusal = readSendRefusal(code, message);
   pushToFold(session, {
     type: "error",
-    category: "internal",
-    message: `${typeof code === "string" ? code : "cloud_error"}: ${
-      typeof message === "string" ? message : "Cloud session error"
-    }`,
+    category: refusal.category,
+    message: refusal.message,
     recoverable: false,
     turnId,
     _meta: { cloudErrorCode: code },
@@ -300,7 +311,7 @@ function pushCloudError(
 const TURN_KILL_GRACE_MS = 20_000;
 
 function scheduleTurnKill(session: CloudSession, status: string, detail?: string): void {
-  const armedFor = handler?.liveTurnId(session.deusSessionId);
+  const armedFor = holdingTurn(session.deusSessionId)?.turnId;
   if (!armedFor) return;
   if (session.pendingTurnKill) return;
   session.pendingTurnKill = setTimeout(() => {
@@ -308,7 +319,7 @@ function scheduleTurnKill(session: CloudSession, status: string, detail?: string
     // Fire only against the turn this was armed for: turn A may have settled
     // during the grace window and turn B started — killing B off A's stale
     // stopped-state would cancel a healthy fresh turn.
-    if (handler?.liveTurnId(session.deusSessionId) !== armedFor) return;
+    if (holdingTurn(session.deusSessionId)?.turnId !== armedFor) return;
     failLiveTurn(session, status, detail);
   }, TURN_KILL_GRACE_MS);
 }
@@ -320,7 +331,7 @@ function clearTurnKill(session: CloudSession): void {
 }
 
 function failLiveTurn(session: CloudSession, status: string, detail?: string): void {
-  const live = handler?.liveTurnId(session.deusSessionId);
+  const live = holdingTurn(session.deusSessionId)?.turnId;
   if (!live) return;
   // Drop the SERVER-side turn before inviting a resend. agnt keeps the
   // execute queued on the session DO (reachable while the VM is down), so
@@ -361,11 +372,22 @@ function dispatchFrame(session: CloudSession, frame: Record<string, unknown>): v
 
   // A question relayed during this turn can no longer be answered once the
   // turn is over (stopped, killed, timed out): settle its relay now — the
-  // renderer drops the overlay on the tool:cancel it broadcasts — instead of
+  // renderer drops the overlay on the cancel it publishes on `toolRequests` — instead of
   // leaving a 24h wait whose eventual answer would reach a request the agent
-  // has abandoned. (The relay's catch answers the sidecar with a deny, which
-  // it ignores for a request it no longer holds.)
-  if (type === "turn.ended") cancelSessionRelays(session.deusSessionId, "turn ended");
+  // has abandoned. (The runtime cancels a turn's open requests itself, so the
+  // relay answers nothing.)
+  if (type === "turn.ended") {
+    forgetElicitations(session.deusSessionId);
+    cancelSessionRelays(session.deusSessionId, "turn ended");
+  }
+
+  // The agent asks the user (a lifecycle event, folded below like any other):
+  // put it on the question card and answer with `elicitation.respond`.
+  if (type === "elicitation.requested")
+    void relayElicitation(session, frame as Partial<ElicitationRequestedEvent>);
+  // Answered on another device, or closed by the runtime: the card goes.
+  if (type === "elicitation.resolved" && typeof frame.requestId === "string")
+    withdrawElicitation(session.deusSessionId, frame.requestId);
 
   // Engine lifecycle events pass through verbatim under the deus session id.
   // agnt's published set omits the engine `error` member (it re-wraps errors
@@ -379,6 +401,9 @@ function dispatchFrame(session: CloudSession, frame: Record<string, unknown>): v
   switch (type) {
     case "session.snapshot": {
       const state = (frame.state ?? {}) as Record<string, unknown>;
+      // Every snapshot names the session's organization: how a row made
+      // without one (a developer key, an adoption) learns it.
+      recordWorkspaceOrganization(session.deusWorkspaceId, state.organizationId);
 
       if (frame.messages !== undefined) {
         const parsed = TRANSCRIPT_SNAPSHOT_SCHEMA.safeParse(frame);
@@ -389,16 +414,12 @@ function dispatchFrame(session: CloudSession, frame: Record<string, unknown>): v
         } else {
           const restored = handler.hydrateCloudSnapshot(session.deusSessionId, parsed.data);
           if (restored) {
-            broadcast(
-              JSON.stringify({
-                type: "q:event",
-                event: "agent:snapshot",
-                data: {
-                  sessionId: session.deusSessionId,
-                  seq: ++session.seq,
-                  ...restored,
-                },
-              })
+            // It restates the chat: a client that was away starts again from it.
+            publish(
+              sessionEvents,
+              { sessionId: session.deusSessionId },
+              { type: "snapshot", snapshot: { sessionId: session.deusSessionId, ...restored } },
+              { restart: true }
             );
           }
         }
@@ -433,23 +454,23 @@ function dispatchFrame(session: CloudSession, frame: Record<string, unknown>): v
         );
       }
       if (sessionStatus === "paused" || sessionStatus === "stopped") {
-        updateCloudWorkspace(session.deusWorkspaceId, { status: sessionStatus });
-        broadcastCloudEnv(session, { status: sessionStatus });
+        recordWorkspaceStatus(session.deusWorkspaceId, { status: sessionStatus });
+        tellCloudEnv(session, { status: sessionStatus });
         // The live `workspace.state` frame is LOST when the socket is down
         // while the sandbox stops; this snapshot is then the only truth, and
         // the `currentTurnId === live` early return below would strand the
         // spinner forever. Fail here, before that gate. (paused replays.)
         if (sessionStatus === "stopped") scheduleTurnKill(session, "stopped");
       } else if (sessionStatus === "error") {
-        updateCloudWorkspace(session.deusWorkspaceId, { status: "error" });
-        broadcastCloudEnv(session, { status: "error" });
+        recordWorkspaceStatus(session.deusWorkspaceId, { ...state, status: "error" });
+        tellCloudEnv(session, { status: "error" });
         scheduleTurnKill(session, "error");
-      } else if (sessionStatus === "provisioning") {
+      } else if (sessionStatus === "provisioning" || sessionStatus === "resuming") {
         // Connected mid-setup (fresh create attaches while the sandbox is
         // still building) — show the stack immediately; the step events
         // that follow append to it.
-        updateCloudWorkspace(session.deusWorkspaceId, { status: "provisioning" });
-        broadcastCloudEnv(session, { status: "provisioning" });
+        recordWorkspaceStatus(session.deusWorkspaceId, { ...state, status: sessionStatus });
+        tellCloudEnv(session, { status: sessionStatus });
         // Recovery truth can arrive VIA the snapshot when the live
         // workspace.state frame fell into a socket gap — the reconnect
         // doesn't fire onDown (the socket retries internally), so an armed
@@ -457,34 +478,15 @@ function dispatchFrame(session: CloudSession, frame: Record<string, unknown>): v
         // frame path disarms it.
         clearTurnKill(session);
       } else if (sessionStatus === "ready" || sessionStatus === "running") {
-        updateCloudWorkspace(session.deusWorkspaceId, { status: "running" });
+        recordWorkspaceStatus(session.deusWorkspaceId, { status: "running" });
         clearTurnKill(session);
       }
 
       // Full transcripts use atomic hydration above, including their outcomes.
       // A failed restore must not fall through into live completion effects.
-      if (frame.messages !== undefined) return;
-      // Metadata-only snapshots can still settle a known live turn.
-      const live = handler.liveTurnId(session.deusSessionId);
-      if (!live) return;
-      if (state.currentTurnId === live) return;
-      const turns = Array.isArray(state.turns) ? (state.turns as Record<string, unknown>[]) : [];
-      const outcome = turns.find((t) => t.turnId === live);
-      if (!outcome) return;
-      dispatchFrame(session, {
-        type: "turn.ended",
-        sessionId: session.providerSessionId,
-        turnId: outcome.turnId,
-        stopReason: outcome.stopReason ?? "end_turn",
-        ...(outcome.execution !== undefined ? { execution: outcome.execution } : {}),
-        ...(outcome.providerCredentialSource !== undefined
-          ? { providerCredentialSource: outcome.providerCredentialSource }
-          : {}),
-        ...(outcome.tokens !== undefined ? { tokens: outcome.tokens } : {}),
-        ...(outcome.cost !== undefined ? { cost: outcome.cost } : {}),
-        ...(outcome.error !== undefined ? { error: outcome.error } : {}),
-        timestamp: Date.now(),
-      });
+      if (frame.messages === undefined) settleTurnFromSnapshot(session, state);
+      // After the turn settles: ending a stale turn takes its cards down.
+      recoverRequests(session, frame);
       return;
     }
 
@@ -499,7 +501,7 @@ function dispatchFrame(session: CloudSession, frame: Record<string, unknown>): v
       // Workspace owns recovery; its intermediate error is wake progress,
       // not evidence that the turn or its hosted device stopped.
       const data = raw.status === "error" && raw.recovering ? { ...raw, status: "resuming" } : raw;
-      updateCloudWorkspace(session.deusWorkspaceId, data);
+      recordWorkspaceStatus(session.deusWorkspaceId, data);
       // The public host template rides the running state: a new sandbox
       // (reprovision) brings a new one, a platform-reported `null` means no
       // sandbox behind the session. Absent = an older platform / a state that
@@ -507,7 +509,7 @@ function dispatchFrame(session: CloudSession, frame: Record<string, unknown>): v
       if (data.sandboxUrlTemplate !== undefined) {
         applyCloudPreviewTemplate(frameSource(session), data.sandboxUrlTemplate);
       }
-      broadcastCloudEnv(session, data);
+      tellCloudEnv(session, data);
       // Real case: sidecar dies on a credential error → clean WS close →
       // workspace 'stopped', and the only trace was an ephemeral env line.
       if (data.status === "stopped" || data.status === "error") {
@@ -570,13 +572,13 @@ function dispatchFrame(session: CloudSession, frame: Record<string, unknown>): v
       const { error, turnId, recoverable } = parsed.data;
       // AGNT sends session.error after turn.ended, when ownership is already
       // released. Only a different live turn proves this error is stale.
-      const live = handler.liveTurnId(session.deusSessionId);
+      const live = holdingTurn(session.deusSessionId)?.turnId;
       if (turnId !== undefined && live !== undefined && turnId !== live) return;
       // Engine errors carry their canonical category in code. The platform's
       // generic failure wrapper is the only one the fold should deduplicate.
       pushToFold(session, {
         type: "error",
-        category: error.code === "AGENT_EXECUTION_FAILED" ? "internal" : error.code,
+        category: isGenericTurnFailure(error.code) ? "internal" : error.code,
         message: error.message,
         turnId,
         recoverable,
@@ -598,8 +600,7 @@ function dispatchFrame(session: CloudSession, frame: Record<string, unknown>): v
       const rejectedTurnId = frame.code === "MESSAGE_SEND_FAILED" ? frame.messageId : undefined;
       if (
         frame.code === "MESSAGE_SEND_FAILED" &&
-        (typeof rejectedTurnId !== "string" ||
-          !handler.abortTurn(session.deusSessionId, rejectedTurnId))
+        (typeof rejectedTurnId !== "string" || !refuseTurn(session.deusSessionId, rejectedTurnId))
       )
         return;
       pushCloudError(
@@ -611,35 +612,11 @@ function dispatchFrame(session: CloudSession, frame: Record<string, unknown>): v
       return;
     }
 
-    case "mcp.question": {
-      const data = (frame.data ?? {}) as {
-        questionId?: string;
-        sessionId?: string;
-        questions?: unknown[];
-      };
-      if (!data.questionId) return;
-      void relayQuestion(session, data as { questionId: string; questions?: unknown[] });
-      return;
-    }
-
     case "permission.request": {
-      const data = (frame.data ?? {}) as {
-        requestId?: string;
-        toolName?: unknown;
-        input?: unknown;
-      };
+      const data = (frame.data ?? {}) as { requestId?: string };
       if (!data.requestId) return;
-      // Claude Code's built-in AskUserQuestion collects its answers THROUGH
-      // this bridge (questions in `input`, answers back in `updatedInput`) —
-      // and it is the question tool the model actually uses. Auto-allowing it
-      // returned an empty answer set: the agent reported the question as
-      // dismissed. Route it to the same overlay as the MCP question tool.
-      const questions =
-        data.toolName === "AskUserQuestion" ? questionsFromAskUserQuestionInput(data.input) : [];
-      if (questions.length > 0) {
-        void relayAskUserQuestionPermission(session, data.requestId, data.input, questions);
-        return;
-      }
+      // The agent's questions arrive as `elicitation.requested`; an approval
+      // is allowed (the sandbox VM is the isolation boundary).
       void sendPermissionResponse(session, data.requestId, { behavior: "allow" });
       return;
     }
@@ -712,20 +689,42 @@ function flushOutbox(session: CloudSession): void {
   }
 }
 
-/** Answer a permission request over the session's live socket. Never throws
- *  out of the relay's settle path: a failed delivery is logged and the
- *  sidecar's own timeout settles the request. */
+/** A metadata-only snapshot can still settle a known live turn: the one this
+ *  backend thinks is running ended while its socket was down. */
+function settleTurnFromSnapshot(session: CloudSession, state: Record<string, unknown>): void {
+  const live = holdingTurn(session.deusSessionId)?.turnId;
+  if (!live || state.currentTurnId === live) return;
+  const turns = Array.isArray(state.turns) ? (state.turns as Record<string, unknown>[]) : [];
+  const outcome = turns.find((t) => t.turnId === live);
+  if (!outcome) return;
+  dispatchFrame(session, {
+    type: "turn.ended",
+    sessionId: session.providerSessionId,
+    turnId: outcome.turnId,
+    stopReason: outcome.stopReason ?? "end_turn",
+    ...(outcome.execution !== undefined ? { execution: outcome.execution } : {}),
+    ...(outcome.providerCredentialSource !== undefined
+      ? { providerCredentialSource: outcome.providerCredentialSource }
+      : {}),
+    ...(outcome.tokens !== undefined ? { tokens: outcome.tokens } : {}),
+    ...(outcome.cost !== undefined ? { cost: outcome.cost } : {}),
+    ...(outcome.error !== undefined ? { error: outcome.error } : {}),
+    timestamp: Date.now(),
+  });
+}
+
+/** Answer a permission request over the session's live socket. Never throws:
+ *  a failed delivery is logged and the sidecar's own timeout settles the
+ *  request. */
 async function sendPermissionResponse(
   session: CloudSession,
   requestId: string,
-  result:
-    | { behavior: "allow"; updatedInput?: Record<string, unknown> }
-    | { behavior: "deny"; message: string }
+  result: { behavior: "allow" }
 ): Promise<void> {
   try {
     await sendOnLiveSocket(session.deusSessionId, {
       type: "permission.response",
-      // Nested under `data` like every ClientCommand payload (see mcp.answer).
+      // Nested under `data` like every ClientCommand payload (see elicitation.respond).
       data: { requestId, sessionId: session.providerSessionId, result },
     });
   } catch (err) {
@@ -733,89 +732,129 @@ async function sendPermissionResponse(
   }
 }
 
-/** The permission-bridge twin of `relayQuestion`: same overlay, answered as
- *  an allow whose `updatedInput` carries the answers (deny on cancel/failure —
- *  the agent sees "declined" rather than a silent empty answer set). */
-async function relayAskUserQuestionPermission(
+/** Answer an elicitation over the session's live socket. Never throws. */
+async function sendElicitationOutcome(
   session: CloudSession,
   requestId: string,
-  input: unknown,
-  questions: ReturnType<typeof questionsFromAskUserQuestionInput>
+  outcome: ElicitationOutcome
 ): Promise<void> {
-  const sessionId = session.deusSessionId;
-  const needs = persistSessionNeedsResponse(sessionId);
-  if (needs.ok)
-    invalidate(["workspaces", "sessions", "session", "stats"], { sessionIds: [sessionId] });
   try {
-    const response = await relay({
-      requestId: crypto.randomUUID(),
-      sessionId,
-      method: "askUserQuestion",
-      params: { sessionId, questions },
-      timeoutMs: 24 * 60 * 60 * 1000,
-    });
-    const answers = extractAnswers(response);
-    const cancelled = isCancelledAnswers(answers);
-    await sendPermissionResponse(
-      session,
-      requestId,
-      cancelled
-        ? { behavior: "deny", message: "The user dismissed the question" }
-        : { behavior: "allow", updatedInput: answeredAskUserQuestionInput(input, answers) }
-    );
-  } catch (err) {
-    console.warn(`[CloudDriver] askUserQuestion (permission) relay failed: ${String(err)}`);
-    await sendPermissionResponse(session, requestId, {
-      behavior: "deny",
-      message: "Question relay failed",
-    });
-  } finally {
-    const back = persistSessionBackToWorking(sessionId);
-    if (back.ok)
-      invalidate(["workspaces", "sessions", "session", "stats"], { sessionIds: [sessionId] });
-  }
-}
-
-async function relayQuestion(
-  session: CloudSession,
-  data: { questionId: string; questions?: unknown[] }
-): Promise<void> {
-  const sessionId = session.deusSessionId;
-  const needs = persistSessionNeedsResponse(sessionId);
-  if (needs.ok)
-    invalidate(["workspaces", "sessions", "session", "stats"], { sessionIds: [sessionId] });
-  try {
-    const response = await relay({
-      requestId: crypto.randomUUID(),
-      sessionId,
-      method: "askUserQuestion",
-      params: { sessionId, questions: data.questions ?? [] },
-      timeoutMs: 24 * 60 * 60 * 1000,
-    });
-    const answers = extractAnswers(response);
     // The ClientCommand schema nests the payload under `data` (the DO spreads
     // `command.data` toward the sidecar); a flat frame fails its parse and the
     // agent waits out the sidecar's question timeout unanswered.
     await sendOnLiveSocket(session.deusSessionId, {
-      type: "mcp.answer",
-      data: { questionId: data.questionId, sessionId: session.providerSessionId, answers },
+      type: "elicitation.respond",
+      data: { sessionId: session.providerSessionId, requestId, outcome },
     });
   } catch (err) {
-    console.warn(`[CloudDriver] askUserQuestion relay failed: ${String(err)}`);
-  } finally {
-    const back = persistSessionBackToWorking(sessionId);
-    if (back.ok)
-      invalidate(["workspaces", "sessions", "session", "stats"], { sessionIds: [sessionId] });
+    console.warn(`[CloudDriver] elicitation answer not delivered (${requestId}): ${String(err)}`);
   }
 }
 
-function extractAnswers(response: unknown): string[] {
-  if (Array.isArray(response)) return response.map(String);
-  if (response && typeof response === "object") {
-    const maybe = (response as Record<string, unknown>).answers;
-    if (Array.isArray(maybe)) return maybe.map(String);
+/** Each Deus session's questions, by agnt request id: the relay showing it on
+ *  the card, or `null` once answered, until the platform settles it. A
+ *  reconnect snapshot lists them again, and none is asked twice. */
+const askedElicitations = new Map<string, Map<string, string | null>>();
+
+function askedOf(sessionId: string): Map<string, string | null> {
+  let asked = askedElicitations.get(sessionId);
+  if (!asked) askedElicitations.set(sessionId, (asked = new Map()));
+  return asked;
+}
+
+/** What they asked is over (the turn ended, the account changed): a relay
+ *  still on the card answers nothing. Every session's without an id. */
+function forgetElicitations(sessionId?: string): void {
+  for (const [id, asked] of askedElicitations) {
+    if (sessionId !== undefined && id !== sessionId) continue;
+    asked.clear();
+    askedElicitations.delete(id);
   }
-  return [String(response ?? "")];
+}
+
+/**
+ * The agent's question → the question card (`askUserQuestion`, as the local
+ * lane shows it) → `elicitation.respond`. A request Deus has no card for (a
+ * form, a URL) is declined; a card that goes away unanswered cancels, which
+ * unblocks the agent.
+ */
+async function relayElicitation(
+  session: CloudSession,
+  event: Partial<ElicitationRequestedEvent>
+): Promise<void> {
+  if (typeof event.requestId !== "string" || !event.requestId) return;
+  const requestId = event.requestId;
+  const questions = event.mode === "question" ? askableQuestions(event.questions) : [];
+  if (questions.length === 0) {
+    await sendElicitationOutcome(session, requestId, { action: "decline" });
+    return;
+  }
+  const sessionId = session.deusSessionId;
+  const asked = askedOf(sessionId);
+  if (asked.has(requestId)) return;
+  const relayId = crypto.randomUUID();
+  asked.set(requestId, relayId);
+  const needs = persistSessionNeedsResponse(sessionId);
+  if (needs.ok) invalidate(["workspaces", "sessions", "session"], { sessionIds: [sessionId] });
+  let outcome: ElicitationOutcome;
+  try {
+    const response = await relay({
+      requestId: relayId,
+      sessionId,
+      method: "askUserQuestion",
+      params: { sessionId, questions: cardQuestions(questions) },
+      timeoutMs: 24 * 60 * 60 * 1000,
+    });
+    outcome = cardOutcome(questions, response);
+  } catch (err) {
+    if (asked.get(requestId) === relayId)
+      console.warn(`[CloudDriver] askUserQuestion relay failed: ${String(err)}`);
+    outcome = { action: "cancel" };
+  } finally {
+    // Back to working, unless another question still waits on the user (one
+    // a snapshot recovered while this card was coming down).
+    const waiting = [...(askedElicitations.get(sessionId)?.entries() ?? [])].some(
+      ([id, relayed]) => id !== requestId && relayed !== null
+    );
+    const back = waiting ? null : persistSessionBackToWorking(sessionId);
+    if (back?.ok) invalidate(["workspaces", "sessions", "session"], { sessionIds: [sessionId] });
+  }
+  // Withdrawn (settled elsewhere, its turn over): nothing is left to answer.
+  if (asked.get(requestId) !== relayId) return;
+  // Remembered until the platform settles it: a snapshot taken before a queued
+  // answer lands still lists the question, and must not ask it again.
+  asked.set(requestId, null);
+  await sendElicitationOutcome(session, requestId, outcome);
+}
+
+/** A question the platform settled without this card (another device answered
+ *  it, the runtime closed it) leaves the card. */
+function withdrawElicitation(sessionId: string, requestId: string): void {
+  const asked = askedElicitations.get(sessionId);
+  const relayId = asked?.get(requestId);
+  asked?.delete(requestId);
+  if (relayId) cancelRelay(relayId, "settled elsewhere");
+}
+
+/**
+ * What a reconnect snapshot says the agent still waits on: the frame that
+ * asked fell into a socket gap or predates this backend. A question goes on
+ * the card (one already there stays as it is), an approval is allowed as it
+ * would have been live, and a card the platform no longer lists (answered on
+ * another device, closed) comes down.
+ */
+function recoverRequests(session: CloudSession, frame: Record<string, unknown>): void {
+  const waiting = unansweredRequests(frame);
+  if (!waiting) return;
+  const sessionId = session.deusSessionId;
+  const open = new Set(waiting.elicitations.map((request) => request.requestId));
+  for (const requestId of [...(askedElicitations.get(sessionId)?.keys() ?? [])]) {
+    if (!open.has(requestId)) withdrawElicitation(sessionId, requestId);
+  }
+  for (const request of waiting.elicitations) void relayElicitation(session, request);
+  for (const requestId of waiting.permissions) {
+    void sendPermissionResponse(session, requestId, { behavior: "allow" });
+  }
 }
 
 // ---- Session lifecycle ----
@@ -880,25 +919,30 @@ async function connectCloudSession(deusSessionId: string): Promise<CloudSession>
   sessions.delete(deusSessionId);
 
   const generationAtStart = identityGeneration;
-  const config = getCloudConfig();
-  if (!config) throw new Error("Cloud workspaces are not configured (missing agnt API key)");
+  // The socket is the person's: its token is exchanged with their session, so
+  // a workspace in an organization not set up here still connects. Only the
+  // organization-scoped calls below need that organization's key.
+  if (!cloudAccount())
+    throw new ValidationError("Cloud workspaces are not configured (missing agnt API key)");
 
   const db = getDatabase();
   const row = getSessionRaw(db, deusSessionId);
-  if (!row) throw new Error(`Session not found: ${deusSessionId}`);
+  if (!row) throw new NotFoundError(`Session not found: ${deusSessionId}`);
+  const workspace = db
+    .prepare("SELECT kind, provider_workspace_id, organization_id FROM workspaces WHERE id = ?")
+    .get(row.workspace_id) as
+    | { kind?: string; provider_workspace_id?: string | null; organization_id?: string | null }
+    | undefined;
+  const org = workspace ? cloudOrgOf(workspace) : null;
   if (!row.provider_session_id) {
     // New chat tabs create bare deus session rows (the generic session route
     // knows nothing about lanes) — the agnt twin is created lazily on first
     // cloud contact. The deus id doubles as the client-supplied id, so a
     // retried create converges instead of duplicating platform sessions.
-    const workspace = db
-      .prepare("SELECT kind, provider_workspace_id FROM workspaces WHERE id = ?")
-      .get(row.workspace_id) as
-      | { kind?: string; provider_workspace_id?: string | null }
-      | undefined;
     if (workspace?.kind !== "cloud" || !workspace.provider_workspace_id) {
-      throw new Error(`Session ${deusSessionId} has no cloud provider session`);
+      throw new ConflictError(`Session ${deusSessionId} has no cloud provider session`);
     }
+    const config = requireCloudOrg(workspace.organization_id);
     const created = await createSession({
       baseUrl: config.baseUrl,
       apiKey: config.apiKey,
@@ -914,7 +958,9 @@ async function connectCloudSession(deusSessionId: string): Promise<CloudSession>
       // The account changed while createSession was in flight. Persisting the
       // OLD identity's provider id would poison the row: every later connect
       // under the new account would reuse it and fail its token mint forever.
-      throw new Error("Platform identity changed during connect — retry under the new account");
+      throw new ConflictError(
+        "Platform identity changed during connect — retry under the new account"
+      );
     }
     db.prepare("UPDATE sessions SET provider_session_id = ? WHERE id = ?").run(
       created.id,
@@ -923,13 +969,16 @@ async function connectCloudSession(deusSessionId: string): Promise<CloudSession>
     row.provider_session_id = created.id;
   }
 
-  // Stamp the harness on EVERY connect, not just the lazy-create branch: the
-  // workspace pipeline pre-creates the provider session (before any harness is
-  // known) and stores its id, so that branch is skipped for a workspace's
-  // first session — and `createSession` converging on an existing row keeps
-  // its metadata anyway. Idempotent and best-effort; discovery merely degrades
-  // to its claude default if it's lost.
-  void pushCloudSessionMetadata(row.provider_session_id, { harness: row.agent_harness }, config);
+  // A pre-created or reused twin may be missing these facts. Read the title
+  // after linking: a rename during creation could not reach the twin yet.
+  if (org) {
+    const title = getSessionRaw(db, deusSessionId)?.title;
+    void pushCloudSessionMetadata(
+      row.provider_session_id,
+      { harness: row.agent_harness, ...(title && { title }) },
+      org
+    );
+  }
   // Opening this socket can be what wakes a paused sandbox — and a sandbox
   // the provider has discarded meanwhile comes back through a fresh clone,
   // with whatever GitHub token the platform still holds for it. Give the
@@ -942,9 +991,14 @@ async function connectCloudSession(deusSessionId: string): Promise<CloudSession>
       `[CloudDriver] pre-connect token refresh failed for ${row.workspace_id}: ${String(err)}`
     );
   }
-  const { token } = await mintCloudSessionToken(row.provider_session_id, config, 24 * 60 * 60);
+  const account = cloudAccount();
+  if (!account)
+    throw new ValidationError("Cloud workspaces are not configured (missing agnt API key)");
+  const { token } = await mintCloudSessionToken(row.provider_session_id, account, 24 * 60 * 60);
   if (generationAtStart !== identityGeneration) {
-    throw new Error("Platform identity changed during connect — retry under the new account");
+    throw new ConflictError(
+      "Platform identity changed during connect — retry under the new account"
+    );
   }
 
   const session: CloudSession = {
@@ -960,7 +1014,7 @@ async function connectCloudSession(deusSessionId: string): Promise<CloudSession>
     socket: undefined as unknown as SessionSocket,
   };
   session.socket = connectSessionSocket({
-    baseUrl: config.baseUrl,
+    baseUrl: account.baseUrl,
     providerSessionId: row.provider_session_id,
     token,
     onFrame: (frame) => dispatchFrame(session, frame),
@@ -986,7 +1040,9 @@ async function connectCloudSession(deusSessionId: string): Promise<CloudSession>
     // The account changed while this connect was in flight: the socket is
     // authenticated as the PREVIOUS identity and must not enter the map.
     session.socket.close();
-    throw new Error("Platform identity changed during connect — retry under the new account");
+    throw new ConflictError(
+      "Platform identity changed during connect — retry under the new account"
+    );
   }
   sessions.set(deusSessionId, session);
   // Registered: the queue now lives on the session (drained by onOpen).
@@ -1006,7 +1062,8 @@ async function connectCloudSession(deusSessionId: string): Promise<CloudSession>
 async function pushCloudSessionMetadata(
   providerSessionId: string,
   metadata: Record<string, string>,
-  config: { baseUrl: string; apiKey: string }
+  /** The session's workspace's organization: the platform checks the key is that organization's. */
+  config: CloudOrg
 ): Promise<void> {
   // One provider session's pushes run in order. The connect-time default
   // stamp and the first-send restamp both write `harness`; two independent
@@ -1025,7 +1082,7 @@ const metadataPushChains = new Map<string, Promise<void>>();
 async function patchCloudSessionMetadata(
   providerSessionId: string,
   metadata: Record<string, string>,
-  config: { baseUrl: string; apiKey: string }
+  config: CloudOrg
 ): Promise<void> {
   try {
     const res = await fetch(
@@ -1056,22 +1113,21 @@ export function pushCloudSessionFacts(
   deusSessionId: string,
   metadata: Record<string, string>
 ): void {
-  const config = getCloudConfig();
-  if (!config) return;
+  if (!cloudAccount()) return;
   const row = getDatabase()
     .prepare(
-      `SELECT s.provider_session_id AS provider_session_id, w.kind AS kind
+      `SELECT s.provider_session_id AS provider_session_id, w.kind AS kind,
+              w.organization_id AS organization_id
          FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
         WHERE s.id = ?`
     )
-    .get(deusSessionId) as { provider_session_id?: string | null; kind?: string } | undefined;
+    .get(deusSessionId) as
+    | { provider_session_id?: string | null; kind?: string; organization_id?: string | null }
+    | undefined;
   if (row?.kind !== "cloud" || !row.provider_session_id) return;
+  const config = cloudOrgOf(row);
+  if (!config) return;
   void pushCloudSessionMetadata(row.provider_session_id, metadata, config);
-}
-
-/** Mirror a deus session's title onto its cloud twin. */
-export function pushCloudSessionTitle(deusSessionId: string, title: string): void {
-  pushCloudSessionFacts(deusSessionId, { title });
 }
 
 // ---- Turn API (mirrors the local agentService surface) ----
@@ -1088,19 +1144,27 @@ export async function startCloudTurn(
   selection: CloudTurnSelection
 ): Promise<void> {
   if (!handler) throw new Error("Cloud driver not initialized");
-  const config = getCloudConfig();
-  if (!config) throw new Error("Cloud workspaces are not configured (missing agnt API key)");
+  if (!cloudAccount())
+    throw new ValidationError("Cloud workspaces are not configured (missing agnt API key)");
 
   // agnt QUEUES overlapping sends instead of rejecting them; deus's contract
   // is one live turn per session, so enforce it here (parity with the wire's
   // turnActive rejection on the local path).
-  if (handler.liveTurnId(deusSessionId)) {
-    throw new Error("The agent is still working — wait for the current turn to finish.");
+  if (holdingTurn(deusSessionId)) {
+    throw new ConflictError("The agent is still working — wait for the current turn to finish.");
   }
 
   const session = await ensureCloudSession(deusSessionId);
-  if (!handler.beginTurn(deusSessionId, turnId)) {
-    throw new Error("The agent is still working — wait for the current turn to finish.");
+  // The installed skills and the apps that reach the cloud ride along, each
+  // as the complete set (once the platform takes them). An app Deus Cloud
+  // holds an account for is named by a capability, never a token of the
+  // account's; an account held on this computer stays here
+  // (services/integrations/runtime.ts). Resolved before the turn is
+  // registered, like the wake above: from there to the send nothing waits,
+  // so a Stop can never be sent ahead of the turn it stops.
+  const extensions = await resolveCloudTurnExtensions();
+  if (!claimTurn(deusSessionId, turnId)) {
+    throw new ConflictError("The agent is still working — wait for the current turn to finish.");
   }
   try {
     // The turn names its selection and no credential: the platform selects the
@@ -1115,10 +1179,11 @@ export async function startCloudTurn(
         harness: selection.harness,
         model: selection.model,
         thinkingLevel: selection.thinkingLevel,
+        ...extensions,
       },
     });
   } catch (err) {
-    handler.abortTurn(deusSessionId, turnId);
+    refuseTurn(deusSessionId, turnId);
     throw err;
   }
 }
@@ -1127,7 +1192,7 @@ export async function cancelCloudTurn(
   deusSessionId: string,
   turnId?: string
 ): Promise<TurnCancelResult> {
-  const live = turnId ?? handler?.liveTurnId(deusSessionId);
+  const live = turnId ?? holdingTurn(deusSessionId)?.turnId;
   if (!live) return { outcome: "no_active_turn" };
   const session = await ensureCloudSession(deusSessionId);
   session.socket.send({ type: "agent.cancel", turnId: live });
@@ -1257,7 +1322,7 @@ export async function openCloudPty(
 
 export function writeCloudPty(ptyId: string, bytes: number[]): void {
   const session = sessions.get(cloudPtys.get(ptyId) ?? "");
-  if (!session) throw new Error(`Cloud PTY not found: ${ptyId}`);
+  if (!session) throw new NotFoundError(`Cloud PTY not found: ${ptyId}`);
   session.socket.send({
     type: "pty.input",
     data: { ptyId, data: Buffer.from(bytes).toString("base64") },
@@ -1321,20 +1386,28 @@ export {
 function currentCloudSessionRow(workspaceId: string): {
   sessionId: string;
   providerSessionId: string | null;
+  organizationId: string | null;
 } {
   const row = getDatabase()
     .prepare(
-      `SELECT w.kind AS kind, w.current_session_id AS session_id, s.provider_session_id AS provider_session_id
+      `SELECT w.kind AS kind, w.current_session_id AS session_id, s.provider_session_id AS provider_session_id,
+              w.organization_id AS organization_id
          FROM workspaces w LEFT JOIN sessions s ON s.id = w.current_session_id
         WHERE w.id = ?`
     )
     .get(workspaceId) as
-    | { kind?: string; session_id?: string | null; provider_session_id?: string | null }
+    | {
+        kind?: string;
+        session_id?: string | null;
+        provider_session_id?: string | null;
+        organization_id?: string | null;
+      }
     | undefined;
-  if (!row) throw new Error(`Workspace not found: ${workspaceId}`);
-  if (row.kind !== "cloud") throw new Error("Hosted simulators run in cloud workspaces only");
+  if (!row) throw new NotFoundError(`Workspace not found: ${workspaceId}`);
+  if (row.kind !== "cloud")
+    throw new ValidationError("Hosted devices run in cloud workspaces only");
   if (!row.session_id) {
-    throw new Error("This cloud workspace has no session to reach its sandbox through");
+    throw new ConflictError("This cloud workspace has no session to reach its sandbox through");
   }
   let providerSessionId = row.provider_session_id ?? null;
   if (!providerSessionId) {
@@ -1353,7 +1426,11 @@ function currentCloudSessionRow(workspaceId: string): {
       .get(workspaceId) as { provider_session_id?: string | null } | undefined;
     providerSessionId = sibling?.provider_session_id ?? null;
   }
-  return { sessionId: row.session_id, providerSessionId };
+  return {
+    sessionId: row.session_id,
+    providerSessionId,
+    organizationId: row.organization_id ?? null,
+  };
 }
 
 async function cloudSessionForWorkspace(workspaceId: string): Promise<CloudSession> {
@@ -1374,7 +1451,7 @@ export async function getCloudSimulatorStatus(
       // identity change closed every socket while the workspace stayed
       // selected — and on mobile nothing else reopens it): a REST answer of
       // `starting` would otherwise never become `ready`. Open the session;
-      // its frames resume as cloud:simulator broadcasts. The read itself does
+      // its frames resume on `cloudSimulatorEvents`. The read itself does
       // not wait for it — the platform's REST answers now.
       void ensureCloudSession(row.sessionId).catch((err) => {
         console.warn(
@@ -1382,7 +1459,12 @@ export async function getCloudSimulatorStatus(
         );
       });
     }
-    context = { sessionId: row.sessionId, providerSessionId: row.providerSessionId, liveSocket };
+    context = {
+      sessionId: row.sessionId,
+      providerSessionId: row.providerSessionId,
+      organizationId: row.organizationId,
+      liveSocket,
+    };
   } catch {
     // Not a cloud workspace / no session: nothing to ask the platform with.
     context = { sessionId: null, providerSessionId: null, liveSocket: false };
@@ -1395,7 +1477,7 @@ export async function getCloudSimulatorStatus(
  *  so an unknown template with no socket to bring it (this backend restarted,
  *  or an identity change closed every socket while the workspace stayed
  *  selected) is an unanswerable read: open the workspace's session and let its
- *  snapshot announce the template as cloud:preview. `undefined` tells the
+ *  snapshot announce the template on `cloudPreviewChanges`. `undefined` tells the
  *  client to keep waiting rather than render "no sandbox". */
 export function readCloudPreviewTemplate(workspaceId: string): string | null | undefined {
   const known = getCloudPreviewTemplate(workspaceId);

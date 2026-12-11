@@ -81,3 +81,41 @@ export async function closeDevtools(
     })) ?? { success: false, error: "No response" }
   );
 }
+
+/**
+ * Lock or unlock a `<webview>` guest to loopback origins in the main process.
+ * Used for unclicked `BrowserShow` auto-handoffs so 302 redirects / script
+ * navigations cannot hit external origins with `persist:browser` cookies.
+ */
+export async function setLoopbackLock(
+  webContentsId: number,
+  locked: boolean,
+  generation?: number
+): Promise<{ success: boolean; error?: string }> {
+  if (!capabilities.nativeBrowser) return { success: false, error: "Not in Electron" };
+  return (
+    (await invoke<{ success: boolean; error?: string }>("browser_webview_loopback_lock", {
+      webContentsId,
+      locked,
+      ...(generation !== undefined ? { generation } : {}),
+    })) ?? { success: false, error: "No response" }
+  );
+}
+
+/**
+ * Clear site storage and cookies for a single HTTP(S) origin in the in-app
+ * browser partition (`persist:browser`).
+ */
+export async function clearOriginData(
+  origin: string
+): Promise<{ success: boolean; clearedCookies?: number; error?: string }> {
+  if (!capabilities.nativeBrowser) {
+    return { success: false, error: "Clearing site data is only available in the desktop app" };
+  }
+  return (
+    (await invoke<{ success: boolean; clearedCookies?: number; error?: string }>(
+      "browser_clear_origin_data",
+      { origin }
+    )) ?? { success: false, error: "No response" }
+  );
+}

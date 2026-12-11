@@ -1,18 +1,3 @@
-/**
- * PR Actions -- right-side actions for the content panel header.
- *
- * Architecture: PRStatus (bag of optionals) -> derivePRActionState (pure function)
- * -> PRActionState (discriminated union) -> exhaustive match -> JSX.
- *
- * Each PR state maps to exactly one visual representation:
- *   - "#N" link + contextual action button, OR
- *   - "#N" link + status text (non-actionable), OR
- *   - Create PR split button (pre-PR)
- *
- * No redundant chips. The button IS the status indicator.
- */
-
-import { useState, useEffect } from "react";
 import {
   GitMerge,
   GitPullRequestCreate,
@@ -24,7 +9,6 @@ import {
   Loader2,
   MessageSquareWarning,
   FileWarning,
-  WifiOff,
 } from "lucide-react";
 import { match } from "ts-pattern";
 import { track } from "@/platform/analytics";
@@ -37,16 +21,10 @@ import {
   ADDRESS_REVIEW,
   MERGE_PR,
 } from "@/features/session/lib/sessionPrompts";
-import { derivePRActionState, type PRActionState } from "../lib/prState";
-import type { PRStatus, GhCliStatus } from "@/shared/types";
-
-// ---------------------------------------------------------------------------
-// Props
-// ---------------------------------------------------------------------------
+import { mergeLabel, type PRActionState } from "../lib/prState";
 
 interface PRActionsProps {
-  prStatus: PRStatus | null;
-  ghStatus?: GhCliStatus | null;
+  state: PRActionState;
   onCreatePR?: () => void;
   onSendAgentMessage?: (text: string) => void;
   onArchive?: () => void;
@@ -56,32 +34,17 @@ interface PRActionsProps {
   repoId?: string;
 }
 
-// ---------------------------------------------------------------------------
-// Main component
-// ---------------------------------------------------------------------------
-
 export function PRActions({
-  prStatus,
-  ghStatus,
+  state,
   onCreatePR,
   onSendAgentMessage,
   onArchive,
-  targetBranch: targetBranchProp = "main",
+  targetBranch,
   onTargetBranchChange,
   workspaceId,
   repoId,
 }: PRActionsProps) {
-  const [localTargetBranch, setLocalTargetBranch] = useState(targetBranchProp);
-  useEffect(() => {
-    setLocalTargetBranch(targetBranchProp);
-  }, [targetBranchProp]);
-
-  const handleBranchSelect = (name: string) => {
-    setLocalTargetBranch(name);
-    onTargetBranchChange(name);
-  };
-
-  const state = derivePRActionState(prStatus, ghStatus, localTargetBranch);
+  if (state.type === "checking" || state.type === "no_remote") return null;
 
   return (
     <div className="flex items-center gap-1.5">
@@ -90,15 +53,18 @@ export function PRActions({
 
       {/* State-specific rendering: status text OR action button */}
       {match(state)
-        .with({ type: "gh_unavailable" }, (s) => <GhWarning reason={s.reason} />)
-        .with({ type: "error" }, (s) => <ErrorWarning reason={s.reason} />)
-        .with({ type: "no_pr" }, () => (
-          <CreatePRButton
-            targetBranch={localTargetBranch}
-            repoId={repoId}
-            onBranchSelect={handleBranchSelect}
-            onCreatePR={onCreatePR}
-          />
+        .with({ type: "gh_unavailable" }, (s) => <PRWarning message={s.warning} tone="warning" />)
+        .with({ type: "linked" }, (s) => <PRWarning message={s.warning} tone="destructive" />)
+        .with({ type: "create_pr" }, ({ warning }) => (
+          <>
+            <CreatePRButton
+              targetBranch={targetBranch}
+              repoId={repoId}
+              onBranchSelect={onTargetBranchChange}
+              onCreatePR={onCreatePR}
+            />
+            {warning && <PRWarning message={warning} tone="destructive" />}
+          </>
         ))
         .with({ type: "ci_pending" }, (s) => (
           <StatusText
@@ -147,7 +113,7 @@ export function PRActions({
         .with({ type: "ready_to_merge" }, (s) => (
           <ActionButton
             icon={<GitMerge className="h-2.5 w-2.5" />}
-            label={`Merge into ${s.targetBranch}`}
+            label={mergeLabel(s.baseBranch)}
             variant="success"
             onClick={() => {
               if (workspaceId) {
@@ -178,8 +144,7 @@ export function PRActions({
 // ---------------------------------------------------------------------------
 
 function PRLink({ state }: { state: PRActionState }) {
-  if (state.type === "gh_unavailable" || state.type === "no_pr" || state.type === "error")
-    return null;
+  if (!("prNumber" in state)) return null;
 
   return (
     <Tooltip delayDuration={200}>
@@ -204,56 +169,27 @@ function PRLink({ state }: { state: PRActionState }) {
 }
 
 // ---------------------------------------------------------------------------
-// GhWarning -- tooltip for unavailable/unauthenticated GitHub integration
+// PRWarning -- the reason the pull request could not be checked
 // ---------------------------------------------------------------------------
 
-function GhWarning({ reason }: { reason: "not_installed" | "not_authenticated" }) {
+function PRWarning({ message, tone }: { message: string; tone: "warning" | "destructive" }) {
   return (
     <Tooltip delayDuration={200}>
       <TooltipTrigger asChild>
         <button
           type="button"
-          aria-label="PR actions unavailable"
-          className="control-interaction bg-warning/10 text-warning flex cursor-help items-center gap-1 rounded-lg px-2 py-1"
+          aria-label={message}
+          className={cn(
+            "control-interaction flex cursor-help items-center gap-1 rounded-lg px-2 py-1",
+            tone === "warning" ? "bg-warning/10 text-warning" : "bg-destructive/10 text-destructive"
+          )}
         >
           <AlertTriangle className="h-3 w-3" />
           <span className="text-sm font-medium">PR</span>
         </button>
       </TooltipTrigger>
       <TooltipContent side="bottom">
-        <p className="text-xs">
-          {reason === "not_installed"
-            ? "GitHub integration unavailable — restart Deus and check Settings"
-            : "Connect GitHub in Settings to manage PRs"}
-        </p>
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// ErrorWarning -- tooltip for GitHub connectivity errors
-// ---------------------------------------------------------------------------
-
-function ErrorWarning({ reason }: { reason: "timeout" | "network" }) {
-  return (
-    <Tooltip delayDuration={200}>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label="GitHub unreachable"
-          className="control-interaction bg-destructive/10 text-destructive flex cursor-help items-center gap-1 rounded-lg px-2 py-1"
-        >
-          <WifiOff className="h-3 w-3" />
-          <span className="text-sm font-medium">PR</span>
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="bottom">
-        <p className="text-xs">
-          {reason === "timeout"
-            ? "GitHub request timed out \u2014 will retry automatically"
-            : "Could not reach GitHub \u2014 will retry automatically"}
-        </p>
+        <p className="text-xs">{message}</p>
       </TooltipContent>
     </Tooltip>
   );
@@ -345,7 +281,7 @@ function ActionButton({
 }
 
 // ---------------------------------------------------------------------------
-// CreatePRButton -- split button with branch selector (only for no-PR state)
+// CreatePRButton -- split button with branch selector
 // ---------------------------------------------------------------------------
 
 function CreatePRButton({

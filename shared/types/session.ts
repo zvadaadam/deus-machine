@@ -4,7 +4,7 @@
  */
 
 // Canonical enum types — defined as Zod schemas in shared/enums.ts,
-// imported here for local use and re-exported for backwards compat.
+// imported here for local use and re-exported for the session types' importers.
 import type { MessageRole, SessionStatus } from "../enums";
 import type { ConversationTurn, Part, UnknownPart } from "../protocol-types";
 import type { TurnProviderCredentialSource } from "@deus-hq/api";
@@ -25,6 +25,8 @@ export interface Message {
   model?: string | null; // Model that produced the message
   /** Set when this message is a subagent's output: the toolCallId that spawned it. */
   parent_tool_call_id?: string | null;
+  /** Who sent a user message when not the person: another chat, or an outside assistant. */
+  origin?: import("@zvada/agent-server/protocol").ReportedOrigin | null;
   /** Engine Part snapshots in stream order (attached by the backend). */
   parts?: Array<Part | UnknownPart>;
 }
@@ -33,6 +35,11 @@ export interface Message {
  * Older history can lack a recorded start time. */
 export type SessionTurn = Omit<ConversationTurn, "status" | "errors" | "startedAt"> & {
   startedAt?: number;
+  execution?: NonNullable<ConversationTurn["execution"]> & {
+    via?: string;
+    gatewayRef?: string;
+    modelLabel?: string;
+  };
   providerCredentialSource?: TurnProviderCredentialSource;
 };
 
@@ -50,14 +57,32 @@ export interface Compaction {
 }
 
 /**
- * Session information
- * Metadata about a Claude Code session
- * Matches the sessions database table schema
+ * One page of a session's transcript, newest messages last.
+ *
+ * `compactions` is required, not optional: an answer that left it out was
+ * indistinguishable from a session that never compacted, and every divider
+ * vanished from the transcript without the types objecting.
  */
+export interface PaginatedMessages {
+  messages: Message[];
+  turns: SessionTurn[];
+  /** Positional siblings of messages, not parts: the transcript orders them. */
+  compactions: Compaction[];
+  has_older: boolean;
+  has_newer: boolean;
+}
+
+/** A chat as its host reports it. */
 export interface Session {
   id: string;
   workspace_id: string;
-  agent_harness: import("../enums").AgentHarness;
+  /** A chat written by another build can name a harness this one does not run. */
+  agent_harness: string;
+  /** True once this local chat's agent has been given the tool to message the person. */
+  agent_messages: boolean;
+  /** The bot whose chat this is (Experimental: Bots); absent for an ordinary chat. */
+  bot_id: string | null;
+  gateway_revision?: string | null;
   agent_session_id?: string | null;
   /** agnt cloud session id — the direct lane connects to this (cloud only). */
   provider_session_id?: string | null;

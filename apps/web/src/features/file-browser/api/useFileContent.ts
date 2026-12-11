@@ -1,31 +1,37 @@
 /**
- * Hook for reading file content from working tree via q:request protocol.
+ * Hook for reading a file's text from the working tree.
  * Works in both desktop and relay mode through the WebSocket connection.
  */
 
 import { useQuery } from "@tanstack/react-query";
-import { sendRequest } from "@/platform/ws";
+import { api } from "@shared/api";
+import { getErrorMessage } from "@shared/lib/errors";
+import { WORKSPACE_FILES_GONE } from "@shared/types/files";
+import { call } from "@/platform/ws";
 
-/**
- * Read file content from the working tree (current disk state).
- * Unlike git-based reading, this shows unsaved/uncommitted changes.
- *
- * @param workspaceId - The workspace ID
- * @param relativePath - File path relative to the workspace root
- */
-export function useFileContent(workspaceId: string | null, relativePath: string | null) {
+function isTerminalFileError(error: unknown): boolean {
+  const message = getErrorMessage(error);
+  return (
+    message === "File not found" || message === "binary_file" || message === WORKSPACE_FILES_GONE
+  );
+}
+
+/** Full-screen visits recheck the checkout on open. Desktop tabs can reuse a recent read. */
+export function useFileContent(
+  workspaceId: string | null,
+  relativePath: string | null,
+  refreshOnOpen = false
+) {
   return useQuery({
     queryKey: ["file-content", workspaceId, relativePath],
     queryFn: async () => {
       if (!workspaceId || !relativePath) return null;
-      const data = await sendRequest<{ content: string | null }>("fileContent", {
-        workspaceId,
-        path: relativePath,
-      });
-      return data.content;
+      const { content } = await call(api.fileContent, { workspaceId, path: relativePath });
+      return content;
     },
     enabled: !!workspaceId && !!relativePath,
-    staleTime: 5000,
+    staleTime: refreshOnOpen ? 0 : 5000,
+    retry: (failureCount, error) => !isTerminalFileError(error) && failureCount < 2,
     refetchOnWindowFocus: false,
   });
 }

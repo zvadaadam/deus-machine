@@ -1,7 +1,7 @@
 // Checks that this machine can develop, package, and deploy Deus.
 // Run: bun run doctor
 //
-// "required" failures break `bun install` / `bun run dev`. "optional" ones
+// "required" checks cover installs, development and the pre-push gate. "optional" ones
 // only disable a feature (iOS simulator, local packaging, manual deploys).
 
 import { execFileSync } from "node:child_process";
@@ -14,9 +14,10 @@ const pkg = JSON.parse(readFileSync(join(rootDir, "package.json"), "utf8"));
 const wantNodeMajor = readFileSync(join(rootDir, ".node-version"), "utf8").trim().split(".")[0];
 const wantBun = String(pkg.packageManager ?? "").replace(/^bun@/, "");
 
-function out(cmd, args) {
+function out(cmd, args, env = process.env) {
   try {
-    return execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const options = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env };
+    return execFileSync(cmd, args, options).trim();
   } catch {
     return null;
   }
@@ -28,36 +29,32 @@ function check(level, name, ok, detail, fix) {
 }
 
 // ── Required ────────────────────────────────────────────────────────────
-const nodeVersion = out("node", ["--version"]);
-const nodeMajor = nodeVersion?.replace(/^v/, "").split(".")[0];
+// The native modules are Node-API prebuilds (better-sqlite3@13 builds with
+// NAPI_VERSION=10, requiring Node ^22.14.0 || >=23.6.0); CI runs the pinned major.
+const nodeInfo = out("node", ["-p", "process.versions.node + ' ' + process.versions.napi"]);
+const [rawNodeVersion, rawNapi] = nodeInfo?.split(" ") ?? [];
+const nodeVersion = rawNodeVersion ? `v${rawNodeVersion}` : null;
+const nodeMajor = Number(rawNodeVersion?.split(".")[0]);
+const nodeNapi = Number(rawNapi);
+const nodeOk = nodeMajor >= Number(wantNodeMajor) && nodeNapi >= 10;
 check(
   "required",
-  `Node ${wantNodeMajor}.x`,
-  nodeMajor === wantNodeMajor,
-  nodeVersion ?? "not found",
-  `better-sqlite3 and node-pty are compiled against Node ${wantNodeMajor}. ` +
-    `Install it (brew install node@${wantNodeMajor} && brew link --overwrite --force node@${wantNodeMajor}) ` +
-    "or use a version manager that reads .node-version (fnm, mise)."
+  `Node ${wantNodeMajor}.14+ / 23.6+ (Node-API 10)`,
+  nodeOk,
+  nodeVersion
+    ? `${nodeVersion}${nodeNapi < 10 ? ` (Node-API ${rawNapi ?? "?"}, needs 10)` : nodeMajor > Number(wantNodeMajor) ? ` (CI runs ${wantNodeMajor})` : ""}`
+    : "not found",
+  `Install Node ${wantNodeMajor}.14+ or 23.6+ (brew install node, or a version manager that reads .node-version such as fnm/mise).`
 );
 
 const bunVersion = out("bun", ["--version"]);
 check(
   "required",
-  "Bun",
-  Boolean(bunVersion),
+  `Bun ${wantBun} (CI and runtime builds)`,
+  bunVersion === wantBun,
   bunVersion ?? "not found",
-  "curl -fsSL https://bun.sh/install | bash"
+  `curl -fsSL https://bun.sh/install | bash -s bun-v${wantBun}`
 );
-if (bunVersion && wantBun && bunVersion !== wantBun) {
-  check(
-    "optional",
-    `Bun matches CI pin (${wantBun})`,
-    false,
-    bunVersion,
-    `CI installs with bun@${wantBun}. If this Bun rewrites bun.lock, CI's --frozen-lockfile can fail; ` +
-      "do not commit lockfile changes you did not intend."
-  );
-}
 
 // On macOS, ask xcode-select first: calling the /usr/bin/clang shim without
 // the Command Line Tools opens the "install developer tools" dialog.
@@ -73,11 +70,13 @@ check(
   process.platform === "darwin" ? "xcode-select --install" : "Install gcc/g++ and make."
 );
 
+const gitVersion = out("git", ["--version"]);
+const [gitMajor, gitMinor] = gitVersion?.split(" ")[2]?.split(".").map(Number) ?? [];
 check(
   "required",
-  "git",
-  Boolean(out("git", ["--version"])),
-  out("git", ["--version"]) ?? "not found",
+  "Git 2.30+",
+  gitMajor > 2 || (gitMajor === 2 && gitMinor >= 30),
+  gitVersion ?? "not found",
   "brew install git"
 );
 
@@ -92,31 +91,56 @@ check(
   "bun run setup"
 );
 
-// Electron's postinstall downloads the binary and writes path.txt last. An
-// install interrupted mid-download leaves a partial dist/ that Bun treats as
-// done, and `bun run dev` then fails with "Electron uninstall". Optional:
-// web-only and cloud setups (`bun run dev:web`) never need the binary.
+const browser = await import("playwright")
+  .then(({ chromium }) => chromium.launch())
+  .catch(() => null);
+check(
+  "required",
+  "Headless Chromium (bun run check)",
+  Boolean(browser),
+  browser?.version() ?? "unavailable",
+  "bunx playwright install --with-deps chromium"
+);
+await browser?.close();
+
+for (const command of ["ffmpeg", "ffprobe"]) {
+  const version = out(command, ["-version"])?.split("\n")[0];
+  check(
+    "required",
+    `${command} (bun run check)`,
+    Boolean(version),
+    version ?? "missing",
+    process.platform === "darwin" ? "brew install ffmpeg" : "Install FFmpeg and ffprobe."
+  );
+}
+
+// Electron (42 and later) has no postinstall: `bun run dev` and
+// `bun run package:mac:dir` download the binary (`bun run electron:install`,
+// Electron's install.js), which writes path.txt last. A download cut
+// short leaves no path.txt, and electron-vite then fails with "Electron
+// uninstall". Optional: web-only and cloud setups (`bun run dev:web`) never
+// need the binary.
 check(
   "optional",
   "Electron binary downloaded (bun run dev)",
   existsSync(join(rootDir, "node_modules", "electron", "path.txt")),
   existsSync(join(rootDir, "node_modules", "electron", "path.txt"))
     ? "present"
-    : "missing (interrupted install)",
-  "node node_modules/electron/install.js"
+    : "not downloaded yet (bun run dev downloads it)",
+  "bun run electron:install"
 );
 
 // ── Optional ────────────────────────────────────────────────────────────
 if (process.platform === "darwin") {
-  const developerDir = out("xcode-select", ["-p"]) ?? "";
-  const fullXcode = developerDir.includes(".app/") && Boolean(out("xcodebuild", ["-version"]));
+  const env = (await import("../apps/backend/src/services/device-hub/xcode-env.ts")).simulatorEnv();
+  const developerDir = out("xcode-select", ["-p"], env) ?? "";
+  const fullXcode = developerDir.includes(".app/") && Boolean(out("xcodebuild", ["-version"], env));
   check(
     "optional",
-    "Full Xcode (iOS simulator, local macOS packaging)",
+    "Full Xcode (iOS Simulators)",
     fullXcode,
     developerDir || "not found",
-    "Install Xcode from the App Store, then: sudo xcode-select -s /Applications/Xcode.app && sudo xcodebuild -license accept. " +
-      "Without it the simulator helpers are not built and `bun run build:all` / `package:mac` fail."
+    "Install Xcode in /Applications or set DEVELOPER_DIR to its Contents/Developer directory."
   );
 
   const identities = out("security", ["find-identity", "-v", "-p", "codesigning"]) ?? "";
@@ -146,11 +170,13 @@ check(
 );
 
 for (const app of ["cloud-relay", "landing"]) {
+  const relay = app === "cloud-relay";
+  const installed = existsSync(join(rootDir, "apps", app, "node_modules"));
   check(
-    "optional",
-    `apps/${app} dependencies (typecheck:all, deploys)`,
-    existsSync(join(rootDir, "apps", app, "node_modules")),
-    existsSync(join(rootDir, "apps", app, "node_modules")) ? "installed" : "not installed",
+    relay ? "required" : "optional",
+    `apps/${app} dependencies (${relay ? "bun run check" : "landing deploy"})`,
+    installed,
+    installed ? "installed" : "not installed",
     "bun run setup"
   );
 }

@@ -5,7 +5,9 @@ import type { ToolRendererProps } from "../../chat-types";
 import { TOOL_COLORS, TOOL_ICON_CLS } from "../toolColors";
 
 export function BashOutputToolRenderer({ toolUse, toolResult, isLoading }: ToolRendererProps) {
-  const { bash_id, filter } = toolUse.input ?? {};
+  const input = toolUse.input ?? {};
+  const bash_id = typeof input.bash_id === "string" ? input.bash_id : undefined;
+  const filter = typeof input.filter === "string" ? input.filter : undefined;
   const isError = toolResult?.is_error;
 
   // Parse output content
@@ -30,11 +32,14 @@ export function BashOutputToolRenderer({ toolUse, toolResult, isLoading }: ToolR
       renderSummary={() => (
         <span className={cn("text-muted-foreground truncate text-sm", "font-mono")}>
           {bash_id?.substring(0, 6) ?? "..."}
-          {filter ? ` • filtered` : ""} •{" "}
-          {hasOutput ? `${lineCount} line${lineCount !== 1 ? "s" : ""}` : "no output"}
+          {filter ? ` • filtered` : ""}
+          {toolResult && !isError
+            ? ` • ${hasOutput ? `${lineCount} line${lineCount !== 1 ? "s" : ""}` : "no output"}`
+            : ""}
         </span>
       )}
       renderContent={() => {
+        if (!toolResult) return null;
         // No output message
         if (!hasOutput) {
           return (

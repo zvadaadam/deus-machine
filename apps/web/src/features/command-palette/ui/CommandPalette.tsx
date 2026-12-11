@@ -1,6 +1,7 @@
 import { useState, useMemo, useCallback, useEffect, useRef, type KeyboardEvent } from "react";
 import { useWorkspacesByRepo } from "@/features/workspace/api";
-import { useWorkspaceStore } from "@/features/workspace/store";
+import { useSettings } from "@/features/settings/api/settings.queries";
+import { openWorkspace } from "@/features/workspace/lib/openWorkspace";
 import { useUIStore } from "@/shared/stores/uiStore";
 import { track } from "@/platform/analytics";
 import {
@@ -12,15 +13,22 @@ import {
   CommandItem,
   CommandShortcut,
 } from "@/components/ui/command";
-import { staticCommands, GROUP_LABELS, type CommandGroup as CmdGroup } from "../commands";
+import {
+  staticCommands,
+  GROUP_LABELS,
+  type CommandContext,
+  type CommandGroup as CmdGroup,
+} from "../commands";
 import type { Workspace, RepoGroup } from "@/shared/types";
 
 interface CommandPaletteProps {
   /** Runtime action overrides for commands that need native/mutation context */
   actionOverrides?: Record<string, () => void>;
+  /** Commands not offered here (the ways to add a project another place has). */
+  hiddenCommands?: string[];
 }
 
-export function CommandPalette({ actionOverrides = {} }: CommandPaletteProps) {
+export function CommandPalette({ actionOverrides = {}, hiddenCommands = [] }: CommandPaletteProps) {
   const open = useUIStore((s) => s.commandPaletteOpen);
   const closeCommandPalette = useUIStore((s) => s.closeCommandPalette);
 
@@ -38,7 +46,6 @@ export function CommandPalette({ actionOverrides = {} }: CommandPaletteProps) {
 
   // Workspace data for the "Go to Workspace" search page
   const workspacesQuery = useWorkspacesByRepo();
-  const selectWorkspace = useWorkspaceStore((s) => s.selectWorkspace);
 
   const allWorkspaces = useMemo(() => {
     if (!workspacesQuery.data) return [];
@@ -72,15 +79,11 @@ export function CommandPalette({ actionOverrides = {} }: CommandPaletteProps) {
     [closeCommandPalette, actionOverrides]
   );
 
-  const handleWorkspaceSelect = useCallback(
-    (workspace: Workspace) => {
-      closeCommandPalette();
-      setSearch("");
-      setPage("home");
-      selectWorkspace(workspace.id);
-    },
-    [closeCommandPalette, selectWorkspace]
-  );
+  function handleWorkspaceSelect(workspace: Workspace) {
+    setSearch("");
+    setPage("home");
+    openWorkspace(workspace);
+  }
 
   // Backspace on empty input navigates back from workspace page to home
   const handleKeyDown = useCallback(
@@ -93,8 +96,14 @@ export function CommandPalette({ actionOverrides = {} }: CommandPaletteProps) {
     [page, search]
   );
 
-  // Group commands for rendering
+  const { data: settings } = useSettings();
+
+  // Group commands for rendering. Keyed by the hidden list's contents: a new
+  // array each render is the same list.
+  const hiddenKey = hiddenCommands.join("\n");
   const grouped = useMemo(() => {
+    const hidden = new Set(hiddenKey.split("\n"));
+    const context: CommandContext = { settings };
     const groups: Record<CmdGroup, typeof staticCommands> = {
       workspace: [],
       project: [],
@@ -102,11 +111,12 @@ export function CommandPalette({ actionOverrides = {} }: CommandPaletteProps) {
       settings: [],
     };
     for (const cmd of staticCommands) {
-      if (cmd.when && !cmd.when()) continue;
+      if (cmd.when && !cmd.when(context)) continue;
+      if (hidden.has(cmd.id)) continue;
       groups[cmd.group].push(cmd);
     }
     return groups;
-  }, []);
+  }, [hiddenKey, settings]);
 
   return (
     <CommandDialog open={open} onOpenChange={handleOpenChange}>

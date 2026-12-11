@@ -1,37 +1,27 @@
 /**
- * Workspace Actions Hook — PR bridge, archive, retry, and project commands.
+ * Workspace Actions Hook — PR bridge and project commands.
  *
  * Extracts all workspace-level action handlers from MainContent, keeping
  * the layout component focused on panel geometry. This hook manages:
  * - PR handler bridge (ChatArea sets handlers, WorkspaceHeader consumes them)
- * - Archive, retry setup, view setup logs
  * - Project command discovery and execution
  * - Target branch selection for PR creation
  */
 
-import { useState, useRef, useCallback } from "react";
+import { useState, useCallback } from "react";
 import { toast } from "sonner";
-import {
-  useArchiveWorkspace,
-  useRetrySetup,
-  useProjectEnvironment,
-} from "@/features/workspace/api/workspace.queries";
-import { WorkspaceService } from "@/features/workspace/api/workspace.service";
-import { queueTerminalTask } from "@/features/terminal/store/terminalTaskStore";
-import { simulatorStoreActions } from "@/features/simulator/store";
-import { simulatorService } from "@/features/simulator/api/simulator.service";
-import type { ContentTab } from "@/features/workspace/store";
+import { useProjectEnvironment } from "@/features/workspace/api/workspace.queries";
+import { api } from "@shared/api";
+import { call } from "@/platform/ws";
+import { workspaceLayoutActions } from "@/features/workspace/store";
 import type { Workspace } from "@/shared/types";
+import { prTargetBranch } from "@/features/workspace/lib/prState";
 
 interface UseWorkspaceActionsOptions {
   selectedWorkspace: Workspace | null;
-  setContentTab: (tab: ContentTab) => void;
 }
 
-export function useWorkspaceActions({
-  selectedWorkspace,
-  setContentTab,
-}: UseWorkspaceActionsOptions) {
+export function useWorkspaceActions({ selectedWorkspace }: UseWorkspaceActionsOptions) {
   // PR handler bridge: ChatArea sets it, WorkspaceHeader consumes it.
   // Setter must be called as `setXxxHandler(() => handler)` — passing a
   // function directly causes React to invoke it as a state updater (see bf516c6).
@@ -41,17 +31,22 @@ export function useWorkspaceActions({
   >(null);
 
   // Target branch for PR creation/merge — synced from WorkspaceHeader's branch selector
-  const [selectedTargetBranch, setSelectedTargetBranch] = useState<string>(
-    selectedWorkspace?.git_default_branch ?? "main"
-  );
+  // Starts on the workspace's own target (the branch it came from), not the
+  // project's default: they differ for a workspace started from another branch,
+  // and the default may still be corrected after the workspace is selected.
+  const workspaceTarget = prTargetBranch(selectedWorkspace);
+  const [selectedTargetBranch, setSelectedTargetBranch] = useState<string>(workspaceTarget);
 
-  // Reset target branch when workspace changes (render-time pattern).
+  // Reset when the workspace changes, or when what it targets becomes known
+  // (a workspace selected before its row arrived; a corrected default branch).
+  // Render-time pattern.
   const selectedWorkspaceId = selectedWorkspace?.id ?? null;
-  const prevWsIdRef = useRef(selectedWorkspaceId);
+  const targetKey = `${selectedWorkspaceId ?? ""}\u0000${workspaceTarget}`;
+  const [prevTargetKey, setPrevTargetKey] = useState(targetKey);
 
-  if (prevWsIdRef.current !== selectedWorkspaceId) {
-    prevWsIdRef.current = selectedWorkspaceId;
-    setSelectedTargetBranch(selectedWorkspace?.git_default_branch ?? "main");
+  if (prevTargetKey !== targetKey) {
+    setPrevTargetKey(targetKey);
+    setSelectedTargetBranch(workspaceTarget);
   }
 
   // --- PR actions ---
@@ -75,49 +70,6 @@ export function useWorkspaceActions({
     [sendAgentMessageHandler]
   );
 
-  // --- Archive & retry ---
-
-  const { mutate: archiveWorkspace } = useArchiveWorkspace();
-  const handleArchive = useCallback(() => {
-    if (!selectedWorkspace) return;
-    // Release simulator resources before archiving — the native session would
-    // otherwise leak in the HashMap until app close (no lifecycle hook exists).
-    const simSession = simulatorStoreActions.getSession(selectedWorkspace.id);
-    if (simSession.phase !== "idle") {
-      simulatorService.stopStreaming(selectedWorkspace.id).catch(() => {
-        /* Expected: streaming may already be stopped or session may not exist */
-      });
-      simulatorStoreActions.clearWorkspaceSession(selectedWorkspace.id);
-    }
-    archiveWorkspace(selectedWorkspace.id, {
-      onError: (error) => toast.error(error.message),
-    });
-  }, [selectedWorkspace, archiveWorkspace]);
-
-  const { mutate: retrySetup } = useRetrySetup();
-  const handleRetrySetup = useCallback(() => {
-    if (!selectedWorkspace) return;
-    retrySetup(selectedWorkspace.id);
-  }, [selectedWorkspace, retrySetup]);
-
-  const handleViewSetupLogs = useCallback(() => {
-    if (!selectedWorkspace) return;
-    WorkspaceService.fetchSetupLogs(selectedWorkspace.id)
-      .then(({ logs }) => {
-        if (!logs) {
-          toast.error("No setup logs available.");
-          return;
-        }
-        const blob = new Blob([logs], { type: "text/plain" });
-        const url = URL.createObjectURL(blob);
-        window.open(url, "_blank");
-        setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      })
-      .catch(() => {
-        toast.error("Failed to fetch setup logs.");
-      });
-  }, [selectedWorkspace]);
-
   // --- Project environment commands ---
 
   const isWorkspaceReady = selectedWorkspace?.state === "ready";
@@ -127,13 +79,15 @@ export function useWorkspaceActions({
   const handleRunTask = useCallback(
     (taskName: string) => {
       if (!selectedWorkspace) return;
-      WorkspaceService.runTask(selectedWorkspace.id, taskName)
+      call(api.runTask, { workspaceId: selectedWorkspace.id, taskName })
         .then(({ command }) => {
           // Open a new terminal tab running the task command (scoped to this
           // workspace so it can only run in its own repo)
-          queueTerminalTask(selectedWorkspace.id, taskName, command);
-          // Explicit navigation reveals the terminal if the workspace panel is hidden.
-          setContentTab("terminal");
+          workspaceLayoutActions.openTerminalTab(selectedWorkspace.id, {
+            title: taskName,
+            initialCommand: command,
+            reveal: true,
+          });
         })
         .catch((err) => {
           toast.error(
@@ -141,7 +95,7 @@ export function useWorkspaceActions({
           );
         });
     },
-    [selectedWorkspace, setContentTab]
+    [selectedWorkspace]
   );
 
   return {
@@ -156,9 +110,6 @@ export function useWorkspaceActions({
     // Action handlers
     handleCreatePR,
     handleSendAgentMessage,
-    handleArchive,
-    handleRetrySetup,
-    handleViewSetupLogs,
     // Project environment
     environmentTasks,
     handleRunTask,

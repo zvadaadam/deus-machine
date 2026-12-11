@@ -3,13 +3,21 @@ import {
   Plus,
   FolderOpen,
   FolderGit2,
+  Link2,
+  MessagesSquare,
   GitBranch,
   GitPullRequest,
   Settings,
   ArrowUpRight,
   ClockFading,
+  Blocks,
 } from "lucide-react";
+import { isExperimentalFeatureEnabled } from "@shared/experimental";
+import type { Settings as AppSettings } from "@shared/types/settings";
+import { CHAT_VIEWS } from "@/features/settings/lib/chatView";
 import { uiActions } from "@/shared/stores/uiStore";
+import { GitHubIcon } from "@/shared/components/icons/GitHubIcon";
+import { openNewWorkspace } from "@/features/workspace/lib/newWorkspace";
 import { capabilities } from "@/platform/capabilities";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import {
@@ -22,6 +30,10 @@ export type CommandGroup = "workspace" | "project" | "navigation" | "settings";
 /** Accepts both lucide icons and our custom SVG components (e.g. GitHubIcon). */
 type IconComponent = ComponentType<SVGAttributes<SVGSVGElement>>;
 
+export interface CommandContext {
+  settings?: AppSettings;
+}
+
 export interface CommandDefinition {
   id: string;
   label: string;
@@ -31,7 +43,7 @@ export interface CommandDefinition {
   keywords?: string[];
   action: () => void;
   /** Return false to hide this command from the palette */
-  when?: () => boolean;
+  when?: (context?: CommandContext) => boolean;
 }
 
 export const GROUP_LABELS: Record<CommandGroup, string> = {
@@ -59,7 +71,7 @@ export const staticCommands: CommandDefinition[] = [
     group: "workspace",
     keywords: ["create", "add", "workspace", "agent"],
     when: macBackendAvailable,
-    action: () => uiActions.openNewWorkspaceModal(),
+    action: () => openNewWorkspace(),
   },
   {
     id: "new-workspace-from",
@@ -68,7 +80,8 @@ export const staticCommands: CommandDefinition[] = [
     group: "workspace",
     keywords: ["create", "pr", "pull request", "branch", "github", "from"],
     when: macBackendAvailable,
-    action: () => uiActions.openNewWorkspaceModal("from-github"),
+    // Needs a project: the palette's host supplies the one on screen.
+    action: () => {},
   },
 
   {
@@ -79,6 +92,20 @@ export const staticCommands: CommandDefinition[] = [
     shortcut: "\u2318O",
     keywords: ["open", "editor", "vscode", "cursor", "external", "app"],
     when: () => capabilities.openInExternalApp,
+    action: () => {},
+  },
+  {
+    id: "copy-workspace-link",
+    label: "Copy workspace link",
+    icon: Link2,
+    group: "workspace",
+    action: () => {},
+  },
+  {
+    id: "copy-chat-link",
+    label: "Copy chat link",
+    icon: Link2,
+    group: "workspace",
     action: () => {},
   },
 
@@ -98,6 +125,15 @@ export const staticCommands: CommandDefinition[] = [
     icon: GitBranch,
     group: "project",
     keywords: ["git", "clone", "github", "repo"],
+    when: macBackendAvailable,
+    action: () => {},
+  },
+  {
+    id: "add-from-github",
+    label: "Add from GitHub",
+    icon: GitHubIcon,
+    group: "project",
+    keywords: ["add", "repository", "github", "cloud", "repo", "project"],
     when: macBackendAvailable,
     action: () => {},
   },
@@ -127,10 +163,33 @@ export const staticCommands: CommandDefinition[] = [
     icon: ClockFading,
     group: "navigation",
     keywords: ["automations", "scheduled", "cron", "recurring", "tasks"],
-    when: macBackendAvailable,
+    when: (context) =>
+      macBackendAvailable() &&
+      isExperimentalFeatureEnabled(context?.settings, "experimental_automations"),
     action: () => uiActions.openAutomations(),
   },
+  {
+    id: "open-customize",
+    label: "Go to Customize",
+    icon: Blocks,
+    group: "navigation",
+    keywords: ["apps", "plugins", "skills", "mcp", "integrations", "connectors", "tools"],
+    when: (context) =>
+      macBackendAvailable() &&
+      isExperimentalFeatureEnabled(context?.settings, "experimental_customize"),
+    action: () => uiActions.openCustomize(),
+  },
 
+  ...CHAT_VIEWS.map(
+    ({ value, label }): CommandDefinition => ({
+      id: `chat-view-${value}`,
+      label: `Show ${label.toLowerCase()}`,
+      group: "settings",
+      icon: MessagesSquare,
+      keywords: ["chat", "view", "show", label],
+      action: () => {},
+    })
+  ),
   ...settingsNavigation.map(
     (section): CommandDefinition => ({
       id: `settings-${section.id}`,

@@ -18,49 +18,82 @@
 
 import { match } from "ts-pattern";
 import { classifyError } from "@zvada/agent-server/protocol";
-import type { ConversationState, ConversationTurn } from "@zvada/agent-server/protocol";
+import type { ConversationState, ConversationTurn, ErrorInfo } from "@zvada/agent-server/protocol";
+import type { GatewayAttribution } from "./chat-turn";
+import { isGenericTurnFailure } from "@shared/lib/send-refusal";
 import { isUnknownEvent, type AnyLifecycleEvent } from "@shared/protocol-types";
 import {
   persistAgentSessionId,
-  persistSessionError,
+  persistSessionStatus,
+  type SessionProjection,
   type TurnOutcomeWrite,
   type WriteResult,
 } from "./persistence";
 
 // ---- Session facts ----
 
-/**
- * The per-session state deus keeps beside the engine's fold: which turn is
- * live, and whether its error was already reported. The conversation itself is
- * the reducer's — nothing here is derivable from it.
- */
 export interface SessionFacts {
-  /** The live turn — cleared at its turn.ended. */
-  turnId?: string;
-  /** Latest locally accepted turn, retained so historical replay cannot own the session. */
-  acceptedTurnId?: string;
   /** One terminal error per turn: turn.ended(error) must not double-report. */
   errorReported: boolean;
+  /** Last non-recoverable standalone error recorded for this turn (for gateway specificity). */
+  reportedError?: { category: string; message: string; hasReason: boolean; retryAt?: number };
+  /** Reset times by window, from this turn's own limit reports. */
+  limitResets?: Map<string, number>;
   /** A native terminal can be successful even when its transcript is incomplete. */
   deliveryFailure?: { turnId: string; message: string };
 }
 
 /** A session-column write `applySessionFacts` performed. */
 export interface SessionFactWrite {
-  fact: "agent-session-id" | "session-error";
+  fact: "agent-session-id" | "session-error" | "session-working";
   result: WriteResult<void>;
 }
 
+type Owner = { turnId: string; gateway?: GatewayAttribution };
+function sessionErrorCategory(error: ErrorInfo, owner?: Owner) {
+  if (owner?.gateway) {
+    if (error.category === "rate_limit" || error.category === "usage_limit") return "usage_limit";
+    if (error.reason === "credentialRefused") return "_gateway";
+  }
+  return error.category;
+}
+
+function gatewayErrorSpecificity(category: string | undefined, hasReason: boolean): number {
+  if (category === "_gateway" || category === "usage_limit" || hasReason) return 3;
+  if (!category || category === "internal" || category === "unknown" || category === "process_exit")
+    return 1;
+  return 2;
+}
+
 /** The terminal state an ended turn leaves the session in. */
-function turnOutcome(turn: ConversationTurn, alreadyReported: boolean): TurnOutcomeWrite {
+function turnOutcome(
+  turn: ConversationTurn,
+  alreadyReported: boolean,
+  owner?: Owner,
+  priorError?: SessionFacts["reportedError"]
+): TurnOutcomeWrite {
   if (turn.stopReason === "error") {
     // A standalone `error` event already wrote the status + message; the
     // terminal event must not overwrite it with a vaguer one.
-    if (alreadyReported) return { status: "error" };
+    if (alreadyReported && !owner?.gateway) return { status: "error" };
     const message = turn.error?.message ?? "Agent turn failed";
+    const category = turn.error
+      ? sessionErrorCategory(turn.error, owner)
+      : classifyError(new Error(message));
+    if (alreadyReported && owner?.gateway && priorError) {
+      const priorRank = gatewayErrorSpecificity(priorError.category, priorError.hasReason);
+      const nextHasReason = Boolean(turn.error?.reason);
+      const nextRank = gatewayErrorSpecificity(category, nextHasReason);
+      const upgrades =
+        nextRank > priorRank || (nextRank === priorRank && nextHasReason && !priorError.hasReason);
+      if (!upgrades) return { status: "error" };
+    }
     return {
       status: "error",
-      error: { message, category: turn.error?.category ?? classifyError(new Error(message)) },
+      error: {
+        message,
+        category,
+      },
     };
   }
   // end_turn, max_tokens, refusal, max_turn_requests and any adapter
@@ -69,28 +102,21 @@ function turnOutcome(turn: ConversationTurn, alreadyReported: boolean): TurnOutc
   return { status: "idle" };
 }
 
-/**
- * `turnOutcome`, plus the two flags an ended turn moves.
- *
- * This is the `outcomeFor` callback `persistChanges` takes, so deciding the
- * outcome and advancing the dedupe flag stay in step whichever event ended the
- * turn.
- */
+/** Compute the session outcome for persistChanges while advancing this turn's error and delivery reports. */
 export function turnOutcomeFor(
   facts: SessionFacts,
+  owner: Owner | undefined,
   turn: ConversationTurn
 ): TurnOutcomeWrite | undefined {
-  const owner = facts.turnId ?? facts.acceptedTurnId;
-  if (owner !== undefined && owner !== turn.turnId) return;
+  if (owner !== undefined && owner.turnId !== turn.turnId) return;
   const failure = facts.deliveryFailure?.turnId === turn.turnId ? facts.deliveryFailure : undefined;
   const outcome: TurnOutcomeWrite = failure
     ? {
         status: "error",
         error: { category: "network", message: failure.message },
       }
-    : turnOutcome(turn, facts.errorReported);
+    : turnOutcome(turn, facts.errorReported, owner, facts.reportedError);
   if (failure) facts.deliveryFailure = undefined;
-  if (facts.turnId === turn.turnId) facts.turnId = undefined;
   if (outcome.status === "error") facts.errorReported = true;
   return outcome;
 }
@@ -105,21 +131,17 @@ export function turnOutcomeFor(
  */
 export function applySessionFacts(
   facts: SessionFacts,
+  owner: Owner | undefined,
   sessionId: string,
   event: AnyLifecycleEvent,
-  conversation: ConversationState
+  conversation: ConversationState,
+  deferred?: { prior?: SessionProjection }
 ): SessionFactWrite[] {
   if (isUnknownEvent(event)) return [];
-  const owner = facts.turnId ?? facts.acceptedTurnId;
-  const rejectedSend =
-    event.type === "error" && event._meta?.cloudErrorCode === "MESSAGE_SEND_FAILED";
-  if (
-    owner !== undefined &&
-    "turnId" in event &&
-    event.turnId !== undefined &&
-    event.turnId !== owner &&
-    !rejectedSend
-  )
+  const turnId = "turnId" in event ? event.turnId : undefined;
+  const otherError =
+    event.type === "error" && (deferred || event._meta?.cloudErrorCode === "MESSAGE_SEND_FAILED");
+  if (owner !== undefined && turnId !== undefined && turnId !== owner.turnId && !otherError)
     return [];
 
   return match(event)
@@ -137,14 +159,23 @@ export function applySessionFacts(
       ];
     })
     .with({ type: "turn.started" }, (e): SessionFactWrite[] => {
-      // Nothing to persist: status='working' was written optimistically by the
-      // send command. Keep the admission mirror truthful on the replay path too
-      // (state rebuilt after a backend restart has no turnId).
-      facts.turnId = e.turnId;
-      // A turn deus did NOT admit via beginTurn (replay, engine-initiated)
-      // would otherwise inherit the previous turn's dedupe flag, and its
-      // terminal error message would be dropped as "already reported".
+      if (
+        owner?.turnId !== e.turnId ||
+        conversation.turns.find((t) => t.turnId === e.turnId)?.status === "ended"
+      )
+        return [];
       facts.errorReported = false;
+      facts.reportedError = undefined;
+      return [{ fact: "session-working", result: persistSessionStatus(sessionId, "working") }];
+    })
+    .with({ type: "session.limits" }, (e) => {
+      if (owner?.turnId !== e.turnId) return [];
+      for (const window of e.windows) {
+        const status = window.status ?? ((window.usedPercent ?? 0) >= 100 ? e.status : undefined);
+        if (status === "limited" && window.resetsAt !== undefined)
+          (facts.limitResets ??= new Map()).set(window.id, window.resetsAt);
+        else facts.limitResets?.delete(window.id);
+      }
       return [];
     })
     .with({ type: "error" }, (e): SessionFactWrite[] => {
@@ -158,16 +189,26 @@ export function applySessionFacts(
       // a watchdog or workspace failure's terminal ErrorInfo.
       const turn = conversation.turns.find((turn) => turn.turnId === e.turnId);
       if (
-        e._meta?.cloudErrorCode === "AGENT_EXECUTION_FAILED" &&
+        isGenericTurnFailure(e._meta?.cloudErrorCode) &&
         turn?.status === "ended" &&
         turn.stopReason === "error" &&
         turn.error
       )
         return [];
       facts.errorReported = true;
-      return [
-        { fact: "session-error", result: persistSessionError(sessionId, e.message, e.category) },
-      ];
+      const category = sessionErrorCategory(e, owner);
+      facts.reportedError = {
+        category,
+        message: e.message,
+        hasReason: Boolean(e.reason),
+        retryAt: e.retryAt,
+      };
+      if (deferred) {
+        deferred.prior = ["error", e.message, category];
+        return [];
+      }
+      const result = persistSessionStatus(sessionId, "error", e.message, category);
+      return [{ fact: "session-error", result }];
     })
     .otherwise(() => []);
 }

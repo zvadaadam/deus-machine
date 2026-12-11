@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="deus-embed-aspect" content="16:9" />
+    <title>Interactive UI Prototype</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        font-size: 13px;
+        background: var(--muted);
+      }
+      .chrome {
+        flex: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        min-height: 44px;
+        padding: 6px 14px;
+        background: var(--background);
+        border-bottom: 1px solid var(--border);
+      }
+      .chrome-title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .chrome-title h1 {
+        margin: 0;
+        font-size: 13.5px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+      .pill {
+        padding: 1px 6px;
+        border-radius: 3px;
+        background: var(--muted);
+        color: var(--muted-foreground);
+        font: 500 10px/1.4 var(--font-mono);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+      }
+      .controls {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .seg {
+        display: inline-flex;
+        padding: 2px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--muted);
+      }
+      .seg button {
+        border: 0;
+        border-radius: 4px;
+        padding: 3px 9px;
+        background: transparent;
+        color: var(--muted-foreground);
+        font: 500 11.5px/1.4 var(--font-sans);
+        cursor: pointer;
+        transition:
+          background 120ms ease,
+          color 120ms ease;
+      }
+      .seg button[aria-pressed="true"] {
+        background: var(--background);
+        color: var(--foreground);
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+      }
+
+      .stage-wrap {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        display: flex;
+        justify-content: center;
+        align-items: flex-start;
+        padding: 20px;
+      }
+      .frame {
+        width: 100%;
+        max-width: 960px;
+        min-height: 420px;
+        background: var(--background);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        overflow: hidden;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08);
+        transition: max-width 220ms cubic-bezier(0.23, 1, 0.32, 1);
+      }
+      .frame[data-viewport="tablet"] {
+        max-width: 720px;
+      }
+      .frame[data-viewport="mobile"] {
+        max-width: 390px;
+      }
+
+      .app-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px 18px;
+        border-bottom: 1px solid var(--border);
+      }
+      .app-head h2 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 650;
+        letter-spacing: -0.015em;
+      }
+      .app-head p {
+        margin: 2px 0 0;
+        font-size: 12px;
+        color: var(--muted-foreground);
+      }
+      .btn-primary {
+        border: 0;
+        border-radius: 6px;
+        padding: 7px 12px;
+        background: var(--primary);
+        color: var(--primary-foreground);
+        font: 550 12px/1 var(--font-sans);
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .btn-primary:hover {
+        opacity: 0.92;
+      }
+      .btn-ghost {
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 5px 10px;
+        background: var(--card);
+        color: var(--foreground);
+        font: 500 12px/1 var(--font-sans);
+        cursor: pointer;
+      }
+      .btn-ghost:hover {
+        background: var(--accent);
+      }
+
+      .toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding: 10px 18px;
+        border-bottom: 1px solid var(--border);
+        background: color-mix(in oklab, var(--muted) 40%, var(--background));
+      }
+      .search {
+        flex: 1;
+        min-width: 180px;
+        max-width: 300px;
+        padding: 6px 10px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--background);
+        color: var(--foreground);
+        font-size: 12.5px;
+      }
+      .stats {
+        display: flex;
+        gap: 14px;
+        font: 11.5px/1 var(--font-mono);
+        color: var(--muted-foreground);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .list {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 12px 18px;
+        border-bottom: 1px solid var(--border);
+        min-width: 0;
+      }
+      .item:last-child {
+        border-bottom: 0;
+      }
+      .item-main {
+        display: flex;
+        flex: 1;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+      .check {
+        width: 16px;
+        height: 16px;
+        flex: none;
+        border-radius: 4px;
+        border: 1.5px solid var(--border);
+        background: var(--background);
+        display: grid;
+        place-items: center;
+        cursor: pointer;
+        color: var(--primary-foreground);
+        font-size: 10px;
+      }
+      .check[aria-checked="true"] {
+        background: var(--primary);
+        border-color: var(--primary);
+      }
+      .item-title {
+        font-weight: 550;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .item.is-done .item-title {
+        text-decoration: line-through;
+        color: var(--muted-foreground);
+      }
+      .item-meta {
+        font: 11.5px/1.3 var(--font-mono);
+        color: var(--muted-foreground);
+      }
+      .tag {
+        flex: none;
+        padding: 2px 7px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        font: 550 10.5px/1.3 var(--font-mono);
+        color: var(--muted-foreground);
+      }
+      .tag.live {
+        color: var(--success);
+        border-color: color-mix(in oklab, var(--success) 40%, transparent);
+      }
+
+      .state-panel {
+        padding: 56px 24px;
+        text-align: center;
+        display: grid;
+        place-items: center;
+        gap: 8px;
+      }
+      .state-panel h3 {
+        margin: 0;
+        font-size: 14.5px;
+        font-weight: 600;
+      }
+      .state-panel p {
+        margin: 0;
+        max-width: 320px;
+        font-size: 12.5px;
+        color: var(--muted-foreground);
+      }
+      .skeleton-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 14px 18px;
+        border-bottom: 1px solid var(--border);
+      }
+      .skel {
+        height: 12px;
+        border-radius: 4px;
+        background: var(--muted);
+      }
+      .hidden {
+        display: none;
+      }
+
+      footer {
+        flex: none;
+        padding: 8px 16px;
+        background: var(--background);
+        border-top: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 12px;
+        color: var(--muted-foreground);
+      }
+      footer code {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--foreground);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .frame {
+          transition: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="chrome">
+      <div class="chrome-title">
+        <h1>Release Checklist Prototype</h1>
+        <span class="pill">UI Prototype</span>
+      </div>
+      <div class="controls">
+        <div class="seg" role="group" aria-label="UI state">
+          <button type="button" data-state="default" aria-pressed="true">Default</button>
+          <button type="button" data-state="loading" aria-pressed="false">Loading</button>
+          <button type="button" data-state="empty" aria-pressed="false">Empty</button>
+          <button type="button" data-state="error" aria-pressed="false">Error</button>
+        </div>
+        <div class="seg" role="group" aria-label="Viewport size">
+          <button type="button" data-vp="desktop" aria-pressed="true">Desktop</button>
+          <button type="button" data-vp="tablet" aria-pressed="false">Tablet</button>
+          <button type="button" data-vp="mobile" aria-pressed="false">Mobile</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="stage-wrap">
+      <section class="frame" data-auto="frame" data-viewport="desktop">
+        <div class="app-head">
+          <div>
+            <h2>Launch Gate · v2.4</h2>
+            <p>
+              Click tasks to toggle status, filter live, or switch viewport and edge states above.
+            </p>
+          </div>
+          <button type="button" class="btn-primary" data-auto="add">+ Add check</button>
+        </div>
+
+        <div data-view="default">
+          <div class="toolbar">
+            <input
+              class="search"
+              type="search"
+              data-auto="search"
+              placeholder="Filter checks…"
+              aria-label="Filter checks"
+            />
+            <div class="stats" data-auto="stats"></div>
+          </div>
+          <div class="list" data-auto="list"></div>
+        </div>
+
+        <div data-view="loading" class="hidden">
+          <div class="skeleton-row">
+            <div class="skel" style="width: 16px; height: 16px"></div>
+            <div class="skel" style="width: 42%"></div>
+          </div>
+          <div class="skeleton-row">
+            <div class="skel" style="width: 16px; height: 16px"></div>
+            <div class="skel" style="width: 58%"></div>
+          </div>
+          <div class="skeleton-row">
+            <div class="skel" style="width: 16px; height: 16px"></div>
+            <div class="skel" style="width: 36%"></div>
+          </div>
+        </div>
+
+        <div data-view="empty" class="state-panel hidden">
+          <h3>No launch checks yet</h3>
+          <p>
+            Create your first verification gate to track desktop, web, and mobile readiness before
+            shipping.
+          </p>
+          <button type="button" class="btn-primary" data-auto="seed">Seed sample checks</button>
+        </div>
+
+        <div data-view="error" class="state-panel hidden">
+          <h3>Could not load release checks</h3>
+          <p>
+            The local runtime disconnected while fetching workspace status. Retry once the
+            connection recovers.
+          </p>
+          <button type="button" class="btn-ghost" data-auto="retry">Try again</button>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span
+        >Interactive mockup · toggle tasks or press <code>C</code> in Deus to pin visual feedback on
+        any element.</span
+      >
+      <span data-auto="vp-label">Desktop · 960px max</span>
+    </footer>
+
+    <script type="module">
+      const auto = (k) => document.querySelector(`[data-auto="${k}"]`);
+      const items = [
+        { id: 1, title: "Process-isolated sandbox protocol verified", tag: "Desktop", done: true },
+        {
+          id: 2,
+          title: "Artifact CSP blocks external fetches",
+          tag: "Security",
+          done: true,
+        },
+        {
+          id: 3,
+          title: "Mobile drawer handles safe-area insets cleanly",
+          tag: "Mobile",
+          done: false,
+        },
+        { id: 4, title: "Keyboard navigation works across all controls", tag: "A11y", done: false },
+      ];
+      let nextId = 5;
+      let query = "";
+
+      function renderList() {
+        const list = auto("list");
+        const filtered = items.filter(
+          (item) =>
+            !query ||
+            item.title.toLowerCase().includes(query) ||
+            item.tag.toLowerCase().includes(query)
+        );
+        const doneCount = items.filter((i) => i.done).length;
+        auto("stats").textContent = `${doneCount}/${items.length} done`;
+        list.replaceChildren();
+        for (const item of filtered) {
+          const row = document.createElement("div");
+          row.className = "item" + (item.done ? " is-done" : "");
+          const main = document.createElement("div");
+          main.className = "item-main";
+          const check = document.createElement("button");
+          check.type = "button";
+          check.className = "check";
+          check.setAttribute("role", "checkbox");
+          check.setAttribute("aria-checked", String(item.done));
+          check.setAttribute("aria-label", item.title);
+          check.textContent = item.done ? "✓" : "";
+          check.addEventListener("click", () => {
+            item.done = !item.done;
+            renderList();
+          });
+          const title = document.createElement("span");
+          title.className = "item-title";
+          title.textContent = item.title;
+          main.append(check, title);
+          const tag = document.createElement("span");
+          tag.className = "tag" + (item.done ? " live" : "");
+          tag.textContent = item.tag;
+          row.append(main, tag);
+          list.append(row);
+        }
+      }
+
+      function setState(name) {
+        document
+          .querySelectorAll("[data-state]")
+          .forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.state === name)));
+        document
+          .querySelectorAll("[data-view]")
+          .forEach((v) => v.classList.toggle("hidden", v.dataset.view !== name));
+      }
+
+      const vpLabels = {
+        desktop: "Desktop · 960px max",
+        tablet: "Tablet · 720px",
+        mobile: "Mobile · 390px",
+      };
+      function setViewport(vp) {
+        auto("frame").dataset.viewport = vp;
+        auto("vp-label").textContent = vpLabels[vp] || vp;
+        document
+          .querySelectorAll("[data-vp]")
+          .forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.vp === vp)));
+      }
+
+      document
+        .querySelectorAll("[data-state]")
+        .forEach((b) => b.addEventListener("click", () => setState(b.dataset.state)));
+      document
+        .querySelectorAll("[data-vp]")
+        .forEach((b) => b.addEventListener("click", () => setViewport(b.dataset.vp)));
+      auto("search").addEventListener("input", (e) => {
+        query = e.target.value.trim().toLowerCase();
+        renderList();
+      });
+      auto("add").addEventListener("click", () => {
+        items.unshift({
+          id: nextId++,
+          title: `Verification gate #${nextId - 1}`,
+          tag: "Custom",
+          done: false,
+        });
+        setState("default");
+        renderList();
+      });
+      auto("seed").addEventListener("click", () => {
+        setState("default");
+        renderList();
+      });
+      auto("retry").addEventListener("click", () => setState("default"));
+      renderList();
+    </script>
+  </body>
+</html>

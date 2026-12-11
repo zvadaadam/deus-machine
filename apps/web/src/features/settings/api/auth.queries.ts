@@ -1,28 +1,41 @@
-// TanStack Query hooks for remote access auth endpoints.
+// TanStack Query hooks for remote access: paired devices and the relay tunnel.
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { AuthService } from "./auth.service";
+import { api } from "@shared/api";
+import { call } from "@/platform/ws";
+import { apiClient } from "@/shared/api/client";
+import { useQuerySubscription } from "@/shared/hooks/useQuerySubscription";
 
 const authKeys = {
   devices: ["auth", "devices"] as const,
   relayStatus: ["auth", "relay-status"] as const,
 };
 
-/** Fetch paired devices. Polls every 10s when enabled. */
+/** Paired devices, kept current: the host sends the list again whenever one is added,
+ *  connects, leaves or is revoked. */
 export function usePairedDevices(enabled: boolean) {
+  useQuerySubscription(api.pairedDevices, { queryKey: authKeys.devices, enabled });
   return useQuery({
     queryKey: authKeys.devices,
-    queryFn: () => AuthService.listDevices().then((r) => r.devices),
+    queryFn: () => call(api.pairedDevices),
+    select: (answer) => answer.devices,
     enabled,
-    refetchInterval: enabled ? 10_000 : false,
-    staleTime: 5_000,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
   });
 }
 
-/** Generate a new connection code (mutation). */
+/**
+ * Generate a new connection code (mutation). Plain HTTP on purpose: the route
+ * is localhost-only, so it is this computer that hands out codes, and it is not
+ * an operation a paired device could call.
+ */
 export function useGeneratePairCode() {
   return useMutation({
-    mutationFn: () => AuthService.generatePairCode(),
+    mutationFn: () =>
+      apiClient.post<{ code: string; expires_in_seconds: number }>(
+        "/remote-auth/generate-pair-code"
+      ),
   });
 }
 
@@ -30,20 +43,32 @@ export function useGeneratePairCode() {
 export function useRevokeDevice() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => AuthService.revokeDevice(id),
+    mutationFn: (deviceId: string) => call(api.revokeDevice, { deviceId }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: authKeys.devices });
     },
   });
 }
 
-/** Fetch relay connection status. Polls every 5s when enabled. */
 export function useRelayStatus(enabled: boolean) {
+  useQuerySubscription(api.relayStatus, { queryKey: authKeys.relayStatus, enabled });
   return useQuery({
     queryKey: authKeys.relayStatus,
-    queryFn: () => AuthService.getRelayStatus(),
+    queryFn: () => call(api.relayStatus),
     enabled,
-    refetchInterval: enabled ? 5_000 : false,
-    staleTime: 3_000,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+  });
+}
+
+/** This computer's name as other devices see it, read once (the sidebar header). */
+export function useComputerName(enabled: boolean) {
+  return useQuery({
+    queryKey: authKeys.relayStatus,
+    queryFn: () => call(api.relayStatus),
+    select: (status) => status.serverName,
+    enabled,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
   });
 }

@@ -3,9 +3,10 @@
  *
  * The backend reads + decrypts cookies from the user's real Chromium profiles
  * (see browser-import.service.ts) and forwards them here. We write them into
- * the `persist:browser` session — the same partition the browser <webview>
- * uses (see apps/web/.../webview-manager.ts) and that agent-browser drives over
- * CDP — so both the visible browser and the agent become logged in.
+ * the `persist:browser` session — the partition the in-app Browser tab
+ * `<webview>` uses (see apps/web/.../webview-manager.ts) — so pages opened in
+ * Deus's Browser tab stay signed in. The agent's own headless browser uses a
+ * separate, isolated profile and never shares these cookies.
  *
  * This is the one step that needs a native Electron API (`session.cookies`),
  * so it lives in main rather than the backend.
@@ -14,6 +15,45 @@
 import { ipcMain, session, webContents } from "electron";
 import { WEBVIEW_PARTITION } from "../../../shared/browser";
 import type { ImportCookie, ImportCookiesResult } from "../../../shared/types/browser-import";
+
+interface ClearOriginDataResult {
+  success: boolean;
+  clearedCookies?: number;
+  error?: string;
+}
+
+function parseHttpOrigin(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function cookieMatchesHost(cookie: { domain?: string }, targetHostname: string): boolean {
+  if (!cookie.domain) return false;
+  const host = targetHostname.toLowerCase();
+  const domain = cookie.domain.toLowerCase();
+  if (domain.startsWith(".")) {
+    const bare = domain.slice(1);
+    return host === bare || host.endsWith(domain);
+  }
+  return host === domain;
+}
+
+function cookieRemovalUrl(
+  origin: string,
+  cookie: { domain?: string; path?: string; secure?: boolean }
+): string {
+  const parsed = new URL(origin);
+  const protocol = cookie.secure ? "https:" : parsed.protocol;
+  const host = cookie.domain ? cookie.domain.replace(/^\./, "") : parsed.hostname;
+  const path = cookie.path && cookie.path.startsWith("/") ? cookie.path : "/";
+  return `${protocol}//${host}${path}`;
+}
 
 export function registerBrowserCookieHandlers(): void {
   ipcMain.handle(
@@ -72,4 +112,42 @@ export function registerBrowserCookieHandlers(): void {
     }
     return { success: true };
   });
+
+  // Clear site storage and cookies scoped to a single HTTP(S) origin in the
+  // persist:browser partition, leaving other origins intact.
+  ipcMain.handle(
+    "browser_clear_origin_data",
+    async (_e, args: { origin?: unknown } | undefined): Promise<ClearOriginDataResult> => {
+      const origin = parseHttpOrigin(args?.origin);
+      if (!origin) {
+        return { success: false, error: "origin must be a valid http or https URL" };
+      }
+
+      try {
+        const ses = session.fromPartition(WEBVIEW_PARTITION);
+        const targetHost = new URL(origin).hostname;
+        // Enumerate cookies before clearStorageData without a request-path filter
+        // so path-scoped domain cookies (e.g. Domain=.example.com; Path=/api) and
+        // host-only cookies cleared by clearStorageData are both accounted for.
+        const allCookies = await ses.cookies.get({});
+        const matchingCookies = allCookies.filter((cookie) =>
+          cookieMatchesHost(cookie, targetHost)
+        );
+
+        await ses.clearStorageData({ origin });
+
+        for (const cookie of matchingCookies) {
+          await ses.cookies.remove(cookieRemovalUrl(origin, cookie), cookie.name);
+        }
+        await ses.cookies.flushStore();
+
+        return { success: true, clearedCookies: matchingCookies.length };
+      } catch (err) {
+        return {
+          success: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+  );
 }

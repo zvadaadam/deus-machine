@@ -1,11 +1,24 @@
 // Component journey against a fake cloud API; no real login or provider calls.
 // Run: bun test/e2e/provider-accounts.browser.mjs (Playwright Chromium installed).
 import assert from "node:assert/strict";
+import net from "node:net";
 import path from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "vite";
+import svgr from "vite-plugin-svgr";
 import { chromium } from "playwright";
 import { toCamelCaseKeys, toSnakeCaseKeys } from "@deus-hq/api";
+
+async function freePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
 
 const root = path.resolve(import.meta.dirname, "../..");
 const fixturePath = path.join(root, ".context/provider-accounts-ui");
@@ -23,9 +36,12 @@ window.refreshProviderAccounts = () => queryClient.invalidateQueries({ queryKey:
 createRoot(document.getElementById("root")!).render(<QueryClientProvider client={queryClient}><ProviderAccounts /></QueryClientProvider>);
 `
 );
+const port = await freePort();
 const server = await createServer({
   configFile: false,
+  envFile: false,
   root,
+  cacheDir: path.join(fixturePath, "vite-cache"),
   logLevel: "error",
   esbuild: { jsx: "automatic" },
   optimizeDeps: { entries: [path.join(fixturePath, "entry.tsx")] },
@@ -37,6 +53,7 @@ const server = await createServer({
     alias: { "@": path.join(root, "apps/web/src"), "@shared": path.join(root, "shared") },
   },
   plugins: [
+    svgr(),
     {
       name: "provider-accounts-native-boundary",
       enforce: "pre",
@@ -66,13 +83,19 @@ const server = await createServer({
       },
     },
   ],
-  server: { host: "127.0.0.1", port: 0 },
+  server: { host: "127.0.0.1", port, strictPort: true },
 });
 let browser;
+let page;
+const requests = [];
 try {
   await server.listen();
   browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage();
+  page = await browser.newPage();
+  page.on("request", (request) => {
+    if (request.url().startsWith("https://cloud.test"))
+      requests.push(`${request.method()} ${new URL(request.url()).pathname}`);
+  });
   await page.addInitScript(() => sessionStorage.setItem("deus_cloud_session", "user-a"));
   const errors = [];
   const refWarnings = [];
@@ -135,9 +158,11 @@ try {
   const accountUpdates = [];
   let failNextRename = false;
   let failNextList = false;
+  let holdNextDefaultPatch = null;
   const starts = [];
   const cancelled = [];
   const events = new Map();
+  let holdNextLoginStart = null;
   const waitForEvent = async (loginId) => {
     const deadline = Date.now() + 10_000;
     while (!events.has(loginId)) {
@@ -214,6 +239,11 @@ try {
     if (suffix === "/logins") {
       const loginId = `login-${++loginNumber}`;
       starts.push(toCamelCaseKeys(request.postDataJSON()));
+      if (holdNextLoginStart) {
+        const releaseGate = holdNextLoginStart;
+        holdNextLoginStart = null;
+        await releaseGate.ready(loginId);
+      }
       return json({
         loginId,
         type: "device_code",
@@ -253,7 +283,14 @@ try {
         }
         account.label = update.label;
       }
-      if (update.isDefault) defaultAccountIds[account.provider] = account.id;
+      if (update.isDefault) {
+        if (holdNextDefaultPatch) {
+          const gate = holdNextDefaultPatch;
+          holdNextDefaultPatch = null;
+          await gate.ready();
+        }
+        defaultAccountIds[account.provider] = account.id;
+      }
       for (const item of accounts) item.isDefault = item.id === defaultAccountIds[item.provider];
       return json({ account });
     }
@@ -270,17 +307,55 @@ try {
   });
   const codex = page.getByRole("region", { name: "Codex cloud accounts", exact: true });
   const claude = page.getByRole("region", { name: "Claude Code cloud accounts", exact: true });
+  const dialog = page.getByRole("dialog");
   const row = (name) => page.getByRole("group", { name: `Codex account ${name}`, exact: true });
+  const openRowMenu = async (targetRow, accountName, itemName) => {
+    await targetRow.getByRole("button", { name: `${accountName} options`, exact: true }).click();
+    await page.getByRole("menuitem", { name: itemName, exact: true }).click();
+  };
+
+  const selectDefault = async (targetRow, accountName) => {
+    const radio = targetRow.getByRole("radio", {
+      name: `Use ${accountName} by default`,
+      exact: true,
+    });
+    await radio.click();
+    await targetRow
+      .getByRole("radio", { name: `${accountName} is default`, exact: true })
+      .waitFor();
+  };
+
+  const expectFocused = async (locator, description) => {
+    const handle = await locator.elementHandle();
+    assert(handle, `Expected element handle for ${description}`);
+    await page
+      .waitForFunction((element) => element === element.ownerDocument.activeElement, handle, {
+        timeout: 2_000,
+      })
+      .catch(async () => {
+        const active = await page.evaluate(() => {
+          const el = globalThis.document.activeElement;
+          return el
+            ? `${el.tagName.toLowerCase()}[aria-label=${JSON.stringify(el.getAttribute("aria-label"))}]`
+            : "null";
+        });
+        throw new Error(`Expected focus on ${description}, got ${active}`);
+      });
+  };
+
   await row("Personal").getByText("Default", { exact: true }).waitFor();
   assert.equal(await page.getByText("Cursor", { exact: true }).count(), 0);
-  await claude.getByText("claude setup-token", { exact: true }).waitFor();
-  await claude.getByRole("button", { name: "API key", exact: true }).click();
-  await claude.getByLabel("Claude Code account name").fill("Team");
-  await claude.getByLabel("Claude Code API key", { exact: true }).fill("claude-test-key");
-  await claude.getByRole("button", { name: "Add API key", exact: true }).click();
+
+  // Adding a Claude account now happens inside the Connect modal.
+  await claude.getByRole("button", { name: "Connect Claude", exact: true }).click();
+  await dialog.getByText("claude setup-token", { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "API key", exact: true }).click();
+  await dialog.getByLabel("Claude Code account name").fill("Team");
+  await dialog.getByLabel("Claude Code API key", { exact: true }).fill("claude-test-key");
+  await dialog.getByRole("button", { name: "Add API key", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
   const claudeRow = claude.getByRole("group", { name: "Claude Code account Team", exact: true });
   await claudeRow.getByText("Default", { exact: true }).waitFor();
-  assert.equal(await claude.getByLabel("Claude Code API key", { exact: true }).inputValue(), "");
   assert.equal(
     await page.evaluate(() => globalThis.accountCacheContains("claude-test-key")),
     false
@@ -288,33 +363,44 @@ try {
   assert.equal(defaultAccountIds.codex, personal.id);
   const claudeDefault = defaultAccountIds.claude;
 
-  // Replacement keeps the account reference and never restores the saved secret.
-  await claudeRow.getByRole("button", { name: "Replace key", exact: true }).click();
-  const claudeKey = claude.getByLabel("Claude Code API key", { exact: true });
+  // Replacement opens the modal focused on the secret input, restores focus to the row's
+  // options trigger on close, and never restores the saved secret.
+  await openRowMenu(claudeRow, "Team", "Replace key");
+  const claudeKey = dialog.getByLabel("Claude Code API key", { exact: true });
+  await claudeKey.waitFor();
   assert.equal(
     await claudeKey.evaluate((input) => input === input.ownerDocument.activeElement),
     true
   );
+  // Dialog remains vertically scrollable on short landscape viewports (667x375).
+  const dialogClassName = (await dialog.getAttribute("class")) ?? "";
+  assert.match(dialogClassName, /overflow-y-auto/);
+  assert.match(dialogClassName, /max-h-\[calc\(100dvh-2rem\)\]/);
+  await page.setViewportSize({ width: 667, height: 375 });
   await claudeKey.fill("cancelled-replacement-key");
   const writesBeforeCancel = savedCredentials.length;
-  await claude.getByRole("button", { name: "Cancel replacement", exact: true }).click();
-  assert.equal(await claudeKey.inputValue(), "");
+  await dialog.getByRole("button", { name: "Cancel replacement", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expectFocused(
+    claudeRow.getByRole("button", { name: "Team options", exact: true }),
+    "Team options button"
+  );
   assert.equal(savedCredentials.length, writesBeforeCancel);
   assert.equal(
     await page.evaluate(() => globalThis.accountCacheContains("cancelled-replacement-key")),
     false
   );
-  await claudeRow.getByRole("button", { name: "Replace key", exact: true }).click();
-  assert.equal(await claude.getByLabel("Claude Code API key", { exact: true }).inputValue(), "");
-  await claude.getByLabel("Claude Code API key", { exact: true }).fill("invalid-key");
-  await claude.getByRole("button", { name: "Save replacement key", exact: true }).click();
-  await claude.getByRole("alert").filter({ hasText: "API key is invalid" }).waitFor();
-  assert.equal(await claude.getByLabel("Claude Code API key", { exact: true }).inputValue(), "");
+  await openRowMenu(claudeRow, "Team", "Replace key");
+  assert.equal(await dialog.getByLabel("Claude Code API key", { exact: true }).inputValue(), "");
+  await dialog.getByLabel("Claude Code API key", { exact: true }).fill("invalid-key");
+  await dialog.getByRole("button", { name: "Save replacement key", exact: true }).click();
+  await dialog.getByRole("alert").filter({ hasText: "API key is invalid" }).waitFor();
+  assert.equal(await dialog.getByLabel("Claude Code API key", { exact: true }).inputValue(), "");
   assert.equal(await page.evaluate(() => globalThis.accountCacheContains("invalid-key")), false);
-  await claude.getByLabel("Claude Code API key", { exact: true }).fill("claude-replacement-key");
-  await claude.getByRole("button", { name: "Save replacement key", exact: true }).click();
-  await claude.getByRole("button", { name: "Add API key", exact: true }).waitFor();
-  assert.equal(await claudeKey.inputValue(), "");
+  await dialog.getByLabel("Claude Code API key", { exact: true }).fill("claude-replacement-key");
+  await dialog.getByRole("button", { name: "Save replacement key", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
   assert.equal(savedCredentials.at(-1).replaceAccountId, claudeDefault);
   assert.equal(defaultAccountIds.claude, claudeDefault);
   assert.equal(
@@ -323,25 +409,34 @@ try {
   );
 
   // Subscription tokens share the account/default/replacement flow and secret clearing.
-  await claude.getByRole("button", { name: "Claude subscription", exact: true }).click();
+  await claude.getByRole("button", { name: "Add account", exact: true }).click();
   assert.match(
-    await claude.getByRole("link", { name: "Setup instructions" }).getAttribute("href"),
+    await dialog.getByRole("link", { name: "Setup instructions" }).getAttribute("href"),
     /code\.claude\.com/
   );
-  const claudeToken = claude.getByLabel("Claude Code subscription token", { exact: true });
+  assert.match(await dialog.textContent(), /The token doesn't include your email/);
+  await dialog.getByText("Subscription token", { exact: true }).waitFor();
+  const claudeToken = dialog.getByLabel("Claude Code subscription token", { exact: true });
   await claudeToken.fill("invalid-token");
-  await claude.getByRole("button", { name: "Connect Claude", exact: true }).click();
-  await claude.getByRole("alert").filter({ hasText: "Claude rejected this token" }).waitFor();
+  await dialog.getByRole("button", { name: "Connect Claude", exact: true }).click();
+  await dialog.getByRole("alert").filter({ hasText: "Claude rejected this token" }).waitFor();
   assert.equal(await claudeToken.inputValue(), "");
   assert.equal(await page.evaluate(() => globalThis.accountCacheContains("invalid-token")), false);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+
   for (const name of ["Personal subscription", "Work subscription"]) {
-    await claude.getByLabel("Claude Code account name").fill(name);
-    await claudeToken.fill(`sk-ant-oat01-${name.replaceAll(" ", "-")}`);
-    await claude.getByRole("button", { name: "Connect Claude", exact: true }).click();
+    await claude.getByRole("button", { name: "Add account", exact: true }).click();
+    await dialog.getByLabel("Claude Code account name").fill(name);
+    await dialog
+      .getByLabel("Claude Code subscription token", { exact: true })
+      .fill(`sk-ant-oat01-${name.replaceAll(" ", "-")}`);
+    await dialog.getByRole("button", { name: "Connect Claude", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
     await claude.getByRole("group", { name: `Claude Code account ${name}`, exact: true }).waitFor();
-    assert.equal(await claudeToken.inputValue(), "");
   }
   assert.equal(defaultAccountIds.claude, claudeDefault);
+
   // Naming a token-only subscription never needs the token again or changes its default.
   const personalSubscription = claude.getByRole("group", {
     name: "Claude Code account Personal subscription",
@@ -349,13 +444,13 @@ try {
   });
   const credentialWrites = savedCredentials.length;
   const updatesBeforeCancel = accountUpdates.length;
-  await personalSubscription.getByRole("button", { name: "Rename account" }).click();
+  await openRowMenu(personalSubscription, "Personal subscription", "Rename account");
   await personalSubscription
     .getByRole("textbox", { name: "Account name", exact: true })
     .fill("Cancel me");
   await personalSubscription.getByRole("button", { name: "Cancel", exact: true }).click();
   assert.equal(accountUpdates.length, updatesBeforeCancel);
-  await personalSubscription.getByRole("button", { name: "Rename account" }).click();
+  await openRowMenu(personalSubscription, "Personal subscription", "Rename account");
   const nameInput = personalSubscription.getByRole("textbox", {
     name: "Account name",
     exact: true,
@@ -368,7 +463,13 @@ try {
   );
   await nameInput.fill("  personal@example.com  ");
   failNextRename = true;
+  // The row is disabled a moment after the click, so "enabled again" is only
+  // meaningful once the refusal has come back.
+  const refused = page.waitForResponse(
+    (response) => response.request().method() === "PATCH" && response.status() === 503
+  );
   await personalSubscription.getByRole("button", { name: "Save", exact: true }).click();
+  await refused;
   await nameInput.waitFor({ state: "visible" });
   await page.waitForFunction(
     () => !globalThis.document.querySelector('input[aria-label="Account name"]').disabled
@@ -381,162 +482,238 @@ try {
   assert.deepEqual(accountUpdates.at(-1), { label: "personal@example.com" });
   assert.equal(savedCredentials.length, credentialWrites);
   assert.equal(defaultAccountIds.claude, claudeDefault);
-  assert.match(await claude.textContent(), /The token doesn't include your email/);
+
   const subscriptionRow = claude.getByRole("group", {
     name: "Claude Code account Work subscription",
     exact: true,
   });
-  await subscriptionRow.getByRole("button", { name: "Use by default", exact: true }).click();
+  // 1-click default radio button selects default.
+  await selectDefault(subscriptionRow, "Work subscription");
   await subscriptionRow.getByText("Default", { exact: true }).waitFor();
   const selectedSubscription = defaultAccountIds.claude;
-  await subscriptionRow.getByRole("button", { name: "Replace token", exact: true }).click();
-  await subscriptionRow.getByRole("button", { name: "Rename account", exact: true }).click();
-  await subscriptionRow
-    .getByRole("textbox", { name: "Account name", exact: true })
-    .fill("Work renamed");
-  await subscriptionRow.getByRole("button", { name: "Save", exact: true }).click();
-  const renamedSubscription = claude.getByRole("group", {
-    name: "Claude Code account Work renamed",
-    exact: true,
-  });
-  await renamedSubscription.waitFor();
-  await claudeToken.fill("sk-ant-oat01-rename-replacement");
-  await claude.getByRole("button", { name: "Save replacement token", exact: true }).click();
-  await claude.getByRole("button", { name: "Connect Claude", exact: true }).waitFor();
+
+  await openRowMenu(subscriptionRow, "Work subscription", "Replace token");
   assert.equal(
-    accounts.find((account) => account.id === selectedSubscription).label,
-    "Work renamed"
-  );
-  assert.equal(savedCredentials.at(-1).label, undefined);
-  await renamedSubscription.getByRole("button", { name: "Rename account", exact: true }).click();
-  await renamedSubscription
-    .getByRole("textbox", { name: "Account name", exact: true })
-    .fill("Work subscription");
-  await renamedSubscription.getByRole("button", { name: "Save", exact: true }).click();
-  await subscriptionRow.waitFor();
-  await subscriptionRow.getByRole("button", { name: "Replace token", exact: true }).click();
-  assert.equal(
-    await claudeToken.evaluate((input) => input === input.ownerDocument.activeElement),
+    await dialog
+      .getByLabel("Claude Code subscription token", { exact: true })
+      .evaluate((input) => input === input.ownerDocument.activeElement),
     true
   );
-  await claudeToken.fill("sk-ant-oat01-cancelled");
+  await dialog
+    .getByLabel("Claude Code subscription token", { exact: true })
+    .fill("sk-ant-oat01-cancelled");
   const writesBeforeTokenCancel = savedCredentials.length;
-  await claude.getByRole("button", { name: "Cancel replacement", exact: true }).click();
-  assert.equal(await claudeToken.inputValue(), "");
+  await dialog.getByRole("button", { name: "Cancel replacement", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
   assert.equal(savedCredentials.length, writesBeforeTokenCancel);
-  await subscriptionRow.getByRole("button", { name: "Replace token", exact: true }).click();
-  await claudeToken.fill("sk-ant-oat01-work-replacement");
-  await claude.getByRole("button", { name: "Save replacement token", exact: true }).click();
-  await claude.getByRole("button", { name: "Connect Claude", exact: true }).waitFor();
+
+  await openRowMenu(subscriptionRow, "Work subscription", "Replace token");
+  await dialog
+    .getByLabel("Claude Code subscription token", { exact: true })
+    .fill("sk-ant-oat01-work-replacement");
+  await dialog.getByRole("button", { name: "Save replacement token", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
   assert.equal(savedCredentials.at(-1).replaceAccountId, selectedSubscription);
   assert.equal(savedCredentials.at(-1).authMethod, "subscription");
+  assert.equal(savedCredentials.at(-1).label, undefined);
   assert.equal(await page.evaluate(() => globalThis.accountCacheContains("sk-ant-oat01")), false);
-  await claudeRow.getByRole("button", { name: "Use by default", exact: true }).click();
+  // Keyboard arrow navigation keeps focus across pending saves so consecutive arrow presses work.
+  let releaseDefaultPatch;
+  const defaultPatchPending = new Promise((resolve) => {
+    holdNextDefaultPatch = {
+      ready: () => {
+        resolve();
+        return new Promise((release) => {
+          releaseDefaultPatch = release;
+        });
+      },
+    };
+  });
+  const workRadio = subscriptionRow.getByRole("radio", {
+    name: "Work subscription is default",
+    exact: true,
+  });
+  const personalSubRow = claude.getByRole("group", {
+    name: "Claude Code account personal@example.com",
+    exact: true,
+  });
+  await workRadio.focus();
+  await page.keyboard.press("ArrowUp");
+  await defaultPatchPending;
+  const personalSubRadio = personalSubRow.getByRole("radio");
+  // Radio stays focused and marked aria-disabled (not blurred) while the mutation is in flight.
+  await page.waitForFunction(
+    (element) => element.getAttribute("aria-disabled") === "true",
+    await personalSubRadio.elementHandle()
+  );
+  await expectFocused(personalSubRadio, "personal@example.com default radio during pending save");
+  releaseDefaultPatch();
+  await personalSubRow.getByText("Default", { exact: true }).waitFor();
+  await page.waitForFunction(
+    (element) => element.getAttribute("aria-disabled") === null,
+    await personalSubRadio.elementHandle()
+  );
+  await expectFocused(personalSubRadio, "personal@example.com default radio after save settles");
+  // Second consecutive arrow press works without refocusing.
+  await page.keyboard.press("ArrowUp");
   await claudeRow.getByText("Default", { exact: true }).waitFor();
 
   // Codex uses the same account list for keys and subscriptions, with one default.
-  await codex.getByRole("button", { name: "API key", exact: true }).click();
-  await codex.getByLabel("Codex account name").fill("API work");
-  await codex.getByLabel("Codex API key", { exact: true }).fill("codex-test-key");
-  await codex.getByRole("button", { name: "Add API key", exact: true }).click();
-  await row("API work").getByRole("button", { name: "Use by default" }).click();
+  await codex.getByRole("button", { name: "Add account", exact: true }).click();
+  await dialog.getByRole("button", { name: "API key", exact: true }).click();
+  await dialog.getByLabel("Codex account name").fill("API work");
+  await dialog.getByLabel("Codex API key", { exact: true }).fill("codex-test-key");
+  await dialog.getByRole("button", { name: "Add API key", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await selectDefault(row("API work"), "API work");
   await row("API work").getByText("Default", { exact: true }).waitFor();
-  assert.equal(await codex.getByLabel("Codex API key", { exact: true }).inputValue(), "");
   assert.equal(defaultAccountIds.claude, claudeDefault);
   assert.equal(await page.evaluate(() => globalThis.accountCacheContains("codex-test-key")), false);
-  await row("Personal").getByRole("button", { name: "Use by default" }).click();
+  await selectDefault(row("Personal"), "Personal");
   await row("Personal").getByText("Default", { exact: true }).waitFor();
-  await codex.getByRole("button", { name: "ChatGPT subscription", exact: true }).click();
 
-  await page.getByLabel("Codex account name").fill("Work");
-  await page.getByRole("button", { name: "Connect ChatGPT" }).click();
-  await page.getByText("ABCD-1234", { exact: true }).waitFor();
+  await codex.getByRole("button", { name: "Add account", exact: true }).click();
+  await dialog.getByLabel("Codex account name").fill("Work");
+  await dialog.getByRole("button", { name: "Connect ChatGPT" }).click();
+  await dialog.getByText("ABCD-1234", { exact: true }).waitFor();
   assert.equal(
-    await page.getByRole("link", { name: "Open ChatGPT" }).getAttribute("href"),
+    await dialog.getByRole("link", { name: "Open ChatGPT" }).getAttribute("href"),
     "https://auth.openai.com/codex/device"
   );
-  assert.match(await page.textContent("body"), /Device code login/);
+  assert.match(await dialog.textContent(), /Device code login/);
   const cancelledResponse = page.waitForResponse(
     (response) =>
       response.request().method() === "DELETE" && response.url().endsWith("/logins/login-1")
   );
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await page.getByText("ABCD-1234", { exact: true }).waitFor({ state: "hidden" });
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
   await cancelledResponse;
   assert.deepEqual(cancelled, ["login-1"]);
   if (events.has("login-1")) await events.get("login-1")("error", { message: "Cancelled" });
 
-  await page.getByRole("button", { name: "Connect ChatGPT" }).click();
-  await page.getByText("ABCD-1234", { exact: true }).waitFor();
-  await waitForEvent("login-2");
+  // Cancelling during "Preparing sign-in…" waits for the loginId and still cancels on the server.
+  let releaseHeldStart;
+  let heldLoginId;
+  const startReachedServer = new Promise((resolve) => {
+    holdNextLoginStart = {
+      ready: (id) => {
+        heldLoginId = id;
+        resolve();
+        return new Promise((release) => {
+          releaseHeldStart = release;
+        });
+      },
+    };
+  });
+  await codex.getByRole("button", { name: "Add account", exact: true }).click();
+  await dialog.getByRole("button", { name: "Connect ChatGPT" }).click();
+  await dialog.getByText("Preparing sign-in…", { exact: true }).waitFor();
+  await startReachedServer;
+  const earlyCancelResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === "DELETE" && response.url().endsWith(`/logins/${heldLoginId}`)
+  );
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  releaseHeldStart();
+  await earlyCancelResponse;
+  assert.equal(cancelled.at(-1), heldLoginId);
+
+  await codex.getByRole("button", { name: "Add account", exact: true }).click();
+  await dialog.getByRole("button", { name: "Connect ChatGPT" }).click();
+  await dialog.getByText("ABCD-1234", { exact: true }).waitFor();
+  await waitForEvent("login-3");
   failNextList = true;
   await page.evaluate(() => globalThis.refreshProviderAccounts());
-  await page.getByRole("alert").filter({ hasText: "Couldn't refresh saved accounts" }).waitFor();
-  await page.getByText("ABCD-1234", { exact: true }).waitFor();
+  await page
+    .locator('[role="alert"]')
+    .filter({ hasText: "Couldn't refresh saved accounts" })
+    .waitFor();
+  await dialog.getByText("ABCD-1234", { exact: true }).waitFor();
   accounts.push(work);
-  await events.get("login-2")("connected", { account: work });
-  await row("Work").getByRole("button", { name: "Use by default" }).click();
+  await events.get("login-3")("connected", { account: work });
+  await dialog.waitFor({ state: "hidden" });
+  await selectDefault(row("Work"), "Work");
   await row("Work").getByText("Default", { exact: true }).waitFor();
   assert.equal(defaultAccountIds.codex, "work");
   assert.equal(await row("Personal").getByText("Default", { exact: true }).count(), 0);
 
-  await row("Work").getByRole("button", { name: "Disconnect", exact: true }).click();
+  await openRowMenu(row("Work"), "Work", "Disconnect");
   await row("Work").waitFor({ state: "hidden" });
   await page.getByRole("alert").filter({ hasText: "Choose a default account" }).waitFor();
   assert.equal(defaultAccountIds.codex, "work");
   assert.equal(await row("Personal").getByText("Default", { exact: true }).count(), 0);
 
   // Adding is an explicit choice after disconnect; the removed row is not retained.
-  await page.getByLabel("Codex account name").fill("Work");
-  await page.getByRole("button", { name: "Connect ChatGPT" }).click();
-  await waitForEvent("login-3");
+  await codex.getByRole("button", { name: "Add account", exact: true }).click();
+  await dialog.getByLabel("Codex account name").fill("Work");
+  await dialog.getByRole("button", { name: "Connect ChatGPT" }).click();
+  await waitForEvent("login-4");
   assert.equal(starts.at(-1).replaceAccountId, undefined);
   work.id = "work-added-again";
   accounts.push(work);
   defaultAccountIds.codex = work.id;
-  await events.get("login-3")("connected", { account: work });
+  await events.get("login-4")("connected", { account: work });
+  await dialog.waitFor({ state: "hidden" });
   await row("Work").getByText("Default", { exact: true }).waitFor();
 
-  // A provider-revoked login retains its row and reconnects the same identity.
+  // A provider-revoked login retains its row and surfaces a direct Reconnect button on the row.
+  // A failed reconnect shows only a single Try again action that preserves replaceAccountId.
   work.status = "reconnect_required";
   await page.reload({ waitUntil: "domcontentloaded" });
   await row("Work").getByRole("button", { name: "Reconnect", exact: true }).click();
-  await waitForEvent("login-4");
-  assert.equal(starts.at(-1).replaceAccountId, "work-added-again");
-  assert.equal(starts.at(-1).label, undefined);
-  await events.get("login-4")("error", { message: "Use the original ChatGPT account." });
-  await page.getByRole("alert").filter({ hasText: "original ChatGPT" }).waitFor();
-  await page.getByRole("button", { name: "Try again", exact: true }).click();
   await waitForEvent("login-5");
   assert.equal(starts.at(-1).replaceAccountId, "work-added-again");
-  work.status = "connected";
-  await events.get("login-5")("connected", { account: work });
-  await row("Work").getByText("Connected", { exact: true }).waitFor();
-
-  // A connected subscription can be renewed without disconnecting its default.
-  await row("Work").getByRole("button", { name: "Reconnect", exact: true }).click();
+  assert.equal(starts.at(-1).label, undefined);
+  await events.get("login-5")("error", { message: "Use the original ChatGPT account." });
+  await dialog.getByRole("alert").filter({ hasText: "original ChatGPT" }).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: /Connect ChatGPT/ }).count(), 0);
+  await dialog.getByRole("button", { name: "Try again", exact: true }).click();
   await waitForEvent("login-6");
   assert.equal(starts.at(-1).replaceAccountId, "work-added-again");
+  work.status = "connected";
   await events.get("login-6")("connected", { account: work });
-  await row("Work").getByRole("button", { name: "Reconnect", exact: true }).waitFor();
+  await dialog.waitFor({ state: "hidden" });
+  await row("Work").getByText("Connected", { exact: true }).waitFor();
+
+  // A connected subscription can be renewed via the row menu without disconnecting its default,
+  // and closing returns focus to the row's options trigger.
+  await openRowMenu(row("Work"), "Work", "Reconnect");
+  await waitForEvent("login-7");
+  assert.equal(starts.at(-1).replaceAccountId, "work-added-again");
+  await events.get("login-7")("connected", { account: work });
+  await dialog.waitFor({ state: "hidden" });
+  await expectFocused(
+    row("Work").getByRole("button", { name: "Work options", exact: true }),
+    "Work options button"
+  );
   assert.equal(defaultAccountIds.codex, "work-added-again");
 
-  await page.getByRole("button", { name: "Connect ChatGPT" }).click();
-  await waitForEvent("login-7");
+  await codex.getByRole("button", { name: "Add account", exact: true }).click();
+  await dialog.getByRole("button", { name: "Connect ChatGPT" }).click();
+  await waitForEvent("login-8");
   await page.evaluate(() => globalThis.switchDeusAccount("user-b"));
-  await page.getByRole("button", { name: "Connect ChatGPT", exact: true }).waitFor();
+  await dialog.waitFor({ state: "hidden" });
   assert.equal(await row("Personal").count(), 0);
   assert.equal(await row("Work").count(), 0);
   assert.equal(await row("API work").count(), 0);
   assert.equal(await claudeRow.count(), 0);
   assert.equal(await page.getByText("ABCD-1234", { exact: true }).count(), 0);
-  await events.get("login-7")("connected", { account: work });
+  await events.get("login-8")("connected", { account: work });
   assert.equal(await row("Work").count(), 0);
   assert.deepEqual(errors, []);
   assert.deepEqual(refWarnings, []);
   console.log(
     "Provider accounts browser journey passed: Claude/Codex keys, multiple Claude subscriptions, token/key replacement, mixed defaults, device cancel/add/reconnect/retry, identity change, no secret cache."
   );
+} catch (error) {
+  // What the page showed and asked for, for a failure another machine cannot repeat.
+  const text = await page
+    ?.locator("body")
+    .innerText({ timeout: 2_000 })
+    .catch(() => "(unavailable)");
+  console.error(`Page at failure:\n${text}\nLast requests:\n${requests.slice(-12).join("\n")}`);
+  throw error;
 } finally {
   await browser?.close();
   await server.close();

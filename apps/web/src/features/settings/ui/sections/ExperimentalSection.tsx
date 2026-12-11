@@ -1,4 +1,9 @@
 import {
+  EXPERIMENTAL_FEATURES,
+  EXPERIMENTAL_FEATURE_KEYS,
+  isExperimentalFeatureEnabled,
+} from "@shared/experimental";
+import {
   Field,
   FieldContent,
   FieldDescription,
@@ -6,19 +11,9 @@ import {
   FieldLabel,
 } from "@/components/ui/field";
 import { Switch } from "@/components/ui/switch";
-import { Separator } from "@/components/ui/separator";
-import { useSimulatorCapabilities } from "@/features/simulator";
 import type { SettingsSectionProps } from "./types";
 
 export function ExperimentalSection({ settings, saveSetting }: SettingsSectionProps) {
-  const simulatorCapabilities = useSimulatorCapabilities();
-  const simulatorUnavailableReason =
-    simulatorCapabilities.data.available === false
-      ? simulatorCapabilities.data.unavailableReason
-      : null;
-  const simulatorSwitchDisabled =
-    settings.experimental_simulator !== true && simulatorCapabilities.data.available === false;
-
   return (
     <FieldGroup className="gap-5">
       <div>
@@ -28,60 +23,24 @@ export function ExperimentalSection({ settings, saveSetting }: SettingsSectionPr
         </p>
       </div>
 
-      {/* iOS Simulator */}
-      <Field orientation="horizontal">
-        <FieldContent>
-          <FieldLabel htmlFor="experimental-simulator" className="text-sm">
-            iOS Simulator
-          </FieldLabel>
-          <FieldDescription>
-            {simulatorUnavailableReason ??
-              "Let the AI agent interact with and test on iOS simulators."}
-          </FieldDescription>
-        </FieldContent>
-        <Switch
-          id="experimental-simulator"
-          checked={settings.experimental_simulator === true}
-          disabled={simulatorSwitchDisabled}
-          onCheckedChange={(checked) => saveSetting("experimental_simulator", checked)}
-        />
-      </Field>
-
-      <Separator />
-
-      {/* Browser */}
-      <Field orientation="horizontal">
-        <FieldContent>
-          <FieldLabel htmlFor="experimental-browser" className="text-sm">
-            Browser
-          </FieldLabel>
-          <FieldDescription>
-            Let the AI agent use a browser to test and develop websites.
-          </FieldDescription>
-        </FieldContent>
-        <Switch
-          id="experimental-browser"
-          checked={settings.experimental_browser === true}
-          onCheckedChange={(checked) => saveSetting("experimental_browser", checked)}
-        />
-      </Field>
-
-      <Separator />
-
-      {/* Apps */}
-      <Field orientation="horizontal">
-        <FieldContent>
-          <FieldLabel htmlFor="experimental-apps" className="text-sm">
-            Apps
-          </FieldLabel>
-          <FieldDescription>Launch and manage agentic apps inside the workspace.</FieldDescription>
-        </FieldContent>
-        <Switch
-          id="experimental-apps"
-          checked={settings.experimental_apps === true}
-          onCheckedChange={(checked) => saveSetting("experimental_apps", checked)}
-        />
-      </Field>
+      {EXPERIMENTAL_FEATURE_KEYS.map((key) => {
+        const feature = EXPERIMENTAL_FEATURES[key];
+        return (
+          <Field key={key} orientation="horizontal">
+            <FieldContent>
+              <FieldLabel htmlFor={feature.id} className="text-sm">
+                {feature.label}
+              </FieldLabel>
+              <FieldDescription>{feature.description}</FieldDescription>
+            </FieldContent>
+            <Switch
+              id={feature.id}
+              checked={isExperimentalFeatureEnabled(settings, key)}
+              onCheckedChange={(checked) => saveSetting(key, checked)}
+            />
+          </Field>
+        );
+      })}
     </FieldGroup>
   );
 }

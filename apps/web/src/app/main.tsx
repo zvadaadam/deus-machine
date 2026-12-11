@@ -1,15 +1,14 @@
 import * as Sentry from "@sentry/react";
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { PostHogProvider } from "posthog-js/react";
+import { beforeBreadcrumb } from "@shared/lib/sentry-breadcrumb";
+import { startAnalytics } from "@/platform/analytics";
 import App from "./App";
 import "../global.css";
 import { reportError } from "@/shared/utils/errorReporting";
-import {
-  captureCloudSessionFromFragment,
-  ensureWebCloudSession,
-} from "@/features/session/cloud/webCloudDirectConfig";
+import { captureCloudSessionFromFragment } from "@/features/session/cloud/webCloudDirectConfig";
 import { installCloudDataAdapter } from "@/features/session/cloud/cloudDataAdapter";
+import { isUnclaimedFileDrag } from "@/features/session/lib/imageAttachments";
 
 // Initialize Sentry before anything else.
 // DSN is a public, write-only ingest token — safe to hardcode.
@@ -18,11 +17,12 @@ Sentry.init({
   environment: import.meta.env.DEV ? "development" : "production",
   release: `deus@${__APP_VERSION__}`,
   sendDefaultPii: true,
+  beforeBreadcrumb,
   enabled: !import.meta.env.DEV,
 });
 
 // Ensure Electron class is applied (backup check - preload may not have run yet)
-if ((window as any).electronAPI) {
+if (window.electronAPI) {
   document.documentElement.classList.add("electron");
 }
 
@@ -32,19 +32,25 @@ if ((window as any).electronAPI) {
 // (electron/web-dev/relay never carry one).
 captureCloudSessionFromFragment();
 
-// Fully Mac-closed web: serve workspace/session reads from agnt (no Mac backend
-// to answer q:request). A no-op on every backed build.
+// Hosted web: register the cloud data adapter for `"web-direct"` whenever this
+// build serves Deus Cloud at `/`, so switching between Cloud and a Mac works in-memory.
 installCloudDataAdapter();
-
-// Fully Mac-closed web: with no deus_cloud_session in hand, go sign in (loop
-// guarded). A no-op on every backed build and once signed in.
-ensureWebCloudSession();
 
 // Window focus/blur tracking — toggles .window-inactive for vibrancy dimming
 window.addEventListener("focus", () =>
   document.documentElement.classList.remove("window-inactive")
 );
 window.addEventListener("blur", () => document.documentElement.classList.add("window-inactive"));
+
+// Outside a drop target the browser would open the file over the current page.
+function preventFileNavigation(event: DragEvent) {
+  if (!isUnclaimedFileDrag(event)) return;
+  if (event.target instanceof HTMLInputElement && event.target.type === "file") return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "none";
+}
+window.addEventListener("dragover", preventFileNavigation);
+window.addEventListener("drop", preventFileNavigation);
 
 const w = window as Window & { __deusErrorHandlers__?: boolean };
 if (!w.__deusErrorHandlers__) {
@@ -66,24 +72,10 @@ if (!w.__deusErrorHandlers__) {
   });
 }
 
-const posthogOptions = {
-  api_host: "https://us.i.posthog.com",
-  defaults: "2026-01-30",
-  opt_out_capturing_by_default: false,
-  autocapture: false,
-  capture_pageview: false,
-  capture_pageleave: false,
-  disable_session_recording: true,
-  persistence: "localStorage" as const,
-} as const;
+startAnalytics();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <PostHogProvider
-      apiKey="phc_2z6yzR1XS76u7iEjcYvdZonNLJfCECJYqWlRoYqXmM0"
-      options={posthogOptions}
-    >
-      <App />
-    </PostHogProvider>
+    <App />
   </React.StrictMode>
 );

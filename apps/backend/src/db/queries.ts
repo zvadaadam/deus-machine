@@ -5,7 +5,16 @@
  * Route handlers call these functions instead of inline SQL.
  */
 import type Database from "better-sqlite3";
-import { decodePart } from "@zvada/agent-server/protocol";
+import { uuidv7 } from "@shared/lib/uuid";
+import { DEFAULT_AGENT_HARNESS } from "@shared/harnesses";
+import { toTitle } from "@shared/title";
+import type { ArchivedWorkspace, WorkspaceChat } from "@shared/types/workspace";
+import {
+  ReportedOriginSchema,
+  decodePart,
+  type Origin,
+  type ReportedOrigin,
+} from "@zvada/agent-server/protocol";
 import type { Part, UnknownPart } from "@shared/protocol-types";
 import type {
   RepositoryRow,
@@ -18,10 +27,47 @@ import type {
   MessageRowWithParts,
   PartRow,
   CompactionRow,
-  StatsRow,
 } from "./types";
 
 // ─── Workspace Queries ───────────────────────────────────────
+
+/** The list's CASE skips the chat lookup when any of the first three checks fails. */
+export const START_RECOVERABLE = (table: "w" | "workspaces") =>
+  `${table}.state = 'error' AND ${table}.current_session_id IS NULL AND ${table}.provider_workspace_id IS NULL
+   AND NOT EXISTS (SELECT 1 FROM sessions WHERE workspace_id = ${table}.id)`;
+
+const START_RECOVERABLE_COLUMN = `CASE WHEN ${START_RECOVERABLE("w")} THEN 1 ELSE 0 END AS start_recoverable`;
+
+type WorkspaceResult = Omit<WorkspaceWithDetailsRow, "start_recoverable"> & {
+  start_recoverable: 0 | 1;
+};
+
+function readWorkspaceRow(row: WorkspaceResult): WorkspaceWithDetailsRow {
+  return { ...row, start_recoverable: Boolean(row.start_recoverable) };
+}
+
+/**
+ * The workspaces with their visible chats. A bot's chat is `asked` while its newest turn's message
+ * came from another chat, or, before it has one, while an ask waits for it.
+ */
+function withWorkspaceChats(db: Database.Database, rows: WorkspaceResult[]) {
+  if (!rows.length) return [];
+  const byWorkspace = new Map<string, WorkspaceChat[]>(rows.map(({ id }) => [id, []]));
+  const chats = db
+    .prepare<[string], Omit<WorkspaceChat, "asked"> & { workspace_id: string; asked: 0 | 1 }>(
+      `SELECT workspace_id, id, status, error_category, last_user_message_at,
+       CASE WHEN bot_id IS NULL THEN 0 ELSE COALESCE(
+         (SELECT json_extract(m.origin, '$.kind') IS 'session' FROM messages m
+          WHERE m.session_id = s.id AND m.role = 'user' AND m.steer_id IS NULL ORDER BY m.seq DESC LIMIT 1),
+         EXISTS (SELECT 1 FROM bot_asks a WHERE a.bot_session_id = s.id AND a.answers_turn_id IS NULL)
+       ) END AS asked
+     FROM sessions s WHERE is_hidden = 0 AND workspace_id IN (SELECT value FROM json_each(?)) ORDER BY id`
+    )
+    .all(JSON.stringify([...byWorkspace.keys()]));
+  for (const { workspace_id, asked, ...chat } of chats)
+    byWorkspace.get(workspace_id)!.push(asked ? { ...chat, asked: true } : chat);
+  return rows.map((row) => ({ ...readWorkspaceRow(row), chats: byWorkspace.get(row.id)! }));
+}
 
 /**
  * Canonical workspace + repo + session column list and JOIN.
@@ -30,40 +76,30 @@ import type {
  */
 const WORKSPACE_ROW_COLUMNS = `
     w.id, w.repository_id, w.slug, w.title, w.git_branch,
-    w.git_target_branch, w.kind, w.provider_workspace_id,
+    w.git_target_branch, w.role, w.kind, w.provider_workspace_id, w.organization_id,
     w.state, w.status, w.current_session_id,
+    ${START_RECOVERABLE_COLUMN},
     w.pr_url, w.pr_number,
     w.pr_state, w.pr_is_draft, w.pr_review_status, w.pr_has_conflicts, w.pr_ci_status, w.pr_checked_at,
-    w.setup_status, w.error_message, w.init_stage,
+    w.setup_status, w.error_message, w.error_detail, w.init_stage, w.init_fetch_issue,
     w.updated_at,
     r.name as repo_name, r.root_path, r.git_default_branch, r.git_origin_url,
     s.status as session_status,
-    s.error_category as session_error_category,
-    s.error_message as session_error_message,
-    s.last_user_message_at as latest_message_sent_at`;
+    s.last_user_message_at as latest_message_sent_at,
+    w.first_session_id,
+    fs.status as first_session_status,
+    fs.last_user_message_at as first_session_last_message_at`;
 
 const WORKSPACE_JOINS = `
   FROM workspaces w
   LEFT JOIN repositories r ON w.repository_id = r.id
   LEFT JOIN sessions s ON w.current_session_id = s.id
+  LEFT JOIN sessions fs ON w.first_session_id = fs.id
 `;
 
-const WORKSPACE_DETAILS_SELECT = `
-  SELECT ${WORKSPACE_ROW_COLUMNS}
-  ${WORKSPACE_JOINS}
-`;
-
-export function getAllWorkspaces(db: Database.Database): WorkspaceWithDetailsRow[] {
-  return db
-    .prepare(
-      `
-    ${WORKSPACE_DETAILS_SELECT}
-    ORDER BY w.updated_at DESC
-    LIMIT 100
-  `
-    )
-    .all() as WorkspaceWithDetailsRow[];
-}
+const GROUPED_WORKSPACE_SELECT = `
+  SELECT ${WORKSPACE_ROW_COLUMNS}, r.sort_order AS repo_sort_order
+  ${WORKSPACE_JOINS}`;
 
 export function getWorkspacesByRepo(
   db: Database.Database,
@@ -77,112 +113,158 @@ export function getWorkspacesByRepo(
     stateFilter = `WHERE w.state IN (${states.map(() => "?").join(",")})`;
     stateParams = states;
   }
-  return db
+  const sql = `${GROUPED_WORKSPACE_SELECT} ${stateFilter} ORDER BY r.sort_order, r.name, w.updated_at DESC`;
+  return withWorkspaceChats(db, db.prepare<string[], WorkspaceResult>(sql).all(...stateParams));
+}
+
+export function getArchivedWorkspaces(
+  db: Database.Database,
+  repositoryId: string
+): ArchivedWorkspace[] {
+  const rows = db
     .prepare(
-      `
-    SELECT ${WORKSPACE_ROW_COLUMNS},
-      r.sort_order as repo_sort_order
-    ${WORKSPACE_JOINS}
-    ${stateFilter}
-    ORDER BY r.sort_order, r.name, w.updated_at DESC
-  `
+      `SELECT id, slug, title, git_branch, kind, organization_id,
+              COALESCE(archived_at, updated_at) AS archived_at, archived_by
+       FROM workspaces WHERE repository_id = ? AND state = 'archived'
+       ORDER BY archived_at DESC, id DESC`
     )
-    .all(...stateParams) as WorkspaceWithDetailsRow[];
+    .all(repositoryId) as (Omit<ArchivedWorkspace, "archived_by"> & {
+    archived_by: string | null;
+  })[];
+  return rows.map((row) => ({ ...row, archived_by: readOrigin(row.archived_by) }));
 }
 
 export function getWorkspaceById(
   db: Database.Database,
   id: string
 ): WorkspaceWithDetailsRow | undefined {
-  return db
-    .prepare(
-      `
-    ${WORKSPACE_DETAILS_SELECT}
-    WHERE w.id = ?
-  `
+  const row = db
+    .prepare<[string], WorkspaceResult>(
+      `SELECT ${WORKSPACE_ROW_COLUMNS}
+       ${WORKSPACE_JOINS}
+       WHERE w.id = ?`
     )
-    .get(id) as WorkspaceWithDetailsRow | undefined;
+    .get(id);
+  return row && withWorkspaceChats(db, [row])[0];
 }
 
-/** Used by withWorkspace middleware — lighter query without session JOIN. */
+/** Load the workspace and its repository without joining the current chat. */
 export function getWorkspaceForMiddleware(
   db: Database.Database,
   id: string
 ): WorkspaceWithDetailsRow | undefined {
-  return db
-    .prepare(
+  const row = db
+    .prepare<[string], WorkspaceResult>(
       `
-    SELECT w.*, r.root_path, r.git_default_branch, r.name as repo_name
+    SELECT w.*, ${START_RECOVERABLE_COLUMN},
+      r.root_path, r.git_default_branch, r.git_origin_url, r.name as repo_name
     FROM workspaces w
     LEFT JOIN repositories r ON w.repository_id = r.id
     WHERE w.id = ?
   `
     )
-    .get(id) as WorkspaceWithDetailsRow | undefined;
+    .get(id);
+  return row && readWorkspaceRow(row);
 }
 
 export function getWorkspaceRaw(db: Database.Database, id: string): WorkspaceRow | undefined {
   return db.prepare("SELECT * FROM workspaces WHERE id = ?").get(id) as WorkspaceRow | undefined;
 }
 
-/**
- * Look up workspaces by their current session IDs.
- * Used by the query engine for delta pushes — when a session status changes,
- * we only need the affected workspace(s) instead of re-querying everything.
- */
-export function getWorkspacesBySessionIds(
-  db: Database.Database,
-  sessionIds: string[]
-): WorkspaceWithDetailsRow[] {
-  if (sessionIds.length === 0) return [];
-  const placeholders = sessionIds.map(() => "?").join(",");
-  return db
-    .prepare(
-      `
-    SELECT
-      w.id, w.repository_id, w.slug, w.title, w.git_branch,
-      w.git_target_branch, w.kind, w.provider_workspace_id,
-      w.state, w.status, w.current_session_id,
-      w.pr_url, w.pr_number,
-      w.pr_state, w.pr_is_draft, w.pr_review_status, w.pr_has_conflicts, w.pr_ci_status, w.pr_checked_at,
-      w.setup_status, w.error_message, w.init_stage,
-      w.updated_at,
-      r.name as repo_name, r.sort_order as repo_sort_order, r.root_path,
-      r.git_default_branch, r.git_origin_url,
-      s.status as session_status,
-      s.error_category as session_error_category,
-      s.error_message as session_error_message,
-      s.last_user_message_at as latest_message_sent_at
-    FROM workspaces w
-    LEFT JOIN repositories r ON w.repository_id = r.id
-    LEFT JOIN sessions s ON w.current_session_id = s.id
-    WHERE w.current_session_id IN (${placeholders})
-  `
+/** The workspaces that own the changed chats, including a chat that was just put away. */
+export function getWorkspacesBySessionIds(db: Database.Database, sessionIds: string[]) {
+  const rows = db
+    .prepare<[string], WorkspaceResult>(
+      `${GROUPED_WORKSPACE_SELECT} WHERE w.id IN (
+       SELECT workspace_id FROM sessions WHERE id IN (SELECT value FROM json_each(?))
+     )`
     )
-    .all(...sessionIds) as WorkspaceWithDetailsRow[];
-}
-
-/**
- * Non-archived workspaces for query engine and relay clients.
- * Used by: query-engine snapshots, relay initial state, relay data requests.
- */
-export function getDashboardWorkspaces(db: Database.Database): WorkspaceWithDetailsRow[] {
-  return db
-    .prepare(
-      `
-    ${WORKSPACE_DETAILS_SELECT}
-    WHERE w.state != 'archived'
-    ORDER BY r.sort_order ASC, r.name ASC, w.updated_at DESC
-  `
-    )
-    .all() as WorkspaceWithDetailsRow[];
+    .all(JSON.stringify(sessionIds));
+  return withWorkspaceChats(db, rows);
 }
 
 // ─── Session Queries ─────────────────────────────────────────
 
-/** Coerce SQLite INTEGER booleans (0/1) to JS booleans so HTTP and IPC return the same shape. */
+export function selectChat(db: Database.Database, workspaceId: string, sessionId: string): boolean {
+  return (
+    db
+      .prepare(
+        "UPDATE workspaces SET current_session_id = ? WHERE id = ? AND current_session_id IS NOT ?"
+      )
+      .run(sessionId, workspaceId, sessionId).changes > 0
+  );
+}
+
+/** Insert the chat and, when requested, select it in the caller's transaction. */
+export function createChat(
+  db: Database.Database,
+  workspaceId: string,
+  options: {
+    id?: string | null;
+    harness?: string;
+    providerSessionId?: string;
+    startedBy?: string | null;
+    select?: boolean;
+  }
+): string {
+  const { harness = DEFAULT_AGENT_HARNESS, providerSessionId = null, startedBy = null } = options;
+  const id = options.id ?? uuidv7();
+  db.prepare(
+    `INSERT INTO sessions (id, workspace_id, agent_harness, provider_session_id, started_by)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(id, workspaceId, harness, providerSessionId, startedBy);
+  if (options.select) selectChat(db, workspaceId, id);
+  return id;
+}
+
+/** Put a chat away; its workspace's current chat becomes its newest visible one by number, a bot's last. */
+export function hideChat(db: Database.Database, sessionId: string) {
+  db.prepare("UPDATE sessions SET is_hidden = 1 WHERE id = ?").run(sessionId);
+  db.prepare(
+    `UPDATE workspaces SET current_session_id = (
+       SELECT id FROM sessions WHERE workspace_id = workspaces.id AND is_hidden = 0
+       ORDER BY bot_id IS NOT NULL, chat DESC, id DESC LIMIT 1)
+     WHERE current_session_id = ?`
+  ).run(sessionId);
+}
+
+export function rename(
+  db: Database.Database,
+  table: "sessions" | "workspaces",
+  id: string,
+  title: string
+) {
+  const update =
+    table === "sessions"
+      ? db.prepare("UPDATE sessions SET title = ? WHERE id = ?")
+      : db.prepare("UPDATE workspaces SET title = ? WHERE id = ?");
+  update.run(title, id);
+}
+
+/** A start title belongs to the workspace only for its first chat. A bot's chat names nothing. */
+export function setInitialTitles(
+  db: Database.Database,
+  sessionId: string,
+  text: string,
+  source: "start" | "summary"
+) {
+  const title = toTitle(text);
+  if (!title) return;
+  db.transaction(() => {
+    db.prepare(
+      "UPDATE sessions SET title = ? WHERE id = ? AND title IS NULL AND bot_id IS NULL"
+    ).run(title, sessionId);
+    db.prepare(
+      `UPDATE workspaces SET title = @title
+       WHERE id = (SELECT workspace_id FROM sessions WHERE id = @sessionId AND bot_id IS NULL)
+       AND title IS NULL AND (@source = 'summary' OR first_session_id = @sessionId)`
+    ).run({ title, sessionId, source });
+  })();
+}
+
+/** Read SQLite flags as booleans. A chat whose agent hasn't asked about messages reads false. */
 function coerceSessionBooleans<T extends SessionRow>(row: T): T {
-  return { ...row, is_hidden: Boolean(row.is_hidden) };
+  return { ...row, is_hidden: Boolean(row.is_hidden), agent_messages: Boolean(row.agent_messages) };
 }
 
 /**
@@ -199,19 +281,6 @@ const SESSION_DETAILS_SELECT = `
   LEFT JOIN workspaces current_ws ON s.id = current_ws.current_session_id
   LEFT JOIN workspaces owner_ws ON owner_ws.id = s.workspace_id
 `;
-
-export function getAllSessions(db: Database.Database): SessionWithDetailsRow[] {
-  const rows = db
-    .prepare(
-      `
-    ${SESSION_DETAILS_SELECT}
-    ORDER BY s.updated_at DESC
-    LIMIT 50
-  `
-    )
-    .all() as SessionWithDetailsRow[];
-  return rows.map(coerceSessionBooleans);
-}
 
 export function getSessionById(
   db: Database.Database,
@@ -233,10 +302,10 @@ export function getSessionRaw(db: Database.Database, id: string): SessionRow | u
   return row ? coerceSessionBooleans(row) : undefined;
 }
 
-/** All sessions for a workspace, ordered by creation time (UUID7 is chronological). */
+/** A workspace's chats, archived ones (`is_hidden`) left out, ordered by creation (UUID7 is chronological). */
 export function getSessionsByWorkspaceId(db: Database.Database, workspaceId: string): SessionRow[] {
   const rows = db
-    .prepare("SELECT * FROM sessions WHERE workspace_id = ? ORDER BY id ASC")
+    .prepare("SELECT * FROM sessions WHERE workspace_id = ? AND is_hidden = 0 ORDER BY id ASC")
     .all(workspaceId) as SessionRow[];
   return rows.map(coerceSessionBooleans);
 }
@@ -269,7 +338,7 @@ export function getMessages(
       .all(sessionId, opts.before, opts.limit) as MessageRow[];
   }
 
-  if (opts.after) {
+  if (opts.after !== undefined) {
     // Load newer: fetch N messages after seq, already in ascending order
     return db
       .prepare(
@@ -302,31 +371,6 @@ export function hasOlderMessages(db: Database.Database, sessionId: string, seq: 
   return !!db
     .prepare("SELECT 1 FROM messages WHERE session_id = ? AND seq < ? LIMIT 1")
     .get(sessionId, seq);
-}
-
-export function hasNewerMessages(db: Database.Database, sessionId: string, seq: number): boolean {
-  return !!db
-    .prepare("SELECT 1 FROM messages WHERE session_id = ? AND seq > ? LIMIT 1")
-    .get(sessionId, seq);
-}
-
-/** Get the highest seq for a session (cursor initialization for real-time streaming). */
-export function getMaxMessageSeq(db: Database.Database, sessionId: string): number {
-  const row = db
-    .prepare("SELECT COALESCE(MAX(seq), 0) as max_seq FROM messages WHERE session_id = ?")
-    .get(sessionId) as { max_seq: number } | undefined;
-  return row?.max_seq ?? 0;
-}
-
-/** Fetch all messages after a given seq (delta push for real-time streaming). */
-export function getMessagesDelta(
-  db: Database.Database,
-  sessionId: string,
-  afterSeq: number
-): MessageRow[] {
-  return db
-    .prepare("SELECT * FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq ASC")
-    .all(sessionId, afterSeq) as MessageRow[];
 }
 
 // ─── Parts Queries ──────────────────────────────────────────
@@ -385,6 +429,27 @@ function decodeStoredPart(row: PartRow): Part | UnknownPart | undefined {
  * knowledge, stored as `parts.seq`) — the array order IS the order, and the
  * query above already sorts by it.
  */
+/** A stored origin, read back; one that does not parse is none (the person). */
+function readOrigin(stored: string | null): ReportedOrigin | null {
+  if (!stored) return null;
+  try {
+    const parsed = ReportedOriginSchema.safeParse(JSON.parse(stored));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function sameOrigin(a: Origin | undefined, b: Origin) {
+  if (a?.kind === "session") return b.kind === "session" && a.sessionId === b.sessionId;
+  if (a?.kind === "assistant") return b.kind === "assistant" && a.id === b.id;
+  return b.kind === "person";
+}
+
+export function encodeOrigin(origin?: Origin | null): string | null {
+  return origin && origin.kind !== "person" ? JSON.stringify(origin) : null;
+}
+
 export function attachParts(db: Database.Database, messages: MessageRow[]): MessageRowWithParts[] {
   if (messages.length === 0) return [];
 
@@ -406,6 +471,7 @@ export function attachParts(db: Database.Database, messages: MessageRow[]): Mess
 
   return messages.map((msg) => ({
     ...msg,
+    origin: readOrigin(msg.origin),
     parts: partsByMessageId.get(msg.id) ?? [],
   }));
 }
@@ -424,12 +490,18 @@ export function getCompactions(db: Database.Database, sessionId: string): Compac
 
 // ─── Repository Queries ─────────────────────────────────────
 
+export function getRepositoryRows(db: Database.Database): RepositoryRow[] {
+  return db
+    .prepare<[], RepositoryRow>("SELECT * FROM repositories ORDER BY sort_order, name")
+    .all();
+}
+
 export function getAllRepositories(db: Database.Database): RepositoryWithCountsRow[] {
   return db
     .prepare(
       `
     SELECT r.*,
-           COUNT(CASE WHEN w.state = 'ready' THEN 1 END) as ready_count,
+           COUNT(CASE WHEN w.kind = 'cloud' THEN 1 END) as cloud_count,
            COUNT(CASE WHEN w.state = 'archived' THEN 1 END) as archived_count,
            COUNT(w.id) as total_count
     FROM repositories r
@@ -439,17 +511,6 @@ export function getAllRepositories(db: Database.Database): RepositoryWithCountsR
   `
     )
     .all() as RepositoryWithCountsRow[];
-}
-
-/** Lightweight repo list for backfilling empty groups in by-repo queries. */
-export function getAllRepositorySummaries(
-  db: Database.Database
-): { id: string; name: string; sort_order: number; git_origin_url: string | null }[] {
-  return db
-    .prepare(
-      "SELECT id, name, sort_order, git_origin_url FROM repositories ORDER BY sort_order, name"
-    )
-    .all() as { id: string; name: string; sort_order: number; git_origin_url: string | null }[];
 }
 
 export function getRepositoryById(db: Database.Database, id: string): RepositoryRow | undefined {
@@ -470,53 +531,4 @@ export function getMaxRepositorySortOrder(db: Database.Database): number {
     max: number | null;
   };
   return row?.max ?? 0;
-}
-
-// ─── Stats Queries ───────────────────────────────────────────
-
-let cachedStats: StatsRow | null = null;
-let cachedAt = 0;
-const STATS_TTL_MS = 5_000;
-
-export function getStats(db: Database.Database): StatsRow {
-  const now = Date.now();
-  if (cachedStats && now - cachedAt < STATS_TTL_MS) return cachedStats;
-  // Consolidated: 3 table scans (workspaces, sessions, scalar subqueries)
-  // instead of 11 separate COUNT(*) subqueries.
-  cachedStats = db
-    .prepare(
-      `
-    SELECT
-      w.workspaces, w.workspaces_ready, w.workspaces_archived,
-      w.workspaces_backlog, w.workspaces_in_progress, w.workspaces_in_review,
-      (SELECT COUNT(*) FROM repositories) as repositories,
-      s.sessions, s.sessions_idle, s.sessions_working,
-      (SELECT COUNT(*) FROM messages) as messages
-    FROM (
-      SELECT
-        COUNT(*) as workspaces,
-        COUNT(CASE WHEN state = 'ready' THEN 1 END) as workspaces_ready,
-        COUNT(CASE WHEN state = 'archived' THEN 1 END) as workspaces_archived,
-        COUNT(CASE WHEN status = 'backlog' AND state != 'archived' THEN 1 END) as workspaces_backlog,
-        COUNT(CASE WHEN status = 'in-progress' AND state != 'archived' THEN 1 END) as workspaces_in_progress,
-        COUNT(CASE WHEN status = 'in-review' AND state != 'archived' THEN 1 END) as workspaces_in_review
-      FROM workspaces
-    ) w, (
-      SELECT
-        COUNT(*) as sessions,
-        COUNT(CASE WHEN status = 'idle' THEN 1 END) as sessions_idle,
-        COUNT(CASE WHEN status = 'working' THEN 1 END) as sessions_working
-      FROM sessions
-    ) s
-  `
-    )
-    .get() as StatsRow;
-  cachedAt = now;
-  return cachedStats;
-}
-
-/** Reset the in-memory stats cache (for testing). */
-export function resetStatsCache(): void {
-  cachedStats = null;
-  cachedAt = 0;
 }

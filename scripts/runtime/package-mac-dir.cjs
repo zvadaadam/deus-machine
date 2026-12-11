@@ -58,6 +58,15 @@ function fileOutput(filePath) {
   }).trim();
 }
 
+// Electron 42 and later download their binary only when asked, not at install:
+// fetch it as `bun run dev` does (at once when it is already there).
+function installElectronDist() {
+  execFileSync("bun", ["run", "electron:install"], {
+    cwd: PROJECT_ROOT,
+    stdio: "inherit",
+  });
+}
+
 function assertElectronDistArch(arch) {
   if (!fs.existsSync(ELECTRON_EXECUTABLE)) {
     throw new Error(`Missing installed Electron runtime: ${ELECTRON_EXECUTABLE}`);
@@ -128,18 +137,13 @@ function installIconResolver() {
   };
 }
 
-function prepareDeviceUsePayloads() {
-  execFileSync("bun", ["run", "prepare:device-use", "--force"], {
-    cwd: PROJECT_ROOT,
-    stdio: "inherit",
-  });
-}
-
 async function main() {
   assertHostPlatform();
+  // A local or PR dir build is ad hoc: never sign with a keychain's Developer ID.
+  process.env.CSC_IDENTITY_AUTO_DISCOVERY ??= "false";
   const options = parseArgs(process.argv.slice(2));
+  installElectronDist();
   assertElectronDistArch(options.arch);
-  prepareDeviceUsePayloads();
   installIconResolver();
 
   const { Arch, Platform, build } = require("electron-builder");

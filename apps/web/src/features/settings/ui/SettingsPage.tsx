@@ -5,10 +5,12 @@ import { Loader2, PanelLeft } from "lucide-react";
 import { getErrorMessage } from "@shared/lib/errors";
 import { SidebarInset, useSidebar } from "@/components/ui/sidebar";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { isTextFieldFocused } from "@/shared/lib/keyboard";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
-import { useTheme } from "@/app/providers";
+import { useTheme } from "@/shared/theme/ThemeProvider";
 import { useUIStore } from "@/shared/stores/uiStore";
-import { useSettings, useUpdateSettings } from "../api/settings.queries";
+import { useEditableSettings, useUpdateSettings } from "../api/settings.queries";
+import type { Settings } from "../types";
 import { resolveSettingsSection } from "../settings-navigation";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import {
@@ -16,6 +18,8 @@ import {
   GeneralSection,
   GitHubSection,
   BrowserSection,
+  DevicesSection,
+  ArtifactsSettingsSection,
   AISection,
   CloudSection,
   EnvironmentSection,
@@ -34,14 +38,16 @@ export function SettingsPage() {
   const { toggleSidebar } = useSidebar();
   const isMobile = useIsMobile();
 
-  const settingsQuery = useSettings();
+  const { settings, isLoading } = useEditableSettings();
   const updateSettingsMutation = useUpdateSettings();
 
-  const settings = settingsQuery.data || {};
   const loading =
-    activeSection === "environment" || activeSection === "slack"
-      ? false // These cloud sections manage their own loading state.
-      : settingsQuery.isLoading;
+    activeSection === "ai" ||
+    activeSection === "environment" ||
+    activeSection === "slack" ||
+    activeSection === "artifacts"
+      ? false // These sections manage their own loading state.
+      : isLoading;
   const saving = updateSettingsMutation.isPending;
 
   // ESC closes settings
@@ -51,16 +57,7 @@ export function SettingsPage() {
       // A dialog, select or menu already took this Escape: Radix prevents the
       // default when it dismisses a layer, and that must not close Settings too.
       if (e.defaultPrevented) return;
-      // Don't close if focus is in an input
-      const ae = document.activeElement as HTMLElement | null;
-      if (
-        ae &&
-        (ae.tagName === "INPUT" ||
-          ae.tagName === "TEXTAREA" ||
-          ae.isContentEditable ||
-          ae.getAttribute("role") === "textbox")
-      )
-        return;
+      if (isTextFieldFocused()) return;
       closeSettings();
     }
 
@@ -68,9 +65,9 @@ export function SettingsPage() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [closeSettings]);
 
-  async function saveSetting(key: string, value: unknown): Promise<boolean> {
+  async function saveSetting(key: keyof Settings, value: unknown): Promise<boolean> {
     try {
-      await updateSettingsMutation.mutateAsync({ [key]: value });
+      await updateSettingsMutation.mutateAsync({ key, value });
       return true;
     } catch (error) {
       console.error("Failed to save setting:", error);
@@ -95,7 +92,11 @@ export function SettingsPage() {
       .with("general", () => <GeneralSection {...sectionProps} theme={theme} setTheme={setTheme} />)
       .with("github", () => <GitHubSection />)
       .with("browser", () => <BrowserSection />)
-      .with("ai", () => <AISection {...sectionProps} cloudOnly={cloudOnly} />)
+      .with("devices", () => <DevicesSection />)
+      .with("artifacts", () => <ArtifactsSettingsSection />)
+      .with("ai", () => (
+        <AISection {...sectionProps} cloudOnly={cloudOnly} loadingDefaults={isLoading} />
+      ))
       .with("cloud", () => <CloudSection />)
       .with("environment", () => <EnvironmentSection />)
       .with("slack", () => <SlackSection />)
@@ -125,7 +126,7 @@ export function SettingsPage() {
         </div>
         {/* min-h-0: without it the flex item refuses to shrink below its
             content, the viewport never overflows, and the page can't scroll. */}
-        <ScrollArea className="min-h-0 flex-1">
+        <ScrollArea className="min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]>div]:w-full [&>[data-slot=scroll-area-viewport]>div]:table-fixed">
           <div className="mx-auto max-w-4xl px-4 py-6 sm:px-8">
             {/* Saving indicator */}
             {saving && (

@@ -18,9 +18,6 @@ electron.vite.config.d.ts
 # TypeScript build info
 *.tsbuildinfo
 
-# Agent-server build artifact (built via `bun run build:agent-server`)
-apps/agent-server/dist/
-
 # CLI build artifacts
 apps/cli/bin/
 apps/cli/dist/
@@ -40,6 +37,11 @@ apps/cli/bundles/
 .env.development.local
 .env.test.local
 .env.production.local
+# Relay ticket key backup (production signing key) and Wrangler local vars
+.env.relay-tickets
+.env.hivenet
+.dev.vars*
+!.dev.vars.example
 
 # IDE
 .vscode/
@@ -58,6 +60,7 @@ yarn-error.log*
 *.db-wal
 deus.db
 database/
+/.deus-dev/
 
 # Logs
 logs/
@@ -73,13 +76,17 @@ tmp/
 temp/
 *.tmp
 
-# Generated device chrome assets
-apps/web/public/device-chrome/
-
 # AI tools — session logs, transcripts, agent memory
 .entire/
-.agents/
-.claude/
+# Deus's own deus-* skills are checked in.
+.agents/*
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/deus-*/
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/deus-*
 .context/
 .megagoal/
 .prompts/
@@ -106,4 +113,3 @@ main.js
 
 # Local iteration tooling (live-agent probes, ad-hoc harness scripts)
 .scratch/
-.device-use/

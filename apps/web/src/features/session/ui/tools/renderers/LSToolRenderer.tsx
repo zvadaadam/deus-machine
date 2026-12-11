@@ -40,13 +40,16 @@ export function LSToolRenderer({ toolUse, toolResult, isLoading }: ToolRendererP
       renderSummary={() => (
         <>
           <ToolSummaryChip>{dirName}</ToolSummaryChip>
-          <span className="text-muted-foreground text-sm font-normal tabular-nums">
-            {" "}
-            • {hasListings ? `${itemCount} item${itemCount !== 1 ? "s" : ""}` : "empty"}
-          </span>
+          {toolResult && !isError && (
+            <span className="text-muted-foreground text-sm font-normal tabular-nums">
+              {" "}
+              • {hasListings ? `${itemCount} item${itemCount !== 1 ? "s" : ""}` : "empty"}
+            </span>
+          )}
         </>
       )}
       renderContent={() => {
+        if (!toolResult) return null;
         if (!hasListings) {
           return (
             <div className="text-muted-foreground px-2 pb-2 text-xs italic">Directory is empty</div>

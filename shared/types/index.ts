@@ -11,8 +11,6 @@ export type {
   RepoGroup,
   DiffStats,
   FileChange,
-  FileEdit,
-  FileChangeGroup,
 } from "./workspace";
 
 // Session types
@@ -29,7 +27,7 @@ export type {
 export type { Automation, AutomationRun } from "./automation";
 
 // Repository types
-export type { Repository, Stats } from "./repository";
+export type { Repository } from "./repository";
 
 // Settings types
 export type { Settings, SettingsSection } from "./settings";
@@ -70,16 +68,11 @@ export type {
   LocalServersSnapshot,
 } from "./local-server";
 
-// Simulator capability types
-export type { SimulatorCapabilities } from "./simulator";
-
 // GitHub types
 export type { PRStatus, GhCliStatus, CheckDetail, PRSummary, BranchSummary } from "./github";
 
 // Query protocol types
 export type {
-  QueryResource,
-  MutationName,
   QClientFrame,
   QServerFrame,
   QRequestFrame,
@@ -90,6 +83,5 @@ export type {
   QSnapshotFrame,
   QDeltaFrame,
   QMutateResultFrame,
-  QInvalidateFrame,
   QErrorFrame,
 } from "./query-protocol";

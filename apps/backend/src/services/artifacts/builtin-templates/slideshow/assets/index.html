@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="deus-embed-aspect" content="16:9" />
+    <title>Design Proposal Deck</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        background: var(--muted);
+        font-size: 14px;
+      }
+      .stage {
+        flex: 1;
+        min-height: 0;
+        display: grid;
+        place-items: center;
+        padding: 20px;
+        container-type: size;
+      }
+      .deck {
+        position: relative;
+        width: min(100cqw, 100cqh * 16 / 9);
+        aspect-ratio: 16 / 9;
+      }
+      .slide {
+        position: absolute;
+        inset: 0;
+        display: none;
+        flex-direction: column;
+        padding: 6.5% 7%;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--background);
+        font-size: clamp(11px, 1.9cqw, 22px);
+      }
+      .slide.is-active {
+        display: flex;
+      }
+      .eyebrow {
+        align-self: flex-start;
+        margin: 0 0 0.9em;
+        padding: 0.2em 0.55em;
+        border-radius: 3px;
+        background: var(--muted);
+        color: var(--muted-foreground);
+        font: 500 0.6em/1.4 var(--font-mono);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+      }
+      .slide h1 {
+        margin: auto 0 0.4em;
+        font-size: 2.5em;
+        line-height: 1.08;
+        font-weight: 650;
+        letter-spacing: -0.025em;
+      }
+      .slide h2 {
+        margin: 0 0 0.8em;
+        font-size: 1.6em;
+        line-height: 1.15;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+      .lede {
+        margin: 0;
+        color: var(--muted-foreground);
+        font-size: 1.05em;
+        max-width: 40em;
+      }
+      .byline {
+        margin: auto 0 0;
+        padding-top: 1.1em;
+        border-top: 1px solid var(--border);
+        color: var(--muted-foreground);
+        font-size: 0.75em;
+      }
+      .points {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        display: grid;
+        gap: 0.7em;
+      }
+      .points li {
+        position: relative;
+        padding-left: 1.2em;
+      }
+      .points li::before {
+        content: "";
+        position: absolute;
+        left: 0.1em;
+        top: 0.62em;
+        width: 0.35em;
+        height: 0.35em;
+        background: var(--primary);
+      }
+      .callout {
+        margin-top: auto;
+        padding: 0.8em 1.1em;
+        border: 1px solid var(--border);
+        border-left: 2px solid var(--primary);
+        border-radius: 4px;
+        background: var(--highlight);
+        color: var(--highlight-foreground);
+        font-size: 0.85em;
+      }
+      nav {
+        flex: none;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0 20px 16px;
+        font: 12px/1 var(--font-mono);
+      }
+      nav > button,
+      nav > span,
+      nav > .dots {
+        height: 30px;
+        border: 1px solid var(--border);
+        background: var(--background);
+      }
+      nav > * + * {
+        margin-left: -1px;
+      }
+      nav > :first-child {
+        border-radius: 4px 0 0 4px;
+      }
+      nav > :last-child {
+        border-radius: 0 4px 4px 0;
+      }
+      nav > button {
+        width: 30px;
+        cursor: pointer;
+      }
+      nav > button:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      nav > span {
+        display: grid;
+        place-items: center;
+        padding: 0 12px;
+        color: var(--muted-foreground);
+      }
+      .dots {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 12px;
+      }
+      .dots button {
+        width: 6px;
+        height: 6px;
+        padding: 0;
+        border: 0;
+        border-radius: 1px;
+        background: var(--border);
+        cursor: pointer;
+      }
+      .dots button[aria-current="true"] {
+        background: var(--foreground);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="stage">
+      <div class="deck" data-auto="deck">
+        <section class="slide">
+          <p class="eyebrow">Design proposal</p>
+          <h1>Interactive Artifacts for Deus Machine</h1>
+          <p class="lede">
+            Process-isolated previews, inline chat embeds, visual annotations, and one-file
+            downloads.
+          </p>
+          <p class="byline">Use ← / → keys or click below to navigate</p>
+        </section>
+        <section class="slide">
+          <p class="eyebrow">Problem</p>
+          <h2>Long prose &amp; static screenshots slow decisions down</h2>
+          <ul class="points">
+            <li>
+              Complex flows, UI prototypes, and comparisons deserve real interactive surfaces.
+            </li>
+            <li>
+              Reviewers need to point straight at elements and sketch feedback back into chat.
+            </li>
+            <li>A page should travel as one file that opens in any browser.</li>
+          </ul>
+          <p class="callout">
+            One self-contained HTML artifact powers inline chat, full-screen review, and the
+            downloaded file.
+          </p>
+        </section>
+        <section class="slide">
+          <p class="eyebrow">Rollout</p>
+          <h2>Shipped cleanly across Desktop, Web, and Mobile</h2>
+          <ul class="points">
+            <li>
+              <b>Publish tool</b>: versioned snapshots with static CSP &amp; contract warnings.
+            </li>
+            <li>
+              <b>Annotations</b>: click elements or sketch strokes straight into the composer.
+            </li>
+            <li><b>Download</b>: one standalone HTML file with the theme baked in.</li>
+          </ul>
+          <p class="byline">End of deck</p>
+        </section>
+      </div>
+    </main>
+    <nav>
+      <button type="button" data-auto="prev" aria-label="Previous slide">‹</button>
+      <div class="dots" data-auto="dots"></div>
+      <span data-auto="count"></span>
+      <button type="button" data-auto="next" aria-label="Next slide">›</button>
+    </nav>
+    <script type="module">
+      const auto = (n) => document.querySelector(`[data-auto="${n}"]`);
+      const slides = [...auto("deck").querySelectorAll(".slide")];
+      const dots = slides.map((_, i) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.setAttribute("aria-label", `Slide ${i + 1}`);
+        b.addEventListener("click", () => show(i));
+        auto("dots").append(b);
+        return b;
+      });
+      let current = 0;
+      function show(i) {
+        current = Math.max(0, Math.min(slides.length - 1, i));
+        slides.forEach((s, j) => s.classList.toggle("is-active", j === current));
+        dots.forEach((d, j) => d.setAttribute("aria-current", String(j === current)));
+        auto("count").textContent = `${current + 1} / ${slides.length}`;
+        auto("prev").disabled = current === 0;
+        auto("next").disabled = current === slides.length - 1;
+      }
+      auto("prev").addEventListener("click", () => show(current - 1));
+      auto("next").addEventListener("click", () => show(current + 1));
+      addEventListener("keydown", (e) => {
+        if (["ArrowRight", "PageDown", " "].includes(e.key)) {
+          e.preventDefault();
+          show(current + 1);
+        }
+        if (["ArrowLeft", "PageUp"].includes(e.key)) {
+          e.preventDefault();
+          show(current - 1);
+        }
+        if (e.key === "Home") show(0);
+        if (e.key === "End") show(slides.length - 1);
+      });
+      show(Number(new URLSearchParams(location.search).get("slide") ?? 1) - 1);
+    </script>
+  </body>
+</html>

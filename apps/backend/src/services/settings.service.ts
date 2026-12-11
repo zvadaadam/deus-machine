@@ -1,23 +1,36 @@
+import { isPublicSetting, type Settings } from "@shared/types/settings";
 import fs from "fs";
 import path from "path";
 import { DB_PATH } from "../lib/database";
 import { PreferencesFile } from "../lib/schemas";
+import { invalidate } from "./query-engine";
 
-// Co-locate with deus.db in the Electron app data directory.
-// Derived from DB_PATH so tests that set DATABASE_PATH get sandboxing for free.
-const PREFS_PATH = path.join(path.dirname(DB_PATH), "preferences.json");
+function preferencesPath(): string {
+  return path.join(path.dirname(DB_PATH), "preferences.json");
+}
 
-function readPreferences(): Record<string, any> {
-  if (!fs.existsSync(PREFS_PATH)) {
+// Read from disk once; every write below clears it. Callers get their own copy.
+let cached: Record<string, unknown> | null = null;
+
+function readPreferences(): Record<string, unknown> {
+  cached ??= loadPreferences();
+  return structuredClone(cached);
+}
+
+function loadPreferences(): Record<string, unknown> {
+  const file = preferencesPath();
+  if (!fs.existsSync(file)) {
     return {};
   }
 
   try {
-    const raw = JSON.parse(fs.readFileSync(PREFS_PATH, "utf8"));
+    const raw: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
     const parsed = PreferencesFile.safeParse(raw);
     if (!parsed.success) {
       console.error("[settings] Invalid preferences.json, returning raw:", parsed.error.issues);
-      return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : {};
+      return typeof raw === "object" && raw !== null && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : {};
     }
     return parsed.data;
   } catch (error) {
@@ -26,35 +39,36 @@ function readPreferences(): Record<string, any> {
   }
 }
 
-function writePreferences(settings: Record<string, any>): void {
-  const dir = path.dirname(PREFS_PATH);
+function writePreferences(settings: Record<string, unknown>): void {
+  const file = preferencesPath();
+  const dir = path.dirname(file);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
 
   // Atomic write: write to temp file, then rename
-  const tmpPath = PREFS_PATH + ".tmp";
+  const tmpPath = file + ".tmp";
   fs.writeFileSync(tmpPath, JSON.stringify(settings, null, 2));
-  fs.renameSync(tmpPath, PREFS_PATH);
+  fs.renameSync(tmpPath, file);
+  cached = null;
 }
 
-export function getAllSettings(): Record<string, any> {
-  return readPreferences();
+export function getAllSettings(): Settings {
+  return Object.fromEntries(
+    Object.entries(readPreferences()).filter(([key]) => isPublicSetting(key))
+  );
 }
 
 /** Get a single setting value by key. Returns the parsed value or null. */
-export function getSetting(key: string): any {
+export function getSetting(key: string): unknown {
   const prefs = readPreferences();
   return key in prefs ? prefs[key] : null;
 }
 
-export function saveSetting(key: string, value: any): void {
+export function saveSetting(key: string, value: unknown): void {
   const current = readPreferences();
-  // Guard against readPreferences returning a non-object (e.g. if Zod fails and raw is an array/string)
-  const obj =
-    typeof current === "object" && current !== null && !Array.isArray(current) ? current : {};
-  obj[key] = value;
-  writePreferences(obj);
+  current[key] = value;
+  writePreferences(current);
+  if (isPublicSetting(key))
+    invalidate(key === "server_name" ? ["settings", "relayStatus"] : ["settings"]);
 }
-
-export { PREFS_PATH };

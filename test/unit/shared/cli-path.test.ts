@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   extendCliPath,
   getBundledCliDirectory,
@@ -9,23 +9,18 @@ import {
   resolveCliExecutable,
 } from "@shared/lib/cli-path";
 
-const originalBundledBinDir = process.env.DEUS_BUNDLED_BIN_DIR;
-const originalResourcesPathEnv = process.env.DEUS_RESOURCES_PATH;
-const originalDeusPackaged = process.env.DEUS_PACKAGED;
-const originalDeusRuntime = process.env.DEUS_RUNTIME;
 const originalCwd = process.cwd();
 const originalPlatform = process.platform;
 const originalArch = process.arch;
 
+beforeEach(() => {
+  vi.stubEnv("DEUS_PACKAGED", undefined);
+  vi.stubEnv("DEUS_RESOURCES_PATH", undefined);
+  vi.stubEnv("DEUS_BUNDLED_BIN_DIR", undefined);
+});
+
 afterEach(() => {
-  if (originalBundledBinDir === undefined) delete process.env.DEUS_BUNDLED_BIN_DIR;
-  else process.env.DEUS_BUNDLED_BIN_DIR = originalBundledBinDir;
-  if (originalResourcesPathEnv === undefined) delete process.env.DEUS_RESOURCES_PATH;
-  else process.env.DEUS_RESOURCES_PATH = originalResourcesPathEnv;
-  if (originalDeusPackaged === undefined) delete process.env.DEUS_PACKAGED;
-  else process.env.DEUS_PACKAGED = originalDeusPackaged;
-  if (originalDeusRuntime === undefined) delete process.env.DEUS_RUNTIME;
-  else process.env.DEUS_RUNTIME = originalDeusRuntime;
+  vi.unstubAllEnvs();
   process.chdir(originalCwd);
   Object.defineProperty(process, "platform", {
     configurable: true,
@@ -53,7 +48,7 @@ describe("cli path helpers", () => {
 
   it("resolves a bundled executable when it exists", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "deus-cli-path-"));
-    const executablePath = path.join(dir, process.platform === "win32" ? "gh.exe" : "gh");
+    const executablePath = path.join(dir, "gh");
     process.env.DEUS_BUNDLED_BIN_DIR = dir;
 
     try {
@@ -77,15 +72,14 @@ describe("cli path helpers", () => {
 
   it("does not resolve a bundled file that is not executable", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "deus-cli-path-mode-"));
-    const filePath = path.join(dir, process.platform === "win32" ? "gh.exe" : "gh");
+    const filePath = path.join(dir, "gh");
     process.env.DEUS_BUNDLED_BIN_DIR = dir;
 
     try {
       writeFileSync(filePath, "");
-      if (process.platform !== "win32") chmodSync(filePath, 0o644);
+      chmodSync(filePath, 0o644);
 
-      const expected = process.platform === "win32" ? filePath : null;
-      expect(resolveBundledCliPath("gh")).toBe(expected);
+      expect(resolveBundledCliPath("gh")).toBeNull();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -93,12 +87,12 @@ describe("cli path helpers", () => {
 
   it("does not resolve a bundled directory as an executable", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "deus-cli-path-dir-"));
-    const toolDir = path.join(dir, process.platform === "win32" ? "gh.exe" : "gh");
+    const toolDir = path.join(dir, "gh");
     process.env.DEUS_BUNDLED_BIN_DIR = dir;
 
     try {
       mkdirSync(toolDir, { recursive: true });
-      if (process.platform !== "win32") chmodSync(toolDir, 0o755);
+      chmodSync(toolDir, 0o755);
 
       expect(resolveBundledCliPath("gh")).toBeNull();
     } finally {
@@ -107,17 +101,22 @@ describe("cli path helpers", () => {
   });
 
   it("does not fall back to PATH in packaged runtime mode", () => {
+    const emptyBin = mkdtempSync(path.join(tmpdir(), "deus-cli-path-missing-"));
     process.env.DEUS_PACKAGED = "1";
-    process.env.DEUS_BUNDLED_BIN_DIR = "/Applications/Deus.app/Contents/Resources/bin";
+    process.env.DEUS_BUNDLED_BIN_DIR = emptyBin;
 
-    expect(resolveBundledCliPath("gh")).toBeNull();
-    expect(resolveCliExecutable("gh")).toBe("/Applications/Deus.app/Contents/Resources/bin/gh");
+    try {
+      expect(resolveBundledCliPath("gh")).toBeNull();
+      expect(resolveCliExecutable("gh")).toBe(path.join(emptyBin, "gh"));
+    } finally {
+      rmSync(emptyBin, { recursive: true, force: true });
+    }
   });
 
   it("uses DEUS_RESOURCES_PATH as the packaged runtime resources root", () => {
     const root = mkdtempSync(path.join(tmpdir(), "deus-cli-resources-"));
     const binDir = path.join(root, "bin");
-    const executablePath = path.join(binDir, process.platform === "win32" ? "gh.exe" : "gh");
+    const executablePath = path.join(binDir, "gh");
     delete process.env.DEUS_BUNDLED_BIN_DIR;
     process.env.DEUS_RESOURCES_PATH = root;
 

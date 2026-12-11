@@ -1,56 +1,102 @@
 import { toast } from "sonner";
-import type { AgentAuthAnswer, AuthLogin, HarnessAuth, LocalHarness } from "@shared/agent-auth";
+import type { AgentAuthAnswer, HarnessAuth } from "@shared/agent-auth";
+import { agentReadiness } from "@shared/agent-readiness";
+import type { AgentHarness } from "@shared/enums";
+import { harnessInfo } from "@shared/harnesses";
+import { api } from "@shared/api";
 import { openExternalPending } from "@/platform/native/window";
-import { sendCommand } from "@/platform/ws";
+import { queryClient } from "@/shared/api/queryClient";
+import { call } from "@/platform/ws";
+import { requestAgentInstall } from "./local-agent-installs";
 
-/** A local agent as the engine has it: its CLI, then its login, read from the CLI. */
-export type LocalAgentState =
-  | { status: "checking" | "failed" }
-  | { status: "installing"; version?: string; percent?: number }
-  | { status: "not-installed"; error?: string }
-  | { status: "signed-out"; auth: HarnessAuth; login?: AuthLogin }
-  | { status: "signed-in"; auth: HarnessAuth; account: string };
+export type LocalAgentState = ReturnType<typeof readLocalAgent>;
+
+/**
+ * Personal accounts often carry an auto-generated `<email>'s Organization` label.
+ * Hide that echo so team orgs stay distinct and the row stays scannable.
+ */
+function meaningfulOrganization(auth: HarnessAuth): string | undefined {
+  const org = auth.organization?.trim();
+  if (!org) return undefined;
+  const email = auth.email?.trim().toLowerCase();
+  if (email && org.toLowerCase() === `${email}'s organization`) return undefined;
+  return org;
+}
+
+export interface LocalAccountPresentation {
+  /** Plan or credential pill (e.g. "Claude Max", "ChatGPT Pro", "API key · environment"). */
+  badge?: string;
+  badgeTone: "subscription" | "api_key";
+  /** Compact subtitle line joining email and team organization (or vendor fallback). */
+  detail?: string;
+}
+
+export function accountPresentation(auth: HarnessAuth): LocalAccountPresentation {
+  const isApiKey = auth.credential === "api_key";
+  const source =
+    isApiKey && ["environment", "settings"].includes(auth.source ?? "") ? auth.source : undefined;
+  const baseLabel = auth.label ?? (isApiKey ? "API key" : undefined);
+  const badge = [baseLabel, source].filter(Boolean).join(" · ") || undefined;
+  const organization = meaningfulOrganization(auth);
+  const identity = [auth.email, organization].filter(Boolean).join(" · ") || undefined;
+  const detail =
+    identity ?? (!badge ? harnessInfo(auth.harness)?.vendor || auth.harness : undefined);
+  return {
+    badge,
+    badgeTone: isApiKey ? "api_key" : "subscription",
+    detail,
+  };
+}
 
 /** "Claude Max · you@example.com". */
 export function accountLine(auth: HarnessAuth): string {
-  return [auth.label, auth.email, auth.organization].filter(Boolean).join(" · ") || "Signed in";
+  const { badge, detail } = accountPresentation(auth);
+  return (
+    [badge, detail].filter(Boolean).join(" · ") || harnessInfo(auth.harness)?.vendor || auth.harness
+  );
 }
 
 /** An unknown login, or one the read could not get, is not a signed-out one. */
 export function readLocalAgent(
-  query: { data?: AgentAuthAnswer; isLoading: boolean; isError: boolean },
-  harness: LocalHarness
-): LocalAgentState {
-  if (query.isLoading) return { status: "checking" };
-  if (query.isError || query.data?.error) return { status: "failed" };
-  // The CLI first: a login read from a CLI not installed yet says nothing.
-  const cli = query.data?.clis.find((candidate) => candidate.harness === harness);
-  if (cli?.state === "installing") {
-    return {
-      status: "installing",
-      ...(cli.version && { version: cli.version }),
-      ...(cli.totalBytes &&
-        cli.receivedBytes !== undefined && {
-          percent: Math.floor((cli.receivedBytes / cli.totalBytes) * 100),
-        }),
-    };
+  query: { data?: AgentAuthAnswer; isFetching: boolean; isError: boolean },
+  harness: AgentHarness
+) {
+  const pending = { status: query.isFetching ? "checking" : "failed" } as const;
+  if (query.data?.error) return { status: "failed", detail: query.data.error } as const;
+  if (query.isError || !query.data) return pending;
+  const agent = agentReadiness(query.data, harness);
+  switch (agent.state) {
+    case "ready":
+      return { status: "signed-in", auth: agent.auth, account: accountLine(agent.auth) } as const;
+    case "signed_out": {
+      const login = query.data.logins.find((row) => row.harness === harness);
+      return { status: "signed-out", auth: agent.auth, login } as const;
+    }
+    case "not_installed":
+      return { status: "not-installed", detail: agent.detail } as const;
+    case "unknown":
+      return agent.status === "failed" && query.isFetching ? pending : agent;
   }
-  if (cli?.state === "missing" || cli?.state === "failed") {
-    return { status: "not-installed", ...(cli.error && { error: cli.error }) };
-  }
-  const auth = query.data?.auth.find((candidate) => candidate.harness === harness);
-  if (!auth || auth.state === "unknown") {
-    return { status: "failed" };
-  }
-  if (auth.state === "signed_in") return { status: "signed-in", auth, account: accountLine(auth) };
-  const login = query.data?.logins.find((candidate) => candidate.harness === harness);
-  return { status: "signed-out", auth, ...(login && { login }) };
 }
 
-/** Install the agents' CLIs now; the install is followed on q:event "agent:cli". */
-export async function installLocalAgents(): Promise<void> {
-  const ack = await sendCommand("agentPrepareClis", {});
-  if (!ack.accepted) toast.error(ack.error || "Couldn’t start the install");
+/** Why a request was refused or failed, for a toast. */
+function reasonOf(error: unknown, otherwise: string): string {
+  return (error instanceof Error && error.message) || otherwise;
+}
+
+export function installLabel(state: LocalAgentState) {
+  if (state.status === "first-turn") return "Install";
+  return state.status === "install-failed" ? "Try again" : undefined;
+}
+
+/** Install the selected agent's CLI. */
+export async function installLocalAgent(harness: AgentHarness): Promise<void> {
+  const finish = requestAgentInstall(queryClient, harness);
+  try {
+    await call(api.agentPrepareClis, { harness });
+  } catch (error) {
+    finish(reasonOf(error, "Couldn’t start the install"));
+  }
 }
 
 /** The sign-in Deus offers: the subscription's own, in the browser. */
@@ -60,52 +106,63 @@ function browserSignIn(auth: HarnessAuth) {
   );
 }
 
-export function canSignIn(auth: HarnessAuth): boolean {
-  return browserSignIn(auth) !== undefined;
+export function localSignIn(state: LocalAgentState) {
+  if (state.status !== "signed-out") return undefined;
+  const { auth, login } = state;
+  if (login?.codeUrl && !login.url) return { kind: "code", loginId: login.loginId } as const;
+  if (!login && browserSignIn(auth)) return { kind: "start", auth } as const;
+  return undefined;
 }
 
 /**
  * Sign this computer's agent in. A login it already has of that kind (a
  * terminal's, another app's) is picked up and nothing opens; otherwise the
  * CLI's own sign-in opens in the browser, and its end arrives as
- * q:event "agent:auth".
+ * The `agentAuthChanges` stream.
  */
-export async function signInLocalAgent(harness: LocalHarness, auth: HarnessAuth): Promise<void> {
+export async function signInLocalAgent(harness: AgentHarness, auth: HarnessAuth): Promise<void> {
   const method = browserSignIn(auth);
   if (!method) return;
   // A browser opens a tab only while it handles the click: take it now, blank,
   // and send it to the sign-in page once the backend answers.
   const page = openExternalPending();
   try {
-    const ack = await sendCommand("agentSignIn", { harness, method: method.id }, 60_000);
-    if (!ack.accepted) throw new Error(ack.error || "Couldn’t start the sign-in");
-    const answer = ack as unknown as Partial<{ already: HarnessAuth; login: AuthLogin }>;
-    if (answer.already) {
+    const answer = await call(
+      api.agentSignIn,
+      { harness, method: method.id },
+      { timeoutMs: 60_000 }
+    );
+    if ("already" in answer) {
       page.cancel();
       toast.success(`Already signed in on this computer: ${accountLine(answer.already)}`);
       return;
     }
-    if (!answer.login) throw new Error("The sign-in didn’t start");
     const url = answer.login.url ?? answer.login.codeUrl;
     if (url) await page.open(url);
     else page.cancel();
   } catch (error) {
     page.cancel();
-    toast.error(error instanceof Error ? error.message : "Couldn’t start the sign-in");
+    toast.error(reasonOf(error, "Couldn’t start the sign-in"));
   }
 }
 
 /** The code the sign-in page showed (signing in on another device). */
 export async function finishLocalSignIn(loginId: string, code: string): Promise<void> {
-  const ack = await sendCommand("agentLoginCode", { loginId, code });
-  if (!ack.accepted) toast.error(ack.error || "That code didn’t work");
+  try {
+    await call(api.agentLoginCode, { loginId, code });
+  } catch (error) {
+    toast.error(reasonOf(error, "That code didn’t work"));
+  }
 }
 
 export async function cancelLocalSignIn(loginId: string): Promise<void> {
-  await sendCommand("agentLoginCancel", { loginId }).catch(() => {});
+  await call(api.agentLoginCancel, { loginId }).catch(() => {});
 }
 
-export async function signOutLocalAgent(harness: LocalHarness): Promise<void> {
-  const ack = await sendCommand("agentLogout", { harness });
-  if (!ack.accepted) toast.error(ack.error || "Couldn’t sign out");
+export async function signOutLocalAgent(harness: AgentHarness): Promise<void> {
+  try {
+    await call(api.agentLogout, { harness });
+  } catch (error) {
+    toast.error(reasonOf(error, "Couldn’t sign out"));
+  }
 }

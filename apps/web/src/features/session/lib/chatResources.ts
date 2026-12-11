@@ -1,7 +1,9 @@
+import { withSentText } from "@shared/agent-message";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Root, RootContent } from "mdast";
 import type { Part, ToolPart } from "@shared/protocol-types";
 import { normalizeWorkspaceRelativePath } from "@/features/workspace/lib/normalizeWorkspaceRelativePath";
+import { browserPageOf } from "./browserShow";
 
 export type ChatResourceType = "website" | "file";
 
@@ -79,22 +81,20 @@ export function extractChatResources({
 }: ExtractChatResourcesOptions): ChatResource[] {
   if (!isComplete) return [];
 
-  // Parts arrive in order (position is the event's knowledge, not a field).
-  const sortedParts = parts;
-  const assistantContent = sortedParts
+  const assistantContent = withSentText(parts)
     .filter((part): part is Extract<Part, { type: "text" }> => part.type === "text")
     .map((part) => part.text)
     .join("\n");
 
   const markdown = readMarkdownResources(assistantContent);
-  const editedPaths = extractEditedPaths(sortedParts, workspacePath);
+  const editedPaths = extractEditedPaths(parts, workspacePath);
   const markdownPaths = markdown.destinations
     .map((path) => normalizeResourcePath(path, workspacePath))
     .filter((path): path is string => path != null);
 
   const filePaths = dedupePaths([
     ...editedPaths,
-    ...extractReferencedPaths(sortedParts, workspacePath),
+    ...extractReferencedPaths(parts, workspacePath),
     ...markdownPaths,
   ]).filter((path) => {
     const extension = getExtension(path);
@@ -104,7 +104,13 @@ export function extractChatResources({
   const resources = filePaths.map((path) =>
     isHtmlPath(path) ? createHtmlWebsiteResource(path) : createFileResource(path)
   );
-  const localUrl = singleLocalUrl(markdown.prose);
+  const shownUrl = lastShownBrowserUrl(parts);
+  if (shownUrl) {
+    resources.push(createWebsiteResource(shownUrl.url, shownUrl.title));
+    return resources;
+  }
+
+  const localUrl = singleLocalUrl(markdown.prose) ?? lastNavigatedLocalUrl(parts);
   if (localUrl) {
     resources.push(createWebsiteResource(localUrl));
     return resources;
@@ -145,12 +151,18 @@ function singleLocalUrl(prose: string): string | null {
   return urls.size === 1 ? (urls.values().next().value ?? null) : null;
 }
 
-export function extractMarkdownLinkDestinations(markdown: string | null | undefined): string[] {
-  return markdown ? readMarkdownResources(markdown).destinations : [];
+export function extractMarkdownLinkDestinations(
+  markdown: string | null | undefined,
+  images = false
+): string[] {
+  return markdown ? readMarkdownResources(markdown, images).destinations : [];
 }
 
 /** Use the same CommonMark parser as the chat renderer, not a second set of fence rules. */
-function readMarkdownResources(markdown: string): { prose: string; destinations: string[] } {
+function readMarkdownResources(
+  markdown: string,
+  images = false
+): { prose: string; destinations: string[] } {
   const prose: string[] = [];
   const destinations: string[] = [];
   const references: string[] = [];
@@ -158,11 +170,12 @@ function readMarkdownResources(markdown: string): { prose: string; destinations:
   function visit(node: Root | RootContent): void {
     if (node.type === "code" || node.type === "inlineCode") return;
     if (node.type === "text") prose.push(node.value);
-    if (node.type === "link") {
+    if (node.type === "link" || (images && node.type === "image")) {
       destinations.push(node.url);
       prose.push(node.url);
     }
-    if (node.type === "linkReference") references.push(node.identifier);
+    if (node.type === "linkReference" || (images && node.type === "imageReference"))
+      references.push(node.identifier);
     if (node.type === "definition" && !definitions.has(node.identifier))
       definitions.set(node.identifier, node.url);
     if ("children" in node) node.children.forEach(visit);
@@ -270,18 +283,37 @@ function normalizeLocalUrl(rawUrl: string): string | null {
   return parsed.href;
 }
 
-function createWebsiteResource(url: string): ChatResource {
+function lastShownBrowserUrl(parts: Part[]): { url: string; title?: string } | null {
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const page = browserPageOf(parts[i]);
+    if (page?.isShow) return { url: page.url, title: page.title };
+  }
+  return null;
+}
+
+function lastNavigatedLocalUrl(parts: Part[]): string | null {
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const page = browserPageOf(parts[i]);
+    if (page?.tool !== "BrowserNavigate") continue;
+    const local = normalizeLocalUrl(page.url);
+    if (local) return local;
+  }
+  return null;
+}
+
+function createWebsiteResource(url: string, explicitTitle?: string): ChatResource {
   const parsed = new URL(url);
-  const title =
+  const defaultTitle =
     parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1"
       ? `${parsed.hostname}:${parsed.port}`
       : parsed.host;
+  const title = explicitTitle?.trim() || defaultTitle;
 
   return {
     id: `website:${url}`,
     type: "website",
     title,
-    subtitle: "Website",
+    subtitle: explicitTitle?.trim() ? defaultTitle : "Website",
     url,
     primaryAction: { kind: "deus-browser", label: "Open", url },
     secondaryActions: [{ kind: "system-browser", label: "Open in External Browser", url }],
@@ -378,14 +410,6 @@ function getExtension(path: string): string | null {
 export function isBrowserPreviewPath(path: string): boolean {
   const extension = getExtension(path);
   return extension != null && BROWSER_PREVIEW_EXTENSIONS.has(extension);
-}
-
-export function createWorkspacePreviewUrl(
-  baseUrl: string,
-  workspaceId: string,
-  relativePath: string
-): string {
-  return `${baseUrl}/workspaces/${encodeURIComponent(workspaceId)}/file-preview?path=${encodeURIComponent(relativePath)}`;
 }
 
 function basename(path: string): string {

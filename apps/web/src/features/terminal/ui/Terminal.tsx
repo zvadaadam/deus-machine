@@ -2,8 +2,9 @@ import { useState, useEffect, useRef } from "react";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import { ptyCommands } from "@/platform";
-import { onEvent } from "@/platform/ws/query-protocol-client";
+import { api } from "@shared/api";
+import { getErrorMessage } from "@shared/lib/errors";
+import { call, follow } from "@/platform/ws";
 import "@xterm/xterm/css/xterm.css";
 import "./Terminal.css";
 
@@ -15,7 +16,8 @@ interface TerminalProps {
   cloudWorkspaceId?: string;
   /** Command to execute automatically after shell init (e.g. task execution, "claude login") */
   initialCommand?: string;
-  getInitialCommand?: (id: string) => string | undefined;
+  /** Read + atomically remove a one-shot initial command right at PTY dispatch time. */
+  consumeInitialCommand?: (id: string) => string | undefined;
   /** Whether this terminal is visible (active tab AND panel visible). Used to refit on visibility change. */
   visible?: boolean;
 }
@@ -107,13 +109,14 @@ export function Terminal({
   id,
   workspacePath,
   initialCommand,
-  getInitialCommand,
+  consumeInitialCommand,
   visible = true,
   cloudWorkspaceId,
 }: TerminalProps) {
   const terminalRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XTerm | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
+  const inlineCommandDispatchedRef = useRef(false);
 
   // xterm must never be OPENED into a hidden/zero-size container: its
   // renderer caches broken dimensions and every later write throws
@@ -122,9 +125,9 @@ export function Terminal({
   // mounts while the Changes tab is active, so defer everything until the
   // panel has actually been visible once.
   const [activated, setActivated] = useState(visible);
-  useEffect(() => {
-    if (visible && !activated) setActivated(true);
-  }, [visible, activated]);
+  if (visible && !activated) {
+    setActivated(true);
+  }
 
   useEffect(() => {
     if (!activated) return;
@@ -135,7 +138,7 @@ export function Terminal({
     let disposed = false;
     let ready = false;
     let dead = false;
-    const commandToRun = initialCommand ?? getInitialCommand?.(id);
+    let initialCmdTimer: ReturnType<typeof setTimeout> | null = null;
 
     // Create xterm instance with theme-aware colors
     const xterm = new XTerm({
@@ -176,7 +179,10 @@ export function Terminal({
         return;
       }
       if (ready) {
-        ptyCommands.write(ptyId, Array.from(new TextEncoder().encode(data))).catch((err) => {
+        call(api.ptyWrite, {
+          id: ptyId,
+          data: Array.from(new TextEncoder().encode(data)),
+        }).catch((err) => {
           console.error("Failed to write to PTY:", err);
         });
       }
@@ -184,34 +190,62 @@ export function Terminal({
 
     // Spawn PTY — cloud terminals ride the sandbox session channel; the
     // backend picks the shell there, so command/cwd only matter locally.
-    const shell = navigator.platform?.startsWith("Win") ? "powershell.exe" : "/bin/zsh";
+    const shell = "/bin/zsh";
+    let stopOutput = () => {};
     const startPty = () => {
       ready = false;
       const spawnId = ptyId;
-      ptyCommands
-        .spawn({
-          id: spawnId,
-          command: shell,
-          args: [],
-          cols: xterm.cols,
-          rows: xterm.rows,
-          cwd: workspacePath,
-          ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
-        })
+      // Followed before the shell is asked for, so its first output is not missed.
+      stopOutput();
+      stopOutput = follow(api.terminalOutput, { id: spawnId }, (output) => {
+        if (disposed) return;
+        if (output.type === "data") {
+          // Bytes, not text: a character can arrive split across two events,
+          // and xterm puts it back together.
+          xterm.write(new Uint8Array(output.data));
+          return;
+        }
+        dead = true;
+        ready = false;
+        if (initialCmdTimer !== null) {
+          clearTimeout(initialCmdTimer);
+          initialCmdTimer = null;
+        }
+        if (output.error) xterm.write(`\r\n\x1b[31m${output.error}\x1b[0m\r\n`);
+        xterm.write("\r\n\x1b[90mSession ended — press Enter to restart\x1b[0m\r\n");
+      });
+      call(api.ptySpawn, {
+        id: spawnId,
+        command: shell,
+        args: [],
+        cols: xterm.cols,
+        rows: xterm.rows,
+        cwd: workspacePath,
+        ...(cloudWorkspaceId ? { cloudWorkspaceId } : {}),
+      })
         .then(() => {
-          if (!disposed && spawnId === ptyId) {
+          if (!disposed && !dead && spawnId === ptyId) {
             ready = true;
-            // Auto-run initial command after shell init settles
-            if (commandToRun) {
-              setTimeout(() => {
-                if (!disposed) {
-                  const encoded = Array.from(new TextEncoder().encode(commandToRun + "\n"));
-                  ptyCommands.write(spawnId, encoded).catch((err) => {
-                    console.error("Failed to write initial command:", err);
-                  });
-                }
-              }, 300);
-            }
+            // Auto-run initial command once after shell init settles.
+            // Consumed inside the dispatch callback so pre-dispatch spawn failures,
+            // early PTY exits, or StrictMode cleanups preserve the command for retry,
+            // while remounts (e.g. returning from Home) never re-run it.
+            initialCmdTimer = setTimeout(() => {
+              initialCmdTimer = null;
+              if (disposed || dead || spawnId !== ptyId) return;
+              let commandToRun: string | undefined;
+              if (initialCommand && !inlineCommandDispatchedRef.current) {
+                inlineCommandDispatchedRef.current = true;
+                commandToRun = initialCommand;
+              } else if (consumeInitialCommand) {
+                commandToRun = consumeInitialCommand(id);
+              }
+              if (!commandToRun) return;
+              const encoded = Array.from(new TextEncoder().encode(commandToRun + "\n"));
+              call(api.ptyWrite, { id: spawnId, data: encoded }).catch((err) => {
+                console.error("Failed to write initial command:", err);
+              });
+            }, 300);
           }
         })
         .catch((err) => {
@@ -219,38 +253,12 @@ export function Terminal({
             dead = true;
             console.error("Failed to spawn PTY:", err);
             xterm.write(
-              `\r\n\x1b[31mFailed to start terminal: ${err}\x1b[0m\r\n\x1b[90mPress Enter to retry\x1b[0m\r\n`
+              `\r\n\x1b[31mFailed to start terminal: ${getErrorMessage(err)}\x1b[0m\r\n\x1b[90mPress Enter to retry\x1b[0m\r\n`
             );
           }
         });
     };
     startPty();
-
-    // Listen for PTY data via WS q:event
-    const unlistenData = onEvent((event, data) => {
-      if (disposed) return;
-      if (event === "pty-data") {
-        const payload = data as { id: string; data: number[] };
-        if (payload.id === ptyId) {
-          xterm.write(new TextDecoder().decode(new Uint8Array(payload.data)));
-        }
-      }
-    });
-
-    // Listen for PTY exit via WS q:event
-    const unlistenExit = onEvent((event, data) => {
-      if (disposed) return;
-      if (event === "pty-exit") {
-        const payload = data as { id: string; error?: string };
-        if (payload.id === ptyId) {
-          dead = true;
-          if (payload.error) {
-            xterm.write(`\r\n\x1b[31m${payload.error}\x1b[0m\r\n`);
-          }
-          xterm.write("\r\n\x1b[90mSession ended — press Enter to restart\x1b[0m\r\n");
-        }
-      }
-    });
 
     // Handle resize — skip when container is CSS-hidden (reports 0 dimensions)
     const resizeObserver = new ResizeObserver(() => {
@@ -259,7 +267,7 @@ export function Terminal({
       if (!el || el.offsetWidth === 0 || el.offsetHeight === 0) return;
       safeFit(fitAddon);
       if (ready) {
-        ptyCommands.resize(ptyId, xterm.cols, xterm.rows).catch((err) => {
+        call(api.ptyResize, { id: ptyId, cols: xterm.cols, rows: xterm.rows }).catch((err) => {
           console.error("Failed to resize PTY:", err);
         });
       }
@@ -268,16 +276,16 @@ export function Terminal({
 
     return () => {
       disposed = true;
+      if (initialCmdTimer !== null) clearTimeout(initialCmdTimer);
       resizeObserver.disconnect();
       inputDisposable.dispose();
-      unlistenData();
-      unlistenExit();
-      ptyCommands.kill(ptyId).catch(() => {
+      stopOutput();
+      call(api.ptyKill, { id: ptyId }).catch(() => {
         /* Expected: PTY process may already be dead or cleaned up */
       });
       xterm.dispose();
     };
-  }, [activated, id, workspacePath, initialCommand, getInitialCommand]);
+  }, [activated, id, workspacePath, cloudWorkspaceId, initialCommand, consumeInitialCommand]);
 
   // Refit terminal when becoming visible — container may have resized while hidden
   useEffect(() => {

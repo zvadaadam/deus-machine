@@ -1,6 +1,15 @@
 import React from "react";
 import { match } from "ts-pattern";
-import { Archive, Cloud, CloudOff, ClockFading, Loader2 } from "lucide-react";
+import {
+  Archive,
+  Cloud,
+  CloudOff,
+  ClockFading,
+  FolderOpen,
+  Link,
+  Loader2,
+  Pencil,
+} from "lucide-react";
 import NumberFlow from "@number-flow/react";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -14,28 +23,21 @@ import { useAutomationForWorkspace } from "@/features/automations";
 import { useUnreadStore } from "@/features/session/store/unreadStore";
 import { useWorkspaceLayoutStore } from "@/features/workspace/store/workspaceLayoutStore";
 import { prefetchWorkspace } from "@/features/workspace/api/prefetch";
-import { getDisplayStatus } from "../lib/status";
-import { getWorkspaceDisplayName, getWorkspaceSecondaryText } from "../lib/utils";
+import { canRecoverStart } from "@/features/workspace/lib/startState";
+import { workspaceRowStatus } from "../lib/status";
+import { getWorkspaceSecondaryText } from "../lib/utils";
+import { getWorkspaceDisplayName } from "@shared/lib/workspace-name";
 import type { WorkspaceItemProps } from "../model/types";
 import { SidebarRow } from "./SidebarRow";
-import { WorkspaceGitIcon } from "./WorkspaceGitIcon";
+import { CoordinatorMark, MakeCoordinator } from "@/features/workspace/ui/CoordinatorRole";
+import { WorkspaceGitIcon, WorkspaceAttention } from "./WorkspaceGitIcon";
 import { WorkspaceHoverCard } from "./WorkspaceHoverCard";
-import { WorkspaceStatusMenu } from "./WorkspaceStatusMenu";
+import { WorkspaceStatusChoices } from "./WorkspaceStatusMenu";
+import { ContextMenu, ContextMenuItem, ContextMenuSub } from "@/components/ui/context-menu";
+import { AnimatedTitle } from "@/components/ui/animated-title";
+import { copyWorkspaceLink } from "@/features/workspace/lib/workspaceAddress";
+import { WorkflowStatusIcon } from "./WorkflowStatusIcon";
 
-/**
- * WorkspaceItem — single-line sidebar workspace row.
- *
- *   [icon] [name ..............................] [meta]
- *
- * Icon (WorkspaceGitIcon): shape = git/PR lifecycle, color = attention;
- * working/initializing agents show the live pixel grid. Flush left so it
- * aligns with the repo label above.
- *
- * Meta shows the one signal that matters: error → red dot, unread → gold
- * dot, working → live duration, initializing → setup stage, idle → diff
- * stats or relative time. Hover swaps meta for the archive button; the
- * slug hides in the row title attribute.
- */
 /** The same presence as the header and panels; only recoverable states offer wake. */
 function CloudLivenessIcon({ workspace }: { workspace: WorkspaceItemProps["workspace"] }) {
   const presence = cloudPresence(workspace);
@@ -93,145 +95,82 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
   diffStats,
   onClick,
   onArchive,
+  onRename,
   onStatusChange,
+  hidePreview,
 }: WorkspaceItemProps) {
-  const isInitializing = workspace.state === "initializing";
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const rowRef = React.useRef<HTMLDivElement>(null);
+  const openingDialogRef = React.useRef(false);
   // Provenance: automation-born workspaces carry a zap beside the name.
   const automation = useAutomationForWorkspace(workspace.id);
   const queryClient = useQueryClient();
 
+  const unread = useUnreadStore((s) => s.unreadSessionIds);
+  const { status, working, running, isInitializing, isFailed, start, attention, description } =
+    React.useMemo(() => workspaceRowStatus(workspace, unread), [workspace, unread]);
   const { duration } = useWorkingDuration({
-    status: workspace.session_status,
-    latestMessageSentAt: workspace.latest_message_sent_at,
+    status: running?.status,
+    latestMessageSentAt: running?.last_user_message_at,
   });
-
-  // Check all sessions in this workspace's tabs for unseen activity,
-  // not just current_session_id — the user may have multiple tabs open.
   const activeChatTabSessionId = useWorkspaceLayoutStore(
     (s) => s.layouts[workspace.id]?.activeChatTabSessionId ?? null
   );
-  const chatTabSessionIds = useWorkspaceLayoutStore(
-    (s) => s.layouts[workspace.id]?.chatTabSessionIds
-  );
-  const hasUnseenActivity = useUnreadStore((s) => {
-    const ids = chatTabSessionIds?.length
-      ? chatTabSessionIds
-      : workspace.current_session_id
-        ? [workspace.current_session_id]
-        : [];
-    return ids.some((sid) => s.unreadSessionIds[sid]);
-  });
   const shouldRefreshPrefetch =
-    hasUnseenActivity ||
-    workspace.session_status === "working" ||
+    status !== "idle" ||
     (!!activeChatTabSessionId && activeChatTabSessionId !== workspace.current_session_id);
-
-  const displayStatus = getDisplayStatus(workspace, hasUnseenActivity);
-  // A workspace whose provision died: it stays in the sidebar (see
-  // SIDEBAR_WORKSPACE_STATE) precisely so the failure is visible, which needs
-  // a reason line — a bare red dot reads as "the agent errored".
-  const isFailed = workspace.state === "error";
-  const isSetupRunning = workspace.setup_status === "running";
-  const isSetupFailed = workspace.setup_status === "failed";
-  const isAttention = displayStatus !== "idle";
 
   const displayName = getWorkspaceDisplayName(workspace);
   const secondaryText = getWorkspaceSecondaryText(workspace);
+  const label = `Workspace ${displayName}, ${description}`;
 
   const additions = diffStats?.additions ?? 0;
   const deletions = diffStats?.deletions ?? 0;
-  const hasChanges = additions > 0 || deletions > 0;
-
-  // Diff stats only when nothing more urgent claims the cell.
-  const showDiff =
-    hasChanges && displayStatus === "idle" && !isSetupFailed && !isSetupRunning && !isFailed;
-
-  // Attention states get a clear dot instead of text: unread gold, error red.
-  const statusDotClass =
-    isInitializing || isSetupRunning || isSetupFailed || isFailed
-      ? null
-      : match(displayStatus)
-          .with("unread", () => "bg-accent-gold")
-          .with("error", () => "bg-accent-red")
-          .otherwise(() => null);
-
-  const metaText = (): string => {
-    if (isInitializing) {
-      return match(workspace.init_stage)
-        .with("worktree", () => "Creating...")
-        .with("dependencies", () => "Installing...")
-        .with("hooks", () => "Setting up...")
-        .with("session", () => "Finalizing...")
-        .otherwise(() => "Setting up...");
-    }
-    if (isFailed) return workspace.kind === "cloud" ? "Computer failed" : "Failed";
-    if (isSetupRunning) return "Installing...";
-    if (isSetupFailed) return "Setup failed";
-    return (
-      match(displayStatus)
-        // error/unread are unreachable here — the dot branch renders instead —
-        // but the match stays exhaustive so new statuses fail the typecheck.
-        .with("error", () => "")
-        .with("unread", () => "")
-        .with("working", () => (duration > 0 ? formatDuration(duration, false) : "Working..."))
-        .with("idle", () => formatTimeAgo(workspace.updated_at))
-        .exhaustive()
-    );
-  };
-
-  // Error/unread never reach text rendering — they show as dots above.
-  const metaClass =
-    isSetupFailed || isFailed
-      ? "text-accent-red-muted"
-      : isSetupRunning || isInitializing
-        ? "text-text-muted"
-        : displayStatus === "working"
-          ? "text-text-tertiary"
-          : "text-text-disabled";
+  const showDiff = !running && !isInitializing && !isFailed && (additions > 0 || deletions > 0);
+  const metaText =
+    start ??
+    (running
+      ? duration > 0
+        ? formatDuration(duration, false)
+        : "Working..."
+      : formatTimeAgo(workspace.updated_at));
+  const icon = <WorkspaceGitIcon workspace={workspace} displayStatus={status} working={working} />;
 
   const handleArchive = (e: React.MouseEvent) => {
     e.stopPropagation();
     onArchive?.(workspace.id);
   };
 
-  const canArchive = !isInitializing && workspace.state !== "archived" && !!onArchive;
+  const canArchive =
+    !isInitializing && !canRecoverStart(workspace) && workspace.state !== "archived" && !!onArchive;
+  const canRename = !isCloudDirectWebMode() && workspace.state !== "archived" && !!onRename;
 
   const row = (
     <SidebarRow
+      ref={rowRef}
       variant="workspace"
       isActive={isActive}
       role="button"
-      tabIndex={isInitializing ? -1 : 0}
+      tabIndex={0}
       data-workspace-id={workspace.id}
-      className={cn(isInitializing ? "pointer-events-none" : "cursor-pointer")}
+      className="cursor-pointer"
       aria-current={isActive ? "page" : undefined}
-      aria-label={`Workspace ${displayName}`}
+      aria-label={label}
       aria-busy={isInitializing || undefined}
       // A failed row's hover should say WHY — the red state without the
       // stored error_message reads as "the agent errored".
       title={(isFailed ? (workspace.error_message ?? secondaryText) : secondaryText) ?? undefined}
-      onClick={isInitializing ? undefined : () => onClick(workspace)}
-      onMouseEnter={
-        isInitializing
-          ? undefined
-          : () =>
-              prefetchWorkspace(queryClient, workspace, {
-                activeSessionId: activeChatTabSessionId,
-                refreshIfCached: shouldRefreshPrefetch,
-              })
+      onClick={() => onClick(workspace)}
+      onMouseEnter={() =>
+        prefetchWorkspace(queryClient, workspace, {
+          activeSessionId: activeChatTabSessionId,
+          refreshIfCached: shouldRefreshPrefetch,
+        })
       }
       onKeyDown={(e) => {
-        // Only when the row itself is focused — child buttons (status menu,
-        // archive) bubble their key events up here.
-        if (e.currentTarget === e.target && e.key === " ") e.preventDefault();
-      }}
-      onKeyUp={(e) => {
-        if (
-          e.currentTarget === e.target &&
-          !isInitializing &&
-          (e.key === "Enter" || e.key === " ")
-        ) {
-          onClick(workspace);
+        if (e.currentTarget === e.target && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          if (!e.repeat) onClick(workspace);
         }
       }}
     >
@@ -239,44 +178,23 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
       <div
         className={cn(
           "flex min-w-0 flex-1 items-center gap-1.5",
-          isInitializing && "animate-[shimmer_2s_ease-in-out_infinite]"
+          isInitializing && "animate-shimmer"
         )}
       >
-        {onStatusChange ? (
-          <WorkspaceStatusMenu
-            currentStatus={workspace.status}
-            onStatusChange={(status) => onStatusChange(workspace.id, status)}
-          >
-            <button
-              type="button"
-              onClick={(e) => e.stopPropagation()}
-              className="control-interaction flex h-5 w-3.5 shrink-0 items-center hover:opacity-80"
-              aria-label={`Status: ${workspace.status}`}
-            >
-              <WorkspaceGitIcon workspace={workspace} displayStatus={displayStatus} />
-            </button>
-          </WorkspaceStatusMenu>
-        ) : (
-          // No status mutation on this build (web-direct: workflow status is
-          // Mac-side state) — the icon stays, the menu doesn't.
-          <span className="flex h-5 w-3.5 shrink-0 items-center">
-            <WorkspaceGitIcon workspace={workspace} displayStatus={displayStatus} />
-          </span>
-        )}
+        <span className="flex h-5 w-3.5 shrink-0 items-center">{icon}</span>
         <span
           className={cn(
             "truncate text-base",
-            isInitializing
-              ? "text-text-disabled font-normal"
-              : isActive
-                ? "text-text-primary font-medium"
-                : isAttention
-                  ? "text-text-primary font-normal"
-                  : "text-text-tertiary font-normal"
+            isActive || status === "unread"
+              ? "text-text-primary font-medium"
+              : status !== "idle"
+                ? "text-text-primary font-normal"
+                : "text-text-tertiary font-normal"
           )}
         >
-          {displayName}
+          <AnimatedTitle text={displayName} entityId={workspace.id} />
         </span>
+        {workspace.role === "coordinator" && <CoordinatorMark />}
         {workspace.kind === "cloud" && <CloudLivenessIcon workspace={workspace} />}
         {automation && (
           <span
@@ -288,7 +206,7 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
         )}
       </div>
 
-      {/* Right: one signal. Fades out on hover to make room for archive. */}
+      {/* Right: diff / activity + attention dot. Fades out on hover to make room for archive. */}
       <div
         className={cn(
           "flex shrink-0 items-center gap-1.5 text-xs transition-opacity",
@@ -312,23 +230,22 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
               />
             )}
           </>
-        ) : statusDotClass ? (
+        ) : !attention ? (
           <span
-            className={cn("h-2 w-2 rounded-full", statusDotClass)}
-            title={displayStatus === "error" ? "Error" : "Needs response"}
-            aria-label={displayStatus === "error" ? "Error" : "Unread activity"}
-          />
-        ) : (
-          <span className={cn("flex items-center gap-1", metaClass)}>
-            {isSetupRunning && (
-              <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" />
+            className={cn(
+              "text-text-disabled flex items-center gap-1",
+              running && "text-text-tertiary",
+              isInitializing && "text-text-muted",
+              isFailed && "text-accent-red-muted"
             )}
-            {metaText()}
+          >
+            {metaText}
           </span>
-        )}
+        ) : null}
+        {attention && <WorkspaceAttention status={status} attention={attention} />}
       </div>
 
-      {/* Archive button — revealed on hover or keyboard focus */}
+      {/* On touch, Archive has its own space beside the row's status. */}
       {canArchive && (
         <button
           type="button"
@@ -336,8 +253,8 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
           aria-label={`Archive workspace ${displayName}`}
           title="Archive workspace"
           className={cn(
-            "control-interaction text-text-muted hover:text-text-secondary flex h-7 w-7 items-center justify-center rounded-lg",
-            "absolute top-1/2 right-1 -translate-y-1/2 opacity-0",
+            "control-interaction text-text-muted hover:text-text-secondary flex h-7 w-7 shrink-0 items-center justify-center rounded-lg",
+            "absolute inset-y-0 right-1 my-auto opacity-0 pointer-coarse:static pointer-coarse:opacity-100",
             "group-hover/sidebar-row:opacity-100 focus-visible:opacity-100"
           )}
         >
@@ -347,20 +264,81 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
     </SidebarRow>
   );
 
-  return (
-    <div className={cn(isInitializing && "animate-[fadeInUp_0.25s_cubic-bezier(.215,.61,.355,1)]")}>
-      {isInitializing ? (
-        row
-      ) : (
-        <WorkspaceHoverCard
-          workspace={workspace}
-          displayStatus={displayStatus}
-          diffStats={diffStats}
-          workingDuration={duration > 0 ? formatDuration(duration, false) : null}
-        >
-          {row}
-        </WorkspaceHoverCard>
-      )}
+  const trigger = (
+    <div className={cn(isInitializing && "animate-fade-in-up")}>
+      <WorkspaceHoverCard
+        hidePreview={isInitializing || menuOpen || Boolean(hidePreview)}
+        isActive={isActive}
+        workspace={workspace}
+        displayStatus={status}
+        workingChatId={running?.id}
+        diffStats={diffStats}
+        workingDuration={duration > 0 ? formatDuration(duration, false) : null}
+      >
+        {row}
+      </WorkspaceHoverCard>
     </div>
+  );
+  return (
+    <ContextMenu
+      trigger={trigger}
+      onOpenChange={(open) => {
+        setMenuOpen(open);
+        if (open) openingDialogRef.current = false;
+      }}
+      onCloseAutoFocus={(event) => {
+        if (openingDialogRef.current) {
+          openingDialogRef.current = false;
+          event.preventDefault();
+        }
+      }}
+    >
+      {!isActive && (
+        <ContextMenuItem onSelect={() => onClick(workspace)}>
+          <FolderOpen />
+          Open workspace
+        </ContextMenuItem>
+      )}
+      {canRename && (
+        <ContextMenuItem
+          onSelect={() => {
+            openingDialogRef.current = true;
+            onRename(workspace, rowRef.current);
+          }}
+        >
+          <Pencil />
+          Rename
+        </ContextMenuItem>
+      )}
+      <ContextMenuItem onSelect={() => copyWorkspaceLink({ workspaceId: workspace.id })}>
+        <Link />
+        Copy link
+      </ContextMenuItem>
+      <MakeCoordinator workspace={workspace} />
+      {onStatusChange && (
+        <ContextMenuSub
+          label={
+            <>
+              <span aria-hidden="true">
+                <WorkflowStatusIcon status={workspace.status} />
+              </span>
+              Set status
+            </>
+          }
+        >
+          <WorkspaceStatusChoices
+            Item={ContextMenuItem}
+            currentStatus={workspace.status}
+            onStatusChange={(status) => onStatusChange(workspace.id, status)}
+          />
+        </ContextMenuSub>
+      )}
+      {canArchive && (
+        <ContextMenuItem onSelect={() => onArchive(workspace.id)}>
+          <Archive />
+          Archive workspace
+        </ContextMenuItem>
+      )}
+    </ContextMenu>
   );
 });

@@ -9,3 +9,9 @@ if git diff --cached --name-only | grep -q '^package.json$'; then
 fi
 
 bunx lint-staged
+
+# If built-in artifact templates or the bundled skill changed, re-sync manifest.generated.ts
+if git diff --cached --name-only | grep -q '^apps/backend/src/services/artifacts/builtin-templates/.*\.\(html\|md\)$'; then
+  bun run sync:artifact-templates
+  git add apps/backend/src/services/artifacts/builtin-templates/manifest.generated.ts
+fi

@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="deus-embed-aspect" content="16:9" />
+    <title>Request Sequence Diagram</title>
+    <style>
+      :root {
+        --dot: color-mix(in oklab, var(--foreground) 11%, transparent);
+        --canvas: color-mix(in oklab, var(--muted) 65%, var(--background));
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        font-size: 13px;
+      }
+      header {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 44px;
+        padding: 0 16px;
+        border-bottom: 1px solid var(--border);
+      }
+      .badge {
+        padding: 1px 6px;
+        border-radius: 3px;
+        background: var(--muted);
+        color: var(--muted-foreground);
+        font: 500 10px/1.4 var(--font-mono);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+      }
+      h1 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .context {
+        margin-left: auto;
+        color: var(--muted-foreground);
+        font: 12px/1 var(--font-mono);
+      }
+      .canvas {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: var(--canvas) radial-gradient(circle, var(--dot) 1px, transparent 1.2px) 0 0 /
+          16px 16px;
+      }
+      .status {
+        color: var(--muted-foreground);
+      }
+      .status.is-error {
+        color: var(--destructive);
+        font-family: var(--font-mono);
+        white-space: pre-wrap;
+      }
+      footer {
+        flex: none;
+        padding: 10px 16px 12px;
+        border-top: 1px solid var(--border);
+      }
+      .notes {
+        margin: 0;
+        padding-left: 18px;
+        display: grid;
+        gap: 3px;
+        font-size: 12.5px;
+        color: var(--muted-foreground);
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Artifact publish &amp; process-isolated render</h1>
+      <span class="badge">Sequence</span>
+      <span class="context">agent → backend → electron</span>
+    </header>
+    <div class="canvas" data-auto="canvas">
+      <p class="status" data-auto="status">Drawing…</p>
+      <pre data-slot="diagram" hidden>
+sequenceDiagram
+  autonumber
+  participant Agent
+  participant Backend
+  participant Renderer
+  participant Main as Electron Main
+  Agent->>Backend: PublishArtifact(directory)
+  Backend-->>Agent: { id, version, embed, warnings }
+  Renderer->>Main: artifact_set_page(pageId, html)
+  Renderer->>Main: iframe src="deus-artifact://pageId/1"
+  Main-->>Renderer: Stub redirects to /page (separate OS process)
+  Main-->>Renderer: Sandboxed HTML + importmap
+</pre
+      >
+    </div>
+    <footer>
+      <ol class="notes">
+        <li>
+          The stub redirect forces Chromium to commit the subframe in a separate renderer process
+          before real HTML is served.
+        </li>
+        <li>
+          If unchanged inputs are republished, the backend returns the existing version with no
+          duplicate row.
+        </li>
+      </ol>
+    </footer>
+    <script type="module">
+      const canvas = document.querySelector('[data-auto="canvas"]');
+      const status = document.querySelector('[data-auto="status"]');
+      const source = document.querySelector('[data-slot="diagram"]').textContent.trim();
+      const rootStyle = getComputedStyle(document.documentElement);
+      const swatch = document
+        .createElement("canvas")
+        .getContext("2d", { willReadFrequently: true });
+      function themeColor(name) {
+        const probe = document.body.appendChild(document.createElement("i"));
+        probe.style.color = `var(${name})`;
+        const color = getComputedStyle(probe).color;
+        probe.remove();
+        swatch.fillStyle = rootStyle.backgroundColor || "#0d0d0f";
+        swatch.fillRect(0, 0, 1, 1);
+        swatch.fillStyle = color;
+        swatch.fillRect(0, 0, 1, 1);
+        const [r, g, b] = swatch.getImageData(0, 0, 1, 1).data;
+        return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+      }
+      try {
+        const { default: mermaid } = await import("https://esm.sh/mermaid@11");
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: "strict",
+          theme: "base",
+          themeVariables: {
+            fontFamily: rootStyle.getPropertyValue("--font-sans").trim() || "sans-serif",
+            fontSize: "13px",
+            actorBkg: themeColor("--card"),
+            actorBorder: themeColor("--border"),
+            actorTextColor: themeColor("--foreground"),
+            actorLineColor: themeColor("--border"),
+            signalColor: themeColor("--foreground"),
+            signalTextColor: themeColor("--foreground"),
+            labelBoxBkgColor: themeColor("--muted"),
+            labelTextColor: themeColor("--foreground"),
+            noteBkgColor: themeColor("--card"),
+            noteBorderColor: themeColor("--border"),
+            noteTextColor: themeColor("--muted-foreground"),
+          },
+        });
+        const { svg } = await mermaid.render("deus-seq", source);
+        status.remove();
+        const wrap = document.createElement("div");
+        wrap.innerHTML = svg;
+        canvas.appendChild(wrap);
+      } catch (err) {
+        status.classList.add("is-error");
+        status.textContent = String(err);
+      }
+    </script>
+  </body>
+</html>

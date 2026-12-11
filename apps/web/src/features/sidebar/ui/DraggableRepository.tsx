@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { cn } from "@/shared/lib/utils";
+import { tempo } from "@/shared/lib/tempo";
 import type { RepositoryItemProps } from "../model/types";
 import { RepositoryItem } from "./RepositoryItem";
 
@@ -9,12 +10,6 @@ interface DraggableRepositoryProps extends RepositoryItemProps {
   dragDisabled?: boolean;
 }
 
-/**
- * Draggable wrapper for RepositoryItem
- * Entire row is the drag target — click = expand/collapse, drag = reorder
- * PointerSensor distance constraint (in AppSidebar) differentiates the two
- * Auto-collapses on drag start for better drag experience
- */
 export function DraggableRepository({
   repository,
   isCollapsed,
@@ -22,16 +17,22 @@ export function DraggableRepository({
   dragDisabled = false,
   ...props
 }: DraggableRepositoryProps) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    setActivatorNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({
     id: repository.repo_id,
     disabled: dragDisabled,
-    // Snappy spring-like transition for neighbors shifting (ease-out-quart 200ms)
     transition: {
-      duration: 200,
-      easing: "cubic-bezier(.165, .84, .44, 1)",
+      duration: tempo.moderate.duration * 1000,
+      easing: "var(--ease-move)",
     },
   });
-
   // Auto-collapse when drag starts (prevents huge drag preview with many workspaces)
   useEffect(() => {
     if (isDragging && !isCollapsed) {
@@ -45,18 +46,18 @@ export function DraggableRepository({
     transition,
   };
 
+  // The header starts the drag. The whole project moves with it.
   return (
     <div
       ref={setNodeRef}
       style={style}
-      {...attributes}
-      {...listeners}
       className={cn(
         isDragging &&
           "z-50 cursor-grabbing rounded-lg opacity-70 shadow-lg shadow-black/20 [&_*]:cursor-grabbing"
       )}
     >
       <RepositoryItem
+        dragHandle={{ ref: setActivatorNodeRef, ...attributes, ...listeners }}
         repository={repository}
         isCollapsed={isCollapsed}
         onToggleCollapse={onToggleCollapse}

@@ -7,29 +7,35 @@
  * This is the Electron-only code path. Web mode uses TanStack Router instead.
  */
 
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
+import { AnimatePresence } from "framer-motion";
 import { ErrorBoundary } from "react-error-boundary";
 import { MainLayout } from "../layouts/MainLayout";
 import { DashboardError } from "@/shared/components";
 import { createBoundaryErrorHandler } from "@/shared/utils/errorReporting";
-import { Toaster } from "@/components/ui/sonner";
 import { OnboardingOverlay } from "@/features/onboarding";
-import { useSettings } from "@/features/settings";
+import { useAgentAuthEvents, useSettings } from "@/features/settings";
+import { reportTheme } from "@/platform/analytics";
+import { useTheme } from "../providers/ThemeProvider";
 import { useAuth, PairGatePage } from "@/features/auth";
 import { native } from "@/platform";
 import { ServerOfflinePage } from "@/features/connection";
 import { initNotifications } from "@/platform/notifications";
 import { useGlobalSessionNotifications } from "@/features/session/hooks/useGlobalSessionNotifications";
+import { useOpenWorkspaceLink } from "@/features/workspace/hooks/useOpenWorkspaceLink";
 import { useAgentEvents } from "@/features/session/hooks/useAgentEvents";
-import { useWorkspaceInitEvents } from "@/features/workspace/hooks/useWorkspaceInitEvents";
 import { useQueryProtocol } from "@/shared/hooks/useQueryProtocol";
 import { useBackendRestart } from "@/shared/hooks/useBackendRestart";
 import { useAutoUpdate, useUpdateToast, UpdateProvider } from "@/features/updates";
-import { useAnalyticsConsent } from "@/platform/analytics";
 export function DesktopShell({ reset }: { reset: () => void }) {
+  // First, so the socket is already opening when the queries below fire their
+  // first requests (they wait for it rather than fail into a retry).
+  useQueryProtocol();
+
   const auth = useAuth();
   const settingsQuery = useSettings();
-  const windowShownRef = useRef(false);
+  const { preference } = useTheme();
+  useEffect(() => reportTheme(preference), [preference]);
 
   // Request OS notification permission once on mount
   useEffect(() => {
@@ -38,21 +44,14 @@ export function DesktopShell({ reset }: { reset: () => void }) {
 
   // Global listener: fire OS notifications for ALL session events when backgrounded
   useGlobalSessionNotifications();
+  useOpenWorkspaceLink(auth.hasDeviceGrant && !!settingsQuery.data?.onboarding_completed);
   useAgentEvents();
-
-  // Global listener: workspace init progress -> invalidate queries on completion
-  useWorkspaceInitEvents();
-
-  // Global listener: WS query protocol -> direct cache updates + invalidation dispatch
-  useQueryProtocol();
+  useAgentAuthEvents();
 
   // Global listener: backend restart -> update cached port + force WS reconnect
   useBackendRestart();
 
-  // Sync PostHog opt-in/out state with analytics_enabled setting
-  useAnalyticsConsent();
-
-  // Auto-update: check on launch + every 5 min, show toast when ready
+  // Electron owns the update schedule. Its staged update survives renderer reloads.
   const autoUpdate = useAutoUpdate();
   useUpdateToast(autoUpdate);
 
@@ -62,8 +61,7 @@ export function DesktopShell({ reset }: { reset: () => void }) {
   useEffect(() => {
     if (import.meta.env.DEV) {
       console.log("[DesktopShell] mount -- auth:", {
-        isLoading: auth.isLoading,
-        isAuthenticated: auth.isAuthenticated,
+        hasDeviceGrant: auth.hasDeviceGrant,
       });
       console.log("[DesktopShell] mount -- settings:", {
         isLoading: settingsQuery.isLoading,
@@ -74,29 +72,22 @@ export function DesktopShell({ reset }: { reset: () => void }) {
       });
     }
   }, [
-    auth.isLoading,
-    auth.isAuthenticated,
+    auth.hasDeviceGrant,
     settingsQuery.isLoading,
     settingsQuery.isError,
     settingsQuery.data,
     showOnboarding,
   ]);
 
-  // Show the main window whenever we transition OUT of onboarding.
+  // Onboarding reveals the window itself and restores its chrome when the fade finishes.
   useEffect(() => {
-    if (settingsQuery.isLoading) return;
-    if (showOnboarding) {
-      windowShownRef.current = false;
-      return;
+    if (!settingsQuery.isLoading && !showOnboarding && !native.window.hasRevealedWindow()) {
+      native.window.show().catch(console.error);
     }
-    if (windowShownRef.current) return;
-    native.window.show().catch(console.error);
-    windowShownRef.current = true;
   }, [settingsQuery.isLoading, showOnboarding]);
 
   // Remote browser auth gate: show pairing page if not authenticated
-  if (auth.isLoading) return null;
-  if (!auth.isAuthenticated) return <PairGatePage onPaired={auth.onPaired} />;
+  if (!auth.hasDeviceGrant) return <PairGatePage onPaired={auth.onPaired} />;
 
   // While settings load, render nothing -- window is hidden anyway
   if (settingsQuery.isLoading) return null;
@@ -108,9 +99,8 @@ export function DesktopShell({ reset }: { reset: () => void }) {
 
   return (
     <UpdateProvider value={autoUpdate}>
-      {showOnboarding ? (
-        <OnboardingOverlay />
-      ) : (
+      <AnimatePresence initial={false}>{showOnboarding && <OnboardingOverlay />}</AnimatePresence>
+      {!showOnboarding && (
         <ErrorBoundary
           FallbackComponent={DashboardError}
           onReset={reset}
@@ -119,7 +109,6 @@ export function DesktopShell({ reset }: { reset: () => void }) {
           <MainLayout />
         </ErrorBoundary>
       )}
-      <Toaster />
     </UpdateProvider>
   );
 }

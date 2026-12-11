@@ -1,31 +1,29 @@
 import { vi, describe, it, expect, beforeEach } from "vitest";
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 
 // Mock auth service
-const mockValidateDeviceToken = vi.fn<(...args: any[]) => any>();
-const mockUpdateLastSeen = vi.fn<(...args: any[]) => any>();
-const mockCheckRateLimit = vi.fn<(...args: any[]) => any>(() => 0);
+const mockValidateDeviceToken = vi.fn();
+const mockUpdateLastSeen = vi.fn();
+const mockCheckRateLimit = vi.fn<(...args: unknown[]) => number>(() => 0);
 
 vi.mock("../../../src/services/remote-auth.service", () => ({
-  validateDeviceToken: (...args: unknown[]) => mockValidateDeviceToken(...args),
+  // The direct path: relay grants are refused before this middleware sees them.
+  validateDirectDeviceToken: (...args: unknown[]) => mockValidateDeviceToken(...args),
   updateLastSeen: (...args: unknown[]) => mockUpdateLastSeen(...args),
   checkRateLimit: (...args: unknown[]) => mockCheckRateLimit(...args),
 }));
 
 // Mock settings service for remote-gate
-const mockGetAllSettings = vi.fn<(...args: any[]) => any>(() => ({}));
+const mockGetSetting = vi.fn<(key: string) => unknown>();
 
 vi.mock("../../../src/services/settings.service", () => ({
-  getAllSettings: () => mockGetAllSettings(),
+  getSetting: (key: string) => mockGetSetting(key),
 }));
 
 import { authMiddleware } from "../../../src/middleware/remote-auth";
-import {
-  remoteGateMiddleware,
-  invalidateRemoteGateCache,
-} from "../../../src/middleware/remote-gate";
+import { remoteGateMiddleware } from "../../../src/middleware/remote-gate";
 
-function createTestApp(middleware: any) {
+function createTestApp(middleware: MiddlewareHandler) {
   const app = new Hono();
   app.use("*", middleware);
   app.get("/api/health", (c) => c.json({ ok: true }));
@@ -36,7 +34,6 @@ function createTestApp(middleware: any) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  invalidateRemoteGateCache();
 });
 
 // ---- Auth Middleware ----
@@ -137,7 +134,7 @@ describe("remoteGateMiddleware", () => {
   const app = createTestApp(remoteGateMiddleware);
 
   it("passes localhost when remote is disabled", async () => {
-    mockGetAllSettings.mockReturnValue({ remote_access_enabled: false });
+    mockGetSetting.mockReturnValue(false);
     const res = await app.request("/api/workspaces", {
       headers: { "x-forwarded-for": "127.0.0.1" },
     });
@@ -145,7 +142,7 @@ describe("remoteGateMiddleware", () => {
   });
 
   it("rejects remote IP when remote is disabled", async () => {
-    mockGetAllSettings.mockReturnValue({ remote_access_enabled: false });
+    mockGetSetting.mockReturnValue(false);
     const res = await app.request("/api/workspaces", {
       headers: { "x-forwarded-for": "192.168.1.50" },
     });
@@ -154,11 +151,12 @@ describe("remoteGateMiddleware", () => {
     expect(body.error).toBe("Remote access is not enabled");
   });
 
-  it("passes remote IP when remote is enabled", async () => {
-    mockGetAllSettings.mockReturnValue({ remote_access_enabled: true });
+  it.each([true, "true"])("passes remote IP when remote access is %j", async (enabled) => {
+    mockGetSetting.mockReturnValue(enabled);
     const res = await app.request("/api/workspaces", {
       headers: { "x-forwarded-for": "192.168.1.50" },
     });
     expect(res.status).toBe(200);
+    expect(mockGetSetting).toHaveBeenCalledWith("remote_access_enabled");
   });
 });

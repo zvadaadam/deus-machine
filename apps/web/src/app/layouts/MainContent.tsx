@@ -1,37 +1,46 @@
 /** Workspace actions and desktop/mobile composition. Pane geometry lives in WorkspacePanels. */
 
-import { useCallback } from "react";
+import type { AddProjectAction } from "@/features/repository/lib/addProject";
+import { locationOf } from "@/features/sidebar/lib/location";
+import { localFolder, openableFolder } from "@/features/workspace/lib/reach";
+import { useCallback, useMemo } from "react";
 import { wakeCloudWorkspace } from "@/features/workspace/api/wakeCloudWorkspace";
 import { cloudPresence } from "@/features/workspace/lib/cloudPresence";
-import type { SessionPanelRef } from "@/features/session";
+import { failedToStart, hasCheckout } from "@/features/workspace/lib/startState";
+import type { ThinkingLevel } from "@/shared/agents";
 import { HomeView, type Repository } from "@/features/repository";
-import { useWorkspaceLayout } from "@/features/workspace";
-import type { ContentTab } from "@/features/workspace/store";
+import { useWorkspacePanelMode } from "@/features/workspace";
 import { useFileWatcher } from "@/features/file-browser/hooks/useFileWatcher";
-import { useSimulatorCapabilities } from "@/features/simulator";
-import { workspaceLayoutActions } from "@/features/workspace/store";
+import { useDeviceSupport } from "@/features/device/useDeviceSupport";
+import { useWorkspaceLayoutStore, workspaceLayoutActions } from "@/features/workspace/store";
 import { sessionComposerActions } from "@/features/session/store/sessionComposerStore";
 import { WorkspaceHeader } from "@/features/workspace/ui/WorkspaceHeader";
-import { ContentTabBar } from "./ContentTabBar";
-import { CONTENT_TABS, isTabVisible, anyContentTabVisible } from "./content-tabs";
+import {
+  getVisibleTools,
+  anyContentTabVisible,
+  tabsFor,
+  type ContentTab,
+} from "@/features/workspace-tabs";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { PRActions } from "@/features/workspace/ui/PRActions";
-import { useSettings } from "@/features/settings/api/settings.queries";
 import { SidebarInset, useSidebar } from "@/components/ui";
 import { cn } from "@/shared/lib/utils";
 import { PanelLeft } from "lucide-react";
-import type { Workspace, RepoGroup, PRStatus, GhCliStatus } from "@/shared/types";
+import type { Workspace } from "@/shared/types";
+import type { PRActionState } from "@/features/workspace/lib/prState";
 import { useUpdateWorkspaceStatus } from "@/features/workspace/api";
 import { REVIEW_CODE } from "@/features/session/lib/sessionPrompts";
 import { track } from "@/platform/analytics";
 import { ConnectionBanner, useConnectionState } from "@/features/connection";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { ChatArea } from "./ChatArea";
-import { ContentView } from "./ContentView";
 import { MobileLayout } from "./MobileLayout";
+import { WorkspaceFileSheet } from "./WorkspaceFileSheet";
 import { useAutomationForWorkspace } from "@/features/automations";
+import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 import { uiActions } from "@/shared/stores/uiStore";
 import { useWorkspaceActions } from "./hooks/useWorkspaceActions";
+import { WorkspaceContentPane } from "./WorkspaceContentPane";
 import { WorkspacePanels } from "./WorkspacePanels";
 import { WorkspacePanelButton } from "./WorkspacePanelButton";
 import { WorkspaceToolShortcuts } from "./WorkspaceToolShortcuts";
@@ -39,83 +48,97 @@ import { usePanelShortcuts } from "./hooks/usePanelShortcuts";
 
 interface MainContentProps {
   selectedWorkspace: Workspace | null;
-  prStatus: PRStatus | null;
-  ghStatus?: GhCliStatus | null;
-  workspaceChatPanelRef: React.MutableRefObject<SessionPanelRef | null>;
-  onCreateWorkspace: () => void;
+  onArchive?: () => void;
+  prState: PRActionState;
   onOpenProject: () => void;
   onCloneRepository: () => void;
   onStartNewProject: () => void;
+  /** The cloud's add dialog, for an organization; the window's when none is given. */
+  onAddFromGitHub: (organizationId?: string | null) => void;
+  /** The ways to add a project by the window's place. */
+  addActions: AddProjectAction[];
   /** Repos for the home screen's repo picker */
   repos: Repository[];
-  /** Sidebar workspace groups reused by the home screen recent list. */
-  repoGroups: RepoGroup[];
+  hasWorkspaces: boolean;
   /** Discovery state for the web-direct home: loading and a failed load are
    *  not an empty account. */
   repoGroupsLoading?: boolean;
   repoGroupsError?: string | null;
   /** Handler for sending the first message from the home screen.
-   *  Creates workspace + selects it + queues the first message. */
+   *  Creates workspace + selects it + queues the first message.
+   *  Resolves false when the workspace could not be created. */
   onStartWorkspace: (
     repoId: string,
     message: string,
     model: string,
     branch?: string,
-    location?: "local" | "cloud"
-  ) => void;
-  onWorkspaceClick: (workspace: Workspace) => void;
+    location?: "local" | "cloud",
+    thinkingLevel?: ThinkingLevel,
+    /** In the cloud, the organization it starts in; the backend's default when absent. */
+    organizationId?: string | null,
+    role?: "coordinator"
+  ) => Promise<boolean>;
 }
+
+const toolOpenedEvent = {
+  terminal: "terminal_opened",
+  browser: "browser_opened",
+  device: "device_opened",
+  changes: "diff_viewed",
+  files: "files_opened",
+  config: null,
+} as const;
 
 export function MainContent({
   selectedWorkspace,
-  prStatus,
-  ghStatus,
-  workspaceChatPanelRef,
-  onCreateWorkspace: _onCreateWorkspace,
+  onArchive,
+  prState,
   onOpenProject,
   onCloneRepository,
   onStartNewProject,
+  onAddFromGitHub,
+  addActions,
   repos,
-  repoGroups,
+  hasWorkspaces,
   repoGroupsLoading,
   repoGroupsError,
   onStartWorkspace,
-  onWorkspaceClick,
 }: MainContentProps) {
   const { open: sidebarOpen, toggleSidebar } = useSidebar();
   const isMobile = useIsMobile();
 
   const selectedWorkspaceId = selectedWorkspace?.id ?? null;
-  // Provenance: the automation whose held sandbox this workspace is (if any)
-  // — renders the header chip that jumps to the automation's run history.
+  // The header chip opens run history for the automation that holds this workspace.
   const workspaceAutomation = useAutomationForWorkspace(selectedWorkspaceId);
-  const { contentTab, setContentTab, panelMode, setPanelMode } =
-    useWorkspaceLayout(selectedWorkspaceId);
-
-  // Effective tab: if the stored tab is hidden by experimental settings, fall back to "changes".
-  const experimentalSettings = useSettings().data;
-  const simulatorCapabilities = useSimulatorCapabilities({
-    enabled: experimentalSettings?.experimental_simulator === true,
+  const automationsEnabled = useExperimentalFeature("experimental_automations");
+  const { panelMode, setPanelMode } = useWorkspacePanelMode(selectedWorkspaceId);
+  const hasUnseenBrowserTab = useWorkspaceLayoutStore((s) => {
+    if (!selectedWorkspaceId) return false;
+    const tabs = s.layouts[selectedWorkspaceId]?.workspaceTabs;
+    return !!tabs?.some((tab) => tab.kind === "browser" && tab.unseen === true);
   });
-  const simulatorAvailable =
-    experimentalSettings?.experimental_simulator === true &&
-    simulatorCapabilities.data.available === true;
-  // A cloud computer hosts its own device in the platform — the Simulator tab
-  // shows for it whether or not this Mac can run a local simulator.
-  const cloudSimulator = selectedWorkspace?.kind === "cloud";
-  const tabVisibility = { simulatorAvailable, cloudSimulator };
-  const effectiveContentTab = isTabVisible(contentTab, experimentalSettings, tabVisibility)
-    ? contentTab
-    : "changes";
-  // No tab can serve (web-direct hides them all) → chat-only layout: the chat
-  // pane renders full-width and the content pane + splitter don't mount.
-  const contentPaneAvailable = anyContentTabVisible(experimentalSettings, tabVisibility);
+
+  const deviceAvailable =
+    useDeviceSupport({ enabled: selectedWorkspace?.kind !== "cloud" }).data?.liveView ===
+    "available";
+  const workspaceKind = selectedWorkspace?.kind;
+  const tabVisibility = useMemo(
+    () => tabsFor(workspaceKind ? { kind: workspaceKind } : null, deviceAvailable),
+    [workspaceKind, deviceAvailable]
+  );
+
+  const visibleTools = useMemo(() => getVisibleTools(tabVisibility), [tabVisibility]);
+
+  // Web-direct has no tools. A failed start has no checkout for them.
+  // Keep the pane during startup so the chat stays in place when the checkout is ready.
+  const contentPaneAvailable =
+    anyContentTabVisible(tabVisibility) && !(selectedWorkspace && failedToStart(selectedWorkspace));
   const view = contentPaneAvailable ? panelMode : "chat";
 
   const connectionState = useConnectionState().state;
   const isDisconnected = connectionState === "disconnected";
 
-  // --- Workspace actions (PR bridge, archive, retry, manifest) ---
+  // --- Workspace actions (PR bridge, archive, manifest) ---
   const {
     createPRHandler,
     setCreatePRHandler,
@@ -125,19 +148,14 @@ export function MainContent({
     setSelectedTargetBranch,
     handleCreatePR,
     handleSendAgentMessage,
-    handleArchive,
-    handleRetrySetup,
-    handleViewSetupLogs,
     environmentTasks,
     handleRunTask,
   } = useWorkspaceActions({
     selectedWorkspace,
-    setContentTab,
   });
 
   const statusMutation = useUpdateWorkspaceStatus();
-  // Web-direct has no status mutation (workflow status is Mac-side state), so
-  // the header menu doesn't render — WorkspaceHeader gates on the handler.
+  // Workflow status lives on the Mac. The hosted header omits the menu without a handler.
   const webDirect = isCloudDirectWebMode();
 
   const cloudState =
@@ -146,34 +164,23 @@ export function MainContent({
     if (selectedWorkspaceId) void wakeCloudWorkspace(selectedWorkspaceId);
   }, [selectedWorkspaceId]);
 
-  // Only start watching and querying diffs once the worktree checkout is complete.
+  // Watch only after checkout. Rule 1 gives a cloud workspace no folder on this computer.
   const isReady = selectedWorkspace?.state === "ready";
+  const watchedFolder = isReady && selectedWorkspace ? localFolder(selectedWorkspace) : null;
+  const isWatched = useFileWatcher(watchedFolder ? selectedWorkspaceId : null);
 
-  // Watch workspace for file changes (event-driven cache invalidation)
-  const isWatched = useFileWatcher(
-    isReady ? (selectedWorkspace?.workspace_path ?? null) : null,
-    isReady ? selectedWorkspaceId : null
-  );
-
-  // --- Content tab change ---
-  const handleContentTabChange = useCallback(
-    (tab: ContentTab) => {
-      setContentTab(tab);
-      // Track feature surface adoption — fire on every user-initiated tab switch.
-      // We use a static map instead of ts-pattern here because these are all
-      // simple string→event mappings with no branching logic.
-      const tabEventMap: Partial<Record<ContentTab, () => void>> = {
-        terminal: () =>
-          track("terminal_opened", { workspace_id: selectedWorkspaceId ?? undefined }),
-        browser: () => track("browser_opened", { workspace_id: selectedWorkspaceId ?? undefined }),
-        simulator: () =>
-          track("simulator_opened", { workspace_id: selectedWorkspaceId ?? undefined }),
-        changes: () => track("diff_viewed", { workspace_id: selectedWorkspaceId ?? undefined }),
-        files: () => track("files_opened", { workspace_id: selectedWorkspaceId ?? undefined }),
-      };
-      tabEventMap[tab]?.();
+  const openTool = useCallback(
+    (tool: ContentTab, replaceTabId?: string) => {
+      if (!selectedWorkspaceId) return;
+      workspaceLayoutActions.openToolTab(selectedWorkspaceId, tool, {
+        replaceTabId,
+        forceNew: !!replaceTabId,
+        cloud: workspaceKind === "cloud",
+      });
+      const event = toolOpenedEvent[tool];
+      if (event) track(event, { workspace_id: selectedWorkspaceId });
     },
-    [setContentTab, selectedWorkspaceId]
+    [selectedWorkspaceId, workspaceKind]
   );
 
   usePanelShortcuts({
@@ -182,22 +189,20 @@ export function MainContent({
     onModeChange: setPanelMode,
   });
 
-  // Insert code review prompt into the active chat's composer. Goes
-  // straight through the composer store — no SessionPanel ref round-trip,
-  // which means it works even if the chat panel is collapsed.
+  // Write to the composer store so Review also works with the chat pane collapsed.
   const handleInsertReviewPrompt = useCallback(() => {
     if (!selectedWorkspaceId) return;
     const sid = workspaceLayoutActions.getLayout(selectedWorkspaceId).activeChatTabSessionId;
     if (sid) sessionComposerActions.appendDraft(sid, REVIEW_CODE);
   }, [selectedWorkspaceId]);
 
-  const prActions = selectedWorkspace && (
+  // A pull request needs a branch, and a branch needs the checkout.
+  const prActions = selectedWorkspace && hasCheckout(selectedWorkspace) && (
     <PRActions
-      prStatus={prStatus}
-      ghStatus={ghStatus}
+      state={prState}
       onCreatePR={createPRHandler ? handleCreatePR : undefined}
       onSendAgentMessage={sendAgentMessageHandler ? handleSendAgentMessage : undefined}
-      onArchive={handleArchive}
+      onArchive={onArchive}
       targetBranch={selectedTargetBranch}
       onTargetBranchChange={setSelectedTargetBranch}
       repoId={selectedWorkspace.repository_id}
@@ -207,14 +212,15 @@ export function MainContent({
 
   return (
     <SidebarInset className="min-w-0">
-      {/* Connection banner — appears at top of content area when WS is down */}
       <ConnectionBanner />
+      {selectedWorkspace && <WorkspaceFileSheet workspace={selectedWorkspace} />}
 
       <div
         data-slot="main-content"
         className={cn(
-          "bg-bg-surface flex h-full min-w-0 flex-1 overflow-hidden transition-[border-radius,border-color,opacity] duration-[280ms] ease-[cubic-bezier(.19,1,.22,1)]",
-          // Mobile: edge-to-edge, no border/rounding (sidebar is a Sheet overlay)
+          "bg-bg-surface flex h-full min-w-0 flex-1 overflow-hidden transition-[border-radius,border-color,opacity]",
+          sidebarOpen ? "tempo-slow" : "tempo-slow-exit",
+          // The phone's sidebar is a sheet, so its content goes edge to edge.
           isMobile
             ? "border-0"
             : cn(
@@ -226,7 +232,6 @@ export function MainContent({
           isDisconnected && "opacity-60"
         )}
       >
-        {/* Sidebar toggle -- visible when sidebar collapsed (desktop) or always on mobile welcome */}
         {(!sidebarOpen || isMobile) && !selectedWorkspace && (
           <button
             type="button"
@@ -241,19 +246,12 @@ export function MainContent({
 
         {selectedWorkspace ? (
           isMobile ? (
-            /* Mobile: single-panel layout with bottom tab bar */
             <MobileLayout
+              visibility={tabVisibility}
               key={selectedWorkspace.id}
               workspace={selectedWorkspace}
-              workspaceChatPanelRef={workspaceChatPanelRef}
               sendAgentMessageHandler={sendAgentMessageHandler}
               handleSendAgentMessage={handleSendAgentMessage}
-              onRetrySetup={
-                selectedWorkspace.setup_status === "failed" ? handleRetrySetup : undefined
-              }
-              onViewSetupLogs={
-                selectedWorkspace.setup_status === "failed" ? handleViewSetupLogs : undefined
-              }
               setCreatePRHandler={setCreatePRHandler}
               setSendAgentMessageHandler={setSendAgentMessageHandler}
               isWatched={isWatched}
@@ -266,10 +264,9 @@ export function MainContent({
               }
               cloudPresence={cloudState}
               onCloudWake={isCloudDirectWebMode() ? undefined : handleCloudWake}
-              prStatus={prStatus}
-              ghStatus={ghStatus}
+              prState={prState}
               onCreatePR={createPRHandler ? handleCreatePR : undefined}
-              onArchive={handleArchive}
+              onArchive={onArchive}
               targetBranch={selectedTargetBranch}
               onTargetBranchChange={setSelectedTargetBranch}
             />
@@ -282,15 +279,18 @@ export function MainContent({
                 chat={
                   <>
                     <WorkspaceHeader
+                      workspace={selectedWorkspace}
+                      workspaceId={selectedWorkspace.id}
                       repositoryId={selectedWorkspace.repository_id}
                       title={selectedWorkspace.title ?? undefined}
+                      coordinator={selectedWorkspace.role === "coordinator"}
                       repositoryName={selectedWorkspace.repo_name}
                       branch={selectedWorkspace.git_branch ?? undefined}
-                      workspacePath={selectedWorkspace.workspace_path}
+                      workspacePath={openableFolder(selectedWorkspace) ?? undefined}
                       kind={selectedWorkspace.kind}
                       automationName={workspaceAutomation?.name}
                       onOpenAutomation={
-                        workspaceAutomation
+                        workspaceAutomation && automationsEnabled
                           ? () => uiActions.openAutomations(workspaceAutomation.id)
                           : undefined
                       }
@@ -298,16 +298,9 @@ export function MainContent({
                       onCloudWake={isCloudDirectWebMode() ? undefined : handleCloudWake}
                       setupStatus={selectedWorkspace.setup_status}
                       setupError={selectedWorkspace.error_message}
+                      setupErrorDetail={selectedWorkspace.error_detail}
                       onSendAgentMessage={
                         sendAgentMessageHandler ? handleSendAgentMessage : undefined
-                      }
-                      onRetrySetup={
-                        selectedWorkspace.setup_status === "failed" ? handleRetrySetup : undefined
-                      }
-                      onViewSetupLogs={
-                        selectedWorkspace.setup_status === "failed"
-                          ? handleViewSetupLogs
-                          : undefined
                       }
                       workspaceStatus={selectedWorkspace.status}
                       onStatusChange={
@@ -328,6 +321,7 @@ export function MainContent({
                             >
                               <WorkspacePanelButton
                                 action={view === "chat" ? "show" : "hide"}
+                                hasNotification={view === "chat" && hasUnseenBrowserTab}
                                 onClick={() => setPanelMode(view === "chat" ? "split" : "chat")}
                               />
                             </div>
@@ -353,7 +347,6 @@ export function MainContent({
                           <ChatArea
                             key={selectedWorkspace.id}
                             workspace={selectedWorkspace}
-                            workspaceChatPanelRef={workspaceChatPanelRef}
                             onCreatePRHandlerChange={setCreatePRHandler}
                             onSendAgentMessageHandlerChange={setSendAgentMessageHandler}
                           />
@@ -361,14 +354,12 @@ export function MainContent({
                       </div>
                       {contentPaneAvailable && view === "chat" && (
                         <WorkspaceToolShortcuts
-                          items={CONTENT_TABS.filter((item) =>
-                            isTabVisible(item.id, experimentalSettings, tabVisibility)
-                          )}
-                          onSelect={handleContentTabChange}
+                          items={visibleTools}
+                          onSelect={openTool}
                           onEnvironment={() =>
                             uiActions.openEnvironmentSettings(
                               selectedWorkspace.repository_id,
-                              selectedWorkspace.kind === "cloud" ? "cloud" : "local"
+                              locationOf(selectedWorkspace)
                             )
                           }
                         />
@@ -378,49 +369,18 @@ export function MainContent({
                 }
                 content={
                   contentPaneAvailable ? (
-                    <div
-                      className={cn(
-                        "flex h-full min-w-0 flex-col pr-2 pb-2",
-                        view === "content" && "pl-2"
-                      )}
-                    >
-                      <div
-                        data-slot="workspace-tool-header"
-                        className="drag-region flex h-11 shrink-0 items-center gap-2 px-2"
-                      >
-                        {view === "content" && (
-                          <WorkspacePanelButton
-                            action="hide"
-                            onClick={() => setPanelMode("chat")}
-                          />
-                        )}
-                        <ContentTabBar
-                          activeTab={effectiveContentTab}
-                          onTabChange={handleContentTabChange}
-                          workspaceId={selectedWorkspaceId}
-                          simulatorAvailable={simulatorAvailable}
-                          cloudSimulator={cloudSimulator}
-                        />
-                        {prActions}
-                      </div>
-                      <div className="border-border-subtle bg-bg-elevated flex min-h-0 flex-1 overflow-hidden rounded-lg border">
-                        <ContentView
-                          workspace={selectedWorkspace}
-                          activeTab={effectiveContentTab}
-                          panelVisible={view !== "chat"}
-                          isWatched={isWatched}
-                          onReview={handleInsertReviewPrompt}
-                          simulatorAvailable={simulatorAvailable}
-                          cloudSimulator={cloudSimulator}
-                          toolbarAction={
-                            <WorkspacePanelButton
-                              action={view === "content" ? "restore" : "expand"}
-                              onClick={() => setPanelMode(view === "content" ? "split" : "content")}
-                            />
-                          }
-                        />
-                      </div>
-                    </div>
+                    <WorkspaceContentPane
+                      workspace={selectedWorkspace}
+                      view={view}
+                      onModeChange={setPanelMode}
+                      visibility={tabVisibility}
+                      onOpenTool={openTool}
+                      isWatched={isWatched}
+                      onReview={handleInsertReviewPrompt}
+                      environmentTasks={environmentTasks}
+                      onRunTask={handleRunTask}
+                      prActions={prActions}
+                    />
                   ) : undefined
                 }
               />
@@ -430,14 +390,15 @@ export function MainContent({
           <div className="flex min-w-0 flex-1">
             <HomeView
               repos={repos}
-              repoGroups={repoGroups}
+              hasWorkspaces={hasWorkspaces}
               repoGroupsLoading={repoGroupsLoading}
               repoGroupsError={repoGroupsError}
               onSendMessage={onStartWorkspace}
-              onWorkspaceClick={onWorkspaceClick}
               onOpenProject={onOpenProject}
               onCloneRepository={onCloneRepository}
               onStartNewProject={onStartNewProject}
+              onAddFromGitHub={onAddFromGitHub}
+              addActions={addActions}
             />
           </div>
         )}

@@ -1,59 +1,76 @@
-// backend/src/services/agent/service.ts
-// Composition root for agent-server communication.
+// Composition root for agent-server communication, initialized once at startup by server.ts.
 //
-// Wires the AgentLink (the engine, in this process, on the standard wire)
-// straight into the event handler: the engine's lifecycle envelopes go to
-// persistence + WS push with nothing in between. No circular imports — this
-// module imports from its dependencies, none of them import back.
+//   turns and queue → service
+//                       ├── client         (AgentLink to the in-process engine)
+//                       ├── event-handler  (persistence and WebSocket events)
+//                       ├── queue          (turn notices and user echoes)
+//                       ├── run-config     (turn parameters)
+//                       └── tool-relay     (questions and plans for the window)
 //
-// Dependency graph (all arrows point down, no cycles):
-//
-//   service (this file)
-//       ├── client              (AgentLink: the in-process engine)
-//       ├── event-handler       (factory: createAgentEventHandler)
-//       ├── run-config          (turn params assembly)
-//       └── tool-relay          (frontend RPC relay)
-//
-// Initialized once at startup in server.ts via agentService.init().
+// init connects the four turn notices when it creates the event handler, including on an agentless host.
 
-import path from "path";
+import type { ThinkingLevel } from "@shared/protocol";
 import type { AgentHarness } from "@shared/enums";
+import { WireRequestError } from "@zvada/agent-server/client";
+import type { HostToolSource } from "@zvada/agent-server/core";
+import { echoMessageId, WIRE_ERROR_CODES } from "@zvada/agent-server/protocol";
 import type {
   ElicitationOutcome,
   ElicitationRequestedEvent,
   PermissionOutcome,
   PermissionRequestedEvent,
   TurnCancelResult,
+  TurnStartResult,
+  TurnSteerParams,
 } from "@zvada/agent-server/protocol";
 import {
   allowOnce,
+  askableQuestions,
+  cardOutcome,
   cardQuestions,
   isPlanRequest,
   planAnswer,
-  questionAnswer,
 } from "@shared/agent-asks";
 import { isUnknownEvent } from "@shared/protocol-types";
-import type { AgentInfo } from "@shared/agent-info";
-import { registerAppMcp, unregisterAppMcp } from "../../../../agent-server";
+import { hasAgentMessages } from "./agent-messages";
+import { prepareGatewayTurn } from "../gateways/turn";
+import { requireRevision } from "../gateways/connections";
+import {
+  holdingTurn,
+  wireTurn,
+  forgetChatTurns,
+  connectTurnNotices,
+  tellWatch,
+  type TurnWatch,
+} from "./chat-turn";
+import { onTurnNotice, recoverSteers, userEcho } from "./queue";
 import { AgentLink } from "./client";
 import { LocalAgents } from "./local-agents";
 import { initCloudDriver, shutdownCloudDriver } from "./cloud/driver";
 import { createAgentEventHandler, type AgentEventHandler } from "./event-handler";
-import { buildTurnStartParams, engineHarness, type DeusTurnOptions } from "./run-config";
-import { relay } from "./tool-relay";
+import { buildTurnStartParams, withoutImageParts, type DeusTurnOptions } from "./run-config";
+import { toolRequests } from "@shared/api/sessions";
+import { cancelSessionRelays, isPrompt, pendingFor, relay } from "./tool-relay";
+import { resolveTurnApps } from "../integrations";
 import {
   persistSessionNeedsPlanResponse,
   persistSessionNeedsResponse,
   persistSessionBackToWorking,
+  settleInterruptedSessions,
 } from "./persistence";
 import { invalidate } from "../query-engine";
-import { getContextForSession } from "../simulator-context";
-import { getRunningApps, launchApp, listApps, readAppSkill, stopApp } from "../aap";
+import { openWith } from "../streams";
+import { agentDeviceFor } from "../device-hub";
+import { setupForTurn } from "../project-environment.service";
 import { handleAutomationToolRequest } from "../automations";
-import { DB_PATH, getDatabase } from "../../lib/database";
-import { getSessionRaw, getWorkspaceForMiddleware } from "../../db";
+import { handleArtifactToolRequest } from "../artifacts";
+import { getDatabase } from "../../lib/database";
+import {
+  AgentServerDisconnectedError,
+  DifferentTurnMessageError,
+  NotFoundError,
+} from "../../lib/errors";
 import { requireParam } from "../../lib/query-params";
-import { computeWorkspacePath } from "../../middleware/workspace-loader";
 
 // ---- Singleton ----
 
@@ -61,45 +78,114 @@ let link: AgentLink | null = null;
 let localAgents: LocalAgents | null = null;
 let events: AgentEventHandler | null = null;
 
+type SessionTools = (sessionId: string) => {
+  instructions: string;
+  /** Folders beside the workspace the chat's agent may also edit. */
+  directories?: string[];
+  /** A bot's chat, which reads and names nothing. */
+  botChat: boolean;
+  compose(base: HostToolSource): HostToolSource;
+};
+let toolkit: SessionTools | undefined;
+/** The agent, model and thinking a chat always runs on, whoever sends (a bot's chat); none for most. */
+type ChatSettings = (
+  sessionId: string
+) => { agentHarness: AgentHarness; model: string; thinkingLevel?: ThinkingLevel } | undefined;
+let chatSettings: ChatSettings | undefined;
+
+/** What a send to this chat runs on whatever it names, applied where every send is admitted. */
+export const ownSettings = (sessionId: string) => chatSettings?.(sessionId);
+
 /** Start the engine and connect the event handler to it. Call once at startup. */
-export async function init(): Promise<void> {
+export async function init({
+  agentless = false,
+  sessionTools,
+  settings,
+  turnWatch,
+}: {
+  agentless?: boolean;
+  sessionTools?: SessionTools;
+  settings?: ChatSettings;
+  turnWatch?: TurnWatch;
+} = {}): Promise<void> {
   if (link || events) {
     console.warn("[AgentService] Already initialized, skipping");
     return;
   }
+  toolkit = sessionTools;
+  chatSettings = settings;
   const handler = createAgentEventHandler();
+  connectTurnNotices({
+    queue: onTurnNotice,
+    recover: recoverSteers,
+    withdrawCards: (id, turnId) => cancelSessionRelays(id, "turn interrupted", turnId),
+    stored: handler.turnStored,
+    watch: turnWatch,
+  });
   events = handler;
+  if (agentless) {
+    console.warn("[AgentService] Starting in explicit agentless mode (AGENT_ALLOW_AGENTLESS=true)");
+    return;
+  }
+  // Before the engine can admit a turn: none of the turns the database still
+  // shows as running survived the last process (see settleInterruptedSessions).
+  const settled = settleInterruptedSessions();
+  if (!settled.ok) {
+    // Startup goes on: those chats stay as they were until someone stops them.
+    console.error(
+      "[AgentService] Could not settle the chats a restart interrupted:",
+      settled.error
+    );
+  } else if (settled.value.length > 0) {
+    console.log(`[AgentService] Settled ${settled.value.length} chat(s) a restart interrupted`);
+    invalidate(["workspaces", "sessions", "session"], { sessionIds: settled.value });
+  }
+  // A client that starts following a chat while its agent waits on a question
+  // or a plan (a window opened late, a phone) is shown it at once; one that
+  // follows every chat (a window's card host) is shown every chat's.
+  // Prompts only: a request a client answers by itself (a diff, a terminal's
+  // output) was sent to the clients following then, and would run twice.
+  openWith(toolRequests, ({ sessionId }) => {
+    const pending = pendingFor(sessionId);
+    return [
+      { type: "pending" as const, requestIds: pending.map((request) => request.requestId) },
+      ...pending
+        .filter((request) => isPrompt(request.method))
+        .map((request) => ({ type: "request" as const, request })),
+    ];
+  });
   // Cloud sessions feed the SAME handler — one fold, one persistence path,
   // two transports.
   initCloudDriver(handler);
 
   link = await AgentLink.open({
     onEnvelope: (envelope) => {
+      const { event, sessionId } = envelope;
+      const known = !isUnknownEvent(event);
+      // Withdraw this turn's cards before publishing its end and admitting its successor.
+      if (known && event.type === "turn.ended")
+        cancelSessionRelays(sessionId, "turn ended", event.turnId);
       handler.handle(envelope);
-      const { event } = envelope;
-      if (isUnknownEvent(event)) return;
+      if (!known) return;
+      if (event.type === "message.started" && event.role === "user" && event.steerId !== undefined)
+        userEcho(sessionId, event.turnId, event.steerId);
+      if (
+        event.type === "message.part" &&
+        event.messageId === echoMessageId(event.turnId) &&
+        event.part.type === "text"
+      )
+        invalidate(["session"], { sessionIds: [sessionId] });
+      // The sending head stays until its text is published. A message end carries only ids.
+      if (event.type === "message.ended" && event.messageId === echoMessageId(event.turnId))
+        userEcho(sessionId, event.turnId);
       if (event.type === "permission.requested") void answerPermission(event);
       if (event.type === "elicitation.requested") void answerElicitation(event);
     },
-    onEventGap: (gap) => {
-      const turnId = handler.handleEventGap(gap);
-      if (!turnId || gap.reason !== "replay_failed") return;
-      // Replay exhaustion can hide the native terminal entirely. One
-      // targeted cancel reconciles it; a late reply cannot settle a successor.
-      void (async () => {
-        let confirmed = false;
-        try {
-          const result = await link?.cancelTurn(gap.sessionId, turnId);
-          confirmed =
-            result?.outcome === "cancelled" ||
-            (result?.outcome === "no_active_turn" && !result.activeTurnId);
-        } catch (error) {
-          console.warn("[AgentService] Replay recovery cancel failed:", error);
-        }
-        handler.settleEventGap(gap.sessionId, turnId, confirmed);
-      })();
-    },
+    onEventGap: (gap) =>
+      void handler.handleEventGap(gap, (turnId) => link?.cancelTurn(gap.sessionId, turnId)),
     onToolRequest: (method, params) => handleToolRequest(method, params),
+    // Every chat here can operate the others (LLP 0019), through the engine's delivery.
+    sessionTools: (id, own) => toolkit?.(id).compose(own) ?? own,
     onTitle: ({ sessionId, title }) => handler.handleTitle(sessionId, title),
   });
   localAgents = new LocalAgents(link.engine);
@@ -120,6 +206,7 @@ export async function shutdown(): Promise<void> {
   link = null;
   events = null;
   await closing?.close();
+  forgetChatTurns();
 }
 
 // ---- Public API ----
@@ -134,32 +221,94 @@ export async function startTurn(
   turnId: string,
   agentHarness: AgentHarness,
   prompt: string,
-  options: DeusTurnOptions
-): Promise<void> {
+  options: Omit<DeusTurnOptions, "agentMessages"> & { signal?: AbortSignal }
+): Promise<TurnStartResult> {
   if (!link) throw new Error("Agent service not initialized");
-  const params = buildTurnStartParams(sessionId, turnId, agentHarness, prompt, {
-    ...options,
-    // Negotiated at the handshake, not guessed from a harness list.
-    supportsImages:
-      link.getAgents().find((a) => a.type === engineHarness(agentHarness))?.capabilities.images ??
-      false,
-  });
-  // Mirror the admission BEFORE the quick-ack round-trip: the server can push
-  // the first envelopes in the same tick the ack line is processed, and the
-  // handler must already know which turn is live then. beginTurn is a no-op
-  // when the session is locally busy (the server will reject with turnActive)
-  // — the live turn's state must not be clobbered by a doomed registration.
-  const registered = events?.beginTurn(sessionId, turnId) ?? false;
-  try {
-    await link.startTurn(params);
-  } catch (err) {
-    if (registered) events?.abortTurn(sessionId, turnId);
-    throw err;
+  const { signal, ...run } = options;
+  signal?.throwIfAborted();
+  const stopped = Promise.withResolvers<never>();
+  const onAbort = () => stopped.reject(signal?.reason);
+  signal?.addEventListener("abort", onAbort);
+  const holder = holdingTurn(sessionId);
+  const gateway = holder?.turnId === turnId ? holder.gateway : undefined;
+  const [apps] = await Promise.race([
+    Promise.all([
+      turnApps(agentHarness),
+      gateway && prepareGatewayTurn(gateway, run.thinkingLevel, signal),
+    ]),
+    stopped.promise,
+  ]).finally(() => signal?.removeEventListener("abort", onAbort));
+  // Stop can arrive after the apps resolve and before this turn is registered.
+  signal?.throwIfAborted();
+  const row = getDatabase()
+    .prepare(
+      `SELECT w.title AS workspace_title
+       FROM sessions s
+       LEFT JOIN workspaces w ON w.id = s.workspace_id
+       WHERE s.id = ?`
+    )
+    .get(sessionId) as { workspace_title: string | null } | undefined;
+  if (!row) {
+    throw new NotFoundError("This chat no longer exists.");
   }
-  // Server accepted a turn our local state thought was concurrent — the local
-  // view was stale (e.g. backend restart); register for real now.
-  if (!registered) events?.beginTurn(sessionId, turnId, { force: true });
-  events?.confirmTurn(sessionId, turnId);
+  const device = agentDeviceFor(sessionId);
+  const tools = toolkit?.(sessionId);
+  const params = buildTurnStartParams(sessionId, turnId, agentHarness, prompt, {
+    ...run,
+    ...(gateway && { thinkingLevel: gateway.thinkingLevel }),
+    ...apps,
+    agentMessages: hasAgentMessages(sessionId),
+    toolInstructions: tools?.instructions,
+    additionalDirectories: tools?.directories,
+    botChat: tools?.botChat,
+    setup: setupForTurn(sessionId),
+    workspaceHasTitle: Boolean(row.workspace_title?.trim()),
+    agentDeviceSession: device.session,
+    device: device.target,
+    // Negotiated at the handshake, not guessed from a harness list.
+    supportsImages: supportsImages(agentHarness),
+  });
+  // Wire before the request: the engine can publish the first event in the same tick as its answer.
+  if (gateway) {
+    requireRevision(gateway.binding.revision);
+    params.config.retryPolicy = "failFast";
+  }
+  wireTurn(sessionId, turnId);
+  return await link.startTurn(params);
+}
+
+function supportsImages(harness: string): boolean {
+  return link?.getAgents().find((a) => a.type === harness)?.capabilities.images ?? false;
+}
+
+export async function steerTurn(harness: string, params: TurnSteerParams) {
+  if (!link) throw new AgentServerDisconnectedError();
+  try {
+    return await link.engine.steerTurn({
+      ...params,
+      input: supportsImages(harness) ? params.input : withoutImageParts(params.input),
+    });
+  } catch (error) {
+    if (error instanceof WireRequestError && error.code === WIRE_ERROR_CODES.turnConflict)
+      throw new DifferentTurnMessageError();
+    throw error;
+  }
+}
+
+/**
+ * The installed apps' MCP servers for a local turn: every project inherits
+ * them. Codex gets them in its thread's own config, under names its user's
+ * own configuration does not have (`appServerName`). The chat's Deus tools
+ * are the engine's to deliver (`hostTools`).
+ */
+async function turnApps(harness: AgentHarness): Promise<Pick<DeusTurnOptions, "mcpServers">> {
+  const { servers, skipped } = await resolveTurnApps(harness);
+  if (skipped.length) {
+    console.log(
+      `[AgentService] Apps not in this turn: ${skipped.map((s) => `${s.appId} (${s.reason})`).join(", ")}`
+    );
+  }
+  return { mcpServers: servers };
 }
 
 /**
@@ -177,14 +326,8 @@ export async function stopSession(params: {
 }): Promise<TurnCancelResult> {
   if (!link) throw new Error("Agent service not initialized");
   const result = await link.cancelTurn(params.sessionId, params.turnId);
-  if (params.turnId) {
-    events?.settleEventGap(
-      params.sessionId,
-      params.turnId,
-      result.outcome === "cancelled" ||
-        (result.outcome === "no_active_turn" && !result.activeTurnId)
-    );
-  }
+  if (result.outcome === "cancelled")
+    cancelSessionRelays(params.sessionId, "turn stopped", result.turnId);
   if (result.outcome === "unconfirmed") {
     console.warn(`[AgentService] cancel unconfirmed for session=${params.sessionId}`);
   }
@@ -194,17 +337,6 @@ export async function stopSession(params: {
 /** Check if the agent link is connected. */
 export function isConnected(): boolean {
   return link?.isConnected() ?? false;
-}
-
-/**
- * The turn the event handler believes is running for a session, if any.
- *
- * `undefined` means BOTH "no turn is live" and "there is no handler to ask"
- * (never initialized, or shut down) — callers must treat it as absence of
- * evidence, not as evidence of absence.
- */
-export function liveTurnId(sessionId: string): string | undefined {
-  return events?.liveTurnId(sessionId);
 }
 
 /**
@@ -221,12 +353,14 @@ async function answerPermission(event: PermissionRequestedEvent): Promise<void> 
 }
 
 async function askPlan(event: PermissionRequestedEvent): Promise<PermissionOutcome> {
+  if (event.turnId !== holdingTurn(event.sessionId)?.turnId) return { outcome: "cancelled" };
   try {
     const answer = (await handleToolRequest("exitPlanMode", {
       sessionId: event.sessionId,
       toolInput: event.toolCall?.rawInput ?? {},
-    })) as { approved?: unknown } | undefined;
-    return planAnswer(answer?.approved === true);
+    })) as { approved?: unknown; feedback?: unknown } | undefined;
+    const feedback = typeof answer?.feedback === "string" ? answer.feedback.trim() : "";
+    return planAnswer(answer?.approved === true, feedback || undefined);
   } catch {
     // The card went away unanswered (the turn stopped, the relay was cleared).
     return { outcome: "cancelled" };
@@ -248,14 +382,15 @@ async function answerElicitation(event: ElicitationRequestedEvent): Promise<void
 }
 
 async function askQuestions(event: ElicitationRequestedEvent): Promise<ElicitationOutcome> {
-  if (event.mode !== "question" || !event.questions?.length) return { action: "decline" };
+  if (event.turnId !== holdingTurn(event.sessionId)?.turnId) return { action: "cancel" };
+  const questions = event.mode === "question" ? askableQuestions(event.questions) : [];
+  if (questions.length === 0) return { action: "decline" };
   try {
-    const answer = (await handleToolRequest("askUserQuestion", {
+    const answer = await handleToolRequest("askUserQuestion", {
       sessionId: event.sessionId,
-      questions: cardQuestions(event.questions),
-    })) as { answers?: unknown } | undefined;
-    const answers = Array.isArray(answer?.answers) ? (answer.answers as (string | string[])[]) : [];
-    return questionAnswer(event.questions, answers);
+      questions: cardQuestions(questions),
+    });
+    return cardOutcome(questions, answer);
   } catch {
     // The card went away unanswered (the turn stopped, the relay was cleared).
     return { action: "cancel" };
@@ -264,25 +399,8 @@ async function askQuestions(event: ElicitationRequestedEvent): Promise<Elicitati
 
 /** The local agents' CLIs and logins, once the agent-server is connected. */
 export function getLocalAgents(): LocalAgents {
-  if (!localAgents) throw new Error("Agent server not connected");
+  if (!localAgents) throw new AgentServerDisconnectedError();
   return localAgents;
-}
-
-/** Returns the agents discovered during the initialize handshake. */
-export function getAgents(): ReadonlyArray<AgentInfo> {
-  return link?.getAgents() ?? [];
-}
-
-/** Register an AAP app's MCP server with the engine (mid-turn hot-swap). */
-export async function registerAapMcp(serverName: string, url: string): Promise<void> {
-  if (!link) throw new Error("Agent service not initialized");
-  await registerAppMcp(serverName, url);
-}
-
-/** Unregister an AAP app's MCP server. */
-export async function unregisterAapMcp(serverName: string): Promise<void> {
-  if (!link) throw new Error("Agent service not initialized");
-  await unregisterAppMcp(serverName);
 }
 
 // ----------------------------------------------------------------------------
@@ -294,26 +412,26 @@ async function handleToolRequest(
   method: string,
   params: Record<string, unknown>
 ): Promise<unknown> {
-  if (method.startsWith("aap/")) {
-    return handleAapRpc(method, params);
-  }
-
   // Automations: answered entirely in the backend (no frontend relay) by the
   // SAME service the q:mutate arms use — one service, two callers.
   if (method === "automation/update") {
     return handleAutomationToolRequest(params);
   }
-
-  // Simulator context is backend state — no frontend relay.
-  if (method === "getSimulatorContext") {
-    const sessionId = requireParam(params, "sessionId", method);
-    return getContextForSession(sessionId);
+  // Interactive HTML artifacts: publish, templates CRUD — answered in the backend.
+  if (method === "artifact/rpc") {
+    return handleArtifactToolRequest(params);
+  }
+  // A simulator recording joins the workspace's agent-device session.
+  if (method === "agentDevice") {
+    const { session, target } = agentDeviceFor(requireParam(params, "sessionId", method));
+    return { session, udid: target?.platform === "ios" ? target.id : null };
   }
 
   const sessionId = requireParam(params, "sessionId", method);
+  const turnId = holdingTurn(sessionId)?.turnId;
   const requestId = crypto.randomUUID();
-  const isUserFacing = method === "exitPlanMode" || method === "askUserQuestion";
-  const sessionResources = ["workspaces", "sessions", "session", "stats"] as const;
+  const isUserFacing = isPrompt(method);
+  const sessionResources = ["workspaces", "sessions", "session"] as const;
 
   // User-facing methods: update session status so the sidebar shows
   // "needs input" instead of "working".
@@ -324,110 +442,22 @@ async function handleToolRequest(
     const result = persistSessionNeedsResponse(sessionId);
     if (result.ok) invalidate([...sessionResources], { sessionIds: [sessionId] });
   }
+  if (isUserFacing && turnId !== undefined) tellWatch((watch) => watch.asked(sessionId, turnId));
 
   try {
     return await relay({
       requestId,
       sessionId,
+      turnId,
       method,
       params,
       // User-facing methods wait indefinitely; auto-responding keep 2-min timeout
       timeoutMs: isUserFacing ? 24 * 60 * 60 * 1000 : 120_000,
     });
   } finally {
-    if (isUserFacing) {
+    if (isUserFacing && turnId !== undefined && holdingTurn(sessionId)?.turnId === turnId) {
       const result = persistSessionBackToWorking(sessionId);
       if (result.ok) invalidate([...sessionResources], { sessionIds: [sessionId] });
     }
   }
-}
-
-// ----------------------------------------------------------------------------
-// AAP RPC dispatch
-// ----------------------------------------------------------------------------
-
-interface AapResolvedPaths {
-  workspaceId: string;
-  workspacePath: string;
-  userDataDir: string;
-}
-
-/** Look up the workspaceId of the session the agent is running inside.
- *  The agent tool always has its `sessionId` in scope — we resolve to the
- *  workspace here so Claude never has to guess a workspaceId it doesn't
- *  know. Throws if the session isn't in the DB. */
-function workspaceIdFromSessionId(sessionId: string): string {
-  const db = getDatabase();
-  const session = getSessionRaw(db, sessionId);
-  if (!session) {
-    throw new Error(`aap: session not found: ${sessionId}`);
-  }
-  return session.workspace_id;
-}
-
-/** Resolve a session (or explicit workspaceId) to the filesystem paths
- *  `apps.service.launchApp` needs. One helper for both the agent RPC
- *  path (uses sessionId) and the frontend q:command path (uses
- *  workspaceId) so they converge on identical inputs.
- *
- *  Exported for the user q:command path in `./commands`. */
-export function resolveAapPaths(
-  source: { workspaceId: string } | { sessionId: string }
-): AapResolvedPaths {
-  const userDataDir = path.dirname(DB_PATH);
-  const workspaceId =
-    "workspaceId" in source ? source.workspaceId : workspaceIdFromSessionId(source.sessionId);
-
-  const db = getDatabase();
-  const workspace = getWorkspaceForMiddleware(db, workspaceId);
-  if (!workspace) {
-    throw new Error(`aap: workspace not found: ${workspaceId}`);
-  }
-  const workspacePath = computeWorkspacePath(workspace);
-  if (!workspacePath) {
-    throw new Error(
-      `aap: workspace ${workspaceId} has no resolvable path (missing root_path or slug)`
-    );
-  }
-  return { workspaceId, workspacePath, userDataDir };
-}
-
-/** Handle an AAP RPC dispatched by the agent-server's deus-tools. Throws on
- *  bad args or service errors — the side channel translates throws into
- *  error responses, which surface as `AAP error: …` in the tool result. */
-async function handleAapRpc(method: string, params: Record<string, unknown>): Promise<unknown> {
-  if (method === "aap/list-apps") {
-    // The agent's workspace is resolved from its sessionId — Claude can't
-    // know a workspaceId without being told, so the tool always carries
-    // sessionId and we derive from it.
-    const sessionId = requireParam(params, "sessionId", "aap/list-apps");
-    const { workspaceId } = resolveAapPaths({ sessionId });
-    return {
-      apps: listApps(),
-      runningAppIds: getRunningApps(workspaceId).map((r) => r.id),
-    };
-  }
-
-  if (method === "aap/launch-app") {
-    const appId = requireParam(params, "appId", "aap/launch-app");
-    const sessionId = requireParam(params, "sessionId", "aap/launch-app");
-    const { workspaceId, workspacePath, userDataDir } = resolveAapPaths({ sessionId });
-    return launchApp({ appId, workspaceId, workspacePath, userDataDir });
-  }
-
-  if (method === "aap/stop-app") {
-    const runningAppId = requireParam(params, "runningAppId", "aap/stop-app");
-    await stopApp(runningAppId);
-    return { success: true };
-  }
-
-  if (method === "aap/read-app-skill") {
-    // Pure manifest-driven read — no running state required. Works against
-    // any installed app whether or not it's currently launched, so Claude
-    // can preview a skill before deciding to launch.
-    const appId = requireParam(params, "appId", "aap/read-app-skill");
-    return { content: readAppSkill(appId) };
-  }
-
-  throw new Error(`aap: unknown method "${method}"`);
 }

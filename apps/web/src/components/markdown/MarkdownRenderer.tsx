@@ -22,16 +22,20 @@
  * ```
  */
 
-import { isValidElement, useMemo, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import { isValidElement, useMemo, useRef, type ComponentProps, type ReactNode } from "react";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
+import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import { cn } from "@/shared/lib/utils";
+import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
+import { CopyIcon } from "@/components/ui/copy-icon";
+import { splitMarkdownArtifactEmbeds } from "@shared/artifacts";
+import { ArtifactEmbedCard } from "@/features/artifacts/ui/ArtifactEmbedCard";
 import { ShikiCodeBlock } from "./ShikiCodeBlock";
 import { LazyMermaidDiagram } from "./LazyMermaidDiagram";
-import { HtmlPreviewBlock } from "./HtmlPreviewBlock";
-import { ArrowUpRight, Check, Copy, FileText, Globe } from "lucide-react";
+import { ArrowUpRight, FileText, Globe } from "lucide-react";
 
 export interface MarkdownFileLink {
   path: string;
@@ -49,7 +53,15 @@ interface MarkdownRendererProps {
   allowHtml?: boolean;
   /** Custom prose classes (default: chat-optimized) */
   proseClassName?: string;
+  /** A single newline is a line break, as in a chat or a GitHub comment; documents keep CommonMark's soft breaks. */
+  breaks?: boolean;
+  transformText?: NonNullable<React.ComponentProps<typeof ReactMarkdown>["remarkPlugins"]>[number];
   resolveFileLink?: (href: string, label: string) => MarkdownFileLinkResolution;
+  /** Owns every link, including which raw destinations may become an href. */
+  renderImage?: (src: string, alt: string) => ReactNode;
+  renderLink?: (href: string, children: ReactNode) => ReactNode;
+  /** True while content is still streaming (hides incomplete trailing `<artifact` tags). */
+  streaming?: boolean;
   onFileLinkOpen?: (path: string) => void | Promise<void>;
   onLinkOpen?: (href: string) => void | Promise<void>;
 }
@@ -58,25 +70,15 @@ interface MarkdownRendererProps {
  * Copy button for code blocks - Icon-only, subtle, Jony Ive style
  */
 function CopyButton({ getText }: { getText: () => string }) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async () => {
-    const text = getText();
-    if (!text) return;
-
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1200);
-    } catch (err) {
-      console.error("Failed to copy:", err);
-    }
-  };
+  const { copy, copied } = useCopyToClipboard({ resetDelay: 1200 });
 
   return (
     <button
       type="button"
-      onClick={handleCopy}
+      onClick={() => {
+        const text = getText();
+        if (text) void copy(text);
+      }}
       className={cn(
         // Proper alignment: pre has 8px top + 12px right padding
         // Button positioned at: 12px top (8+4 breathing), 16px right (12+4 breathing)
@@ -87,26 +89,26 @@ function CopyButton({ getText }: { getText: () => string }) {
         "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
         copied && "text-success"
       )}
-      aria-label="Copy code"
+      aria-label={copied ? "Copied" : "Copy code"}
     >
-      {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+      <CopyIcon copied={copied} className="size-3.5" />
     </button>
   );
 }
 
 // Stable component for code blocks — module-level to avoid remounts on parent re-render
-function MarkdownCode({ className, children, ...props }: any) {
+function MarkdownCode({
+  className,
+  children,
+  ...props
+}: ComponentProps<"code"> & { node?: unknown }) {
+  const { node: _node, ...rest } = props;
   const match = /language-([\w-]+)/.exec(className || "");
   const lang = match?.[1];
 
   if (lang === "mermaid") {
     const chart = String(children).replace(/\n$/, "");
     return <LazyMermaidDiagram chart={chart} />;
-  }
-
-  if (lang === "html-preview") {
-    const code = String(children).replace(/\n$/, "");
-    return <HtmlPreviewBlock code={code} />;
   }
 
   // Fenced code block — progressive Shiki highlighting
@@ -117,29 +119,32 @@ function MarkdownCode({ className, children, ...props }: any) {
 
   // Inline code — render as-is
   return (
-    <code className={className} {...props}>
+    <code className={className} {...rest}>
       {children}
     </code>
   );
 }
 
 // Stable component for pre blocks — useRef called unconditionally to satisfy Rules of Hooks
-function MarkdownPre({ children, ...props }: any) {
+function MarkdownPre({ children, ...props }: ComponentProps<"pre"> & { node?: unknown }) {
+  const { node: _node, ...rest } = props;
   const ref = useRef<HTMLPreElement>(null);
 
   // react-markdown passes <code> as a React element (type=MarkdownCode), not its
-  // rendered output. For mermaid/html-preview blocks, MarkdownCode returns a custom
+  // rendered output. For mermaid blocks, MarkdownCode returns a custom
   // component — detect it here via className and skip the <pre> wrapper.
-  if (
-    isValidElement(children) &&
-    /language-(mermaid|html-preview)/.test(String((children.props as any)?.className || ""))
-  ) {
+  const childClassName =
+    isValidElement<{ className?: unknown }>(children) &&
+    typeof children.props.className === "string"
+      ? children.props.className
+      : "";
+  if (/language-mermaid/.test(childClassName)) {
     return <>{children}</>;
   }
 
   return (
     <div className="group relative">
-      <pre ref={ref} {...props}>
+      <pre ref={ref} {...rest}>
         {children}
       </pre>
       <CopyButton getText={() => ref.current?.innerText ?? ""} />
@@ -148,16 +153,18 @@ function MarkdownPre({ children, ...props }: any) {
 }
 
 // Stable component map — never recreated, prevents react-markdown from remounting elements
-const markdownComponents = {
+const markdownComponents: Components = {
   code: MarkdownCode,
   pre: MarkdownPre,
 };
 
 // Stable plugin arrays — module-level so ReactMarkdown never sees a new reference.
 // Same pattern as markdownComponents above: avoids re-processing the pipeline on every render.
+type RehypePlugins = NonNullable<ComponentProps<typeof ReactMarkdown>["rehypePlugins"]>;
 const REMARK_PLUGINS = [remarkGfm];
-const REHYPE_PLUGINS_PLAIN: any[] = [];
-const REHYPE_PLUGINS_HTML: any[] = [
+const REMARK_PLUGINS_BREAKS = [remarkGfm, remarkBreaks];
+const REHYPE_PLUGINS_PLAIN: RehypePlugins = [];
+const REHYPE_PLUGINS_HTML: RehypePlugins = [
   rehypeRaw,
   [
     rehypeSanitize,
@@ -177,16 +184,31 @@ export function MarkdownRenderer({
   className = "",
   allowHtml = false,
   proseClassName,
+  breaks = false,
+  transformText,
   resolveFileLink,
   onFileLinkOpen,
+  renderLink,
+  renderImage,
   onLinkOpen,
+  streaming = false,
 }: MarkdownRendererProps) {
+  const plugins = useMemo(() => {
+    const base = breaks ? REMARK_PLUGINS_BREAKS : REMARK_PLUGINS;
+    return transformText ? [...base, transformText] : base;
+  }, [breaks, transformText]);
   const components = useMemo(() => {
-    if (!resolveFileLink && !onLinkOpen) return markdownComponents;
+    if (!renderImage && !renderLink && !resolveFileLink && !onLinkOpen) return markdownComponents;
 
     return {
       ...markdownComponents,
-      a({ href, children, ...props }: any) {
+      ...(renderImage && {
+        img: ({ src, alt }: { src?: string | Blob; alt?: string }) =>
+          renderImage(typeof src === "string" ? src : "", alt ?? ""),
+      }),
+      a({ href, children, ...props }: ComponentProps<"a"> & { node?: unknown }) {
+        const { node: _node, ...anchorProps } = props;
+        if (renderLink) return renderLink(href ?? "", children);
         const label = getLinkLabel(children);
         const resolvedLink =
           href && resolveFileLink && onFileLinkOpen ? resolveFileLink(href, label) : null;
@@ -199,7 +221,7 @@ export function MarkdownRenderer({
             return (
               <a
                 href={href}
-                {...props}
+                {...anchorProps}
                 className={cn(
                   "text-primary inline-flex max-w-full items-baseline gap-1 rounded-sm border-0 bg-transparent p-0 text-left font-medium underline underline-offset-2",
                   "hover:text-primary/80 focus-visible:ring-ring/60 focus-visible:ring-2 focus-visible:outline-none"
@@ -218,7 +240,7 @@ export function MarkdownRenderer({
           }
 
           return (
-            <a href={href} {...props}>
+            <a href={href} {...anchorProps}>
               {children}
             </a>
           );
@@ -237,14 +259,16 @@ export function MarkdownRenderer({
           );
         }
 
+        const fileLinkTitle = fileLink.title ?? `Open ${fileLink.path}`;
         return (
-          <a
-            href={fileLink.path}
+          <button
+            type="button"
             className={cn(
-              "text-primary inline-flex max-w-full items-baseline gap-1 rounded-sm border-0 bg-transparent p-0 text-left font-medium underline underline-offset-2",
+              "text-primary decoration-primary/40 hover:decoration-primary inline-flex max-w-full cursor-pointer items-baseline gap-1 rounded-sm border-0 bg-transparent p-0 text-left font-medium underline underline-offset-2",
               "hover:text-primary/80 focus-visible:ring-ring/60 focus-visible:ring-2 focus-visible:outline-none"
             )}
-            title={fileLink.title ?? `Open ${fileLink.path}`}
+            title={fileLinkTitle}
+            aria-label={label.trim() ? undefined : fileLinkTitle}
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
@@ -253,21 +277,43 @@ export function MarkdownRenderer({
           >
             <span className="truncate">{children}</span>
             <MarkdownLinkIcon target={fileLink.target ?? "file"} />
-          </a>
+          </button>
         );
       },
     };
-  }, [onFileLinkOpen, onLinkOpen, resolveFileLink]);
+  }, [renderImage, renderLink, onFileLinkOpen, onLinkOpen, resolveFileLink]);
+
+  const segments = useMemo(
+    () => splitMarkdownArtifactEmbeds(children, { streaming }),
+    [children, streaming]
+  );
+
+  const urlTransform = renderLink
+    ? (url: string, key: string, node: { tagName?: string }) =>
+        node.tagName === "a" && key === "href" ? url : defaultUrlTransform(url)
+    : undefined;
 
   return (
     <article className={cn(proseClassName, className)}>
-      <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={allowHtml ? REHYPE_PLUGINS_HTML : REHYPE_PLUGINS_PLAIN}
-        components={components}
-      >
-        {children}
-      </ReactMarkdown>
+      {segments.map((segment, idx) =>
+        segment.kind === "artifact" && segment.id ? (
+          <ArtifactEmbedCard
+            key={`artifact:${segment.id}:${segment.version ?? "latest"}:${idx}`}
+            artifactId={segment.id}
+            version={segment.version}
+          />
+        ) : segment.kind === "markdown" ? (
+          <ReactMarkdown
+            key={`md:${idx}`}
+            urlTransform={urlTransform}
+            remarkPlugins={plugins}
+            rehypePlugins={allowHtml ? REHYPE_PLUGINS_HTML : REHYPE_PLUGINS_PLAIN}
+            components={components}
+          >
+            {segment.text}
+          </ReactMarkdown>
+        ) : null
+      )}
     </article>
   );
 }
@@ -284,9 +330,9 @@ function shouldHandleMarkdownHref(href: string): boolean {
 
 function MarkdownLinkIcon({ target }: { target: MarkdownFileLink["target"] }) {
   const className = "relative top-0.5 h-3 w-3 shrink-0";
-  if (target === "browser") return <Globe className={className} />;
-  if (target === "file") return <FileText className={className} />;
-  return <ArrowUpRight className={className} />;
+  if (target === "browser") return <Globe aria-hidden="true" className={className} />;
+  if (target === "file") return <FileText aria-hidden="true" className={className} />;
+  return <ArrowUpRight aria-hidden="true" className={className} />;
 }
 
 function getLinkLabel(children: unknown): string {

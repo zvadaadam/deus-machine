@@ -2,15 +2,20 @@ import { app, autoUpdater as nativeAutoUpdater, type BrowserWindow, ipcMain } fr
 import { autoUpdater, type UpdateInfo } from "electron-updater";
 import type { UpdateCheckResult, UpdateState } from "../../../shared/types/updates";
 
-let currentState: UpdateState = { stage: "idle" };
+function initialState(): UpdateState {
+  if (process.platform === "linux" && !process.env.APPIMAGE)
+    return { stage: "unsupported", reason: "Linux auto-update requires the AppImage build." };
+  if (!app.isPackaged)
+    return { stage: "unsupported", reason: "Development builds do not download updates." };
+  return { stage: "idle" };
+}
+
+let currentState = initialState();
 let updateWindow: BrowserWindow | null = null;
 let handlersRegistered = false;
 let updaterStarted = false;
 let installRequested = false;
-
-function isAutoUpdateSupported(): boolean {
-  return !(process.platform === "linux" && !process.env.APPIMAGE);
-}
+let macArchive: UpdateInfo | undefined;
 
 function formatReleaseNotes(info: UpdateInfo): string | undefined {
   if (typeof info.releaseNotes === "string") return info.releaseNotes;
@@ -32,17 +37,28 @@ function sendState(state: UpdateState): void {
 }
 
 function reportError(err: unknown): void {
+  // An archive that failed to stage or install can be installed by hand.
+  const version =
+    macArchive?.version ??
+    (currentState.stage === "ready" || currentState.stage === "error"
+      ? currentState.version
+      : undefined);
   installRequested = false;
-  sendState({ stage: "error", error: err instanceof Error ? err.message : String(err) });
+  macArchive = undefined;
+  sendState({
+    stage: "error",
+    error: err instanceof Error ? err.message : String(err),
+    ...(version && { version }),
+  });
+}
+
+function reportReady(info: UpdateInfo): void {
+  sendState({ stage: "ready", version: info.version, releaseNotes: formatReleaseNotes(info) });
 }
 
 async function checkForUpdates(): Promise<UpdateCheckResult> {
-  if (!isAutoUpdateSupported()) {
-    return {
-      supported: false,
-      available: false,
-      reason: "Linux auto-update requires the AppImage build",
-    };
+  if (currentState.stage === "unsupported") {
+    return { supported: false, available: false, reason: currentState.reason };
   }
   // A renderer remount or manual check must not discard an in-flight/staged update.
   if (currentState.stage === "downloading" || currentState.stage === "ready") {
@@ -86,7 +102,7 @@ export function registerUpdateHandlers(quitAfterStopping: (quit: () => void) => 
   ipcMain.handle("update:check", checkForUpdates);
   ipcMain.handle("update:getState", () => currentState);
   ipcMain.handle("update:install", () => {
-    if (!isAutoUpdateSupported() || currentState.stage !== "ready" || installRequested) return;
+    if (currentState.stage !== "ready" || installRequested) return;
     installRequested = true;
     try {
       autoUpdater.quitAndInstall(false, true);
@@ -99,7 +115,7 @@ export function registerUpdateHandlers(quitAfterStopping: (quit: () => void) => 
 
 export function setupAutoUpdater(mainWindow: BrowserWindow): void {
   updateWindow = mainWindow;
-  if (!isAutoUpdateSupported() || updaterStarted) return;
+  if (currentState.stage === "unsupported" || updaterStarted) return;
   updaterStarted = true;
 
   autoUpdater.autoDownload = true;
@@ -114,9 +130,19 @@ export function setupAutoUpdater(mainWindow: BrowserWindow): void {
       sendState({ ...currentState, percent: progress.percent });
     }
   });
-  autoUpdater.on("update-downloaded", (info) => {
-    sendState({ stage: "ready", version: info.version, releaseNotes: formatReleaseNotes(info) });
-  });
+  if (process.platform === "darwin") {
+    // electron-updater has the ZIP first. Only the native updater knows when
+    // macOS has verified its signature and staged it for restart.
+    autoUpdater.on("update-downloaded", (info) => {
+      macArchive = info;
+    });
+    nativeAutoUpdater.on("update-downloaded", () => {
+      if (macArchive) reportReady(macArchive);
+      macArchive = undefined;
+    });
+  } else {
+    autoUpdater.on("update-downloaded", reportReady);
+  }
   autoUpdater.on("error", reportError);
 
   const check = () => void checkForUpdates().catch((err) => console.error("[auto-updater]", err));

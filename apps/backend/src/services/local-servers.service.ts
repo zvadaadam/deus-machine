@@ -29,12 +29,7 @@ import https from "node:https";
 import type { IncomingMessage } from "node:http";
 import { URL } from "node:url";
 
-import type {
-  LocalServer,
-  LocalServerStatus,
-  LocalServerTheme,
-  LocalServersSnapshot,
-} from "@shared/types";
+import type { LocalServer, LocalServerTheme, LocalServersSnapshot } from "@shared/types";
 
 // ---- Tuning constants ----
 
@@ -167,7 +162,7 @@ export function refreshDiscovery(): Promise<LocalServersSnapshot> {
 
 /**
  * Register a callback fired after each completed refresh.
- * Used by query-engine to invalidate("local_servers") subscribers.
+ * Used by query-engine to invalidate("localServers") subscribers.
  */
 export function setRefreshListener(listener: (() => void) | null): void {
   onRefreshComplete = listener;

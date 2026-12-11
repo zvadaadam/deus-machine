@@ -1,3 +1,4 @@
+import { wireTestTurnNotices } from "../../../apps/backend/test/fixtures/turn-notices";
 import Database from "better-sqlite3";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -7,40 +8,40 @@ import { SessionSnapshotEventSchema, type SessionSnapshotEvent } from "@deus-hq/
 import { SCHEMA_SQL } from "@shared/schema";
 import { QueryClient } from "@tanstack/react-query";
 import {
-  createStreamCursor,
   hydrateConversation,
   routeEnvelope,
   messagesKey,
   flushDeltas,
   type AgentStreamContext,
 } from "@/features/session/lib/agentEventFold";
-import type { PaginatedMessages } from "@/features/session/api/session.service";
+import type { PaginatedMessages } from "@shared/types/session";
+import { sessionEvents, type SessionEvent } from "@shared/api/sessions";
 import { createOptimisticUserMessage } from "@/features/session/lib/optimisticMessage";
 
-const { database, broadcast, invalidate, refreshPr, send } = vi.hoisted(() => ({
+const { database, received, invalidate, refreshPr, send } = vi.hoisted(() => ({
   database: vi.fn(),
-  broadcast: vi.fn(),
+  /** Every frame the backend sent the desktop window's connection. */
+  received: vi.fn(),
   invalidate: vi.fn(),
   refreshPr: vi.fn(),
   send: vi.fn(),
 }));
 vi.mock("../../../apps/backend/src/lib/database", () => ({ getDatabase: database }));
-vi.mock("../../../apps/backend/src/services/ws.service", () => ({ broadcast }));
+// Feed the desktop observer the serialized frames from the real stream publisher.
+vi.mock("../../../apps/backend/src/services/ws.service", () => ({
+  sendFrame: (_connectionId: string, frame: object) => received(JSON.stringify(frame)),
+}));
 vi.mock("../../../apps/backend/src/services/query-engine", () => ({ invalidate }));
 vi.mock("../../../apps/backend/src/services/pr-snapshot.service", () => ({
   refreshPrSnapshotForSession: refreshPr,
 }));
-vi.mock("../../../apps/backend/src/services/agent/cloud/config", () => ({
-  setCloudConnectHook: vi.fn(),
-  setCloudIdentityChangedHandler: vi.fn(),
-  runCloudConnectHook: vi.fn(),
-  getCloudConfig: () => ({
+vi.mock("../../../apps/backend/src/services/agent/cloud/config", async () =>
+  (await import("../../../apps/backend/test/cloud-config-mock")).cloudConfigMock(() => ({
     baseUrl: "https://agnt.test",
     apiKey: "agnt_test",
     deusCloudSessionToken: "workos-test",
-  }),
-  getCloudConnectionIdentity: () => "history-test",
-}));
+  }))
+);
 vi.mock("@deus-hq/sdk", () => ({
   createSession: vi.fn(),
 }));
@@ -56,7 +57,13 @@ vi.mock("../../../apps/backend/src/services/agent/cloud/session-socket", () => (
   },
 }));
 
+import {
+  claimTurn,
+  forgetChatTurns,
+  holdingTurn,
+} from "../../../apps/backend/src/services/agent/chat-turn";
 import { createAgentEventHandler } from "../../../apps/backend/src/services/agent/event-handler";
+import { _reset, subscribe } from "../../../apps/backend/src/services/streams";
 import {
   ensureCloudSession,
   initCloudDriver,
@@ -64,7 +71,7 @@ import {
   startCloudTurn,
 } from "../../../apps/backend/src/services/agent/cloud/driver";
 import {
-  persistSessionWorking,
+  persistSessionStatus,
   persistLastUserMessageAt,
 } from "../../../apps/backend/src/services/agent/persistence";
 import { getTurn, getTurnsForMessages } from "../../../apps/backend/src/db/turns";
@@ -139,10 +146,12 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
   let ui: AgentStreamContext;
   async function connect() {
     handler = createAgentEventHandler();
+    wireTestTurnNotices({ stored: handler.turnStored });
     initCloudDriver(handler);
     await ensureCloudSession(SESSION);
   }
   beforeEach(async () => {
+    forgetChatTurns();
     vi.clearAllMocks();
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -164,17 +173,21 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
       queryClient: new QueryClient(),
       activeSessionId: SESSION,
       folds: new Map(),
-      cursor: createStreamCursor(),
       requestRefetch: vi.fn(),
       scheduleFlush: () => {
         const fold = ui.folds.get(SESSION);
         if (fold) flushDeltas(ui.queryClient, SESSION, fold);
       },
     };
-    broadcast.mockImplementation((raw) => {
+    // The desktop window follows this chat, as it does once its page is cached.
+    _reset();
+    subscribe("desktop", "chat", sessionEvents, { sessionId: SESSION });
+    received.mockImplementation((raw: string) => {
       const frame = JSON.parse(raw);
-      if (frame.event === "agent:snapshot") hydrateConversation(ui, frame.data);
-      if (frame.event === "agent:event") routeEnvelope(ui, frame.data);
+      if (frame.type !== "q:event" || frame.event !== sessionEvents.name) return;
+      const update: SessionEvent = frame.data;
+      if (update.type === "snapshot") hydrateConversation(ui, update.snapshot);
+      else routeEnvelope(ui, update.envelope);
     });
     await connect();
   });
@@ -191,9 +204,9 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
   const turn = (turnId: string) => getTurn(db, SESSION, turnId)!;
   const page = () => ui.queryClient.getQueryData<PaginatedMessages>(messagesKey(SESSION))!;
   const hydrated = () =>
-    broadcast.mock.calls
+    received.mock.calls
       .map(([raw]) => JSON.parse(raw))
-      .filter((frame) => frame.event === "agent:snapshot");
+      .filter((frame) => frame.event === sessionEvents.name && frame.data.type === "snapshot");
 
   it("retains reported cache usage in SQLite and the desktop cache after reconnect", async () => {
     const tokens = {
@@ -365,7 +378,7 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
       has_older: false,
       has_newer: false,
     });
-    persistSessionWorking(SESSION);
+    persistSessionStatus(SESSION, "working");
     await startCloudTurn(SESSION, "rejected", "Hello", SELECTION);
     onFrame({
       type: "error",
@@ -374,7 +387,7 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
       message: "Provider account unavailable",
     });
 
-    expect(handler.liveTurnId(SESSION)).toBeUndefined();
+    expect(holdingTurn(SESSION)?.turnId).toBeUndefined();
     expect(sessionRow()).toMatchObject({
       status: "error",
       error_message: expect.stringContaining("Provider account unavailable"),
@@ -383,7 +396,7 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
     expect(page().messages).toEqual([]);
     onFrame(snapshot([]));
     await expect(startCloudTurn(SESSION, "retry", "Hello", SELECTION)).resolves.toBeUndefined();
-    expect(handler.liveTurnId(SESSION)).toBe("retry");
+    expect(holdingTurn(SESSION)?.turnId).toBe("retry");
   });
 
   it.each(["turn.started", "snapshot"])(
@@ -393,7 +406,7 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
       const messageId = send.mock.calls.at(-1)![0].messageId;
       const prompt = message("echo-accepted", 0, "accepted", "user");
       if (admission === "turn.started") {
-        persistSessionWorking(SESSION);
+        persistSessionStatus(SESSION, "working");
         onFrame({ type: "turn.started", turnId: "accepted", sessionId: PROVIDER, timestamp: T });
         onFrame({
           type: "message.started",
@@ -408,7 +421,7 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
         onFrame(snapshot([prompt], { status: "running", currentTurnId: "accepted" }));
       }
       onFrame({ type: "error", code: "MESSAGE_SEND_FAILED", messageId, message: "Late refusal" });
-      expect(handler.liveTurnId(SESSION)).toBe("accepted");
+      expect(holdingTurn(SESSION)?.turnId).toBe("accepted");
       expect(sessionRow()).toMatchObject({ status: "working", error_message: null });
       expect(page().messages.map((row) => row.id)).toEqual(["echo-accepted"]);
     }
@@ -419,14 +432,14 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
     const firstMessageId = send.mock.calls.at(-1)![0].messageId;
     onFrame(snapshot([], { turns: [ended("first")] }));
     await startCloudTurn(SESSION, "second", "Second", SELECTION);
-    persistSessionWorking(SESSION);
+    persistSessionStatus(SESSION, "working");
     onFrame({
       type: "error",
       code: "MESSAGE_SEND_FAILED",
       messageId: firstMessageId,
       message: "Late refusal",
     });
-    expect(handler.liveTurnId(SESSION)).toBe("second");
+    expect(holdingTurn(SESSION)?.turnId).toBe("second");
     expect(sessionRow()).toMatchObject({ status: "working", error_message: null });
   });
 
@@ -523,7 +536,7 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
       state: "streaming",
     } as SnapshotMessage["parts"][number];
     onFrame(snapshot([active], { currentTurnId: "turn-1" }));
-    expect(handler.liveTurnId(SESSION)).toBe("turn-1");
+    expect(holdingTurn(SESSION)?.turnId).toBe("turn-1");
     expect(sessionRow()).toMatchObject({ status: "working" });
     onFrame({
       type: "message.part.delta",
@@ -564,12 +577,12 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
       has_older: false,
       has_newer: false,
     });
-    handler.beginTurn(SESSION, "pending");
-    persistSessionWorking(SESSION);
+    claimTurn(SESSION, "pending");
+    persistSessionStatus(SESSION, "working");
     const sentAt = new Date(T + 60_000).toISOString();
     persistLastUserMessageAt(SESSION, sentAt);
     onFrame(snapshot([message("old", 0, "turn-1", "user")], { turns: [ended("turn-1")] }));
-    expect(handler.liveTurnId(SESSION)).toBe("pending");
+    expect(holdingTurn(SESSION)?.turnId).toBe("pending");
     expect(page().messages.at(-1)).toMatchObject({ id: "echo-pending", role: "user" });
     expect(sessionRow()).toMatchObject({
       status: "working",
@@ -579,10 +592,10 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
   });
 
   it("releases an unobserved admission when the snapshot proves that turn ended", () => {
-    handler.beginTurn(SESSION, "turn-1");
-    persistSessionWorking(SESSION);
+    claimTurn(SESSION, "turn-1");
+    persistSessionStatus(SESSION, "working");
     onFrame(snapshot([message("old", 0)], { turns: [ended("turn-1")] }));
-    expect(handler.liveTurnId(SESSION)).toBeUndefined();
+    expect(holdingTurn(SESSION)?.turnId).toBeUndefined();
     expect(sessionRow()).toMatchObject({ status: "idle" });
   });
 
@@ -598,7 +611,7 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
         ],
       })
     );
-    expect(handler.liveTurnId(SESSION)).toBe("turn-2");
+    expect(holdingTurn(SESSION)?.turnId).toBe("turn-2");
     expect(sessionRow()).toMatchObject({ status: "working", error_message: null });
     expect(refreshPr).not.toHaveBeenCalled();
   });
@@ -606,8 +619,8 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
   it("rolls back a failed restore and does not publish a half-restored fold", () => {
     onFrame(snapshot([message("original", 0)]));
     const before = rows();
-    broadcast.mockClear();
-    handler.beginTurn(SESSION, "turn-1");
+    received.mockClear();
+    claimTurn(SESSION, "turn-1");
     onFrame({ type: "turn.started", sessionId: PROVIDER, turnId: "turn-1", timestamp: T });
     db.exec(
       "CREATE TRIGGER fail_restore BEFORE INSERT ON parts WHEN NEW.id = 'part-rejected' BEGIN SELECT RAISE(ABORT, 'restore write failed'); END;"
@@ -619,7 +632,7 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
     expect(sessionRow()).toMatchObject({ message_count: 1 });
     expect(hydrated()).toHaveLength(0);
     expect(page().messages.map((row) => row.id)).toEqual(["original"]);
-    expect(handler.liveTurnId(SESSION)).toBe("turn-1");
+    expect(holdingTurn(SESSION)?.turnId).toBe("turn-1");
     expect(refreshPr).not.toHaveBeenCalled();
   });
 
@@ -654,7 +667,7 @@ describe("cloud history through the socket driver, real SQLite and desktop cache
   it("rejects malformed or mismatched transcripts without erasing existing rows", () => {
     onFrame(snapshot([message("original", 0)]));
     const before = rows();
-    broadcast.mockClear();
+    received.mockClear();
     onFrame({ ...snapshot([]), messages: [{ ...message("invalid", 1), role: "broken" }] });
     onFrame(snapshot([], { sessionId: "another-provider-session" }));
     expect(rows()).toEqual(before);

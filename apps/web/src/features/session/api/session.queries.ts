@@ -3,16 +3,17 @@
  * TanStack Query hooks for Claude Code session management
  */
 
-import { useQuery, useQueries, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useIsMutating, useQueryClient } from "@tanstack/react-query";
 import { produce } from "immer";
-import { SessionService } from "./session.service";
-import type { PaginatedMessages } from "./session.service";
+import { api } from "@shared/api";
+import type { PaginatedMessages } from "@shared/types/session";
 import { queryKeys } from "@/shared/api/queryKeys";
-import { reconnectListener } from "@/shared/lib/reconnect";
 import { useQuerySubscription } from "@/shared/hooks/useQuerySubscription";
-import { mergeMessageDelta } from "../lib/messageCache";
 import { createOptimisticUserMessage, dropOptimisticMessage } from "../lib/optimisticMessage";
-import { SendRejectedError, rollbackSendStatus } from "../lib/sendRollback";
+import { selectActiveAgentBrowserPage, type AgentBrowserPage } from "../lib/browserShow";
+import { willQueueMessage } from "../lib/queuedMessages";
+import { returnContentToComposer } from "../lib/returnToComposer";
+import { composerStore } from "../store/sessionComposerStore";
 import {
   useIsDirectSession,
   isDirectSessionCached,
@@ -20,12 +21,11 @@ import {
 } from "../cloud/useIsDirectSession";
 import { getDirectSession } from "../cloud/directSessionRegistry";
 import { uuidv7 } from "@shared/lib/uuid";
-import type { Message, Session, SessionStatus } from "../types";
-import type { RepoGroup } from "@shared/types/workspace";
-import { useEffect, useMemo } from "react";
+import type { Session, SessionStatus } from "../types";
 import { track } from "@/platform/analytics";
 
-import { sendCommand, connect, isConnected, subscribe, onConnectionChange } from "@/platform/ws";
+import { call, connect, isConnected } from "@/platform/ws";
+import { RuntimeError, runtimeForQueryClient } from "@/platform/ws/runtime-client";
 import { emitSendAttemptFailed } from "@/features/connection";
 import type { AgentHarness } from "@/shared/agents";
 
@@ -34,7 +34,7 @@ import type { AgentHarness } from "@/shared/agents";
  * Stale time is high — tabs only hydrate on mount and after creating new sessions.
  */
 export function useWorkspaceSessions(workspaceId: string | null) {
-  useQuerySubscription("sessions", {
+  useQuerySubscription(api.sessions, {
     queryKey: queryKeys.sessions.byWorkspace(workspaceId || ""),
     params: { workspaceId: workspaceId || "" },
     enabled: !!workspaceId,
@@ -42,7 +42,7 @@ export function useWorkspaceSessions(workspaceId: string | null) {
 
   return useQuery({
     queryKey: queryKeys.sessions.byWorkspace(workspaceId || ""),
-    queryFn: () => SessionService.fetchByWorkspace(workspaceId!),
+    queryFn: () => call(api.sessions, { workspaceId: workspaceId! }),
     enabled: !!workspaceId,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
@@ -57,7 +57,7 @@ export function useWorkspaceSessions(workspaceId: string | null) {
  * HTTP queryFn is fallback for initial load before WS connects.
  */
 export function useSession(sessionId: string | null) {
-  useQuerySubscription("session", {
+  useQuerySubscription(api.session, {
     queryKey: queryKeys.sessions.detail(sessionId || ""),
     params: { sessionId: sessionId || "" },
     enabled: !!sessionId,
@@ -69,64 +69,50 @@ export function useSession(sessionId: string | null) {
   });
 }
 
-/**
- * Subscribe to per-session working status for multiple sessions at once.
- * Used by the tab bar to show per-tab spinners and unread detection.
- *
- * Subscribes each session to WS push so status transitions arrive in real
- * time — even for non-active tabs. Without this, only the active tab
- * (via useSession) receives WS updates; background tabs rely on stale
- * HTTP cache and never trigger unread detection.
- */
-export function useWorkingSessionIds(sessionIds: string[]): Set<string> {
-  const queryClient = useQueryClient();
-
-  // WS-subscribe all tab sessions so status pushes keep the cache fresh.
-  const stableKey = useMemo(() => sessionIds.join(","), [sessionIds]);
-  useEffect(() => {
-    if (!sessionIds.length) return;
-    const unsubs = sessionIds.map((id) =>
-      subscribe("session", { sessionId: id }, (data) => {
-        queryClient.setQueryData(queryKeys.sessions.detail(id), data);
-      })
-    );
-    return () => unsubs.forEach((u) => u());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stableKey, queryClient]);
-
-  const queries = useQueries({
-    queries: sessionIds.map((id) => ({
-      ...sessionDetailQueryOptions(id),
-      select: (data: Session): SessionStatus => data.status,
-    })),
+export function useQueuedMessages(sessionId: string) {
+  const queryKey = queryKeys.sessions.queued(sessionId);
+  const params = { sessionId };
+  useQuerySubscription(api.queuedMessages, { queryKey, params });
+  return useQuery({
+    queryKey,
+    queryFn: () => call(api.queuedMessages, params),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
   });
+}
 
-  return useMemo(() => {
-    const ids = new Set<string>();
-    sessionIds.forEach((id, i) => {
-      if (queries[i]?.data === "working") ids.add(id);
-    });
-    return ids;
-  }, [queries, sessionIds]);
+export function useEditQueuedMessage(sessionId: string) {
+  const client = useQueryClient();
+  const mutationKey = [api.queuedMessage.name, sessionId];
+  const editing = useIsMutating({ mutationKey }) > 0;
+  const { mutateAsync: edit } = useMutation({
+    mutationKey,
+    mutationFn: async (id: string) => {
+      const host = runtimeForQueryClient(client) ?? { call };
+      const store = composerStore(client);
+      const params = { sessionId, id };
+      const { content } = await host.call(api.queuedMessage, params);
+      if (content === null) return;
+      await returnContentToComposer(sessionId, content, store);
+      await host.call(api.removeQueuedMessage, params);
+    },
+  });
+  return { edit, editing };
 }
 
 /**
- * Fetch messages for a session — fully WS-driven.
+ * A session's transcript page.
  *
- * WS subscription pushes q:delta frames with new messages since last cursor.
- * mergeMessageDelta handles the PaginatedMessages shape, deduplication,
- * and optimistic placeholder cleanup.
- * HTTP queryFn loads the latest page; useLoadOlderMessages prepends history.
- * The virtualizer limits how many loaded messages render at once.
+ * The page is read once. What happens to the chat afterwards is folded into
+ * this cache from its `sessionEvents` stream (`useAgentEvents`), which follows
+ * every chat with a page here; `useLoadOlderMessages` prepends history. The
+ * virtualizer limits how many loaded messages render at once.
  */
 export function useMessages(sessionId: string | null) {
-  const queryClient = useQueryClient();
-
   // Cloud-direct (Path B): the browser folds the agnt socket into this same
-  // cache key itself (`useCloudDirect`), so the Mac-backend lanes — the WS
-  // `messages` subscription, the reconnect-invalidate, and the HTTP fetch — must
-  // all stand down for a direct session, or an authoritative-empty fetch would
-  // clobber the folded transcript. Direct mode is DERIVED here (not a threaded
+  // cache key itself (`useCloudDirect`), so the Mac-backend read must stand
+  // down for a direct session, or an authoritative-empty fetch would clobber
+  // the folded transcript. Direct mode is DERIVED here (not a threaded
   // param) so EVERY consumer respects it — including the composer mounted outside
   // SessionPanel's tree. `direct === false` is strict, so the unknown beat
   // (session row unloaded) holds the Mac lane DOWN: a wrongly-armed Mac lane
@@ -134,36 +120,9 @@ export function useMessages(sessionId: string | null) {
   const direct = useIsDirectSession(sessionId);
   const macLaneEnabled = !!sessionId && direct === false;
 
-  useQuerySubscription("messages", {
-    queryKey: queryKeys.sessions.messages(sessionId || ""),
-    params: { sessionId: sessionId || "" },
-    enabled: macLaneEnabled,
-    mergeDelta: mergeMessageDelta,
-  });
-
-  // On WS reconnect, refetch messages to catch up on anything missed while
-  // disconnected. The delta-only subscription resets its cursor to MAX(seq) on
-  // re-subscribe and only ever carries INSERTs, so two durable changes written
-  // during downtime are otherwise skipped for good: a turn.ended's accounting
-  // and compaction rows (separate tables, delivered
-  // only by the full page).
-  //
-  // `reconnectListener` is seeded with the socket's state AT SUBSCRIBE, which
-  // is the load-bearing part: this hook usually mounts onto an already-open
-  // socket, and a listener that starts from "never connected" reads the first
-  // real re-connect as its first connect and skips this refetch entirely.
-  useEffect(() => {
-    if (!macLaneEnabled || !sessionId) return;
-    return onConnectionChange(
-      reconnectListener(isConnected(), () => {
-        queryClient.invalidateQueries({ queryKey: queryKeys.sessions.messages(sessionId) });
-      })
-    );
-  }, [sessionId, queryClient, macLaneEnabled]);
-
   const query = useQuery({
     queryKey: queryKeys.sessions.messages(sessionId || ""),
-    queryFn: () => SessionService.fetchMessages(sessionId!),
+    queryFn: () => call(api.messages, { sessionId: sessionId! }),
     enabled: macLaneEnabled,
     refetchInterval: false,
     staleTime: Infinity,
@@ -171,6 +130,28 @@ export function useMessages(sessionId: string | null) {
   });
 
   return query;
+}
+
+/**
+ * Subscribe to the active agent's latest browser page for a working session
+ * using TanStack Query `select` so callers only re-render when the page changes.
+ */
+export function useActiveAgentBrowserPage(sessionId: string): AgentBrowserPage | null {
+  const { data: session } = useSession(sessionId);
+  const isWorking = session?.status === "working";
+  const direct = useIsDirectSession(sessionId);
+  const enabled = isWorking && direct === false;
+
+  const { data } = useQuery({
+    queryKey: queryKeys.sessions.messages(sessionId),
+    queryFn: () => call(api.messages, { sessionId }),
+    enabled,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    select: selectActiveAgentBrowserPage,
+  });
+
+  return isWorking ? (data ?? null) : null;
 }
 
 /**
@@ -220,7 +201,7 @@ export function useLoadOlderMessages() {
           ?.turns.map((turn) => [turn.turnId, turn])
       ),
     mutationFn: ({ sessionId, beforeSeq }: { sessionId: string; beforeSeq: number }) =>
-      SessionService.fetchMessages(sessionId, { before: beforeSeq }),
+      call(api.messages, { sessionId, before: beforeSeq }),
 
     onSuccess: (olderPage, { sessionId }, turnsAtRequest) => {
       queryClient.setQueryData<PaginatedMessages>(queryKeys.sessions.messages(sessionId), (old) => {
@@ -254,41 +235,24 @@ export function newTurnId(): string {
   return uuidv7();
 }
 
-export interface SendMessageVariables {
+export type SendMessageVariables = {
   sessionId: string;
   content: string;
   model: string;
   agentHarness: AgentHarness;
-  /** Minted by the caller with `newTurnId()` — see useSessionActions. */
-  turnId: string;
+  gatewayRevision?: string;
   permissionMode?: string;
-  /** Every turn names one: a cloud turn without it is refused (AGNT chooses none). */
-  thinkingLevel: string;
-}
+  /** Cloud turns require a level. A local gateway model may expose no effort control. */
+  thinkingLevel?: string;
+} & ({ mode?: undefined; turnId: string } | { mode: "steer"; turnId?: string });
 
-/**
- * Send message mutation with optimistic update.
- *
- * The caller mints the turn id and it travels BOTH ways: into the command
- * params (the backend uses it as the engine's `turnId`) and onto the optimistic
- * bubble's `turn_id`. That is what lets the engine's user echo
- * (`message.started{role:"user"}`) replace the bubble in place instead of
- * appending a second one — the reconciliation is keyed on that id, so it has
- * to exist before the send, not after.
- */
+/** A send predicts its echo when it expects to start a turn. The host decides whether it does. */
 export function useSendMessage() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async ({
-      sessionId,
-      content,
-      model,
-      agentHarness,
-      turnId,
-      permissionMode,
-      thinkingLevel,
-    }: SendMessageVariables): Promise<Message | void> => {
+    mutationFn: async ({ mode, turnId, ...input }: SendMessageVariables) => {
+      const { sessionId, content, model, agentHarness, thinkingLevel } = input;
       // Mac-CLOSED direct lane: a live direct channel means this session streams
       // straight from agnt, so its prompt goes there too — no Mac backend to relay
       // it, and no HTTP fallback (that path targets the same closed backend). The
@@ -296,8 +260,10 @@ export function useSendMessage() {
       // does on the Mac path; `sendMessage` throws if the socket is mid-reconnect,
       // which falls through to onError's rollback. No credential rides the wire —
       // agnt resolves the org key at dispatch.
-      const direct = getDirectSession(sessionId);
-      if (direct) {
+      const direct = getDirectSession(sessionId, queryClient);
+      if (direct && input.gatewayRevision) throw new Error("Gateways run on this computer.");
+      if (direct && mode !== "steer") {
+        if (!thinkingLevel) throw new Error("Choose a thinking level for this cloud chat.");
         direct.sendMessage(content, turnId, { model, agentHarness, thinkingLevel });
         return;
       }
@@ -307,57 +273,23 @@ export function useSendMessage() {
       // response the disarmed read-lanes can never render — a bubble stuck
       // forever. Reject so onError rolls it back deterministically.
       if (isDirectSessionCached(queryClient, sessionId)) {
-        throw new SendRejectedError("The cloud connection isn't ready yet — try again in a moment");
+        throw new Error("The cloud connection isn't ready yet — try again in a moment");
       }
 
-      // Send message via WS command: backend flips the session to working,
-      // forwards to agent-server, and pushes q:delta to subscribers.
-      try {
-        if (!isConnected()) await connect();
-        const ack = await sendCommand("sendMessage", {
-          sessionId,
-          content,
-          model,
-          agentHarness,
-          turnId,
-          permissionMode,
-          thinkingLevel,
-        });
-        if (!ack.accepted) {
-          // A business rejection ("the agent is still working"). The HTTP
-          // fallback below would send the SAME command down the SAME socket
-          // and be rejected identically — or, if the status raced, actually
-          // start a second turn. Fail here so onError rolls the bubble back
-          // deterministically instead of leaving it for an unrelated delta.
-          throw new SendRejectedError(ack.error || "Agent rejected the query");
-        }
-        // No return value needed — WS q:delta handles message reconciliation.
-        return;
-      } catch (error) {
-        if (error instanceof SendRejectedError) throw error;
-        // Transport failure only: fall back through the legacy service wrapper,
-        // keeping the same runtime routing fields so backend validation
-        // behaves identically.
-        return SessionService.sendMessage(sessionId, content, model, agentHarness, turnId, {
-          permissionMode,
-          thinkingLevel,
-        });
-      }
+      // Capture the cache's owner before waiting for connection. A host change
+      // disposes this client; it cannot redirect the pending send to the new host.
+      const backend = runtimeForQueryClient(queryClient) ?? { isConnected, connect, call };
+      if (!backend.isConnected()) await backend.connect();
+      const op = mode === "steer" ? api.steerMessage : api.sendMessage;
+      return backend.call(op, { ...input, turnId });
     },
 
-    // Optimistic update: show user message immediately.
-    // Status indicators (tab spinner, sidebar) are updated by the workspaces
-    // WS subscription — the agent-server notifies the backend, which pushes fresh
-    // workspace snapshots within ~50ms.
-    onMutate: async ({ sessionId, content, model, turnId }) => {
+    onMutate: async ({ sessionId, content, model, turnId, mode }) => {
+      const session = queryClient.getQueryData<Session>(queryKeys.sessions.detail(sessionId));
+      // A busy local chat shows the host's queue until the engine echoes the message.
+      if (mode === "steer" || willQueueMessage(session?.workspace_kind, session?.status)) return;
       await queryClient.cancelQueries({
         queryKey: queryKeys.sessions.messages(sessionId),
-      });
-
-      // Snapshot workspace-by-repo cache before optimistic update so we can
-      // restore the exact prior status on error (instead of hardcoding "idle").
-      const previousWorkspaceByRepo = queryClient.getQueriesData<RepoGroup[]>({
-        queryKey: ["workspaces", "by-repo"],
       });
 
       // The bubble carries the send's turn id and engine `Part`s — the same
@@ -383,51 +315,30 @@ export function useSendMessage() {
         });
       });
 
-      // Optimistically set workspace status to "working" in sidebar cache.
-      // Handles the startup race where the first IPC event arrives before
-      // the workspace list has loaded (cache empty → event matching fails).
-      queryClient.setQueriesData<RepoGroup[]>({ queryKey: ["workspaces", "by-repo"] }, (old) => {
-        if (!old) return old;
-        return old.map((group) => ({
-          ...group,
-          workspaces: group.workspaces.map((ws) =>
-            ws.current_session_id === sessionId
-              ? { ...ws, session_status: "working" as SessionStatus }
-              : ws
-          ),
-        }));
-      });
-
-      return { previousWorkspaceByRepo };
+      return { turnId };
     },
 
-    onError: (_err, variables, context) => {
-      // If the error is a Mac q: connectivity issue, escalate the connection
-      // state immediately. The WS client produces three distinct error messages:
-      //   "WebSocket not connected"     — socket already down before send
-      //   "WebSocket disconnected"      — connection dropped mid-flight
-      //   "WebSocket connection failed" — connect() rejected (initial open failed)
-      // Gate on NOT-direct: a direct-socket failure ("Cloud session socket is not
-      // connected") matches the same substrings but must not flag the Mac
-      // connection UI — that's a different transport.
-      if (_err instanceof Error && !isDirectSessionCached(queryClient, variables.sessionId)) {
-        const msg = _err.message.toLowerCase();
-        if (
-          msg.includes("not connected") ||
-          msg.includes("disconnected") ||
-          msg.includes("connection failed")
-        ) {
-          emitSendAttemptFailed();
-        }
+    onSuccess: (result, { sessionId }, optimistic) => {
+      if (!result?.queued || !optimistic) return;
+      dropOptimisticMessage(queryClient, sessionId, optimistic.turnId);
+    },
+
+    onError: (error, { sessionId }, optimistic) => {
+      // A failed or uncertain backend delivery should surface its connection
+      // state. The cloud-direct channel owns its own connectivity UI, and a
+      // runtime that was replaced (another host or account) says nothing about
+      // the connection now in use.
+      const owner = runtimeForQueryClient(queryClient);
+      const replaced = owner && ["disposed", "revoked"].includes(owner.getState());
+      const kind = error instanceof RuntimeError ? error.kind : undefined;
+      if (
+        (kind === "unavailable" || kind === "unknown-outcome") &&
+        !replaced &&
+        !isDirectSessionCached(queryClient, sessionId)
+      ) {
+        emitSendAttemptFailed();
       }
-      // Retire THIS send's bubble, and only it — the toast above is the user's
-      // notice, and the row must not linger pretending the prompt was sent.
-      dropOptimisticMessage(queryClient, variables.sessionId, variables.turnId);
-      // Put the sidebar's status back — by REFETCH after a server rejection,
-      // whose authoritative status the backend already pushed ahead of the
-      // rejecting ack, and by snapshot only when the transport died and no such
-      // push could have happened. See sendRollback.ts.
-      rollbackSendStatus(queryClient, _err, context?.previousWorkspaceByRepo);
+      if (optimistic) dropOptimisticMessage(queryClient, sessionId, optimistic.turnId);
     },
 
     onSettled: async (_, error, variables) => {
@@ -454,8 +365,6 @@ export function useSendMessage() {
           context_used_percent: session?.context_used_percent,
         });
       }
-      // No incrementalFetchAndMerge needed — WS q:delta handles reconciliation.
-      // The optimistic message stays visible until the delta arrives with the real message.
     },
   });
 }
@@ -467,20 +376,20 @@ export function useStopSession() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (sessionId: string) => {
+    mutationFn: async (sessionId: string): Promise<void> => {
       // Mac-CLOSED direct lane: cancel straight to agnt. The `turn.ended`
       // (cancelled) flows back over the render socket and the fold projects the
       // "Response stopped" divider — the same outcome the Mac stop produces.
-      const direct = getDirectSession(sessionId);
+      const direct = getDirectSession(sessionId, queryClient);
       if (direct) {
         direct.cancel();
-        return Promise.resolve();
+        return;
       }
       // A pending direct connection must not fall back to the desktop command.
       if (isDirectSessionCached(queryClient, sessionId)) {
         throw new Error("The cloud connection isn't ready yet — try again in a moment");
       }
-      return SessionService.stop(sessionId);
+      await call(api.stopSession, { sessionId });
     },
     onSuccess: (_, sessionId) => {
       const session = queryClient.getQueryData<Session>(queryKeys.sessions.detail(sessionId));
@@ -509,7 +418,7 @@ export function useCreateSession() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (workspaceId: string) => SessionService.createSession(workspaceId),
+    mutationFn: (workspaceId: string) => call(api.createSession, { workspaceId }),
     onSuccess: (newSession, workspaceId) => {
       track("session_created", {
         workspace_id: workspaceId,

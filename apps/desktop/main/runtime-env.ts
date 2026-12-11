@@ -1,23 +1,6 @@
 import { delimiter, join } from "path";
+import { clearBackendChildEnv } from "../../../shared/lib/child-env";
 import { PACKAGED_SYSTEM_PATHS } from "../../../shared/runtime";
-
-export const PACKAGED_RUNTIME_ENV_DENYLIST = [
-  "AUTH_TOKEN",
-  "BUN_OPTIONS",
-  "DATABASE_PATH",
-  "DEUS_AUTH_TOKEN",
-  "DEUS_BUNDLED_BIN_DIR",
-  "DEUS_BACKEND_PORT",
-  "DEUS_DATA_DIR",
-  "DEUS_PACKAGED",
-  "DEUS_RESOURCES_PATH",
-  "ELECTRON_RUN_AS_NODE",
-  "DEUS_RUNTIME",
-  "DEUS_RUNTIME_COMMAND",
-  "DEUS_RUNTIME_EXECUTABLE",
-  "NODE_PATH",
-  "PORT",
-] as const;
 
 export function configurePackagedMainRuntimeEnv(options: {
   isPackaged: boolean;
@@ -28,9 +11,7 @@ export function configurePackagedMainRuntimeEnv(options: {
   if (!options.isPackaged) return;
 
   const env = options.env ?? process.env;
-  for (const key of PACKAGED_RUNTIME_ENV_DENYLIST) {
-    delete env[key];
-  }
+  clearBackendChildEnv(env);
   env.DEUS_PACKAGED = "1";
 
   if (!options.resourcesPath) return;

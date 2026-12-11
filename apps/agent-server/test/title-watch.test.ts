@@ -70,7 +70,9 @@ describe("maybeFetchTitle", () => {
   });
 
   it("retries while the summary is missing", async () => {
-    mockListSessions.mockResolvedValueOnce([{ sessionId: "native-1", summary: undefined as any }]);
+    mockListSessions.mockResolvedValueOnce([
+      { sessionId: "native-1", summary: undefined as unknown as string },
+    ]);
     trackedSessions.set("s1", {
       harness: "claude-code",
       cwd: "/tmp/w",

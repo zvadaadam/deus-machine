@@ -1,4 +1,5 @@
 import * as React from "react";
+import { ArrowUp } from "lucide-react";
 import { cva, type VariantProps } from "class-variance-authority";
 
 import { cn } from "@/shared/lib/utils";
@@ -138,9 +139,10 @@ function InputGroupInput({ className, ...props }: React.ComponentProps<"input">)
   );
 }
 
-function InputGroupTextarea({ className, ...props }: React.ComponentProps<"textarea">) {
-  return (
+const InputGroupTextarea = React.forwardRef<HTMLTextAreaElement, React.ComponentProps<"textarea">>(
+  ({ className, ...props }, ref) => (
     <Textarea
+      ref={ref}
       data-slot="input-group-control"
       className={cn(
         "flex-1 resize-none rounded-none border-0 bg-transparent p-3 shadow-none focus-visible:ring-0",
@@ -148,8 +150,9 @@ function InputGroupTextarea({ className, ...props }: React.ComponentProps<"texta
       )}
       {...props}
     />
-  );
-}
+  )
+);
+InputGroupTextarea.displayName = "InputGroupTextarea";
 
 export {
   InputGroup,
@@ -159,3 +162,30 @@ export {
   InputGroupInput,
   InputGroupTextarea,
 };
+
+/** The input surface and send control shared by chat and channel composers. */
+export function ComposerInputGroup({ children }: { children: React.ReactNode }) {
+  return (
+    <InputGroup
+      data-no-ring
+      className="bg-bg-muted/75 ring-border-subtle relative overflow-visible rounded-2xl border-0 shadow-sm ring-1 backdrop-blur-xl"
+    >
+      {children}
+    </InputGroup>
+  );
+}
+export function ComposerSendButton({
+  hasContent,
+  ...props
+}: React.ComponentProps<typeof InputGroupButton> & { hasContent: boolean }) {
+  return (
+    <InputGroupButton
+      variant={hasContent ? "default" : "outline"}
+      size="icon-sm"
+      className="rounded-full"
+      {...props}
+    >
+      <ArrowUp className="size-4" />
+    </InputGroupButton>
+  );
+}

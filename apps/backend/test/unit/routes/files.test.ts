@@ -1,160 +1,81 @@
 import { vi, describe, it, expect, beforeEach } from "vitest";
+import { Hono } from "hono";
 import { Readable } from "stream";
+import { SANDBOXED_HTML_HTTP_CSP } from "@shared/boards";
+import { errorHandler } from "../../../src/middleware/error-handler";
+import { NotFoundError } from "../../../src/lib/errors";
 
-const { mockScanWorkspaceFiles, mockInvalidateCache, mockReadTextFile, mockWithWorkspace } =
-  vi.hoisted(() => ({
-    mockScanWorkspaceFiles: vi.fn(),
-    mockInvalidateCache: vi.fn(),
-    mockReadTextFile: vi.fn(),
-    mockWithWorkspace: vi.fn((c: any, next: any) => {
-      c.set("workspace", { id: "ws-123", root_path: "/repos/myrepo", slug: "test-ws" });
-      c.set("workspacePath", "/repos/myrepo/.deus/test-ws");
-      return next();
-    }),
-  }));
+// The preview route, the one workspace file read a browser makes by URL. The
+// tree, text and search operations are tested in ../api/files.test.ts.
 
-vi.mock("../../../src/services/files.service", () => ({
-  scanWorkspaceFiles: mockScanWorkspaceFiles,
-  invalidateCache: mockInvalidateCache,
-  readTextFile: mockReadTextFile,
+const { loadWorkspace } = vi.hoisted(() => ({
+  loadWorkspace: vi.fn(() => ({
+    workspace: { kind: "local" },
+    workspacePath: "/repos/myrepo/.deus/test-ws",
+  })),
 }));
-
-vi.mock("../../../src/middleware/workspace-loader", () => ({
-  withWorkspace: mockWithWorkspace,
-}));
+vi.mock("../../../src/middleware/workspace-loader", () => ({ loadWorkspace }));
 
 vi.mock("../../../src/lib/database", () => ({
   getDatabase: vi.fn(),
+  canonicalDatabaseFile: () => ":memory:",
 }));
 
 vi.mock("../../../src/db", () => ({
   getWorkspaceForMiddleware: vi.fn(),
 }));
 
-// Mock fs.existsSync for file-content validation
-const { mockExistsSync, mockRealpathSync, mockStatSync, mockCreateReadStream } = vi.hoisted(() => ({
-  mockExistsSync: vi.fn(() => true),
-  mockRealpathSync: vi.fn((p: string) => p),
-  mockStatSync: vi.fn(() => ({ isFile: () => true, size: 7 })),
+const { realpath, stat, mockCreateReadStream } = vi.hoisted(() => ({
+  realpath: vi.fn(async (p: string) => p),
+  stat: vi.fn(async () => ({ isFile: (): boolean => true, size: 7 })),
   mockCreateReadStream: vi.fn(),
 }));
-
-vi.mock("fs", async (importOriginal) => {
-  const actual = (await importOriginal()) as any;
-  return {
-    ...actual,
-    default: {
-      ...actual.default,
-      existsSync: mockExistsSync,
-      realpathSync: mockRealpathSync,
-      statSync: mockStatSync,
-      createReadStream: mockCreateReadStream,
-    },
-    existsSync: mockExistsSync,
-    realpathSync: mockRealpathSync,
-    statSync: mockStatSync,
-    createReadStream: mockCreateReadStream,
-  };
+vi.mock("node:fs/promises", async (original) => ({
+  ...(await original<typeof import("node:fs/promises")>()),
+  realpath,
+  stat,
+}));
+vi.mock("fs", async (original) => {
+  const actual = await original<typeof import("fs")>();
+  return { ...actual, default: { ...actual, createReadStream: mockCreateReadStream } };
 });
 
-import app from "../../../src/routes/files";
+import filesRoutes from "../../../src/routes/files";
+
+const app = new Hono();
+app.route("/", filesRoutes);
+app.onError(errorHandler);
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockExistsSync.mockReturnValue(true);
-  mockRealpathSync.mockImplementation((p: string) => p);
-  mockStatSync.mockReturnValue({ isFile: () => true, size: 7 });
+  realpath.mockImplementation(async (p) => p);
+  stat.mockResolvedValue({ isFile: () => true, size: 7 });
   mockCreateReadStream.mockReturnValue(Readable.from(Buffer.from("preview")));
 });
 
-describe("GET /workspaces/:id/files", () => {
-  it("returns 200 with scanned files", async () => {
-    mockScanWorkspaceFiles.mockReturnValue({
-      files: [
-        {
-          name: "src",
-          path: "src",
-          type: "directory",
-          children: [{ name: "app.ts", path: "src/app.ts", type: "file", size: 1024 }],
-        },
-        { name: "README.md", path: "README.md", type: "file", size: 512 },
-      ],
-      totalFiles: 2,
-      totalSize: 1536,
-    });
-
-    const res = await app.request("/workspaces/ws-123/files");
-    expect(res.status).toBe(200);
-
-    const body = await res.json();
-    expect(body.totalFiles).toBe(2);
-    expect(body.totalSize).toBe(1536);
-    expect(body.files).toHaveLength(2);
-    expect(mockScanWorkspaceFiles).toHaveBeenCalledWith("/repos/myrepo/.deus/test-ws");
-  });
-});
-
-describe("POST /workspaces/:id/files/invalidate-cache", () => {
-  it("returns 200 and calls invalidateCache", async () => {
-    const res = await app.request("/workspaces/ws-123/files/invalidate-cache", { method: "POST" });
-    expect(res.status).toBe(200);
-
-    const body = await res.json();
-    expect(body.ok).toBe(true);
-    expect(mockInvalidateCache).toHaveBeenCalledWith("/repos/myrepo/.deus/test-ws");
-  });
-});
-
-describe("GET /workspaces/:id/file-content", () => {
-  it("returns file content for valid path", async () => {
-    mockReadTextFile.mockReturnValue("const x = 1;\n");
-
-    const res = await app.request("/workspaces/ws-123/file-content?path=src/app.ts");
-    expect(res.status).toBe(200);
-
-    const body = await res.json();
-    expect(body.content).toBe("const x = 1;\n");
-  });
-
-  it("returns 400 when path param is missing", async () => {
-    const res = await app.request("/workspaces/ws-123/file-content");
-    // ValidationError thrown by our route
-    expect(res.status).toBeGreaterThanOrEqual(400);
-  });
-
-  it("rejects directory traversal attempts", async () => {
-    const res = await app.request("/workspaces/ws-123/file-content?path=../../etc/passwd");
-    expect(res.status).toBeGreaterThanOrEqual(400);
-  });
-
-  it("rejects absolute paths", async () => {
-    const res = await app.request("/workspaces/ws-123/file-content?path=/etc/passwd");
-    expect(res.status).toBeGreaterThanOrEqual(400);
-  });
-
-  it("rejects symlink escapes outside the workspace", async () => {
-    mockRealpathSync.mockImplementation((p: string) => {
-      if (p === "/repos/myrepo/.deus/test-ws") return p;
-      if (p === "/repos/myrepo/.deus/test-ws/src/link.txt") return "/etc/passwd";
-      return p;
-    });
-
-    const res = await app.request("/workspaces/ws-123/file-content?path=src/link.txt");
-    expect(res.status).toBeGreaterThanOrEqual(400);
-  });
-
-  it("returns 422 for binary files", async () => {
-    mockReadTextFile.mockReturnValue(null);
-
-    const res = await app.request("/workspaces/ws-123/file-content?path=image.png");
-    expect(res.status).toBe(422);
-
-    const body = await res.json();
-    expect(body.error).toBe("binary_file");
-  });
-});
-
 describe("GET /workspaces/:id/file-preview", () => {
+  it("reports a missing workspace before asking for a preview path", async () => {
+    loadWorkspace.mockImplementationOnce(() => {
+      throw new NotFoundError("Workspace not found");
+    });
+    const missing = await app.request("/workspaces/absent/file-preview");
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: "Workspace not found" });
+    const found = await app.request("/workspaces/ws-123/file-preview");
+    expect(found.status).toBe(400);
+    expect(await found.json()).toEqual({ error: "path parameter is required" });
+  });
+
+  it("checks a preview directory before its extension, and a recording extension before its stat", async () => {
+    stat.mockResolvedValue({ isFile: () => false, size: 0 });
+    const directory = await app.request("/workspaces/ws-123/file-preview?path=assets");
+    expect(directory.status).toBe(400);
+    expect(await directory.json()).toEqual({ error: "Not a file" });
+    const recording = await app.request("/files/stream?path=/tmp/unknown");
+    expect(recording.status).toBe(400);
+    expect(await recording.json()).toEqual({ error: "unsupported file type" });
+  });
+
   it("streams browser-previewable workspace files", async () => {
     const res = await app.request("/workspaces/ws-123/file-preview?path=assets/icon.png");
     expect(res.status).toBe(200);
@@ -165,9 +86,127 @@ describe("GET /workspaces/:id/file-preview", () => {
     );
   });
 
+  it("returns the preview headers on HEAD without opening the file", async () => {
+    const res = await app.request("/workspaces/ws-123/file-preview?path=site/index.html", {
+      method: "HEAD",
+    });
+    expect(res.status).toBe(200);
+    expect(Object.fromEntries(res.headers)).toEqual({
+      "cache-control": "private, max-age=60",
+      "content-disposition": 'inline; filename="index.html"',
+      "content-length": "7",
+      "content-security-policy": SANDBOXED_HTML_HTTP_CSP,
+      "content-type": "text/html; charset=utf-8",
+    });
+    expect(res.body).toBeNull();
+    expect(mockCreateReadStream).not.toHaveBeenCalled();
+  });
+
+  it("sandboxes a repository's HTML so its scripts get no origin of the backend's", async () => {
+    const res = await app.request("/workspaces/ws-123/file-preview?path=site/index.html");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(res.headers.get("content-security-policy")).toBe(SANDBOXED_HTML_HTTP_CSP);
+
+    const image = await app.request("/workspaces/ws-123/file-preview?path=assets/icon.png");
+    expect(image.headers.get("content-security-policy")).toBeNull();
+  });
+
+  it("refuses a cloud workspace in words instead of reading the backend's own folder", async () => {
+    loadWorkspace.mockReturnValueOnce({ workspace: { kind: "cloud" }, workspacePath: "" });
+    const res = await app.request("/workspaces/ws-cloud/file-preview?path=index.html");
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(await res.json())).toContain("not on this computer");
+    expect(realpath).not.toHaveBeenCalled();
+    expect(mockCreateReadStream).not.toHaveBeenCalled();
+  });
+
   it("rejects markdown files because they should open in Files instead", async () => {
     const res = await app.request("/workspaces/ws-123/file-preview?path=README.md");
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(mockCreateReadStream).not.toHaveBeenCalled();
+  });
+});
+
+describe("file containment and recording ranges", () => {
+  it("refuses a preview symlink whose target leaves the workspace", async () => {
+    realpath.mockImplementation(async (p) => (p.endsWith("/alias.png") ? "/other/private.png" : p));
+    const res = await app.request("/workspaces/ws-123/file-preview?path=alias.png");
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Invalid file path" });
+    expect(mockCreateReadStream).not.toHaveBeenCalled();
+  });
+
+  it("refuses a recording outside the temp roots and unsupported files inside them", async () => {
+    expect((await app.request("/files/stream?path=/independent-root/movie.mp4")).status).toBe(403);
+    expect((await app.request("/files/stream?path=/tmp/page.html")).status).toBe(400);
+    expect(mockCreateReadStream).not.toHaveBeenCalled();
+  });
+
+  const url = "/files/stream?path=/tmp/movie.mp4";
+
+  it("serves another file while a preview's metadata is pending", async () => {
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof stat>>>();
+    stat.mockReturnValueOnce(pending.promise);
+    const preview = app.request("/workspaces/ws-123/file-preview?path=..notes.png", {
+      method: "HEAD",
+    });
+    await vi.waitFor(() => expect(stat).toHaveBeenCalledOnce());
+    expect((await app.request(url, { method: "HEAD" })).status).toBe(200);
+    pending.resolve({ isFile: () => true, size: 1 });
+    expect((await preview).status).toBe(200);
+  });
+
+  it.each(["notbytes=2-4", "bytes=2-4,6-"])("serves the full file for %s", async (range) => {
+    const response = await app.request(url, { headers: { range } });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-length")).toBe("7");
+  });
+
+  it.each([
+    { range: "bytes=2-4", start: 2, end: 4 },
+    { range: "bytes=4-99", start: 4, end: 6 },
+  ])("serves the available bytes for $range", async ({ range, start, end }) => {
+    const partial = await app.request(url, { headers: { range } });
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get("content-range")).toBe(`bytes ${start}-${end}/7`);
+    expect(partial.headers.get("content-length")).toBe("3");
+    expect(mockCreateReadStream).toHaveBeenCalledWith("/tmp/movie.mp4", { start, end });
+  });
+
+  it.each(["bytes=7-", "bytes=8-99"])(
+    "returns 416 for a start outside the file (%s)",
+    async (range) => {
+      const outside = await app.request(url, { headers: { range } });
+      expect(outside.status).toBe(416);
+      expect(outside.headers.get("content-range")).toBe("bytes */7");
+    }
+  );
+
+  it("ignores Range on HEAD and reports the full recording length", async () => {
+    const head = await app.request(url, { method: "HEAD", headers: { range: "bytes=2-4" } });
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-length")).toBe("7");
+    expect(head.headers.get("content-type")).toBe("video/mp4");
+    expect(head.headers.get("accept-ranges")).toBe("bytes");
+    expect(head.headers.get("cache-control")).toBe("private, max-age=3600");
+    expect(head.headers.has("content-range")).toBe(false);
+    expect(head.body).toBeNull();
+    expect(mockCreateReadStream).not.toHaveBeenCalled();
+  });
+
+  it("sandboxes direct HTTP HTML board attachments with strict CSP and UTF-8 charset", async () => {
+    const { getDatabase } = await import("../../../src/lib/database");
+    vi.mocked(getDatabase).mockReturnValue({
+      prepare: () => ({
+        get: () => ({ mime_type: "text/html" }),
+      }),
+    } as never);
+    const res = await app.request(
+      "/files/board-attachment?path=11111111-1111-4111-8111-111111111111"
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(res.headers.get("content-security-policy")).toBe(SANDBOXED_HTML_HTTP_CSP);
   });
 });

@@ -6,42 +6,52 @@
  * @see status.ts
  */
 
-import type { Workspace } from "@/features/workspace/types";
-import { getDisplayStatus } from "./status";
+import type { RepoGroup, Workspace } from "@/features/workspace/types";
+import { parseGitRepoRef } from "@shared/git-origin";
+import { getWorkspaceActivity } from "./status";
 
-/**
- * Clean repository display name by removing username prefix
- * @param repoName - Full repository name (e.g., "zvadaadam/overlay" or "deus-machine")
- * @returns Clean display name (e.g., "overlay" or "deus-machine")
- */
-export function getCleanRepoName(repoName: string): string {
-  // Check if repo name contains username prefix (format: "username/repo")
-  const parts = repoName.split("/");
-  if (parts.length === 2) {
-    // Return just the repo name without username
-    return parts[1];
-  }
-  // Return as-is if no prefix
-  return repoName;
+export interface CleanRepoNameOptions {
+  /** Keep an `owner/repo` (or namespace) prefix when intentionally disambiguated. */
+  preserveOwner?: boolean;
 }
 
 /**
- * Smart display name for workspace sidebar row.
- *
- * Priority:
- *   1. workspace.title — AI-generated summary (after first turn), PR title, or user rename
- *   2. workspace.slug  — celestial name (clean, human-readable)
- *   3. workspace.git_branch — raw branch name as absolute fallback
- *   4. "New workspace" — nothing available yet (during early init)
+ * Clean repository display name by stripping git URLs, trailing slashes, `.git`
+ * suffixes, and (unless `preserveOwner` is set) any `owner/` or nested namespace prefix.
+ * @param repoName - Raw repository name or URL (e.g. `"https://github.com/zvadaadam/deus-machine.git"`, `"zvadaadam/overlay"`, `"org/sub/my-app"`, or `"deus-machine"`)
+ * @returns Clean display name (e.g. `"deus-machine"`, `"overlay"`, `"my-app"`)
  */
-export function getWorkspaceDisplayName(workspace: {
-  title: string | null;
-  slug: string;
-  git_branch: string | null;
-}): string {
-  if (workspace.title) return workspace.title;
-  if (workspace.slug) return workspace.slug;
-  return workspace.git_branch || "New workspace";
+export function getCleanRepoName(repoName: string, options?: CleanRepoNameOptions): string {
+  const parsed = parseGitRepoRef(repoName);
+  if (!parsed) return repoName;
+  return options?.preserveOwner ? (parsed.qualifiedName ?? parsed.shortName) : parsed.shortName;
+}
+
+/**
+ * Full clean tooltip label for a sidebar repository header — prefers `owner/repo`
+ * (or namespace/repo) when available, falling back to the cleaned display name.
+ */
+export function getRepoDisplayTitle(
+  repository: Pick<
+    RepoGroup,
+    "repo_id" | "repo_name" | "git_origin_url" | "repo_name_disambiguated"
+  >,
+  fallback = getCleanRepoName(repository.repo_name, {
+    preserveOwner: repository.repo_name_disambiguated,
+  })
+): string {
+  if (repository.repo_name_disambiguated) {
+    return fallback;
+  }
+  if (repository.git_origin_url) {
+    const fromOrigin = parseGitRepoRef(repository.git_origin_url)?.qualifiedName;
+    if (fromOrigin) return fromOrigin;
+  }
+  const fromName = parseGitRepoRef(repository.repo_name)?.qualifiedName;
+  if (fromName) return fromName;
+  const fromId = parseGitRepoRef(repository.repo_id)?.qualifiedName;
+  if (fromId) return fromId;
+  return fallback;
 }
 
 /**
@@ -85,7 +95,8 @@ const STALE_DAYS = 7;
  */
 export function splitByRecency<T extends Workspace>(
   workspaces: T[],
-  selectedWorkspaceId: string | null | undefined
+  selectedWorkspaceId: string | null | undefined,
+  unread: Readonly<Record<string, boolean>>
 ): [visible: T[], stale: T[]] {
   if (workspaces.length < STALE_HIDE_MIN_WORKSPACES) {
     return [workspaces, []];
@@ -95,8 +106,7 @@ export function splitByRecency<T extends Workspace>(
   const visibleIds = new Set<string>();
 
   for (const ws of workspaces) {
-    const status = getDisplayStatus(ws);
-    const isActive = status !== "idle";
+    const isActive = getWorkspaceActivity(ws, unread).status !== "idle";
     const isSelected = ws.id === selectedWorkspaceId;
     const isRecent = new Date(ws.updated_at).getTime() >= cutoff;
 

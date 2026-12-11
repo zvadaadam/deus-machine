@@ -1,52 +1,61 @@
-import { describe, expect, it, afterEach, vi } from "vitest";
-import { anyContentTabVisible, isTabVisible } from "@/app/layouts/content-tabs";
-import type { Settings } from "@shared/types/settings";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-const simulatorOn: Settings = {
-  experimental_simulator: true,
-};
+const platform = vi.hoisted(() => ({ nativeBrowser: false }));
+vi.mock("@/platform/capabilities", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/platform/capabilities")>();
+  return {
+    ...actual,
+    capabilities: new Proxy(actual.capabilities, {
+      get: (target, key) =>
+        key === "nativeBrowser" ? platform.nativeBrowser : Reflect.get(target, key),
+    }),
+  };
+});
 
-describe("content tab visibility", () => {
-  afterEach(() => vi.unstubAllEnvs());
+import {
+  anyContentTabVisible,
+  getVisibleTools,
+  isTabVisible,
+  tabsFor,
+} from "@/features/workspace-tabs/registry";
+import * as config from "@/shared/config/backend.config";
 
-  it("makes the backend terminal available in a browser, including Run commands", () => {
-    expect(isTabVisible("terminal")).toBe(true);
+describe("workspace tools", () => {
+  afterEach(() => {
+    platform.nativeBrowser = false;
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
+  it.each(["electron", "web-dev", "web-standalone", "web-production", "web-direct"] as const)(
+    "gates Device and its New Tab tile on the same support in %s",
+    (mode) => {
+      vi.spyOn(config, "getDeploymentMode").mockReturnValue(mode);
+      vi.stubEnv("VITE_CLOUD_DIRECT", mode === "web-direct" ? "1" : "0");
+      for (const available of [true, false]) {
+        const local = tabsFor({ kind: "worktree" }, available);
+        const cloud = tabsFor({ kind: "cloud" }, available);
+        const visible = (mode === "electron" || mode === "web-dev") && available;
+        expect(isTabVisible("device", local)).toBe(visible);
+        expect(getVisibleTools(local).some((tool) => tool.id === "device")).toBe(visible);
+        expect(isTabVisible("device", cloud)).toBe(mode !== "web-direct");
+        expect(anyContentTabVisible(cloud)).toBe(mode !== "web-direct");
+      }
+    }
+  );
+  it("shows Browser by default when nativeBrowser is available and keeps cloud Browser independent", () => {
+    platform.nativeBrowser = true;
+    expect(isTabVisible("browser")).toBe(true);
+    expect(getVisibleTools().some((tool) => tool.id === "browser")).toBe(true);
 
-  it("hides backend panels for direct cloud chat without a connected backend", () => {
+    platform.nativeBrowser = false;
+    expect(isTabVisible("browser")).toBe(false);
+    expect(isTabVisible("browser", tabsFor({ kind: "cloud" }))).toBe(true);
+  });
+  it("keeps hosted web chat-only even when a workspace has devices", () => {
+    platform.nativeBrowser = true;
     vi.stubEnv("VITE_CLOUD_DIRECT", "1");
-    expect(isTabVisible("terminal")).toBe(false);
-    expect(anyContentTabVisible()).toBe(false);
-  });
-
-  it("hides the simulator when the backend capability is unavailable", () => {
-    expect(isTabVisible("simulator", simulatorOn, { simulatorAvailable: false })).toBe(false);
-  });
-
-  it("shows the simulator only when the setting and backend capability are both enabled", () => {
-    expect(isTabVisible("simulator", simulatorOn, { simulatorAvailable: true })).toBe(true);
-    expect(isTabVisible("simulator", {}, { simulatorAvailable: true })).toBe(false);
-  });
-
-  describe("cloud simulator", () => {
-    it("shows the simulator for a cloud computer without the Mac capability or the experimental flag", () => {
-      // The device lives in the platform, not on this Mac: neither the local
-      // simctl capability nor the experimental toggle has a say.
-      expect(isTabVisible("simulator", {}, { cloudSimulator: true })).toBe(true);
-      expect(
-        isTabVisible("simulator", {}, { simulatorAvailable: false, cloudSimulator: true })
-      ).toBe(true);
-    });
-
-    it("still hides the simulator for a local workspace when nothing local serves it", () => {
-      expect(
-        isTabVisible("simulator", {}, { simulatorAvailable: false, cloudSimulator: false })
-      ).toBe(false);
-      expect(isTabVisible("simulator", simulatorOn, { cloudSimulator: false })).toBe(false);
-    });
-
-    it("counts the cloud simulator toward the content pane being available", () => {
-      expect(anyContentTabVisible({}, { cloudSimulator: true })).toBe(true);
-    });
+    for (const kind of ["cloud", "worktree"]) {
+      expect(getVisibleTools(tabsFor({ kind }, true))).toEqual([]);
+    }
   });
 });

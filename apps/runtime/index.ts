@@ -1,46 +1,21 @@
 #!/usr/bin/env bun
 
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
-import { Module as NodeModule } from "node:module";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import packageJson from "../../package.json";
-import { PACKAGED_SYSTEM_PATHS } from "../../shared/runtime";
+import { DEUS_DB_FILENAME, PACKAGED_SYSTEM_PATHS } from "../../shared/runtime";
+import { defaultDatabasePathForEnv } from "../../shared/lib/child-env";
+import { configureBackendEnv } from "../backend/runtime-env";
 
 const VERSION = packageJson.version;
 const RUNTIME_NAME = "deus-runtime";
-const STAGED_RUNTIME_KEYS = new Set(["darwin-arm64", "darwin-x64", "linux-x64"]);
-const REQUIRED_BINARIES = ["deus-runtime", "codex", "claude", "gh", "rg", "agent-browser"] as const;
-const REQUIRED_SIMULATOR_HELPERS = ["simbridge", "siminspector.dylib"] as const;
-const REQUIRED_RUNTIME_IMPORTS = [
-  {
-    name: "@anthropic-ai/claude-agent-sdk",
-    load: async () => {
-      const module = await import("@anthropic-ai/claude-agent-sdk");
-      if (typeof module.query !== "function") {
-        throw new Error("missing query export");
-      }
-    },
-  },
-  {
-    name: "@hono/node-server",
-    load: async () => {
-      const module = await import("@hono/node-server");
-      if (typeof module.serve !== "function") {
-        throw new Error("missing serve export");
-      }
-    },
-  },
-] as const;
 
-type RuntimeCommand = "backend" | "device-use" | "self-test";
+type RuntimeCommand = "backend" | "self-test";
 
 interface ParsedArgs {
   command: RuntimeCommand | "version" | "help";
   dataDir?: string;
-  passthroughArgs?: string[];
 }
 
 function usage(): string {
@@ -51,7 +26,6 @@ function usage(): string {
     `  ${RUNTIME_NAME} --version`,
     `  ${RUNTIME_NAME} self-test`,
     `  ${RUNTIME_NAME} backend [--data-dir <path>]`,
-    `  ${RUNTIME_NAME} device-use [...args]`,
   ].join("\n");
 }
 
@@ -64,7 +38,6 @@ function parseArgs(argv: string[]): ParsedArgs {
     return { command: "version" };
   }
   if (first === "self-test") return { command: "self-test" };
-  if (first === "device-use") return { command: "device-use", passthroughArgs: rest };
   if (first !== "backend") {
     throw new Error(`Unknown command: ${first}`);
   }
@@ -84,155 +57,69 @@ function parseArgs(argv: string[]): ParsedArgs {
   return parsed;
 }
 
-function unique(values: Array<string | undefined>): string[] {
-  return [...new Set(values.filter((value): value is string => Boolean(value)))];
-}
-
 function getRuntimeKey(): string {
   return `${process.platform}-${process.arch}`;
 }
 
-function findProjectRoot(start: string): string | null {
-  let current = resolve(start);
-  while (true) {
-    if (existsSync(join(current, "package.json")) && existsSync(join(current, "apps"))) {
-      return current;
-    }
-    const next = dirname(current);
-    if (next === current) return null;
-    current = next;
-  }
-}
-
-function isSourceRuntimeInvocation(): boolean {
-  return process.argv.some((candidate) => candidate.endsWith(join("apps", "runtime", "index.ts")));
-}
-
-function isExecutableFile(filePath: string): boolean {
-  if (!existsSync(filePath)) return false;
-  const stat = statSync(filePath);
-  if (!stat.isFile()) return false;
-  if (process.platform === "win32") return true;
-  return (stat.mode & 0o111) !== 0;
-}
-
-function runtimeExecutableInDirectory(dir: string | undefined): string | null {
-  if (!dir) return null;
-  const candidate = join(dir, RUNTIME_NAME);
-  return isExecutableFile(candidate) ? candidate : null;
-}
-
-function resolveRuntimeExecutablePath(): string {
-  const explicitRuntimeExecutable = process.env.DEUS_RUNTIME_EXECUTABLE;
-  if (
-    explicitRuntimeExecutable &&
-    basename(explicitRuntimeExecutable) === RUNTIME_NAME &&
-    isExecutableFile(explicitRuntimeExecutable)
-  ) {
-    return resolve(explicitRuntimeExecutable);
-  }
-
-  for (const candidate of [process.execPath, process.argv[0], process.argv[1]]) {
-    if (candidate && basename(candidate) === RUNTIME_NAME) {
-      return resolve(candidate);
-    }
-  }
-
-  if (!isSourceRuntimeInvocation()) {
-    const cwdExecutable = runtimeExecutableInDirectory(process.cwd());
-    if (cwdExecutable) return resolve(cwdExecutable);
-
-    const firstPathEntry = process.env.PATH?.split(delimiter).find(Boolean);
-    const pathExecutable = runtimeExecutableInDirectory(firstPathEntry);
-    if (pathExecutable) return resolve(pathExecutable);
-  }
-
-  return process.execPath;
-}
-
+/** The packaged app's Resources/bin/deus-runtime: its folder is the bundled
+ * executables', the one above it the app's resources. The desktop names the
+ * path it started (DEUS_RUNTIME_EXECUTABLE), which may differ from execPath by a symlink. */
 function resolveRuntimeLayout() {
-  const executablePath = resolveRuntimeExecutablePath();
-  const executableDir = dirname(executablePath);
-  const runtimeKey = getRuntimeKey();
-  const isNativeRuntimeExecutable = basename(executablePath) === RUNTIME_NAME;
-  const isStagedRuntime =
-    STAGED_RUNTIME_KEYS.has(basename(executableDir)) && basename(dirname(executableDir)) === "bin";
-  const projectRoot = isNativeRuntimeExecutable
-    ? isStagedRuntime
-      ? findProjectRoot(executableDir)
-      : null
-    : (findProjectRoot(process.cwd()) ?? findProjectRoot(resolve(executableDir, "../../..")));
-  const stagedBinDir =
-    projectRoot && STAGED_RUNTIME_KEYS.has(runtimeKey)
-      ? join(projectRoot, "dist", "runtime", "electron", "bin", runtimeKey)
-      : null;
-  const bundledBinDir = isStagedRuntime
-    ? executableDir
-    : stagedBinDir && existsSync(stagedBinDir)
-      ? stagedBinDir
-      : executableDir;
-  const resourcesPath = isStagedRuntime
-    ? resolve(executableDir, "../..")
-    : stagedBinDir && existsSync(stagedBinDir)
-      ? join(projectRoot!, "dist", "runtime", "electron")
-      : dirname(executableDir);
-
-  return {
-    executablePath,
-    executableDir,
-    bundledBinDir,
-    resourcesPath,
-    projectRoot,
-  };
+  const named = process.env.DEUS_RUNTIME_EXECUTABLE;
+  const executablePath =
+    named && basename(named) === RUNTIME_NAME && existsSync(named)
+      ? resolve(named)
+      : process.execPath;
+  const bundledBinDir = dirname(executablePath);
+  return { executablePath, bundledBinDir, resourcesPath: dirname(bundledBinDir) };
 }
 
-function prependPath(pathValue: string | undefined, entries: string[]): string {
-  return unique([...entries, ...(pathValue ?? "").split(delimiter)]).join(delimiter);
-}
+/** What the runtime loads from outside itself, each as the backend does: a
+ * terminal (Bun's own, through the PTY service) and the canvas (from disk). */
+const RUNTIME_CHECKS = {
+  terminal: async () => {
+    const { openTerminal } = await import("../backend/src/services/pty.service");
+    let output = "";
+    const exitCode = await new Promise<number | null>((resolveExit, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`no exit; output ${JSON.stringify(output)}`)),
+        10_000
+      );
+      openTerminal({
+        // Exercise a shell that stays open after printing, like a workspace terminal.
+        command: "/bin/sh",
+        args: ["-c", "echo deus-runtime-terminal; sleep 0.1"],
+        cols: 80,
+        rows: 24,
+        cwd: tmpdir(),
+        env: { PATH: process.env.PATH ?? "" },
+        onData: (bytes) => (output += Buffer.from(bytes).toString()),
+        onExit: (code) => (clearTimeout(timer), resolveExit(code)),
+      });
+    });
+    if (exitCode !== 0 || !output.includes("deus-runtime-terminal")) {
+      throw new Error(`exit ${exitCode}, output ${JSON.stringify(output)}`);
+    }
+  },
+  canvas: async () => {
+    const { loadCanvas } = await import("../../packages/screen-studio/src/render/painter");
+    const canvas = await loadCanvas();
+    if (!canvas) throw new Error("@napi-rs/canvas did not load");
+    const png = await canvas.createCanvas(8, 8).encode("png");
+    if (png.length === 0) throw new Error("empty PNG");
+  },
+};
 
-function deterministicPackagedPath(bundledBinDir: string): string {
-  return unique([bundledBinDir, ...PACKAGED_SYSTEM_PATHS]).join(delimiter);
-}
-
-function refreshNodePathResolution(): void {
-  const moduleWithInitPaths = NodeModule as typeof NodeModule & {
-    _initPaths?: () => void;
-  };
-  moduleWithInitPaths._initPaths?.();
-}
-
-function inspectBundledBinary(binDir: string, name: (typeof REQUIRED_BINARIES)[number]) {
-  const filePath = join(binDir, name);
-  const exists = existsSync(filePath);
-  const executable = exists ? (statSync(filePath).mode & 0o111) !== 0 : false;
-  return { path: filePath, exists, executable };
-}
-
-function inspectSimulatorHelper(
-  resourcesPath: string,
-  name: (typeof REQUIRED_SIMULATOR_HELPERS)[number]
-) {
-  const filePath = join(resourcesPath, "simulator", name);
-  const exists = existsSync(filePath);
-  const executable = exists ? (statSync(filePath).mode & 0o111) !== 0 : false;
-  return { path: filePath, exists, executable };
-}
-
-async function inspectRuntimeImports() {
+async function inspectRuntimeChecks() {
   const results: Record<string, { ok: boolean; error?: string }> = {};
-
-  for (const item of REQUIRED_RUNTIME_IMPORTS) {
+  for (const [name, check] of Object.entries(RUNTIME_CHECKS)) {
     try {
-      await item.load();
-      results[item.name] = { ok: true };
+      await check();
+      results[name] = { ok: true };
     } catch (error) {
-      results[item.name] = {
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      };
+      results[name] = { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
-
   return results;
 }
 
@@ -286,123 +173,38 @@ async function inspectSqliteContract() {
 
 function configureRuntimeEnv(command: RuntimeCommand, dataDir?: string): void {
   const layout = resolveRuntimeLayout();
-  const isNativeRuntimeExecutable = basename(layout.executablePath) === RUNTIME_NAME;
-  const runtimeNodePathCandidates = [
-    join(layout.resourcesPath, "app.asar.unpacked", "node_modules"),
-    isNativeRuntimeExecutable && layout.projectRoot
-      ? join(layout.projectRoot, "node_modules")
-      : undefined,
-  ];
-  const nodePathCandidates = unique(
-    isNativeRuntimeExecutable
-      ? runtimeNodePathCandidates
-      : [
-          process.env.NODE_PATH,
-          ...runtimeNodePathCandidates,
-          layout.projectRoot ? join(layout.projectRoot, "node_modules") : undefined,
-        ]
-  );
-
-  process.env.DEUS_RUNTIME = "1";
-  process.env.DEUS_RUNTIME_COMMAND = command;
-  if (isNativeRuntimeExecutable) {
-    process.env.DEUS_RUNTIME_EXECUTABLE = layout.executablePath;
-  }
-  if (isNativeRuntimeExecutable) {
-    process.env.DEUS_BUNDLED_BIN_DIR = layout.bundledBinDir;
-    process.env.DEUS_RESOURCES_PATH = layout.resourcesPath;
-  } else {
-    process.env.DEUS_BUNDLED_BIN_DIR ??= layout.bundledBinDir;
-    process.env.DEUS_RESOURCES_PATH ??= layout.resourcesPath;
-  }
-  if (isNativeRuntimeExecutable) {
-    process.env.NODE_ENV = "production";
-  } else {
-    process.env.NODE_ENV ??= "production";
-  }
-  process.env.NODE_PATH = nodePathCandidates.join(delimiter);
-  refreshNodePathResolution();
-  process.env.PATH = isNativeRuntimeExecutable
-    ? deterministicPackagedPath(layout.bundledBinDir)
-    : prependPath(process.env.PATH, [layout.bundledBinDir]);
+  process.env.DEUS_PACKAGED = "1";
+  process.env.DEUS_RUNTIME_EXECUTABLE = layout.executablePath;
+  process.env.DEUS_BUNDLED_BIN_DIR = layout.bundledBinDir;
+  process.env.DEUS_RESOURCES_PATH = layout.resourcesPath;
+  // A compiled Bun finds no package by name: where its native ones are.
+  process.env.DEUS_NATIVE_MODULES = join(layout.resourcesPath, "app.asar.unpacked", "node_modules");
+  process.env.NODE_ENV = "production";
+  process.env.PATH = [layout.bundledBinDir, ...PACKAGED_SYSTEM_PATHS].join(delimiter);
 
   if (command === "backend") {
-    process.env.AUTH_TOKEN ??= randomBytes(24).toString("hex");
     process.env.PORT ??= "0";
     if (dataDir) {
       process.env.DEUS_DATA_DIR = resolve(dataDir);
-      process.env.DATABASE_PATH = join(resolve(dataDir), "deus.db");
+      process.env.DATABASE_PATH = join(process.env.DEUS_DATA_DIR, DEUS_DB_FILENAME);
     }
-  }
-
-  if (command === "device-use") {
-    const simbridge = join(layout.resourcesPath, "simulator", "simbridge");
-    const siminspector = join(layout.resourcesPath, "simulator", "siminspector.dylib");
-    if (isNativeRuntimeExecutable) {
-      process.env.DEVICE_USE_SIMBRIDGE = simbridge;
-      process.env.DEVICE_USE_SIMINSPECTOR = siminspector;
-    } else {
-      process.env.DEVICE_USE_SIMBRIDGE ??= simbridge;
-      process.env.DEVICE_USE_SIMINSPECTOR ??= siminspector;
-    }
+    process.env.DATABASE_PATH ||= defaultDatabasePathForEnv(process.env);
   }
 }
 
-function resolveDeviceUseRuntimeEntry(layout: ReturnType<typeof resolveRuntimeLayout>): string {
-  const candidates = [
-    join(layout.resourcesPath, "agentic-apps", "device-use", "dist", "cli-runtime.js"),
-    layout.projectRoot
-      ? join(layout.projectRoot, "packages", "device-use", "dist", "cli-runtime.js")
-      : null,
-  ];
-  for (const candidate of candidates) {
-    if (candidate && existsSync(candidate)) return candidate;
-  }
-
-  throw new Error(
-    `Unable to find packaged device-use runtime CLI. Checked: ${candidates.filter(Boolean).join(", ")}`
-  );
-}
-
-async function run(
-  command: RuntimeCommand,
-  dataDir?: string,
-  passthroughArgs: string[] = []
-): Promise<void> {
-  configureRuntimeEnv(command, dataDir);
+async function run(command: RuntimeCommand, dataDir?: string): Promise<void> {
+  configureBackendEnv(() => configureRuntimeEnv(command, dataDir));
 
   if (command === "self-test") {
     const layout = resolveRuntimeLayout();
-    const binaries = Object.fromEntries(
-      REQUIRED_BINARIES.map((name) => [name, inspectBundledBinary(layout.bundledBinDir, name)])
-    );
-    const simulatorHelpers = Object.fromEntries(
-      REQUIRED_SIMULATOR_HELPERS.map((name) => [
-        name,
-        inspectSimulatorHelper(layout.resourcesPath, name),
-      ])
-    );
-    const requireSimulatorHelpers = existsSync(
-      join(layout.resourcesPath, "agentic-apps", "device-use", "agentic-app.json")
-    );
-    const imports = await inspectRuntimeImports();
+    const checks = await inspectRuntimeChecks();
     const sqlite = await inspectSqliteContract();
-    const missing = Object.entries(binaries)
-      .filter(([, result]) => !result.exists || !result.executable)
-      .map(([name]) => name);
-    const missingSimulatorHelpers = Object.entries(simulatorHelpers)
-      .filter(([, result]) => requireSimulatorHelpers && (!result.exists || !result.executable))
-      .map(([name]) => name);
-    const failedImports = Object.entries(imports)
+    const failedChecks = Object.entries(checks)
       .filter(([, result]) => !result.ok)
       .map(([name]) => name);
     console.log(
       JSON.stringify({
-        ok:
-          missing.length === 0 &&
-          missingSimulatorHelpers.length === 0 &&
-          failedImports.length === 0 &&
-          sqlite.ok,
+        ok: failedChecks.length === 0 && sqlite.ok,
         version: VERSION,
         executable: layout.executablePath,
         execPath: process.execPath,
@@ -411,36 +213,16 @@ async function run(
         binDir: layout.bundledBinDir,
         resourcesPath: layout.resourcesPath,
         nodeEnv: process.env["NODE_ENV"] ?? "",
-        nodePath: process.env.NODE_PATH ?? "",
         pathEnv: process.env.PATH ?? "",
-        nodeGlobalPaths: NodeModule.globalPaths,
         runtimeKey: getRuntimeKey(),
-        binaries,
-        simulatorHelpers,
-        imports,
+        checks,
         sqlite,
-        requireSimulatorHelpers,
-        missing,
-        missingSimulatorHelpers,
-        failedImports,
+        failedChecks,
       })
     );
-    if (
-      missing.length > 0 ||
-      missingSimulatorHelpers.length > 0 ||
-      failedImports.length > 0 ||
-      !sqlite.ok
-    ) {
+    if (failedChecks.length > 0 || !sqlite.ok) {
       process.exit(1);
     }
-    return;
-  }
-
-  if (command === "device-use") {
-    const layout = resolveRuntimeLayout();
-    const cliPath = resolveDeviceUseRuntimeEntry(layout);
-    process.argv = [layout.executablePath, "device-use", ...passthroughArgs];
-    await import(pathToFileURL(cliPath).href);
     return;
   }
 
@@ -467,7 +249,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  await run(args.command, args.dataDir, args.passthroughArgs);
+  await run(args.command, args.dataDir);
 }
 
 main().catch((error) => {

@@ -13,6 +13,8 @@
 import type { KeyboardEvent, ReactNode, RefCallback } from "react";
 import { X } from "lucide-react";
 import { cn } from "@/shared/lib/utils";
+import { AnimatedTitle } from "./animated-title";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
 
 type TabPillPropsBase = {
   /** Whether this tab is currently active. Drives bg + text color. */
@@ -24,6 +26,8 @@ type TabPillPropsBase = {
   onSelect: () => void;
   /** Title content. Truncates by default. */
   children: ReactNode;
+  /** Stable entity id for animating live string title renames. */
+  titleKey?: string;
   /** Forwarded keyboard handler on the title button (arrow-key tab nav). */
   onTitleKeyDown?: (event: KeyboardEvent<HTMLButtonElement>) => void;
   /** Forwarded tabIndex for the title button (used for roving focus). */
@@ -57,6 +61,7 @@ export function TabPill({
   onClose,
   closeAriaLabel,
   children,
+  titleKey,
   onTitleKeyDown,
   titleTabIndex,
   titleRef,
@@ -65,7 +70,7 @@ export function TabPill({
   return (
     <div
       className={cn(
-        "group flex h-7 items-center rounded-lg text-sm font-normal whitespace-nowrap transition-colors duration-150 select-none",
+        "group flex h-7 items-center rounded-lg text-sm font-normal whitespace-nowrap transition-colors select-none",
         active
           ? "bg-bg-raised text-text-secondary font-medium"
           : "text-text-muted hover:bg-control-hover hover:text-text-tertiary",
@@ -87,28 +92,40 @@ export function TabPill({
             "hover:bg-control-hover active:bg-control-pressed"
           )}
         >
-          <span className="absolute inset-0 grid place-items-center transition-opacity duration-150 group-hover:opacity-0">
+          <span className="absolute inset-0 grid place-items-center transition-opacity group-hover:opacity-0">
             {icon}
           </span>
-          <span className="absolute inset-0 grid place-items-center opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+          <span className="absolute inset-0 grid place-items-center opacity-0 transition-opacity group-hover:opacity-100">
             <X className="h-3.5 w-3.5" />
           </span>
         </button>
       ) : (
         <span className="flex h-full w-7 shrink-0 items-center justify-center">{icon}</span>
       )}
-      <button
-        ref={titleRef}
-        type="button"
-        role="tab"
-        aria-selected={active}
-        tabIndex={titleTabIndex}
-        onClick={onSelect}
-        onKeyDown={onTitleKeyDown}
-        className="control-interaction active:bg-control-pressed flex h-full min-w-0 flex-1 cursor-pointer items-center rounded-r-lg border-none bg-transparent pr-2.5 pl-0.5 text-left text-inherit"
-      >
-        <span className="block truncate">{children}</span>
-      </button>
+      <Tooltip delayDuration={300}>
+        <TooltipTrigger
+          ref={titleRef}
+          type="button"
+          role="tab"
+          aria-selected={active}
+          tabIndex={titleTabIndex}
+          onClick={onSelect}
+          onKeyDown={onTitleKeyDown}
+          className="control-interaction active:bg-control-pressed flex h-full min-w-0 flex-1 cursor-pointer items-center rounded-r-lg border-none bg-transparent pr-2.5 pl-0.5 text-left text-inherit"
+        >
+          <span
+            className="block truncate"
+            data-medium-label={typeof children === "string" ? children : undefined}
+          >
+            {titleKey && typeof children === "string" ? (
+              <AnimatedTitle text={children} entityId={titleKey} />
+            ) : (
+              children
+            )}
+          </span>
+        </TooltipTrigger>
+        <TooltipContent className="max-w-xs wrap-anywhere">{children}</TooltipContent>
+      </Tooltip>
     </div>
   );
 }

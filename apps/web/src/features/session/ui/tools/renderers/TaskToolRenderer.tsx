@@ -5,7 +5,10 @@ import { TOOL_COLORS, TOOL_ICON_CLS } from "../toolColors";
 import { cn } from "@/shared/lib/utils";
 
 export function TaskToolRenderer({ toolUse, toolResult, isLoading }: ToolRendererProps) {
-  const { description, prompt, subagent_type } = toolUse.input ?? {};
+  const input = toolUse.input ?? {};
+  const description = typeof input.description === "string" ? input.description : undefined;
+  const prompt = typeof input.prompt === "string" ? input.prompt : undefined;
+  const subagent_type = typeof input.subagent_type === "string" ? input.subagent_type : undefined;
   const isError = toolResult?.is_error;
 
   // Parse result if it's an object

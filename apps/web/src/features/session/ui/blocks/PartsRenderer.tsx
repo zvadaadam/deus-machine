@@ -1,73 +1,155 @@
-/**
- * Parts Renderer
- *
- * Renders assistant messages from the unified Parts model.
- * Receives Part[] directly (not PartRow[]) — no JSON parsing needed.
- *
- * Features:
- * - Tool grouping: consecutive read-only tools collapse into a header
- * - Streaming text: buffered typewriter via BufferedTextBlock
- * - Reasoning: visible during streaming, collapsed when done
- */
-
-import { memo, useMemo } from "react";
-import { match } from "ts-pattern";
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Part, UnknownPart } from "@shared/protocol-types";
-import { PartBlock } from "./PartBlock";
-import { PartToolGroupBlock } from "./PartToolGroupBlock";
-import { ChatResourceCards } from "./ChatResourceCards";
-import { groupPartItems } from "../utils/groupParts";
-import { useSession } from "../../context";
+import type { TurnBlock } from "../../lib/assistantTurnContent";
 import { extractChatResources } from "../../lib/chatResources";
+import { useSession } from "../../context";
+import { useTranscriptFold } from "../../lib/openChat";
+import { ActivityButton, TurnStatsHeader } from "../TurnStatsHeader";
+import { PartBlock } from "./PartBlock";
+import { ChatResourceCards } from "./ChatResourceCards";
+import { AskLine } from "@/features/bots/BotLines";
+import type { BotAskRow } from "@shared/api/bots";
 
 interface PartsRendererProps {
+  rowId?: string;
   parts: Array<Part | UnknownPart>;
-  isStreamingTurn?: boolean;
+  rows: TurnBlock[];
+  stays?: Set<string> | null;
+  bubbles?: boolean;
+  ended?: boolean;
+  streaming?: boolean;
+  workedLabel?: string;
+  /** A turn that only asked bots: its "Asked" line is the fold. */
+  askedFold?: boolean;
+  /** The bots this turn asked, for its "Asked" chips. */
+  asks?: readonly BotAskRow[];
+  onOpenWorked?: () => void;
 }
 
 export const PartsRenderer = memo(function PartsRenderer({
+  rowId,
   parts,
-  isStreamingTurn = false,
+  rows,
+  stays,
+  bubbles = false,
+  streaming = false,
+  ended,
+  workedLabel,
+  askedFold = false,
+  asks,
+  onOpenWorked,
 }: PartsRendererProps) {
   const { workspacePath } = useSession();
-
-  // Parts carry no ordering field — position is the event's knowledge, and
-  // both producers (the DB page and the live fold) hand them over in order.
-  // An unknown part type is preserved but not rendered (Law 6).
-  const sorted = useMemo(() => parts.filter((p): p is Part => !("raw" in p)), [parts]);
-
-  // Group consecutive read-only tool parts into collapsible streaks
-  const grouped = useMemo(() => groupPartItems(sorted, isStreamingTurn), [sorted, isStreamingTurn]);
+  const id = useId();
+  const worked = useRef<HTMLButtonElement>(null);
+  const [open, toggle] = useTranscriptFold("worked", rowId);
+  const visibleIds = bubbles && !open ? stays : null;
   const resources = useMemo(
-    () => extractChatResources({ parts: sorted, isComplete: !isStreamingTurn, workspacePath }),
-    [isStreamingTurn, sorted, workspacePath]
+    () =>
+      extractChatResources({
+        parts: parts.filter((part): part is Part => !("raw" in part)),
+        isComplete: !streaming,
+        workspacePath,
+      }),
+    [parts, streaming, workspacePath]
   );
-
-  if (grouped.length === 0) return null;
-
-  const lastPart = sorted.at(-1);
-  const streamingTextId = lastPart?.type === "text" ? lastPart.id : undefined;
-
+  const visible = visibleIds ? rows.filter((row) => visibleIds.has(row.id)) : rows;
+  // A previously ended turn only needs its closed rows after the first expansion.
+  // Once displayed (including while live or in Full run), keep their nodes.
+  const [mountedAll, setMountedAll] = useState(!visibleIds);
+  if (!mountedAll && !visibleIds) setMountedAll(true);
+  const mounted = mountedAll ? rows : visible;
+  useLayoutEffect(() => {
+    if (!visibleIds) return;
+    const row = document.activeElement?.closest("[inert]");
+    if (row && document.getElementById(id)?.contains(row)) {
+      worked.current?.focus({ preventScroll: true });
+    }
+  }, [visibleIds, id]);
+  let nextVisible = 0;
+  const onToggle = () => {
+    if (!open) onOpenWorked?.();
+    toggle();
+  };
+  // Folded, the line names every bot the turn asked, from all its asks rows (reasoning between
+  // two calls makes two rows).
+  const asked = rows.flatMap((row) => (row.type === "asks" ? row.parts : []));
   return (
     <>
-      {grouped.map((groupedItem) =>
-        match(groupedItem)
-          .with({ kind: "tool-streak" }, (streak) => (
-            <PartToolGroupBlock
-              key={`streak:${streak.firstPartId}`}
-              parts={streak.parts}
-              isSealed={streak.isSealed}
+      {workedLabel && (
+        <div className="fold-row" data-closed={mountedAll ? false : undefined}>
+          <div className="min-h-0 overflow-clip">
+            <ActivityButton
+              buttonRef={worked}
+              controls={id}
+              expanded={open}
+              onToggle={onToggle}
+              label={workedLabel}
             />
-          ))
-          .with({ kind: "part" }, ({ item }) => (
-            <PartBlock
-              key={item.id}
-              part={item}
-              isStreaming={isStreamingTurn && (item.type !== "text" || item.id === streamingTextId)}
-            />
-          ))
-          .exhaustive()
+          </div>
+        </div>
       )}
+      {askedFold && asked.length > 0 && (
+        <AskLine
+          parts={asked}
+          asks={asks}
+          lead={
+            <ActivityButton
+              buttonRef={worked}
+              label="Asked"
+              className="text-text-secondary w-auto p-0 opacity-100"
+              controls={id}
+              expanded={open}
+              onToggle={onToggle}
+            />
+          }
+        />
+      )}
+      <div id={id}>
+        {mounted.map((row) => {
+          const kept = stays?.has(row.id);
+          const closed = !!visibleIds && !kept;
+          const bubble =
+            bubbles && row.type === "text"
+              ? {
+                  previous: !closed && visible[nextVisible - 1]?.type === "text",
+                  next: !closed && visible[nextVisible + 1]?.type === "text",
+                }
+              : undefined;
+          if (!closed) nextVisible++;
+          return (
+            <div
+              key={row.id}
+              className={`fold-row min-w-0 ${bubble ? "agent-words -ml-1" : ""}`}
+              aria-live={kept === false ? "off" : undefined}
+              data-closed={bubbles && ended && mountedAll ? closed : undefined}
+              {...(closed ? { inert: "" } : {})}
+            >
+              <div className="min-h-0 min-w-0 overflow-clip after:block after:h-1">
+                {row.type === "typing" ? (
+                  <p role="status" className="text-muted-foreground px-2 py-1.5 text-sm">
+                    Typing…
+                  </p>
+                ) : row.type === "asks" ? (
+                  askedFold ? (
+                    row.parts.map((part) => <PartBlock key={part.id} part={part} />)
+                  ) : (
+                    <AskLine parts={row.parts} asks={asks} />
+                  )
+                ) : row.type === "activity" ? (
+                  <TurnStatsHeader rowId={row.id} parts={row.parts} streaming={ended === false} />
+                ) : (
+                  <PartBlock
+                    part={row}
+                    bubble={bubble}
+                    isStreaming={streaming && row.id === rows.at(-1)?.id}
+                  />
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
       <ChatResourceCards resources={resources} />
     </>
   );

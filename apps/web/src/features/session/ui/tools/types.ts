@@ -18,7 +18,7 @@ export interface ToolUseBlock {
   type: "tool_use";
   id: string;
   name: string;
-  input: Record<string, any>;
+  input: Record<string, unknown>;
 }
 
 /** A tool's output, as the renderers expect to read it. */
@@ -27,6 +27,6 @@ export interface ToolResultBlock {
   tool_use_id: string;
   // Arrays preserve multi-part MCP tool responses (text + image blocks).
   // Renderers use extractText / extractImage to pull the right piece.
-  content: string | Record<string, any> | unknown[];
+  content: string | Record<string, unknown> | unknown[];
   is_error?: boolean;
 }

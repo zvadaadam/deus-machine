@@ -1,26 +1,44 @@
+import { useSettings } from "@/features/settings/api/settings.queries";
+import { asksBy, useBots, useChatBots } from "@/features/bots/api";
+import { BotIntro } from "@/features/bots/BotIntro";
+import { BotAnswersRow } from "@/features/bots/BotLines";
+import { ASKING_TOOL } from "../lib/assistantTurnContent";
+import { toolCardName } from "@shared/mcp-servers";
+import { useSession } from "../api/session.queries";
+import { echoMessageId } from "@zvada/agent-server/protocol/factories";
+import { chatView } from "@/features/settings/lib/chatView";
+import { tempo } from "@/shared/lib/tempo";
 import { match } from "ts-pattern";
 import type { Compaction, Message, SessionTurn, SessionStatus } from "@/shared/types";
 import { ACTIVE_TURN_STATUSES, type WorkspaceKind } from "@shared/enums";
 import { MessageItem } from "./MessageItem";
+import { TurnFooterSlot } from "./TurnFooter";
 import { AssistantTurn } from "./AssistantTurn";
 import { CompactionChip } from "./CompactionChip";
 import { WorkspaceEmptyState } from "./WorkspaceEmptyState";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Button } from "@/components/ui/button";
-import { ChevronDown, TerminalSquare, MessageSquarePlus, TriangleAlert, X } from "lucide-react";
+import { JumpToLatest } from "@/components/ui/jump-to-latest";
+import { TriangleAlert, X } from "lucide-react";
 import { cn } from "@/shared/lib/utils";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 
 import { useWorkingDuration } from "@/shared/hooks";
 import { useAutoScroll } from "../hooks";
-import { useVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useMemo, useRef, useEffect } from "react";
+import { useTranscriptVirtualizer } from "../hooks/useTranscriptVirtualizer";
+import { useCallback, useMemo, useRef, useEffect, useState } from "react";
 import { AnimatePresence, m } from "framer-motion";
-import { CircularPixelGrid, type CircularPixelGridVariant } from "./CircularPixelGrid";
+import { CircularPixelGrid } from "./CircularPixelGrid";
 import { CloudEnvGroup, useCloudEnvEntries } from "./CloudEnvProgress";
-import { buildChatTimeline } from "../lib/chatTimeline";
+import { WorkspaceStartGroup } from "./WorkspaceStartGroup";
+import type { WorkspaceStart } from "@/features/workspace/lib/startState";
+import { buildChatTimeline, type ChatTimeline } from "../lib/chatTimeline";
+import { SessionErrorCard } from "./SessionErrorCard";
+
+/** A chat whose bots read failed: no asks carried any of its messages. */
+const NO_ASKS: never[] = [];
 
 interface ChatProps {
+  sessionId: string;
   messages: Message[];
   turns?: SessionTurn[];
   /** Positional compaction markers, spliced between the turns they belong to. */
@@ -30,11 +48,9 @@ interface ChatProps {
   errorMessage?: string | null;
   /** Structured error category from classifyError (e.g. "auth", "rate_limit") */
   errorCategory?: string;
+  agentMessages?: boolean;
   agentHarness?: string | null;
-  latestMessageSentAt?: string | null;
-  onStop?: () => void; // Callback to stop/cancel the session
-  onOpenLoginTerminal?: () => void;
-  onRetryInNewChat?: () => void;
+  onNewChat?: () => void;
   /** True when there are older messages beyond the loaded window */
   hasOlder?: boolean;
   /** True when a load-older request is in flight */
@@ -43,6 +59,8 @@ interface ChatProps {
   onLoadOlder?: () => void;
   workspaceRepoName?: string | null;
   workspaceParentBranch?: string | null;
+  /** How the workspace started, when this is the chat it started with. */
+  workspaceStart?: WorkspaceStart;
   isFirstSession?: boolean;
   /** The harness answered `resumed: false` — this chat's context was lost. */
   contextLost?: boolean;
@@ -53,6 +71,7 @@ interface ChatProps {
   workspaceId?: string | null;
   /** Cloud workspaces get sandbox copy in the empty state. */
   workspaceKind?: WorkspaceKind;
+  onSendAgentMessage?: (text: string) => void;
   className?: string;
 }
 
@@ -60,6 +79,7 @@ const NO_TURNS: SessionTurn[] = [];
 const NO_COMPACTIONS: Compaction[] = [];
 
 export function Chat({
+  sessionId,
   messages,
   turns = NO_TURNS,
   compactions = NO_COMPACTIONS,
@@ -68,28 +88,33 @@ export function Chat({
   errorMessage,
   errorCategory,
   agentHarness,
-  latestMessageSentAt,
-  onOpenLoginTerminal,
-  onRetryInNewChat,
+  agentMessages,
+  onNewChat,
   hasOlder = false,
   loadingOlder = false,
   onLoadOlder,
   workspaceRepoName,
   workspaceParentBranch,
+  workspaceStart,
   isFirstSession,
   contextLost = false,
   onDismissContextLost,
   userSendCount = 0,
   workspaceId,
   workspaceKind,
+  onSendAgentMessage,
   className,
 }: ChatProps) {
   // Chat owns its scroll behavior entirely — refs, hook, and button.
   const messagesContainerRef = useRef<HTMLDivElement>(null);
 
-  // "Retry in new chat" opens a fresh tab through the Mac backend; web-direct
-  // has no such lane, so the offer hides rather than failing on click.
-  const retryInNewChat = isCloudDirectWebMode() ? undefined : onRetryInNewChat;
+  const { data: settings } = useSettings();
+  const view = chatView(settings);
+  const directWeb = isCloudDirectWebMode();
+  // A new chat opens a tab through the Mac backend, which the hosted web cannot reach.
+  const openNewChat = directWeb ? undefined : onNewChat;
+  const active = ACTIVE_TURN_STATUSES.includes(sessionStatus);
+  const working = sessionStatus === "working";
 
   // --- Message entrance animation tracking ---
   // Counter-based: only the turn at index > maxAnimatedTurnIndex gets the
@@ -105,18 +130,15 @@ export function Chat({
   const initialMessageCount = useRef(messages.length);
   // Tracks which turns have started their entrance animation. Keeps the CSS
   // class applied across re-renders so streaming updates don't interrupt the
-  // 400ms chatItemEnter animation mid-play (which causes visible jumps).
+  // entrance animation mid-play (which causes visible jumps).
   const animatedTurnsRef = useRef(new Set<number>());
-
-  // Track working duration
-  const { formattedDuration } = useWorkingDuration({
-    status: sessionStatus,
-    latestMessageSentAt,
-  });
 
   // Cloud setup story — spliced into the timeline chronologically (after the
   // send that triggered it, before the reply). Empty for local workspaces.
   const cloudEnvEntries = useCloudEnvEntries(workspaceId);
+  const botId = useSession(sessionId).data?.bot_id;
+  // A bot's chat opens on the bot, while Bots is on.
+  const bot = useBots().find((each) => each.slug === botId);
 
   // Everything derived from the rows: which ones render, the turns they group
   // into, the compaction markers between them, each slot's padding, and what
@@ -125,30 +147,30 @@ export function Chat({
     items: timeline,
     spacings: turnSpacings,
     activity,
-    lastRole,
+    activeStartedAt,
+    openTurnId,
+    awaitingReply,
   } = useMemo(
-    () =>
-      buildChatTimeline(messages, compactions, sessionStatus === "working", cloudEnvEntries, turns),
-    [messages, compactions, sessionStatus, cloudEnvEntries, turns]
+    () => buildChatTimeline(messages, compactions, active, cloudEnvEntries, turns, workspaceStart),
+    [messages, compactions, active, cloudEnvEntries, turns, workspaceStart]
   );
-
-  /**
-   * What the agent is doing right now → the CircularPixelGrid variant.
-   *
-   * `idle` DURING an active turn means "between observable activities" (a tool
-   * just completed, the model is about to speak but the stream has not said so
-   * yet), not "finished" — so it maps to the default working animation, which
-   * is also what a non-working session shows.
-   */
-  const agentSubState = useMemo((): CircularPixelGridVariant => {
-    if (sessionStatus !== "working") return "generating";
-    return match(activity)
-      .with("thinking", () => "thinking" as const)
-      .with("tool_running", () => "toolExecuting" as const)
-      .with("tool_failed", () => "error" as const)
-      .otherwise(() => "generating" as const);
-  }, [sessionStatus, activity]);
-
+  // The chat's bot asks, followed only when its transcript has an asking call or an answers
+  // message, whatever the setting: an answers line's chips, and each asking turn's "Asked" chips.
+  const touchesBots = useMemo(
+    () =>
+      timeline.some((item) => item.type === "botAnswers") ||
+      messages.some((message) =>
+        message.parts?.some(
+          (part) => !("raw" in part) && part.type === "tool" && toolCardName(part) === ASKING_TOOL
+        )
+      ),
+    [timeline, messages]
+  );
+  // A failed read draws every answers message as an ordinary one: none carried.
+  const read = useChatBots(sessionId, touchesBots);
+  const asks = read === null ? NO_ASKS : read?.asks;
+  const answers = useMemo(() => asksBy(asks, "answersTurnId"), [asks]);
+  const asked = useMemo(() => asksBy(asks, "askerTurnId"), [asks]);
   // Advance maxAnimatedTurnIndex after commit (useEffect runs once per commit,
   // not twice in StrictMode). During render, shouldAnimate reads the ref purely.
   // Without this separation, StrictMode double-render advances the counter on the
@@ -168,11 +190,13 @@ export function Chat({
     const newMax = timeline.length - 1;
     if (newMax > maxAnimatedTurnIndex.current) {
       // Mark this turn for animation. The Set ensures the CSS class persists
-      // across re-renders so the 400ms animation isn't interrupted.
+      // across re-renders so the entrance isn't interrupted.
       animatedTurnsRef.current.add(newMax);
       maxAnimatedTurnIndex.current = newMax;
-      // Clean up after animation completes (400ms duration + 100ms buffer).
-      setTimeout(() => animatedTurnsRef.current.delete(newMax), 500);
+      setTimeout(
+        () => animatedTurnsRef.current.delete(newMax),
+        (tempo.moderate.duration + tempo.step) * 1000
+      );
     }
   }, [timeline.length]);
 
@@ -185,8 +209,9 @@ export function Chat({
       const turn = timeline[index];
       if (!turn) return 100;
       if (turn.type === "compaction") return 36;
-      if (turn.type === "cloudEnv") return 32; // collapsed one-liner
+      if (turn.type === "cloudEnv" || turn.type === "start") return 32; // collapsed one-liner
       if (turn.type === "user") return 60;
+      if (turn.type === "botAnswers") return 32;
       // Scale estimate with message count — collapsed turns with many hidden
       // messages show a compact header + summary, while expanded turns (latest)
       // need more space. Prevents positioning glitches during scroll.
@@ -204,13 +229,31 @@ export function Chat({
       if (!item) return index;
       if (item.type === "compaction") return `compaction:${item.compaction.compaction_id}`;
       if (item.type === "cloudEnv") return `cloudEnv:${item.entries[0]?.id ?? index}`;
-      if (item.type === "user") return item.message.id;
-      return item.turnId ? `turn:${item.turnId}` : item.messages[0].id;
+      if (item.type === "start") return "start";
+      if (item.type === "user" || item.type === "botAnswers") return item.message.id;
+      return item.turnId
+        ? `reply:${item.afterUserId ?? echoMessageId(item.turnId)}`
+        : item.messages[0].id;
     },
     [timeline]
   );
 
-  const { showScrollButton, handleScrollToBottomClick } = useAutoScroll({
+  const liveTailIndex =
+    active && openTurnId
+      ? timeline.findLastIndex(
+          (row) => row.type === "assistant" && row.turnId === openTurnId && !row.ended
+        )
+      : -1;
+  const {
+    showScrollButton,
+    isChasing,
+    stopChase,
+    handleScrollToBottomClick,
+    transcriptRef,
+    liveTailRef,
+    preserveScrollPosition,
+  } = useAutoScroll({
+    running: active && !!openTurnId,
     // New messages can extend an existing turn; empty outcomes can add an
     // item without a message. Track both, independently of stable React keys.
     contentCount: messages.length + timeline.length,
@@ -219,19 +262,32 @@ export function Chat({
     userSendCount,
   });
 
-  const virtualizer = useVirtualizer({
+  const [previousTurn, setPreviousTurn] = useState(openTurnId);
+  const [deferredTurns, setDeferredTurns] = useState<ReadonlySet<string>>(() => new Set());
+  if (previousTurn !== openTurnId) {
+    setPreviousTurn(openTurnId);
+    if (showScrollButton && previousTurn)
+      setDeferredTurns(new Set(deferredTurns).add(previousTurn));
+  }
+  if (!showScrollButton && deferredTurns.size) setDeferredTurns(new Set());
+
+  const { list, listHeight, items, measure, loadOlder } = useTranscriptVirtualizer({
+    paneRef: messagesContainerRef,
     count: timeline.length,
-    getScrollElement: () => messagesContainerRef.current,
+    firstSeq: messages[0]?.seq,
     estimateSize,
-    overscan: 8,
     getItemKey,
+    isChasing,
+    preserveScrollPosition,
+    onLoadOlder,
   });
 
-  // The working indicator sits tighter under a user message than under a
-  // finished assistant turn.
-  const indicatorMarginClass = lastRole === "user" ? "mt-0" : "mt-1";
-  const showSessionError =
-    sessionStatus === "error" || ACTIVE_TURN_STATUSES.includes(sessionStatus);
+  const progressSlot = (
+    <TurnFooterSlot>
+      {working && <WorkingIndicator activity={activity} startedAt={activeStartedAt} />}
+    </TurnFooterSlot>
+  );
+  const showSessionError = !!errorMessage && (sessionStatus === "error" || active);
 
   return (
     <div className={cn("relative min-h-0 flex-1", className)}>
@@ -240,7 +296,7 @@ export function Chat({
         id="chat-messages"
         role="log"
         aria-live="polite"
-        className="absolute inset-0 overflow-x-hidden overflow-y-auto px-3 pt-4 md:px-6 md:pt-6"
+        className="scroll-fade absolute inset-0 overflow-x-hidden overflow-y-auto px-3 pt-4 [--scroll-fade-start-size:0px] md:px-6 md:pt-6"
         ref={messagesContainerRef}
       >
         {loading ? (
@@ -250,27 +306,27 @@ export function Chat({
             <Skeleton className="h-4 w-[90%]" />
             <Skeleton className="h-4 w-[80%]" />
           </div>
-        ) : timeline.length === 0 ? (
-          // Empty means NOTHING to show — no messages AND no env markers. A
-          // fresh cloud workspace provisioning before its first message has a
-          // timeline (the spliced cloudEnv item), so it renders through the
-          // one virtualized flow below, top-of-flow like a first agent turn.
-          <WorkspaceEmptyState
-            repoName={workspaceRepoName}
-            parentBranch={workspaceParentBranch}
-            isFirstSession={isFirstSession}
-            kind={workspaceKind}
-          />
+        ) : timeline.length === 0 && !showSessionError && !working ? (
+          bot ? (
+            <BotIntro bot={bot} />
+          ) : (
+            <WorkspaceEmptyState
+              repoName={workspaceRepoName}
+              parentBranch={workspaceParentBranch}
+              isFirstSession={isFirstSession}
+              kind={workspaceKind}
+            />
+          )
         ) : (
           <>
-            <div className="flex min-h-0 min-w-0 flex-col pb-32">
+            <div ref={transcriptRef} className="flex min-h-0 min-w-0 flex-col pb-32">
               {/* Load-older button — shown at the top when there are older messages */}
               {hasOlder && (
                 <div className="flex h-10 items-center justify-center">
                   <button
                     type="button"
                     className="control-interaction text-muted-foreground hover:text-foreground bg-muted/50 hover:bg-muted flex items-center gap-2 rounded-full px-3 py-1.5 text-sm"
-                    onClick={onLoadOlder}
+                    onClick={loadOlder}
                     disabled={loadingOlder}
                   >
                     {loadingOlder ? (
@@ -288,13 +344,16 @@ export function Chat({
                   Position: relative creates the containing block for absolute children.
                   Height = getTotalSize() so the scroll container's scrollHeight is correct. */}
               <div
+                ref={list}
                 style={{
-                  height: virtualizer.getTotalSize(),
+                  height: listHeight,
                   width: "100%",
                   position: "relative",
+                  overflowAnchor: "none", // TanStack already corrects the scroll position.
                 }}
               >
-                {virtualizer.getVirtualItems().map((virtualItem) => {
+                {/* eslint-disable-next-line react-hooks/refs -- StrictMode-safe entrance counter read (see comment above). */}
+                {items.map((virtualItem) => {
                   const turnIndex = virtualItem.index;
                   const turn = timeline[turnIndex];
                   if (!turn) return null;
@@ -302,7 +361,7 @@ export function Chat({
                   const spacingClass = turnSpacings[turnIndex];
 
                   // Animate new turns only. The counter comparison catches the first
-                  // render; the Set keeps the class applied for 300ms so the 200ms
+                  // render; the Set keeps the class applied so the
                   // CSS animation isn't interrupted by streaming re-renders.
                   // Safe during streaming because animations fire per-TURN (not per-
                   // message) — streaming adds messages to the existing turn without
@@ -318,12 +377,14 @@ export function Chat({
                     .with({ type: "assistant" }, (t) => t.messages[0]?.id)
                     .with({ type: "compaction" }, () => undefined)
                     .with({ type: "cloudEnv" }, () => undefined)
+                    .with({ type: "start" }, () => undefined)
+                    .with({ type: "botAnswers" }, (t) => t.message.id)
                     .exhaustive();
 
                   return (
                     <div
                       key={virtualItem.key}
-                      ref={virtualizer.measureElement}
+                      ref={measure}
                       data-index={virtualItem.index}
                       data-message-id={messageId}
                       style={{
@@ -335,29 +396,62 @@ export function Chat({
                       }}
                     >
                       <div
+                        ref={turnIndex === liveTailIndex ? liveTailRef : undefined}
                         className={cn(
                           spacingClass,
                           "chat-turn-wrapper min-w-0",
-                          shouldAnimate && "chat-item-enter"
+                          shouldAnimate && turn.type !== "user" && "chat-item-enter"
                         )}
                       >
                         {match(turn)
                           .with({ type: "user" }, (t) => (
-                            <MessageItem message={t.message} isLastInTurn={true} />
+                            <MessageItem
+                              message={t.message}
+                              botChat={!!botId}
+                              previous={timeline[turnIndex - 1]?.type === "user"}
+                              next={timeline[turnIndex + 1]?.type === "user"}
+                            />
                           ))
                           .with({ type: "assistant" }, (t) => (
                             <AssistantTurn
+                              rowId={String(virtualItem.key)}
+                              onOpenWorked={stopChase}
+                              view={view}
                               messages={t.messages}
                               turn={t.record}
-                              isLatest={t.isLatest}
-                              isWorking={sessionStatus === "working"}
+                              footerGroups={t.footerGroups}
+                              ended={t.ended && !deferredTurns.has(t.turnId)}
+                              streaming={t.isStreaming && working}
+                              agentMessages={agentMessages && active && !t.ended}
+                              progressSlot={t.isStreaming ? progressSlot : undefined}
                               startedAt={t.startedAt}
+                              asks={asked?.get(t.turnId)}
                             />
                           ))
+                          .with({ type: "botAnswers" }, ({ message }) => {
+                            // Nothing until the asks are read; then, naming no asks for it, an
+                            // ordinary bubble, so no text hides behind a line.
+                            if (!answers) return null;
+                            const carried = answers.get(message.turn_id ?? "");
+                            return !carried ? (
+                              <MessageItem message={message} />
+                            ) : (
+                              <BotAnswersRow asks={carried} />
+                            );
+                          })
                           .with({ type: "compaction" }, (t) => (
                             <CompactionChip compaction={t.compaction} />
                           ))
                           .with({ type: "cloudEnv" }, (t) => <CloudEnvGroup entries={t.entries} />)
+                          .with({ type: "start" }, (t) =>
+                            workspaceId ? (
+                              <WorkspaceStartGroup
+                                workspaceId={workspaceId}
+                                start={t.start}
+                                onSendAgentMessage={onSendAgentMessage}
+                              />
+                            ) : null
+                          )
                           .exhaustive()}
                       </div>
                     </div>
@@ -372,8 +466,8 @@ export function Chat({
                     key="session-context-lost"
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.15, ease: [0.25, 0.46, 0.45, 0.94] }}
+                    exit={{ opacity: 0, transition: tempo.moderate.exit }}
+                    transition={tempo.moderate}
                     className="mt-1 mr-auto w-fit max-w-[60%]"
                     role="status"
                     aria-live="polite"
@@ -403,151 +497,73 @@ export function Chat({
 
               {/* Session-level error — rendered inline in the chat flow (law of locality) */}
               <AnimatePresence>
-                {showSessionError && errorMessage && (
+                {showSessionError && (
                   <m.div
                     key="session-error"
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.15, ease: [0.25, 0.46, 0.45, 0.94] }}
-                    className={cn("mr-auto", "mt-1 w-fit max-w-[60%]")}
+                    exit={{ opacity: 0, transition: tempo.moderate.exit }}
+                    transition={tempo.moderate}
+                    className={cn("mr-auto", "mt-1 w-fit max-w-[min(100%,36rem)]")}
                     role="alert"
                     aria-live="assertive"
                   >
-                    <div className="border-destructive/20 border-l-destructive bg-destructive/5 flex items-center gap-4 rounded-lg border border-l-2 px-3 py-2.5">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-destructive/80 text-xs font-medium">
-                          {match(errorCategory)
-                            .with("auth", () => "Authentication Error")
-                            .with("rate_limit", () => "Rate Limited")
-                            .with("context_limit", () => "Limit Reached")
-                            .with("network", () => "Connection Error")
-                            .with("db_write", () => "Database Error")
-                            .with("process_exit", () => "Process Crashed")
-                            .otherwise(() =>
-                              agentHarness
-                                ? `${agentHarness.charAt(0).toUpperCase() + agentHarness.slice(1)} Error`
-                                : "Error"
-                            )}
-                        </p>
-                        <p className="text-foreground/80 mt-0.5 text-sm break-words">
-                          {errorMessage}
-                        </p>
-                        {errorCategory === "rate_limit" && (
-                          <p className="text-muted-foreground mt-1 text-xs">
-                            Start a new chat to try again.
-                          </p>
-                        )}
-                        {errorCategory === "process_exit" && (
-                          <p className="text-muted-foreground mt-1 text-xs">
-                            The agent process exited unexpectedly. Try sending your message again.
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        {match(errorCategory)
-                          .with("auth", () =>
-                            onOpenLoginTerminal ? (
-                              <Button variant="outline" size="xs" onClick={onOpenLoginTerminal}>
-                                <TerminalSquare className="mr-1.5 h-3.5 w-3.5" />
-                                Log in
-                              </Button>
-                            ) : null
-                          )
-                          .with("context_limit", () =>
-                            retryInNewChat ? (
-                              <Button variant="outline" size="xs" onClick={retryInNewChat}>
-                                <MessageSquarePlus className="mr-1.5 h-3.5 w-3.5" />
-                                New session
-                              </Button>
-                            ) : null
-                          )
-                          .with("rate_limit", () =>
-                            retryInNewChat ? (
-                              <Button variant="ghost" size="xs" onClick={retryInNewChat}>
-                                Retry in new chat
-                              </Button>
-                            ) : null
-                          )
-                          .with("network", () =>
-                            retryInNewChat ? (
-                              <Button variant="ghost" size="xs" onClick={retryInNewChat}>
-                                Retry in new chat
-                              </Button>
-                            ) : null
-                          )
-                          .with("process_exit", () =>
-                            retryInNewChat ? (
-                              <Button variant="ghost" size="xs" onClick={retryInNewChat}>
-                                Retry in new chat
-                              </Button>
-                            ) : null
-                          )
-                          .otherwise(() =>
-                            retryInNewChat ? (
-                              <Button variant="ghost" size="xs" onClick={retryInNewChat}>
-                                Retry in new chat
-                              </Button>
-                            ) : null
-                          )}
-                      </div>
-                    </div>
-                  </m.div>
-                )}
-              </AnimatePresence>
-              <AnimatePresence>
-                {sessionStatus === "working" && (
-                  <m.div
-                    key="working-indicator"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.2, ease: [0.215, 0.61, 0.355, 1] }}
-                    role="status"
-                    aria-live="polite"
-                    aria-label={`Working for ${formattedDuration || "0.0s"}`}
-                    className={cn(
-                      "mr-auto flex items-center gap-2 px-2 py-1.5",
-                      indicatorMarginClass
-                    )}
-                  >
-                    <CircularPixelGrid
-                      variant={agentSubState}
-                      size={20}
-                      resolution={12}
-                      className="flex-shrink-0"
+                    <SessionErrorCard
+                      sessionId={sessionId}
+                      message={errorMessage}
+                      category={errorCategory}
+                      agentHarness={agentHarness}
+                      cloud={workspaceKind === "cloud" || directWeb}
+                      onNewChat={openNewChat}
                     />
-                    <span className="text-foreground ml-1 font-mono text-xs tracking-tight tabular-nums opacity-50">
-                      {formattedDuration || "0.0s"}
-                    </span>
                   </m.div>
                 )}
               </AnimatePresence>
+              {awaitingReply && working && progressSlot}
             </div>
           </>
         )}
       </div>
 
-      {/* Scroll to bottom button — floats over the chat scroll area */}
-      <div
-        className={`pointer-events-auto absolute right-6 bottom-4 z-10 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none ${
-          showScrollButton
-            ? "scale-100 opacity-100"
-            : "pointer-events-none scale-90 opacity-0 motion-reduce:scale-100"
-        }`}
-      >
-        <Button
-          variant="secondary"
-          size="icon"
-          className="rounded-full shadow-lg transition-shadow duration-200 hover:shadow-xl motion-reduce:transition-none"
-          onClick={handleScrollToBottomClick}
-          title="Scroll to bottom"
-          aria-label="Scroll to bottom"
-          aria-controls="chat-messages"
-        >
-          <ChevronDown className="h-4 w-4" aria-hidden="true" />
-        </Button>
-      </div>
+      <JumpToLatest
+        visible={showScrollButton}
+        onClick={handleScrollToBottomClick}
+        controls="chat-messages"
+      />
     </div>
+  );
+}
+
+function WorkingIndicator({
+  activity,
+  startedAt,
+}: {
+  activity: ChatTimeline["activity"];
+  startedAt: string | null;
+}) {
+  const { formattedDuration } = useWorkingDuration({
+    status: "working",
+    latestMessageSentAt: startedAt,
+  });
+  const variant = match(activity)
+    .with("thinking", () => "thinking" as const)
+    .with("tool_running", () => "toolExecuting" as const)
+    .with("tool_failed", () => "error" as const)
+    .otherwise(() => "generating" as const);
+  return (
+    <m.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={tempo.fast}
+      role="status"
+      aria-live="polite"
+      aria-label={`Working for ${formattedDuration || "0.0s"}`}
+      className="flex items-center gap-2 px-2"
+    >
+      <CircularPixelGrid variant={variant} size={20} resolution={12} className="shrink-0" />
+      <span className="text-foreground ml-1 font-mono text-xs tracking-tight tabular-nums opacity-50">
+        {formattedDuration || "0.0s"}
+      </span>
+    </m.div>
   );
 }

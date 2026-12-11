@@ -26,7 +26,6 @@ declare module "*.js?raw" {
 interface Window {
   electronAPI?: {
     getBackendPort: () => Promise<number>;
-    getAuthToken: () => Promise<string>;
     isFullscreen: () => Promise<boolean>;
     onFullscreenChange: (callback: (payload: { isFullscreen: boolean }) => void) => () => void;
     getAppVersion: () => Promise<string>;
@@ -38,46 +37,16 @@ interface Window {
     ) => () => void;
     openExternal: (url: string) => Promise<void>;
     confirm: (message: string, detail?: string) => Promise<boolean>;
-    startGhAuthLogin: () => Promise<{ success: boolean; path: string | null; error?: string }>;
-    logoutGhAuth: () => Promise<{ success: boolean; path: string | null; error?: string }>;
     getDeusCloudSession: () => Promise<import("@shared/types").DeusCloudSessionStatus>;
-    /** Mint a direct-agnt session token from the stored deus_cloud_session bearer
-     *  (Path B, WorkOS source). The bearer stays in main; only the token returns. */
-    mintDeusCloudDirectToken: (providerSessionId: string) => Promise<
-      | {
-          ok: true;
-          token: string;
-          base_url: string;
-          provider_session_id: string;
-          expires_in: number;
-        }
-      | { ok: false; error: string }
-    >;
-    startDeusCloudLogin: () => Promise<{
-      success: boolean;
-      session: import("@shared/types").DeusCloudSessionStatus;
-      error?: string;
-    }>;
-    getGithubAppStatus: () => Promise<{
-      configured: boolean;
-      signedIn: boolean;
-      installations: Array<{ installationId: number; accountLogin: string }>;
-      appSlug: string | null;
-      accessibleRepos: string[] | null;
-      error?: string;
-    }>;
-    installGithubApp: () => Promise<{ ok: boolean; error?: string }>;
-    signOutDeusCloud: () => Promise<{
-      success: boolean;
-      session: import("@shared/types").DeusCloudSessionStatus;
-      error?: string;
-    }>;
+    startDeusCloudLogin: () => Promise<import("@shared/types").DeusCloudAuthResult>;
+    cancelDeusCloudLogin: () => Promise<void>;
+    signOutDeusCloud: () => Promise<import("@shared/types").DeusCloudAuthResult>;
     retryDeusCloudProvision: () => Promise<{ ok: boolean; error?: string }>;
     onDeusCloudAuthChanged: (
       callback: (session: import("@shared/types").DeusCloudSessionStatus) => void
     ) => () => void;
+    onDeusCloudLoginUrl: (callback: (url: string | null) => void) => () => void;
     on: (event: string, callback: (...args: unknown[]) => void) => () => void;
     invoke: (channel: string, args?: unknown) => Promise<unknown>;
-    send: (channel: string, ...args: unknown[]) => void;
   };
 }

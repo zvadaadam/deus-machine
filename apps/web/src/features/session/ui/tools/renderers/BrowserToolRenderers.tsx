@@ -1,20 +1,22 @@
 /**
  * Browser MCP Tool Renderers
  *
- * Specialized renderers for the 13 Deus browser automation tools.
- * Groups related tools that share similar output patterns (snapshot-based,
- * action confirmations, data inspection).
+ * Specialized renderers for the 18 Deus browser automation tools.
+ * Groups related tools that share similar output patterns (handoff,
+ * snapshot-based, action confirmations, data inspection, emulation).
  *
  * Tool categories:
+ * - Handoff: BrowserShow
  * - Navigation: BrowserNavigate, BrowserNavigateBack
- * - Interaction: BrowserClick, BrowserType, BrowserHover, BrowserSelectOption, BrowserPressKey
+ * - Interaction: BrowserClick, BrowserType, BrowserHover, BrowserSelectOption, BrowserPressKey, BrowserBatchActions, BrowserScroll
  * - Inspection: BrowserSnapshot, BrowserScreenshot, BrowserEvaluate
  * - Monitoring: BrowserConsoleMessages, BrowserNetworkRequests
  * - Flow: BrowserWaitFor
+ * - Emulation: BrowserSetViewport, BrowserSetDevice, BrowserSetMedia
  */
 
+import { screenshotWords } from "@/features/session/lib/screenshotWords";
 import {
-  Globe,
   MousePointerClick,
   Keyboard,
   Compass,
@@ -28,50 +30,93 @@ import {
   Network,
   Eye,
   ArrowDownUp,
+  ArrowUpRight,
+  Globe,
+  Layers,
+  Monitor,
+  Smartphone,
+  SunMoon,
 } from "lucide-react";
 import { BaseToolRenderer } from "../components";
 import { cn } from "@/shared/lib/utils";
-import { extractImage, extractText, OutputBlock, ICON_CLS } from "./shared";
+import { OutputBlock } from "@/components/ui/output-block";
+import { useSession } from "@/features/session/context";
+import {
+  formatBrowserDomain,
+  isHttpUrl,
+  isLoopbackHttpUrl,
+  parseBrowserPageText,
+  readBrowserShow,
+} from "@/features/session/lib/browserShow";
+import { openAddressFromChat } from "@/features/session/lib/openFromChat";
+import { extractImage, extractText, ICON_CLS, renderTextResult, renderToolImage } from "./shared";
 import type { ToolRendererProps } from "../../chat-types";
 
-/** Truncate a domain from URL for preview */
-function getDomain(url: string): string {
-  try {
-    const u = new URL(url);
-    return u.hostname.replace("www.", "") + (u.pathname !== "/" ? u.pathname : "");
-  } catch {
-    return url.length > 40 ? url.slice(0, 40) + "..." : url;
-  }
+/** Trailing Open action that hands the URL to rule 2 (Browser tab, cloud preview, or external). */
+function BrowserOpenButton({ url }: { url: string | undefined }) {
+  const { workspaceId, workspacePath, cloud } = useSession();
+  if (!workspaceId || !isHttpUrl(url)) return null;
+
+  return (
+    <button
+      type="button"
+      onClick={() => void openAddressFromChat(workspaceId, url, { cloud, folder: workspacePath })}
+      className="control-interaction text-muted-foreground hover:text-foreground hover:bg-control-hover active:bg-control-pressed inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium"
+      aria-label={`Open ${formatBrowserDomain(url)}`}
+    >
+      <span>Open</span>
+      <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+    </button>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// BrowserShow
+// ---------------------------------------------------------------------------
+
+export function BrowserShowToolRenderer(props: ToolRendererProps) {
+  const text = extractText(props.toolResult?.content);
+  const page = props.toolResult && !props.toolResult.is_error ? readBrowserShow(text) : undefined;
+  const label = page && (page.title || formatBrowserDomain(page.url));
+
+  return (
+    <BaseToolRenderer
+      toolName={
+        !page ? "BrowserShow" : isLoopbackHttpUrl(page.url) ? "Shown in Browser" : "Browser link"
+      }
+      icon={<Globe className={ICON_CLS} />}
+      {...props}
+      renderSummary={() =>
+        label ? <span className="text-muted-foreground truncate font-mono">{label}</span> : null
+      }
+      renderTrailing={() => <BrowserOpenButton url={page?.url} />}
+      renderContent={() => (text ? <OutputBlock>{page?.url ?? text}</OutputBlock> : null)}
+    />
+  );
 }
 
 // ---------------------------------------------------------------------------
 // BrowserSnapshot
 // ---------------------------------------------------------------------------
 
-export function BrowserSnapshotToolRenderer({ toolUse, toolResult }: ToolRendererProps) {
-  const text = toolResult ? extractText(toolResult.content) : "";
-  // Extract URL from output header (format: "- Page URL: https://...")
-  const urlMatch = text.match(/Page URL:\s*(.+)/);
-  const url = urlMatch?.[1]?.trim();
+export function BrowserSnapshotToolRenderer(props: ToolRendererProps) {
+  const text = extractText(props.toolResult?.content);
+  const { url } = parseBrowserPageText(text);
 
   return (
     <BaseToolRenderer
       toolName="Browser Snapshot"
       icon={<Eye className={ICON_CLS} />}
-      toolUse={toolUse}
-      toolResult={toolResult}
+      {...props}
       renderSummary={() =>
         url ? (
-          <span className="text-muted-foreground truncate font-mono">{getDomain(url)}</span>
+          <span className="text-muted-foreground truncate font-mono">
+            {formatBrowserDomain(url)}
+          </span>
         ) : null
       }
-      renderContent={() =>
-        text ? (
-          <OutputBlock>{text}</OutputBlock>
-        ) : (
-          <div className="text-muted-foreground px-2 pb-2 text-xs italic">No snapshot captured</div>
-        )
-      }
+      renderTrailing={() => <BrowserOpenButton url={url} />}
+      renderContent={() => renderTextResult(props, "No snapshot captured")}
     />
   );
 }
@@ -80,21 +125,27 @@ export function BrowserSnapshotToolRenderer({ toolUse, toolResult }: ToolRendere
 // BrowserNavigate
 // ---------------------------------------------------------------------------
 
-export function BrowserNavigateToolRenderer({ toolUse, toolResult }: ToolRendererProps) {
-  const { url } = toolUse.input ?? {};
-  const text = toolResult ? extractText(toolResult.content) : "";
+export function BrowserNavigateToolRenderer(props: ToolRendererProps) {
+  const inputUrl =
+    typeof props.toolUse.input?.url === "string" ? props.toolUse.input.url : undefined;
+  const text = extractText(props.toolResult?.content);
+  const { url: resultUrl } = parseBrowserPageText(text);
+  const resolvedUrl = resultUrl ?? (isHttpUrl(inputUrl) ? inputUrl : undefined);
+  const displayUrl = resolvedUrl ?? inputUrl;
 
   return (
     <BaseToolRenderer
       toolName="Browser Navigate"
       icon={<Compass className={ICON_CLS} />}
-      toolUse={toolUse}
-      toolResult={toolResult}
+      {...props}
       renderSummary={() =>
-        url ? (
-          <span className="text-muted-foreground truncate font-mono">{getDomain(url)}</span>
+        displayUrl ? (
+          <span className="text-muted-foreground truncate font-mono">
+            {formatBrowserDomain(displayUrl)}
+          </span>
         ) : null
       }
+      renderTrailing={() => <BrowserOpenButton url={resolvedUrl} />}
       renderContent={() =>
         text ? (
           <OutputBlock>{text}</OutputBlock>
@@ -110,16 +161,21 @@ export function BrowserNavigateToolRenderer({ toolUse, toolResult }: ToolRendere
 // BrowserNavigateBack
 // ---------------------------------------------------------------------------
 
-export function BrowserNavigateBackToolRenderer({ toolUse, toolResult }: ToolRendererProps) {
-  const text = toolResult ? extractText(toolResult.content) : "";
+export function BrowserNavigateBackToolRenderer(props: ToolRendererProps) {
+  const text = extractText(props.toolResult?.content);
+  const { url } = parseBrowserPageText(text);
 
   return (
     <BaseToolRenderer
       toolName="Browser Back"
       icon={<ArrowLeft className={ICON_CLS} />}
-      toolUse={toolUse}
-      toolResult={toolResult}
-      renderSummary={() => <span className="text-muted-foreground">Go back</span>}
+      {...props}
+      renderSummary={() => (
+        <span className="text-muted-foreground truncate font-mono">
+          {url ? formatBrowserDomain(url) : "Go back"}
+        </span>
+      )}
+      renderTrailing={() => <BrowserOpenButton url={url} />}
       renderContent={() => (text ? <OutputBlock>{text}</OutputBlock> : null)}
     />
   );
@@ -129,18 +185,18 @@ export function BrowserNavigateBackToolRenderer({ toolUse, toolResult }: ToolRen
 // BrowserClick
 // ---------------------------------------------------------------------------
 
-export function BrowserClickToolRenderer({ toolUse, toolResult }: ToolRendererProps) {
-  const { ref, doubleClick } = toolUse.input ?? {};
-  const text = toolResult ? extractText(toolResult.content) : "";
+export function BrowserClickToolRenderer(props: ToolRendererProps) {
+  const { ref, x, y, doubleClick } = props.toolUse.input ?? {};
+  const text = extractText(props.toolResult?.content);
+  const target = ref ? String(ref) : x !== undefined && y !== undefined ? `(${x}, ${y})` : null;
 
   return (
     <BaseToolRenderer
       toolName={doubleClick ? "Browser Double Click" : "Browser Click"}
       icon={<MousePointerClick className={ICON_CLS} />}
-      toolUse={toolUse}
-      toolResult={toolResult}
+      {...props}
       renderSummary={() =>
-        ref ? <span className="text-muted-foreground truncate font-mono">{ref}</span> : null
+        target ? <span className="text-muted-foreground truncate font-mono">{target}</span> : null
       }
       renderContent={() => (text ? <OutputBlock>{text}</OutputBlock> : null)}
     />
@@ -151,24 +207,24 @@ export function BrowserClickToolRenderer({ toolUse, toolResult }: ToolRendererPr
 // BrowserType
 // ---------------------------------------------------------------------------
 
-export function BrowserTypeToolRenderer({ toolUse, toolResult }: ToolRendererProps) {
-  const { ref, text: typedText, submit } = toolUse.input ?? {};
-  const output = toolResult ? extractText(toolResult.content) : "";
-  const preview = typedText
-    ? typedText.length > 30
-      ? `"${typedText.slice(0, 30)}..."`
-      : `"${typedText}"`
-    : "";
+export function BrowserTypeToolRenderer(props: ToolRendererProps) {
+  const { ref, text: typedText, submit } = props.toolUse.input ?? {};
+  const output = extractText(props.toolResult?.content);
+  const preview =
+    typeof typedText === "string" && typedText
+      ? typedText.length > 30
+        ? `"${typedText.slice(0, 30)}..."`
+        : `"${typedText}"`
+      : "";
 
   return (
     <BaseToolRenderer
       toolName="Browser Type"
       icon={<Keyboard className={ICON_CLS} />}
-      toolUse={toolUse}
-      toolResult={toolResult}
+      {...props}
       renderSummary={() => (
         <>
-          {ref && <span className="text-muted-foreground truncate font-mono">{ref}</span>}
+          {ref && <span className="text-muted-foreground truncate font-mono">{String(ref)}</span>}
           {preview && (
             <span className="text-muted-foreground truncate">
               {submit ? `${preview} ⏎` : preview}
@@ -185,8 +241,8 @@ export function BrowserTypeToolRenderer({ toolUse, toolResult }: ToolRendererPro
 // BrowserPressKey
 // ---------------------------------------------------------------------------
 
-export function BrowserPressKeyToolRenderer({ toolUse, toolResult }: ToolRendererProps) {
-  const { key, ctrl, shift, alt, meta } = toolUse.input ?? {};
+export function BrowserPressKeyToolRenderer(props: ToolRendererProps) {
+  const { key, ctrl, shift, alt, meta } = props.toolUse.input ?? {};
   const modifiers = [meta && "⌘", ctrl && "Ctrl", alt && "Alt", shift && "⇧"]
     .filter(Boolean)
     .join("+");
@@ -196,12 +252,11 @@ export function BrowserPressKeyToolRenderer({ toolUse, toolResult }: ToolRendere
     <BaseToolRenderer
       toolName="Browser Press Key"
       icon={<Keyboard className={ICON_CLS} />}
-      toolUse={toolUse}
-      toolResult={toolResult}
+      {...props}
       renderSummary={() =>
         combo ? (
           <span className="bg-muted/60 text-muted-foreground rounded-md px-1.5 py-0.5 font-mono">
-            {combo}
+            {String(combo)}
           </span>
         ) : null
       }
@@ -213,21 +268,20 @@ export function BrowserPressKeyToolRenderer({ toolUse, toolResult }: ToolRendere
 // BrowserHover
 // ---------------------------------------------------------------------------
 
-export function BrowserHoverToolRenderer({ toolUse, toolResult }: ToolRendererProps) {
-  const { element, ref } = toolUse.input ?? {};
-  const text = toolResult ? extractText(toolResult.content) : "";
+export function BrowserHoverToolRenderer(props: ToolRendererProps) {
+  const { element, ref } = props.toolUse.input ?? {};
+  const text = extractText(props.toolResult?.content);
 
   return (
     <BaseToolRenderer
       toolName="Browser Hover"
       icon={<Hand className={ICON_CLS} />}
-      toolUse={toolUse}
-      toolResult={toolResult}
+      {...props}
       renderSummary={() =>
         element ? (
-          <span className="text-muted-foreground truncate">{element}</span>
+          <span className="text-muted-foreground truncate">{String(element)}</span>
         ) : ref ? (
-          <span className="text-muted-foreground truncate font-mono">{ref}</span>
+          <span className="text-muted-foreground truncate font-mono">{String(ref)}</span>
         ) : null
       }
       renderContent={() => (text ? <OutputBlock>{text}</OutputBlock> : null)}
@@ -239,20 +293,19 @@ export function BrowserHoverToolRenderer({ toolUse, toolResult }: ToolRendererPr
 // BrowserSelectOption
 // ---------------------------------------------------------------------------
 
-export function BrowserSelectOptionToolRenderer({ toolUse, toolResult }: ToolRendererProps) {
-  const { element, values } = toolUse.input ?? {};
-  const text = toolResult ? extractText(toolResult.content) : "";
+export function BrowserSelectOptionToolRenderer(props: ToolRendererProps) {
+  const { element, values } = props.toolUse.input ?? {};
+  const text = extractText(props.toolResult?.content);
   const valuesPreview = Array.isArray(values) ? values.join(", ") : "";
 
   return (
     <BaseToolRenderer
       toolName="Browser Select"
       icon={<ListChecks className={ICON_CLS} />}
-      toolUse={toolUse}
-      toolResult={toolResult}
+      {...props}
       renderSummary={() => (
         <>
-          {element && <span className="text-muted-foreground truncate">{element}</span>}
+          {element && <span className="text-muted-foreground truncate">{String(element)}</span>}
           {valuesPreview && (
             <span className="text-muted-foreground truncate font-mono">→ {valuesPreview}</span>
           )}
@@ -267,25 +320,62 @@ export function BrowserSelectOptionToolRenderer({ toolUse, toolResult }: ToolRen
 // BrowserWaitFor
 // ---------------------------------------------------------------------------
 
-export function BrowserWaitForToolRenderer({ toolUse, toolResult }: ToolRendererProps) {
-  const { text: waitText, textGone, time } = toolUse.input ?? {};
-  const output = toolResult ? extractText(toolResult.content) : "";
+export function BrowserWaitForToolRenderer(props: ToolRendererProps) {
+  const {
+    text: waitText,
+    textGone,
+    time,
+    networkIdle,
+    elementVisible,
+    elementGone,
+  } = props.toolUse.input ?? {};
+  const output = extractText(props.toolResult?.content);
   const condition = waitText
     ? `text: "${waitText}"`
     : textGone
       ? `gone: "${textGone}"`
-      : time
+      : time !== undefined
         ? `${time}s`
-        : "...";
+        : networkIdle
+          ? "network idle"
+          : elementVisible
+            ? `visible: ${elementVisible}`
+            : elementGone
+              ? `gone: ${elementGone}`
+              : "...";
 
   return (
     <BaseToolRenderer
       toolName="Browser Wait"
       icon={<Clock className={ICON_CLS} />}
-      toolUse={toolUse}
-      toolResult={toolResult}
+      {...props}
       renderSummary={() => <span className="text-muted-foreground truncate">{condition}</span>}
       renderContent={() => (output ? <OutputBlock>{output}</OutputBlock> : null)}
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
+// BrowserBatchActions
+// ---------------------------------------------------------------------------
+
+export function BrowserBatchActionsToolRenderer(props: ToolRendererProps) {
+  const actions = Array.isArray(props.toolUse.input?.actions) ? props.toolUse.input.actions : [];
+  const text = extractText(props.toolResult?.content);
+  const { url } = parseBrowserPageText(text);
+
+  return (
+    <BaseToolRenderer
+      toolName="Browser Batch"
+      icon={<Layers className={ICON_CLS} />}
+      {...props}
+      renderSummary={() => (
+        <span className="text-muted-foreground truncate">
+          {actions.length === 1 ? "1 action" : `${actions.length} actions`}
+        </span>
+      )}
+      renderTrailing={() => <BrowserOpenButton url={url} />}
+      renderContent={() => (text ? <OutputBlock>{text}</OutputBlock> : null)}
     />
   );
 }
@@ -294,9 +384,9 @@ export function BrowserWaitForToolRenderer({ toolUse, toolResult }: ToolRenderer
 // BrowserEvaluate
 // ---------------------------------------------------------------------------
 
-export function BrowserEvaluateToolRenderer({ toolUse, toolResult }: ToolRendererProps) {
-  const { code } = toolUse.input ?? {};
-  const output = toolResult ? extractText(toolResult.content) : "";
+export function BrowserEvaluateToolRenderer(props: ToolRendererProps) {
+  const { code } = props.toolUse.input ?? {};
+  const output = extractText(props.toolResult?.content);
   const codePreview =
     typeof code === "string" ? (code.length > 40 ? code.slice(0, 40) + "..." : code) : "";
 
@@ -304,8 +394,7 @@ export function BrowserEvaluateToolRenderer({ toolUse, toolResult }: ToolRendere
     <BaseToolRenderer
       toolName="Browser Evaluate"
       icon={<Code2 className={ICON_CLS} />}
-      toolUse={toolUse}
-      toolResult={toolResult}
+      {...props}
       renderSummary={() =>
         codePreview ? (
           <span className="text-muted-foreground truncate font-mono">{codePreview}</span>
@@ -313,7 +402,7 @@ export function BrowserEvaluateToolRenderer({ toolUse, toolResult }: ToolRendere
       }
       renderContent={() => (
         <div className="space-y-2">
-          {code && (
+          {typeof code === "string" && code && (
             <pre
               className={cn(
                 "overflow-x-auto rounded-lg p-3 font-mono text-xs whitespace-pre-wrap",
@@ -335,8 +424,8 @@ export function BrowserEvaluateToolRenderer({ toolUse, toolResult }: ToolRendere
 // BrowserConsoleMessages
 // ---------------------------------------------------------------------------
 
-export function BrowserConsoleMessagesToolRenderer({ toolUse, toolResult }: ToolRendererProps) {
-  const text = toolResult ? extractText(toolResult.content) : "";
+export function BrowserConsoleMessagesToolRenderer(props: ToolRendererProps) {
+  const text = extractText(props.toolResult?.content);
   const countMatch = text.match(/\((\d+)\)/);
   const count = countMatch?.[1];
 
@@ -344,18 +433,15 @@ export function BrowserConsoleMessagesToolRenderer({ toolUse, toolResult }: Tool
     <BaseToolRenderer
       toolName="Browser Console"
       icon={<MessageSquare className={ICON_CLS} />}
-      toolUse={toolUse}
-      toolResult={toolResult}
+      {...props}
       renderSummary={() =>
-        count ? <span className="text-muted-foreground">{count} messages</span> : null
+        count ? (
+          <span className="text-muted-foreground">
+            {count} {count === "1" ? "message" : "messages"}
+          </span>
+        ) : null
       }
-      renderContent={() =>
-        text ? (
-          <OutputBlock>{text}</OutputBlock>
-        ) : (
-          <div className="text-muted-foreground px-2 pb-2 text-xs italic">No console messages</div>
-        )
-      }
+      renderContent={() => renderTextResult(props, "No console messages")}
     />
   );
 }
@@ -364,29 +450,25 @@ export function BrowserConsoleMessagesToolRenderer({ toolUse, toolResult }: Tool
 // BrowserScreenshot
 // ---------------------------------------------------------------------------
 
-export function BrowserScreenshotToolRenderer({ toolUse, toolResult }: ToolRendererProps) {
-  const image = toolResult ? extractImage(toolResult.content) : null;
-  const text = toolResult ? extractText(toolResult.content) : "";
+export function BrowserScreenshotToolRenderer(props: ToolRendererProps) {
+  const image = extractImage(props.toolResult?.content);
+  const rawText = extractText(props.toolResult?.content);
+  const text = extractText(screenshotWords(props.toolResult?.content, !!image));
+  const { url } = parseBrowserPageText(rawText);
 
   return (
     <BaseToolRenderer
       toolName="Browser Screenshot"
       icon={<Camera className={ICON_CLS} />}
-      toolUse={toolUse}
-      toolResult={toolResult}
+      {...props}
       defaultExpanded={!!image}
       renderSummary={() =>
         text ? <span className="text-muted-foreground truncate">{text.slice(0, 60)}</span> : null
       }
+      renderTrailing={() => <BrowserOpenButton url={url} />}
       renderContent={() => (
         <div className="space-y-2">
-          {image && (
-            <img
-              src={`data:${image.mediaType};base64,${image.data}`}
-              alt="Browser screenshot"
-              className="border-border/40 max-w-full rounded-lg border shadow-sm"
-            />
-          )}
+          {image && renderToolImage(image, "Browser screenshot")}
           {text && !image && (
             <div className="text-muted-foreground px-2 pb-2 text-xs italic">{text}</div>
           )}
@@ -400,8 +482,8 @@ export function BrowserScreenshotToolRenderer({ toolUse, toolResult }: ToolRende
 // BrowserNetworkRequests
 // ---------------------------------------------------------------------------
 
-export function BrowserNetworkRequestsToolRenderer({ toolUse, toolResult }: ToolRendererProps) {
-  const text = toolResult ? extractText(toolResult.content) : "";
+export function BrowserNetworkRequestsToolRenderer(props: ToolRendererProps) {
+  const text = extractText(props.toolResult?.content);
   const countMatch = text.match(/\((\d+)\)/);
   const count = countMatch?.[1];
 
@@ -409,18 +491,11 @@ export function BrowserNetworkRequestsToolRenderer({ toolUse, toolResult }: Tool
     <BaseToolRenderer
       toolName="Browser Network"
       icon={<Network className={ICON_CLS} />}
-      toolUse={toolUse}
-      toolResult={toolResult}
+      {...props}
       renderSummary={() =>
         count ? <span className="text-muted-foreground">{count} requests</span> : null
       }
-      renderContent={() =>
-        text ? (
-          <OutputBlock>{text}</OutputBlock>
-        ) : (
-          <div className="text-muted-foreground px-2 pb-2 text-xs italic">No network requests</div>
-        )
-      }
+      renderContent={() => renderTextResult(props, "No network requests")}
     />
   );
 }
@@ -429,18 +504,83 @@ export function BrowserNetworkRequestsToolRenderer({ toolUse, toolResult }: Tool
 // BrowserScroll
 // ---------------------------------------------------------------------------
 
-export function BrowserScrollToolRenderer({ toolUse, toolResult }: ToolRendererProps) {
-  const { direction, amount, ref } = toolUse.input ?? {};
-  const text = toolResult ? extractText(toolResult.content) : "";
+export function BrowserScrollToolRenderer(props: ToolRendererProps) {
+  const { direction, amount, ref } = props.toolUse.input ?? {};
+  const text = extractText(props.toolResult?.content);
   const summary = ref ? `→ ${ref}` : `${direction ?? "down"} ${amount ?? 600}px`;
 
   return (
     <BaseToolRenderer
       toolName="Browser Scroll"
       icon={<ArrowDownUp className={ICON_CLS} />}
-      toolUse={toolUse}
-      toolResult={toolResult}
+      {...props}
       renderSummary={() => <span className="text-muted-foreground truncate">{summary}</span>}
+      renderContent={() => (text ? <OutputBlock>{text}</OutputBlock> : null)}
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
+// BrowserSetViewport / BrowserSetDevice / BrowserSetMedia
+// ---------------------------------------------------------------------------
+
+export function BrowserSetViewportToolRenderer(props: ToolRendererProps) {
+  const { width, height, deviceScaleFactor } = props.toolUse.input ?? {};
+  const text = extractText(props.toolResult?.content);
+  const summary =
+    width && height
+      ? `${width}×${height}${deviceScaleFactor && deviceScaleFactor !== 1 ? ` @${deviceScaleFactor}x` : ""}`
+      : null;
+
+  return (
+    <BaseToolRenderer
+      toolName="Browser Viewport"
+      icon={<Monitor className={ICON_CLS} />}
+      {...props}
+      renderSummary={() =>
+        summary ? <span className="text-muted-foreground font-mono">{summary}</span> : null
+      }
+      renderContent={() => (text ? <OutputBlock>{text}</OutputBlock> : null)}
+    />
+  );
+}
+
+export function BrowserSetDeviceToolRenderer(props: ToolRendererProps) {
+  const device =
+    typeof props.toolUse.input?.device === "string" ? props.toolUse.input.device : null;
+  const text = extractText(props.toolResult?.content);
+
+  return (
+    <BaseToolRenderer
+      toolName="Browser Device"
+      icon={<Smartphone className={ICON_CLS} />}
+      {...props}
+      renderSummary={() =>
+        device ? <span className="text-muted-foreground truncate">{device}</span> : null
+      }
+      renderContent={() => (text ? <OutputBlock>{text}</OutputBlock> : null)}
+    />
+  );
+}
+
+export function BrowserSetMediaToolRenderer(props: ToolRendererProps) {
+  const { colorScheme, reducedMotion } = props.toolUse.input ?? {};
+  const parts = [
+    colorScheme ? String(colorScheme) : null,
+    reducedMotion === true ? "reduced-motion" : null,
+  ].filter(Boolean);
+  const text = extractText(props.toolResult?.content);
+
+  return (
+    <BaseToolRenderer
+      toolName="Browser Media"
+      icon={<SunMoon className={ICON_CLS} />}
+      {...props}
+      renderSummary={() =>
+        parts.length > 0 ? (
+          <span className="text-muted-foreground truncate">{parts.join(", ")}</span>
+        ) : null
+      }
       renderContent={() => (text ? <OutputBlock>{text}</OutputBlock> : null)}
     />
   );

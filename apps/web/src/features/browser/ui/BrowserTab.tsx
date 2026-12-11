@@ -7,6 +7,7 @@
  * dropdowns, focus-mode chat bar) layer above it via plain CSS — no native
  * hide/show IPC dance like the old WebContentsView path required.
  */
+import { cn } from "@/shared/lib/utils";
 import {
   useCallback,
   useEffect,
@@ -32,6 +33,7 @@ import type { BrowserTabHandle, BrowserTabState, ConsoleLog, ElementSelectedEven
 import { BrowserEmptyState } from "./BrowserEmptyState";
 import {
   BLANK_URL,
+  computeNavigatedTabUpdate,
   deriveTitleFromUrl,
   isBlankUrl,
   FOCUS_URL_BAR_EVENT,
@@ -47,7 +49,6 @@ import {
   INSPECT_MODE_SHOW_OVERLAYS,
   buildInspectModeClearSelection,
 } from "../automation/inspect-mode";
-import { VISUAL_EFFECTS_SETUP } from "../automation/visual-effects";
 import { getErrorMessage } from "@shared/lib/errors";
 
 const INSPECT_DRAIN_INTERVAL_MS = 200;
@@ -154,12 +155,18 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
   // API that calls Electron's setIgnoreMouseEvents on webContents — worth
   // adding if this trick recurs (overlays, modals, etc.). For one caller it
   // would be over-engineering.
+  const handleAutoHandoffUnlock = useCallback(() => {
+    onUpdateTab(tabId, { loopbackLocked: false });
+  }, [onUpdateTab, tabId]);
+
   const isOnEmptyState = isBlankUrl(tab.currentUrl) && !tab.loading && !tab.error;
   const { getWebview } = useWebview({
     id: tabId,
     initialUrl,
     bounds,
     isVisible: visible && !isOnEmptyState,
+    autoHandoffLocked: !!tab.loopbackLocked,
+    onAutoHandoffUnlock: handleAutoHandoffUnlock,
   });
 
   // Latest page bounds, read imperatively by consumers (InspectPromptOverlay
@@ -211,7 +218,6 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
   // emulation effect captures the token at dispatch time and bails if a
   // later toggle has incremented it — otherwise a slower earlier request
   // could resolve last and leave the webview stuck in the wrong mode.
-  const emulationRequestRef = useRef(0);
 
   // Guard: prevent duplicate automation injection across page loads
   const automationInjectedRef = useRef(false);
@@ -316,19 +322,7 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
         return;
       }
       const current = tabRef.current;
-      if (current.currentUrl === url) {
-        onUpdateTab(tabId, { title: deriveTitleFromUrl(url) });
-        return;
-      }
-      const newHistory = current.history.slice(0, current.historyIndex + 1);
-      newHistory.push(url);
-      onUpdateTab(tabId, {
-        url,
-        currentUrl: url,
-        title: deriveTitleFromUrl(url),
-        history: newHistory,
-        historyIndex: newHistory.length - 1,
-      });
+      onUpdateTab(tabId, computeNavigatedTabUpdate(current, url));
     };
 
     const onTitleUpdated = (event: Event) => {
@@ -402,8 +396,8 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
     const wv = getWebview();
     if (!wv) return;
 
-    const requestId = ++emulationRequestRef.current;
-    const isStale = () => requestId !== emulationRequestRef.current;
+    let cancelled = false;
+    const isStale = () => cancelled;
     (async () => {
       let webContentsId: number;
       try {
@@ -434,8 +428,7 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
     })();
 
     return () => {
-      // Bump the token so any in-flight promise above sees isStale().
-      emulationRequestRef.current++;
+      cancelled = true;
     };
   }, [tab.isMobileView, hasLoaded, getWebview]);
 
@@ -445,28 +438,39 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
     (url: string) => {
       const wv = getWebview();
       if (!wv) return;
-      wv.loadURL(url).catch((err: unknown) => {
-        onAddLog(tabId, "error", `Navigation failed: ${String(err)}`);
+      // Explicit user navigation relinquishes agent ownership so future BrowserShow
+      // calls will not overwrite the page the person navigated to manually.
+      onUpdateTab(tabId, { loopbackLocked: false, agentShown: false });
+      void webviewManager.clearAutoHandoffLock(tabId).then(() => {
+        wv.loadURL(url).catch((err: unknown) => {
+          onAddLog(tabId, "error", `Navigation failed: ${String(err)}`);
+        });
       });
     },
-    [getWebview, tabId, onAddLog]
+    [getWebview, tabId, onAddLog, onUpdateTab]
   );
 
   const goBack = useCallback(() => {
     const wv = getWebview();
     if (!wv || !wv.canGoBack()) return;
-    suppressHistoryPushRef.current = true;
-    historyNavDeltaRef.current = -1;
-    wv.goBack();
-  }, [getWebview]);
+    onUpdateTab(tabId, { loopbackLocked: false, agentShown: false });
+    void webviewManager.clearAutoHandoffLock(tabId).then(() => {
+      suppressHistoryPushRef.current = true;
+      historyNavDeltaRef.current = -1;
+      wv.goBack();
+    });
+  }, [getWebview, tabId, onUpdateTab]);
 
   const goForward = useCallback(() => {
     const wv = getWebview();
     if (!wv || !wv.canGoForward()) return;
-    suppressHistoryPushRef.current = true;
-    historyNavDeltaRef.current = 1;
-    wv.goForward();
-  }, [getWebview]);
+    onUpdateTab(tabId, { loopbackLocked: false, agentShown: false });
+    void webviewManager.clearAutoHandoffLock(tabId).then(() => {
+      suppressHistoryPushRef.current = true;
+      historyNavDeltaRef.current = 1;
+      wv.goForward();
+    });
+  }, [getWebview, tabId, onUpdateTab]);
 
   const reload = useCallback(() => {
     const wv = getWebview();
@@ -479,7 +483,6 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
     if (automationInjectedRef.current) return true;
     try {
       await wv.executeJavaScript(INSPECT_MODE_SETUP);
-      await wv.executeJavaScript(VISUAL_EFFECTS_SETUP);
       const rawStatus = await wv.executeJavaScript(INSPECT_MODE_VERIFY);
       const status =
         typeof rawStatus === "string" ? (JSON.parse(rawStatus) as Record<string, boolean>) : null;
@@ -772,12 +775,12 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
       {/* Top loading bar */}
       {visible && (tab.loading || completingLoad) && (
         <div
-          className="bg-primary pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px] origin-left"
-          style={{
-            animation: tab.loading
-              ? "browser-loading 8s cubic-bezier(.19,1,.22,1) forwards"
-              : "browser-loading-complete 0.4s ease-out forwards",
-          }}
+          className={cn(
+            "bg-primary pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px] origin-left",
+            tab.loading
+              ? "motion-safe:animate-[browser-loading_8s_cubic-bezier(.19,1,.22,1)_forwards]"
+              : "motion-safe:animate-[browser-loading-complete_0.4s_ease-out_forwards] motion-reduce:animate-[fadeOut_var(--tempo-fast-exit)_var(--tempo-ease)_forwards]"
+          )}
         />
       )}
 

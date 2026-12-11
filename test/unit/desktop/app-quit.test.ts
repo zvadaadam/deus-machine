@@ -9,6 +9,9 @@ const mocks = vi.hoisted(() => ({
   exited: vi.fn(),
   stop: vi.fn(),
   destroyTray: vi.fn(),
+  startWakeRecovery: vi.fn(),
+  stopWakeRecovery: vi.fn(),
+  stopCloudProvisioning: vi.fn(),
   install: vi.fn(),
 }));
 
@@ -22,6 +25,7 @@ vi.mock("electron", () => ({
     on: (event: string, handler: (...args: unknown[]) => void) => mocks.events.set(event, handler),
     quit: mocks.quit,
     relaunch: mocks.relaunch,
+    enableSandbox: vi.fn(),
   },
   autoUpdater: new EventEmitter(),
   BrowserWindow: class {
@@ -33,13 +37,28 @@ vi.mock("electron", () => ({
     };
     on = vi.fn();
     loadFile = vi.fn();
+    loadURL = vi.fn();
     isDestroyed = () => false;
   },
   ipcMain: {
-    handle: (channel: string, handler: () => unknown) => mocks.handlers.set(channel, handler),
+    // Handlers are called directly here; the window-only check is main-lifecycle's.
+    get handle() {
+      return (channel: string, handler: () => unknown) => mocks.handlers.set(channel, handler);
+    },
+    set handle(_wrapped) {},
     on: vi.fn(),
   },
+  session: {
+    defaultSession: { setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() },
+    fromPartition: () => ({
+      setPermissionRequestHandler: vi.fn(),
+      setPermissionCheckHandler: vi.fn(),
+    }),
+  },
   shell: {},
+  protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
+  net: { fetch: vi.fn() },
+  powerMonitor: { on: vi.fn(), removeListener: vi.fn() },
 }));
 vi.mock("electron-updater", () => ({
   autoUpdater: Object.assign(new EventEmitter(), {
@@ -49,8 +68,7 @@ vi.mock("electron-updater", () => ({
 }));
 vi.mock("@electron-toolkit/utils", () => ({ is: { dev: false } }));
 vi.mock("../../../apps/desktop/main/backend-process", () => ({
-  CDP_PORT: "19222",
-  spawnBackend: vi.fn().mockResolvedValue({ port: 12345, authToken: "fixture" }),
+  spawnBackend: vi.fn().mockResolvedValue({ port: 12345 }),
   stopBackend: mocks.stop,
 }));
 vi.mock("../../../apps/desktop/main/native-handlers", () => ({ registerNativeHandlers: vi.fn() }));
@@ -76,14 +94,17 @@ vi.mock("../../../apps/desktop/main/deus-cloud-auth", () => ({
   getStoredDeusCloudSessionToken: vi.fn(),
   registerDeusCloudAuthHandlers: vi.fn(),
 }));
-vi.mock("../../../apps/desktop/main/deus-cloud-direct-token", () => ({
-  registerDeusCloudDirectTokenHandler: vi.fn(),
-}));
 vi.mock("../../../apps/desktop/main/deus-cloud-auth-contract", () => ({
   resolveDeusCloudUrl: vi.fn(),
 }));
-vi.mock("../../../apps/desktop/main/deus-cloud-provision", () => ({ provisionAtStartup: vi.fn() }));
-vi.mock("../../../apps/desktop/main/github-app", () => ({ registerGithubAppHandlers: vi.fn() }));
+vi.mock("../../../apps/desktop/main/deus-cloud-provision", () => ({
+  provisionAtStartup: vi.fn(),
+  stopCloudProvisioning: mocks.stopCloudProvisioning,
+}));
+vi.mock("../../../apps/desktop/main/wake-recovery", () => ({
+  startWakeRecovery: mocks.startWakeRecovery,
+  stopWakeRecovery: mocks.stopWakeRecovery,
+}));
 vi.mock("../../../apps/desktop/main/startup-diagnostics", () => ({
   formatStartupFailureDetail: vi.fn(),
   getMainLogPath: vi.fn(),
@@ -100,7 +121,6 @@ beforeEach(async () => {
   vi.stubEnv("APPIMAGE", "/fixture/Deus.AppImage");
   vi.stubEnv("DEUS_USER_DATA_DIR", "/fixture/deus-user-data");
   vi.stubEnv("DEUS_BACKEND_PORT", "");
-  vi.stubEnv("DEUS_AUTH_TOKEN", "");
   mocks.events.clear();
   mocks.handlers.clear();
   mocks.stop.mockReturnValue(
@@ -128,6 +148,7 @@ async function startApp(platform: "linux" | "darwin" = "linux") {
   autoUpdater.autoRunAppAfterInstall = true;
   await import("../../../apps/desktop/main/index");
   await vi.waitFor(() => expect(mocks.handlers.has("update:install")).toBe(true));
+  autoUpdater.emit("update-available", { version: "0.4.0" });
   autoUpdater.emit("update-downloaded", { version: "0.4.0" });
   return { autoUpdater, nativeAutoUpdater };
 }
@@ -145,6 +166,9 @@ it("keeps normal Quit pending until cleanup finishes and ignores repeated reques
   mocks.quit();
   expect(mocks.stop).toHaveBeenCalledOnce();
   expect(mocks.destroyTray).toHaveBeenCalledOnce();
+  expect(mocks.startWakeRecovery).toHaveBeenCalledOnce();
+  expect(mocks.stopWakeRecovery).toHaveBeenCalledOnce();
+  expect(mocks.stopCloudProvisioning).toHaveBeenCalledOnce();
   expect(mocks.exited).not.toHaveBeenCalled();
 
   finishBackend();
@@ -215,8 +239,13 @@ it("keeps the backend alive after a failed install and permits a subsequent upda
 });
 
 it("keeps macOS restart ownership with the native updater", async () => {
-  const { autoUpdater } = await startApp("darwin");
+  const { autoUpdater, nativeAutoUpdater } = await startApp("darwin");
   expect(autoUpdater.autoRunAppAfterInstall).toBe(true);
+  expect(mocks.handlers.get("update:getState")!()).toMatchObject({ stage: "downloading" });
+  mocks.handlers.get("update:install")!();
+  expect(mocks.install).not.toHaveBeenCalled();
+
+  nativeAutoUpdater.emit("update-downloaded");
   mocks.handlers.get("update:install")!();
   expect(mocks.install).toHaveBeenCalledExactlyOnceWith(false, true);
   expect(mocks.stop).toHaveBeenCalledOnce();
@@ -224,4 +253,25 @@ it("keeps macOS restart ownership with the native updater", async () => {
   finishBackend();
   await vi.waitFor(() => expect(mocks.exited).toHaveBeenCalledOnce());
   expect(mocks.relaunch).not.toHaveBeenCalled();
+});
+
+it("discards a Mac archive that failed verification and offers Restart after a successful retry", async () => {
+  const { autoUpdater, nativeAutoUpdater } = await startApp("darwin");
+  autoUpdater.emit("error", new Error("Signature verification failed"));
+  autoUpdater.emit("error", new Error("Signature verification failed"));
+  nativeAutoUpdater.emit("update-downloaded");
+  expect(mocks.handlers.get("update:getState")!()).toEqual({
+    stage: "error",
+    error: "Signature verification failed",
+    version: "0.4.0",
+  });
+  mocks.handlers.get("update:install")!();
+  expect(mocks.install).not.toHaveBeenCalled();
+
+  const info = { version: "0.4.0", releaseNotes: "Changes" };
+  autoUpdater.emit("update-available", info);
+  autoUpdater.emit("update-downloaded", info);
+  expect(mocks.handlers.get("update:getState")!()).toMatchObject({ stage: "downloading" });
+  nativeAutoUpdater.emit("update-downloaded");
+  expect(mocks.handlers.get("update:getState")!()).toEqual({ stage: "ready", ...info });
 });

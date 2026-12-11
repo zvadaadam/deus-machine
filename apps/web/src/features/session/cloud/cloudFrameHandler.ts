@@ -22,8 +22,9 @@
 //     turn.* / session.* — folded verbatim, as the live stream.
 //
 // Everything else (workspace.state, pty.*, diff.*, fs.*, browser.*, session.error,
-// permission.request, mcp.question) is a backend-driver effect with no surface in
-// a pure render lane, and is ignored.
+// permission.request) is a backend-driver effect with no surface in a pure render
+// lane, and is ignored. Questions (`elicitation.requested`) fold like any lifecycle
+// event; the direct-session hook answers them.
 
 import { LIFECYCLE_EVENT_TYPES } from "@deus-hq/api";
 import type { SessionSnapshotEvent } from "@deus-hq/api";
@@ -36,6 +37,8 @@ import {
   type AgentStreamContext,
 } from "../lib/agentEventFold";
 import { bustCloudSessionsListCache } from "./cloudDataAdapter";
+import { hasParkedDirectQuestion } from "./directQuestionState";
+import { cloudSaveFailure } from "@shared/cloud-autosave";
 import { notifyCloudAutosaveFailure } from "./notifyCloudAutosaveFailure";
 
 const LIFECYCLE_TYPES: ReadonlySet<string> = new Set(LIFECYCLE_EVENT_TYPES);
@@ -76,7 +79,9 @@ export function makeCloudFrameHandler(
       type === "error" && typeof (frame as { category?: unknown }).category === "string";
     if (LIFECYCLE_TYPES.has(type) || isEngineError) {
       route(frame as unknown as AnyLifecycleEvent);
-      if (type === "turn.ended") notifyCloudAutosaveFailure(frame);
+      // A live turn's end only: a reconnect's snapshot restates old turns and must not warn again.
+      const unsaved = type === "turn.ended" ? cloudSaveFailure(frame) : null;
+      if (unsaved) notifyCloudAutosaveFailure(unsaved);
       // The direct lane has no q: push keeping `sessions.detail` fresh, so the
       // working indicator / Stop button would never move — project the turn
       // lifecycle onto the row here (the Mac lane gets this from the backend).
@@ -92,13 +97,8 @@ export function makeCloudFrameHandler(
             ? { status: "working" }
             : { status: error || stopReason === "error" ? "error" : "idle" }
         );
-        // The SIDEBAR row reads the workspaces list, not sessions.detail — a
-        // turn boundary is rare enough that a list refetch is the simple way to
-        // move its working dot without inventing a push channel. Bust the
-        // adapter's in-flight list cache first: a boundary inside its 3s TTL
-        // would otherwise refetch the CACHED list and the dot wouldn't move
-        // until the next slow tick.
-        bustCloudSessionsListCache();
+        // Read fresh discovery data after a turn boundary, even inside the adapter's 3s TTL.
+        bustCloudSessionsListCache(ctx.queryClient);
         void ctx.queryClient.invalidateQueries({ queryKey: ["workspaces"] });
       } else if (type === "session.usage") {
         // The composer's context gauge — mirror the Mac backend's projection
@@ -155,8 +155,9 @@ function backfillSnapshot(
   // and the context gauge resumes from where the session left off.
   const contextUsed = snapshot.state.contextUsed;
   const contextSize = snapshot.state.contextSize;
+  const status = currentTurnId ? "working" : snapshot.state.status === "error" ? "error" : "idle";
   patchSessionDetail(ctx.queryClient, sessionId, {
-    status: currentTurnId ? "working" : snapshot.state.status === "error" ? "error" : "idle",
+    status: hasParkedDirectQuestion(sessionId, ctx.queryClient) ? "needs_response" : status,
     message_count: messageIds.length,
     ...(typeof contextUsed === "number"
       ? {

@@ -16,7 +16,7 @@ beforeEach(() => {
     baseUrl: "https://platform.test",
     deusCloudUrl: "https://product.test",
     deusCloudSessionToken: "human-session",
-    apiKey: "organization-api-key",
+    orgKeys: { org: "organization-api-key" },
     orgId: "org",
   });
   fetchMock.mockReset().mockImplementation(async () => Response.json({ ok: true }));
@@ -40,15 +40,6 @@ it("requires organization selection and blocks paired-device or relayed access",
     .onError(errorHandler);
   expect(
     (await paired.request("/api/settings/slack/installations?organizationId=org")).status
-  ).toBe(403);
-  expect(
-    (
-      await app.request(
-        "/api/settings/slack/installations?organizationId=org",
-        {},
-        { relayBridged: true }
-      )
-    ).status
   ).toBe(403);
   expect(fetchMock).not.toHaveBeenCalled();
 });

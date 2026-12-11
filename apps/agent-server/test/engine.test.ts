@@ -5,31 +5,66 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentServerClient } from "@zvada/agent-server/client";
 import type { LifecycleEvent, TurnStartParams } from "@zvada/agent-server/protocol";
+import { LOCAL_HARNESSES } from "@shared/harnesses";
 import type { DecodedWireEventEnvelope } from "@shared/protocol-types";
 
-const { mockCheckpoint, mockAapServers } = vi.hoisted(() => ({
-  mockCheckpoint: vi.fn(async () => {}),
-  mockAapServers: vi.fn(() => ({})),
-}));
+const { mockCheckpoint } = vi.hoisted(() => ({ mockCheckpoint: vi.fn(async () => {}) }));
 vi.mock("../agents/core/checkpoint", () => ({ createCheckpoint: mockCheckpoint }));
-vi.mock("../agents/core/engine", () => ({
-  getRuntime: () => {
-    throw new Error("tests pass a runtime");
-  },
-  currentAapServers: mockAapServers,
-}));
+vi.mock("../agents/environment/shell-env", () => ({ getShellEnvironment: vi.fn(() => ({})) }));
 
 import { beforeCancel, beginTurnStart, startEngine, stopEngine } from "../index";
+import { getRegistry } from "../agents/core/engine";
+import { getShellEnvironment } from "../agents/environment";
 import { HostRpc, notifyTitle } from "../host-link";
 import { trackedSessions } from "../session-tracker";
 
 const T = 1_700_000_000_000;
 
+it.each([false, true])(
+  "filters a native harness launch (login shell settings: %s)",
+  async (set) => {
+    const runtimeEnv = {
+      DATABASE_PATH: "/fixture/installed/deus.db",
+      DEUS_PACKAGED: "1",
+      NODE_ENV: "production",
+      PORT: "0",
+      NODE_PATH: "/fixture/installed/modules",
+      BUN_OPTIONS: "--no-env-file",
+    };
+    const shellEnv: Record<string, string> = set
+      ? {
+          NODE_ENV: "development",
+          PORT: "4321",
+          NODE_PATH: "/fixture/modules",
+          BUN_OPTIONS: "--smol",
+        }
+      : {};
+    vi.mocked(getShellEnvironment).mockReturnValueOnce({
+      ...shellEnv,
+      DATABASE_PATH: "/fixture/shell/deus.db",
+    });
+    const keys = [...Object.keys(runtimeEnv), "WORKSPACE_SETTING"];
+    const native = getRegistry().processes.spawn({
+      command: process.execPath,
+      args: [
+        "-e",
+        `console.log(JSON.stringify(Object.fromEntries(${JSON.stringify(keys)}.map(key => [key, process.env[key]]))))`,
+      ],
+      env: { ...process.env, ...runtimeEnv, WORKSPACE_SETTING: "kept" },
+      harness: "codex-app-server",
+    });
+    let stdout = "";
+    native.child.stdout?.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+    expect((await native.exited).code).toBe(0);
+    expect(JSON.parse(stdout)).toEqual({ ...shellEnv, WORKSPACE_SETTING: "kept" });
+  }
+);
+
 /** Scripted engine: a turn replays a fixed event sequence, or hangs. */
 function fakeRuntime(hang = false) {
   const started: TurnStartParams[] = [];
   const runtime = {
-    harnesses: ["claude-code", "codex-app-server"],
+    harnesses: LOCAL_HARNESSES,
     capabilities: () => ({
       multiTurn: true,
       sessionResume: true,
@@ -97,11 +132,11 @@ describe("the engine in the backend's process", () => {
 
   /** What AgentLink.startTurn does. */
   async function startTurn(params: TurnStartParams) {
-    const turn = beginTurnStart(params);
+    const refused = beginTurnStart(params);
     try {
-      return await client.startTurn(turn.params);
+      return await client.startTurn(params);
     } catch (err) {
-      turn.refused();
+      refused();
       throw err;
     }
   }
@@ -109,7 +144,6 @@ describe("the engine in the backend's process", () => {
   beforeEach(() => {
     trackedSessions.clear();
     vi.clearAllMocks();
-    mockAapServers.mockReturnValue({});
   });
 
   afterEach(async () => {
@@ -117,11 +151,19 @@ describe("the engine in the backend's process", () => {
     await stopEngine();
   });
 
-  it("handshakes on the standard wire and reports the two deus harnesses", async () => {
-    await open();
+  it("starts all three local harnesses on the standard wire", async () => {
+    client = await AgentServerClient.attach(startEngine(host));
     const init = await client.initialize();
-    expect(Object.keys(init.harnesses).sort()).toEqual(["claude-code", "codex-app-server"]);
+    expect(Object.keys(init.harnesses).sort()).toEqual([
+      "claude-code",
+      "codex-app-server",
+      "gemini",
+    ]);
     expect(init.server.name).toBe("deus-agent-server");
+  });
+
+  it("reads the runtime login through the wire", async () => {
+    await open();
     await expect(client.authStatus({ harnesses: ["claude-code"] })).resolves.toEqual([
       { harness: "claude-code", state: "signed_out", methods: [] },
     ]);
@@ -147,14 +189,14 @@ describe("the engine in the backend's process", () => {
     expect(trackedSessions.get("sess-1")?.turnId).toBeUndefined();
   });
 
-  it("gives a Claude turn the registered AAP servers, and a Codex turn none", async () => {
+  it("sends a turn the servers it brought, unchanged", async () => {
     const fake = await open();
-    mockAapServers.mockReturnValue({ app: { type: "http", url: "http://127.0.0.1:9/mcp" } });
+    const gmail = { type: "http" as const, url: "http://127.0.0.1:1/api/integrations/mcp/gmail" };
     await startTurn({
       sessionId: "claude",
       turnId: "t1",
       input: "x",
-      config: { harness: "claude-code", cwd: "/tmp" },
+      config: { harness: "claude-code", cwd: "/tmp", mcpServers: { gmail } },
     });
     await startTurn({
       sessionId: "codex",
@@ -163,9 +205,7 @@ describe("the engine in the backend's process", () => {
       config: { harness: "codex-app-server", cwd: "/tmp" },
     });
     await vi.waitFor(() => expect(fake.started).toHaveLength(2));
-    expect(fake.started[0]?.config.mcpServers).toEqual({
-      app: { type: "http", url: "http://127.0.0.1:9/mcp" },
-    });
+    expect(fake.started[0]?.config.mcpServers).toEqual({ gmail });
     expect(fake.started[1]?.config.mcpServers).toBeUndefined();
   });
 

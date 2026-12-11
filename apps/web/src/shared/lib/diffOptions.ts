@@ -1,42 +1,40 @@
 import { useMemo } from "react";
-import { useTheme } from "@/app/providers";
+import { useTheme } from "@/shared/theme/ThemeProvider";
 import { useSettings } from "@/features/settings/api/settings.queries";
 import type { PatchDiffProps } from "@pierre/diffs/react";
 
-type DiffOptions<LAnnotation = undefined> = NonNullable<PatchDiffProps<LAnnotation>["options"]>;
+type DiffOptions<LAnnotation = undefined> = NonNullable<
+  PatchDiffProps<LAnnotation, undefined>["options"]
+>;
 
 const DIFF_LIMITS = {
   maxLineDiffLength: 1000, // Process longer lines for word-level diffs
   tokenizeMaxLineLength: 1000,
 } as const;
 
+export const DIFF_COLLAPSED_CONTEXT_THRESHOLD = 6;
+
 const DIFF_CONTEXT = {
-  collapsedContextThreshold: 6,
+  collapsedContextThreshold: DIFF_COLLAPSED_CONTEXT_THRESHOLD,
   expansionLineCount: 100, // Load context in smaller chunks
 } as const;
 
 /**
- * Injected into the @pierre/diffs Shadow DOM via the `unsafeCSS` option.
+ * Injected into the @pierre/diffs Shadow DOM via the `unsafeCSS` option (@layer unsafe).
  *
- * RULES:
- *   1. ONLY set CSS variables — never override layout, position, or sizing.
- *      The library's grid handles separator/line positioning; fighting it breaks things.
- *   2. NO !important — the library's --diffs-*-override variables are designed to win
- *      the cascade. Setting them is sufficient; !important fights future library updates.
- *   3. Use var(--our-token) so Shadow DOM inherits from :root.
+ * @pierre/diffs@1.7.2 emits `@layer rendered` `:host` defaults (#24292e / #fff) inside
+ * Shadow DOM, so base --diffs-bg/--diffs-fg overrides must live here in `@layer unsafe`
+ * to win the cascade while other tokens inherit from `.diffs-theme` in global.css.
  */
 const DIFF_UNSAFE_CSS = `
-  [data-diffs-header] {
-    position: sticky;
-    top: 0;
-    z-index: 4;
-    background: var(--bg-elevated, var(--background));
-    border-bottom: none;
-    box-shadow: 0 1px 0 color-mix(in oklch, var(--foreground) 6%, transparent);
-  }
-  [data-metadata] [data-additions-count],
-  [data-metadata] [data-deletions-count] {
-    display: none;
+  :host,
+  [data-diffs] {
+    --diffs-bg: var(--background);
+    --diffs-dark-bg: var(--background);
+    --diffs-light-bg: var(--background);
+    --diffs-fg: var(--foreground);
+    --diffs-dark: var(--foreground);
+    --diffs-light: var(--foreground);
   }
   [data-line],
   [data-column-number],

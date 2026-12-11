@@ -13,12 +13,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
+import { useRepos } from "@/features/repository/api";
 import { useDeusCloudSession } from "@/shared/hooks/useDeusCloudSession";
 import { useDeusCloudSignIn } from "@/shared/hooks/useDeusCloudSignIn";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { useUIStore } from "@/shared/stores/uiStore";
-import { RepoService } from "@/features/repository/api/repository.service";
 import { githubRepoSlug, httpsOrigin, normalizeRepoRef } from "@shared/git-origin";
 import {
   getEnvironmentSecretSettings,
@@ -34,6 +33,7 @@ import { RepositoryEnvironmentSettings } from "./RepositoryEnvironmentSettings";
 import { ConnectEnvironmentRepositories } from "./ConnectEnvironmentRepositories";
 import { EnvironmentSettingsError } from "./EnvironmentSettingsError";
 import { SetUpEnvironmentWithAgent } from "./SetUpEnvironmentWithAgent";
+import { useSectionOrganization } from "../../hooks/useSectionOrganization";
 
 export function EnvironmentSection() {
   const session = useDeusCloudSession();
@@ -47,7 +47,6 @@ export function EnvironmentSection() {
   return <EnvironmentSettings key={accountId ?? "signed-out"} accountId={accountId} />;
 }
 function EnvironmentSettings({ accountId }: { accountId: string | null }) {
-  const [selectedOrg, setSelectedOrg] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const organizations = useQuery({
     queryKey: queryKeys.settings.environments.organizations(accountId),
@@ -56,11 +55,7 @@ function EnvironmentSettings({ accountId }: { accountId: string | null }) {
     staleTime: 30_000,
     retry: false,
   });
-  const orgId =
-    selectedOrg ??
-    organizations.data?.currentOrganizationId ??
-    organizations.data?.items[0]?.id ??
-    null;
+  const [orgId, setSelectedOrg] = useSectionOrganization(organizations.data?.items);
   function confirmNavigation() {
     if (dirty && !window.confirm("Discard unsaved setup changes?")) return false;
     setDirty(false);
@@ -110,7 +105,6 @@ function EnvironmentSettings({ accountId }: { accountId: string | null }) {
           orgId={orgId}
           onBeforeNavigate={confirmNavigation}
           onDirtyChange={setDirty}
-          activeOrganization={orgId === organizations.data?.currentOrganizationId}
         />
       )}
     </div>
@@ -121,13 +115,11 @@ function RepositoryEnvironments({
   orgId,
   onBeforeNavigate,
   onDirtyChange,
-  activeOrganization,
 }: {
   accountId: string | null;
   orgId: string | null;
   onBeforeNavigate: () => boolean;
   onDirtyChange: (dirty: boolean) => void;
-  activeOrganization: boolean;
 }) {
   const target = useUIStore((s) => s.environmentSettingsTarget);
   // Cloud shortcuts carry a Git remote; normalize it once, as the repository list does.
@@ -141,12 +133,7 @@ function RepositoryEnvironments({
     target?.location ?? "cloud"
   );
   const signIn = useDeusCloudSignIn();
-  const repos = useQuery({
-    queryKey: queryKeys.repos.all,
-    queryFn: () => RepoService.fetchAll(),
-    enabled: !isCloudDirectWebMode(),
-    staleTime: 10_000,
-  });
+  const repos = useRepos();
   const settings = useQuery({
     queryKey: queryKeys.settings.environments.detail(accountId, orgId, null),
     queryFn: ({ signal }) => getEnvironmentSecretSettings(orgId!, null, signal),
@@ -260,7 +247,7 @@ function RepositoryEnvironments({
               <SetUpEnvironmentWithAgent
                 repoId={selection.local?.id}
                 location={setupLocation}
-                activeOrganization={activeOrganization}
+                organizationId={orgId}
                 onBeforeStart={onBeforeNavigate}
               />
             </div>
@@ -361,7 +348,7 @@ function RepositoryEnvironments({
                       · {row.environment.name}
                     </span>
                   )}
-                  {row.local && (
+                  {row.local?.root_path && (
                     <span
                       className="text-text-muted block truncate text-xs"
                       title={row.local.root_path}

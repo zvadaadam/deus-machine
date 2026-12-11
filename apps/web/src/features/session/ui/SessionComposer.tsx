@@ -1,50 +1,23 @@
-/**
- * SessionComposer — stateful wrapper around the presentational MessageInput.
- *
- * Responsibilities:
- *   1. Render `<MessageInput sessionId>` for the active session.
- *      MessageInput subscribes to `sessionComposerStore` directly for
- *      every piece of staged content.
- *   2. Provide session-derived props (sending, context tokens, manifest
- *      status, etc.) that need React Query hooks.
- *   3. Own the send path via `useSessionActions`; clear staged content
- *      on successful send.
- *   4. Expose a narrow imperative ref for the home-screen welcome flow
- *      (which dispatches before a composer is mounted) and for parents
- *      that forward stop/compact/createPR callbacks.
- *
- * When `sessionId` is null (workspace with no chat yet), renders a
- * disabled placeholder — caller doesn't need to branch.
- */
-
+import type { OpenChatWithModel } from "@/shared/agents/picker";
+import { chatHasStarted } from "@shared/session";
 import { forwardRef, useEffect, useImperativeHandle, type ReactNode } from "react";
+import type { WorkspaceKind } from "@shared/enums";
+import { useStore } from "zustand";
 import { Button } from "@/components/ui/button";
 import { MessageInput } from "./MessageInput";
 import { useSessionActions } from "../hooks";
 import { useSessionWithMessages } from "../api/session.queries";
+import { openConversationTurn } from "../lib/conversationView";
 import { useProjectEnvironment } from "@/features/workspace/api/workspace.queries";
-import { useSettings } from "@/features/settings/api";
-import {
-  DEFAULT_MODEL,
-  DEFAULT_THINKING_LEVEL,
-  getAgentHarnessForModel,
-  type AgentHarness,
-  type ThinkingLevel,
-  getModelForSession,
-} from "@/shared/agents";
-import {
-  emptyComposer,
-  sessionComposerActions,
-  useSessionComposerStore,
-} from "../store/sessionComposerStore";
-import { readThinkingLevel } from "@shared/protocol";
+import { useDefaultThinkingLevel } from "@/features/settings/api";
+import { type AgentHarness, getThinkingForSession } from "@/shared/agents";
+import { useChatModel } from "@/shared/hooks/useModelLists";
+import { composerStore } from "../store/sessionComposerStore";
 
 export interface SessionComposerRef {
-  /** Send a message bypassing the UI event path. Used by the home-screen
-   *  welcome flow, which dispatches before a composer surface mounts.
-   *  `modelOverride` forces a model for THIS send only and also updates
-   *  the composer store so subsequent sends keep it. */
-  sendMessage: (content: string, modelOverride?: string) => Promise<boolean>;
+  /** Send a message bypassing the UI event path (header actions that ask
+   *  the agent for something: create a PR, fix the setup script). */
+  sendMessage: (content: string) => Promise<boolean>;
   stopSession: () => Promise<void>;
   compactConversation: () => Promise<boolean>;
   createPR: () => Promise<boolean>;
@@ -54,6 +27,7 @@ interface SessionComposerProps {
   /** Active session — null renders a disabled pill. */
   sessionId: string | null;
   workspaceId?: string | null;
+  workspaceKind?: WorkspaceKind;
   workspacePath?: string | null;
   /** Target branch for createPR prompts (defaults to "main"). */
   targetBranch?: string;
@@ -68,7 +42,7 @@ interface SessionComposerProps {
     retrying: boolean;
   };
   /** Called when user picks a model from a locked agent group. */
-  onOpenNewTab?: (initialModel?: string) => void;
+  onOpenNewTab?: OpenChatWithModel;
   /** Reports the current agent harness to parents that gate on it. */
   onAgentHarnessChange?: (harness: AgentHarness) => void;
   /** Fires after a successful send. */
@@ -103,6 +77,7 @@ const ActiveSessionComposer = forwardRef<SessionComposerRef, ActiveProps>(
     {
       sessionId,
       workspaceId,
+      workspaceKind: parentKind,
       workspacePath = null,
       targetBranch,
       initialModel,
@@ -115,68 +90,68 @@ const ActiveSessionComposer = forwardRef<SessionComposerRef, ActiveProps>(
     },
     ref
   ) {
-    const { data: settings } = useSettings();
-    // Settings written by older builds still hold the retired UPPERCASE
-    // spellings — normalize on read rather than migrating the row.
-    const defaultThinking: ThinkingLevel =
-      readThinkingLevel(settings?.default_thinking_level) ?? DEFAULT_THINKING_LEVEL;
+    const defaultThinking = useDefaultThinkingLevel();
 
-    // Session-derived props — everything that needs React Query context.
-    // Composer state itself (draft/model/etc.) lives in the store;
-    // MessageInput reads it directly. We don't subscribe here.
     const { session, messages, turns, error, retry, sessionStatus } =
       useSessionWithMessages(sessionId);
+    const workspaceKind = parentKind ?? session?.workspace_kind;
+    const steerTurnId =
+      workspaceKind === "worktree" && sessionStatus === "working"
+        ? openConversationTurn(messages.at(-1)?.turn_id, true, turns)?.turnId
+        : undefined;
     const environment = useProjectEnvironment(workspaceId);
     const environmentUnconfigured =
       environment.isSuccess && environment.data.source === "unconfigured";
-    const seedModel =
-      initialModel ??
-      (session ? getModelForSession(session.agent_harness, turns ?? []) : DEFAULT_MODEL);
+    // The chat reopens on the level its latest turn ran, as on its model. The
+    // user's setting stays the level a model switch falls back to.
+    const seedThinking = session
+      ? getThinkingForSession(session.agent_harness, turns ?? [], defaultThinking)
+      : defaultThinking;
 
-    // Notify parent when the selected model's agent harness changes.
-    // We subscribe to just `model` (a string) to avoid re-renders on
-    // unrelated staged-content changes like paste.
-    const model = useSessionComposerStore((s) => s.composers[sessionId]?.model ?? seedModel);
-    const agentHarness = getAgentHarnessForModel(model);
+    const pickedModel = useStore(composerStore(), (s) => s.composers[sessionId]?.model);
+    const started = chatHasStarted(session ?? {});
+    const hasMessages = started || messages.length > 0;
+    const selection = useChatModel({
+      cloud: workspaceKind === "cloud",
+      workspaceId,
+      harness: session?.agent_harness,
+      turns,
+      gatewayRevision: started ? (session?.gateway_revision ?? null) : undefined,
+      picked: pickedModel ?? initialModel,
+    });
+    const { agentHarness } = selection;
+    const loadFailed = !!error || !!historyConnection?.error;
+    const needsHistory =
+      (!session || turns === undefined) && (!selection.picked || (loadFailed && !initialModel));
     useEffect(() => {
-      onAgentHarnessChange?.(agentHarness);
+      if (agentHarness) onAgentHarnessChange?.(agentHarness);
     }, [agentHarness, onAgentHarnessChange]);
 
     const { sendMessage, stopSession, compactConversation, createPR, sending } = useSessionActions({
       sessionId,
+      steerTurnId,
+      model: needsHistory || selection.unavailable ? undefined : selection.model,
+      gatewayThinking: selection.gatewayThinking,
       workspaceId: workspaceId ?? undefined,
+      workspaceKind,
       targetBranch: targetBranch ?? "main",
-      onMessageSent: () => {
-        sessionComposerActions.clearContent(sessionId);
-        onSendComplete?.();
-      },
+      onMessageSent: onSendComplete,
+      onOpenNewTab,
     });
 
     useImperativeHandle(
       ref,
       () => ({
-        sendMessage: async (content, modelOverride) => {
-          if (modelOverride) {
-            // Welcome sends carry an explicit model before history mounts the input.
-            sessionComposerActions.seedIfAbsent(
-              sessionId,
-              emptyComposer(modelOverride, defaultThinking)
-            );
-            sessionComposerActions.setModel(sessionId, modelOverride, defaultThinking);
-          }
-          return sendMessage(content, modelOverride);
-        },
+        sendMessage: (content) => sendMessage(content),
         stopSession,
         compactConversation,
         createPR,
       }),
-      [sendMessage, stopSession, compactConversation, createPR, sessionId, defaultThinking]
+      [sendMessage, stopSession, compactConversation, createPR]
     );
 
-    // The composer seeds its model ONCE (seedIfAbsent on first mount), so the
-    // seed must be right the first time: an explicit pick for a new tab wins,
-    // otherwise wait for history and restore the last recorded model.
-    if ((!session || turns === undefined) && !initialModel) {
+    // Without a pick from a tab or its start page, wait for the model from history.
+    if (needsHistory) {
       return (
         <DisabledComposerPlaceholder className={className}>
           {error || historyConnection?.error ? (
@@ -208,17 +183,19 @@ const ActiveSessionComposer = forwardRef<SessionComposerRef, ActiveProps>(
         sessionId={sessionId}
         workspaceId={workspaceId}
         workspacePath={workspacePath}
-        initialModel={seedModel}
+        selection={selection}
+        initialThinking={seedThinking}
         defaultThinking={defaultThinking}
         sending={sending}
         sessionStatus={sessionStatus}
-        workspaceKind={session?.workspace_kind}
+        steerTurnId={steerTurnId}
+        workspaceKind={workspaceKind}
         contextTokenCount={session?.context_token_count ?? 0}
         contextUsedPercent={session?.context_used_percent ?? 0}
-        hasMessages={messages.length > 0}
+        hasMessages={hasMessages}
         environmentUnconfigured={environmentUnconfigured}
         showCompactButton={showCompactButton}
-        onSend={(content) => sendMessage(content)}
+        onSend={sendMessage}
         onCompact={compactConversation}
         onStop={stopSession}
         onOpenNewTab={onOpenNewTab}

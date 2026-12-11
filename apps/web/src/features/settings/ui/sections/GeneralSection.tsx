@@ -17,20 +17,21 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import { Switch } from "@/components/ui/switch";
 import { RotateCcw, Loader2, RefreshCw, CheckCircle2, AlertCircle, Download } from "lucide-react";
 import { useUIStore } from "@/shared/stores/uiStore";
-import { setAnalyticsEnabled } from "@/platform/analytics";
 import { capabilities } from "@/platform";
-import { useUpdateContext } from "@/features/updates";
+import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
+import { releaseUrl, useUpdateContext } from "@/features/updates";
+import { CHAT_VIEWS, chatView } from "../../lib/chatView";
 import type { GeneralSectionProps } from "./types";
 
 export function GeneralSection({ settings, saveSetting, theme, setTheme }: GeneralSectionProps) {
   const closeSettings = useUIStore((s) => s.closeSettings);
   const updateCtx = useUpdateContext();
   const [currentVersion, setCurrentVersion] = useState<string>(__APP_VERSION__);
-  const [manualChecking, setManualChecking] = useState(false);
-  const [manualResult, setManualResult] = useState<"up-to-date" | null>(null);
+  const [manualCheck, setManualCheck] = useState<"idle" | "checking" | "up-to-date">("idle");
+  const update = updateCtx?.state;
+  const isChecking = manualCheck === "checking" || update?.stage === "checking";
 
   useEffect(() => {
     if (window.electronAPI) {
@@ -44,23 +45,16 @@ export function GeneralSection({ settings, saveSetting, theme, setTheme }: Gener
   }, []);
 
   useEffect(() => {
-    if (manualResult !== "up-to-date") return;
-    const timer = setTimeout(() => setManualResult(null), 3000);
+    if (manualCheck !== "up-to-date") return;
+    const timer = setTimeout(() => setManualCheck("idle"), 3000);
     return () => clearTimeout(timer);
-  }, [manualResult]);
+  }, [manualCheck]);
 
   async function handleCheckForUpdates() {
     if (!updateCtx) return;
-    setManualChecking(true);
-    setManualResult(null);
-    try {
-      const isUpToDate = await updateCtx.check();
-      if (isUpToDate) {
-        setManualResult("up-to-date");
-      }
-    } finally {
-      setManualChecking(false);
-    }
+    setManualCheck("checking");
+    const result = await updateCtx.check();
+    setManualCheck(result?.supported && !result.available ? "up-to-date" : "idle");
   }
 
   return (
@@ -89,30 +83,57 @@ export function GeneralSection({ settings, saveSetting, theme, setTheme }: Gener
           </SelectContent>
         </Select>
       </Field>
+      {!isCloudDirectWebMode() && (
+        <>
+          <Separator />
+          <Field orientation="responsive">
+            <FieldContent>
+              <FieldLabel htmlFor="diff-view">Diff view mode</FieldLabel>
+              <FieldDescription>How file changes appear in the diff viewer.</FieldDescription>
+            </FieldContent>
+            <Select
+              value={settings.diff_view_mode ?? "unified"}
+              onValueChange={(value) => saveSetting("diff_view_mode", value)}
+            >
+              <SelectTrigger id="diff-view" className="min-w-36">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="unified">Unified</SelectItem>
+                <SelectItem value="split">Split</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+        </>
+      )}
       <Separator />
       <Field orientation="responsive">
         <FieldContent>
-          <FieldLabel htmlFor="diff-view">Diff view mode</FieldLabel>
-          <FieldDescription>How file changes appear in the diff viewer.</FieldDescription>
+          <FieldLabel htmlFor="chat-view">Chat view</FieldLabel>
+          <FieldDescription>
+            Read messages with the work folded, or follow the full run.
+          </FieldDescription>
         </FieldContent>
         <Select
-          value={settings.diff_view_mode ?? "unified"}
-          onValueChange={(value) => saveSetting("diff_view_mode", value)}
+          value={chatView(settings)}
+          onValueChange={(value) => saveSetting("chat_view", value)}
         >
-          <SelectTrigger id="diff-view" className="min-w-36">
+          <SelectTrigger id="chat-view" className="min-w-36">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="unified">Unified</SelectItem>
-            <SelectItem value="split">Split</SelectItem>
+            {CHAT_VIEWS.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
       </Field>
-      <Separator />
-
       {/* Replay onboarding — desktop only (requires Electron window effects) */}
       {capabilities.nativeOnboarding && (
         <>
+          <Separator />
           <div className="flex items-center justify-between gap-4">
             <div>
               <Label className="text-sm">Onboarding</Label>
@@ -130,31 +151,8 @@ export function GeneralSection({ settings, saveSetting, theme, setTheme }: Gener
               Replay
             </Button>
           </div>
-
-          <Separator />
         </>
       )}
-
-      {/* Analytics */}
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <Label htmlFor="analytics-toggle" className="text-sm">
-            Usage analytics
-          </Label>
-          <p className="text-muted-foreground text-sm">
-            Help improve Deus by sharing anonymous usage data.
-          </p>
-        </div>
-        <Switch
-          id="analytics-toggle"
-          checked={settings.analytics_enabled !== false}
-          onCheckedChange={async (checked) => {
-            setAnalyticsEnabled(checked);
-            const ok = await saveSetting("analytics_enabled", checked);
-            if (!ok) setAnalyticsEnabled(!checked);
-          }}
-        />
-      </div>
 
       {/* Updates — desktop only */}
       {capabilities.autoUpdate && (
@@ -176,32 +174,36 @@ export function GeneralSection({ settings, saveSetting, theme, setTheme }: Gener
           <div className="flex items-center justify-between gap-4">
             <div>
               <Label className="text-sm">Check for updates</Label>
-              <p className="text-muted-foreground text-sm">
-                Updates download automatically in the background.
-              </p>
+              {update && update.stage !== "error" && (
+                <p className="text-muted-foreground text-sm">
+                  {update.stage === "unsupported"
+                    ? update.reason
+                    : "Updates download automatically in the background."}
+                </p>
+              )}
             </div>
-            {(() => {
-              const isChecking = manualChecking || updateCtx?.state.stage === "checking";
-              return (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleCheckForUpdates}
-                  disabled={isChecking || updateCtx?.state.stage === "downloading"}
-                >
-                  {isChecking ? (
-                    <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw className="mr-1.5 size-3.5" />
-                  )}
-                  {isChecking ? "Checking..." : "Check now"}
-                </Button>
-              );
-            })()}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleCheckForUpdates}
+              disabled={
+                !update ||
+                isChecking ||
+                update.stage === "downloading" ||
+                update.stage === "unsupported"
+              }
+            >
+              {isChecking ? (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="mr-1.5 size-3.5" />
+              )}
+              {isChecking ? "Checking..." : "Check now"}
+            </Button>
           </div>
 
-          {updateCtx &&
-            match(updateCtx.state)
+          {update &&
+            match(update)
               .with({ stage: "ready" }, (state) => (
                 <div className="bg-primary/5 border-primary/20 flex items-center justify-between gap-4 rounded-lg border p-3">
                   <div className="flex items-center gap-2">
@@ -224,13 +226,30 @@ export function GeneralSection({ settings, saveSetting, theme, setTheme }: Gener
               .with({ stage: "error" }, (state) => (
                 <div className="text-destructive flex items-center gap-2 text-sm">
                   <AlertCircle className="size-3.5" />
-                  <span>Update failed: {state.error}</span>
+                  <span title={state.error}>
+                    {state.version ? (
+                      <>
+                        Update v{state.version} couldn't be installed.{" "}
+                        <a
+                          className="underline"
+                          href={releaseUrl(state.version)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          Download it from GitHub
+                        </a>
+                        .
+                      </>
+                    ) : (
+                      "Couldn't get the latest update. Deus will try again."
+                    )}
+                  </span>
                 </div>
               ))
-              .with({ stage: "idle" }, { stage: "checking" }, () => null)
+              .with({ stage: "idle" }, { stage: "checking" }, { stage: "unsupported" }, () => null)
               .exhaustive()}
 
-          {manualResult === "up-to-date" && (
+          {manualCheck === "up-to-date" && (
             <div className="text-muted-foreground flex items-center gap-2 text-sm">
               <CheckCircle2 className="text-success size-3.5" />
               <span>You're on the latest version.</span>

@@ -1,12 +1,13 @@
+import type Database from "better-sqlite3";
 import { vi, describe, it, expect } from "vitest";
 import { generateUniqueName, CELESTIAL_NAMES } from "../../../src/services/workspace.service";
 
-function createMockDb(existingNames: string[] = []) {
+function createMockDb(existingNames: string[] = []): Database.Database {
   return {
     prepare: vi.fn(() => ({
       all: vi.fn(() => existingNames.map((name) => ({ slug: name }))),
     })),
-  };
+  } as unknown as Database.Database;
 }
 
 describe("CELESTIAL_NAMES", () => {
@@ -22,7 +23,7 @@ describe("CELESTIAL_NAMES", () => {
 describe("generateUniqueName", () => {
   it("returns a string from CELESTIAL_NAMES when no existing workspaces", () => {
     const mockDb = createMockDb([]);
-    const result = generateUniqueName(mockDb as any);
+    const result = generateUniqueName(mockDb);
 
     expect(typeof result).toBe("string");
     expect(CELESTIAL_NAMES).toContain(result);
@@ -31,7 +32,7 @@ describe("generateUniqueName", () => {
   it("returns a name not already in use", () => {
     const taken = ["europa", "titan", "sirius"];
     const mockDb = createMockDb(taken);
-    const result = generateUniqueName(mockDb as any);
+    const result = generateUniqueName(mockDb);
 
     expect(taken).not.toContain(result);
     expect(typeof result).toBe("string");
@@ -39,14 +40,14 @@ describe("generateUniqueName", () => {
 
   it("queries the database for existing workspace slugs", () => {
     const mockDb = createMockDb([]);
-    generateUniqueName(mockDb as any);
+    generateUniqueName(mockDb);
 
     expect(mockDb.prepare).toHaveBeenCalledWith("SELECT slug FROM workspaces");
   });
 
   it("falls back to versioned name when all names are taken", () => {
     const mockDb = createMockDb([...CELESTIAL_NAMES]);
-    const result = generateUniqueName(mockDb as any);
+    const result = generateUniqueName(mockDb);
 
     expect(typeof result).toBe("string");
     expect(result.length).toBeGreaterThan(0);
@@ -66,7 +67,7 @@ describe("generateUniqueName", () => {
       }
     }
     const mockDb = createMockDb(allPossibleNames);
-    const result = generateUniqueName(mockDb as any);
+    const result = generateUniqueName(mockDb);
 
     expect(typeof result).toBe("string");
     expect(result.length).toBeGreaterThan(0);
@@ -79,7 +80,7 @@ describe("generateUniqueName", () => {
     const results = new Set<string>();
     // Run multiple times to verify randomness (at least 2 unique over 20 calls)
     for (let i = 0; i < 20; i++) {
-      results.add(generateUniqueName(mockDb as any));
+      results.add(generateUniqueName(mockDb));
     }
     expect(results.size).toBeGreaterThanOrEqual(2);
   });

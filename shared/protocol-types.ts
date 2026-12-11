@@ -76,6 +76,9 @@ export type {
   ImagePartInput,
   // ---- config ----
   AgentCapabilities,
+  // ---- elicitation (a cloud agent's question, answered in the browser) ----
+  ElicitationOutcome,
+  ElicitationQuestion,
   // ---- accounting + errors ----
   TokenUsage,
   ErrorCategory,
@@ -88,6 +91,8 @@ export type {
   TimelineEntry,
   // ---- wire ----
   WireEventEnvelope,
+  // ---- who sent a user message ----
+  ReportedOrigin,
 } from "@zvada/agent-server/protocol";
 
 /**
@@ -111,4 +116,9 @@ export type AnyLifecycleEvent = DecodedLifecycleEvent | UnknownEvent;
  * decides membership against ITS frozen list, so a package that learns a new
  * event type stops calling it unknown here on the same bump.
  */
-export { isUnknownEvent, isUnknownPart } from "@zvada/agent-server/protocol/guards";
+export {
+  isLiveEnvelope,
+  isLiveOnlyEvent,
+  isUnknownEvent,
+  isUnknownPart,
+} from "@zvada/agent-server/protocol/guards";

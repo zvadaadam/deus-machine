@@ -1,217 +1,164 @@
-/** Create the checkout, prepare its environment, then make the session available. */
-import fs from "fs";
-import path from "path";
-import { execFile } from "child_process";
-import { promisify } from "util";
+/** Admit and restart workspaces. The local checkout runs in the background. */
+import path from "node:path";
+import type { ParsedInputOf } from "@shared/api/op";
+import type * as api from "@shared/api/workspaces";
 import { uuidv7 } from "@shared/lib/uuid";
+import type { Origin } from "@zvada/agent-server/protocol";
+import { encodeOrigin, getRepositoryById } from "../db";
 import { getDatabase } from "../lib/database";
-import { prepareLocalEnvironment } from "./project-environment.service";
+import { ConflictError, NotFoundError, ValidationError } from "../lib/errors";
+import { processGroupsStopped } from "@shared/lib/process-groups";
+import { computeWorkspacePath } from "../middleware/workspace-loader";
 import { invalidate } from "./query-engine";
+import { cloudAccount } from "./agent/cloud/config";
+import { createCloudWorkspace } from "./cloud-workspace-init.service";
+import { SETUP_INTERRUPTED } from "./setup-status";
+import {
+  initializeWorkspace,
+  OWNS_WORKTREE,
+  pickWorkspaceName,
+  removeWorktree,
+} from "./workspace-checkout";
+import {
+  claimLocalRetry,
+  failInterruptedStart,
+  changeWorkspaceState,
+  insertLocalWorkspace,
+  interruptedStarts,
+  runningSetups,
+  setSetupStatus,
+} from "./workspace-lifecycle";
 
-const execFileAsync = promisify(execFile);
+type CreateWorkspaceInput = ParsedInputOf<typeof api.createWorkspace>;
 
-// ─── Types ──────────────────────────────────────────────────────
+export async function createWorkspace(
+  input: CreateWorkspaceInput
+): Promise<{ workspaceId: string }> {
+  // Cloud: the row now, the sandbox in the background. Progress arrives as
+  // workspace.state events through the cloud driver.
+  if (input.location === "cloud") {
+    if (input.role) throw new ValidationError("Coordinators run on this computer.");
+    if (!getRepositoryById(getDatabase(), input.repository_id))
+      throw new NotFoundError("Repository not found");
+    // Signed out is a state the person can fix, not a server fault.
+    if (!cloudAccount()) {
+      throw new ValidationError(
+        "Sign in to Deus Cloud to create cloud workspaces (Settings → Cloud)."
+      );
+    }
+    return createCloudWorkspace({
+      repositoryId: input.repository_id,
+      sourceBranch: input.source_branch,
+      organizationId: input.organization_id,
+    });
+  }
 
-export interface InitContext {
-  workspaceId: string;
-  repositoryId: string;
-  repoRootPath: string;
-  workspacePath: string;
-  branchName: string;
-  worktreeBase: string;
-  parentBranch: string;
-  repoOriginUrl?: string | null;
+  const { workspaceId } = await createLocalWorkspace(input, { role: input.role });
+  return { workspaceId };
 }
-
-interface InitStage {
-  name: string;
-  label: string;
-  fatal: boolean;
-  run: (ctx: InitContext) => Promise<void>;
-  cleanup?: (ctx: InitContext) => Promise<void>;
-}
-
-// ─── Progress Emission ──────────────────────────────────────────
 
 /**
- * Emit workspace init progress via stdout JSON protocol.
- * Electron's backend-process.ts reads stdout line-by-line and relays lines
- * prefixed with DEUS_WORKSPACE_PROGRESS: as IPC events.
+ * Reserve the first chat before starting the checkout in the background.
+ * The operator's admission check counts setups immediately before the insert.
  */
-export function emitProgress(workspaceId: string, step: string, label: string): void {
-  const payload = JSON.stringify({ workspaceId, step, label });
-  process.stdout.write(`DEUS_WORKSPACE_PROGRESS:${payload}\n`);
-}
-
-function updateInitStage(workspaceId: string, stage: string): void {
-  const db = getDatabase();
-  db.prepare("UPDATE workspaces SET init_stage = ? WHERE id = ?").run(stage, workspaceId);
-}
-
-// ─── Cleanup ────────────────────────────────────────────────────
-
-async function cleanupWorktree(
-  repoRootPath: string,
-  workspacePath: string,
-  branchName: string
-): Promise<void> {
-  // Remove worktree directory
-  try {
-    if (fs.existsSync(workspacePath)) {
-      fs.rmSync(workspacePath, { recursive: true, force: true });
-    }
-  } catch (e) {
-    console.warn("[WORKSPACE] Failed to remove worktree directory:", e);
+export async function createLocalWorkspace(
+  input: Omit<CreateWorkspaceInput, "location" | "organization_id" | "role">,
+  options:
+    | { startedBy?: Origin; admit?: () => void; role?: never }
+    | { role?: "coordinator"; startedBy?: never; admit?: never } = {}
+): Promise<{ workspaceId: string; firstSessionId: string }> {
+  const repo = getRepositoryById(getDatabase(), input.repository_id);
+  if (!repo) throw new NotFoundError("Repository not found");
+  const rootPath = repo.root_path;
+  if (!rootPath) {
+    throw new ConflictError(
+      `${repo.name} is not on this computer, so it can only run in the cloud. Turn on Cloud, or open its folder on this Mac first.`
+    );
   }
+  const sourceBranch = input.source_branch || repo.git_default_branch || "main";
+  const workspaceId = uuidv7();
+  const firstSessionId = uuidv7();
+  const { slug, branchName } = await pickWorkspaceName(rootPath);
 
-  // Prune git worktree references
-  try {
-    await execFileAsync("git", ["worktree", "prune"], {
-      cwd: repoRootPath,
-      timeout: 5_000,
+  options.admit?.();
+  insertLocalWorkspace({
+    id: workspaceId,
+    repository_id: input.repository_id,
+    slug,
+    title: input.pr_title || null,
+    git_branch: branchName,
+    git_source_branch: sourceBranch,
+    git_target_branch: input.target_branch || repo.git_default_branch || "main",
+    pr_url: input.pr_url || null,
+    pr_number: input.pr_number || null,
+    first_session_id: firstSessionId,
+    started_by: encodeOrigin(options.startedBy),
+    role: options.role ?? null,
+  });
+  void initializeWorkspace({
+    workspaceId,
+    repoRootPath: rootPath,
+    workspacePath: path.join(rootPath, ".deus", slug),
+    branchName,
+    sourceBranch,
+    repoOriginUrl: repo.git_origin_url,
+  });
+  invalidate(["workspaces"]);
+  return { workspaceId, firstSessionId };
+}
+
+export function retryWorkspaceInit(workspaceId: string) {
+  return changeWorkspaceState(workspaceId, async () => {
+    const row = claimLocalRetry(workspaceId);
+    void initializeWorkspace({
+      workspaceId,
+      repoRootPath: row.root_path,
+      workspacePath: computeWorkspacePath(row),
+      branchName: row.git_branch,
+      sourceBranch:
+        row.git_source_branch ?? row.git_target_branch ?? row.git_default_branch ?? "main",
+      repoOriginUrl: row.git_origin_url,
     });
-  } catch (e) {
-    console.warn("[WORKSPACE] Failed to prune worktrees:", e);
-  }
-
-  // Delete the orphaned branch
-  try {
-    await execFileAsync("git", ["branch", "-D", branchName], {
-      cwd: repoRootPath,
-      timeout: 5_000,
-    });
-  } catch {
-    // Branch may not have been created — that's fine
-  }
+  });
 }
 
-// ─── Pipeline Stages ────────────────────────────────────────────
-
-const STAGES: InitStage[] = [
-  {
-    name: "worktree",
-    label: "Creating worktree...",
-    fatal: true,
-    async run(ctx) {
-      await execFileAsync(
-        "git",
-        ["worktree", "add", "-b", ctx.branchName, ctx.workspacePath, ctx.worktreeBase],
-        { cwd: ctx.repoRootPath, timeout: 30_000 }
-      );
-    },
-    async cleanup(ctx) {
-      await cleanupWorktree(ctx.repoRootPath, ctx.workspacePath, ctx.branchName);
-    },
-  },
-  {
-    name: "hooks",
-    label: "Setting up environment...",
-    fatal: false,
-    async run(ctx) {
-      // Copy .env from repo root if it exists and worktree doesn't have one
-      const envFiles = [".env", ".env.local"];
-      for (const envFile of envFiles) {
-        const src = path.join(ctx.repoRootPath, envFile);
-        const dst = path.join(ctx.workspacePath, envFile);
-        if (fs.existsSync(src) && !fs.existsSync(dst)) {
-          try {
-            fs.copyFileSync(src, dst);
-            console.log(`[WORKSPACE] Copied ${envFile} to worktree`);
-          } catch (e) {
-            console.warn(`[WORKSPACE] Failed to copy ${envFile}:`, e);
-          }
-        }
-      }
-    },
-  },
-  {
-    name: "setup",
-    label: "Running setup…",
-    fatal: false,
-    async run(ctx) {
-      await prepareLocalEnvironment(ctx.workspaceId, ctx.workspacePath, ctx.repoOriginUrl);
-    },
-  },
-  {
-    name: "session",
-    label: "Preparing workspace...",
-    fatal: true,
-    async run(ctx) {
-      // Setup has finished or reported its error; the agent can now work or repair it.
-      const db = getDatabase();
-      const sessionId = uuidv7();
-
-      db.transaction(() => {
-        db.prepare(
-          "INSERT INTO sessions (id, workspace_id, status, updated_at) VALUES (?, ?, 'idle', datetime('now'))"
-        ).run(sessionId, ctx.workspaceId);
-        db.prepare(
-          "UPDATE workspaces SET state = 'ready', current_session_id = ? WHERE id = ?"
-        ).run(sessionId, ctx.workspaceId);
-      })();
-
-      // Push state change immediately so frontend picks up session + ready state
-      invalidate(["workspaces", "stats", "sessions"]);
-    },
-  },
-];
-
-// ─── Pipeline Runner ────────────────────────────────────────────
-
-export async function initializeWorkspace(ctx: InitContext): Promise<void> {
-  const completed: InitStage[] = [];
-
-  for (const stage of STAGES) {
-    try {
-      updateInitStage(ctx.workspaceId, stage.name);
-    } catch (err) {
-      // SQLITE_BUSY can fire when concurrent backend operations hold the DB — log but don't
-      // abort, otherwise cleanup never runs and worktrees leak.
-      console.warn("[WORKSPACE] Failed to update init_stage:", err);
-    }
-    emitProgress(ctx.workspaceId, stage.name, stage.label);
-
-    try {
-      await stage.run(ctx);
-      completed.push(stage);
-    } catch (err) {
-      console.error(`[WORKSPACE] Stage "${stage.name}" failed:`, err);
-
-      if (stage.fatal) {
-        // Reverse-order cleanup of completed stages
-        for (const done of [...completed].reverse()) {
-          if (done.cleanup) {
-            await done
-              .cleanup(ctx)
-              .catch((e) => console.warn(`[WORKSPACE] Cleanup for "${done.name}" failed:`, e));
-          }
-        }
-
-        const db = getDatabase();
-        db.prepare(
-          "UPDATE workspaces SET state = 'error', init_stage = ?, error_message = ? WHERE id = ?"
-        ).run(stage.name, (err as Error).message, ctx.workspaceId);
-
-        emitProgress(ctx.workspaceId, "error", `Failed at: ${stage.name}`);
-
-        // Workspace transitioned to 'error' — notify connected clients.
-        invalidate(["workspaces", "stats"]);
-        return;
-      }
-      // Non-fatal: log and continue to next stage
-      console.warn(`[WORKSPACE] Non-fatal stage "${stage.name}" failed, continuing...`);
-    }
+/**
+ * At startup: nothing is starting a workspace yet, so a row that says one is
+ * being started was abandoned by the process before this one. Fail it, with
+ * the folder and branch it may have half made, so it can be retried or deleted
+ * instead of spinning forever. A setup script died with that process as well.
+ *
+ * A cloud workspace with a session is left alone: its computer is provisioned
+ * by the platform, which reports through the session's channel.
+ */
+export async function failInterruptedWorkspaces(): Promise<number> {
+  for (const row of runningSetups()) {
+    setSetupStatus(row.id, "failed", { message: SETUP_INTERRUPTED });
   }
-
-  // Mark preparation complete. A failed setup remains visible and can be retried.
-  // Wrapped in try/catch so a DB lock can't block final progress signaling.
-  try {
-    updateInitStage(ctx.workspaceId, "done");
-  } catch (err) {
-    console.warn(`[WORKSPACE] Failed to update init_stage to done for ${ctx.workspaceId}:`, err);
+  const results = await Promise.allSettled(
+    interruptedStarts().map(async (row) => {
+      const cloud = row.kind === "cloud";
+      const fail = () =>
+        failInterruptedStart(row.id, row.init_stage ?? "fetch", {
+          message: cloud
+            ? "Deus closed before the cloud computer was ready."
+            : "Deus closed before this workspace was ready.",
+          detail: null,
+        });
+      if (cloud || !row.root_path || !row.git_branch || !OWNS_WORKTREE.has(row.init_stage ?? ""))
+        return fail();
+      const { root_path, git_branch } = row;
+      return changeWorkspaceState(row.id, async () => {
+        await removeWorktree(root_path, computeWorkspacePath(row), git_branch).catch((err) =>
+          console.warn(`[WORKSPACE] Could not remove what ${row.id} left behind:`, err)
+        );
+        return !processGroupsStopped() && fail();
+      });
+    })
+  );
+  for (const result of results) {
+    if (result.status === "rejected")
+      console.warn("[WORKSPACE] Could not recover an interrupted start:", result.reason);
   }
-  emitProgress(ctx.workspaceId, "done", "Ready");
-
-  // Background stages finished — push final state to all connected clients.
-  invalidate(["workspaces", "stats"]);
+  return results.filter((result) => result.status === "fulfilled" && result.value).length;
 }

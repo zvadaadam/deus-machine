@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="deus-embed-aspect" content="4:3" />
+    <title>Verification Audit Report</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 28px 32px;
+        font-size: 13.5px;
+      }
+      .wrap {
+        max-width: 980px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 22px;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+      }
+      .sub {
+        margin: 4px 0 0;
+        font-size: 13px;
+        color: var(--muted-foreground);
+      }
+      .bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .filters {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .chip {
+        padding: 5px 11px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        color: var(--muted-foreground);
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .chip.active {
+        color: var(--foreground);
+        border-color: var(--primary);
+        background: color-mix(in oklab, var(--primary) 14%, var(--card));
+      }
+      input[type="search"] {
+        padding: 6px 11px;
+        border-radius: var(--radius);
+        border: 1px solid var(--border);
+        background: var(--card);
+        min-width: 220px;
+        font-size: 12.5px;
+      }
+      .list {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        overflow: hidden;
+      }
+      .item {
+        display: grid;
+        grid-template-columns: 60px minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 12px;
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--border);
+      }
+      .item:last-child {
+        border-bottom: 0;
+      }
+      .item.hidden {
+        display: none;
+      }
+      .sev {
+        text-align: center;
+        font: 650 11px/1.4 var(--font-mono);
+        padding: 2px 8px;
+        border-radius: 5px;
+        border: 1px solid var(--border);
+      }
+      .sev.p0 {
+        color: var(--destructive);
+        border-color: color-mix(in oklab, var(--destructive) 45%, transparent);
+      }
+      .sev.p1 {
+        color: var(--warning);
+        border-color: color-mix(in oklab, var(--warning) 45%, transparent);
+      }
+      .area {
+        font-size: 12px;
+        color: var(--muted-foreground);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <h1>Verification Audit Report</h1>
+        <p class="sub">Filter findings by severity or search across areas</p>
+      </header>
+      <div class="bar">
+        <div class="filters">
+          <button class="chip active" data-filter="all">All (3)</button>
+          <button class="chip" data-filter="P0">P0 (1)</button>
+          <button class="chip" data-filter="P1">P1 (2)</button>
+        </div>
+        <input id="q" type="search" placeholder="Filter findings…" aria-label="Filter findings" />
+      </div>
+      <section class="list">
+        <div class="item" data-sev="P0">
+          <span class="sev p0">P0</span
+          ><span>Session renewal allows stale token after rotation</span
+          ><span class="area">Auth</span>
+        </div>
+        <div class="item" data-sev="P1">
+          <span class="sev p1">P1</span><span>Retry backoff resets on reconnect</span
+          ><span class="area">Transport</span>
+        </div>
+        <div class="item" data-sev="P1">
+          <span class="sev p1">P1</span><span>Long titles clip in compact header</span
+          ><span class="area">UI</span>
+        </div>
+      </section>
+    </div>
+    <script type="module">
+      let active = "all";
+      const items = [...document.querySelectorAll(".item")];
+      const q = document.getElementById("q");
+      function apply() {
+        const term = q.value.trim().toLowerCase();
+        items.forEach((el) => {
+          const ok =
+            (active === "all" || el.dataset.sev === active) &&
+            (!term || el.textContent.toLowerCase().includes(term));
+          el.classList.toggle("hidden", !ok);
+        });
+      }
+      document.querySelectorAll(".chip").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          active = btn.dataset.filter;
+          document
+            .querySelectorAll(".chip")
+            .forEach((c) => c.classList.toggle("active", c === btn));
+          apply();
+        })
+      );
+      q.addEventListener("input", apply);
+    </script>
+  </body>
+</html>

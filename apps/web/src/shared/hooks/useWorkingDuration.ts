@@ -6,7 +6,7 @@
  */
 
 import { useState, useEffect, useRef } from "react";
-import type { SessionStatus } from "@/features/session/types";
+import type { SessionStatus } from "@shared/enums";
 
 interface UseWorkingDurationOptions {
   status: SessionStatus | null | undefined;

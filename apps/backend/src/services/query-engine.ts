@@ -1,756 +1,425 @@
 // backend/src/services/query-engine.ts
-// Query engine — handles q:* protocol frames for typed reactive queries.
-// Module singleton: subscription state + dispatch logic.
-// Works for both local WS and relay-tunneled connections via WsSendable.
+// Carries q:* frames between a connection and the operations it asks for.
 //
-// Subscription model: ID-keyed. Client assigns IDs ("sub_1", "sub_2") and
-// server echoes them back on q:snapshot/q:delta so the client can route
-// to the correct callback.
+// The engine knows no operation. A frame names one; the registry
+// (`api/registry.ts`) validates the input and runs its handler. What lives here
+// is what is true of every operation: how a frame is answered, who is asking,
+// and keeping a live read fresh for the connections subscribed to it.
+//
+//   q:request   → a read            → q:response | q:error
+//   q:mutate    → a write           → q:mutate_result
+//   q:subscribe → a live read       → q:snapshot, then q:snapshot / q:delta
+//               → a stream          → q:event (see services/streams.ts)
+//
+// Works the same for the local window, a device on the local network and a
+// device behind the relay: all three are connections in ws.service.
 
+import * as Sentry from "@sentry/node";
 import { match } from "ts-pattern";
-import { AppError } from "../lib/errors";
+import { z } from "zod";
+import { subscriptionKey } from "@deus/runtime-client";
+import { streams, type LiveName } from "@shared/api";
+import type { QServerFrame } from "@shared/types/query-protocol";
+import type { AnyOp, InputOf, OutputOf } from "@shared/api/op";
+import { LOCAL_CALLER, type Caller, type Registry } from "../api/registry";
 import { getDatabase } from "../lib/database";
-import {
-  getDashboardWorkspaces,
-  getStats,
-  getSessionsByWorkspaceId,
-  getSessionById,
-  getMessages,
-  hasOlderMessages,
-  getWorkspaceRaw,
-  getMaxMessageSeq,
-  getMessagesDelta,
-  resetStatsCache,
-  getWorkspacesByRepo,
-  getWorkspacesBySessionIds,
-  getAllRepositorySummaries,
-  attachParts,
-  getCompactions,
-  getTurnsForMessages,
-} from "../db";
-import { computeWorkspacePath } from "../middleware/workspace-loader";
-import { getConnection } from "./ws.service";
-import { resolveToolRelay, rejectToolRelay, runCommand } from "./agent";
-import { delegateToRoute } from "./route-delegate";
-import { setWorkspaceStatus } from "./workspace-status.service";
-import { archiveWorkspace } from "./workspace-archive.service";
-import { getRunningApps, listApps } from "./aap";
-import { getDiscoveredServers } from "./local-servers.service";
-import {
-  createAutomation,
-  updateAutomation,
-  toggleAutomation as toggleAutomationService,
-  deleteAutomation as deleteAutomationService,
-  listAutomations,
-  listAutomationRuns,
-  type AutomationInput,
-} from "./automations";
-import {
-  runRequest,
-  type RequestContext,
-  type RequestResourceName,
-} from "./query-request-dispatcher";
-import { WorkspaceStatusSchema } from "@shared/enums";
-import {
-  QUERY_RESOURCES,
-  REQUEST_RESOURCES,
-  MUTATION_NAMES,
-  COMMAND_NAMES,
-  type MutationName,
-  type CommandName,
-  type QueryResource,
-  type RequestResource,
-  type QServerFrame,
-} from "@shared/types/query-protocol";
-import {
-  type QueryParams,
-  readStringParam,
-  readNumberParam,
-  requireParam,
-} from "../lib/query-params";
-import { groupWorkspacesByRepo } from "../lib/workspace-grouping";
+import { AppError } from "../lib/errors";
+import { toWorkspace } from "../lib/workspace-grouping";
+import { getWorkspacesBySessionIds } from "../db";
+import { answerToolRequest } from "./agent";
+import { ASSISTANT_FAILURE, ASSISTANT_TOOLS_ONLY } from "./assistants/sentences";
+import * as streamHub from "./streams";
+import { getConnection, sendFrame } from "./ws.service";
 
-// ---- Subscription State ----
+type Params = Record<string, unknown>;
 
-interface ResourceFrameInput {
-  id: string;
-  resource: string;
-  params: QueryParams;
+// ---- Operations ----
+
+let operations: Registry | null = null;
+
+/**
+ * Hand the engine every operation it may be asked for. Called once at startup
+ * (`createApp`). Injected rather than imported: handlers call `invalidate()`
+ * here, and `invalidate()` re-runs handlers, so a static import would be a cycle.
+ */
+export function serveOperations(registry: Registry): void {
+  operations = registry;
 }
 
-interface UnsubscribeFrameInput {
-  id: string;
+function registry(): Registry {
+  if (!operations) throw new Error("The query engine was asked before its operations were set");
+  return operations;
 }
 
-interface MutateFrameInput {
-  id: string;
-  action: string;
-  params: QueryParams;
+/**
+ * Run an operation as this computer itself, validated like a frame. For code
+ * that acts on someone's behalf after deciding itself what they may do (the
+ * operator tools an assistant calls), not for answering a frame.
+ */
+export function runAsThisComputer<O extends AnyOp>(op: O, input: InputOf<O>): Promise<OutputOf<O>> {
+  return registry().run(op.name, op.kind, input, { caller: LOCAL_CALLER }) as Promise<OutputOf<O>>;
 }
 
-interface CommandFrameInput {
-  id: string;
-  command: string;
-  params: QueryParams;
+const streamsByName = new Map(streams.map((stream) => [stream.name, stream]));
+
+/** Who a connection speaks for: this computer's own window, a paired device, or an assistant. */
+function callerOf(connectionId: string): Caller {
+  const connection = getConnection(connectionId);
+  return {
+    deviceId: connection?.deviceId ?? null,
+    relayed: connection?.isVirtual === true,
+    assistant: connection?.assistant ?? null,
+    ...(connection?.endsAt !== undefined ? { endsAt: connection.endsAt } : {}),
+  };
 }
+
+/**
+ * What to tell a client about a failure. A refusal (`AppError`) is the
+ * operation saying no, with a reason the client shows. Anything else is a bug
+ * in a handler: reported, and still answered with its own words, which on a
+ * person's own computer are more use to them than "internal error". An
+ * assistant is not the person: it gets one sentence, never internal text.
+ */
+function describeFailure(error: unknown, fallback: string, caller?: Caller) {
+  const refusal = error instanceof AppError;
+  if (!refusal) {
+    Sentry.captureException(error);
+    console.error("[QueryEngine] Unhandled error:", error);
+  }
+  return {
+    message:
+      !refusal && caller?.assistant
+        ? ASSISTANT_FAILURE
+        : error instanceof Error
+          ? error.message
+          : fallback,
+    status: error instanceof AppError ? error.statusCode : undefined,
+    details: error instanceof AppError ? error.details : undefined,
+  };
+}
+
+// ---- Live subscriptions ----
 
 interface Sub {
   id: string;
-  resource: QueryResource;
-  params: QueryParams;
+  resource: LiveName;
+  params: Params;
 }
 
-interface CommandContext {
-  relayClient: boolean;
-}
-
-/** Per-connection active subscriptions, keyed by client-assigned sub ID. */
+/** Per-connection live reads, keyed by the subscription id the client chose. */
 const subs = new Map<string, Map<string, Sub>>();
 
-/** For messages: track last seen seq per subscription for delta push.
- *  Key: `${connectionId}:${subId}` → lastSeq */
-const messageCursors = new Map<string, number>();
+// ---- Frames ----
 
-// ---- Public API ----
-
-/**
- * Handle an incoming q:* frame from an authenticated connection.
- * Registered as onQueryFrame in ws.service protocol handlers.
- */
-export function handleFrame(connectionId: string, msg: QueryParams): void {
+/** Handle one q:* frame from an admitted connection. */
+export function handleFrame(connectionId: string, msg: Params): void {
   const type = typeof msg.type === "string" ? msg.type : "unknown";
-
+  const id = typeof msg.id === "string" ? msg.id : "unknown";
+  // An assistant asks and is answered (q:request, q:mutate, checked by the
+  // registry). It follows no live read or stream, and answers no agent's
+  // question directly: the operator tools do that on its behalf.
+  if ((type === "q:subscribe" || type === "q:tool_response") && callerOf(connectionId).assistant) {
+    sendAnswer(connectionId, {
+      type: "q:error",
+      id,
+      code: "FORBIDDEN",
+      message: ASSISTANT_TOOLS_ONLY,
+    });
+    return;
+  }
   try {
     match(type)
-      .with("q:request", () => {
-        handleRequest(connectionId, parseResourceFrame(msg));
-      })
-      .with("q:subscribe", () => {
-        handleSubscribe(connectionId, parseResourceFrame(msg));
-      })
-      .with("q:unsubscribe", () => {
-        handleUnsubscribe(connectionId, parseUnsubscribeFrame(msg));
-      })
-      .with("q:mutate", () => {
-        handleMutate(connectionId, parseMutateFrame(msg));
-      })
-      .with("q:command", () => {
-        handleCommand(connectionId, parseCommandFrame(msg));
-      })
-      .with("q:tool_response", () => {
-        handleToolResponse(msg);
-      })
+      .with("q:request", () => void handleRequest(connectionId, parseCall(msg, "resource")))
+      .with("q:mutate", () => void handleMutate(connectionId, parseCall(msg, "action")))
+      .with("q:subscribe", () => handleSubscribe(connectionId, parseCall(msg, "resource"), msg))
+      .with("q:unsubscribe", () => handleUnsubscribe(connectionId, requireString(msg.id, "id")))
+      .with("q:tool_response", () => handleToolResponse(msg))
       .otherwise(() => {
-        sendFrame(connectionId, {
+        sendAnswer(connectionId, {
           type: "q:error",
-          id: getFrameId(msg),
+          id,
           code: "UNKNOWN_FRAME",
           message: `Unknown query frame type: ${type}`,
         });
       });
-  } catch (err) {
-    sendFrame(connectionId, {
+  } catch (error) {
+    sendAnswer(connectionId, {
       type: "q:error",
-      id: getFrameId(msg),
+      id,
       code: "INVALID_FRAME",
-      message: err instanceof Error ? err.message : "Invalid query frame",
+      message: error instanceof Error ? error.message : "Invalid query frame",
     });
   }
 }
 
-/** Remove all subscriptions for a connection (cleanup on disconnect). */
+/** A connection closed: forget what it was subscribed to. */
 export function removeSubs(connectionId: string): void {
-  const connSubs = subs.get(connectionId);
-  if (connSubs) {
-    for (const [subId, sub] of connSubs) {
-      if (sub.resource === "messages") {
-        messageCursors.delete(`${connectionId}:${subId}`);
-      }
-    }
-    subs.delete(connectionId);
+  subs.delete(connectionId);
+  streamHub.dropConnection(connectionId);
+}
+
+interface Call {
+  id: string;
+  name: string;
+  params: Params;
+}
+
+async function handleRequest(connectionId: string, { id, name, params }: Call): Promise<void> {
+  const caller = callerOf(connectionId);
+  try {
+    const ops = registry();
+    // Send a live value in this tick, before a later write can push a newer snapshot.
+    const data = ops.find(name)?.live
+      ? ops.runLive(name, params, { caller })
+      : await ops.run(name, "read", params, { caller });
+    sendAnswer(connectionId, { type: "q:response", id, data });
+  } catch (error) {
+    const { message } = describeFailure(error, "Query failed", caller);
+    sendAnswer(connectionId, { type: "q:error", id, code: "QUERY_ERROR", message });
   }
 }
 
-/** Optional context for targeted invalidation (e.g., which sessions changed). */
+async function handleMutate(connectionId: string, { id, name, params }: Call): Promise<void> {
+  const caller = callerOf(connectionId);
+  try {
+    const data = await registry().run(name, "write", params, { caller });
+    sendAnswer(connectionId, { type: "q:mutate_result", id, success: true, data });
+  } catch (error) {
+    const { message, status, details } = describeFailure(error, "Mutation failed", caller);
+    sendAnswer(connectionId, {
+      type: "q:mutate_result",
+      id,
+      success: false,
+      error: message,
+      status,
+      details,
+    });
+  }
+}
+
+function handleSubscribe(connectionId: string, { id, name, params }: Call, msg: Params): void {
+  try {
+    const stream = streamsByName.get(name);
+    if (stream) {
+      const after = typeof msg.after === "number" ? msg.after : undefined;
+      streamHub.subscribe(connectionId, id, stream, params, after);
+      return;
+    }
+
+    const resource = name as LiveName;
+    const data = registry().runLive(name, params, liveCtx(connectionId));
+
+    let connSubs = subs.get(connectionId);
+    if (!connSubs) subs.set(connectionId, (connSubs = new Map()));
+    connSubs.set(id, { id, resource, params });
+    sendAnswer(connectionId, { type: "q:snapshot", id, data });
+  } catch (error) {
+    const { message } = describeFailure(error, "Subscribe failed");
+    sendAnswer(connectionId, { type: "q:error", id, code: "SUBSCRIBE_ERROR", message });
+  }
+}
+
+function handleUnsubscribe(connectionId: string, id: string): void {
+  if (streamHub.unsubscribe(connectionId, id)) return;
+  const connSubs = subs.get(connectionId);
+  const sub = connSubs?.get(id);
+  if (!connSubs || !sub) return;
+  connSubs.delete(id);
+  if (connSubs.size === 0) subs.delete(connectionId);
+}
+
+function handleToolResponse(msg: Params): void {
+  const requestId = typeof msg.requestId === "string" ? msg.requestId : undefined;
+  if (!requestId) {
+    console.error("[QueryEngine] q:tool_response missing requestId");
+    return;
+  }
+  const settled = answerToolRequest(
+    requestId,
+    "error" in msg && msg.error !== undefined
+      ? { error: typeof msg.error === "string" ? msg.error : JSON.stringify(msg.error) }
+      : { result: msg.result }
+  );
+  if (!settled) console.warn(`[QueryEngine] q:tool_response for unknown requestId=${requestId}`);
+}
+
+// ---- Invalidation ----
+
 interface InvalidateContext {
+  /** Only these sessions changed: narrows which subscriptions are re-sent, and how. */
   sessionIds?: string[];
-  /** A full transcript snapshot follows; resume insert deltas from its new order. */
-  resetMessageCursors?: boolean;
+  boardIds?: string[];
+  workspaceIds?: string[];
+  artifactIds?: string[];
 }
 
 /**
- * Push-first invalidation: re-run queries for active subscribers and push
- * fresh snapshots or deltas.
+ * These live reads changed: send them again to the connections subscribed to
+ * them, before returning.
  *
- * Messages use q:delta (cursor-based) instead of full snapshots.
- * When `ctx.sessionIds` is provided, workspace subscribers receive a targeted
- * q:delta (only the changed workspaces) instead of a full q:snapshot.
+ * With `ctx.sessionIds`, `workspaces` is sent as a delta of just the workspaces
+ * those sessions belong to.
  */
-export function invalidate(resources: QueryResource[], ctx?: InvalidateContext): void {
-  if (resources.includes("stats")) {
-    resetStatsCache();
-  }
+export function invalidate(resources: LiveName[], ctx?: InvalidateContext): void {
+  // Shared only within this synchronous pass and one caller's view: no cached
+  // read outlives a write or serves another device's view.
+  const reads = new Map<string, unknown>();
+  for (const listener of [...invalidationListeners]) listener(resources, ctx);
 
   for (const [connectionId, connSubs] of subs) {
     if (!getConnection(connectionId)) {
       removeSubs(connectionId);
       continue;
     }
-
     for (const [subId, sub] of connSubs) {
       if (!resources.includes(sub.resource)) continue;
-
-      if (sub.resource === "messages") {
-        if (ctx?.resetMessageCursors) {
-          const sessionId = readStringParam(sub.params, "sessionId");
-          if (sessionId && ctx.sessionIds?.includes(sessionId)) {
-            messageCursors.set(
-              `${connectionId}:${subId}`,
-              getMaxMessageSeq(getDatabase(), sessionId)
-            );
-          }
-          continue;
-        }
-        pushMessageDelta(connectionId, subId, sub.params);
+      const { sessionId, boardId, workspaceId, artifactId } = sub.params;
+      if (typeof boardId === "string" && ctx?.boardIds && !ctx.boardIds.includes(boardId)) {
+        const input = registry().find(sub.resource)?.input;
+        if (input instanceof z.ZodObject && "boardId" in input.shape) continue;
+      }
+      if (
+        typeof workspaceId === "string" &&
+        ctx?.workspaceIds &&
+        !ctx.workspaceIds.includes(workspaceId)
+      ) {
+        const input = registry().find(sub.resource)?.input;
+        if (input instanceof z.ZodObject && "workspaceId" in input.shape) continue;
+      }
+      if (
+        typeof artifactId === "string" &&
+        ctx?.artifactIds &&
+        !ctx.artifactIds.includes(artifactId)
+      ) {
+        const input = registry().find(sub.resource)?.input;
+        if (input instanceof z.ZodObject && "artifactId" in input.shape) continue;
+      }
+      if (
+        typeof sessionId === "string" &&
+        ctx?.sessionIds?.length &&
+        !ctx.sessionIds.includes(sessionId)
+      ) {
+        const input = registry().find(sub.resource)?.input;
+        if (input instanceof z.ZodObject && "sessionId" in input.shape) continue;
+      }
+      if (
+        sub.resource === "workspaces" &&
+        ctx?.sessionIds?.length &&
+        pushWorkspaceDelta(connectionId, subId, sub, ctx.sessionIds, reads)
+      ) {
         continue;
       }
-
-      // Session with context: only push if this subscription's session changed
-      if (sub.resource === "session" && ctx?.sessionIds?.length) {
-        const sid = readStringParam(sub.params, "sessionId");
-        if (!sid || !ctx.sessionIds.includes(sid)) continue;
-      }
-
-      // Workspaces with session context: try targeted delta first
-      if (sub.resource === "workspaces" && ctx?.sessionIds?.length) {
-        if (pushWorkspaceDelta(connectionId, subId, sub, ctx.sessionIds)) continue;
-      }
-
-      pushSnapshot(connectionId, subId, sub);
+      pushSnapshot(connectionId, subId, sub, reads);
     }
   }
 }
 
-/** Try a targeted workspace delta; return true if pushed, false to fall back to snapshot. */
+const invalidationListeners = new Set<
+  (resources: readonly LiveName[], ctx?: InvalidateContext) => void
+>();
+
+/**
+ * Hear of every invalidation, whoever subscribed to what (an operator tool
+ * waiting for a chat to change). Returns the function that stops it.
+ */
+export function onInvalidate(
+  listener: (resources: readonly LiveName[], ctx?: InvalidateContext) => void
+): () => void {
+  invalidationListeners.add(listener);
+  return () => invalidationListeners.delete(listener);
+}
+
+const liveCtx = (connectionId: string) => ({ caller: callerOf(connectionId) });
+
+function pushSnapshot(connectionId: string, subId: string, sub: Sub, reads: Map<string, unknown>) {
+  try {
+    const data = sharedRead(reads, connectionId, [sub.resource, sub.params], () =>
+      registry().runLive(sub.resource, sub.params, liveCtx(connectionId))
+    );
+    sendAnswer(connectionId, { type: "q:snapshot", id: subId, data });
+  } catch (error) {
+    console.error(`[QueryEngine] Snapshot push failed for ${sub.resource}:`, error);
+  }
+}
+
+/** The changed workspaces only. False when a snapshot is needed instead. */
 function pushWorkspaceDelta(
   connectionId: string,
   subId: string,
   sub: Sub,
-  sessionIds: string[]
+  sessionIds: string[],
+  reads: Map<string, unknown>
 ): boolean {
   try {
-    const db = getDatabase();
-    const stateFilter = readStringParam(sub.params, "state") ?? "ready,initializing,error";
-    const allowedStates = new Set(stateFilter.split(",").map((s) => s.trim()));
-    const changed = getWorkspacesBySessionIds(db, sessionIds).filter((ws) =>
-      allowedStates.has(ws.state)
+    const filter =
+      typeof sub.params.state === "string" ? sub.params.state : "ready,initializing,error";
+    const shown = new Set(filter.split(",").map((state) => state.trim()));
+    const changed = sharedRead(reads, connectionId, ["workspace-delta", sessionIds], () =>
+      getWorkspacesBySessionIds(getDatabase(), sessionIds)
     );
-    if (changed.length === 0) return false;
-
-    sendFrame(connectionId, {
+    // Several chats can share a row. A deleted or hidden chat needs a fresh snapshot.
+    const missing = new Set(sessionIds);
+    for (const workspace of changed) {
+      for (const chat of workspace.chats) missing.delete(chat.id);
+    }
+    if (missing.size) return false;
+    const removed = changed.filter((ws) => !shown.has(ws.state)).map((ws) => ws.id);
+    sendAnswer(connectionId, {
       type: "q:delta",
       id: subId,
-      upserted: changed.map((ws) => ({ ...ws, workspace_path: computeWorkspacePath(ws) })),
+      upserted: changed.filter((ws) => shown.has(ws.state)).map(toWorkspace),
+      ...(removed.length ? { removed } : {}),
     });
     return true;
-  } catch (err) {
-    console.error(`[QueryEngine] Workspace delta failed, falling back to snapshot:`, err);
+  } catch (error) {
+    console.error("[QueryEngine] Workspace delta failed, falling back to snapshot:", error);
     return false;
   }
 }
 
-/** Push a full snapshot for a subscription; log and swallow errors. */
-function pushSnapshot(connectionId: string, subId: string, sub: Sub): void {
-  try {
-    const data = runQuery(sub.resource, sub.params);
-    sendFrame(connectionId, { type: "q:snapshot", id: subId, data });
-  } catch (err) {
-    console.error(`[QueryEngine] Snapshot push failed for ${sub.resource}:`, err);
-  }
-}
-
-// ---- Frame Handlers ----
-
-async function handleRequest(connectionId: string, msg: ResourceFrameInput): Promise<void> {
-  const { id, resource, params } = msg;
-
-  try {
-    // Try subscribable resource first, then request-only resource
-    if (isQueryResource(resource)) {
-      const data = runQuery(resource, params);
-      sendFrame(connectionId, { type: "q:response", id, data });
-    } else if (isRequestResource(resource)) {
-      const data = await runRequest(resource, params, getRequestContext(connectionId));
-      sendFrame(connectionId, { type: "q:response", id, data });
-    } else {
-      throw new Error(`Unknown resource: ${resource}`);
-    }
-  } catch (err) {
-    sendFrame(connectionId, {
-      type: "q:error",
-      id,
-      code: "QUERY_ERROR",
-      message: err instanceof Error ? err.message : "Query failed",
-    });
-  }
-}
-
-function handleSubscribe(connectionId: string, msg: ResourceFrameInput): void {
-  const { id, resource, params } = msg;
-
-  // Validate resource upfront — fail fast before running query
-  const typedResource = toQueryResource(resource);
-
-  try {
-    // Register subscription (shared for all resource types)
-    let connSubs = subs.get(connectionId);
-    if (!connSubs) {
-      connSubs = new Map();
-      subs.set(connectionId, connSubs);
-    }
-    connSubs.set(id, { id, resource: typedResource, params });
-
-    // Messages: delta-only subscription. The HTTP queryFn loads the full set.
-    // Sending a q:snapshot here would overwrite the larger HTTP-loaded cache.
-    if (typedResource === "messages") {
-      const sessionId = readStringParam(params, "sessionId");
-
-      // Initialize cursor to current max seq — only NEW messages get pushed via delta
-      const cursorKey = `${connectionId}:${id}`;
-      if (sessionId) {
-        try {
-          const db = getDatabase();
-          messageCursors.set(cursorKey, getMaxMessageSeq(db, sessionId));
-        } catch {
-          messageCursors.set(cursorKey, 0);
-        }
-      }
-
-      // Null snapshot = subscription ack. Client skips null data.
-      sendFrame(connectionId, { type: "q:snapshot", id, data: null });
-      return;
-    }
-
-    // All other resources: send initial snapshot
-    const data = runQuery(typedResource, params);
-    sendFrame(connectionId, { type: "q:snapshot", id, data });
-  } catch (err) {
-    sendFrame(connectionId, {
-      type: "q:error",
-      id,
-      code: "SUBSCRIBE_ERROR",
-      message: err instanceof Error ? err.message : "Subscribe failed",
-    });
-  }
-}
-
-function handleUnsubscribe(connectionId: string, msg: UnsubscribeFrameInput): void {
-  const { id } = msg;
-
-  const connSubs = subs.get(connectionId);
-  if (!connSubs) return;
-
-  const sub = connSubs.get(id);
-  if (sub) {
-    // Clean up message cursor
-    if (sub.resource === "messages") {
-      messageCursors.delete(`${connectionId}:${id}`);
-    }
-    connSubs.delete(id);
-    if (connSubs.size === 0) subs.delete(connectionId);
-  }
-}
-
-async function handleMutate(connectionId: string, msg: MutateFrameInput): Promise<void> {
-  const { id, action, params } = msg;
-
-  try {
-    const result = await runMutation(action, params);
-    sendFrame(connectionId, {
-      type: "q:mutate_result",
-      id,
-      success: true,
-      data: result,
-    });
-  } catch (err) {
-    sendFrame(connectionId, {
-      type: "q:mutate_result",
-      id,
-      success: false,
-      error: err instanceof Error ? err.message : "Mutation failed",
-      status: err instanceof AppError ? err.statusCode : undefined,
-      details: err instanceof AppError ? err.details : undefined,
-    });
-  }
-}
-
-async function handleCommand(connectionId: string, msg: CommandFrameInput): Promise<void> {
-  const { id, command, params } = msg;
-
-  try {
-    const result = await runCommand(
-      toCommandName(command),
-      params,
-      getCommandContext(connectionId)
-    );
-    sendFrame(connectionId, {
-      type: "q:command_ack",
-      id,
-      accepted: true,
-      ...result,
-    } satisfies QServerFrame);
-  } catch (err) {
-    sendFrame(connectionId, {
-      type: "q:command_ack",
-      id,
-      accepted: false,
-      error: err instanceof Error ? err.message : "Command failed",
-    } satisfies QServerFrame);
-  }
-}
-
-// ---- Tool Response Handler ----
-
-function handleToolResponse(msg: QueryParams): void {
-  const requestId = typeof msg.requestId === "string" ? msg.requestId : undefined;
-  if (!requestId) {
-    console.error("[QueryEngine] q:tool_response missing requestId");
-    return;
-  }
-
-  if ("error" in msg && msg.error !== undefined) {
-    const errorStr = typeof msg.error === "string" ? msg.error : JSON.stringify(msg.error);
-    const resolved = rejectToolRelay(requestId, errorStr);
-    if (!resolved) {
-      console.warn(`[QueryEngine] q:tool_response for unknown requestId=${requestId} (error)`);
-    }
-  } else {
-    const resolved = resolveToolRelay(requestId, msg.result);
-    if (!resolved) {
-      console.warn(`[QueryEngine] q:tool_response for unknown requestId=${requestId} (result)`);
-    }
-  }
-}
-
-// ---- Query Dispatch ----
-
-function runQuery(resource: QueryResource, params: QueryParams): unknown {
-  const db = getDatabase();
-
-  return (
-    match(resource)
-      .with("workspaces", () => {
-        // 'error' is in the default: a failed provision must stay VISIBLE
-        // (red state + error message), not silently vanish from the sidebar.
-        const state = readStringParam(params, "state") ?? "ready,initializing,error";
-        return groupWorkspacesByRepo(getWorkspacesByRepo(db, state), getAllRepositorySummaries(db));
-      })
-      .with("stats", () => getStats(db))
-      .with("sessions", () =>
-        getSessionsByWorkspaceId(db, requireParam(params, "workspaceId", "sessions"))
-      )
-      .with("session", () => getSessionById(db, requireParam(params, "sessionId", "session")))
-      .with("messages", () => {
-        const sessionId = requireParam(params, "sessionId", "messages");
-        const before = readNumberParam(params, "before");
-
-        const rows = getMessages(db, sessionId, {
-          limit: readNumberParam(params, "limit") ?? 2000,
-          before,
-        });
-
-        const hasOlder = rows.length > 0 ? hasOlderMessages(db, sessionId, rows[0].seq) : false;
-
-        return {
-          messages: attachParts(db, rows),
-          // Compactions are positional siblings of messages, not parts — the
-          // transcript needs the divider IN the order after a reload.
-          compactions: getCompactions(db, sessionId),
-          turns: getTurnsForMessages(db, sessionId, rows),
-          has_older: hasOlder,
-          has_newer: false,
-        };
-      })
-      // AAP (agentic apps protocol) — real handlers. `apps` is the registry;
-      // `running_apps` is workspace-scoped live instances.
-      .with("apps", () => listApps())
-      .with("running_apps", () => {
-        const workspaceId = readStringParam(params, "workspaceId");
-        return getRunningApps(workspaceId ?? null);
-      })
-      .with("local_servers", () => getDiscoveredServers())
-      .with("automations", () => listAutomations())
-      .with("automation_runs", () =>
-        listAutomationRuns(requireParam(params, "automationId", "automation_runs"))
-      )
-      .exhaustive()
-  );
-}
-
-// ---- Request Dispatch (one-shot reads via route delegation) ----
-
-function isRequestResource(value: string): value is RequestResourceName {
-  return (REQUEST_RESOURCES as readonly string[]).includes(value);
-}
-
-function getRequestContext(connectionId: string): RequestContext {
-  return { relayClient: getConnection(connectionId)?.isVirtual === true };
-}
-
-function getCommandContext(connectionId: string): CommandContext {
-  return { relayClient: getConnection(connectionId)?.isVirtual === true };
-}
-
-// ---- Mutation Dispatch ----
-
-async function runMutation(action: string, params: QueryParams): Promise<unknown> {
-  const typedAction = toMutationName(action);
-
-  return (
-    match(typedAction)
-      .with("archiveWorkspace", async () => {
-        const workspaceId = requireParam(params, "workspaceId", "archiveWorkspace");
-        await archiveWorkspace(workspaceId);
-        invalidate(["workspaces", "stats"]);
-        return { success: true };
-      })
-      .with("updateWorkspaceTitle", () => {
-        const db = getDatabase();
-        const workspaceId = requireParam(params, "workspaceId", "updateWorkspaceTitle");
-        const title = readStringParam(params, "title");
-        if (title === undefined) throw new Error("updateWorkspaceTitle requires title");
-
-        const workspace = getWorkspaceRaw(db, workspaceId);
-        if (!workspace) throw new Error("Workspace not found");
-
-        db.prepare("UPDATE workspaces SET title = ? WHERE id = ?").run(title, workspaceId);
-        invalidate(["workspaces"]);
-        return { success: true };
-      })
-      // ---- New mutations delegated to existing routes ----
-      .with("updateWorkspace", () => {
-        const workspaceId = requireParam(params, "workspaceId", "updateWorkspace");
-        const { workspaceId: _, ...body } = params;
-        return delegateToRoute("PATCH", `/api/workspaces/${encodeURIComponent(workspaceId)}`, body);
-      })
-      .with("createSession", () => {
-        const wsId = requireParam(params, "workspaceId", "createSession");
-        return delegateToRoute("POST", `/api/workspaces/${encodeURIComponent(wsId)}/sessions`);
-      })
-      .with("addRepo", () => {
-        const rootPath = requireParam(params, "root_path", "addRepo");
-        return delegateToRoute("POST", "/api/repos", { root_path: rootPath });
-      })
-      .with("saveRepoEnvironmentFile", () => {
-        const repoId = requireParam(params, "repoId", "saveRepoEnvironmentFile");
-        const { project } = params;
-        return delegateToRoute(
-          "POST",
-          `/api/repos/${encodeURIComponent(repoId)}/environment-file`,
-          project
-        );
-      })
-      .with("saveAgentConfig", () => {
-        const section = readStringParam(params, "section") ?? "agents";
-        const scope = readStringParam(params, "scope") ?? "global";
-        const repoPath = readStringParam(params, "repoPath");
-        const qs = new URLSearchParams({ scope });
-        if (repoPath) qs.set("repoPath", repoPath);
-        const { section: _, scope: _s, repoPath: _r, ...body } = params;
-        return delegateToRoute(
-          "POST",
-          `/api/agent-config/${encodeURIComponent(section)}?${qs.toString()}`,
-          body
-        );
-      })
-      .with("deleteAgentConfig", () => {
-        const section = readStringParam(params, "section") ?? "agents";
-        const itemId = requireParam(params, "itemId", "deleteAgentConfig");
-        const scope = readStringParam(params, "scope") ?? "global";
-        const repoPath = readStringParam(params, "repoPath");
-        const qs = new URLSearchParams({ scope });
-        if (repoPath) qs.set("repoPath", repoPath);
-        return delegateToRoute(
-          "DELETE",
-          `/api/agent-config/${encodeURIComponent(section)}/${encodeURIComponent(itemId)}?${qs.toString()}`
-        );
-      })
-      .with("saveSetting", () => {
-        const key = requireParam(params, "key", "saveSetting");
-        return delegateToRoute("POST", "/api/settings", { key, value: params.value });
-      })
-      .with("invalidateFileCache", () => {
-        const wsId = requireParam(params, "workspaceId", "invalidateFileCache");
-        return delegateToRoute(
-          "POST",
-          `/api/workspaces/${encodeURIComponent(wsId)}/files/invalidate-cache`
-        );
-      })
-      .with("runTask", () => {
-        const wsId = requireParam(params, "workspaceId", "runTask");
-        const taskName = requireParam(params, "taskName", "runTask");
-        return delegateToRoute(
-          "POST",
-          `/api/workspaces/${encodeURIComponent(wsId)}/tasks/${encodeURIComponent(taskName)}/run`
-        );
-      })
-      .with("revokeDevice", () => {
-        const deviceId = requireParam(params, "deviceId", "revokeDevice");
-        return delegateToRoute(
-          "DELETE",
-          `/api/remote-auth/devices/${encodeURIComponent(deviceId)}`
-        );
-      })
-      .with("updateWorkspaceStatus", () => {
-        const workspaceId = requireParam(params, "workspaceId", "updateWorkspaceStatus");
-        const status = requireParam(params, "status", "updateWorkspaceStatus");
-        const parsed = WorkspaceStatusSchema.parse(status);
-        setWorkspaceStatus(workspaceId, parsed);
-        invalidate(["workspaces", "stats"]);
-        return { success: true };
-      })
-      // ---- Automations (service calls invalidate itself) ----
-      .with("saveAutomation", () => {
-        const input = params as unknown as AutomationInput & { automationId?: string };
-        const automationId = readStringParam(params, "automationId");
-        return automationId
-          ? updateAutomation(automationId, input)
-          : createAutomation(input, "user");
-      })
-      .with("deleteAutomation", () =>
-        // Awaited: a platform failure must fail the mutation, not ack a
-        // delete that never happened.
-        deleteAutomationService(requireParam(params, "automationId", "deleteAutomation")).then(
-          () => ({ success: true })
-        )
-      )
-      .with("toggleAutomation", () => {
-        const automationId = requireParam(params, "automationId", "toggleAutomation");
-        const status = requireParam(params, "status", "toggleAutomation");
-        if (status !== "active" && status !== "paused") {
-          throw new Error("toggleAutomation status must be 'active' or 'paused'");
-        }
-        return toggleAutomationService(automationId, status);
-      })
-      .exhaustive()
-  );
-}
-
-// ---- Message Delta Push ----
-
-function pushMessageDelta(connectionId: string, subId: string, params: QueryParams): void {
-  const sessionId = readStringParam(params, "sessionId");
-  if (!sessionId) return;
-
-  const cursorKey = `${connectionId}:${subId}`;
-  const lastSeq = messageCursors.get(cursorKey) ?? 0;
-
-  try {
-    const db = getDatabase();
-    const newMessages = getMessagesDelta(db, sessionId, lastSeq);
-
-    if (newMessages.length === 0) return;
-
-    const maxSeq = newMessages[newMessages.length - 1].seq;
-    messageCursors.set(cursorKey, maxSeq);
-
-    sendFrame(connectionId, {
-      type: "q:delta",
-      id: subId,
-      upserted: attachParts(db, newMessages),
-      cursor: maxSeq,
-    });
-  } catch (err) {
-    console.error(`[QueryEngine] Message delta push failed:`, err);
-  }
+/** One read per caller's view within an invalidation, however many subscriptions ask. */
+function sharedRead<T>(
+  reads: Map<string, unknown>,
+  connectionId: string,
+  query: unknown,
+  read: () => T
+): T {
+  const { deviceId, relayed } = callerOf(connectionId);
+  const key = subscriptionKey([deviceId, relayed, query]);
+  if (reads.has(key)) return reads.get(key) as T;
+  const value = read();
+  reads.set(key, value);
+  return value;
 }
 
 // ---- Helpers ----
 
-function sendFrame(connectionId: string, frame: QServerFrame): void {
-  const conn = getConnection(connectionId);
-  if (!conn) return;
-  try {
-    conn.ws.send(JSON.stringify(frame));
-  } catch {
-    // Connection may have closed
+function sendAnswer(connectionId: string, frame: QServerFrame): void {
+  if (sendFrame(connectionId, frame) !== "too-large") return;
+  sendFrame(connectionId, {
+    type: "q:error",
+    id: frame.id,
+    code: "FRAME_TOO_LARGE",
+    message:
+      frame.type === "q:mutate_result" && frame.success
+        ? "The change was made, but its answer is too large to send to this device."
+        : "The answer is too large to send to this device.",
+  });
+}
+
+function parseCall(msg: Params, nameField: "resource" | "action"): Call {
+  const params = msg.params ?? {};
+  if (typeof params !== "object" || params === null || Array.isArray(params)) {
+    throw new Error("Frame params must be an object");
   }
-}
-
-function parseResourceFrame(msg: QueryParams): ResourceFrameInput {
   return {
     id: requireString(msg.id, "id"),
-    resource: requireString(msg.resource, "resource"),
-    params: getParams(msg.params),
+    name: requireString(msg[nameField], nameField),
+    params: params as Params,
   };
-}
-
-function parseUnsubscribeFrame(msg: QueryParams): UnsubscribeFrameInput {
-  return {
-    id: requireString(msg.id, "id"),
-  };
-}
-
-function parseMutateFrame(msg: QueryParams): MutateFrameInput {
-  return {
-    id: requireString(msg.id, "id"),
-    action: requireString(msg.action, "action"),
-    params: getParams(msg.params),
-  };
-}
-
-function getParams(value: unknown): QueryParams {
-  if (value == null) return {};
-  if (isRecord(value)) return value;
-  throw new Error("Frame params must be an object");
 }
 
 function requireString(value: unknown, field: string): string {
-  if (typeof value !== "string") {
-    throw new Error(`Frame requires string ${field}`);
-  }
-  return value;
-}
-
-function getFrameId(msg: QueryParams): string {
-  return typeof msg.id === "string" ? msg.id : "unknown";
-}
-
-function isRecord(value: unknown): value is QueryParams {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isQueryResource(value: string): value is QueryResource {
-  return (QUERY_RESOURCES as readonly string[]).includes(value);
-}
-
-function toQueryResource(value: string): QueryResource {
-  if (!isQueryResource(value)) throw new Error(`Unknown resource: ${value}`);
-  return value;
-}
-
-function isMutationName(value: string): value is MutationName {
-  return (MUTATION_NAMES as readonly string[]).includes(value);
-}
-
-function toMutationName(value: string): MutationName {
-  if (!isMutationName(value)) throw new Error(`Unknown mutation: ${value}`);
-  return value;
-}
-
-function parseCommandFrame(msg: QueryParams): CommandFrameInput {
-  return {
-    id: requireString(msg.id, "id"),
-    command: requireString(msg.command, "command"),
-    params: getParams(msg.params),
-  };
-}
-
-function isCommandName(value: string): value is CommandName {
-  return (COMMAND_NAMES as readonly string[]).includes(value);
-}
-
-function toCommandName(value: string): CommandName {
-  if (!isCommandName(value)) throw new Error(`Unknown command: ${value}`);
+  if (typeof value !== "string") throw new Error(`Frame requires string ${field}`);
   return value;
 }

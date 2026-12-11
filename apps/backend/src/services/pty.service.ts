@@ -1,38 +1,87 @@
 /**
  * PTY Service — Backend
  *
- * Manages pseudo-terminal sessions using node-pty.
- * PTY data and exit events are broadcast to all WS clients as q:event frames.
+ * Manages pseudo-terminal sessions: Bun's own terminal in the packaged app's
+ * deus-runtime, node-pty under Node (`bun run dev`, the tests, the npm CLI).
+ * node-pty cannot read its terminal under Bun, and Bun's has no Node twin.
+ * What a terminal prints, and its end, go to the clients following it
+ * (the `terminalOutput` stream).
  */
 
 import type * as Pty from "node-pty";
 import { createRequire } from "node:module";
-import { broadcast } from "./ws.service";
+import { terminalOutput } from "@shared/api/terminal";
+import { createBackendChildEnv } from "@shared/lib/child-env";
+import { ConflictError, NotFoundError } from "../lib/errors";
+import { publish } from "./streams";
+
+/** A terminal as this service drives it, on either engine. */
+export interface Terminal {
+  write(data: number[]): void;
+  resize(cols: number, rows: number): void;
+  /** SIGHUP, as node-pty sends: an interactive shell ignores SIGTERM. */
+  kill(): void;
+}
+
+export interface TerminalSpec {
+  command: string;
+  args: string[];
+  cols: number;
+  rows: number;
+  cwd: string;
+  env: Record<string, string>;
+  onData(bytes: Uint8Array): void;
+  /** The process ended; node-pty reports a signal too, Bun's terminal only the code. */
+  onExit(exitCode: number | null): void;
+}
+
+export function openTerminal(spec: TerminalSpec): Terminal {
+  const { command, args, cols, rows, cwd, env } = spec;
+  if (process.versions.bun) {
+    const proc = Bun.spawn([command, ...args], {
+      cwd,
+      // Bun's `name` does not export TERM, as node-pty's does.
+      env: { ...env, TERM: "xterm-256color" },
+      terminal: { cols, rows, name: "xterm-256color", data: (_t, bytes) => spec.onData(bytes) },
+    });
+    void proc.exited.then((code) => {
+      proc.terminal?.close();
+      spec.onExit(code);
+    });
+    return {
+      write: (data) => proc.terminal?.write(Uint8Array.from(data)),
+      resize: (c, r) => proc.terminal?.resize(c, r),
+      kill: () => proc.kill("SIGHUP"),
+    };
+  }
+  const pty = (createRequire(import.meta.url)("node-pty") as typeof Pty).spawn(command, args, {
+    name: "xterm-256color",
+    cols,
+    rows,
+    cwd,
+    env,
+  });
+  pty.onData((data) => spec.onData(Buffer.from(data)));
+  pty.onExit(({ exitCode }) => spec.onExit(exitCode));
+  return {
+    write: (data) => pty.write(Buffer.from(data).toString()),
+    resize: (c, r) => pty.resize(c, r),
+    kill: () => pty.kill(),
+  };
+}
 
 // Active PTY sessions, keyed by client-provided ID
-const sessions = new Map<string, Pty.IPty>();
-let ptyModule: typeof Pty | null = null;
-const requireModule = createRequire(import.meta.url);
+const sessions = new Map<string, Terminal>();
 
-function getPtyModule(): typeof Pty {
-  ptyModule ??= requireModule("node-pty") as typeof Pty;
-  return ptyModule;
-}
-
-/** Broadcast a q:event frame to all connected WS clients. */
-function pushEvent(event: string, data: unknown): void {
-  broadcast(JSON.stringify({ type: "q:event", event, data }));
-}
-
-// The single home for the frontend's terminal event names — the cloud PTY
-// relay (agent/cloud/driver.ts) emits through these so local and remote
-// terminals are indistinguishable to xterm.
+// What a terminal prints and its end, to the clients following it. The cloud
+// PTY relay (agent/cloud/driver.ts) emits through these too, so local and
+// remote terminals are indistinguishable to xterm.
 export function emitPtyData(id: string, bytes: number[]): void {
-  pushEvent("pty-data", { id, data: bytes });
+  publish(terminalOutput, { id }, { type: "data", data: bytes });
 }
 
 export function emitPtyExit(id: string, error?: string): void {
-  pushEvent("pty-exit", { id, ...(error ? { error } : {}) });
+  publish(terminalOutput, { id }, { type: "exit", ...(error ? { error } : {}) });
 }
 
 export function spawnPty(args: {
@@ -47,43 +96,36 @@ export function spawnPty(args: {
   const { id, command, args: cmdArgs, cols, rows, cwd } = args;
 
   if (sessions.has(id)) {
-    throw new Error(`PTY session already exists: ${id}`);
+    throw new ConflictError(`PTY session already exists: ${id}`);
   }
 
-  const ptyProcess = getPtyModule().spawn(command, cmdArgs, {
-    name: "xterm-256color",
+  const terminal = openTerminal({
+    command,
+    args: cmdArgs,
     cols,
     rows,
     cwd: cwd || process.env.HOME || "/",
-    env:
-      (args.env as Record<string, string> | undefined) ?? (process.env as Record<string, string>),
+    env: (args.env ?? createBackendChildEnv()) as Record<string, string>,
+    onData: (bytes) => emitPtyData(id, Array.from(bytes)),
+    onExit: () => {
+      sessions.delete(id);
+      emitPtyExit(id);
+    },
   });
 
-  // Forward PTY output as q:event "pty-data"
-  ptyProcess.onData((data: string) => {
-    const bytes = Array.from(Buffer.from(data));
-    pushEvent("pty-data", { id, data: bytes });
-  });
-
-  // Forward PTY exit as q:event "pty-exit"
-  ptyProcess.onExit(() => {
-    sessions.delete(id);
-    pushEvent("pty-exit", { id });
-  });
-
-  sessions.set(id, ptyProcess);
+  sessions.set(id, terminal);
   return id;
 }
 
 export function writeToPty(id: string, data: number[]): void {
   const session = sessions.get(id);
-  if (!session) throw new Error(`PTY instance not found: ${id}`);
-  session.write(Buffer.from(data).toString());
+  if (!session) throw new NotFoundError(`PTY instance not found: ${id}`);
+  session.write(data);
 }
 
 export function resizePty(id: string, cols: number, rows: number): void {
   const session = sessions.get(id);
-  if (!session) throw new Error(`PTY instance not found: ${id}`);
+  if (!session) throw new NotFoundError(`PTY instance not found: ${id}`);
   session.resize(cols, rows);
 }
 
@@ -99,7 +141,9 @@ export function destroyAllPtySessions(): void {
   for (const [_id, session] of sessions) {
     try {
       session.kill();
-    } catch {}
+    } catch {
+      // Best-effort shutdown cleanup — PTY may already have exited.
+    }
   }
   sessions.clear();
 }

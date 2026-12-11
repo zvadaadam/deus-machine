@@ -26,7 +26,7 @@ beforeEach(() => {
     baseUrl: "https://platform.test",
     deusCloudUrl: "https://product.test",
     deusCloudSessionToken: "human-session",
-    apiKey: "organization-api-key",
+    orgKeys: { "org-a": "organization-api-key" },
     orgId: "org-a",
   });
   fetchMock
@@ -71,7 +71,6 @@ it("never lends the owner's session to a paired device or relayed request", asyn
     .route("/api", routes)
     .onError(errorHandler);
   expect((await paired.request(url)).status).toBe(403);
-  expect((await app.request(url, {}, { relayBridged: true })).status).toBe(403);
   expect(fetchMock).not.toHaveBeenCalled();
 });
 

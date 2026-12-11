@@ -3,6 +3,7 @@
 // process: the backend registers itself once (`setHost`, from `startEngine`),
 // and each tool's request is a call into it, bounded by the tool's deadline.
 
+import type { CredentialSource, HostToolSource } from "@zvada/agent-server/core";
 import type {
   GetDiffRequest,
   GetDiffResponse,
@@ -10,16 +11,10 @@ import type {
   DiffCommentResponse,
   GetTerminalOutputRequest,
   GetTerminalOutputResponse,
-  ListAppsRequest,
-  ListAppsResponse,
-  LaunchAppRequest,
-  LaunchAppResponse,
-  StopAppRequest,
-  StopAppResponse,
-  ReadAppSkillRequest,
-  ReadAppSkillResponse,
   AutomationUpdateRequest,
   AutomationUpdateResponse,
+  ArtifactRpcRequest,
+  ArtifactRpcResponse,
 } from "./rpc-schemas";
 
 /** A session's title, from Claude's own summary. */
@@ -31,7 +26,12 @@ export interface SessionTitle {
 
 /** What the backend answers for the engine. */
 export interface DeusHost {
-  /** A deus MCP tool's request (getDiff, aap/list-apps, …). */
+  credentials?: CredentialSource;
+  /** Whether this chat was given the tool for messaging the person. */
+  hasAgentMessages?(sessionId: string): boolean;
+  /** A chat's tools: the Deus tools `own`, with the session tools the backend adds beside them. */
+  sessionTools?(sessionId: string, own: HostToolSource): HostToolSource;
+  /** A deus MCP tool's request (getDiff, automation/update, …). */
   request(method: string, params: Record<string, unknown>): Promise<unknown>;
   /** A session's title, to name the session and an untitled workspace. */
   title(payload: SessionTitle): void;
@@ -40,16 +40,22 @@ export interface DeusHost {
 /** Timeout for data-fetching requests that should resolve quickly. */
 const DATA_QUERY_TIMEOUT_MS = 10_000;
 
-/** Timeout for AAP `launch_app`. The manifest's ready-probe caps at 30s and
- *  the backend adds probe-setup + storage-dir work on top. 60s keeps first-
- *  time launches (binary not yet downloaded) from tripping the timeout. */
-const AAP_LAUNCH_TIMEOUT_MS = 60_000;
-
 /** Timeout for automation writes — Deus Cloud round-trips, possibly including
  *  a lazy environment create before the automation itself. */
 const AUTOMATION_TIMEOUT_MS = 30_000;
 
 let host: DeusHost | null = null;
+
+/** The current host authorizes a turn or listing before the engine selects its login. */
+export const heldCredential: CredentialSource = async (request, signal) => {
+  if (!host) throw new Error("Deus host not connected.");
+  return host.credentials?.(request, signal);
+};
+
+/** A chat's tools, as the backend composes them; the Deus tools alone when it adds none. */
+export function chatTools(sessionId: string, own: HostToolSource): HostToolSource {
+  return host?.sessionTools?.(sessionId, own) ?? own;
+}
 
 /** The backend, or none (it stopped the engine). */
 export function setHost(next: DeusHost | null): void {
@@ -84,8 +90,11 @@ export function notifyTitle(payload: SessionTitle): boolean {
   return true;
 }
 
-/** Typed request facade to the backend: the deus MCP tools' data fetches. */
+/** What the Deus tools ask their host. */
 export const HostRpc = {
+  hasAgentMessages(sessionId: string): boolean {
+    return host?.hasAgentMessages?.(sessionId) ?? false;
+  },
   requestGetDiff(r: GetDiffRequest): Promise<GetDiffResponse> {
     return requestHost("getDiff", r, DATA_QUERY_TIMEOUT_MS);
   },
@@ -95,26 +104,16 @@ export const HostRpc = {
   requestGetTerminalOutput(r: GetTerminalOutputRequest): Promise<GetTerminalOutputResponse> {
     return requestHost("getTerminalOutput", r, DATA_QUERY_TIMEOUT_MS);
   },
-  requestSimulatorContext(r: {
-    sessionId: string;
-  }): Promise<{ udid: string; port?: number; streaming: boolean } | null> {
-    return requestHost("getSimulatorContext", r, DATA_QUERY_TIMEOUT_MS);
-  },
-  requestListApps(r: ListAppsRequest): Promise<ListAppsResponse> {
-    return requestHost("aap/list-apps", r, DATA_QUERY_TIMEOUT_MS);
-  },
-  requestLaunchApp(r: LaunchAppRequest): Promise<LaunchAppResponse> {
-    return requestHost("aap/launch-app", r, AAP_LAUNCH_TIMEOUT_MS);
-  },
-  requestStopApp(r: StopAppRequest): Promise<StopAppResponse> {
-    return requestHost("aap/stop-app", r, DATA_QUERY_TIMEOUT_MS);
-  },
-  requestReadAppSkill(r: ReadAppSkillRequest): Promise<ReadAppSkillResponse> {
-    return requestHost("aap/read-app-skill", r, DATA_QUERY_TIMEOUT_MS);
+  /** The agent-device session a chat's workspace drives, and its Device tab's device. */
+  requestAgentDevice(r: { sessionId: string }): Promise<{ session: string; udid: string | null }> {
+    return requestHost("agentDevice", r, DATA_QUERY_TIMEOUT_MS);
   },
   requestAutomationUpdate(r: AutomationUpdateRequest): Promise<AutomationUpdateResponse> {
     // Cloud round-trips: a create may lazily provision the repo's platform
     // environment before the automation itself — give it real headroom.
     return requestHost("automation/update", r, AUTOMATION_TIMEOUT_MS);
+  },
+  requestArtifact(r: ArtifactRpcRequest): Promise<ArtifactRpcResponse> {
+    return requestHost("artifact/rpc", r, DATA_QUERY_TIMEOUT_MS);
   },
 };

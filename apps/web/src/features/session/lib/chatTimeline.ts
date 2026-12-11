@@ -1,29 +1,18 @@
-/**
- * The chat timeline: everything `<Chat>` renders, derived from the rows it was
- * given. Turns, the compaction markers between them, the padding each slot
- * gets, and what the agent is doing right now.
- *
- * A compaction is not a message and not a part — it is a positional entity
- * (protocol §5) that belongs BETWEEN the turn it was emitted during and that
- * turn's successor. Placement is by `turn_id`, so a reload lands the divider
- * in the same slot the live stream did.
- *
- * All of it used to be a four-stage `useMemo` chain inside the component —
- * pure functions of props, held in the reader's head, and untestable without
- * React. `buildChatTimeline` is that chain, once: Chat renders, this derives.
- */
-
+/** Turns and their dividers, derived from the same rows for live events and history. */
 import { match } from "ts-pattern";
 import {
   agentActivity,
   groupIntoTurns,
   type AgentActivity,
 } from "@zvada/agent-server/protocol/selectors";
+import { isBotAnswers } from "@shared/bot-messages";
 import type { ConversationState } from "@shared/protocol-types";
 import { cn } from "@/shared/lib/utils";
 import { conversationView } from "./conversationView";
-import type { Compaction, Message, MessageRole, SessionTurn } from "../types";
+import { readUserMessageContent } from "./userMessageContent";
+import type { Compaction, Message, SessionTurn } from "../types";
 import type { CloudEnvEntry } from "../store/cloudEnvStore";
+import type { WorkspaceStart } from "@/features/workspace/lib/startState";
 
 export type UserTurn = {
   type: "user";
@@ -36,8 +25,11 @@ export type AssistantTurnData = {
   turnId: string;
   record?: SessionTurn;
   messages: Message[];
-  firstMessageIndex: number;
-  isLatest: boolean;
+  /** Only the final group of a settled turn carries its footer. */
+  footerGroups?: Message[][];
+  ended: boolean;
+  afterUserId?: string;
+  isStreaming: boolean;
   startedAt: string | null;
 };
 
@@ -57,7 +49,26 @@ export type CloudEnvMarker = {
   entries: CloudEnvEntry[];
 };
 
-export type ChatTimelineItem = Turn | CompactionMarker | CloudEnvMarker;
+/** How the workspace this chat belongs to started: its steps and warnings.
+ *  Under the first message of the chat the workspace started with (the one
+ *  that asked for it), or first when nothing has been said. */
+export type StartMarker = {
+  type: "start";
+  start: WorkspaceStart;
+};
+
+/** Deus's message with the answers of the bots this chat asked: one quiet line, not a bubble. */
+export type BotAnswersMarker = {
+  type: "botAnswers";
+  message: Message;
+};
+
+export type ChatTimelineItem =
+  | Turn
+  | CompactionMarker
+  | CloudEnvMarker
+  | StartMarker
+  | BotAnswersMarker;
 
 /** Everything the chat needs to render one session's transcript. */
 export interface ChatTimeline {
@@ -67,30 +78,57 @@ export interface ChatTimeline {
   spacings: string[];
   /** What the agent is doing right now — the activity indicator's variant. */
   activity: AgentActivity;
-  /** The last RENDERED message's role, for the indicator's top margin. */
-  lastRole: MessageRole | null;
+  openTurnId?: string;
+  activeStartedAt: string | null;
+  /** A prompt, empty transcript, or active turn without a streaming reply slot yet shows progress below the list. */
+  awaitingReply: boolean;
 }
 
 /**
  * Rows → the timeline, in the four steps the component used to hold:
  * filter what renders, read it back as the engine's conversation, group it
  * into turns, splice the compactions in and pre-compute the spacing.
- *
- * `working` is deus's, not the stream's: it comes from `sessions.status`, and
- * `conversationView` needs it to mark the last turn active — without it every
- * turn reads as ended and `agentActivity` can only ever answer "idle".
  */
 export function buildChatTimeline(
   messages: Message[],
   compactions: readonly Compaction[],
   working: boolean,
   envEntries: readonly CloudEnvEntry[] = [],
-  records: readonly SessionTurn[] = []
+  records: readonly SessionTurn[] = [],
+  start?: WorkspaceStart
 ): ChatTimeline {
   const rendered = renderableMessages(messages);
-  const conversation = conversationView(rendered, working);
-  const grouped = groupTurns(conversation, rendered, records);
-  const items = insertCloudEnv(insertCompactions(grouped, compactions), envEntries);
+  const conversation = conversationView(
+    rendered,
+    working,
+    records,
+    messages.at(-1)?.turn_id ?? null
+  );
+  const openTurn = conversation.turns.find((turn) => turn.status === "active");
+  const openTurnId = openTurn?.turnId;
+  const grouped = groupTurns(conversation, rendered, records, openTurnId);
+  const items = insertCloudEnv(insertCompactions(grouped, compactions, openTurnId), envEntries);
+  // The message that asked for the workspace, then how the workspace started.
+  if (start) {
+    const asked = items[0]?.type === "user" ? 1 : 0;
+    items.splice(asked, 0, { type: "start", start });
+  }
+  // Another chat's message that is Deus's answers text is the bots' answers line.
+  for (const [i, item] of items.entries())
+    if (
+      item.type === "user" &&
+      item.message.origin?.kind === "session" &&
+      isBotAnswers(readUserMessageContent(item.message).texts.join("\n"))
+    )
+      items[i] = { type: "botAnswers", message: item.message };
+
+  const last = grouped.at(-1);
+  // Show the trailing progress slot when there is no assistant row at the end, or when
+  // an active turn started off-page (e.g. unrendered shell/subagent row) behind an ended reply.
+  // When no open turn exists (e.g. turn.ended landed before sessionStatus flipped to idle),
+  // keep only the settled turn's footer.
+  const awaitingReply =
+    last?.type !== "assistant" || (openTurnId !== undefined && !last.isStreaming);
 
   return {
     items,
@@ -98,8 +136,19 @@ export function buildChatTimeline(
       turnSpacingClasses(item, items[i - 1] ?? null, items[i + 1] ?? null, i === 0)
     ),
     activity: agentActivity(conversation),
-    lastRole: grouped.at(-1)?.type ?? null,
+    openTurnId,
+    activeStartedAt: turnStartedAt(rendered, openTurn),
+    awaitingReply,
   };
+}
+
+function turnStartedAt(messages: Message[], turn?: SessionTurn): string | null {
+  if (!turn) return null;
+  if (turn.startedAt) return new Date(turn.startedAt).toISOString();
+  return (
+    messages.find((message) => message.turn_id === turn.turnId && message.role === "user")
+      ?.sent_at ?? null
+  );
 }
 
 /** Subagent children render nested under their Task tool block, never inline. */
@@ -141,10 +190,8 @@ export function turnStopNotice(reason: string | null | undefined): string | null
  * Group consecutive messages into turns.
  *
  * The boundaries are the engine's: a run breaks when the speaker or the turn
- * changes, and `isLatest` is set on the FINAL group only — the guard that
- * keeps a finished turn out of streaming mode in the gap between "user sends"
- * and "first assistant part arrives" (without it, the completed answer above
- * visibly reverts to "working").
+ * changes. A steer can split the assistant's reply. Only the last group
+ * streams, and only the end of the reply shows the turn's footer.
  *
  * The groups come back in order, so each is a contiguous SLICE of `rendered`
  * and the rows themselves never round-trip through the projection.
@@ -152,12 +199,15 @@ export function turnStopNotice(reason: string | null | undefined): string | null
 function groupTurns(
   conversation: ConversationState,
   rendered: Message[],
-  records: readonly SessionTurn[]
+  records: readonly SessionTurn[],
+  openTurnId?: string
 ): Turn[] {
-  const byId = new Map(records.map((record) => [record.turnId, record]));
+  const unplaced = new Map(records.map((record) => [record.turnId, record]));
   const turns: Turn[] = [];
+  const splitReplies = new Map<string, Message[][]>();
   let index = 0;
-  let latestUserSentAt: string | null = null;
+  let user: Message | undefined;
+  let startedAt: string | null = null;
 
   for (const group of groupIntoTurns(conversation)) {
     const start = index;
@@ -165,61 +215,62 @@ function groupTurns(
     const slice = rendered.slice(start, index);
 
     if (group.role === "user") {
-      // One row per user turn: the engine emits exactly one echo per turn, so
-      // a run of user entries can only be one message.
       slice.forEach((message, offset) => {
-        latestUserSentAt = message.sent_at ?? null;
+        if (!message.turn_id || message.turn_id !== user?.turn_id)
+          startedAt = message.sent_at ?? null;
+        user = message;
         turns.push({ type: "user", message, messageIndex: start + offset });
       });
       continue;
     }
 
+    const continues = !!group.turnId && rendered[index]?.turn_id === group.turnId;
+    const earlier = splitReplies.get(group.turnId);
+    if (earlier) earlier.push(slice);
+    else if (continues) splitReplies.set(group.turnId, [slice]);
+    const record = continues ? undefined : unplaced.get(group.turnId);
+    if (record) unplaced.delete(group.turnId);
     turns.push({
       type: "assistant",
       turnId: group.turnId,
-      record: byId.get(group.turnId),
+      record,
       messages: slice,
-      firstMessageIndex: start,
-      isLatest: group.isLatest,
-      // The clock starts when the user asked, which is the turn before this.
-      startedAt: latestUserSentAt,
+      ended: group.turnId !== openTurnId,
+      footerGroups: !continues && group.turnId !== openTurnId ? (earlier ?? [slice]) : undefined,
+      afterUserId: user?.turn_id === group.turnId ? user.id : undefined,
+      isStreaming: false,
+      startedAt,
     });
   }
 
-  // A completed turn can have no assistant content. It still has one stable
-  // UI item; late messages fill that item instead of replacing a fake row.
-  const answered = new Set(
-    turns.flatMap((item) => (item.type === "assistant" ? [item.turnId] : []))
-  );
-  for (const record of records) {
-    if (answered.has(record.turnId) || (record.endedAt === undefined && !record.stopReason))
-      continue;
+  // Reserve the same reply row before the first part and after a wordless end.
+  for (const record of unplaced.values()) {
+    const ended = record.endedAt !== undefined || !!record.stopReason;
+    if (!ended && record.turnId !== openTurnId) continue;
     let anchor = turns.findLastIndex(
       (item) => item.type === "user" && item.message.turn_id === record.turnId
     );
-    const user = turns[anchor];
-    if (anchor === -1) {
+    const lastUser = turns[anchor];
+    if (anchor === -1 && !ended) anchor = turns.length - 1;
+    else if (anchor === -1) {
       const at = record.startedAt ?? record.endedAt;
       if (at !== undefined) anchor = turns.findLastIndex((item) => itemEndTime(item) <= at);
     }
+    const earlier = splitReplies.get(record.turnId);
     turns.splice(anchor + 1, 0, {
       type: "assistant",
       turnId: record.turnId,
       record,
       messages: [],
-      firstMessageIndex: -1,
-      isLatest: false,
-      startedAt:
-        user?.type === "user"
-          ? (user.message.sent_at ?? null)
-          : record.startedAt !== undefined
-            ? new Date(record.startedAt).toISOString()
-            : null,
+      ended,
+      footerGroups: ended ? (earlier ?? [[]]) : undefined,
+      afterUserId: lastUser?.type === "user" ? lastUser.message.id : undefined,
+      isStreaming: false,
+      startedAt: turnStartedAt(rendered, record),
     });
   }
-  turns.forEach((turn, index) => {
-    if (turn.type === "assistant") turn.isLatest = index === turns.length - 1;
-  });
+  const last = turns.at(-1);
+  if (last?.type === "assistant") last.isStreaming = last.turnId === openTurnId;
   return turns;
 }
 
@@ -241,6 +292,8 @@ function turnSpacingClasses(
   nextTurn: ChatTimelineItem | null,
   isFirst: boolean
 ): string {
+  // A bots' answers line reads as the next row of the turn above it, close to the reply below.
+  if (turn.type === "botAnswers") return cn(isFirst ? "pt-1" : "pt-0", TIGHT_PADDING_CLASS);
   const isUser = turn.type === "user";
 
   const topClass = (() => {
@@ -249,7 +302,7 @@ function turnSpacingClasses(
 
     // Env group: tight under the user send that triggered it, a small gap
     // elsewhere (top of an empty-ish chat, after a finished reply).
-    if (turn.type === "cloudEnv") {
+    if (turn.type === "cloudEnv" || turn.type === "start") {
       if (isFirst) return "pt-2";
       return prevTurn?.type === "user" ? "pt-0" : "pt-2";
     }
@@ -264,14 +317,14 @@ function turnSpacingClasses(
     // Assistant turn
     if (isFirst) return "pt-1";
     if (prevTurn?.type === "compaction") return "pt-2";
-    if (prevTurn?.type === "cloudEnv") return "pt-2";
+    if (prevTurn?.type === "cloudEnv" || prevTurn?.type === "start") return "pt-2";
     return "pt-0";
   })();
 
   const bottomClass = (() => {
     if (turn.type === "compaction") return "pb-0";
-    if (turn.type === "cloudEnv") return "pb-0";
-    if (isUser) return USER_PADDING_CLASS;
+    if (turn.type === "cloudEnv" || turn.type === "start") return "pb-0";
+    if (isUser) return nextTurn?.type === "user" ? TIGHT_PADDING_CLASS : USER_PADDING_CLASS;
     // Assistant turn
     if (nextTurn?.type === "user") return "pb-0";
     if (nextTurn) return TIGHT_PADDING_CLASS;
@@ -281,22 +334,11 @@ function turnSpacingClasses(
   return cn(topClass, bottomClass);
 }
 
-/**
- * Splice compaction markers into the turn list at their anchor position.
- *
- * Anchor rules, in order:
- *   1. The LAST turn holding the compaction's `turn_id` — a compaction fires
- *      mid-turn, so it renders once that turn is closed.
- *   2. No such turn loaded (paginated away, or the marker beat its turn's
- *      first message): fall back to `created_at` against turn end times.
- *   3. Older than everything loaded: emit above the first turn.
- *
- * Markers are never dropped — a divider that vanishes is worse than one an
- * approximate slot away.
- */
+/** Completed compactions follow their settled turn. Until then, work keeps streaming. */
 export function insertCompactions(
   turns: Turn[],
-  compactions: readonly Compaction[]
+  compactions: readonly Compaction[],
+  activeTurnId?: string
 ): ChatTimelineItem[] {
   if (compactions.length === 0) return turns;
 
@@ -314,7 +356,8 @@ export function insertCompactions(
   // Turn index → markers emitted after it. -1 means "above the first turn".
   const afterTurn = new Map<number, Compaction[]>();
   for (const compaction of [...compactions].sort(byCreatedAt)) {
-    if (!isRenderable(compaction)) continue;
+    if (compaction.status === "cancelled") continue;
+    if (compaction.status === "completed" && compaction.turn_id === activeTurnId) continue;
     const anchor =
       anchorByTurnId.get(compaction.turn_id) ?? fallbackAnchor(turnEndedAt, compaction);
     const bucket = afterTurn.get(anchor);
@@ -341,10 +384,13 @@ export function insertCompactions(
  * Splice cloud environment event runs in by TIME: an entry belongs after the
  * last turn that finished before it arrived — the send that woke the sandbox,
  * not the reply that followed. Entries sharing an anchor render as ONE
- * collapsible group; -1 anchors above the first turn (fresh provisioning in
- * an empty chat). Env timestamps are local arrival clocks and message times
- * are DB clocks — same machine, so ordering holds; an entry older than every
- * turn lands at the top rather than being dropped.
+ * collapsible group. Env timestamps are local arrival clocks and message times
+ * are DB clocks — same machine, so ordering holds.
+ *
+ * An entry older than every turn is the computer being provisioned for a chat
+ * whose first message was still waiting for it. It reads the way a wake does,
+ * the message and then the setup it asked for: under the first message, or
+ * first in a chat with nothing said yet. Never dropped.
  */
 export function insertCloudEnv(
   items: ChatTimelineItem[],
@@ -372,6 +418,12 @@ export function insertCloudEnv(
     if (bucket) timeline.push({ type: "cloudEnv", entries: bucket });
   };
 
+  const beforeAnyTurn = afterItem.get(-1);
+  if (beforeAnyTurn && items[0]?.type === "user") {
+    afterItem.delete(-1);
+    afterItem.set(0, [...beforeAnyTurn, ...(afterItem.get(0) ?? [])]);
+  }
+
   emit(-1);
   items.forEach((item, index) => {
     timeline.push(item);
@@ -384,9 +436,10 @@ export function insertCloudEnv(
  *  markers (they carry no message clock) and for turns with no timestamps —
  *  time-anchoring passes skip NaN slots. */
 function itemEndTime(item: ChatTimelineItem): number {
-  if (item.type === "compaction" || item.type === "cloudEnv") return Number.NaN;
+  if (item.type === "compaction" || item.type === "cloudEnv" || item.type === "start")
+    return Number.NaN;
   let endedAt = item.type === "assistant" ? (item.record?.endedAt ?? Number.NaN) : Number.NaN;
-  for (const message of item.type === "user" ? [item.message] : item.messages) {
+  for (const message of item.type === "assistant" ? item.messages : [item.message]) {
     const sentAt = message.sent_at ? Date.parse(message.sent_at) : Number.NaN;
     if (Number.isFinite(sentAt))
       endedAt = Number.isFinite(endedAt) ? Math.max(endedAt, sentAt) : sentAt;
@@ -396,11 +449,6 @@ function itemEndTime(item: ChatTimelineItem): number {
 
 function byCreatedAt(a: Compaction, b: Compaction): number {
   return a.created_at.localeCompare(b.created_at);
-}
-
-/** A cancelled compaction never happened — nothing to tell the reader. */
-function isRenderable(compaction: Compaction): boolean {
-  return compaction.status !== "cancelled";
 }
 
 function fallbackAnchor(turnEndedAt: readonly number[], compaction: Compaction): number {

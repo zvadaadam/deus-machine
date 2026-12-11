@@ -21,6 +21,10 @@ class ToolRendererRegistry {
     this.renderers.set(toolName, renderer);
   }
 
+  has(toolName: string): boolean {
+    return this.renderers.has(toolName);
+  }
+
   /**
    * Set the default renderer (fallback for unknown tools)
    */
@@ -29,34 +33,12 @@ class ToolRendererRegistry {
   }
 
   /**
-   * Normalize a tool name by stripping MCP server prefixes.
-   * "mcp__hive__BrowserSnapshot" → "BrowserSnapshot"
-   */
-  private normalizeName(toolName: string): string {
-    if (toolName.startsWith("mcp__")) {
-      const parts = toolName.split("__");
-      if (parts.length >= 3) {
-        return parts.slice(2).join("__");
-      }
-    }
-    return toolName;
-  }
-
-  /**
-   * Get renderer for a tool (returns default if not found).
-   * Handles MCP server prefixes: "mcp__hive__BrowserSnapshot" → "BrowserSnapshot"
+   * Get renderer for a tool (returns default if not found). An MCP tool comes
+   * by its own name (`toolCardName`), whichever harness called it.
    */
   getRenderer(toolName: string): ToolRenderer {
-    // Direct match first (built-in tools like Edit, Bash, Read)
     const renderer = this.renderers.get(toolName);
     if (renderer) return renderer;
-
-    // Try with MCP prefix stripped
-    const bareName = this.normalizeName(toolName);
-    if (bareName !== toolName) {
-      const mcpRenderer = this.renderers.get(bareName);
-      if (mcpRenderer) return mcpRenderer;
-    }
 
     // Return default or minimal fallback
     if (this.defaultRenderer) {

@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { getSession } from "@/platform/native/deus-cloud";
+import { CLOUD_SESSION_KEY } from "@/platform/ws/cloud-session";
+import { applyDeusCloudAuthChange } from "@/shared/api/cloudAuthCache";
 import {
-  ensureWebCloudSession,
   handleWebCloudSessionExpired,
   markWebCloudSignOut,
   readWebCloudSessionBearer,
@@ -71,16 +73,21 @@ describe.each([
 });
 
 describe("login loop guard", () => {
+  it("ignores a late 401 from the previous bearer", async () => {
+    localStorage.setItem("deus_cloud_session", "account-B");
+    handleWebCloudSessionExpired("account-A");
+    expect(await readWebCloudSessionBearer()).toBe("account-B");
+    expect(win().location.href).toBe(APP_URL);
+  });
+
   it("a bearer that came back from login and is rejected by agnt does not bounce to login again", async () => {
-    // Boot without a bearer: off to sign in.
+    // Sign-in redirect starts and plants cooldown.
     expect(redirectToWebCloudLogin()).toBe(true);
     expect(win().location.href).toContain("/auth/login?client=deus-web");
 
     // The callback hands a token back and the app boots again with it.
     win().location.href = APP_URL;
-    sessionStorage.setItem("deus_cloud_session", "fresh.bearer.jwt");
-    ensureWebCloudSession();
-    expect(win().location.href).toBe(APP_URL);
+    localStorage.setItem("deus_cloud_session", "fresh.bearer.jwt");
 
     // agnt answers 401 to that fresh bearer: drop it and STAY — a redirect
     // here is the login→token→401→login loop.
@@ -90,19 +97,93 @@ describe("login loop guard", () => {
   });
 
   it("an ordinary expiry (no recent login) re-authenticates", async () => {
-    sessionStorage.setItem("deus_cloud_session", "old.bearer.jwt");
+    localStorage.setItem("deus_cloud_session", "old.bearer.jwt");
     handleWebCloudSessionExpired();
     expect(await readWebCloudSessionBearer()).toBeNull();
     expect(win().location.href).toContain("/auth/login?client=deus-web");
+  });
+
+  it("clears a stale localStorage bearer before falling back to sessionStorage when localStorage.setItem throws", async () => {
+    const { writeCloudSessionBearer, readCloudSessionBearer } =
+      await import("@/platform/ws/cloud-session");
+    localStorage.setItem("deus_cloud_session", "stale.local.jwt");
+    const setItem = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("QuotaExceededError", "QuotaExceededError");
+    });
+    try {
+      writeCloudSessionBearer("fresh.session.jwt");
+      expect(localStorage.getItem("deus_cloud_session")).toBeNull();
+      expect(sessionStorage.getItem("deus_cloud_session")).toBe("fresh.session.jwt");
+      expect(readCloudSessionBearer()).toBe("fresh.session.jwt");
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+});
+
+describe("the browser's Deus Cloud account in Settings", () => {
+  function session(claims: { sub?: string; exp?: number }) {
+    localStorage.setItem(CLOUD_SESSION_KEY, "test." + btoa(JSON.stringify(claims)) + ".test");
+  }
+
+  it.each([{}, { sub: "" }, { exp: 1 }, { sub: "", exp: 1 }])(
+    "clears a bearer without an account once, without leaving Settings (%j)",
+    async (claims) => {
+      vi.mocked(applyDeusCloudAuthChange).mockClear();
+      session(claims);
+      await expect(getSession()).resolves.toMatchObject({ signedIn: false, accountId: null });
+      expect(localStorage.getItem(CLOUD_SESSION_KEY)).toBeNull();
+      await getSession();
+      expect(applyDeusCloudAuthChange).toHaveBeenCalledOnce();
+      expect(win().location.href).toBe(APP_URL);
+    }
+  );
+
+  it("shows a valid account hydrated from /me and tears down its expired session just once", async () => {
+    const fetchMock = vi.fn(async () =>
+      Response.json({ account: { name: "Ada Lovelace", email: "ada@deusmachine.ai" } })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    session({ sub: "account" });
+    await expect(getSession()).resolves.toMatchObject({
+      signedIn: true,
+      accountId: "account",
+      accountName: "Ada Lovelace",
+      accountEmail: "ada@deusmachine.ai",
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://cloud.deusmachine.ai/me",
+      expect.objectContaining({ headers: { authorization: expect.stringMatching(/^Bearer /) } })
+    );
+    vi.mocked(applyDeusCloudAuthChange).mockClear();
+    session({ sub: "account", exp: 1 });
+    await expect(getSession()).resolves.toMatchObject({ signedIn: false });
+    expect(localStorage.getItem(CLOUD_SESSION_KEY)).toBeNull();
+    await getSession();
+    expect(applyDeusCloudAuthChange).toHaveBeenCalledOnce();
+  });
+
+  it("degrades gracefully when /me is unreachable", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new Error("offline")))
+    );
+    session({ sub: "account-offline" });
+    await expect(getSession()).resolves.toMatchObject({
+      signedIn: true,
+      accountId: "account-offline",
+      accountName: null,
+      accountEmail: null,
+    });
   });
 });
 
 // Last on purpose: the sign-out mark is page-lifetime module state.
 describe("deliberate sign-out", () => {
   it("does not bounce to login when the cache reset's refetch meets the missing bearer", () => {
-    sessionStorage.setItem("deus_cloud_session", "live.bearer.jwt");
+    localStorage.setItem("deus_cloud_session", "live.bearer.jwt");
     markWebCloudSignOut();
-    sessionStorage.removeItem("deus_cloud_session");
+    localStorage.removeItem("deus_cloud_session");
     // What resetQueries' refetch does next: the adapter reports the bearer gone.
     handleWebCloudSessionExpired();
     expect(win().location.href).toBe(APP_URL);

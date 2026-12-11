@@ -1,38 +1,38 @@
-/**
- * useSlashCommand — Detects `/` trigger in textarea and shows available skills & commands
- *
- * When the user types `/` at position 0 (start of message), opens a popover
- * listing available skills and commands. Items are fetched once via TanStack Query
- * and filtered client-side as the user types.
- */
-
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
-import { sendRequest } from "@/platform/ws";
+import { readAgentConfig } from "@/features/agent-config/api/agent-config.service";
 import type { SkillItem, CommandItem } from "@shared/types/agent-config";
+import type { AgentConfigReach } from "@/features/workspace/lib/reach";
 
-export interface SlashCommandItem {
+interface SlashItem {
   name: string;
   description: string;
-  /** "skill" or "command" — used for visual distinction */
-  kind: "skill" | "command";
 }
+
+type AgentSlashItem = SlashItem & { kind: "skill" | "command" };
+type SlashAction = SlashItem & { kind: "action"; run: () => void };
+export type SlashCommandItem = AgentSlashItem | SlashAction;
 
 interface UseSlashCommandOptions {
   /** Current textarea value */
   value: string;
-  /** Workspace repo path for project-scoped items */
-  workspacePath?: string | null;
+  /**
+   * Whose configuration the agent has (`agentConfigOf`): on this computer, its
+   * own and the workspace folder's; in the cloud, none of this computer's.
+   */
+  config: AgentConfigReach;
+  /** In the cloud: what reaches the agent from here (the skills a cloud turn carries). */
+  cloudItems?: AgentSlashItem[];
   /** Callback to update the textarea value after inserting a command */
   onChange: (newValue: string) => void;
-  /** Disable the hook entirely (e.g. for Codex which doesn't support skills) */
-  enabled?: boolean;
+  includeAgentCommands: boolean;
+  actions: SlashAction[];
   /**
    * When provided, selecting a skill adds a structured mention via this callback
    * instead of inserting `/name ` text inline. The `/query` the user typed is
    * removed. Commands still use the legacy text-insertion path since they're
    * typically one-off actions (e.g. /clear).
    */
-  onAddSkill?: (skill: SlashCommandItem) => void;
+  onAddSkill?: (skill: AgentSlashItem) => void;
 }
 
 interface UseSlashCommandReturn {
@@ -52,51 +52,101 @@ interface UseSlashCommandReturn {
   handleKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => boolean;
   /** Index of currently highlighted result (for keyboard navigation) */
   selectedIndex: number;
+  setSelectedIndex: (index: number) => void;
+}
+
+/** Skills first, then commands, then alphabetically within each group. */
+function sortItems(items: AgentSlashItem[]): AgentSlashItem[] {
+  return [...items].sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === "skill" ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
 }
 
 /**
- * Detect `/` trigger at position 0 of the input.
- * Returns true when the input starts with `/` and contains no spaces
- * (the user is typing a single-token command name).
+ * What the `/` menu lists for an agent on this computer: this computer's own
+ * skills and commands (`~/.claude`) and the workspace folder's, the folder's
+ * first (they override this computer's with the same name). `read` is
+ * injectable for tests.
  */
-function isSlashTriggerActive(value: string): boolean {
-  if (!value.startsWith("/")) return false;
-  // Only the first "word" — if there's a space, the command is already complete
-  return !value.slice(1).includes(" ");
+export async function readLocalSlashItems(
+  folder: string | null,
+  read: typeof readAgentConfig = readAgentConfig
+): Promise<AgentSlashItem[]> {
+  const [globalSkills, globalCommands, projectSkills, projectCommands] = await Promise.allSettled([
+    read("skills", "global"),
+    read("commands", "global"),
+    folder ? read("skills", "project", folder) : [],
+    folder ? read("commands", "project", folder) : [],
+  ]);
+
+  const items: AgentSlashItem[] = [];
+  const seen = new Set<string>();
+  const addItems = (
+    result: PromiseSettledResult<SkillItem[] | CommandItem[]>,
+    kind: "skill" | "command"
+  ) => {
+    if (result.status !== "fulfilled" || !Array.isArray(result.value)) return;
+    for (const item of result.value) {
+      if (!seen.has(item.name)) {
+        seen.add(item.name);
+        items.push({ name: item.name, description: item.description, kind });
+      }
+    }
+  };
+  addItems(projectSkills, "skill");
+  addItems(projectCommands, "command");
+  addItems(globalSkills, "skill");
+  addItems(globalCommands, "command");
+  return sortItems(items);
+}
+
+/** The `/` menu's items for a cloud agent: only what reaches it from here, never this computer's folders. */
+export function cloudSlashItems(cloudItems: AgentSlashItem[] | undefined): AgentSlashItem[] {
+  return sortItems(cloudItems ?? []);
+}
+
+export function withSlashActions(
+  actions: SlashAction[],
+  items: AgentSlashItem[]
+): SlashCommandItem[] {
+  return [
+    ...actions,
+    ...items.filter((item) => !actions.some((action) => action.name === item.name)),
+  ];
 }
 
 export function useSlashCommand({
   value,
-  workspacePath,
+  config,
+  cloudItems,
   onChange,
-  enabled = true,
+  includeAgentCommands,
+  actions,
   onAddSkill,
 }: UseSlashCommandOptions): UseSlashCommandReturn {
-  const [isOpen, setIsOpen] = useState(false);
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const triggerActive = (includeAgentCommands || actions.length > 0) && /^\/\S*$/.test(value);
+  const [open, setIsOpen] = useState(triggerActive);
+  const isOpen = triggerActive && open;
 
   // Cached items from backend (fetched per workspace, filtered client-side)
-  const [allItems, setAllItems] = useState<SlashCommandItem[]>([]);
+  const [localItems, setLocalItems] = useState<AgentSlashItem[]>([]);
+  const cloud = config.where === "cloud";
+  const workspacePath = config.where === "local" ? config.folder : null;
   const [loading, setLoading] = useState(false);
   const fetchedWorkspaceRef = useRef<string | null>(null);
 
-  // Detect trigger (disabled entirely for agents that don't support skills)
-  const triggerActive = enabled && isSlashTriggerActive(value);
   const query = triggerActive ? value.slice(1) : "";
 
   // Open/close based on trigger — query in deps so Escape → continued typing reopens
   useEffect(() => {
-    if (triggerActive) {
-      setIsOpen(true);
-      setSelectedIndex(0);
-    } else {
-      setIsOpen(false);
-    }
+    setIsOpen(triggerActive);
   }, [triggerActive, query]);
 
   // Fetch skills + commands when popover first opens (re-fetches on workspace change)
   useEffect(() => {
-    if (!isOpen) return;
+    // A cloud agent does not run here: nothing on this computer's disk applies.
+    if (!isOpen || !includeAgentCommands || cloud) return;
     const cacheKey = workspacePath ?? "__global__";
     if (fetchedWorkspaceRef.current === cacheKey) return;
     fetchedWorkspaceRef.current = cacheKey;
@@ -104,56 +154,7 @@ export function useSlashCommand({
     const fetchItems = async () => {
       setLoading(true);
       try {
-        const [globalSkills, globalCommands, projectSkills, projectCommands] =
-          await Promise.allSettled([
-            sendRequest<SkillItem[]>("agentConfig", { section: "skills", scope: "global" }),
-            sendRequest<CommandItem[]>("agentConfig", { section: "commands", scope: "global" }),
-            workspacePath
-              ? sendRequest<SkillItem[]>("agentConfig", {
-                  section: "skills",
-                  scope: "project",
-                  repoPath: workspacePath,
-                })
-              : Promise.resolve([]),
-            workspacePath
-              ? sendRequest<CommandItem[]>("agentConfig", {
-                  section: "commands",
-                  scope: "project",
-                  repoPath: workspacePath,
-                })
-              : Promise.resolve([]),
-          ]);
-
-        const items: SlashCommandItem[] = [];
-        const seen = new Set<string>();
-
-        // Project items first (they override global ones with the same name)
-        const addItems = (
-          result: PromiseSettledResult<SkillItem[] | CommandItem[]>,
-          kind: "skill" | "command"
-        ) => {
-          if (result.status !== "fulfilled" || !Array.isArray(result.value)) return;
-          for (const item of result.value) {
-            if (!seen.has(item.name)) {
-              seen.add(item.name);
-              items.push({ name: item.name, description: item.description, kind });
-            }
-          }
-        };
-
-        addItems(projectSkills, "skill");
-        addItems(projectCommands, "command");
-        addItems(globalSkills, "skill");
-        addItems(globalCommands, "command");
-
-        // Sort skills first, then commands, then alphabetically within each group
-        items.sort((a, b) => {
-          if (a.kind !== b.kind) {
-            return a.kind === "skill" ? -1 : 1;
-          }
-          return a.name.localeCompare(b.name);
-        });
-        setAllItems(items);
+        setLocalItems(await readLocalSlashItems(workspacePath));
       } catch (err) {
         console.error("[useSlashCommand] Failed to fetch items:", err);
       } finally {
@@ -162,32 +163,39 @@ export function useSlashCommand({
     };
 
     fetchItems();
-  }, [isOpen, workspacePath]);
+  }, [isOpen, includeAgentCommands, cloud, workspacePath]);
 
   // Filter items by query (client-side fuzzy match)
   const results = useMemo(() => {
     if (!isOpen) return [];
-    if (!query) return allItems;
+    const items = includeAgentCommands
+      ? withSlashActions(actions, cloud ? cloudSlashItems(cloudItems) : localItems)
+      : actions;
+    if (!query) return items;
 
     const lowerQuery = query.toLowerCase();
-    return allItems.filter(
+    return items.filter(
       (item) =>
         item.name.toLowerCase().includes(lowerQuery) ||
         item.description.toLowerCase().includes(lowerQuery)
     );
-  }, [isOpen, query, allItems]);
+  }, [isOpen, query, actions, includeAgentCommands, cloud, cloudItems, localItems]);
 
-  // Reset selected index when results change
-  useEffect(() => {
-    setSelectedIndex(0);
-  }, [results.length]);
+  // A replacement list starts on its first match in the same render.
+  const [selection, setSelection] = useState<{ rows: SlashCommandItem[]; index: number }>();
+  const selectedIndex = selection?.rows === results ? selection.index : 0;
+  const setSelectedIndex = useCallback(
+    (index: number) => setSelection({ rows: results, index }),
+    [results]
+  );
 
-  // Select an item: for skills with pill mode, surface as a chip above input;
-  // for commands (or skills without pill mode), insert `/name ` text inline.
   const selectItem = useCallback(
     (name: string) => {
-      const item = allItems.find((i) => i.name === name);
-      if (onAddSkill && item?.kind === "skill") {
+      const item = results.find((i) => i.name === name);
+      if (item?.kind === "action") {
+        onChange("");
+        item.run();
+      } else if (onAddSkill && item?.kind === "skill") {
         onAddSkill(item);
         // Remove the typed `/query` — the whole textarea starts with `/` and
         // contains no spaces when the trigger is active, so clearing is safe.
@@ -197,7 +205,7 @@ export function useSlashCommand({
       }
       setIsOpen(false);
     },
-    [onChange, onAddSkill, allItems]
+    [onChange, onAddSkill, results]
   );
 
   // Dismiss the popover
@@ -208,14 +216,19 @@ export function useSlashCommand({
   // Keyboard navigation — returns true if the event was consumed
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
-      if (!isOpen || results.length === 0) return false;
+      if (!isOpen) return false;
+      if (e.key === "Escape") {
+        dismiss();
+        return true;
+      }
+      if (results.length === 0) return false;
 
       switch (e.key) {
         case "ArrowDown":
-          setSelectedIndex((prev) => Math.min(prev + 1, results.length - 1));
+          setSelectedIndex(Math.min(selectedIndex + 1, results.length - 1));
           return true;
         case "ArrowUp":
-          setSelectedIndex((prev) => Math.max(prev - 1, 0));
+          setSelectedIndex(Math.max(selectedIndex - 1, 0));
           return true;
         case "Tab":
         case "Enter": {
@@ -226,24 +239,22 @@ export function useSlashCommand({
           }
           return true;
         }
-        case "Escape":
-          dismiss();
-          return true;
         default:
           return false;
       }
     },
-    [isOpen, results, selectedIndex, selectItem, dismiss]
+    [isOpen, results, selectedIndex, setSelectedIndex, selectItem, dismiss]
   );
 
   return {
-    isOpen,
+    isOpen: isOpen && (includeAgentCommands || results.length > 0),
     query,
     results,
-    loading,
+    loading: includeAgentCommands && loading,
     selectItem,
     dismiss,
     handleKeyDown,
     selectedIndex,
+    setSelectedIndex,
   };
 }

@@ -12,6 +12,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 interface UseResizeHandleOptions {
   /** Callback to persist new size in pixels (null = auto) */
   onSizeChange: (size: number | null) => void;
+  /** Optional imperative drag-start hook (fires synchronously on mousedown) */
+  onDragStart?: () => void;
+  /** Optional imperative drag-move hook. When provided, fires on every mousemove
+   *  instead of onSizeChange, and onSizeChange is committed once on drag end. */
+  onDragMove?: (size: number) => void;
+  /** Optional drag-end hook (fires on mouseup or unmount cleanup) */
+  onDragEnd?: (size: number | null) => void;
   /** Whether resizing is enabled */
   enabled: boolean;
   /** Resize direction: horizontal = left/right split, vertical = top/bottom split */
@@ -44,6 +51,9 @@ interface UseResizeHandleReturn {
 
 export function useResizeHandle({
   onSizeChange,
+  onDragStart,
+  onDragMove,
+  onDragEnd,
   enabled,
   direction = "horizontal",
   mode = "secondary",
@@ -85,6 +95,9 @@ export function useResizeHandle({
         return;
       }
 
+      let lastSize: number | null = null;
+      onDragStart?.();
+
       const onMouseMove = (moveEvent: MouseEvent) => {
         if (!isDraggingRef.current) return;
 
@@ -118,13 +131,14 @@ export function useResizeHandle({
           return;
         }
 
+        let nextSize: number;
         if (mode === "primary") {
           // Primary mode: report left/top panel size
           let newPrimarySize = rawPrimaryOffset;
           const maxPrimarySize = Math.max(0, totalSize - minSecondarySize);
           newPrimarySize = Math.max(newPrimarySize, Math.min(minPrimarySize, maxPrimarySize));
           newPrimarySize = Math.min(newPrimarySize, maxPrimarySize);
-          onSizeChange(Math.round(newPrimarySize));
+          nextSize = Math.round(newPrimarySize);
         } else {
           // Secondary mode (default): report right/bottom panel size
           const newSecondaryRaw = totalSize - rawPrimaryOffset;
@@ -134,7 +148,14 @@ export function useResizeHandle({
             Math.min(minSecondarySize, maxSecondarySize)
           );
           newSecondarySize = Math.min(newSecondarySize, maxSecondarySize);
-          onSizeChange(Math.round(newSecondarySize));
+          nextSize = Math.round(newSecondarySize);
+        }
+
+        lastSize = nextSize;
+        if (onDragMove) {
+          onDragMove(nextSize);
+        } else {
+          onSizeChange(nextSize);
         }
       };
 
@@ -145,6 +166,10 @@ export function useResizeHandle({
         document.body.style.userSelect = "";
         document.removeEventListener("mousemove", onMouseMove);
         document.removeEventListener("mouseup", onMouseUp);
+        if (onDragMove && lastSize !== null) {
+          onSizeChange(lastSize);
+        }
+        onDragEnd?.(lastSize);
       };
 
       const onMouseUp = () => {
@@ -165,6 +190,9 @@ export function useResizeHandle({
       minSecondarySize,
       minPrimarySize,
       onSizeChange,
+      onDragStart,
+      onDragMove,
+      onDragEnd,
       onPrimaryCollapse,
       onPrimaryExpand,
     ]

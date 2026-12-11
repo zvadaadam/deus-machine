@@ -1,16 +1,14 @@
 /**
- * Base API Client
+ * Plain HTTP to this computer's backend.
  *
- * Lightweight HTTP client used ONLY for pre-auth endpoints that cannot
- * go through the WebSocket q:* protocol (e.g., /remote-auth/generate-pair-code).
- *
- * All data operations now use sendRequest/sendMutate/sendCommand from @/platform/ws.
- * This client exists solely for the handful of localhost-only HTTP endpoints
- * that run before the WS connection is established.
+ * Almost everything the app asks its backend is an operation (`call(api.x, …)`
+ * from @/platform/ws), which works the same through the relay. This client is
+ * for the few routes that are deliberately only reachable on this computer,
+ * such as creating a pairing code: it does not work for a relayed device.
  */
 
 import { getBaseURL } from "../config/api.config";
-import { getStoredToken, needsRemoteAuth } from "@/features/auth";
+import { getStoredToken, needsRemoteAuth } from "@/platform/ws/device-auth";
 import type { ApiError } from "../types";
 
 const REQUEST_TIMEOUT = 30_000;
@@ -33,7 +31,7 @@ class ApiClient {
    * Generic POST request. `timeoutMs` overrides the default request timeout —
    * useful for endpoints that block on an interactive OS prompt.
    */
-  async post<T>(endpoint: string, data?: any, timeoutMs?: number): Promise<T> {
+  async post<T>(endpoint: string, data?: unknown, timeoutMs?: number): Promise<T> {
     return this.request<T>(
       endpoint,
       {
@@ -48,7 +46,7 @@ class ApiClient {
   /**
    * Generic PUT request
    */
-  async put<T>(endpoint: string, data?: any): Promise<T> {
+  async put<T>(endpoint: string, data?: unknown): Promise<T> {
     return this.request<T>(endpoint, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -59,7 +57,7 @@ class ApiClient {
   /**
    * Generic PATCH request
    */
-  async patch<T>(endpoint: string, data: any): Promise<T> {
+  async patch<T>(endpoint: string, data: unknown): Promise<T> {
     return this.request<T>(endpoint, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },

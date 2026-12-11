@@ -22,6 +22,7 @@ import { SCHEMA_SQL } from "@shared/schema";
 const {
   mockGetDatabase,
   mockInvalidate,
+  mockResetSubscribers,
   mockGetCloudConfig,
   mockGetCloudEnvironmentInfo,
   mockGetProviderAccounts,
@@ -29,6 +30,7 @@ const {
 } = vi.hoisted(() => ({
   mockGetDatabase: vi.fn(),
   mockInvalidate: vi.fn(),
+  mockResetSubscribers: vi.fn(),
   mockGetCloudConfig: vi.fn(),
   mockGetCloudEnvironmentInfo: vi.fn(),
   mockGetProviderAccounts: vi.fn(),
@@ -39,6 +41,7 @@ const {
     updateAutomation: vi.fn(),
     deleteAutomation: vi.fn(),
     pauseAutomation: vi.fn(),
+    pauseWorkspace: vi.fn(),
     resumeAutomation: vi.fn(),
     triggerAutomation: vi.fn(),
     listAutomationRuns: vi.fn(),
@@ -50,12 +53,19 @@ const {
 
 vi.mock("../../../src/lib/database", () => ({ getDatabase: mockGetDatabase }));
 vi.mock("../../../src/services/query-engine", () => ({ invalidate: mockInvalidate }));
-vi.mock("../../../src/services/agent/cloud/config", () => ({
-  // The workspace-init service registers its pre-connect refresh at import.
-  setCloudConnectHook: () => {},
-  getCloudConfig: mockGetCloudConfig,
-  getCloudConnectionIdentity: () => JSON.stringify(mockGetCloudConfig()),
+const sendFrame = vi.hoisted(() => vi.fn());
+vi.mock("../../../src/services/ws.service", () => ({
+  getConnection: (id: string) => ({ deviceId: id }),
+  sendFrame,
 }));
+vi.mock("../../../src/services/agent", () => ({ answerToolRequest: vi.fn() }));
+vi.mock("../../../src/services/streams", () => ({
+  resetSubscribers: mockResetSubscribers,
+  dropConnection: vi.fn(),
+}));
+vi.mock("../../../src/services/agent/cloud/config", async () =>
+  (await import("../../cloud-config-mock")).cloudConfigMock(mockGetCloudConfig)
+);
 vi.mock("../../../src/services/cloud-environment.service", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getCloudEnvironmentInfo: mockGetCloudEnvironmentInfo,
@@ -88,6 +98,8 @@ import {
   validateSchedule,
 } from "../../../src/services/automations/service";
 import { summaryToRow, runSummaryToRow } from "../../../src/services/automations/platform";
+import { archiveWorkspace } from "../../../src/services/workspace-archive.service";
+import { removeRepo, repoRemoval } from "../../../src/services/workspace-lifecycle";
 import * as store from "../../../src/services/automations/store";
 import { resetCloudModelListsForTests } from "../../../src/services/agent/cloud/models";
 import { handleAutomationToolRequest } from "../../../src/services/automations/agent-rpc";
@@ -97,6 +109,7 @@ import { handleAutomationToolRequest } from "../../../src/services/automations/a
 // ============================================================================
 
 const ORIGIN = "https://github.com/acme/widgets";
+const noLiveTurn = () => undefined;
 const AUTH = { baseUrl: "https://api.test", apiKey: "agnt_sk_test" };
 const CLOUD_CONFIG = { ...AUTH, orgId: "org-1", deusCloudSessionToken: "workos-bearer" };
 const AUTOMATION_AUTH = {
@@ -259,9 +272,12 @@ describeWithDb("summaryToRow", () => {
   it("maps the platform summary: display name, cron trigger, repo link", () => {
     const row = summaryToRow(
       summaryFixture() as never,
-      new Map([["repo-acme-widgets-abc12345", "r1"]])
+      new Map([["repo-acme-widgets-abc12345", "r1"]]),
+      undefined,
+      "org-1"
     );
     expect(row.id).toBe("auto-1");
+    expect(row.organization_id).toBe("org-1");
     expect(row.name).toBe("Morning PR review");
     expect(row.cron).toBe(WEEKDAYS_9);
     expect(row.timezone).toBe("Europe/Prague");
@@ -271,16 +287,23 @@ describeWithDb("summaryToRow", () => {
   });
 
   it("falls back to the slug name and null repo off this machine", () => {
-    const row = summaryToRow(summaryFixture({ description: null }) as never, new Map());
+    const row = summaryToRow(
+      summaryFixture({ description: null }) as never,
+      new Map(),
+      undefined,
+      "org-1"
+    );
     expect(row.name).toBe("morning-pr-review");
     expect(row.repository_id).toBeNull();
   });
 
   it("preserves the deus-local columns from the previous row", () => {
-    const row = summaryToRow(summaryFixture() as never, new Map(), {
-      created_by: "agent",
-      workspace_id: "w-held",
-    });
+    const row = summaryToRow(
+      summaryFixture() as never,
+      new Map(),
+      { created_by: "agent", workspace_id: "w-held" },
+      "org-1"
+    );
     expect(row.created_by).toBe("agent");
     expect(row.workspace_id).toBe("w-held");
   });
@@ -309,6 +332,17 @@ describeWithDb("runSummaryToRow", () => {
 // ============================================================================
 
 describeWithDb("refreshAutomations", () => {
+  it("keeps the project link empty when a refresh finishes after project removal", async () => {
+    const reply = Promise.withResolvers<ReturnType<typeof localSummary>>();
+    sdk.getAutomation.mockReturnValue(reply.promise);
+    sdk.listAutomationRuns.mockReturnValue(gen([]));
+    const refreshing = refreshAutomations("auto-1");
+    removeRepo("r1", repoRemoval("r1", noLiveTurn).confirmation, noLiveTurn);
+    reply.resolve(localSummary());
+    await refreshing;
+    expect(store.getAutomationRaw("auto-1")).toMatchObject({ repository_id: null });
+  });
+
   it.each(["full", "single"])("discards an in-flight %s refresh after sign-out", async (kind) => {
     mockGetCloudConfig.mockReturnValue({ ...CLOUD_CONFIG, deusCloudSessionToken: `owner-${kind}` });
     let release!: (summary: ReturnType<typeof localSummary>) => void;
@@ -355,7 +389,9 @@ describeWithDb("refreshAutomations", () => {
   });
 
   it("mirrors the full list and drops rows the platform no longer has", async () => {
-    store.upsertAutomation(summaryToRow(localSummary({ id: "gone" }) as never, new Map()));
+    store.upsertAutomation(
+      summaryToRow(localSummary({ id: "gone" }) as never, new Map(), undefined, "org-1")
+    );
     sdk.listAutomations.mockReturnValue(gen([localSummary()]));
 
     await refreshAutomations();
@@ -364,6 +400,68 @@ describeWithDb("refreshAutomations", () => {
     expect(list.map((a) => a.id)).toEqual(["auto-1"]);
     expect(list[0].repo_name).toBe("widgets");
     expect(mockInvalidate).toHaveBeenCalledWith(["automations"]);
+  });
+
+  it("a refresh of one organization replaces that organization's rows and leaves the other's", async () => {
+    mockGetCloudConfig.mockReturnValue({
+      ...CLOUD_CONFIG,
+      orgKeys: { "org-1": "key-a", "org-b": "key-b" },
+    });
+    store.upsertAutomation(
+      summaryToRow(localSummary({ id: "a-kept" }) as never, new Map(), undefined, "org-1")
+    );
+    store.upsertAutomation(
+      summaryToRow(localSummary({ id: "b-gone" }) as never, new Map(), undefined, "org-b")
+    );
+    sdk.listAutomations.mockReturnValue(gen([localSummary({ id: "b-new" })]));
+
+    await refreshAutomations(undefined, "org-b");
+
+    // B's list, asked with the session in B's path, replaced only B's rows.
+    expect(sdk.listAutomations).toHaveBeenCalledWith({
+      baseUrl: "https://api.test/dashboard/orgs/org-b",
+      apiKey: "workos-bearer",
+    });
+    const rows = db
+      .prepare("SELECT id, organization_id FROM automations ORDER BY id")
+      .all() as Array<{ id: string; organization_id: string | null }>;
+    expect(rows).toEqual([
+      { id: "a-kept", organization_id: "org-1" },
+      { id: "b-new", organization_id: "org-b" },
+    ]);
+  });
+
+  it("creates in the organization it is given, and later calls follow the row", async () => {
+    mockGetCloudConfig.mockReturnValue({
+      ...CLOUD_CONFIG,
+      orgKeys: { "org-1": "key-a", "org-b": "key-b" },
+    });
+    sdk.createAutomation.mockResolvedValue({ id: "auto-b" });
+    sdk.getAutomation.mockResolvedValue(localSummary({ id: "auto-b" }));
+    await createAutomation(
+      {
+        repository_id: "r1",
+        name: "B's schedule",
+        prompt: "Review",
+        cron: WEEKDAYS_9,
+        organization_id: "org-b",
+        ...RUN,
+      },
+      "user"
+    );
+    expect(sdk.createAutomation).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: "https://api.test/dashboard/orgs/org-b" })
+    );
+    expect(mockGetCloudEnvironmentInfo).toHaveBeenCalledWith(expect.any(String), "org-b");
+    expect(store.getAutomationRaw("auto-b")?.organization_id).toBe("org-b");
+
+    sdk.pauseAutomation.mockResolvedValue(undefined);
+    sdk.listAutomationRuns.mockReturnValue(gen([]));
+    await toggleAutomation("auto-b", "paused");
+    expect(sdk.pauseAutomation).toHaveBeenCalledWith("auto-b", {
+      baseUrl: "https://api.test/dashboard/orgs/org-b",
+      apiKey: "workos-bearer",
+    });
   });
 
   it("single-automation refresh pulls the run ledger too", async () => {
@@ -382,6 +480,80 @@ describeWithDb("refreshAutomations", () => {
     mockGetCloudConfig.mockReturnValue(null);
     await refreshAutomations();
     expect(sdk.listAutomations).not.toHaveBeenCalled();
+  });
+
+  it("mirrors every organization it holds a key for at start-up; one failing stops none", async () => {
+    // A fresh account: the full refresh is throttled per account and organization.
+    mockGetCloudConfig.mockReturnValue({
+      ...CLOUD_CONFIG,
+      deusCloudSessionToken: "owner-every-org",
+      orgKeys: { "org-1": "key-a", "org-b": "key-b" },
+    });
+    await refreshAutomations("missing").catch(() => {});
+    store.upsertAutomation(
+      summaryToRow(localSummary({ id: "a-kept" }) as never, new Map(), undefined, "org-1")
+    );
+    store.upsertAutomation(
+      summaryToRow(localSummary({ id: "b-gone" }) as never, new Map(), undefined, "org-b")
+    );
+    sdk.listAutomations.mockImplementation(({ baseUrl }: { baseUrl: string }) => {
+      if (baseUrl.endsWith("/org-1")) throw new Error("platform unreachable");
+      return gen([localSummary({ id: "b-new" })]);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    initAutomations();
+    await vi.waitFor(() => expect(store.getAutomationRaw("b-new")).toBeTruthy());
+
+    expect(sdk.listAutomations.mock.calls.map(([auth]) => auth.baseUrl).sort()).toEqual([
+      "https://api.test/dashboard/orgs/org-1",
+      "https://api.test/dashboard/orgs/org-b",
+    ]);
+    // The failed organization keeps its rows; the other's list replaced only its own.
+    const rows = db
+      .prepare("SELECT id, organization_id FROM automations ORDER BY id")
+      .all() as Array<{ id: string; organization_id: string | null }>;
+    expect(rows).toEqual([
+      { id: "a-kept", organization_id: "org-1" },
+      { id: "b-new", organization_id: "org-b" },
+    ]);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("org-1"),
+      expect.objectContaining({ message: "platform unreachable" })
+    );
+    warn.mockRestore();
+  });
+
+  it("the agent tool's list reads every organization it holds a key for before answering", async () => {
+    mockGetCloudConfig.mockReturnValue({
+      ...CLOUD_CONFIG,
+      deusCloudSessionToken: "owner-agent-list",
+      orgKeys: { "org-1": "key-a", "org-b": "key-b" },
+    });
+    sdk.listAutomations.mockImplementation(({ baseUrl }: { baseUrl: string }) =>
+      gen([localSummary({ id: baseUrl.endsWith("/org-b") ? "b-1" : "a-1" })])
+    );
+
+    const answer = (await handleAutomationToolRequest({ sessionId: "s1", mode: "list" })) as {
+      automations: Array<{ id: string; organization_id: string | null }>;
+    };
+
+    expect(answer.automations.map((a) => [a.id, a.organization_id]).sort()).toEqual([
+      ["a-1", "org-1"],
+      ["b-1", "org-b"],
+    ]);
+  });
+
+  it("mirrors the default organization at start-up with only a developer key", async () => {
+    mockGetCloudConfig.mockReturnValue({ ...CLOUD_CONFIG, deusCloudSessionToken: "owner-dev" });
+    sdk.listAutomations.mockReturnValue(gen([localSummary()]));
+    initAutomations();
+    await vi.waitFor(() => expect(store.getAutomationRaw("auto-1")).toBeTruthy());
+    expect(sdk.listAutomations).toHaveBeenCalledOnce();
+    expect(sdk.listAutomations).toHaveBeenCalledWith({
+      baseUrl: "https://api.test/dashboard/orgs/org-1",
+      apiKey: "owner-dev",
+    });
   });
 });
 
@@ -585,7 +757,9 @@ describeWithDb("createAutomation", () => {
 
 describeWithDb("automation model choice", () => {
   beforeEach(() => {
-    store.upsertAutomation(summaryToRow(localSummary() as never, new Map([[envName, "r1"]])));
+    store.upsertAutomation(
+      summaryToRow(localSummary() as never, new Map([[envName, "r1"]]), undefined, "org-1")
+    );
     sdk.getAutomation.mockResolvedValue(localSummary());
     sdk.listAutomationRuns.mockReturnValue(gen([]));
   });
@@ -759,7 +933,9 @@ describeWithDb("automation model choice", () => {
 
 describeWithDb("automation mutation identity", () => {
   it("does not create an environment for a retarget after an account switch during environment lookup", async () => {
-    store.upsertAutomation(summaryToRow(localSummary() as never, new Map([[envName, "r1"]])));
+    store.upsertAutomation(
+      summaryToRow(localSummary() as never, new Map([[envName, "r1"]]), undefined, "org-1")
+    );
     db.prepare(
       "INSERT INTO repositories (id, name, root_path, git_origin_url) VALUES ('r2', 'private', '/tmp/private', ?)"
     ).run("https://github.com/acme/private");
@@ -784,7 +960,7 @@ describeWithDb("automation mutation identity", () => {
   it.each(["update", "pause", "delete", "run now"])(
     "drops a late %s result after sign-out",
     async (operation) => {
-      store.upsertAutomation(summaryToRow(localSummary() as never, new Map()));
+      store.upsertAutomation(summaryToRow(localSummary() as never, new Map(), undefined, "org-1"));
       sdk.getAutomation.mockResolvedValue(localSummary());
       const signOut = async () => {
         mockGetCloudConfig.mockReturnValue(null);
@@ -812,7 +988,7 @@ describeWithDb("automation mutation identity", () => {
 
 describeWithDb("toggleAutomation", () => {
   it("routes pause/resume to the platform and re-mirrors", async () => {
-    store.upsertAutomation(summaryToRow(localSummary() as never, new Map()));
+    store.upsertAutomation(summaryToRow(localSummary() as never, new Map(), undefined, "org-1"));
     sdk.pauseAutomation.mockResolvedValue(undefined);
     sdk.getAutomation.mockResolvedValue(
       localSummary({ status: "paused", pausedReason: "manual", nextRunAt: null })
@@ -832,7 +1008,7 @@ describeWithDb("toggleAutomation", () => {
 
 describeWithDb("deleteAutomation", () => {
   it("deletes on the platform and cascades the cache", async () => {
-    store.upsertAutomation(summaryToRow(localSummary() as never, new Map()));
+    store.upsertAutomation(summaryToRow(localSummary() as never, new Map(), undefined, "org-1"));
     store.upsertRuns([runSummaryToRow(runFixture() as never)]);
     sdk.deleteAutomation.mockResolvedValue(undefined);
 
@@ -843,9 +1019,46 @@ describeWithDb("deleteAutomation", () => {
   });
 });
 
+describeWithDb("a write in one organization", () => {
+  it("does not make another organization's full refresh drop its list", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      mockGetCloudConfig.mockReturnValue({
+        ...CLOUD_CONFIG,
+        deusCloudSessionToken: "owner-two-orgs",
+        orgKeys: { "org-1": "key-a", "org-b": "key-b" },
+      });
+      await refreshAutomations("missing").catch(() => {});
+      store.upsertAutomation(
+        summaryToRow(localSummary({ id: "b-1" }) as never, new Map(), undefined, "org-b")
+      );
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      sdk.listAutomations.mockReturnValue(
+        (async function* () {
+          await held;
+          yield localSummary({ id: "a-new" });
+        })()
+      );
+      const refreshing = refreshAutomations(undefined, "org-1");
+
+      // Org B's automation is deleted while org 1's list is being read.
+      vi.setSystemTime(Date.now() + 1_000);
+      sdk.deleteAutomation.mockResolvedValue(undefined);
+      await deleteAutomation("b-1");
+      release();
+      await refreshing;
+
+      expect(store.getAutomationRaw("a-new")?.organization_id).toBe("org-1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describeWithDb("runAutomationNow", () => {
   it("triggers a platform fire and seeds the ledger row", async () => {
-    store.upsertAutomation(summaryToRow(localSummary() as never, new Map()));
+    store.upsertAutomation(summaryToRow(localSummary() as never, new Map(), undefined, "org-1"));
     sdk.triggerAutomation.mockResolvedValue({
       runId: "run-9",
       automationId: "auto-1",
@@ -869,7 +1082,9 @@ describeWithDb("runAutomationNow", () => {
 
 describeWithDb("openAutomationRun", () => {
   beforeEach(() => {
-    store.upsertAutomation(summaryToRow(localSummary() as never, new Map([[envName, "r1"]])));
+    store.upsertAutomation(
+      summaryToRow(localSummary() as never, new Map([[envName, "r1"]]), undefined, "org-1")
+    );
     store.upsertRuns([runSummaryToRow(runFixture() as never)]);
     sdk.getSession.mockResolvedValue({
       workspaceId: "agnt-ws-1",
@@ -880,8 +1095,13 @@ describeWithDb("openAutomationRun", () => {
     });
   });
 
-  it("adopts the sandbox into deus rows and is idempotent", async () => {
-    const first = await openAutomationRun("run-1");
+  it("adopts one workspace and one chat when two first opens both read the platform", async () => {
+    const detail = Promise.withResolvers<{ workspaceId: string; messages: [] }>();
+    sdk.getSession.mockReturnValue(detail.promise);
+    const opens = [openAutomationRun("run-1"), openAutomationRun("run-1")];
+    expect(sdk.getSession).toHaveBeenCalledTimes(2);
+    detail.resolve({ workspaceId: "agnt-ws-1", messages: [] });
+    const [first, second] = await Promise.all(opens);
     expect(sdk.getSession).toHaveBeenCalledWith("run-1", AUTH);
     const workspace = db
       .prepare("SELECT * FROM workspaces WHERE id = ?")
@@ -894,9 +1114,195 @@ describeWithDb("openAutomationRun", () => {
       .get(first.sessionId) as Record<string, unknown>;
     expect(session.provider_session_id).toBe("run-1");
 
-    const second = await openAutomationRun("run-1");
     expect(second).toEqual(first);
     expect(db.prepare("SELECT COUNT(*) AS n FROM workspaces").get()).toEqual({ n: 1 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM sessions").get()).toEqual({ n: 1 });
+  });
+
+  it("refuses adoption when the session detail arrives after project removal", async () => {
+    const detail = Promise.withResolvers<{ workspaceId: string; messages: [] }>();
+    sdk.getSession.mockReturnValue(detail.promise);
+    const opening = openAutomationRun("run-1");
+    expect(sdk.getSession).toHaveBeenCalledOnce();
+    removeRepo("r1", repoRemoval("r1", noLiveTurn).confirmation, noLiveTurn);
+    detail.resolve({ workspaceId: "agnt-ws-1", messages: [] });
+    await expect(opening).rejects.toThrow("This automation's repository isn't on this Mac.");
+    expect(db.prepare("SELECT id FROM workspaces").all()).toEqual([]);
+    expect(db.prepare("SELECT id FROM sessions").all()).toEqual([]);
+    expect(store.getRun("run-1")).toMatchObject({ workspace_id: null, session_id: null });
+  });
+
+  it("keeps the project of an archived automation run's cloud workspace", async () => {
+    const { confirmation } = repoRemoval("r1", noLiveTurn);
+    const { workspaceId } = await openAutomationRun("run-1");
+    await archiveWorkspace(workspaceId);
+    expect(() => removeRepo("r1", confirmation, noLiveTurn)).toThrow(
+      "This project has cloud workspaces, so it can't be removed yet."
+    );
+    expect(store.getRun("run-1")?.workspace_id).toBe(workspaceId);
+  });
+
+  it.each(["ready", "archived"])(
+    "reuses the newest %s workspace on the computer for a new chat",
+    async (state) => {
+      const insert = db.prepare(
+        `INSERT INTO workspaces (id, repository_id, slug, provider_workspace_id, state, updated_at, organization_id)
+       VALUES (?, 'r1', ?, 'agnt-ws-1', ?, ?, ?)`
+      );
+      const organization = state === "archived" ? "original" : null;
+      insert.run("oldest", "oldest", state, "2026-01-01", null);
+      insert.run("newest", "newest", state, "2026-01-02", organization);
+      if (state === "ready") insert.run("archived", "archived", "archived", "2026-01-03", null);
+      const { workspaceId, sessionId } = await openAutomationRun("run-1");
+      expect(workspaceId).toBe("newest");
+      expect(db.prepare("SELECT * FROM workspaces WHERE id = ?").get(workspaceId)).toMatchObject({
+        state: "ready",
+        current_session_id: sessionId,
+        organization_id: organization ?? "org-1",
+      });
+    }
+  );
+
+  it("tells whoever has the chat open to read it again once its transcript is filled in", async () => {
+    sdk.getSession.mockResolvedValue({
+      workspaceId: "agnt-ws-1",
+      session: {},
+      status: "idle",
+      messages: [{ id: "ran-in-the-cloud", role: "assistant", parts: [] }],
+      createdAt: null,
+    });
+    mockResetSubscribers.mockClear();
+
+    const adopted = await openAutomationRun("run-1");
+
+    expect(db.prepare("SELECT id FROM messages").all()).toEqual([{ id: "ran-in-the-cloud" }]);
+    // No event of the chat announced these rows: its stream says to read the page again.
+    expect(mockResetSubscribers).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: "sessionEvents" }),
+      { sessionId: adopted.sessionId }
+    );
+  });
+
+  it("revives an archived owner on adoption and on reopen, with each path's live reads", async () => {
+    const first = await openAutomationRun("run-1");
+    const archive = db.prepare(
+      "UPDATE workspaces SET state = 'archived', current_session_id = NULL WHERE id = ?"
+    );
+    const workspace = db.prepare("SELECT state, current_session_id FROM workspaces WHERE id = ?");
+    const ready = { state: "ready", current_session_id: first.sessionId };
+    expect(workspace.get(first.workspaceId)).toEqual(ready);
+
+    archive.run(first.workspaceId);
+    mockInvalidate.mockClear();
+    expect(await openAutomationRun("run-1")).toEqual(first);
+    expect(workspace.get(first.workspaceId)).toEqual(ready);
+    expect(mockInvalidate).toHaveBeenCalledExactlyOnceWith(["workspaces"]);
+
+    // An unadopted ledger entry may point to the same platform session.
+    db.prepare(
+      "UPDATE automation_runs SET session_id = NULL, workspace_id = NULL WHERE id = 'run-1'"
+    ).run();
+    archive.run(first.workspaceId);
+    db.exec(
+      "INSERT INTO workspaces (id, repository_id, slug, provider_workspace_id) VALUES ('other', 'r1', 'other', 'agnt-ws-1')"
+    );
+    mockInvalidate.mockClear();
+    expect(await openAutomationRun("run-1")).toEqual(first);
+    expect(workspace.get(first.workspaceId)).toEqual(ready);
+    expect(mockInvalidate).toHaveBeenCalledTimes(2);
+    expect(mockInvalidate).toHaveBeenCalledWith(["workspaces"]);
+    expect(mockInvalidate).toHaveBeenCalledWith(
+      ["workspaces", "sessions", "session", "automations", "automationRuns"],
+      { sessionIds: [first.sessionId] }
+    );
+  });
+
+  it.each([false, true])(
+    "backfills an adopted=%s run during archive and opens it after the pause",
+    async (linked) => {
+      const first = await openAutomationRun("run-1");
+      if (!linked) db.exec("UPDATE automation_runs SET session_id = NULL, workspace_id = NULL");
+      const gate = Promise.withResolvers<void>();
+      sdk.pauseWorkspace.mockReturnValueOnce(gate.promise);
+      const closing = archiveWorkspace(first.workspaceId);
+      await vi.waitFor(() => expect(sdk.pauseWorkspace).toHaveBeenCalledOnce());
+      sdk.getSession.mockResolvedValueOnce({
+        workspaceId: "agnt-ws-1",
+        messages: [{ id: "while-pausing", role: "assistant", parts: [] }],
+      });
+      let finished = false;
+      const opening = openAutomationRun("run-1").then(() => {
+        finished = true;
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const premature = finished;
+      const transcript = db
+        .prepare("SELECT id FROM messages WHERE session_id = ?")
+        .all(first.sessionId);
+      gate.resolve();
+      await Promise.all([closing, opening]);
+      expect(transcript).toEqual([{ id: "while-pausing" }]);
+      expect(premature).toBe(false);
+      expect(db.prepare("SELECT state FROM workspaces").pluck().get()).toBe("ready");
+    }
+  );
+
+  it("resurfaces the selected run when Archive completes during its transcript read", async () => {
+    const first = await openAutomationRun("run-1");
+    store.upsertRuns([runSummaryToRow(runFixture({ id: "run-2", sessionId: "run-2" }))]);
+    const second = await openAutomationRun("run-2");
+    const transcript = Promise.withResolvers<{ workspaceId: string; messages: [] }>();
+    sdk.getSession.mockClear().mockReturnValueOnce(transcript.promise);
+    const opening = openAutomationRun("run-1");
+    const workspace = db.prepare("SELECT state, current_session_id FROM workspaces WHERE id = ?");
+    try {
+      expect(sdk.getSession).toHaveBeenCalledExactlyOnceWith("run-1", AUTH);
+      await archiveWorkspace(first.workspaceId);
+      expect(workspace.get(first.workspaceId)).toEqual({
+        state: "archived",
+        current_session_id: second.sessionId,
+      });
+    } finally {
+      transcript.resolve({ workspaceId: "agnt-ws-1", messages: [] });
+      await opening;
+    }
+    expect(workspace.get(first.workspaceId)).toEqual({
+      state: "ready",
+      current_session_id: first.sessionId,
+    });
+  });
+
+  it("sends a new selection to both subscribed devices and stays quiet on a second open", async () => {
+    const first = await openAutomationRun("run-1");
+    store.upsertRuns([runSummaryToRow(runFixture({ id: "run-2", sessionId: "run-2" }))]);
+    await openAutomationRun("run-2");
+    const engine = await vi.importActual<typeof import("../../../src/services/query-engine")>(
+      "../../../src/services/query-engine"
+    );
+    const { Registry } = await import("../../../src/api/registry");
+    const { default: operations } = await import("../../../src/api/workspaces");
+    engine.serveOperations(new Registry(operations));
+    const frames = new Map(["window", "phone"].map((id) => [id, vi.fn()]));
+    sendFrame.mockImplementation((id, frame) => frames.get(id)?.(frame));
+    for (const [id, send] of frames) {
+      engine.handleFrame(id, { type: "q:subscribe", resource: "workspaces", id: "sidebar" });
+      expect(send).toHaveBeenCalledOnce();
+      send.mockClear();
+    }
+    try {
+      await mockInvalidate.withImplementation(engine.invalidate, async () => {
+        await openAutomationRun("run-1");
+        await openAutomationRun("run-1");
+      });
+      for (const send of frames.values()) {
+        expect(send).toHaveBeenCalledOnce();
+        expect(send.mock.calls[0][0].data[0].workspaces).toContainEqual(
+          expect.objectContaining({ id: first.workspaceId, current_session_id: first.sessionId })
+        );
+      }
+    } finally {
+      for (const id of frames.keys()) engine.removeSubs(id);
+    }
   });
 
   it("does not adopt a late session after the account changes", async () => {
@@ -905,6 +1311,7 @@ describeWithDb("openAutomationRun", () => {
         ...CLOUD_CONFIG,
         apiKey: "agnt_sk_other",
         orgId: "org-2",
+        deusCloudSessionToken: "other-account-bearer",
       });
       sdk.listAutomations.mockReturnValue(gen([]));
       await refreshAutomations();
@@ -928,15 +1335,18 @@ describeWithDb("openAutomationRun", () => {
       automationName: "Morning PR review",
       providerSessionId: "run-1",
       providerWorkspaceId: "agnt-ws-1",
+      organizationId: "org-1",
       newWorkspaceSlug: () => "adopted-run",
     });
     db.prepare("UPDATE workspaces SET state = 'archived' WHERE id = ?").run(adopted.workspaceId);
     mockInvalidate.mockClear();
+    mockResetSubscribers.mockClear();
     sdk.getSession.mockImplementationOnce(async () => {
       mockGetCloudConfig.mockReturnValue({
         ...CLOUD_CONFIG,
         apiKey: "agnt_sk_other",
         orgId: "org-2",
+        deusCloudSessionToken: "other-account-bearer",
       });
       sdk.listAutomations.mockReturnValue(gen([]));
       await refreshAutomations();
@@ -953,7 +1363,8 @@ describeWithDb("openAutomationRun", () => {
     ).toEqual({
       state: "archived",
     });
-    expect(mockInvalidate.mock.calls.flatMap(([resources]) => resources)).not.toContain("messages");
+    // Nothing of the other account's transcript was written, so nobody is told to read it.
+    expect(mockResetSubscribers).not.toHaveBeenCalled();
   });
 
   it("refuses when the run has no session or the repo isn't local", async () => {

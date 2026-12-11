@@ -1,47 +1,39 @@
-/**
- * useSessionActions — send/stop/compact/createPR for a session.
- *
- * Reads composer state (draft, model, thinking level, plan mode) from
- * `sessionComposerStore` at call time via getState(), so the hook's
- * callbacks don't go stale when the user changes model mid-edit.
- *
- * Message flow (agent-server-owns-send):
- *   1. user clicks send → useSendMessage routes through socket → agent-server
- *   2. agent-server atomically saves user message + sets status=working +
- *      dispatches agent
- *   3. agent-server streams response → saves to DB → notifies backend
- *   4. backend pushes q:snapshot/q:delta to WS subscribers → React Query
- *      cache → UI updates
- */
+import { OpError } from "@/platform/ws/runtime-client";
+/** Send and steer use the model and settings shown in this chat's composer. */
 
+import type { ModelDescriptor } from "@shared/models";
+import { gatewayEffort } from "@shared/gateways";
+import type { WorkspaceKind } from "@shared/enums";
+import { canPlan } from "@shared/harnesses";
 import { useCallback } from "react";
 import { toast } from "sonner";
 import { newTurnId, useSendMessage, useStopSession } from "../api/session.queries";
 import { connect, isConnected } from "@/platform/ws";
 import { track } from "@/platform/analytics";
-import { getAgentHarnessForModel, getModelId } from "@/shared/agents";
+import { turnSelection } from "@/shared/agents";
 import { COMPACT_CONVERSATION, createPRPrompt } from "../lib/sessionPrompts";
-import { useSessionComposerStore } from "../store/sessionComposerStore";
+import { composerStore } from "../store/sessionComposerStore";
 
 interface UseSessionActionsProps {
   sessionId: string;
+  steerTurnId?: string;
+  model?: string;
+  gatewayThinking?: ModelDescriptor["thinking"];
   workspaceId?: string;
+  workspaceKind?: WorkspaceKind | null;
   /** Branch PR prompts target (defaults to "main"). */
   targetBranch?: string;
   /** Fires after a successful send. */
   onMessageSent?: () => void;
+  onOpenNewTab?: () => void;
 }
 
 interface UseSessionActionsReturn {
   /**
    * @param customContent Override the staged content (defaults to composer store's draft).
-   * @param modelOverride Full model id ("harness:modelId") — for THIS send only.
-   *   Used by the home-screen welcome flow where we dispatch the first
-   *   message before the user has a chance to interact with a composer.
+   * Resolves true only when the send actually reached the backend.
    */
-  /** Resolves true only when the send actually reached the backend — the
-   *  welcome flow keeps its queued prompt on false and retries later. */
-  sendMessage: (customContent?: string, modelOverride?: string) => Promise<boolean>;
+  sendMessage: (customContent?: string, mode?: "steer") => Promise<boolean>;
   stopSession: () => Promise<void>;
   compactConversation: () => Promise<boolean>;
   createPR: () => Promise<boolean>;
@@ -50,50 +42,55 @@ interface UseSessionActionsReturn {
 
 export function useSessionActions({
   sessionId,
+  steerTurnId,
+  model,
+  gatewayThinking,
   workspaceId,
+  workspaceKind,
   targetBranch = "main",
   onMessageSent,
+  onOpenNewTab,
 }: UseSessionActionsProps): UseSessionActionsReturn {
   const sendMessageMutation = useSendMessage();
   const stopSessionMutation = useStopSession();
 
   const sendMessage = useCallback(
-    async (customContent?: string, modelOverride?: string) => {
+    async (customContent?: string, mode?: "steer") => {
       if (sendMessageMutation.isPending) return false;
 
-      const composer = useSessionComposerStore.getState().composers[sessionId];
-      if (!composer) return false;
+      const composer = composerStore().getState().composers[sessionId];
+      if (!composer || !model) return false;
 
       const content = customContent || composer.draft.trim();
       if (!content) return false;
 
+      const selection = turnSelection(model);
+      const { agentHarness } = selection;
       try {
-        // modelOverride wins for this send only; otherwise use the composer's
-        // currently-selected model. Splitting the full "harness:modelId" form
-        // into runtime id + harness happens here so callers never think about
-        // it. Kept INSIDE the try/catch because `getModelId` throws for
-        // unknown catalog entries — a stale stored model or bad override
-        // should surface a toast, not an unhandled promise rejection.
-        const effectiveFull = modelOverride ?? composer.model;
-        const effectiveModel = getModelId(effectiveFull);
-        const effectiveHarness = getAgentHarnessForModel(effectiveFull);
-
         await sendMessageMutation.mutateAsync({
+          ...(mode === "steer" ? { mode, turnId: steerTurnId } : { turnId: newTurnId() }),
           sessionId,
           content,
-          model: effectiveModel,
-          agentHarness: effectiveHarness,
-          // The send's correlation key: it seeds the optimistic bubble AND
-          // becomes the engine's turnId, so the user echo comes back matchable.
-          turnId: newTurnId(),
-          permissionMode: composer.planModeEnabled ? "plan" : undefined,
-          thinkingLevel: composer.thinkingLevel,
+          ...selection,
+          permissionMode:
+            composer.planModeEnabled && canPlan(agentHarness, workspaceKind) ? "plan" : undefined,
+          thinkingLevel: selection.gatewayRevision
+            ? gatewayEffort(gatewayThinking, composer.thinkingLevel)
+            : composer.thinkingLevel,
         });
       } catch (error) {
+        if (
+          error instanceof OpError &&
+          (error.details as { kind?: string } | undefined)?.kind === "connection_changed"
+        ) {
+          toast.error(error.message, {
+            action: onOpenNewTab && { label: "Open in new chat", onClick: () => onOpenNewTab() },
+          });
+          return false;
+        }
         console.error("Failed to send message:", error);
         toast.error(error instanceof Error ? error.message : "Failed to send message");
-        // The toast is feedback, not delivery — callers that queued this
-        // prompt (welcome flow) must see the failure to keep their entry.
+        // The toast is feedback, not delivery: the caller learns it failed.
         return false;
       }
 
@@ -104,7 +101,16 @@ export function useSessionActions({
       }
       return true;
     },
-    [sessionId, sendMessageMutation, onMessageSent]
+    [
+      sessionId,
+      steerTurnId,
+      model,
+      gatewayThinking,
+      workspaceKind,
+      sendMessageMutation,
+      onMessageSent,
+      onOpenNewTab,
+    ]
   );
 
   const stopSession = useCallback(async () => {

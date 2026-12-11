@@ -20,7 +20,7 @@
  */
 
 const isElectron = typeof window !== "undefined" && "electronAPI" in window;
-const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
+export const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
 
 export const capabilities = {
   /** Import cookies from local Chromium profiles into the in-app browser.
@@ -72,6 +72,12 @@ export const capabilities = {
   /** Direct Electron IPC invoke() for native commands (enter_onboarding_mode,
    *  native:homeDir, etc.) */
   ipcInvoke: isElectron,
+
+  /** The app is one window, and quitting it stops everything it started: the
+   *  desktop app. What a window holds for itself can then be kept on the
+   *  device and found again when the app reopens. A browser has tabs, which
+   *  share what is kept on the device, so there each tab keeps its own. */
+  singleWindow: isElectron,
 
   /** Whether we're running inside the Electron desktop app (as opposed to a browser).
    *  Prefer this for high-level desktop vs web branching over implementation-detail

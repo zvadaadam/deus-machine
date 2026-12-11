@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="deus-embed-aspect" content="4:3" />
+    <title>Architecture Options Comparison</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 28px 32px;
+        font-size: 13.5px;
+      }
+      .wrap {
+        max-width: 980px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 22px;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+      }
+      .sub {
+        margin: 4px 0 0;
+        font-size: 13px;
+        color: var(--muted-foreground);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 14px;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .card.rec {
+        border-color: var(--primary);
+        background: color-mix(in oklab, var(--primary) 7%, var(--card));
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .title {
+        font-size: 15px;
+        font-weight: 650;
+      }
+      .badge {
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+        background: color-mix(in oklab, var(--primary) 16%, transparent);
+        color: var(--primary);
+      }
+      .card p {
+        margin: 0;
+        font-size: 13px;
+        color: var(--muted-foreground);
+      }
+      ul {
+        margin: 0;
+        padding-left: 16px;
+        display: grid;
+        gap: 5px;
+        font-size: 13px;
+      }
+      table {
+        width: 100%;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        overflow: hidden;
+        font-size: 13px;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 11px 14px;
+        border-bottom: 1px solid var(--border);
+      }
+      th {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted-foreground);
+      }
+      tr:last-child td {
+        border-bottom: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <h1>Design Options Comparison</h1>
+        <p class="sub">Side-by-side trade-offs to align before implementation</p>
+      </header>
+      <section class="grid">
+        <article class="card rec">
+          <div class="head">
+            <span class="title">Option A · Process-Isolated Protocol</span
+            ><span class="badge">Recommended</span>
+          </div>
+          <p>Custom scheme with stub redirect guarantees an isolated OS renderer process.</p>
+          <ul>
+            <li>Zero main-window freeze risk under heavy JS</li>
+            <li>Same static HTML downloads as one standalone file</li>
+          </ul>
+        </article>
+        <article class="card">
+          <div class="head"><span class="title">Option B · Same-Process srcDoc</span></div>
+          <p>Simpler wiring, but shares the main UI thread with untrusted page code.</p>
+          <ul>
+            <li>Heavy diagrams or loops jank the host window</li>
+            <li>Needs double-frame wrappers to block navigation</li>
+          </ul>
+        </article>
+      </section>
+      <table>
+        <thead>
+          <tr>
+            <th>Criterion</th>
+            <th>Option A</th>
+            <th>Option B</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Isolation</td>
+            <td>Dedicated Chromium process</td>
+            <td>Shared renderer process</td>
+          </tr>
+          <tr>
+            <td>Standalone download</td>
+            <td>Identical static HTML bundle</td>
+            <td>Requires separate serializer</td>
+          </tr>
+          <tr>
+            <td>Mobile / Web fallback</td>
+            <td>Clean fallback when non-Electron</td>
+            <td>Native</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </body>
+</html>

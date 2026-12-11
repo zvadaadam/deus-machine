@@ -1,58 +1,19 @@
 import type { Workspace, RepoGroup, FileChange } from "@/shared/types";
+import type { FileChangeStatus } from "@shared/types/workspace";
 
-export type ChangeStatus = "added" | "modified" | "deleted";
-
-export function getChangeStatus(change: FileChange): ChangeStatus {
-  if (change.additions > 0 && change.deletions === 0) return "added";
-  if (change.deletions > 0 && change.additions === 0) return "deleted";
-  return "modified";
-}
-
-export const STATUS_BG: Record<ChangeStatus, string> = {
+export const STATUS_BG: Record<FileChangeStatus, string> = {
   added: "bg-success",
   modified: "bg-warning",
   deleted: "bg-destructive",
+  renamed: "bg-warning",
 };
 
-export function fileChangePath(fc: FileChange): string {
-  return fc.file || fc.file_path || "";
+export function renameOriginLabel(previousPath: string): string {
+  return `renamed from ${previousPath}`;
 }
 
-/**
- * Create an optimistic (placeholder) Workspace object for instant UI feedback
- * while the backend creates the real workspace asynchronously.
- *
- * Used in:
- * - useRepoActions.createAndSelectWorkspace() (quick "+" button flow)
- * - useRepoActions.handleOpenProject() (native folder dialog flow)
- * - useRepoActions.handleCloneRepository() (git clone flow)
- * - useCreateWorkspace() onMutate (React Query optimistic update)
- */
-export function createOptimisticWorkspace(repoId: string, repoName: string): Workspace {
-  return {
-    id: `optimistic-${Date.now()}`,
-    repository_id: repoId,
-    slug: "",
-    title: null,
-    git_branch: null,
-    git_target_branch: null,
-    kind: "worktree",
-    provider_workspace_id: null,
-    state: "initializing",
-    status: "in-progress",
-    current_session_id: null,
-    session_status: null,
-    session_error_category: null,
-    session_error_message: null,
-    latest_message_sent_at: null,
-    init_stage: null,
-    setup_status: "none",
-    error_message: null,
-    updated_at: new Date().toISOString(),
-    repo_name: repoName,
-    root_path: "",
-    workspace_path: "",
-  };
+export function fileChangeLabel({ file, status, previous_path }: FileChange): string {
+  return `${file} (${previous_path ? renameOriginLabel(previous_path) : status})`;
 }
 
 /**
@@ -93,5 +54,11 @@ export function mergeWorkspaceDelta(
     }
   }
 
-  return result;
+  // Match the snapshot query's updated_at DESC order after an upsert changes it.
+  return result.map((group) => ({
+    ...group,
+    workspaces: group.workspaces.sort((a, b) =>
+      a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0
+    ),
+  }));
 }

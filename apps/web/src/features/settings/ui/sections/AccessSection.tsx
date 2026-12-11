@@ -1,91 +1,93 @@
 import { useState, useRef, useEffect, useCallback } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { formatTimeAgo } from "@/shared/lib/formatters";
 import { QRCodeSVG } from "qrcode.react";
+import { capabilities, native } from "@/platform";
+import { queryKeys } from "@/shared/api/queryKeys";
+import { useDeusCloudSession } from "@/shared/hooks/useDeusCloudSession";
+import { isRelayMode } from "@/shared/config/backend.config";
+import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
+import { pairingLink } from "@/features/auth/lib/pairing-link";
+import { deviceDisplayName } from "@/shared/lib/device-name";
+import { machineFingerprint } from "@/platform/ws/relay-access";
 import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { Separator } from "@/components/ui/separator";
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
   DialogDescription,
+  DialogFooter,
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { Copy, Trash2, Smartphone, Monitor, Plus, Check, Link2 } from "lucide-react";
+import { Copy, Smartphone, Monitor, Plus, Check, Link2, LogIn } from "lucide-react";
 import {
   usePairedDevices,
   useGeneratePairCode,
   useRevokeDevice,
   useRelayStatus,
 } from "../../api/auth.queries";
-import type { PairedDevice } from "../../api/auth.service";
+import type { PairedDevice } from "@shared/types/devices";
 import type { SettingsSectionProps } from "./types";
+import { AssistantsSection } from "./AssistantsSection";
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-function getDeviceIcon(ua: string | null) {
-  if (!ua) return Monitor;
-  const lower = ua.toLowerCase();
-  if (lower.includes("mobile") || lower.includes("iphone") || lower.includes("android")) {
-    return Smartphone;
-  }
-  return Monitor;
+function getDeviceIcon(device: { name: string; user_agent: string | null }) {
+  const text = `${device.user_agent ?? ""} ${device.name}`.toLowerCase();
+  return /mobile|iphone|android phone|\bphone\b/.test(text) ? Smartphone : Monitor;
 }
 
-/** Build the full pairing URL for QR code. */
-function buildPairUrl(accessUrl: string, code: string): string {
-  // accessUrl is like https://deusmachine.ai/connect/{serverId}
-  // Append ?pair=SOFT+TIGER (URL-encode the space as +)
-  const encodedCode = code.replace(/ /g, "+");
-  return `${accessUrl}?pair=${encodedCode}`;
+/**
+ * The web app's origin for this relay: wss://relay.deusmachine.ai serves
+ * https://deusmachine.ai (app.deusmachine.ai remains a path-preserving alias).
+ */
+function appOriginFor(relayUrl: string): string | null {
+  const configured = import.meta.env.VITE_DEUS_APP_URL as string | undefined;
+  if (configured) return configured.replace(/\/$/, "");
+  try {
+    return `https://${new URL(relayUrl).hostname.replace(/^relay\./, "")}`;
+  } catch {
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Sub-components
 // ---------------------------------------------------------------------------
 
-/**
- * Portal URL card with connection status.
- */
-function PortalCard({
-  url,
-  connected,
-  clients,
-}: {
-  url: string;
-  connected: boolean;
-  clients: number;
-}) {
-  return (
-    <div className="border-border/60 bg-muted/30 space-y-3 rounded-xl border px-4 py-4">
-      {/* Status line */}
-      <div className="flex items-center gap-2.5">
-        <span
-          className={`size-[7px] shrink-0 rounded-full ${
-            connected
-              ? "bg-success shadow-[0_0_6px_oklch(0.53_0.16_155/0.35)]"
-              : "bg-destructive/60"
-          }`}
-        />
-        <span className="text-muted-foreground text-xs font-medium">
-          {connected ? "Connected" : "Connecting..."}
-        </span>
-        {connected && clients > 0 && (
-          <span className="text-muted-foreground/70 text-[11px]">
-            &middot; {clients} {clients === 1 ? "device" : "devices"} online
-          </span>
-        )}
-      </div>
+/** Sign this computer in to its Deus account (the desktop's login flow). */
+function useHostSignIn() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => native.deusCloud.startLogin(),
+    onSuccess: (result) => {
+      queryClient.setQueryData(queryKeys.deusCloud.session, result.session);
+      if (!result.success) toast.error(result.error ?? "Sign-in did not complete");
+    },
+    onError: (error) => toast.error(error instanceof Error ? error.message : "Sign-in failed"),
+  });
+}
 
+/** Remote access belongs to a Deus account: the relay serves this computer to it only. */
+function SignInCard() {
+  const signIn = useHostSignIn();
+  return (
+    <div className="border-border/60 bg-muted/30 flex items-center justify-between gap-4 rounded-xl border px-4 py-4">
       <div className="space-y-1">
-        <p className="text-muted-foreground text-xs">Access URL</p>
-        <p className="truncate font-mono text-sm leading-relaxed">{url}</p>
+        <p className="text-sm font-medium">Sign in to use remote access</p>
+        <p className="text-muted-foreground text-xs">
+          Your other devices reach this computer through your Deus account.
+        </p>
       </div>
+      <Button size="sm" onClick={() => signIn.mutate()} disabled={signIn.isPending}>
+        <LogIn className="mr-1.5 size-3.5" />
+        Sign in
+      </Button>
     </div>
   );
 }
@@ -97,21 +99,28 @@ function PortalCard({
 function ConnectDeviceDialog({
   open,
   onOpenChange,
-  accessUrl,
+  appOrigin,
+  serverId,
+  serverName,
   pairCode,
   countdown,
   isGenerating,
   onGenerate,
+  onCodeUsed,
   devices,
   isDevicesLoaded,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  accessUrl: string | null;
+  appOrigin: string | null;
+  serverId: string | null;
+  serverName: string | null;
   pairCode: string | null;
   countdown: number;
   isGenerating: boolean;
   onGenerate: () => void;
+  /** A code approves one device: once a device pairs, the shown code is spent. */
+  onCodeUsed: () => void;
   devices: PairedDevice[];
   isDevicesLoaded: boolean;
 }) {
@@ -153,16 +162,22 @@ function ConnectDeviceDialog({
 
     if (open && hasNewDevice) {
       setShowSuccess(true);
-      const timer = setTimeout(() => onOpenChangeRef.current(false), 2000);
-      setPrevDeviceIds(currentIds);
-      return () => clearTimeout(timer);
+      onCodeUsed();
     }
     setPrevDeviceIds(currentIds);
-    return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [devices, open, isDevicesLoaded]);
 
-  const pairUrl = accessUrl && pairCode ? buildPairUrl(accessUrl, pairCode) : null;
+  // Close a moment after the success shows. Its own effect: the list updates
+  // again as the new device connects, which must not cancel the close.
+  useEffect(() => {
+    if (!open || !showSuccess) return;
+    const timer = setTimeout(() => onOpenChangeRef.current(false), 2000);
+    return () => clearTimeout(timer);
+  }, [open, showSuccess]);
+
+  const pairUrl =
+    appOrigin && serverId && pairCode ? pairingLink(appOrigin, serverId, pairCode) : null;
   const minutes = Math.floor(countdown / 60);
   const isExpiringSoon = countdown > 0 && countdown < 120;
 
@@ -204,9 +219,10 @@ function ConnectDeviceDialog({
         ) : (
           <>
             <DialogHeader className="text-center">
-              <DialogTitle>Connect a Device</DialogTitle>
+              <DialogTitle>Add a device</DialogTitle>
               <DialogDescription>
-                Scan the QR code or enter the code on your other device.
+                Scan the QR code, signed in to the same Deus account, or enter the code on your
+                other device. You approve each device once.
               </DialogDescription>
             </DialogHeader>
 
@@ -216,7 +232,7 @@ function ConnectDeviceDialog({
                 <div className="rounded-xl bg-white p-3">
                   <QRCodeSVG value={pairUrl} size={180} level="M" />
                 </div>
-              ) : accessUrl ? (
+              ) : serverId ? (
                 <div className="bg-muted/40 flex size-[204px] items-center justify-center rounded-xl">
                   <span className="text-muted-foreground text-sm">Generating...</span>
                 </div>
@@ -233,6 +249,13 @@ function ConnectDeviceDialog({
                 <p className="font-mono text-2xl font-bold tracking-wide">{pairCode}</p>
               ) : (
                 <div className="bg-muted/40 h-8 w-40 animate-pulse rounded" />
+              )}
+              {/* The other device names the computer it pairs with; they must match. */}
+              {serverId && (
+                <p className="text-muted-foreground -mt-3 text-xs">
+                  For {serverName ?? "this computer"}
+                  <span className="font-mono"> · {machineFingerprint(serverId)}</span>
+                </p>
               )}
 
               {/* Action buttons — Copy Link is primary (higher conversion for web sharing) */}
@@ -270,49 +293,60 @@ function ConnectDeviceDialog({
 }
 
 /**
- * Connected devices list with remove action per device.
+ * The devices this computer approved, each with its live state and a way to
+ * revoke it.
  */
 function DevicesList({
   devices,
-  onRemove,
-  isRemoving,
+  onRevoke,
 }: {
   devices: PairedDevice[];
-  onRemove: (device: PairedDevice) => void;
-  isRemoving: boolean;
+  onRevoke: (device: PairedDevice) => void;
 }) {
   if (devices.length === 0) {
-    return <p className="text-muted-foreground py-0.5 text-sm">No devices connected yet.</p>;
+    return (
+      <p className="text-muted-foreground py-0.5 text-sm">
+        No devices yet. Add one to control this computer from your phone.
+      </p>
+    );
   }
 
   return (
     <div className="space-y-1.5">
       {devices.map((device) => {
-        const DeviceIcon = getDeviceIcon(device.user_agent);
+        const DeviceIcon = getDeviceIcon(device);
+        const name = deviceDisplayName(device);
         return (
           <div
             key={device.id}
-            className="bg-muted/30 flex items-center justify-between rounded-lg px-4 py-2.5"
+            className="bg-muted/30 flex items-center justify-between gap-3 rounded-lg px-4 py-2.5"
           >
-            <div className="flex items-center gap-3">
+            <div className="flex min-w-0 items-center gap-3">
               <DeviceIcon className="text-muted-foreground size-4 shrink-0" />
-              <div>
-                <p className="text-sm font-medium">{device.name}</p>
-                <p className="text-muted-foreground text-xs">
-                  {formatTimeAgo(device.last_seen_at)}
-                  {device.ip_address ? ` \u00b7 ${device.ip_address}` : ""}
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium">{name}</p>
+                <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
+                  {device.connected && (
+                    <span className="bg-success size-1.5 shrink-0 rounded-full" />
+                  )}
+                  <span className="min-w-0 truncate">
+                    {device.connected
+                      ? "Connected"
+                      : `Last connected ${formatTimeAgo(device.last_seen_at)}`}
+                    {device.account_id
+                      ? ""
+                      : ` \u00b7 ${device.ip_address ? `${device.ip_address} \u00b7 ` : ""}Local network only`}
+                  </span>
                 </p>
               </div>
             </div>
             <Button
-              variant="ghost"
-              size="icon-xs"
-              className="text-muted-foreground hover:text-destructive"
-              onClick={() => onRemove(device)}
-              disabled={isRemoving}
-              title={`Remove ${device.name}`}
+              variant="outline"
+              size="sm"
+              className="text-destructive hover:text-destructive shrink-0"
+              onClick={() => onRevoke(device)}
             >
-              <Trash2 className="size-3.5" />
+              Revoke access
             </Button>
           </div>
         );
@@ -321,17 +355,53 @@ function DevicesList({
   );
 }
 
+/** Revoking disconnects the device; it needs approving again to come back. */
+function RevokeDeviceDialog({
+  device,
+  open,
+  pending,
+  onCancel,
+  onConfirm,
+}: {
+  /** Kept after `open` turns false, so the closing dialog still names it. */
+  device: PairedDevice | null;
+  open: boolean;
+  pending: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onCancel()}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Revoke access?</DialogTitle>
+          <DialogDescription>
+            {device ? deviceDisplayName(device) : "This device"} is disconnected and needs your
+            approval again to reconnect.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" size="sm" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button variant="destructive" size="sm" onClick={onConfirm} disabled={pending}>
+            Revoke access
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Main Section
 // ---------------------------------------------------------------------------
 
 /**
- * Unified Access settings section.
- *
- * Hierarchy:
- *   1. Toggle + hero portal card (URL, status, copy)
- *   2. "+ Connect a Device" button that opens a dialog with QR + code
- *   3. Connected devices list
+ * Remote access settings: the switch, keeping the computer awake for a
+ * connected device, and the devices it approved (Add opens the QR + code
+ * dialog). Status shows only when something is wrong; devices reach this
+ * computer through the account, so no address is shown.
  */
 export function AccessSection({ settings, saveSetting }: SettingsSectionProps) {
   const enabled = settings.remote_access_enabled === true;
@@ -366,6 +436,13 @@ export function AccessSection({ settings, saveSetting }: SettingsSectionProps) {
     return () => clearInterval(interval);
   }, [pairCode, codeExpiresAt]);
 
+  // A paired device consumed the code; reopening the dialog generates a new one.
+  const handleCodeUsed = useCallback(() => {
+    setPairCode(null);
+    setCodeExpiresAt(0);
+    setCountdown(0);
+  }, []);
+
   async function handleGenerateCode() {
     try {
       const result = await generateCodeMutation.mutateAsync();
@@ -388,12 +465,22 @@ export function AccessSection({ settings, saveSetting }: SettingsSectionProps) {
     [saveSetting]
   );
 
-  async function handleRemoveDevice(device: PairedDevice) {
+  const [revoking, setRevoking] = useState<PairedDevice | null>(null);
+  const [revokeOpen, setRevokeOpen] = useState(false);
+  const askRevoke = useCallback((device: PairedDevice) => {
+    setRevoking(device);
+    setRevokeOpen(true);
+  }, []);
+
+  async function handleRevokeDevice() {
+    if (!revoking) return;
+    const name = deviceDisplayName(revoking);
     try {
-      await revokeDeviceMutation.mutateAsync(device.id);
-      toast.success(`Removed "${device.name}"`);
+      await revokeDeviceMutation.mutateAsync(revoking.id);
+      toast.success(`Revoked access for ${name}`);
+      setRevokeOpen(false);
     } catch {
-      toast.error("Couldn't remove device. Try again.");
+      toast.error("Couldn't revoke access. Try again.");
     }
   }
 
@@ -401,21 +488,21 @@ export function AccessSection({ settings, saveSetting }: SettingsSectionProps) {
 
   const relayStatus = relayQuery.data;
   const devices = devicesQuery.data ?? [];
-
-  // Derive web app URL from relay WebSocket URL
-  // wss://relay.deusmachine.ai -> https://deusmachine.ai/connect/{serverId}
-  // (The web product lives at the ROOT domain; app.deusmachine.ai remains a
-  // path-preserving 301 alias, so links minted before the move keep working.)
-  const accessUrl = (() => {
-    if (!relayStatus?.relayUrl || !relayStatus.serverId) return null;
-    try {
-      const url = new URL(relayStatus.relayUrl);
-      const domain = url.hostname.replace(/^relay\./, "");
-      return `https://${domain}/connect/${relayStatus.serverId}`;
-    } catch {
-      return null;
-    }
-  })();
+  // The backend reports whether it holds an account session; the desktop's
+  // session query only names the account.
+  const session = useDeusCloudSession().data;
+  const signedOut = relayStatus?.state === "signed_out";
+  const removed = relayStatus?.state === "removed";
+  const appOrigin = relayStatus?.relayUrl ? appOriginFor(relayStatus.relayUrl) : null;
+  const keepAwake = settings.remote_keep_awake !== false;
+  const requireApproval = settings.remote_require_approval === true;
+  const remoteViewer = isRelayMode();
+  // The settings are the host's, whichever device shows them.
+  const hostPlatform =
+    relayStatus?.platform ??
+    (capabilities.isDesktop && /Mac/.test(navigator.userAgent) ? "darwin" : undefined);
+  const thisComputer = hostPlatform === "darwin" ? "this Mac" : "this computer";
+  const signIn = useHostSignIn();
 
   // -- Render --
 
@@ -425,18 +512,18 @@ export function AccessSection({ settings, saveSetting }: SettingsSectionProps) {
       <div>
         <h3 className="text-base font-semibold">Remote Access</h3>
         <p className="text-muted-foreground mt-1 text-sm">
-          Access your workspaces from your phone or another computer.
+          Control this computer from your phone or another computer.
         </p>
       </div>
 
       {/* Master toggle */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-4">
         <div>
           <Label htmlFor="remote-access-toggle" className="text-sm">
-            Enable remote access
+            Allow remote access
           </Label>
           <p className="text-muted-foreground text-xs">
-            Allow other devices to connect to this machine.
+            Devices signed in to your Deus account connect automatically.
           </p>
         </div>
         <Switch id="remote-access-toggle" checked={enabled} onCheckedChange={handleToggle} />
@@ -446,68 +533,136 @@ export function AccessSection({ settings, saveSetting }: SettingsSectionProps) {
 
       {enabled && (
         <>
-          {/* Portal card -- hero element: URL + status */}
-          {accessUrl && relayStatus && (
-            <PortalCard
-              url={accessUrl}
-              connected={relayStatus.connected}
-              clients={relayStatus.clients}
-            />
+          {signedOut && <SignInCard />}
+
+          {removed && (
+            <div className="border-border/60 bg-muted/30 flex items-center justify-between gap-4 rounded-xl border px-4 py-4">
+              <p className="text-muted-foreground text-xs">{relayStatus?.error}</p>
+              {/* Turning it on again re-adds a computer the account removed. */}
+              <Button size="sm" variant="outline" onClick={() => void handleToggle(true)}>
+                Add it again
+              </Button>
+            </div>
           )}
 
-          {/* Disconnected state without URL */}
-          {relayStatus && !accessUrl && (
+          {/* Status only when devices can't reach this computer right now. */}
+          {!signedOut && !removed && relayStatus && !relayStatus.connected && (
             <div className="bg-muted/30 flex items-center gap-2.5 rounded-lg px-4 py-3">
               <span className="bg-warning size-[7px] shrink-0 rounded-full" />
               <span className="text-muted-foreground text-sm">
-                {relayStatus.connected ? "Setting up..." : "Connecting..."}
+                {relayStatus.error ?? "Connecting..."}
               </span>
             </div>
           )}
 
-          <Separator />
+          {/* The host keeps itself awake; a phone showing its settings can change this too. */}
+          {!isCloudDirectWebMode() && (
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <Label htmlFor="remote-keep-awake" className="text-sm">
+                  Keep {thisComputer} awake
+                </Label>
+                <p className="text-muted-foreground text-xs">
+                  Prevent sleep while a device is connected and {thisComputer} is plugged in.
+                </p>
+              </div>
+              <Switch
+                id="remote-keep-awake"
+                checked={keepAwake}
+                onCheckedChange={(on) => void saveSetting("remote_keep_awake", on)}
+              />
+            </div>
+          )}
 
-          {/* Connect a Device button */}
-          <div className="space-y-3">
-            <Button variant="outline" size="sm" onClick={() => setDialogOpen(true)}>
-              <Plus className="mr-1.5 size-3.5" />
-              Connect a Device
-            </Button>
+          {/* Optional code approval gate for stricter browsers */}
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <Label htmlFor="remote-require-approval" className="text-sm">
+                Require code for new browsers
+              </Label>
+              <p className="text-muted-foreground text-xs">
+                Ask new browsers on your Deus account for a one-time code before connecting.
+              </p>
+            </div>
+            <Switch
+              id="remote-require-approval"
+              checked={requireApproval}
+              onCheckedChange={(on) => void saveSetting("remote_require_approval", on)}
+            />
           </div>
 
-          {/* Connect Device Dialog */}
+          {/* Approved devices */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <h4 className="text-sm font-medium">Devices that can control this computer</h4>
+                {session?.accountEmail && (
+                  <p className="text-muted-foreground truncate text-xs">
+                    Signed in to {session.accountEmail}
+                  </p>
+                )}
+              </div>
+              {!remoteViewer && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
+                  onClick={() => setDialogOpen(true)}
+                  disabled={signedOut}
+                >
+                  <Plus className="size-3.5" />
+                  Add device
+                </Button>
+              )}
+            </div>
+            {remoteViewer && requireApproval && (
+              <p className="text-muted-foreground text-xs">
+                Open Deus on {thisComputer} to generate a pairing code for a new browser.
+              </p>
+            )}
+            <DevicesList devices={devices} onRevoke={askRevoke} />
+          </div>
+
+          {/* Add-a-device dialog */}
           <ConnectDeviceDialog
             open={dialogOpen}
             onOpenChange={setDialogOpen}
-            accessUrl={accessUrl}
+            appOrigin={appOrigin}
+            serverId={relayStatus?.serverId ?? null}
+            serverName={relayStatus?.serverName ?? null}
             pairCode={pairCode}
             countdown={countdown}
             isGenerating={generateCodeMutation.isPending}
             onGenerate={handleGenerateCode}
+            onCodeUsed={handleCodeUsed}
             devices={devices}
             isDevicesLoaded={devicesQuery.isFetched}
           />
 
-          <Separator />
-
-          {/* Connected devices */}
-          <div className="space-y-3">
-            <div className="flex items-center gap-2">
-              <h4 className="text-sm font-medium">Connected Devices</h4>
-              {devices.length > 0 && (
-                <Badge variant="secondary" className="text-[11px]">
-                  {devices.length}
-                </Badge>
-              )}
-            </div>
-            <DevicesList
-              devices={devices}
-              onRemove={handleRemoveDevice}
-              isRemoving={revokeDeviceMutation.isPending}
-            />
-          </div>
+          <RevokeDeviceDialog
+            device={revoking}
+            open={revokeOpen}
+            pending={revokeDeviceMutation.isPending}
+            onCancel={() => setRevokeOpen(false)}
+            onConfirm={() => void handleRevokeDevice()}
+          />
         </>
       )}
+
+      {/* Assistants reach this computer through the same tunnel; their section
+          shows even when it is off, and its dialog offers to turn it on. */}
+      <AssistantsSection
+        remoteAccessOn={enabled}
+        onTurnOnRemoteAccess={() => void handleToggle(true)}
+        signIn={() => signIn.mutate()}
+        signingIn={signIn.isPending}
+        signedOut={signedOut || session?.signedIn === false}
+        address={
+          !enabled ? null : relayQuery.isPending ? undefined : (relayStatus?.assistantUrl ?? null)
+        }
+        computerName={relayStatus?.serverName ?? null}
+        onRetryAddress={() => void relayQuery.refetch()}
+      />
     </div>
   );
 }

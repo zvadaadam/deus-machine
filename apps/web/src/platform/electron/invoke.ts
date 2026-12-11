@@ -2,7 +2,7 @@
  * Electron Platform Wrapper
  *
  * Provides a platform-independent interface for Electron-specific APIs.
- * Provides invoke(), listen(), and emit() for IPC with the Electron main process.
+ * Provides invoke() and listen() for IPC with the Electron main process.
  *
  * All IPC goes through window.electronAPI (exposed by the preload script).
  */
@@ -45,10 +45,7 @@ export async function invoke<T = unknown>(
  * When called with a known event name from AppEventMap, the payload type
  * is inferred automatically:
  *
- *   listen(WORKSPACE_PROGRESS, (e) => e.payload.workspaceId)
- *
- * Also accepts arbitrary event names with an explicit generic for backwards
- * compat during incremental migration.
+ *   listen(FS_CHANGED, (e) => e.payload.workspace_path)
  *
  * Returns a Promise<UnlistenFn> for API consistency,
  * even though Electron's IPC returns unsubscribe synchronously.
@@ -56,33 +53,19 @@ export async function invoke<T = unknown>(
 export async function listen<K extends AppEventName>(
   event: K,
   handler: (event: { payload: AppEventMap[K] }) => void
-): Promise<() => void>;
-export async function listen<T>(
-  event: string,
-  handler: (event: { payload: T }) => void
-): Promise<() => void>;
-export async function listen(
-  event: string,
-  handler: (event: { payload: unknown }) => void
 ): Promise<() => void> {
   if (!isElectronEnv) {
     console.warn(`[Platform] Electron listen called in non-Electron environment: ${event}`);
     return () => {};
   }
 
-  const schema = (AppEventSchemaMap as Record<string, import("zod").ZodTypeAny>)[event];
+  const schema = AppEventSchemaMap[event];
 
   // Register via preload bridge — electronAPI.on returns a sync unsubscribe fn.
   // We wrap the callback to match the { payload } shape expected by consumers.
   const unlisten = window.electronAPI!.on(event, (...args: unknown[]) => {
     // Electron IPC sends payload as the first arg after the stripped IpcRendererEvent
-    const payload = args[0];
-
-    if (!schema) {
-      // Unknown event (not in AppEventMap) — pass through without validation
-      handler({ payload });
-      return;
-    }
+    const payload = args[0] as AppEventMap[K];
 
     const result = schema.safeParse(payload);
     if (!result.success) {
@@ -95,20 +78,8 @@ export async function listen(
       return;
     }
     // Pass validated + stripped payload (extra keys removed by Zod)
-    handler({ payload: result.data });
+    handler({ payload: result.data as AppEventMap[K] });
   });
 
   return unlisten;
-}
-
-/**
- * Emit an event (send to main process, which can broadcast to all windows)
- */
-export async function emit<T>(event: string, payload?: T): Promise<void> {
-  if (!isElectronEnv) {
-    console.warn(`[Platform] Electron emit called in non-Electron environment: ${event}`);
-    return;
-  }
-
-  window.electronAPI!.send(event, payload);
 }

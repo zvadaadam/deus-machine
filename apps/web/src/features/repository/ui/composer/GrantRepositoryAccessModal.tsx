@@ -3,8 +3,6 @@
  * private repo the Deus GitHub App doesn't cover yet. One click opens GitHub's
  * App-install page; the composer's `useCloudRepoAccess` re-checks on return and
  * continues into cloud automatically once access is granted.
- *
- * Design: DS/GrantRepositoryAccessModal (deus.pen 6x band).
  */
 import { useState } from "react";
 import { Github } from "lucide-react";
@@ -18,22 +16,23 @@ interface GrantRepositoryAccessModalProps {
   onOpenChange: (open: boolean) => void;
   /** `owner/name` of the repo needing access — bolded in the copy. */
   slug: string | null;
+  /** The organization whose GitHub App is installed; the default one when null. */
+  organizationId?: string | null;
 }
 
 export function GrantRepositoryAccessModal({
   open,
   onOpenChange,
   slug,
+  organizationId = null,
 }: GrantRepositoryAccessModalProps) {
   const [installing, setInstalling] = useState(false);
 
   const grant = async () => {
     setInstalling(true);
     try {
-      const res = await installGithubApp();
+      const res = await installGithubApp(organizationId);
       if (!res.ok) {
-        // Web has no install IPC — point the user at the desktop app rather
-        // than leaving the button silently dead.
         toast.error("Couldn't open GitHub", {
           description: res.error ?? "Grant access from the desktop app's cloud settings.",
         });

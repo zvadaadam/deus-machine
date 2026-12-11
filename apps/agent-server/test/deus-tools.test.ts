@@ -3,14 +3,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // vi.hoisted ensures mockFrontendAPI is available when the vi.mock factory runs (local mock variable name kept for brevity)
 const { mockFrontendAPI } = vi.hoisted(() => ({
   mockFrontendAPI: {
+    hasAgentMessages: vi.fn(() => false),
     requestGetDiff: vi.fn(),
     requestDiffComment: vi.fn(),
     requestGetTerminalOutput: vi.fn(),
-    requestSimulatorContext: vi.fn(),
-    requestListApps: vi.fn(),
-    requestLaunchApp: vi.fn(),
-    requestStopApp: vi.fn(),
-    requestReadAppSkill: vi.fn(),
+    requestArtifact: vi.fn(),
   },
 }));
 vi.mock("../host-link", () => ({
@@ -18,63 +15,89 @@ vi.mock("../host-link", () => ({
   notifyTitle: vi.fn(),
 }));
 
-// Mock device-use/engine — the package is ESM-only, tests run in CJS context.
-vi.mock("device-use/engine", () => ({
-  createExecutor: vi.fn(() => ({})),
-  listSimulators: vi.fn(async () => []),
-  bootSimulator: vi.fn(async () => {}),
-  takeScreenshot: vi.fn(async () => {}),
-  installApp: vi.fn(async () => {}),
-  launchApp: vi.fn(async () => ""),
-  terminateApp: vi.fn(async () => {}),
-  uninstallApp: vi.fn(async () => {}),
-  tap: vi.fn(async () => {}),
-  tapByLabel: vi.fn(async () => {}),
-  typeText: vi.fn(async () => {}),
-  swipe: vi.fn(async () => {}),
-  pressKey: vi.fn(async () => {}),
-  pressButton: vi.fn(async () => {}),
-  fetchAccessibilityTree: vi.fn(async () => []),
-  filterInteractive: vi.fn(() => []),
-  waitFor: vi.fn(async () => ({ found: true })),
-  waitForLabel: vi.fn(async () => ({ found: true })),
-  RefMap: vi.fn().mockImplementation(() => ({ assign: vi.fn(() => []) })),
-  formatCompact: vi.fn(() => ""),
-}));
+import type { HostToolSource } from "@zvada/agent-server/core";
+import { TELL_USER } from "@shared/agent-message";
+import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
+import { deusTools } from "../agents/deus-tools";
 
-import { createDeusMCPServer } from "../agents/deus-tools";
+const CALLER = {
+  sessionId: "test-session-123",
+  harness: "codex-app-server" as const,
+  turnId: "turn",
+  permissionMode: "default" as const,
+};
 
-// Helpers to access McpServer internals (the real McpServer class uses private fields)
-function getRegisteredTools(instance: any): Record<string, any> {
-  return instance._registeredTools;
+type RegisteredTool = HostToolSource["tools"][number] & {
+  handler: (
+    args: Record<string, unknown>
+  ) => Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }>;
+};
+
+/** Each tool of the source by name, called as the engine calls it. */
+function getRegisteredTools(source: HostToolSource): Record<string, RegisteredTool> {
+  return Object.fromEntries(
+    source.tools.map((tool) => [
+      tool.name,
+      {
+        ...tool,
+        handler: (args: Record<string, unknown>) =>
+          source.call(tool.name, args, CALLER, new AbortController().signal) as Promise<{
+            content: Array<{ type: "text"; text: string }>;
+            isError?: boolean;
+          }>,
+      },
+    ])
+  );
 }
 
-function getServerInfo(instance: any): { name: string; version: string } {
-  return instance.server._serverInfo;
-}
-
-describe("createDeusMCPServer", () => {
+describe("deusTools", () => {
   const SESSION_ID = "test-session-123";
-  let server: ReturnType<typeof createDeusMCPServer>;
+  let server: HostToolSource;
 
   beforeEach(() => {
     vi.clearAllMocks();
-    server = createDeusMCPServer(SESSION_ID);
+    server = deusTools(SESSION_ID);
   });
 
-  it("returns an SDK-compatible server descriptor", () => {
-    expect(server.type).toBe("sdk");
-    expect(server.name).toBe("deus");
-    expect(server.instance).toBeDefined();
-    const info = getServerInfo(server.instance);
-    expect(info.name).toBe("deus");
-    expect(info.version).toBe("1.0.0");
+  it("is one source the engine gives every harness, its arguments described in JSON Schema", async () => {
+    expect(server.name).toBe(DEUS_TOOLS_SERVER);
+    const diff = server.tools.find((tool) => tool.name === "GetWorkspaceDiff")!;
+    expect(diff.description).toContain("path relative to the workspace, such as `src/index.ts`");
+    expect(diff.inputSchema).toMatchObject({
+      type: "object",
+      properties: {
+        file: {
+          type: "string",
+          description: expect.stringMatching(/relative to the workspace.*`src\/index\.ts`/),
+        },
+        stat: { type: "boolean" },
+      },
+    });
+    expect(diff.inputSchema).not.toHaveProperty("$schema");
+    const diffComment = server.tools.find((tool) => tool.name === "DiffComment")!;
+    expect(diffComment.inputSchema).toMatchObject({
+      properties: {
+        comments: {
+          items: {
+            properties: {
+              file: { type: "string", description: expect.stringContaining("Workspace-relative") },
+            },
+          },
+        },
+      },
+    });
+    // A call's arguments are checked before the tool runs.
+    await expect(
+      getRegisteredTools(server).GetWorkspaceDiff.handler({ stat: "yes" })
+    ).rejects.toThrow();
+    expect(mockFrontendAPI.requestGetDiff).not.toHaveBeenCalled();
   });
 
-  it("registers all workspace + browser + simulator + apps + recording tools", () => {
-    const tools = getRegisteredTools(server.instance);
+  it("registers all workspace + browser + recording + artifact tools", () => {
+    const tools = getRegisteredTools(server);
     const toolNames = Object.keys(tools);
-    expect(toolNames).toHaveLength(44);
+    expect(toolNames).toHaveLength(34);
+    expect(toolNames).not.toContain(TELL_USER);
     // Workspace tools (questions are Claude's own AskUserQuestion, through the engine)
     expect(toolNames).not.toContain("AskUserQuestion");
     expect(toolNames).toContain("GetWorkspaceDiff");
@@ -82,12 +105,14 @@ describe("createDeusMCPServer", () => {
     expect(toolNames).toContain("GetTerminalOutput");
     // Automations
     expect(toolNames).toContain("automation_update");
-    // AAP lifecycle tools
-    expect(toolNames).toContain("list_apps");
-    expect(toolNames).toContain("launch_app");
-    expect(toolNames).toContain("stop_app");
-    expect(toolNames).toContain("read_app_skill");
+    // Artifact tools
+    expect(toolNames).toContain("PublishArtifact");
+    expect(toolNames).toContain("ListArtifactTemplates");
+    expect(toolNames).toContain("GetArtifactTemplate");
+    expect(toolNames).toContain("SaveArtifactTemplate");
+    expect(toolNames).toContain("DeleteArtifactTemplate");
     // Browser tools
+    expect(toolNames).toContain("BrowserShow");
     expect(toolNames).toContain("BrowserSnapshot");
     expect(toolNames).toContain("BrowserClick");
     expect(toolNames).toContain("BrowserType");
@@ -103,19 +128,22 @@ describe("createDeusMCPServer", () => {
     expect(toolNames).toContain("BrowserScreenshot");
     expect(toolNames).toContain("BrowserNetworkRequests");
     expect(toolNames).toContain("BrowserScroll");
-    // Simulator tools
-    expect(toolNames).toContain("SimulatorListDevices");
-    expect(toolNames).toContain("SimulatorScreenshot");
-    expect(toolNames).toContain("SimulatorTap");
-    expect(toolNames).toContain("SimulatorTypeText");
-    expect(toolNames).toContain("SimulatorSwipe");
-    expect(toolNames).toContain("SimulatorPressKey");
-    expect(toolNames).toContain("SimulatorBuild");
-    expect(toolNames).toContain("SimulatorLaunch");
-    expect(toolNames).toContain("SimulatorListApps");
-    expect(toolNames).toContain("SimulatorReadScreen");
-    expect(toolNames).toContain("SimulatorWaitFor");
-    expect(toolNames).toContain("SimulatorGetProjectInfo");
+    expect(toolNames).toContain("BrowserSetViewport");
+    expect(toolNames).toContain("BrowserSetDevice");
+    expect(toolNames).toContain("BrowserSetMedia");
+    // Read-only annotations for plan mode and Gemini
+    for (const readOnlyName of [
+      "BrowserShow",
+      "BrowserSnapshot",
+      "BrowserScreenshot",
+      "BrowserConsoleMessages",
+      "BrowserNetworkRequests",
+      "PublishArtifact",
+      "ListArtifactTemplates",
+      "GetArtifactTemplate",
+    ]) {
+      expect(tools[readOnlyName].annotations).toMatchObject({ readOnly: true });
+    }
     // Recording tools
     expect(toolNames).toContain("recording_start");
     expect(toolNames).toContain("recording_stop");
@@ -125,17 +153,52 @@ describe("createDeusMCPServer", () => {
     expect(toolNames).toContain("recording_hold");
   });
 
+  it("adds just the read-only message tool and checks its Markdown before confirming the send", async () => {
+    mockFrontendAPI.hasAgentMessages.mockReturnValueOnce(true);
+    const enabled = deusTools(SESSION_ID);
+    expect(enabled.tools.map((t) => t.name)).toEqual([
+      ...server.tools.map((t) => t.name),
+      TELL_USER,
+    ]);
+    expect(enabled.tools.find((t) => t.name === TELL_USER)).toMatchObject({
+      description: expect.stringContaining(
+        "Sub-agents report to their caller instead of calling it."
+      ),
+      annotations: { readOnly: true },
+      inputSchema: {
+        required: ["message"],
+        properties: {
+          message: {
+            type: "string",
+            pattern: "\\S",
+            maxLength: 100_000,
+            description: expect.stringContaining("Markdown"),
+          },
+        },
+      },
+    });
+    const caller = { ...CALLER, permissionMode: "plan" as const };
+    const signal = new AbortController().signal;
+    await expect(
+      enabled.call(TELL_USER, { message: "**Tests passed.**" }, caller, signal)
+    ).resolves.toEqual({
+      content: [{ type: "text", text: "Message sent." }],
+    });
+    await expect(enabled.call(TELL_USER, { message: "\n  " }, caller, signal)).rejects.toThrow();
+    await expect(server.call(TELL_USER, { message: "Update" }, caller, signal)).rejects.toThrow(
+      "No Deus tool"
+    );
+  });
+
   // ==========================================================================
   // GetWorkspaceDiff
   // ==========================================================================
 
   describe("GetWorkspaceDiff", () => {
-    it("returns diff content from EventBroadcaster", async () => {
-      mockFrontendAPI.requestGetDiff.mockResolvedValue({
-        diff: "--- a/file.ts\n+++ b/file.ts\n@@ -1 +1 @@\n-old\n+new",
-      });
+    it("lists changed paths when called without a file or stat", async () => {
+      mockFrontendAPI.requestGetDiff.mockResolvedValue({ diff: "file.ts\nother.ts" });
 
-      const tool = getRegisteredTools(server.instance)["GetWorkspaceDiff"];
+      const tool = getRegisteredTools(server)["GetWorkspaceDiff"];
       const result = await tool.handler({});
 
       expect(mockFrontendAPI.requestGetDiff).toHaveBeenCalledWith({
@@ -143,20 +206,8 @@ describe("createDeusMCPServer", () => {
         file: undefined,
         stat: undefined,
       });
-      expect(result.content[0].text).toContain("--- a/file.ts");
-    });
-
-    it("passes file parameter for single-file diff", async () => {
-      mockFrontendAPI.requestGetDiff.mockResolvedValue({ diff: "file diff" });
-
-      const tool = getRegisteredTools(server.instance)["GetWorkspaceDiff"];
-      await tool.handler({ file: "/path/to/file.ts" });
-
-      expect(mockFrontendAPI.requestGetDiff).toHaveBeenCalledWith({
-        sessionId: SESSION_ID,
-        file: "/path/to/file.ts",
-        stat: undefined,
-      });
+      expect(tool.description).toContain("lists the changed paths");
+      expect(result.content[0].text).toBe("file.ts\nother.ts");
     });
 
     it("passes stat parameter for stat output", async () => {
@@ -164,7 +215,7 @@ describe("createDeusMCPServer", () => {
         diff: " file.ts | 2 +-\n 1 file changed",
       });
 
-      const tool = getRegisteredTools(server.instance)["GetWorkspaceDiff"];
+      const tool = getRegisteredTools(server)["GetWorkspaceDiff"];
       await tool.handler({ stat: true });
 
       expect(mockFrontendAPI.requestGetDiff).toHaveBeenCalledWith({
@@ -179,7 +230,7 @@ describe("createDeusMCPServer", () => {
         error: "Git repository not found",
       });
 
-      const tool = getRegisteredTools(server.instance)["GetWorkspaceDiff"];
+      const tool = getRegisteredTools(server)["GetWorkspaceDiff"];
       const result = await tool.handler({});
 
       expect(result.content[0].text).toContain("Error getting diff");
@@ -189,162 +240,10 @@ describe("createDeusMCPServer", () => {
     it("returns 'No changes found' when diff is empty", async () => {
       mockFrontendAPI.requestGetDiff.mockResolvedValue({ diff: "" });
 
-      const tool = getRegisteredTools(server.instance)["GetWorkspaceDiff"];
+      const tool = getRegisteredTools(server)["GetWorkspaceDiff"];
       const result = await tool.handler({});
 
       expect(result.content[0].text).toBe("No changes found.");
-    });
-  });
-
-  // ==========================================================================
-  // AAP lifecycle tools — list_apps / launch_app / stop_app
-  // ==========================================================================
-
-  describe("list_apps", () => {
-    it("passes the session's sessionId to the backend and returns JSON", async () => {
-      mockFrontendAPI.requestListApps.mockResolvedValue({
-        apps: [
-          {
-            id: "deus.mobile-use",
-            name: "Mobile Use",
-            description: "iOS",
-            version: "0.2.0",
-          },
-        ],
-        runningAppIds: [],
-      });
-
-      const tool = getRegisteredTools(server.instance)["list_apps"];
-      // Claude sees an empty arg schema — no workspaceId required.
-      const result = await tool.handler({});
-
-      expect(mockFrontendAPI.requestListApps).toHaveBeenCalledWith({
-        sessionId: SESSION_ID,
-      });
-      const parsed = JSON.parse(result.content[0].text);
-      expect(parsed.apps[0].id).toBe("deus.mobile-use");
-      expect(parsed.runningAppIds).toEqual([]);
-    });
-
-    it("returns AAP error text on failure (does NOT throw)", async () => {
-      mockFrontendAPI.requestListApps.mockRejectedValue(new Error("backend gone"));
-
-      const tool = getRegisteredTools(server.instance)["list_apps"];
-      const result = await tool.handler({});
-
-      expect(result.content[0].text).toMatch(/^AAP error: backend gone$/);
-    });
-  });
-
-  describe("launch_app", () => {
-    it("forwards appId + sessionId and renders a launch summary", async () => {
-      mockFrontendAPI.requestLaunchApp.mockResolvedValue({
-        runningAppId: "running-1",
-        url: "http://127.0.0.1:45321/",
-        bootstrap: "Call tools like snapshot + tap to drive the sim.",
-      });
-
-      const tool = getRegisteredTools(server.instance)["launch_app"];
-      const result = await tool.handler({ appId: "deus.mobile-use" });
-
-      expect(mockFrontendAPI.requestLaunchApp).toHaveBeenCalledWith({
-        appId: "deus.mobile-use",
-        sessionId: SESSION_ID,
-      });
-      expect(result.content[0].text).toContain("Launched deus.mobile-use");
-      expect(result.content[0].text).toContain("runningAppId: running-1");
-      expect(result.content[0].text).toContain("http://127.0.0.1:45321/");
-      expect(result.content[0].text).toContain("App bootstrap hint");
-      expect(result.content[0].text).toContain("Call tools like snapshot");
-    });
-
-    it("omits the bootstrap section when the response has none", async () => {
-      mockFrontendAPI.requestLaunchApp.mockResolvedValue({
-        runningAppId: "running-1",
-        url: "http://127.0.0.1:45321/",
-      });
-
-      const tool = getRegisteredTools(server.instance)["launch_app"];
-      const result = await tool.handler({ appId: "x.y" });
-
-      expect(result.content[0].text).not.toContain("App bootstrap hint");
-    });
-
-    it("returns AAP error text on failure (does NOT throw)", async () => {
-      mockFrontendAPI.requestLaunchApp.mockRejectedValue(
-        new Error("failed to spawn — ENOENT device-use")
-      );
-
-      const tool = getRegisteredTools(server.instance)["launch_app"];
-      const result = await tool.handler({ appId: "x.y" });
-
-      expect(result.content[0].text).toMatch(/^AAP error: failed to spawn/);
-    });
-  });
-
-  describe("stop_app", () => {
-    it("forwards runningAppId and reports success", async () => {
-      mockFrontendAPI.requestStopApp.mockResolvedValue({ success: true });
-
-      const tool = getRegisteredTools(server.instance)["stop_app"];
-      const result = await tool.handler({ runningAppId: "running-1" });
-
-      expect(mockFrontendAPI.requestStopApp).toHaveBeenCalledWith({
-        runningAppId: "running-1",
-      });
-      expect(result.content[0].text).toBe("Stopped runningAppId running-1.");
-    });
-
-    it("reports failure when the backend returns success=false", async () => {
-      mockFrontendAPI.requestStopApp.mockResolvedValue({ success: false });
-
-      const tool = getRegisteredTools(server.instance)["stop_app"];
-      const result = await tool.handler({ runningAppId: "running-1" });
-
-      expect(result.content[0].text).toBe("Failed to stop runningAppId running-1.");
-    });
-
-    it("returns AAP error text on failure (does NOT throw)", async () => {
-      mockFrontendAPI.requestStopApp.mockRejectedValue(new Error("RPC timeout"));
-
-      const tool = getRegisteredTools(server.instance)["stop_app"];
-      const result = await tool.handler({ runningAppId: "running-1" });
-
-      expect(result.content[0].text).toMatch(/^AAP error: RPC timeout$/);
-    });
-  });
-
-  describe("read_app_skill", () => {
-    it("forwards appId and returns skill content", async () => {
-      mockFrontendAPI.requestReadAppSkill.mockResolvedValue({
-        content: "# Mobile Use Skill\n\nUse `snapshot` then `tap`...",
-      });
-
-      const tool = getRegisteredTools(server.instance)["read_app_skill"];
-      const result = await tool.handler({ appId: "deus.mobile-use" });
-
-      expect(mockFrontendAPI.requestReadAppSkill).toHaveBeenCalledWith({
-        appId: "deus.mobile-use",
-      });
-      expect(result.content[0].text).toContain("Mobile Use Skill");
-    });
-
-    it("renders a placeholder when the app declares no skills", async () => {
-      mockFrontendAPI.requestReadAppSkill.mockResolvedValue({ content: "" });
-
-      const tool = getRegisteredTools(server.instance)["read_app_skill"];
-      const result = await tool.handler({ appId: "deus.empty" });
-
-      expect(result.content[0].text).toBe("No skills declared for deus.empty.");
-    });
-
-    it("returns AAP error text on failure (does NOT throw)", async () => {
-      mockFrontendAPI.requestReadAppSkill.mockRejectedValue(new Error("manifest gone"));
-
-      const tool = getRegisteredTools(server.instance)["read_app_skill"];
-      const result = await tool.handler({ appId: "deus.x" });
-
-      expect(result.content[0].text).toMatch(/^AAP error: manifest gone$/);
     });
   });
 
@@ -361,7 +260,7 @@ describe("createDeusMCPServer", () => {
         { file: "src/utils.ts", lineNumber: 25, body: "Consider refactoring" },
       ];
 
-      const tool = getRegisteredTools(server.instance)["DiffComment"];
+      const tool = getRegisteredTools(server)["DiffComment"];
       const result = await tool.handler({ comments });
 
       expect(mockFrontendAPI.requestDiffComment).toHaveBeenCalledWith({
@@ -374,7 +273,7 @@ describe("createDeusMCPServer", () => {
     it("returns failure message when posting fails", async () => {
       mockFrontendAPI.requestDiffComment.mockResolvedValue({ success: false });
 
-      const tool = getRegisteredTools(server.instance)["DiffComment"];
+      const tool = getRegisteredTools(server)["DiffComment"];
       const result = await tool.handler({
         comments: [{ file: "test.ts", lineNumber: 1, body: "test" }],
       });
@@ -395,7 +294,7 @@ describe("createDeusMCPServer", () => {
         isRunning: true,
       });
 
-      const tool = getRegisteredTools(server.instance)["GetTerminalOutput"];
+      const tool = getRegisteredTools(server)["GetTerminalOutput"];
       const result = await tool.handler({});
 
       expect(result.content[0].text).toContain("[Terminal - running]");
@@ -409,7 +308,7 @@ describe("createDeusMCPServer", () => {
         isRunning: false,
       });
 
-      const tool = getRegisteredTools(server.instance)["GetTerminalOutput"];
+      const tool = getRegisteredTools(server)["GetTerminalOutput"];
       const result = await tool.handler({ source: "spotlight" });
 
       expect(result.content[0].text).toContain("[Spotlight - stopped]");
@@ -422,7 +321,7 @@ describe("createDeusMCPServer", () => {
         isRunning: true,
       });
 
-      const tool = getRegisteredTools(server.instance)["GetTerminalOutput"];
+      const tool = getRegisteredTools(server)["GetTerminalOutput"];
       const result = await tool.handler({ source: "run_script" });
 
       expect(result.content[0].text).toContain("[Run script - running]");
@@ -433,7 +332,7 @@ describe("createDeusMCPServer", () => {
         source: "none",
       });
 
-      const tool = getRegisteredTools(server.instance)["GetTerminalOutput"];
+      const tool = getRegisteredTools(server)["GetTerminalOutput"];
       const result = await tool.handler({});
 
       expect(result.content[0].text).toContain("No terminal output available");
@@ -445,7 +344,7 @@ describe("createDeusMCPServer", () => {
         source: "none",
       });
 
-      const tool = getRegisteredTools(server.instance)["GetTerminalOutput"];
+      const tool = getRegisteredTools(server)["GetTerminalOutput"];
       const result = await tool.handler({});
 
       expect(result.content[0].text).toContain("Error getting terminal output");
@@ -458,7 +357,7 @@ describe("createDeusMCPServer", () => {
         isRunning: false,
       });
 
-      const tool = getRegisteredTools(server.instance)["GetTerminalOutput"];
+      const tool = getRegisteredTools(server)["GetTerminalOutput"];
       await tool.handler({ maxLines: 50 });
 
       expect(mockFrontendAPI.requestGetTerminalOutput).toHaveBeenCalledWith({
@@ -475,10 +374,96 @@ describe("createDeusMCPServer", () => {
         isRunning: true,
       });
 
-      const tool = getRegisteredTools(server.instance)["GetTerminalOutput"];
+      const tool = getRegisteredTools(server)["GetTerminalOutput"];
       const result = await tool.handler({});
 
       expect(result.content[0].text).toContain("No output available yet");
+    });
+  });
+
+  // ==========================================================================
+  // Artifact Tools
+  // ==========================================================================
+
+  describe("Artifact tools", () => {
+    it("PublishArtifact forwards directory & template metadata to HostRpc.requestArtifact", async () => {
+      mockFrontendAPI.requestArtifact.mockResolvedValue({
+        id: "art_123",
+        version: 2,
+        title: "Perf Report",
+        directory: "perf-report",
+        embed: '<artifact id="art_123" version="2"></artifact>',
+        warnings: [],
+        unchanged: false,
+      });
+
+      const tool = getRegisteredTools(server)["PublishArtifact"];
+      const res = await tool.handler({
+        directory: "perf-report",
+        template: "performance",
+        templateVersion: 1,
+      });
+
+      expect(mockFrontendAPI.requestArtifact).toHaveBeenCalledWith({
+        sessionId: SESSION_ID,
+        mode: "publish",
+        directory: "perf-report",
+        template: "performance",
+        templateVersion: 1,
+      });
+      expect(JSON.parse(res.content[0].text)).toMatchObject({
+        id: "art_123",
+        version: 2,
+        embed: '<artifact id="art_123" version="2"></artifact>',
+      });
+    });
+
+    it("SaveArtifactTemplate and DeleteArtifactTemplate forward payloads cleanly", async () => {
+      mockFrontendAPI.requestArtifact.mockResolvedValueOnce({
+        id: "sprint-summary",
+        version: 1,
+        source: "custom",
+        htmlPath: "/tmp/sprint-summary/assets/index.html",
+      });
+      const saveTool = getRegisteredTools(server)["SaveArtifactTemplate"];
+      const saved = await saveTool.handler({
+        id: "sprint-summary",
+        description: "Sprint summary report",
+        instructions: "# Sprint\nKeep it concise.",
+        html: "<!doctype html><html><body>Sprint</body></html>",
+      });
+      expect(mockFrontendAPI.requestArtifact).toHaveBeenLastCalledWith({
+        sessionId: SESSION_ID,
+        mode: "save_template",
+        id: "sprint-summary",
+        description: "Sprint summary report",
+        instructions: "# Sprint\nKeep it concise.",
+        html: "<!doctype html><html><body>Sprint</body></html>",
+      });
+      expect(saved.content[0].text).toContain("sprint-summary");
+
+      mockFrontendAPI.requestArtifact.mockResolvedValueOnce({
+        deleted: true,
+        id: "sprint-summary",
+      });
+      const deleteTool = getRegisteredTools(server)["DeleteArtifactTemplate"];
+      const deleted = await deleteTool.handler({ id: "sprint-summary" });
+      expect(mockFrontendAPI.requestArtifact).toHaveBeenLastCalledWith({
+        sessionId: SESSION_ID,
+        mode: "delete_template",
+        id: "sprint-summary",
+      });
+      expect(deleted.content[0].text).toContain("sprint-summary");
+    });
+
+    it("reports a failed artifact call as an error result", async () => {
+      mockFrontendAPI.requestArtifact.mockRejectedValueOnce(
+        new Error('Artifact template "nope" not found.')
+      );
+      const getTool = getRegisteredTools(server)["GetArtifactTemplate"];
+      const res = await getTool.handler({ id: "nope" });
+      expect(res.isError).toBe(true);
+      expect(res.content[0].text).toBe('Artifact template "nope" not found.');
     });
   });
 });

@@ -1,10 +1,7 @@
 /**
  * Compaction placement.
  *
- * A compaction is a POSITIONAL entity (protocol §5): it renders between the
- * turn it fired during and that turn's successor, and a reload must land it in
- * the same slot the live stream did. These tests pin the anchor rules so the
- * divider can't drift to the bottom of the transcript.
+ * A completed compaction follows its settled turn in both live and reloaded transcripts.
  */
 import { describe, expect, it } from "vitest";
 
@@ -17,7 +14,9 @@ import {
   type AssistantTurnData,
   type Turn,
 } from "../../../apps/web/src/features/session/lib/chatTimeline";
+import { createOptimisticUserMessage } from "../../../apps/web/src/features/session/lib/optimisticMessage";
 import type { Compaction, Message } from "../../../shared/types/session";
+import { ANSWERS_HEADER } from "../../../shared/bot-messages";
 
 function message(overrides: Partial<Message> & { id: string; turn_id: string }): Message {
   return {
@@ -42,8 +41,7 @@ function assistantTurn(turnId: string, sentAt: string): Turn {
     type: "assistant",
     turnId,
     messages: [message({ id: `a-${turnId}`, turn_id: turnId, sent_at: sentAt })],
-    firstMessageIndex: 0,
-    isLatest: false,
+    isStreaming: false,
     startedAt: sentAt,
   };
 }
@@ -223,12 +221,212 @@ describe("buildChatTimeline", () => {
           text: "hi",
           state: "done",
         },
-      ] as Message["parts"],
+      ],
       ...over,
     });
 
   const assistantIds = (item: Turn | { type: "compaction" }): string[] =>
     (item as AssistantTurnData).messages.map((m) => m.id);
+
+  const prompt = withText({
+    id: "u-1",
+    turn_id: "turn-1",
+    role: "user",
+    sent_at: "2026-08-14T10:00:00.000Z",
+  });
+  const reply = withText({ id: "a-1", turn_id: "turn-1", sent_at: "2026-08-14T10:00:05.000Z" });
+
+  it("keeps the original clock and places the footer after a steer with no further reply", () => {
+    const steer = withText({
+      id: "steer",
+      turn_id: "turn-1",
+      role: "user",
+      sent_at: "2026-08-14T10:00:06.000Z",
+    });
+    const rows = [prompt, reply, steer];
+    expect(buildChatTimeline(rows, [], true).activeStartedAt).toBe(prompt.sent_at);
+    const record = { turnId: "turn-1", stopReason: "error" };
+    const { items } = buildChatTimeline(rows, [], false, [], [record]);
+    expect(items).toMatchObject([
+      { type: "user", message: prompt },
+      { type: "assistant", messages: [reply], footerGroups: undefined },
+      { type: "user", message: steer },
+      {
+        type: "assistant",
+        record,
+        messages: [],
+        footerGroups: [[reply]],
+        startedAt: prompt.sent_at,
+      },
+    ]);
+  });
+
+  it("keeps the recorded turn open while a new send's bubble is pending", () => {
+    const pending = createOptimisticUserMessage({
+      sessionId: reply.session_id,
+      turnId: "pending",
+      content: "Another question",
+    });
+    const { items } = buildChatTimeline(
+      [reply, pending],
+      [compaction({ turn_id: "turn-1" })],
+      true,
+      [],
+      [{ turnId: "turn-1", startedAt: 1 }]
+    );
+    expect(items).toMatchObject([
+      { type: "assistant", turnId: "turn-1", footerGroups: undefined, isStreaming: false },
+      { type: "user", message: { id: pending.id } },
+    ]);
+  });
+
+  it("holds a completed compaction before the running turn has a message", () => {
+    const { items } = buildChatTimeline(
+      [],
+      [compaction({ turn_id: "turn-1" })],
+      true,
+      [],
+      [{ turnId: "turn-1", startedAt: 1 }]
+    );
+    expect(items).toMatchObject([
+      { type: "assistant", messages: [], isStreaming: true, ended: false, footerGroups: undefined },
+    ]);
+  });
+
+  it("holds the newest message's divider before its first part arrives", () => {
+    const shell = message({ id: "a-2", turn_id: "turn-2", parts: [] });
+    const marker = compaction({ turn_id: "turn-2" });
+    const { items } = buildChatTimeline(
+      [reply, shell],
+      [marker],
+      false,
+      [],
+      [
+        { turnId: "turn-2", startedAt: 2 },
+        { turnId: "turn-1", endedAt: 1 },
+      ]
+    );
+    expect(items).toMatchObject([
+      { type: "assistant", turnId: "turn-1", footerGroups: [[reply]] },
+      { type: "assistant", turnId: "turn-2", messages: [], ended: false, footerGroups: undefined },
+    ]);
+  });
+
+  it("shows the earlier turn's footer and divider after a later turn settles without reading its activity", () => {
+    const later = withText({ id: "a-2", turn_id: "turn-2" });
+    const marker = compaction({ turn_id: "turn-1" });
+    const timeline = buildChatTimeline(
+      [reply, later],
+      [marker],
+      true,
+      [],
+      [
+        { turnId: "no-output", startedAt: 1 },
+        { turnId: "turn-1", startedAt: 2 },
+        { turnId: "turn-2", endedAt: 3 },
+      ]
+    );
+    expect(timeline).toMatchObject({
+      activity: "idle",
+      items: [
+        { type: "assistant", turnId: "turn-1", footerGroups: [[reply]] },
+        { type: "compaction", compaction: marker },
+        { type: "assistant", turnId: "turn-2", footerGroups: [[later]] },
+      ],
+    });
+  });
+
+  it("draws Deus's answers text from another chat as a quiet line, and nothing else", () => {
+    const fromChat = (id: string, text: string) => {
+      const row = withText({
+        id,
+        turn_id: `turn-${id}`,
+        role: "user",
+        sent_at: "2026-08-14T10:00:10.000Z",
+        origin: { kind: "session", sessionId: "bot-chat" },
+      });
+      return { ...row, parts: [{ ...row.parts![0]!, text }] } as Message;
+    };
+    const answers = fromChat("u-2", `${ANSWERS_HEADER}\n"Reviewer" answered.`);
+    const report = withText({
+      id: "a-2",
+      turn_id: "turn-u-2",
+      sent_at: "2026-08-14T10:00:11.000Z",
+    });
+    const timeline = buildChatTimeline([prompt, reply, answers, report], [], false);
+    expect(timeline.items.map((item) => item.type)).toEqual([
+      "user",
+      "assistant",
+      "botAnswers",
+      "assistant",
+    ]);
+    expect(timeline.spacings.slice(1)).toEqual(["pt-0 pb-1", "pt-0 pb-1", "pt-0 pb-0"]);
+    // Another chat's ordinary message, a coordinator's included, stays a bubble.
+    const other = buildChatTimeline([prompt, reply, fromChat("u-3", "Please look.")], [], false);
+    expect(other.items.map((item) => item.type)).toEqual(["user", "assistant", "user"]);
+  });
+
+  it("tells how the workspace started under the message that asked for it", () => {
+    const start = {
+      phase: "ready" as const,
+      cloud: false,
+      summary: "Workspace ready",
+      steps: [],
+      brief: null,
+    };
+
+    const { items, spacings } = buildChatTimeline([prompt, reply], [], false, [], [], start);
+
+    expect(items.map((item) => item.type)).toEqual(["user", "start", "assistant"]);
+    expect(items[1]).toEqual({ type: "start", start });
+    expect(spacings).toHaveLength(3);
+    // With nothing said yet it is still a transcript: the start line, not the empty state.
+    expect(buildChatTimeline([], [], false, [], [], start).items).toEqual([
+      { type: "start", start },
+    ]);
+    expect(buildChatTimeline([prompt], [], false).items.map((item) => item.type)).toEqual(["user"]);
+  });
+
+  it("puts a cloud computer's provisioning under the first message that was waiting for it", () => {
+    // Provisioned before the message could be sent: older than every turn.
+    const provisioning = {
+      id: 1,
+      status: "running",
+      step: null,
+      reason: null,
+      snapshotRestored: false,
+      at: Date.parse("2026-08-14T09:59:00.000Z"),
+    };
+
+    const { items } = buildChatTimeline([prompt, reply], [], false, [provisioning]);
+
+    expect(items.map((item) => item.type)).toEqual(["user", "cloudEnv", "assistant"]);
+    // In a chat with nothing said yet, it is simply first.
+    expect(buildChatTimeline([], [], false, [provisioning]).items.map((item) => item.type)).toEqual(
+      ["cloudEnv"]
+    );
+  });
+
+  it("keeps a wake where it happened: after the send that caused it", () => {
+    const followUp = withText({
+      id: "u-2",
+      turn_id: "turn-2",
+      role: "user",
+      sent_at: "2026-08-14T11:00:00.000Z",
+    });
+    const wake = {
+      id: 2,
+      status: "resuming",
+      step: null,
+      reason: null,
+      snapshotRestored: false,
+      at: Date.parse("2026-08-14T11:00:01.000Z"),
+    };
+
+    const { items } = buildChatTimeline([prompt, reply, followUp], [], false, [wake]);
+
+    expect(items.map((item) => item.type)).toEqual(["user", "assistant", "user", "cloudEnv"]);
+  });
 
   it("groups consecutive rows into turns, each holding exactly its own messages", () => {
     const { items } = buildChatTimeline(
@@ -273,7 +471,7 @@ describe("buildChatTimeline", () => {
   });
 
   it("renders an empty cancelled turn and its spacing without a message row", () => {
-    const { items, spacings, activity, lastRole } = buildChatTimeline(
+    const { items, spacings, activity, awaitingReply } = buildChatTimeline(
       [withText({ id: "u1", turn_id: "t1", role: "user" })],
       [],
       false,
@@ -283,8 +481,28 @@ describe("buildChatTimeline", () => {
     expect(shape(items)).toEqual(["user:t1", "assistant:t1"]);
     expect(assistantIds(items[1])).toEqual([]);
     expect(spacings).toHaveLength(items.length);
-    expect(lastRole).toBe("assistant");
+    expect(awaitingReply).toBe(false);
     expect(activity).toBe("idle");
+  });
+
+  it("marks awaitingReply when a new active turn starts off-page behind an ended assistant reply", () => {
+    const { items, openTurnId, awaitingReply } = buildChatTimeline(
+      [
+        withText({ id: "u1", turn_id: "t1", role: "user" }),
+        withText({ id: "a1", turn_id: "t1" }),
+        // Unrendered shell for a new turn whose turn record has not arrived yet.
+        message({ id: "a2-shell", turn_id: "t2", parts: [] }),
+      ],
+      [],
+      true,
+      [],
+      [{ turnId: "t1", stopReason: "end_turn", endedAt: Date.parse("2026-08-14T10:00:01Z") }]
+    );
+
+    expect(shape(items)).toEqual(["user:t1", "assistant:t1"]);
+    expect(items[1]).toMatchObject({ ended: true, isStreaming: false });
+    expect(openTurnId).toBe("t2");
+    expect(awaitingReply).toBe(true);
   });
 
   it.each([
@@ -328,8 +546,12 @@ describe("buildChatTimeline", () => {
     expect(assistantIds(empty.items[1])).toEqual([]);
     expect(assistantIds(recovered.items[1])).toEqual(["a1"]);
     expect(assistantIds(recovered.items[3])).toEqual(["a2"]);
-    expect(empty.items[1]).toMatchObject({ turnId: "t1", record: records[0], isLatest: false });
-    expect(recovered.items[1]).toMatchObject({ turnId: "t1", record: records[0], isLatest: false });
+    expect(empty.items[1]).toMatchObject({ turnId: "t1", record: records[0], isStreaming: false });
+    expect(recovered.items[1]).toMatchObject({
+      turnId: "t1",
+      record: records[0],
+      isStreaming: false,
+    });
   });
 
   it("does not turn a completed outcome back into the latest response after a new prompt", () => {
@@ -346,8 +568,9 @@ describe("buildChatTimeline", () => {
         { turnId: "t2", startedAt: 1 },
       ]
     );
-    expect(shape(items)).toEqual(["user:t1", "assistant:t1", "user:t2"]);
-    expect(items[1]).toMatchObject({ isLatest: false });
+    expect(shape(items)).toEqual(["user:t1", "assistant:t1", "user:t2", "assistant:t2"]);
+    expect(items[1]).toMatchObject({ isStreaming: false });
+    expect(items[3]).toMatchObject({ isStreaming: true, ended: false, footerGroups: undefined });
   });
 
   it("anchors a truly message-less outcome and its compaction by turn identity", () => {
@@ -376,4 +599,55 @@ describe("turnStopNotice", () => {
       expect(turnStopNotice(reason)).toBeNull();
     }
   });
+});
+
+it("holds the active turn's completed compactions through a disconnect until success or stop", () => {
+  const rows = ["earlier", "active"].map((turn_id) =>
+    message({
+      id: turn_id,
+      turn_id,
+      parts: [
+        {
+          id: turn_id,
+          type: "text",
+          sessionId: "session-1",
+          messageId: turn_id,
+          text: turn_id,
+          state: "done",
+        },
+      ],
+    })
+  );
+  const markers = [
+    compaction({ turn_id: "earlier" }),
+    compaction({ turn_id: "active", compaction_id: "first" }),
+    compaction({ turn_id: "active", compaction_id: "second" }),
+    compaction({ turn_id: "active", compaction_id: "running", status: "in_progress" }),
+    compaction({ turn_id: "active", compaction_id: "failed", status: "failed" }),
+  ];
+  const result = buildChatTimeline(rows, markers, true);
+  expect(shape(result.items)).toEqual([
+    "assistant:earlier",
+    "compaction:c-earlier",
+    "assistant:active",
+    "compaction:running",
+    "compaction:failed",
+  ]);
+  const disconnected = buildChatTimeline(
+    rows,
+    markers,
+    false,
+    [],
+    [{ turnId: "active", startedAt: 1 }]
+  );
+  expect(shape(disconnected.items)).toEqual(shape(result.items));
+  for (const stopReason of ["end_turn", "cancelled"]) {
+    const settled = buildChatTimeline(rows, markers, true, [], [{ turnId: "active", stopReason }]);
+    expect(shape(settled.items).slice(3)).toEqual([
+      "compaction:first",
+      "compaction:second",
+      "compaction:running",
+      "compaction:failed",
+    ]);
+  }
 });

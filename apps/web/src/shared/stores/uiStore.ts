@@ -7,21 +7,33 @@ import { create } from "zustand";
 import { devtools } from "zustand/middleware";
 import type { SettingsSection } from "@shared/types/settings";
 
-export type NewWorkspaceMode = "default" | "from-github";
+export type NewWorkspaceRequest = { repoId?: string } & (
+  | { draft?: string; returnedMessage?: never }
+  | { returnedMessage: string; draft?: never }
+);
+
+export type AISettingsScope = "local" | "cloud";
 
 export interface EnvironmentSetupRequest {
   repoId: string;
   location: "local" | "cloud";
   model: string;
+  /** A cloud setup workspace starts in this organization; null names none. */
+  organizationId: string | null;
+}
+
+export interface PendingCloneRequest {
+  url: string;
+  targetPath?: string;
 }
 
 interface UIState {
-  // Modals
-  showNewWorkspaceModal: boolean;
-  newWorkspaceMode: NewWorkspaceMode;
-  /** Prefill for the prompt-first workspace modal (consumed via remount key). */
-  newWorkspaceDraft: string | null;
-  showSystemPromptModal: boolean;
+  /**
+   * A workspace is only ever created from Home. Anything that wants one
+   * (the sidebar, a project's "+", a starter prompt) asks Home to show up
+   * with this in its composer; Home takes it once and clears it.
+   */
+  newWorkspaceRequest: NewWorkspaceRequest | null;
 
   // Command palette
   commandPaletteOpen: boolean;
@@ -29,6 +41,7 @@ interface UIState {
   // Settings view (full-page, not a modal)
   settingsOpen: boolean;
   activeSettingsSection: SettingsSection;
+  aiSettingsScope: AISettingsScope;
   environmentSettingsTarget: { repoId: string; location: "local" | "cloud" } | null;
 
   // Automations view (full-page, keeps the app sidebar)
@@ -36,16 +49,21 @@ interface UIState {
   /** Deep-link: open straight onto this automation's detail (consumed once). */
   automationsFocusId: string | null;
 
+  // Customize view: Apps, Recommended Plugins and Skills (full-page, keeps the app sidebar)
+  customizeOpen: boolean;
+
   /** MainLayout creates a workspace and sends the setup instructions as turn one. */
   pendingEnvSetup: EnvironmentSetupRequest | null;
 
-  // Actions - Modals
-  openNewWorkspaceModal: (mode?: NewWorkspaceMode) => void;
-  /** Open the prompt-first modal with a starter prompt (Create with AI). */
-  openNewWorkspaceModalWithDraft: (draft: string) => void;
-  closeNewWorkspaceModal: () => void;
-  openSystemPromptModal: () => void;
-  closeSystemPromptModal: () => void;
+  /** MainLayout hands a requested repository clone to the shared sidebar clone flow. */
+  pendingClone: PendingCloneRequest | null;
+
+  /** Leave whatever full page is open and hand Home what to start with. */
+  requestNewWorkspace: (request?: NewWorkspaceRequest) => void;
+  clearNewWorkspaceRequest: () => void;
+
+  requestClone: (request: PendingCloneRequest) => void;
+  clearCloneRequest: () => void;
 
   // Actions - Command palette
   openCommandPalette: () => void;
@@ -57,6 +75,8 @@ interface UIState {
   openEnvironmentSettings: (repoId: string, location: "local" | "cloud") => void;
   closeSettings: () => void;
   setActiveSettingsSection: (section: SettingsSection) => void;
+  setAISettingsScope: (scope: AISettingsScope) => void;
+  showAISettings: (scope: AISettingsScope) => void;
   requestEnvSetup: (request: EnvironmentSetupRequest) => void;
   clearEnvSetupRequest: () => void;
 
@@ -65,6 +85,10 @@ interface UIState {
   closeAutomations: () => void;
   clearAutomationsFocus: () => void;
 
+  // Actions - Customize view
+  openCustomize: () => void;
+  closeCustomize: () => void;
+
   closeAllModals: () => void;
 }
 
@@ -72,50 +96,37 @@ export const useUIStore = create<UIState>()(
   devtools(
     (set) => ({
       // Initial state
-      showNewWorkspaceModal: false,
-      newWorkspaceMode: "default" as NewWorkspaceMode,
-      newWorkspaceDraft: null,
-      showSystemPromptModal: false,
+      newWorkspaceRequest: null,
       commandPaletteOpen: false,
       settingsOpen: false,
       activeSettingsSection: "general" as SettingsSection,
+      aiSettingsScope: "local" as AISettingsScope,
       environmentSettingsTarget: null,
       automationsOpen: false,
       automationsFocusId: null,
+      customizeOpen: false,
       pendingEnvSetup: null,
+      pendingClone: null,
 
-      // Modal actions
-      openNewWorkspaceModal: (mode: NewWorkspaceMode = "default") =>
-        set(
-          { showNewWorkspaceModal: true, newWorkspaceMode: mode, newWorkspaceDraft: null },
-          false,
-          "ui/openNewWorkspaceModal"
-        ),
-
-      openNewWorkspaceModalWithDraft: (draft: string) =>
+      requestNewWorkspace: (request) =>
         set(
           {
-            showNewWorkspaceModal: true,
-            newWorkspaceMode: "default" as NewWorkspaceMode,
-            newWorkspaceDraft: draft,
+            newWorkspaceRequest: { ...request },
+            settingsOpen: false,
+            environmentSettingsTarget: null,
             automationsOpen: false,
+            customizeOpen: false,
           },
           false,
-          "ui/openNewWorkspaceModalWithDraft"
+          "ui/requestNewWorkspace"
         ),
 
-      closeNewWorkspaceModal: () =>
-        set(
-          { showNewWorkspaceModal: false, newWorkspaceMode: "default", newWorkspaceDraft: null },
-          false,
-          "ui/closeNewWorkspaceModal"
-        ),
+      clearNewWorkspaceRequest: () =>
+        set({ newWorkspaceRequest: null }, false, "ui/clearNewWorkspaceRequest"),
 
-      openSystemPromptModal: () =>
-        set({ showSystemPromptModal: true }, false, "ui/openSystemPromptModal"),
+      requestClone: (request) => set({ pendingClone: { ...request } }, false, "ui/requestClone"),
 
-      closeSystemPromptModal: () =>
-        set({ showSystemPromptModal: false }, false, "ui/closeSystemPromptModal"),
+      clearCloneRequest: () => set({ pendingClone: null }, false, "ui/clearCloneRequest"),
 
       // Command palette actions
       openCommandPalette: () => set({ commandPaletteOpen: true }, false, "ui/openCommandPalette"),
@@ -130,16 +141,21 @@ export const useUIStore = create<UIState>()(
           "ui/toggleCommandPalette"
         ),
 
-      // Settings view actions — settings and automations are both full-page
-      // takeovers, so opening one closes the other.
+      // Settings view actions — settings, automations and Customize are all
+      // full-page takeovers, so opening one closes the others.
       openSettings: () =>
-        set({ settingsOpen: true, automationsOpen: false }, false, "ui/openSettings"),
+        set(
+          { settingsOpen: true, automationsOpen: false, customizeOpen: false },
+          false,
+          "ui/openSettings"
+        ),
 
       openEnvironmentSettings: (repoId, location) =>
         set(
           {
             settingsOpen: true,
             automationsOpen: false,
+            customizeOpen: false,
             activeSettingsSection: "environment",
             environmentSettingsTarget: { repoId, location },
           },
@@ -156,6 +172,7 @@ export const useUIStore = create<UIState>()(
           {
             automationsOpen: true,
             settingsOpen: false,
+            customizeOpen: false,
             automationsFocusId: automationId ?? null,
           },
           false,
@@ -167,8 +184,34 @@ export const useUIStore = create<UIState>()(
       clearAutomationsFocus: () =>
         set({ automationsFocusId: null }, false, "ui/clearAutomationsFocus"),
 
+      // Customize view actions
+      openCustomize: () =>
+        set(
+          { customizeOpen: true, settingsOpen: false, automationsOpen: false },
+          false,
+          "ui/openCustomize"
+        ),
+
+      closeCustomize: () => set({ customizeOpen: false }, false, "ui/closeCustomize"),
+
       setActiveSettingsSection: (section) =>
         set({ activeSettingsSection: section }, false, "ui/setActiveSettingsSection"),
+
+      setAISettingsScope: (scope) =>
+        set({ aiSettingsScope: scope }, false, "ui/setAISettingsScope"),
+
+      showAISettings: (scope) =>
+        set(
+          {
+            settingsOpen: true,
+            automationsOpen: false,
+            customizeOpen: false,
+            activeSettingsSection: "ai",
+            aiSettingsScope: scope,
+          },
+          false,
+          "ui/showAISettings"
+        ),
 
       requestEnvSetup: (request) =>
         set(
@@ -182,13 +225,11 @@ export const useUIStore = create<UIState>()(
       closeAllModals: () =>
         set(
           {
-            showNewWorkspaceModal: false,
-            newWorkspaceMode: "default" as NewWorkspaceMode,
-            showSystemPromptModal: false,
             commandPaletteOpen: false,
             settingsOpen: false,
             environmentSettingsTarget: null,
             automationsOpen: false,
+            customizeOpen: false,
           },
           false,
           "ui/closeAllModals"
@@ -211,19 +252,20 @@ export const useUIStore = create<UIState>()(
  * - You don't need to subscribe to state changes
  */
 export const uiActions = {
-  openNewWorkspaceModal: (mode?: NewWorkspaceMode) =>
-    useUIStore.getState().openNewWorkspaceModal(mode),
-  openNewWorkspaceModalWithDraft: (draft: string) =>
-    useUIStore.getState().openNewWorkspaceModalWithDraft(draft),
-  closeNewWorkspaceModal: () => useUIStore.getState().closeNewWorkspaceModal(),
-  openSystemPromptModal: () => useUIStore.getState().openSystemPromptModal(),
-  closeSystemPromptModal: () => useUIStore.getState().closeSystemPromptModal(),
+  requestNewWorkspace: (request?: NewWorkspaceRequest) =>
+    useUIStore.getState().requestNewWorkspace(request),
+  clearNewWorkspaceRequest: () => useUIStore.getState().clearNewWorkspaceRequest(),
+  requestClone: (request: PendingCloneRequest) => useUIStore.getState().requestClone(request),
+  clearCloneRequest: () => useUIStore.getState().clearCloneRequest(),
   openSettings: () => useUIStore.getState().openSettings(),
+  showAISettings: (scope: AISettingsScope) => useUIStore.getState().showAISettings(scope),
   openEnvironmentSettings: (repoId: string, location: "local" | "cloud") =>
     useUIStore.getState().openEnvironmentSettings(repoId, location),
   closeSettings: () => useUIStore.getState().closeSettings(),
   openAutomations: (automationId?: string) => useUIStore.getState().openAutomations(automationId),
   closeAutomations: () => useUIStore.getState().closeAutomations(),
+  openCustomize: () => useUIStore.getState().openCustomize(),
+  closeCustomize: () => useUIStore.getState().closeCustomize(),
   openCommandPalette: () => useUIStore.getState().openCommandPalette(),
   closeCommandPalette: () => useUIStore.getState().closeCommandPalette(),
   toggleCommandPalette: () => useUIStore.getState().toggleCommandPalette(),

@@ -1,38 +1,56 @@
 // agent-server/agents/deus-tools/index.ts
-// Composes workspace + browser + simulator + recording + apps tools into the
-// Deus MCP server. A browser recording watches the page's own input, so the
-// browser tools report nothing; simulator tools report their touches.
+// Composes workspace + browser + recording + automation tools into one source
+// the engine gives every harness (`hostTools`): Claude runs it in process,
+// Codex reaches it at the engine's loopback. Agents drive a simulator with the
+// agent-device CLI, which Deus ships and the turn's instructions brief them on,
+// not with tools of Deus's own.
 
-import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
+import type { HostToolSource } from "@zvada/agent-server/core";
+import { z } from "zod";
+import { TELL_USER } from "@shared/agent-message";
+import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
+import { HostRpc } from "../../host-link";
 import { createWorkspaceTools } from "./workspace";
 import { createBrowserTools } from "./browser";
-import { createAppsTools } from "./apps";
 import { createAutomationTools } from "./automations";
+import { createRecordingTools } from "./recording";
+import { createArtifactTools } from "./artifacts";
+import { type DeusTool, tool } from "@shared/host-tool";
 
-import { createSimulatorTools } from "./simulator";
-import { createRecordingTools, recordSimulatorAction } from "./recording";
+const tellUser = tool(
+  TELL_USER,
+  "Send the person a message while you work, as complete Markdown. " +
+    "Until you finish, only what you send appears to them; your final reply appears by itself, " +
+    "so do not send it with this tool. Sub-agents report to their caller instead of calling it. " +
+    "To message another chat, use `send_message`.",
+  {
+    message: z
+      .string()
+      .max(100_000)
+      .regex(/\S/, "Write a message for the person.")
+      .describe("Complete Markdown message to show the person while you work."),
+  },
+  async () => ({ content: [{ type: "text", text: "Message sent." }] }),
+  { readOnly: true }
+);
 
-/**
- * Creates and returns the Deus MCP server for a given session.
- * Uses the SDK's createSdkMcpServer to create a real McpServer instance
- * with proper .connect() support for the agent transport layer.
- *
- * The server is injected into the Claude Agent SDK via:
- *   sdkOptions.mcpServers = { deus: createDeusMCPServer(sessionId) }
- *
- * It is only enabled when `options.strictDataPrivacy` is false.
- */
-export function createDeusMCPServer(sessionId: string) {
-  return createSdkMcpServer({
-    name: "deus",
-    version: "1.0.0",
-    tools: [
-      ...createWorkspaceTools(sessionId),
-      ...createBrowserTools(sessionId),
-      ...createSimulatorTools(sessionId, (action) => recordSimulatorAction(sessionId, action)),
-      ...createAppsTools(sessionId),
-      ...createAutomationTools(sessionId),
-      ...createRecordingTools(sessionId),
-    ],
-  });
+/** The Deus tools of one chat. */
+export function deusTools(sessionId: string): HostToolSource {
+  const tools: DeusTool<[signal?: AbortSignal]>[] = [
+    ...createWorkspaceTools(sessionId),
+    ...createBrowserTools(sessionId),
+    ...createAutomationTools(sessionId),
+    ...createRecordingTools(sessionId),
+    ...createArtifactTools(sessionId),
+  ];
+  if (HostRpc.hasAgentMessages(sessionId)) tools.push(tellUser);
+  return {
+    name: DEUS_TOOLS_SERVER,
+    tools,
+    call: async (name, args, _caller, signal) => {
+      const found = tools.find((each) => each.name === name);
+      if (!found) throw new Error(`No Deus tool ${name}`);
+      return found.run(args, signal);
+    },
+  };
 }

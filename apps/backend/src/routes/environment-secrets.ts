@@ -3,31 +3,33 @@ import { toSnakeCaseKeys } from "@deus-hq/api";
 import { AppError } from "../lib/errors";
 import {
   getCloudSettingsOrganizations,
+  listAccessibleRepos,
   requestCloudSettings,
 } from "../services/cloud-settings.service";
 
-const app = new Hono<{ Bindings: { relayBridged?: boolean }; Variables: { device?: unknown } }>();
+const app = new Hono<{ Variables: { device?: unknown } }>();
 const prefix = "/settings/environment-secrets";
 
 app.use(`${prefix}/*`, async (c, next) => {
   // Paired-device authority is not the desktop owner's WorkOS identity.
-  if (c.env?.relayBridged || c.get("device"))
+  if (c.get("device"))
     throw new AppError(403, "Manage cloud secrets using your own Deus Cloud sign-in.");
   c.header("cache-control", "no-store");
   await next();
 });
 app.get(`${prefix}/orgs`, async (c) => c.json(await getCloudSettingsOrganizations()));
-for (const action of ["accessible-repos", "install-url"] as const) {
-  app.get(`${prefix}/orgs/:orgId/github/${action}`, async (c) =>
-    c.json(
-      await requestCloudSettings(
-        `/orgs/${encodeURIComponent(c.req.param("orgId"))}/github/${action}`,
-        { signal: c.req.raw.signal },
-        "product"
-      )
+app.get(`${prefix}/orgs/:orgId/github/accessible-repos`, async (c) =>
+  c.json(await listAccessibleRepos(c.req.param("orgId"), c.req.raw.signal))
+);
+app.get(`${prefix}/orgs/:orgId/github/install-url`, async (c) =>
+  c.json(
+    await requestCloudSettings(
+      `/orgs/${encodeURIComponent(c.req.param("orgId"))}/github/install-url`,
+      { signal: c.req.raw.signal },
+      "product"
     )
-  );
-}
+  )
+);
 app.get(`${prefix}/orgs/:orgId/github/environment`, async (c) =>
   c.json(
     await requestCloudSettings(

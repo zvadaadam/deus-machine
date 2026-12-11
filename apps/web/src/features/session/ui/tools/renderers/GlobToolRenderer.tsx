@@ -50,13 +50,16 @@ export function GlobToolRenderer({ toolUse, toolResult, isLoading }: ToolRendere
         <>
           <ToolSummaryChip tone="info">{patternText}</ToolSummaryChip>
           {scopeName && <ToolSummaryChip>{scopeName}</ToolSummaryChip>}
-          <span className="text-muted-foreground text-sm font-normal tabular-nums">
-            {" "}
-            • {hasResults ? `${resultCount} file${resultCount !== 1 ? "s" : ""}` : "no files"}
-          </span>
+          {toolResult && !isError && (
+            <span className="text-muted-foreground text-sm font-normal tabular-nums">
+              {" "}
+              • {hasResults ? `${resultCount} file${resultCount !== 1 ? "s" : ""}` : "no files"}
+            </span>
+          )}
         </>
       )}
       renderContent={() => {
+        if (!toolResult) return null;
         if (!hasResults) {
           return (
             <div className="text-muted-foreground px-2 pb-2 text-xs italic">

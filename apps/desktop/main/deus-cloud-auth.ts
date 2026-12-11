@@ -17,7 +17,7 @@ import {
   getPlatformKeyError,
   provisionAfterLogin,
   retryDeviceKeyProvisioning,
-  revokeDeviceKey,
+  revokeDeviceKeys,
 } from "./deus-cloud-provision";
 import {
   buildDesktopLoginUrl,
@@ -70,9 +70,11 @@ interface DesktopAuthConfigResponse {
 }
 
 interface PendingLogin {
+  generation: number;
   state: string;
   verifier: string;
   cloudUrl: string;
+  loginUrl: string | null;
   closeCallbackServer: () => Promise<void>;
   timeout: NodeJS.Timeout;
   resolve: (value: DeusCloudAuthResult) => void;
@@ -88,6 +90,20 @@ interface DesktopCallbackServer {
 let pendingLogin: PendingLogin | null = null;
 let loginStartInProgress = false;
 let loginGeneration = 0;
+
+/**
+ * Bumped by every sign-out and by a session the server revoked. Work started for a session (a key mint at startup, at
+ * sign-in, by Retry) compares it before keeping anything: a change means the
+ * session it was started for is gone.
+ */
+export function currentLoginGeneration(): number {
+  return loginGeneration;
+}
+
+/** End the current session's generation without a sign-out (the server revoked it). */
+export function endLoginGeneration(): void {
+  loginGeneration += 1;
+}
 
 function parseTimestamp(value: string): number | null {
   const timestamp = Date.parse(value);
@@ -120,6 +136,7 @@ function toPublicStatus(
       tokenType: null,
       cloudUrl,
       hasPlatformKey: false,
+      platformOrgIds: [],
     };
   }
 
@@ -132,6 +149,7 @@ function toPublicStatus(
     tokenType: stored.tokenType,
     cloudUrl: stored.cloudUrl,
     hasPlatformKey: false,
+    platformOrgIds: [],
     platformKeyError: getPlatformKeyError(),
   };
 }
@@ -144,6 +162,7 @@ async function enrichWithCredentialStatus(
   return {
     ...status,
     hasPlatformKey: creds?.hasPlatformKey ?? false,
+    platformOrgIds: creds?.platformOrgIds ?? [],
     ...(creds?.vaultLocked ? { vaultLocked: true } : {}),
   };
 }
@@ -357,13 +376,157 @@ let signOutInProgress = false;
 const SESSION_REFRESH_MIN_INTERVAL_MS = 60 * 1000;
 let lastRefreshAt = 0;
 
+function withinRefreshFloor(now: number): boolean {
+  return now >= lastRefreshAt && now - lastRefreshAt < SESSION_REFRESH_MIN_INTERVAL_MS;
+}
+
+/** Proactive background refresh state: renews the 24h WorkOS JWT before expiry
+ *  so a continuously running Mac never holds an expired token in backend memory. */
+const REFRESH_RETRY_BASE_MS = 60 * 1000;
+const REFRESH_RETRY_MAX_MS = 30 * 60 * 1000;
+const MAX_REFRESH_TIMER_DELAY_MS = 24 * 60 * 60 * 1000;
+let refreshSchedulerActive = false;
+let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+let refreshRetryAttempt = 0;
+
+function clearRefreshTimer(): void {
+  if (refreshTimer) {
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
+  }
+}
+
+function computeRefreshDelayMs(
+  stored: StoredDeusCloudSession,
+  now: number,
+  justIssued: boolean
+): number | null {
+  if (!stored.encryptedRefreshToken) return null;
+  const expiresAt = parseTimestamp(stored.expiresAt);
+  if (!expiresAt) return 0;
+  const remaining = expiresAt - now;
+  if (remaining <= 0) return 0;
+  if (remaining > SESSION_REFRESH_WINDOW_MS) {
+    return Math.min(remaining - SESSION_REFRESH_WINDOW_MS, MAX_REFRESH_TIMER_DELAY_MS);
+  }
+  if (justIssued) {
+    // Short-lived token (<= 6h): renew at 75% of its lifetime, never tighter than the 60s floor.
+    return Math.max(SESSION_REFRESH_MIN_INTERVAL_MS, Math.floor(remaining * 0.75));
+  }
+  return withinRefreshFloor(now)
+    ? Math.max(0, SESSION_REFRESH_MIN_INTERVAL_MS - (now - lastRefreshAt))
+    : 0;
+}
+
+function armRefreshTimer(delayMs: number): void {
+  clearRefreshTimer();
+  if (!refreshSchedulerActive || signOutInProgress) return;
+  const generation = loginGeneration;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    void runScheduledSessionRefresh(generation);
+  }, delayMs);
+  refreshTimer.unref?.();
+}
+
+function scheduleRefreshForSession(
+  stored: StoredDeusCloudSession | null,
+  options: { justIssued?: boolean } = {}
+): void {
+  clearRefreshTimer();
+  if (!refreshSchedulerActive || !stored || signOutInProgress) return;
+  const delay = computeRefreshDelayMs(stored, Date.now(), options.justIssued === true);
+  if (delay === null) return;
+  armRefreshTimer(delay);
+}
+
+function scheduleRefreshRetry(): void {
+  const retryDelay = Math.min(
+    REFRESH_RETRY_BASE_MS * 2 ** refreshRetryAttempt,
+    REFRESH_RETRY_MAX_MS
+  );
+  refreshRetryAttempt += 1;
+  armRefreshTimer(retryDelay);
+}
+
+function runRefresh(stored: StoredDeusCloudSession): Promise<StoredDeusCloudSession | null> {
+  refreshInFlight ??= refreshStoredSession(stored).finally(() => {
+    // After the write inside refreshStoredSession, which resets it to 0.
+    lastRefreshAt = Date.now();
+    refreshInFlight = null;
+  });
+  return refreshInFlight;
+}
+
+async function runScheduledSessionRefresh(expectedGeneration: number): Promise<void> {
+  if (!refreshSchedulerActive || signOutInProgress || expectedGeneration !== loginGeneration) {
+    return;
+  }
+  const stored = await readSessionFile();
+  if (!refreshSchedulerActive || signOutInProgress || expectedGeneration !== loginGeneration) {
+    return;
+  }
+  if (!stored || !stored.encryptedRefreshToken) return;
+
+  const expiresAt = parseTimestamp(stored.expiresAt);
+  const now = Date.now();
+  const expired = !expiresAt || expiresAt <= now;
+  const remaining = expiresAt ? expiresAt - now : 0;
+  if (!expired && remaining > SESSION_REFRESH_WINDOW_MS) {
+    scheduleRefreshForSession(stored);
+    return;
+  }
+
+  try {
+    const refreshed = await runRefresh(stored);
+    if (expectedGeneration !== loginGeneration) return;
+    if (refreshed) {
+      refreshRetryAttempt = 0;
+      scheduleRefreshForSession(refreshed, { justIssued: true });
+    }
+  } catch (error) {
+    if (!refreshSchedulerActive || signOutInProgress || expectedGeneration !== loginGeneration) {
+      return;
+    }
+    logMainProcess(
+      `[deus-cloud] scheduled session refresh failed: ${error instanceof Error ? error.message : String(error)}`
+    );
+    scheduleRefreshRetry();
+  }
+}
+
+/**
+ * Enable proactive background renewal for the signed-in session. Safe to call
+ * when signed out: a subsequent sign-in will automatically arm the timer.
+ */
+export function startSessionRefreshScheduler(): Promise<void> {
+  refreshSchedulerActive = true;
+  refreshRetryAttempt = 0;
+  const generation = loginGeneration;
+  return readSessionFile()
+    .then((stored) => {
+      if (!refreshSchedulerActive || signOutInProgress || generation !== loginGeneration) return;
+      scheduleRefreshForSession(stored);
+    })
+    .catch(() => {});
+}
+
+/** Stop background session renewal and clear any pending timer (app quit / cleanup). */
+export function stopSessionRefreshScheduler(): void {
+  refreshSchedulerActive = false;
+  refreshRetryAttempt = 0;
+  clearRefreshTimer();
+}
+
 /**
  * Set by the provisioning module at startup. A plain callback rather than an
  * import, because deus-cloud-provision already imports from here.
  */
-let onSessionRefreshed: (() => void | Promise<void>) | null = null;
+let onSessionRefreshed: ((sessionToken: string) => void | Promise<void>) | null = null;
 
-export function setSessionRefreshedHandler(handler: () => void | Promise<void>): void {
+export function setSessionRefreshedHandler(
+  handler: (sessionToken: string) => void | Promise<void>
+): void {
   onSessionRefreshed = handler;
 }
 
@@ -465,12 +628,18 @@ async function refreshStoredSession(
     return null;
   }
   await writeStoredSession(next);
+  // Establish the refresh floor immediately after the write (writeSessionFile
+  // resets it to 0 for fresh sign-ins) so no concurrent read re-enters
+  // refreshInFlight while the local credential push runs.
+  lastRefreshAt = Date.now();
   logMainProcess("[deus-cloud] session refreshed");
+  refreshRetryAttempt = 0;
+  scheduleRefreshForSession(next, { justIssued: true });
   // The backend holds its OWN copy of the session token (it mints GitHub App
-  // installation tokens with it) and only ever receives one on an explicit
-  // push. Without this, a silently refreshed desktop keeps working while the
-  // backend's copy quietly expires and every mint starts 401ing.
-  void onSessionRefreshed?.();
+  // installation tokens and relay host tickets with it) and only ever receives
+  // one on an explicit push. Pass the renewed token directly and await the push
+  // so callers (wake recovery, 401 recovery) never re-enter readStoredSession.
+  await Promise.resolve(onSessionRefreshed?.(body.session_token)).catch(() => {});
   return next;
 }
 
@@ -504,16 +673,10 @@ async function readStoredSession(): Promise<StoredDeusCloudSession | null> {
 
   // An expired token is unusable, so it always retries; a merely near-expiry
   // one waits out the floor and keeps serving in the meantime.
-  if (!expired && Date.now() - lastRefreshAt < SESSION_REFRESH_MIN_INTERVAL_MS) return stored;
-
-  refreshInFlight ??= refreshStoredSession(stored).finally(() => {
-    // After the write inside refreshStoredSession, which resets it to 0.
-    lastRefreshAt = Date.now();
-    refreshInFlight = null;
-  });
+  if (!expired && withinRefreshFloor(Date.now())) return stored;
 
   try {
-    const refreshed = await refreshInFlight;
+    const refreshed = await runRefresh(stored);
     if (refreshed) return refreshed;
     return null; // 401 path already cleared the session
   } catch (error) {
@@ -526,7 +689,85 @@ async function readStoredSession(): Promise<StoredDeusCloudSession | null> {
   }
 }
 
-async function writeStoredSession(session: StoredDeusCloudSession): Promise<void> {
+/**
+ * Check the stored session and renew it when nearing/past expiry (or immediately
+ * when `force` is set for 401 recovery, subject to the 60s refresh floor).
+ * Also reschedules the proactive background timer against current wall-clock time.
+ */
+export async function refreshDeusCloudSession(
+  options: { force?: boolean } = {}
+): Promise<{ token: string | null; refreshed: boolean }> {
+  const stored = await readSessionFile();
+  if (!stored) {
+    clearRefreshTimer();
+    return { token: null, refreshed: false };
+  }
+
+  const expiresAt = parseTimestamp(stored.expiresAt);
+  const now = Date.now();
+  const expired = !expiresAt || expiresAt <= now;
+  const nearExpiry = expiresAt !== null && expiresAt - now <= SESSION_REFRESH_WINDOW_MS;
+
+  const decryptCurrent = async (session: StoredDeusCloudSession): Promise<string | null> => {
+    try {
+      return decryptSessionToken(session.encryptedSessionToken);
+    } catch {
+      await clearStoredSession();
+      return null;
+    }
+  };
+
+  if (!stored.encryptedRefreshToken) {
+    if (expired) {
+      await clearStoredSession();
+      await onSessionRevoked?.();
+      return { token: null, refreshed: false };
+    }
+    return { token: await decryptCurrent(stored), refreshed: false };
+  }
+
+  const shouldRefresh = options.force ? true : expired || nearExpiry;
+  if (!shouldRefresh) {
+    scheduleRefreshForSession(stored);
+    return { token: await decryptCurrent(stored), refreshed: false };
+  }
+
+  if (!expired && withinRefreshFloor(now)) {
+    scheduleRefreshForSession(stored);
+    return { token: await decryptCurrent(stored), refreshed: false };
+  }
+
+  const generation = loginGeneration;
+  try {
+    const refreshed = await runRefresh(stored);
+    if (!refreshed) return { token: null, refreshed: false };
+    return { token: await decryptCurrent(refreshed), refreshed: true };
+  } catch (error) {
+    logMainProcess(
+      `[deus-cloud] session refresh failed: ${error instanceof Error ? error.message : String(error)}`
+    );
+    if (refreshSchedulerActive && !signOutInProgress && generation === loginGeneration) {
+      scheduleRefreshRetry();
+    }
+    return {
+      token: expired ? null : await decryptCurrent(stored),
+      refreshed: false,
+    };
+  }
+}
+
+let sessionFileOp: Promise<void> = Promise.resolve();
+
+function runSessionFileOp<T>(op: () => Promise<T>): Promise<T> {
+  const next = sessionFileOp.then(op, op);
+  sessionFileOp = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+async function writeSessionFile(session: StoredDeusCloudSession): Promise<void> {
   // Live for the SIGN-IN caller only: a fresh sign-in must be free to renew
   // immediately even if a refresh ran seconds before sign-out. For the
   // refresh caller this is a no-op — its .finally overwrites the floor.
@@ -534,14 +775,49 @@ async function writeStoredSession(session: StoredDeusCloudSession): Promise<void
   await writeJsonFile(getSessionFilePath(), session);
 }
 
+async function writeStoredSession(session: StoredDeusCloudSession): Promise<void> {
+  await runSessionFileOp(() => writeSessionFile(session));
+}
+
 /** Whether a session file exists at all — plain file read, NO keyring contact. */
 export async function hasStoredSessionFile(): Promise<boolean> {
   return (await readJsonFile<{ version?: number }>(getSessionFilePath())) !== null;
 }
 
-async function clearStoredSession(): Promise<void> {
+async function removeSessionFile(): Promise<void> {
   lastRefreshAt = 0;
+  refreshRetryAttempt = 0;
+  clearRefreshTimer();
   await removeFile(getSessionFilePath());
+}
+
+async function clearStoredSession(): Promise<void> {
+  await runSessionFileOp(() => removeSessionFile());
+}
+
+async function commitStoredSession(
+  stored: StoredDeusCloudSession,
+  isCurrent: () => boolean,
+  onCommitted: () => void
+): Promise<boolean> {
+  return runSessionFileOp(async () => {
+    if (!isCurrent()) return false;
+    const previous = await readJsonFile<StoredDeusCloudSession>(getSessionFilePath());
+    if (!isCurrent()) return false;
+    await writeSessionFile(stored);
+    if (!isCurrent()) {
+      if (previous !== null) {
+        await writeSessionFile(previous);
+      } else {
+        await removeSessionFile();
+      }
+      return false;
+    }
+    onCommitted();
+    refreshRetryAttempt = 0;
+    scheduleRefreshForSession(stored, { justIssued: true });
+    return true;
+  });
 }
 
 const encryptSessionToken = encryptSecret;
@@ -680,20 +956,39 @@ function broadcastAuthChanged(status: DeusCloudSessionStatus): void {
   }
 }
 
+function broadcastLoginUrl(loginUrl: string | null): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send("deus_cloud:login_url", loginUrl);
+    }
+  }
+}
+
 function finishPendingLogin(
   error: Error | null,
   status?: DeusCloudSessionStatus,
-  expectedPending?: PendingLogin
+  expectedPending?: PendingLogin,
+  options?: { cancelled?: boolean }
 ): void {
   const pending = pendingLogin;
   if (!pending) return;
   if (expectedPending && pending !== expectedPending) return;
   clearTimeout(pending.timeout);
   pendingLogin = null;
+  broadcastLoginUrl(null);
   void pending.closeCallbackServer();
 
   if (error) {
     pending.reject(error);
+    return;
+  }
+
+  if (options?.cancelled) {
+    pending.resolve({
+      success: false,
+      cancelled: true,
+      session: status ?? toPublicStatus(null, pending.cloudUrl),
+    });
     return;
   }
 
@@ -740,17 +1035,25 @@ async function performSignOut(sessionToken: string | null): Promise<DeusCloudAut
     finishPendingLogin(new Error("Deus Cloud sign-in was cancelled"), undefined, pending);
   }
 
-  // Session file first: revokeDeviceKey ends with a credentials push to the
+  // Session file first: revokeDeviceKeys ends with a credentials push to the
   // backend, and that push must read an EMPTY session — not hand the backend
   // a live token for the account the user just left.
   await clearStoredSession();
-  // Revoke THIS device's platform key with the token captured above; local
+  // Revoke THIS device's platform keys with the token captured above; local
   // deletion inside also locks the device out even when offline.
-  await revokeDeviceKey(sessionToken).catch(() => {});
+  await revokeDeviceKeys(sessionToken).catch(() => {});
 
   const session = await getDeusCloudSessionStatus();
   broadcastAuthChanged(session);
   return { success: true, session };
+}
+
+export async function cancelDeusCloudLogin(): Promise<void> {
+  if (!loginStartInProgress && !pendingLogin) return;
+  loginGeneration += 1;
+  const pending = pendingLogin;
+  if (!pending) return;
+  finishPendingLogin(null, undefined, pending, { cancelled: true });
 }
 
 export async function startDeusCloudLogin(): Promise<DeusCloudAuthResult> {
@@ -767,35 +1070,41 @@ export async function startDeusCloudLogin(): Promise<DeusCloudAuthResult> {
   try {
     callbackServer = await createDesktopCallbackServer(state);
     if (generation !== loginGeneration) {
+      callbackServer.waitForCallback.catch(() => {});
       await callbackServer.close();
-      throw new Error("Deus Cloud sign-in was cancelled");
+      loginStartInProgress = false;
+      return {
+        success: false,
+        cancelled: true,
+        session: toPublicStatus(null, cloudUrl),
+      };
     }
   } catch (error) {
     loginStartInProgress = false;
     throw error;
   }
 
-  let pending!: PendingLogin;
+  let resolveLogin!: (value: DeusCloudAuthResult) => void;
+  let rejectLogin!: (error: Error) => void;
   const resultPromise = new Promise<DeusCloudAuthResult>((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      void callbackServer.close();
-      if (pendingLogin === pending) {
-        pendingLogin = null;
-      }
-      reject(new Error("Deus Cloud sign-in timed out"));
-    }, LOGIN_TIMEOUT_MS);
-
-    pending = {
-      state,
-      verifier: pkce.verifier,
-      cloudUrl,
-      closeCallbackServer: callbackServer.close,
-      timeout,
-      resolve,
-      reject,
-    };
-    pendingLogin = pending;
+    resolveLogin = resolve;
+    rejectLogin = reject;
   });
+
+  const pending: PendingLogin = {
+    generation,
+    state,
+    verifier: pkce.verifier,
+    cloudUrl,
+    loginUrl: null,
+    closeCallbackServer: callbackServer.close,
+    timeout: setTimeout(() => {
+      finishPendingLogin(new Error("Deus Cloud sign-in timed out"), undefined, pending);
+    }, LOGIN_TIMEOUT_MS),
+    resolve: resolveLogin,
+    reject: rejectLogin,
+  };
+  pendingLogin = pending;
   loginStartInProgress = false;
 
   void (async () => {
@@ -811,6 +1120,8 @@ export async function startDeusCloudLogin(): Promise<DeusCloudAuthResult> {
       });
       if (pendingLogin !== pending) return;
 
+      pending.loginUrl = loginUrl;
+      broadcastLoginUrl(loginUrl);
       await shell.openExternal(loginUrl);
     } catch (error) {
       finishPendingLogin(
@@ -845,6 +1156,7 @@ async function completeDesktopLogin(callback: DesktopAuthCallback): Promise<void
       return;
     }
     activePending = pending;
+    const generation = pending.generation;
     if (callback.state !== pending.state) {
       throw new Error("Deus Cloud sign-in state did not match");
     }
@@ -854,37 +1166,40 @@ async function completeDesktopLogin(callback: DesktopAuthCallback): Promise<void
       code: callback.code,
       verifier: pending.verifier,
     });
-    if (pendingLogin !== pending) return;
+    if (pendingLogin !== pending || generation !== loginGeneration) return;
 
-    await writeStoredSession(stored);
     const session = await enrichWithCredentialStatus(toPublicStatus(stored));
-    broadcastAuthChanged(session);
-    finishPendingLogin(null, session, pending);
+    if (pendingLogin !== pending || generation !== loginGeneration) return;
+
+    const committed = await commitStoredSession(
+      stored,
+      () => pendingLogin === pending && generation === loginGeneration,
+      () => {
+        broadcastAuthChanged(session);
+        finishPendingLogin(null, session, pending);
+      }
+    );
+    if (!committed) return;
 
     // The D1 handshake: mint this device's platform key and hand credentials
     // to the backend, then re-broadcast so Settings flips to "key active".
-    const provisionGeneration = loginGeneration;
+    // Captured before the token read: a sign-out during that read ends this run,
+    // even when the read still returns this session's token.
+    const provisionGeneration = generation;
     void (async () => {
       const token = await getStoredDeusCloudSessionToken();
-      if (!token) return;
-      await provisionAfterLogin(token, stored.cloudUrl);
-      // Signing out mid-mint used to leave a freshly minted key in the vault
-      // of a signed-out user: revokeDeviceKey ran BEFORE the key existed, so
-      // nothing ever revoked it and the backend cloud lane stayed live.
-      if (provisionGeneration !== loginGeneration) {
-        // Use the CAPTURED token, not a re-read: sign-out has already cleared
-        // the stored session by now, and revokeDeviceKey skips the server-side
-        // DELETE when handed null — which would delete the local copy and
-        // leave the just-minted key alive on the platform forever.
-        await revokeDeviceKey(token).catch(() => {});
-        return;
-      }
+      if (!token || provisionGeneration !== loginGeneration) return;
+      // A session that ended meanwhile is handled inside: its minted key is
+      // revoked, never stored or pushed. Revoking here as well would delete the
+      // keys of a sign-in that came after it.
+      await provisionAfterLogin(token, stored.cloudUrl, provisionGeneration);
+      if (provisionGeneration !== loginGeneration) return;
       broadcastAuthChanged(await getDeusCloudSessionStatus());
     })();
   } catch (error) {
     const normalized = error instanceof Error ? error : new Error("Deus Cloud sign-in failed");
     finishPendingLogin(normalized, undefined, activePending ?? undefined);
-    if (!activePending || pendingLogin !== activePending) {
+    if (activePending && activePending.generation === loginGeneration) {
       broadcastAuthChanged(await getDeusCloudSessionStatus());
     }
   }
@@ -893,6 +1208,7 @@ async function completeDesktopLogin(callback: DesktopAuthCallback): Promise<void
 export function registerDeusCloudAuthHandlers(): void {
   ipcMain.handle("deus_cloud:get_session", () => getDeusCloudSessionStatus());
   ipcMain.handle("deus_cloud:start_login", () => startDeusCloudLogin());
+  ipcMain.handle("deus_cloud:cancel_login", () => cancelDeusCloudLogin());
   ipcMain.handle("deus_cloud:sign_out", () => signOutDeusCloud());
   ipcMain.handle("deus_cloud:retry_provision", async () => {
     const result = await retryDeviceKeyProvisioning();

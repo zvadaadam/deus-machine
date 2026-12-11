@@ -1,28 +1,24 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Plus } from "lucide-react";
-import {
-  DndContext,
-  MouseSensor,
-  TouchSensor,
-  closestCenter,
-  type DragEndEvent,
-  useSensor,
-  useSensors,
-} from "@dnd-kit/core";
-import { SortableContext, arrayMove, horizontalListSortingStrategy } from "@dnd-kit/sortable";
+import { DndContext, closestCenter, type DragEndEvent } from "@dnd-kit/core";
+import { SortableContext, horizontalListSortingStrategy } from "@dnd-kit/sortable";
 import { Tooltip, TooltipContent, TooltipKbd, TooltipTrigger } from "@/components/ui/tooltip";
-import { cn } from "@/shared/lib/utils";
+import { RenameDialog } from "@/shared/components/RenameDialog";
+import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
+import { useReorderSensors } from "@/shared/hooks/useReorderSensors";
+import { BotsMenu } from "./BotsMenu";
 import { ClosedSessionsPopover } from "./ClosedSessionsPopover";
 import { SessionTab } from "./SessionTab";
 import { SortableSessionTab } from "./SortableSessionTab";
 import type { ChatTab, ClosedSessionTab } from "./types";
-import { getChatTabSessionId } from "./types";
+import { chatTabLabel, getChatTabSessionId, tabBarButton } from "./types";
 
 const EMPTY_CLOSED_TABS: ClosedSessionTab[] = [];
 const EMPTY_WORKING_SET = new Set<string>();
 
 interface SessionTabBarProps {
+  workspaceId: string;
   tabs: ChatTab[];
   activeTabId: string;
   workingSessionIds?: Set<string>;
@@ -31,7 +27,9 @@ interface SessionTabBarProps {
   onTabChange: (tabId: string) => void;
   onTabClose?: (tabId: string) => void;
   onTabAdd?: () => void;
-  onTabReorder?: (reorderedTabs: ChatTab[]) => void;
+  /** A local workspace: beside "+", its bots, whose chats the person can open. */
+  local?: boolean;
+  onTabReorder?: (activeId: string, overId: string) => void;
   closedTabs?: ClosedSessionTab[];
   onTabRestore?: (closedTab: ClosedSessionTab) => void;
 }
@@ -44,6 +42,7 @@ function getWrappedIndex(currentIndex: number, nextIndex: number, count: number)
 }
 
 export function SessionTabBar({
+  workspaceId,
   tabs,
   activeTabId,
   workingSessionIds = EMPTY_WORKING_SET,
@@ -52,18 +51,24 @@ export function SessionTabBar({
   onTabChange,
   onTabClose,
   onTabAdd,
+  local = false,
   onTabReorder,
   closedTabs = EMPTY_CLOSED_TABS,
   onTabRestore,
 }: SessionTabBarProps) {
   const canCloseTabs = tabs.length > 1;
+  const canRenameTabs = !isCloudDirectWebMode();
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
   const prevFocusKeyRef = useRef(focusActiveTabKey);
+  const [renaming, setRenaming] = useState<{
+    tabId: string;
+    sessionId: string;
+    initialValue: string;
+    currentTitle: string | null;
+  } | null>(null);
+  const [renameOpen, setRenameOpen] = useState(false);
 
-  const sensors = useSensors(
-    useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 5 } })
-  );
+  const sensors = useReorderSensors({ keyboard: false });
 
   const tabIds = useMemo(() => tabs.map((tab) => tab.id), [tabs]);
 
@@ -132,11 +137,7 @@ export function SessionTabBar({
     const { active, over } = event;
     if (!over || active.id === over.id || !onTabReorder) return;
 
-    const oldIndex = tabs.findIndex((tab) => tab.id === active.id);
-    const newIndex = tabs.findIndex((tab) => tab.id === over.id);
-    if (oldIndex === -1 || newIndex === -1) return;
-
-    onTabReorder(arrayMove(tabs, oldIndex, newIndex));
+    onTabReorder(String(active.id), String(over.id));
   }
 
   return (
@@ -158,12 +159,26 @@ export function SessionTabBar({
               return (
                 <SortableSessionTab key={tab.id} id={tab.id}>
                   <SessionTab
+                    workspaceId={workspaceId}
                     tab={tab}
                     isActive={isActive}
                     isWorking={isWorking}
                     isUnread={isUnread}
                     canClose={canCloseTabs}
                     onSelect={() => onTabChange(tab.id)}
+                    onRename={
+                      canRenameTabs && sessionId
+                        ? () => {
+                            setRenaming({
+                              tabId: tab.id,
+                              sessionId,
+                              initialValue: chatTabLabel(tab),
+                              currentTitle: tab.title ?? null,
+                            });
+                            setRenameOpen(true);
+                          }
+                        : undefined
+                    }
                     onClose={onTabClose ? () => onTabClose(tab.id) : undefined}
                     onKeyDown={(event) => handleTabKeyDown(event, tab.id)}
                     tabRef={(node) => setTabRef(tab.id, node)}
@@ -181,11 +196,7 @@ export function SessionTabBar({
                 type="button"
                 aria-label="New chat tab"
                 onClick={() => onTabAdd()}
-                className={cn(
-                  "control-interaction flex items-center justify-center",
-                  "h-7 shrink-0 rounded-lg px-1.5",
-                  "text-text-disabled hover:text-text-muted"
-                )}
+                className={tabBarButton}
               >
                 <Plus className="h-4 w-4" />
               </button>
@@ -198,11 +209,21 @@ export function SessionTabBar({
             </TooltipContent>
           </Tooltip>
         )}
+        {onTabAdd && local && <BotsMenu workspaceId={workspaceId} />}
       </div>
 
       {onTabRestore && (
         <ClosedSessionsPopover closedTabs={closedTabs} onTabRestore={onTabRestore} />
       )}
+
+      <RenameDialog
+        open={renameOpen}
+        onOpenChange={setRenameOpen}
+        target={renaming ? { kind: "chat", id: renaming.sessionId } : null}
+        initialValue={renaming?.initialValue ?? ""}
+        currentTitle={renaming?.currentTitle}
+        getReturnFocusElement={() => (renaming ? tabRefs.current.get(renaming.tabId) : null)}
+      />
     </div>
   );
 }

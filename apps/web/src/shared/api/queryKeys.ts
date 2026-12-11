@@ -14,12 +14,16 @@ export const queryKeys = {
   workspaces: {
     all: ["workspaces"] as const,
     byRepo: (state?: string) => ["workspaces", "by-repo", state] as const,
+    archived: {
+      all: ["workspaces", "archived"] as const,
+      byRepo: (repoId: string, count: number | undefined) =>
+        ["workspaces", "archived", repoId, count] as const,
+    },
     detail: (id: string) => ["workspaces", "detail", id] as const,
     diffStats: (id: string) => ["workspaces", "diff-stats", id] as const,
     diffFiles: (id: string) => ["workspaces", "diff-files", id] as const,
     diffFile: (id: string, file: string) => ["workspaces", "diff-file", id, file] as const,
     prStatus: (id: string) => ["workspaces", "pr-status", id] as const,
-    systemPrompt: (id: string) => ["workspaces", "system-prompt", id] as const,
     environment: (id: string) => ["workspaces", "environment", id] as const,
   },
 
@@ -28,8 +32,16 @@ export const queryKeys = {
     all: ["sessions"] as const,
     detail: (id: string) => ["sessions", "detail", id] as const,
     messages: (id: string) => ["sessions", "messages", id] as const,
+    queued: (id: string) => ["sessions", "queued", id] as const,
     byWorkspace: (workspaceId: string) => ["sessions", "by-workspace", workspaceId] as const,
+    chatBots: (id: string) => ["sessions", "chat-bots", id] as const,
   },
+
+  // Bots (Experimental)
+  bots: ["bots"] as const,
+  /** One bot folder as the bots read stood when it arrived: a new arrival reads it again. */
+  botDetail: (slug: string, arrived: number) => ["bot-detail", slug, arrived] as const,
+  botChange: (slug: string, hash: string) => ["bot-change", slug, hash] as const,
 
   // Repositories
   repos: {
@@ -37,12 +49,10 @@ export const queryKeys = {
     detail: (id: string) => ["repos", "detail", id] as const,
     environment: (id: string) => ["repos", "environment", id] as const,
     prs: (repoId: string) => ["repos", repoId, "prs"] as const,
-    branches: (repoId: string) => ["repos", repoId, "branches"] as const,
-  },
-
-  // Stats
-  stats: {
-    all: ["stats"] as const,
+    branches: (repoId: string, organizationId?: string | null) =>
+      ["repos", repoId, "branches", organizationId ?? null] as const,
+    /** A cloud organization's reachable GitHub repositories (the add dialog). */
+    cloud: (organizationId: string | null) => ["cloudRepositories", organizationId] as const,
   },
 
   // GitHub CLI
@@ -64,10 +74,13 @@ export const queryKeys = {
   // Settings
   settings: {
     all: ["settings"] as const,
+    gateways: ["gateways"] as const,
     mcpServers: ["settings", "mcp-servers"] as const,
     commands: ["settings", "commands"] as const,
     agents: ["settings", "agents"] as const,
     agentAuth: ["settings", "agent-auth"] as const,
+    /** Every folder's list sits under this prefix, so a login change resets them all. */
+    agentModels: ["settings", "agent-models"] as const,
     environments: {
       all: ["settings", "environment-secrets"] as const,
       organizations: (accountId: string | null) =>

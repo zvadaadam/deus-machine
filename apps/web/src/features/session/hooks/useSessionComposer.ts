@@ -1,95 +1,86 @@
-/**
- * useSessionComposer — React binding for a single session's composer slice.
- *
- * Seeds the store on first mount for this sessionId, subscribes to the
- * slice so the component re-renders on change, and returns the state plus
- * a bag of sessionId-bound setters. The bag is memoised so children that
- * take setters as deps don't see a new reference every render.
- *
- * `defaultThinking` comes from user settings (Settings → AI) — used as
- * both the seed value and as the clamp target when switching models.
- */
-
+import { useStore } from "zustand";
 import { useEffect, useMemo } from "react";
 import type { ThinkingLevel } from "@/shared/agents";
-import type { InspectedElement } from "../ui/InspectedElementCard";
-import type { FileMention } from "../ui/FileMentionCard";
-import type { SkillMention } from "../ui/SkillMentionCard";
-import type { ImageAttachment } from "../lib/imageAttachments";
 import {
+  composerStore,
+  composerTarget,
+  type ComposerTarget,
   emptyComposer,
-  sessionComposerActions,
-  useSessionComposerStore,
-  type ComposerState,
+  HOME_COMPOSER_ID,
+  sessionComposerActions as actions,
+  stagedContent,
 } from "../store/sessionComposerStore";
 
-interface UseSessionComposerOptions {
-  initialModel: string;
+interface ComposerOptions {
+  initialModel?: string;
+  initialThinking?: ThinkingLevel;
   defaultThinking: ThinkingLevel;
 }
 
-export interface SessionComposerActions {
-  setDraft: (draft: string) => void;
-  appendDraft: (text: string) => void;
-  setModel: (model: string) => void;
-  setThinkingLevel: (level: string) => void;
-  togglePlanMode: () => void;
-  addPastedText: (content: string) => void;
-  removePastedText: (id: string) => void;
-  addInspectedElement: (element: Omit<InspectedElement, "id">) => void;
-  removeInspectedElement: (id: string) => void;
-  addFileMention: (mention: Omit<FileMention, "id">) => void;
-  removeFileMention: (id: string) => void;
-  addSkillMention: (mention: Omit<SkillMention, "id">) => void;
-  removeSkillMention: (id: string) => void;
-  addImageAttachments: (attachments: ImageAttachment[]) => void;
-  removeImageAttachment: (id: string) => void;
-  clearDraft: () => void;
-  clearContent: () => void;
+const emptyDraft = stagedContent();
+
+function useComposerTarget(id: string) {
+  const store = composerStore();
+  return useMemo(() => composerTarget(id, store), [id, store]);
 }
 
-export type UseSessionComposerReturn = ComposerState & SessionComposerActions;
+function useDraftActions(target: ComposerTarget, draft: typeof emptyDraft) {
+  const setters = useMemo(
+    () => ({
+      beginSubmission: (text: string) => actions.beginSubmission(target, text),
+      finishSubmission: (id: string) => actions.finishSubmission(target, id),
+      setDraft: (v: string) => actions.setDraft(target, v),
+      addPastedText: (text: string) => actions.addPastedText(target, text),
+      removePastedText: (id: string) => actions.removePastedText(target, id),
+      addFileMention: (v: Parameters<typeof actions.addFileMention>[1]) =>
+        actions.addFileMention(target, v),
+      removeFileMention: (id: string) => actions.removeFileMention(target, id),
+      addSkillMention: (v: Parameters<typeof actions.addSkillMention>[1]) =>
+        actions.addSkillMention(target, v),
+      removeSkillMention: (id: string) => actions.removeSkillMention(target, id),
+      removeInspectedElement: (id: string) => actions.removeInspectedElement(target, id),
+      removeArtifactComment: (id: string) => actions.removeArtifactComment(target, id),
+      removeImageAttachment: (id: string) => actions.removeImageAttachment(target, id),
+      dismissMissingAttachments: () => actions.dismissMissingAttachments(target),
+    }),
+    [target]
+  );
+
+  return { ...setters, clearSent: () => actions.clearSent(target, draft) };
+}
+
+export function useHomeComposer() {
+  return useComposerDraft(HOME_COMPOSER_ID);
+}
+
+export function useComposerDraft(id: string) {
+  const target = useComposerTarget(id);
+  const draft = useStore(target.store, (s) => s.pendingContent[id] ?? emptyDraft);
+  return { ...draft, ...useDraftActions(target, draft) };
+}
 
 export function useSessionComposer(
-  sessionId: string,
-  { initialModel, defaultThinking }: UseSessionComposerOptions
-): UseSessionComposerReturn {
-  const fallbackComposer = useMemo(
-    () => emptyComposer(initialModel, defaultThinking),
-    [initialModel, defaultThinking]
+  id: string,
+  { initialModel, initialThinking, defaultThinking }: ComposerOptions
+) {
+  const target = useComposerTarget(id);
+  const seedThinking = initialThinking ?? defaultThinking;
+  const initial = useMemo(
+    () => emptyComposer(initialModel, seedThinking),
+    [initialModel, seedThinking]
   );
-
-  useEffect(() => {
-    sessionComposerActions.seedIfAbsent(sessionId, emptyComposer(initialModel, defaultThinking));
-  }, [sessionId, initialModel, defaultThinking]);
-
-  const state = useSessionComposerStore((s) => s.composers[sessionId] ?? fallbackComposer);
-
-  // Bind sessionId into each action once per mount. defaultThinking goes
-  // into setModel's clamp fallback — changes to it re-create the bag.
-  const actions = useMemo<SessionComposerActions>(
+  useEffect(() => actions.seedIfAbsent(target, initial), [target, initial]);
+  const state = useStore(target.store, (s) => s.composers[id] ?? initial);
+  const draftActions = useDraftActions(target, state);
+  const setters = useMemo(
     () => ({
-      setDraft: (v) => sessionComposerActions.setDraft(sessionId, v),
-      appendDraft: (v) => sessionComposerActions.appendDraft(sessionId, v),
-      setModel: (v) => sessionComposerActions.setModel(sessionId, v, defaultThinking),
-      setThinkingLevel: (v) =>
-        sessionComposerActions.setThinkingLevel(sessionId, v as ThinkingLevel),
-      togglePlanMode: () => sessionComposerActions.togglePlanMode(sessionId),
-      addPastedText: (v) => sessionComposerActions.addPastedText(sessionId, v),
-      removePastedText: (id) => sessionComposerActions.removePastedText(sessionId, id),
-      addInspectedElement: (v) => sessionComposerActions.addInspectedElement(sessionId, v),
-      removeInspectedElement: (id) => sessionComposerActions.removeInspectedElement(sessionId, id),
-      addFileMention: (v) => sessionComposerActions.addFileMention(sessionId, v),
-      removeFileMention: (id) => sessionComposerActions.removeFileMention(sessionId, id),
-      addSkillMention: (v) => sessionComposerActions.addSkillMention(sessionId, v),
-      removeSkillMention: (id) => sessionComposerActions.removeSkillMention(sessionId, id),
-      addImageAttachments: (v) => sessionComposerActions.addImageAttachments(sessionId, v),
-      removeImageAttachment: (id) => sessionComposerActions.removeImageAttachment(sessionId, id),
-      clearDraft: () => sessionComposerActions.clearDraft(sessionId),
-      clearContent: () => sessionComposerActions.clearContent(sessionId),
+      pickModel: (model: string, level: ThinkingLevel) => actions.pickModel(target, model, level),
+      setModel: (v: string, levels: readonly ThinkingLevel[] | undefined) =>
+        actions.setModel(target, v, levels, defaultThinking),
+      setThinkingLevel: (level: ThinkingLevel) => actions.setThinkingLevel(target, level),
+      togglePlanMode: () => actions.togglePlanMode(target),
     }),
-    [sessionId, defaultThinking]
+    [target, defaultThinking]
   );
-
-  return { ...state, ...actions };
+  return { ...state, ...draftActions, ...setters };
 }

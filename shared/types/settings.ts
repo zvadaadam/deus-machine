@@ -1,61 +1,36 @@
-/**
- * Settings-related TypeScript type definitions
- * Types for application configuration and preferences
- */
+import { z } from "zod";
+import { experimentalSettingsShape } from "../experimental";
 
-/**
- * Application settings
- * User preferences and configuration options
- */
-export interface Settings {
-  // General
-  theme?: "light" | "dark" | "system";
-  diff_view_mode?: string;
+/** Preferences a client may read or write on this computer. */
+export const PublicSettings = z
+  .object({
+    diff_view_mode: z.string(),
+    chat_view: z.enum(["bubbles", "full"]),
+    agent_messages: z.boolean(),
+    ...experimentalSettingsShape,
+    onboarding_completed: z.boolean(),
+    /** A new chat starts at a level every offered model supports. */
+    default_thinking_level: z.enum(["low", "medium", "high"]),
+    continue_after_usage_limit: z.boolean(),
+    remote_access_enabled: z.boolean(),
+    /** Require a one-time pairing code for new browsers even on the same Deus account. Off by default. */
+    remote_require_approval: z.boolean(),
+    /** Keep the plugged-in computer awake for a connected device. On by default. */
+    remote_keep_awake: z.boolean(),
+    server_name: z.string(),
+  })
+  .partial();
 
-  // Onboarding
-  onboarding_completed?: boolean;
+export type Settings = z.infer<typeof PublicSettings>;
+export const isPublicSetting = (key: string) => Object.hasOwn(PublicSettings.shape, key);
 
-  // AI — Claude
-  anthropic_api_key?: string;
-  /**
-   * Default thinking effort for new sessions and model switches (engine
-   * vocabulary). `xhigh` is intentionally excluded — not all models support
-   * it, so the global default needs to be a level every model can honor.
-   * Per-model upgrades happen by the user cycling the indicator.
-   */
-  default_thinking_level?: "low" | "medium" | "high";
-
-  // AI — Codex
-  openai_api_key?: string;
-
-  // Analytics (opt-out, default true when absent)
-  analytics_enabled?: boolean;
-
-  // Experimental (default: false when absent — opt-in for new users)
-  experimental_simulator?: boolean;
-  experimental_browser?: boolean;
-  experimental_apps?: boolean;
-
-  // Remote Access
-  remote_access_enabled?: boolean;
-
-  // Relay
-  relay_server_id?: string;
-  relay_token?: string;
-}
-
-// Config item types (MCPServer, Command, Agent) moved to shared/types/agent-config.ts
-// as McpServerItem, CommandItem, AgentItem — canonical types shared by frontend + backend.
-
-/**
- * Settings section identifiers
- * Used for navigation in settings UI
- */
 export type SettingsSection =
   | "account"
   | "general"
   | "github"
   | "browser"
+  | "devices"
+  | "artifacts"
   | "ai"
   | "cloud"
   | "environment"

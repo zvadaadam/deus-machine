@@ -1,59 +1,77 @@
-import { getWorkspaceRaw } from "../db";
+import { stat } from "node:fs/promises";
+import type { Origin } from "@zvada/agent-server/protocol";
+import {
+  encodeOrigin,
+  getSessionsByWorkspaceId,
+  getWorkspaceForMiddleware,
+  getWorkspaceRaw,
+} from "../db";
 import { getDatabase } from "../lib/database";
 import { NotFoundError, ValidationError } from "../lib/errors";
-import { stopAppsForWorkspace } from "./aap";
+import { computeWorkspacePath } from "../middleware/workspace-loader";
+import { closeBrowserSession } from "./agent";
 import {
   pauseCloudWorkspace,
   wakeCloudWorkspaceWithFeedback,
 } from "./cloud-workspace-init.service";
+import {
+  changeWorkspaceState,
+  markArchived,
+  markRestored,
+  retireWorkspaceAttempt,
+  rollbackCloudRestore,
+} from "./workspace-lifecycle";
+import { stopWorkspaceSetup } from "./project-environment.service";
 import { invalidate } from "./query-engine";
 import { autoProgressStatus } from "./workspace-status.service";
 
-/** Both HTTP and WS archive the same way. Cloud archive preserves its recovery data. */
-async function performArchive(workspaceId: string): Promise<void> {
-  const db = getDatabase();
-  const workspace = getWorkspaceRaw(db, workspaceId);
-  if (!workspace) throw new Error("Workspace not found");
-  if (workspace.kind === "cloud" && workspace.provider_workspace_id) {
-    // Confirm suspension before advertising the workspace as closed.
-    await pauseCloudWorkspace(workspace.provider_workspace_id);
-  }
+/**
+ * Every caller archives the same way. Cloud archive preserves its recovery
+ * data. `check`, when given, runs in the queue right before the update, with
+ * no await between, and may refuse it (the operator's host re-reads its
+ * archive eligibility there).
+ */
+export function archiveWorkspace(
+  workspaceId: string,
+  check?: () => void,
+  by?: Origin | null
+): Promise<void> {
+  return changeWorkspaceState(workspaceId, async () => {
+    const workspace = getWorkspaceRaw(getDatabase(), workspaceId);
+    if (!workspace) throw new NotFoundError("Workspace not found");
+    if (workspace.state === "archived") {
+      check?.();
+      return;
+    }
+    if (workspace.kind === "cloud" && workspace.provider_workspace_id) {
+      // Confirm suspension before advertising the workspace as closed.
+      await pauseCloudWorkspace({
+        ...workspace,
+        provider_workspace_id: workspace.provider_workspace_id,
+      });
+    }
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      stopAppsForWorkspace(workspaceId).catch((err) => {
-        console.warn(`[Workspace] app cleanup failed during archive ${workspaceId}`, err);
-      }),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, 2_000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-  db.prepare("UPDATE workspaces SET state = 'archived' WHERE id = ?").run(workspaceId);
-  autoProgressStatus(workspaceId, "done", { force: true });
-}
-
-// Archive, unarchive and explicit wake share one queue: a delayed Resume
-// must finish before a later Pause can advertise the workspace as archived.
-const changes = new Map<string, Promise<unknown>>();
-
-function changeWorkspaceState<T>(workspaceId: string, change: () => Promise<T>): Promise<T> {
-  const previous = changes.get(workspaceId) ?? Promise.resolve();
-  const next = previous.catch(() => {}).then(change);
-  changes.set(workspaceId, next);
-  void next
-    .finally(() => {
-      if (changes.get(workspaceId) === next) changes.delete(workspaceId);
-    })
-    .catch(() => {});
-  return next;
-}
-
-export function archiveWorkspace(workspaceId: string): Promise<void> {
-  return changeWorkspaceState(workspaceId, () => performArchive(workspaceId));
+    check?.();
+    if (!markArchived(workspace, encodeOrigin(by))) return;
+    const done = retireWorkspaceAttempt(workspaceId);
+    const closedBrowsers =
+      workspace.kind !== "cloud"
+        ? Promise.allSettled(
+            getSessionsByWorkspaceId(getDatabase(), workspaceId).map((session) =>
+              closeBrowserSession(session.id)
+            )
+          )
+        : Promise.resolve();
+    try {
+      const stopped = stopWorkspaceSetup(workspaceId);
+      autoProgressStatus(workspaceId, "done", { force: true });
+      await stopped;
+      await closedBrowsers;
+    } finally {
+      if (workspace.kind !== "cloud") await done;
+      invalidate(["workspaces"]);
+    }
+  });
 }
 
 export function wakeWorkspace(workspaceId: string) {
@@ -73,19 +91,32 @@ export function wakeWorkspace(workspaceId: string) {
   });
 }
 
+async function localCheckoutExists(workspacePath: string): Promise<boolean> {
+  if (!workspacePath) return false;
+  try {
+    return (await stat(workspacePath)).isDirectory();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw error;
+  }
+}
+
 export function unarchiveWorkspace(workspaceId: string): Promise<void> {
   return changeWorkspaceState(workspaceId, async () => {
     const db = getDatabase();
-    const workspace = getWorkspaceRaw(db, workspaceId);
-    if (!workspace) throw new Error("Workspace not found");
-    if (
-      workspace.state === "archived" &&
-      workspace.kind === "cloud" &&
-      workspace.provider_workspace_id
-    ) {
-      // Open the projection before waking: a running/provisioning event may
-      // arrive before Resume returns, and the driver ignores archived rows.
-      db.prepare("UPDATE workspaces SET state = 'ready' WHERE id = ?").run(workspaceId);
+    const current = getWorkspaceRaw(db, workspaceId);
+    if (!current) throw new NotFoundError("Workspace not found");
+    if (current.state !== "archived") return;
+    const hasLocalCheckout =
+      current.kind !== "cloud" && current.current_session_id !== null
+        ? await localCheckoutExists(
+            computeWorkspacePath(getWorkspaceForMiddleware(db, workspaceId) ?? current)
+          )
+        : true;
+    const workspace = markRestored(workspaceId, hasLocalCheckout);
+    if (!workspace) return;
+    if (workspace.kind === "cloud" && workspace.provider_workspace_id) {
       try {
         const result = await wakeCloudWorkspaceWithFeedback({
           ...workspace,
@@ -93,16 +124,19 @@ export function unarchiveWorkspace(workspaceId: string): Promise<void> {
         });
         // A failed status refresh can still leave the computer serving.
         if (!result.ok && result.status !== "running") {
-          throw new Error("Could not wake the cloud machine. Try again.");
+          throw new Error(result.error || "Could not wake the cloud machine. Try again.");
         }
       } catch (err) {
-        db.prepare("UPDATE workspaces SET state = 'archived' WHERE id = ?").run(workspaceId);
-        invalidate(["workspaces", "stats"], {});
+        rollbackCloudRestore(workspaceId);
         throw err;
       }
-      // Wake and its session channel own the current runtime projection.
-      return;
     }
-    db.prepare("UPDATE workspaces SET state = 'ready' WHERE id = ?").run(workspaceId);
+    try {
+      if (getWorkspaceRaw(getDatabase(), workspaceId)?.status === "done") {
+        autoProgressStatus(workspaceId, "in-progress", { force: true });
+      }
+    } finally {
+      invalidate(["workspaces", "sessions"]);
+    }
   });
 }

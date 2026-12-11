@@ -26,13 +26,17 @@ import type {
   ConversationMessage,
   ConversationState,
   ConversationTurn,
+  Origin,
   Part,
   UnknownPart,
 } from "@zvada/agent-server/protocol";
+import type { ErrorCategory } from "@shared/protocol-types";
 import { getTurn, saveTurn } from "../../db/turns";
+import { setInitialTitles } from "../../db/queries";
 import { isUnknownPart } from "@shared/protocol-types";
 import { getDatabase } from "../../lib/database";
 import { getErrorMessage } from "@shared/lib/errors";
+import { ACTIVE_TURN_STATUSES, type SessionStatus } from "@shared/enums";
 import {
   findConversationCompaction,
   findConversationMessage,
@@ -100,14 +104,16 @@ export function persistMessages(
     }
 
     const upsert = db.prepare(
-      `INSERT INTO messages (id, session_id, role, turn_id, model, sent_at, parent_tool_call_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO messages (id, session_id, role, turn_id, model, sent_at, parent_tool_call_id, origin, steer_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          role = excluded.role,
          turn_id = excluded.turn_id,
          model = COALESCE(excluded.model, messages.model),
          sent_at = COALESCE(excluded.sent_at, messages.sent_at),
-         parent_tool_call_id = COALESCE(excluded.parent_tool_call_id, messages.parent_tool_call_id)`
+         parent_tool_call_id = COALESCE(excluded.parent_tool_call_id, messages.parent_tool_call_id),
+         origin = COALESCE(excluded.origin, messages.origin),
+         steer_id = COALESCE(excluded.steer_id, messages.steer_id)`
     );
     for (const message of messages) {
       upsert.run(
@@ -117,7 +123,10 @@ export function persistMessages(
         message.turnId,
         message.model ?? null,
         iso(message.startedAt),
-        message.parentToolCallId ?? null
+        message.parentToolCallId ?? null,
+        // Who sent a user message, as the engine echoed it: never a client's word.
+        message.role === "user" && message.origin ? JSON.stringify(message.origin) : null,
+        message.role === "user" ? (message.steerId ?? null) : null
       );
     }
     return { ok: true, value: undefined };
@@ -221,43 +230,61 @@ export interface TurnOutcomeWrite {
   error?: { message: string; category: string };
 }
 
+// A Stop never creates a turn row. Its answer can only correct one the engine or release wrote.
+export function persistStopCredit(id: string, turnId: string, by?: Origin) {
+  try {
+    getDatabase()
+      .prepare("UPDATE turns SET cancelled_by = ? WHERE session_id = ? AND turn_id = ?")
+      .run(by ? JSON.stringify(by) : null, id, turnId);
+  } catch (error) {
+    failed("Stop credit", error);
+  }
+}
+
+/** A lost link can leave a row active. A warning on a live turn keeps its card available. */
+export function persistStopStatus(id: string, status: "idle" | "error" | null = "idle") {
+  try {
+    const warning = status === "idle" ? null : "The agent never confirmed the stop request.";
+    const { changes } = getDatabase()
+      .prepare(
+        `UPDATE sessions SET status = COALESCE(?, status), error_message = COALESCE(error_message, ?),
+       error_category = COALESCE(error_category, ?), updated_at = datetime('now')
+     WHERE id = ? AND status IN (${ACTIVE_TURN_STATUSES.map(() => "?").join(", ")})`
+      )
+      .run(status, warning, warning && "internal", id, ...ACTIVE_TURN_STATUSES);
+    return changes > 0;
+  } catch (error) {
+    failed("Stop status", error);
+    return false;
+  }
+}
+
 /** Persist a turn and its optional session status atomically, even without messages. */
 export function persistTurn(
   sessionId: string,
-  turn: ConversationTurn,
+  turn: Parameters<typeof turnRecord>[0] & {
+    cancelledBy?: Origin;
+    gatewayRevision?: string;
+    requestedTurnId?: string;
+  },
   outcome?: TurnOutcomeWrite,
   providerCredentialSource?: TurnProviderCredentialSource
 ): WriteResult<void> {
   const db = getDatabase();
   try {
     db.transaction(() => {
-      saveTurn(
-        db,
-        sessionId,
-        turnRecord(turn, providerCredentialSource, getTurn(db, sessionId, turn.turnId))
-      );
-
-      // Snapshot hydration restores accounting without changing a live turn's
-      // status. Only live dispatch supplies a session outcome.
-      if (!outcome) return;
-      if (outcome.status === "error") {
-        // No ErrorInfo means a standalone `error` event already wrote the
-        // specific message — COALESCE keeps it instead of replacing it with
-        // the terminal event's vaguer wording.
+      const prior = getTurn(db, sessionId, turn.turnId);
+      const record = turnRecord(turn, providerCredentialSource, prior);
+      saveTurn(db, sessionId, {
+        ...record,
+        cancelledBy: turn.cancelledBy,
+        requestedTurnId: turn.requestedTurnId,
+      });
+      if (!prior && turn.gatewayRevision)
         db.prepare(
-          `UPDATE sessions
-             SET status = 'error',
-                 error_message = COALESCE(?, error_message, 'Agent turn failed'),
-                 error_category = COALESCE(?, error_category, 'internal'),
-                 updated_at = datetime('now')
-           WHERE id = ?`
-        ).run(outcome.error?.message ?? null, outcome.error?.category ?? null, sessionId);
-      } else {
-        db.prepare(
-          `UPDATE sessions SET status = 'idle', error_message = NULL, error_category = NULL, updated_at = datetime('now')
-           WHERE id = ?`
-        ).run(sessionId);
-      }
+          "UPDATE sessions SET gateway_revision = ? WHERE id = ? AND gateway_revision IS NULL"
+        ).run(turn.gatewayRevision, sessionId);
+      if (outcome) writeStatus(sessionId, terminalStatus(outcome));
     })();
     return { ok: true, value: undefined };
   } catch (error) {
@@ -269,42 +296,60 @@ export function persistTurn(
 // Session state
 // ============================================================================
 
-/**
- * Optimistic "the agent is working" flip, written by the send command before
- * the wire ack. The engine has no event for it (a turn is admitted, not
- * "started" by the product) — deus owns this transition.
- *
- * The STATUS only. `last_user_message_at` used to ride along here, and could
- * not: this runs before admission, and every rejection path already flips the
- * status back (or to "error"), while nothing rolls a timestamp back. See
- * `persistLastUserMessageAt`.
- */
-export function persistSessionWorking(sessionId: string): WriteResult<void> {
-  const db = getDatabase();
+export type SessionProjection = readonly [
+  SessionStatus,
+  message?: string | null,
+  category?: string | null,
+];
+
+export function terminalStatus(
+  { status, error }: TurnOutcomeWrite,
+  prior?: SessionProjection
+): SessionProjection {
+  if (prior && status === "error" && !error)
+    return [status, prior[1] ?? "Agent turn failed", prior[2] ?? "internal"];
+  return [status, error?.message, error?.category];
+}
+
+// A terminal without ErrorInfo keeps the standalone error the engine already reported.
+function writeStatus(id: string, [status, message, category]: SessionProjection) {
+  const reported = status === "error" && message === undefined && category === undefined;
+  getDatabase()
+    .prepare(
+      `UPDATE sessions SET status = @status,
+       error_message = CASE WHEN @reported THEN COALESCE(error_message, 'Agent turn failed') ELSE @message END,
+       error_category = CASE WHEN @reported THEN COALESCE(error_category, 'internal') ELSE @category END,
+       updated_at = datetime('now') WHERE id = @id`
+    )
+    .run({ id, status, message, category, reported: Number(reported) });
+}
+
+export function persistSessionStatus(id: string, ...state: SessionProjection): WriteResult<void> {
   try {
-    db.prepare(
-      `UPDATE sessions
-         SET status = 'working', error_message = NULL, error_category = NULL,
-             updated_at = datetime('now')
-       WHERE id = ?`
-    ).run(sessionId);
+    writeStatus(id, state);
     return { ok: true, value: undefined };
   } catch (error) {
-    return failed("session working", error);
+    return failed("session status", error);
   }
 }
 
-/**
- * Stamp a send's timestamp — called only once the engine has ADMITTED the turn.
- *
- * The column is not decoration. The sidebar orders by it, `isFirstSession`
- * reads a null as "this workspace has never been prompted", and workspace init
- * skips its `git checkout -- .` cleanup while it is set (a prompt sent during
- * dependency install must not have the agent's edits wiped). A rejected send —
- * agent-server disconnected, no resolvable cwd, a `turn/start` the wire refused
- * — therefore left all three asserting a turn that never ran, with nothing to
- * undo it: the workspace never got its clean, forever.
- */
+/** A first task can fail after a different turn has already used the chat. */
+export function persistUndeliveredFirstTask(id: string, turnId: string, message: string) {
+  try {
+    getDatabase()
+      .prepare(
+        `UPDATE sessions SET status = 'error', error_message = ? WHERE id = ? AND message_count = 0
+       AND NOT EXISTS (SELECT 1 FROM turns WHERE session_id = sessions.id AND turn_id != ?)`
+      )
+      .run(message, id, turnId);
+    return true;
+  } catch (error) {
+    failed("undelivered first task", error);
+    return false;
+  }
+}
+
+/** Only an admitted send orders the sidebar and protects a prompted checkout from cleanup. */
 export function persistLastUserMessageAt(sessionId: string, sentAt: string): WriteResult<void> {
   const db = getDatabase();
   try {
@@ -365,7 +410,7 @@ export function persistSessionUsage(
   const db = getDatabase();
   try {
     // Claude reports `used` on every model message but `size` only on the
-    // final result, and codex-sdk never reports size at all. The FOLD is the
+    // final result. The FOLD is the
     // sticky merge now — `usage.size` is the last size it saw this process.
     //
     // The COALESCE stays, for a case the fold cannot cover: after a backend
@@ -385,22 +430,65 @@ export function persistSessionUsage(
   }
 }
 
-/** Persist an error; keep the session working when native execution is still unconfirmed. */
-export function persistSessionError(
-  sessionId: string,
-  message: string,
-  category: string,
-  status: "error" | "working" = "error"
-): WriteResult<void> {
+/** The engine's category for a turn a restart cut off, which Deus writes itself: it opens the engine with no journal. */
+export const RESTART_CUT = "server_restart" satisfies ErrorCategory;
+
+/**
+ * Settle the local chats a previous process left mid-turn. Called once, as the
+ * engine starts.
+ *
+ * The engine runs in this process and keeps its turns in memory (Deus opens it
+ * with no journal), so a backend that was killed or crashed took its turns and
+ * the agent CLIs it ran with it. Nothing will ever end them: no `turn.ended`
+ * arrives, the new engine answers a cancel with `no_active_turn`, and until
+ * someone pressed Stop every send, wait and answer was refused against a
+ * status that claimed a turn. A fresh engine has no turn at all, so every
+ * local chat still marked working or waiting is settled as an error that says
+ * what happened (the agent may have changed files before it stopped).
+ *
+ * Cloud chats are left alone: their turn runs in a sandbox and may really
+ * still be running. What the platform says decides them (the cloud lane), not
+ * a restart of this process.
+ */
+export function settleInterruptedSessions(): WriteResult<string[]> {
   const db = getDatabase();
+  const active = ACTIVE_TURN_STATUSES.map(() => "?").join(", ");
   try {
+    const ids = (
+      db
+        .prepare(
+          `SELECT s.id FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
+           WHERE s.status IN (${active}) AND w.kind != 'cloud'`
+        )
+        .all(...ACTIVE_TURN_STATUSES) as { id: string }[]
+    ).map((row) => row.id);
+    if (ids.length > 0) {
+      db.prepare(
+        `UPDATE sessions
+           SET status = 'error', error_message = ?, error_category = 'internal',
+               updated_at = datetime('now')
+         WHERE id IN (SELECT value FROM json_each(?))`
+      ).run(
+        "Deus quit while the agent was working, so this turn did not finish. Check what it changed, then send again.",
+        JSON.stringify(ids)
+      );
+    }
+    // Every local turn that never ended ends now, as failed, not only those of the
+    // chats just settled: no local turn survives the process, and an unended turn
+    // row would hold every read cursor at its first message.
     db.prepare(
-      `UPDATE sessions SET status = ?, error_message = ?, error_category = ?, updated_at = datetime('now')
-       WHERE id = ?`
-    ).run(status, message, category, sessionId);
-    return { ok: true, value: undefined };
+      `UPDATE turns SET ended_at = ?, outcome = ?
+       WHERE ended_at IS NULL AND session_id IN (SELECT s.id FROM sessions s JOIN workspaces w ON w.id = s.workspace_id WHERE w.kind != 'cloud')`
+    ).run(
+      Date.now(),
+      JSON.stringify({
+        stopReason: "error",
+        error: { category: RESTART_CUT, message: "Deus quit mid-turn." },
+      })
+    );
+    return { ok: true, value: ids };
   } catch (error) {
-    return failed("session error", error);
+    return failed("interrupted sessions", error);
   }
 }
 
@@ -424,22 +512,9 @@ export function persistAgentSessionId(
   }
 }
 
-/** Update session title and auto-set workspace title if not already set. */
 export function persistSessionTitle(sessionId: string, title: string): WriteResult<void> {
-  const db = getDatabase();
   try {
-    db.transaction(() => {
-      db.prepare(`UPDATE sessions SET title = ?, updated_at = datetime('now') WHERE id = ?`).run(
-        title,
-        sessionId
-      );
-      // Auto-set workspace title only if not already set (preserves PR titles and user renames)
-      db.prepare(
-        `UPDATE workspaces SET title = ?
-         WHERE id = (SELECT workspace_id FROM sessions WHERE id = ?)
-         AND title IS NULL`
-      ).run(title, sessionId);
-    })();
+    setInitialTitles(getDatabase(), sessionId, title, "summary");
     return { ok: true, value: undefined };
   } catch (error) {
     return failed("session title", error);
@@ -521,7 +596,10 @@ export function persistChanges(
   state: ConversationState,
   changes: ConversationChange[],
   outcomeFor: (turn: ConversationTurn) => TurnOutcomeWrite | undefined,
-  providerCredentialSource?: TurnProviderCredentialSource
+  providerCredentialSource?: TurnProviderCredentialSource,
+  cancelledBy?: Origin,
+  binding?: { turnId: string; revision: string },
+  requestedTurn?: { turnId: string; id: string }
 ): ChangeWrite[] {
   const writes: ChangeWrite[] = [];
   for (const change of changes) {
@@ -549,7 +627,12 @@ export function persistChanges(
           change,
           result: persistTurn(
             sessionId,
-            turn,
+            {
+              ...turn,
+              cancelledBy,
+              gatewayRevision: binding?.turnId === turn.turnId ? binding.revision : undefined,
+              requestedTurnId: requestedTurn?.turnId === turn.turnId ? requestedTurn.id : undefined,
+            },
             turn.status === "ended" ? outcomeFor(turn) : undefined,
             providerCredentialSource
           ),

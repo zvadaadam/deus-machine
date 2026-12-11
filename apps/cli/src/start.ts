@@ -5,23 +5,25 @@
  * the cloud relay. This keeps the headless CLI minimal.
  *
  * Process orchestration:
- * 1. Run onboarding (first run only — API key + remote access setup)
+ * 1. Run onboarding (first run in a terminal only — API key + remote access setup)
  * 2. Start the backend → capture [BACKEND_PORT] from stdout
  * 3. Show pairing code + QR for remote access
  */
 
-import { execSync, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { homedir } from "node:os";
-import { mkdirSync } from "node:fs";
 import {
+  clearInheritedPackagedEnv,
+  defaultDatabasePathForEnv,
+} from "../../../shared/lib/child-env";
+import {
+  BACKEND_SHUTDOWN_TIMEOUT_MS,
   DEUS_DB_FILENAME,
-  resolveDefaultDataDir,
   resolveRuntimeStagePaths,
 } from "../../../shared/runtime";
-import { validateRuntimeStage } from "../../../scripts/runtime/validate";
 import {
   spinner as createSpinner,
   statusLine,
@@ -30,7 +32,6 @@ import {
   box,
   blank,
   sleep,
-  success,
   error,
   warn,
   hint,
@@ -42,9 +43,6 @@ import { runOnboarding } from "./onboarding.js";
 import { showPairCode } from "./pair.js";
 import { formatUptime } from "./lib/format.js";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-
 export interface StartOptions {
   dataDir?: string;
 }
@@ -52,29 +50,57 @@ export interface StartOptions {
 export async function start(options: StartOptions): Promise<void> {
   const { dataDir } = options;
 
-  // ── Onboarding (first run only) ────────────────────────────────────
-  if (!hasCompletedOnboarding()) {
+  // ── Onboarding (first run in a terminal only) ──────────────────────
+  // A script, CI or an agent's shell has no one to answer: start without it, and ask next time.
+  const setupSkipped = !hasCompletedOnboarding() && !process.stdin.isTTY;
+  if (setupSkipped) {
+    hint(`Setup runs the first time ${c.cyan("deus start")} is run in a terminal.`);
+    blank();
+  } else if (!hasCompletedOnboarding()) {
     await runOnboarding();
     blank();
   }
 
   const config = loadConfig();
 
-  // Resolve paths to bundles
-  const paths = resolveBundlePaths();
-  if (!paths) {
-    error("Could not find Deus bundles.");
+  const cliRoot = fileURLToPath(new URL("../", import.meta.url));
+  // build:cli copies the bundle here too. Only the checkout has the CLI source.
+  const devRoot = existsSync(join(cliRoot, "src/start.ts")) ? resolve(cliRoot, "../..") : undefined;
+  const bundled = join(cliRoot, "bundles", "server.bundled.cjs");
+  const backend =
+    devRoot && !existsSync(bundled)
+      ? resolveRuntimeStagePaths(devRoot).common.backendBundle
+      : bundled;
+  if (!existsSync(backend)) {
+    error(`Could not find Deus backend: ${backend}`);
     blank();
     hint(`Run ${c.cyan("bun run build:cli")} from the monorepo root first.`);
     blank();
     process.exit(1);
   }
 
-  // Resolve Node binary
-  const nodeCmd = resolveNodeBinary();
+  // The backend runs on the Node that runs this CLI, and needs its SQLite.
+  const sqliteFailure = sqliteLoadFailure();
+  if (sqliteFailure) {
+    error(`SQLite (better-sqlite3) does not load under Node ${process.version}: ${sqliteFailure}`);
+    blank();
+    const napi = Number(process.versions.napi);
+    hint(
+      !Number.isFinite(napi) || napi < REQUIRED_NAPI
+        ? "Upgrade to Node.js 22.14+ (or 23.6+ / 24+), then start again."
+        : devRoot
+          ? `Delete ${c.cyan("node_modules/better-sqlite3")}, run ${c.cyan("bun run setup")} from the monorepo root, then start again.`
+          : `Reinstall Deus with ${c.cyan("npm install -g deus-machine")}, then start again.`
+    );
+    blank();
+    process.exit(1);
+  }
 
   // Resolve database
-  const dbPath = resolveDataDir(dataDir);
+  const dbPath =
+    dataDir === undefined
+      ? resolve(defaultDatabasePathForEnv(process.env, devRoot))
+      : resolve(dataDir, DEUS_DB_FILENAME);
   kv("Database", c.dim(dbPath));
   blank();
 
@@ -115,10 +141,8 @@ export async function start(options: StartOptions): Promise<void> {
 
   const s1 = createSpinner("Starting backend...");
   const started = await startBackendProcess({
-    command: nodeCmd,
-    backendEntry: paths.backend,
-    backendCwd: dirname(paths.backend),
-    forceElectronRunAsNode: nodeCmd !== process.execPath,
+    backendEntry: backend,
+    backendCwd: dirname(backend),
     env: {
       DATABASE_PATH: dbPath,
       PORT: "0",
@@ -160,8 +184,10 @@ export async function start(options: StartOptions): Promise<void> {
   );
   blank();
 
-  // ── Pairing code (if relay enabled) ──────────────────────────────
-  if (config.relay_enabled) {
+  // ── Pairing code (if relay enabled; nothing to say when setup was skipped) ──
+  if (setupSkipped) {
+    // The setup line above says when remote access is offered.
+  } else if (config.relay_enabled) {
     // Give the backend a moment to connect to the relay
     await sleep(1500);
 
@@ -191,97 +217,47 @@ export async function start(options: StartOptions): Promise<void> {
   await new Promise(() => {});
 }
 
-// ── Bundle resolution ────────────────────────────────────────────────
+// ── SQLite ───────────────────────────────────────────────────────────
 
-function resolveBundlePaths(): { backend: string } | null {
-  const cliRoot = resolve(__dirname, "..");
+const REQUIRED_NAPI = 10;
 
-  // Bundled mode (npm package)
-  const bundledDir = join(cliRoot, "bundles");
-  if (existsSync(join(bundledDir, "server.bundled.cjs"))) {
-    return { backend: join(bundledDir, "server.bundled.cjs") };
+/** Why better-sqlite3 cannot open a database under this Node, or null if it can. */
+function sqliteLoadFailure(): string | null {
+  const napi = Number(process.versions.napi);
+  if (!Number.isFinite(napi) || napi < REQUIRED_NAPI) {
+    return `requires Node-API ${REQUIRED_NAPI} (Node 22.14+ or 23.6+), got Node-API ${process.versions.napi ?? "unknown"}`;
   }
-
-  // Dev mode (monorepo)
-  const monorepoRoot = resolve(cliRoot, "../..");
-  const runtimePaths = resolveRuntimeStagePaths(monorepoRoot);
-
   try {
-    validateRuntimeStage({ projectRoot: monorepoRoot, log: () => {} });
-    return { backend: runtimePaths.common.backendBundle };
-  } catch (error) {
-    warn(
-      `Staged runtime is missing or stale in monorepo mode: ${error instanceof Error ? error.message : String(error)}`
-    );
+    const Database = createRequire(import.meta.url)("better-sqlite3") as new (filename: string) => {
+      close(): void;
+    };
+    new Database(":memory:").close();
+    return null;
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    return message.split("\n")[0];
   }
-
-  return null;
 }
 
-// ── Data directory ───────────────────────────────────────────────────
-
-function resolveDataDir(customDir?: string): string {
-  const dir =
-    customDir ??
-    resolveDefaultDataDir({
-      platform: process.platform,
-      homeDir: homedir(),
-      appData: process.env.APPDATA,
-      xdgDataHome: process.env.XDG_DATA_HOME,
-    });
-
-  mkdirSync(dir, { recursive: true });
-  return join(dir, DEUS_DB_FILENAME);
-}
-
-// ── Node binary resolution ───────────────────────────────────────────
-
-function resolveNodeBinary(): string {
-  if (process.env.ELECTRON_RUN_AS_NODE === "1") return process.execPath;
-
-  try {
-    const electronPath = execSync(
-      "node -e \"try { console.log(require('electron')) } catch { process.exit(1) }\"",
-      { encoding: "utf-8", timeout: 5000, stdio: ["pipe", "pipe", "pipe"] }
-    ).trim();
-
-    if (electronPath && existsSync(electronPath)) {
-      try {
-        execSync(
-          "node -e \"const D = require('better-sqlite3'); const d = new D(':memory:'); d.close()\"",
-          { timeout: 5000, stdio: ["pipe", "pipe", "pipe"] }
-        );
-        return process.execPath;
-      } catch {
-        return electronPath;
-      }
-    }
-  } catch {
-    // ignore — fall through to default
-  }
-
-  return process.execPath;
-}
+// ── Backend process ──────────────────────────────────────────────────
 
 async function startBackendProcess(opts: {
-  command: string;
   backendEntry: string;
   backendCwd: string;
   env: Record<string, string>;
-  forceElectronRunAsNode: boolean;
   onUnexpectedExit: (code: number | null, signal: NodeJS.Signals | null) => void;
 }): Promise<{ process: ChildProcess; backendPort: number } | null> {
-  const { command, backendEntry, backendCwd, env, forceElectronRunAsNode, onUnexpectedExit } = opts;
+  const { backendEntry, backendCwd, env, onUnexpectedExit } = opts;
+  const parentEnv = { ...process.env };
+  delete parentEnv.DATABASE_PATH; // start() supplies the CLI's chosen database below.
+  clearInheritedPackagedEnv(parentEnv);
 
   return new Promise((resolve) => {
-    const child = spawn(command, [backendEntry], {
+    // The Node that runs this CLI runs the backend.
+    const child = spawn(process.execPath, [backendEntry], {
       cwd: backendCwd,
       stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        ...(forceElectronRunAsNode ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
-        ...env,
-      },
+      env: { ...parentEnv, ...env },
     });
 
     let buffer = "";
@@ -336,6 +312,6 @@ function stopBackendProcess(child: ChildProcess | null): Promise<void> {
 
     const forceTimer = setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    }, 5_000);
+    }, BACKEND_SHUTDOWN_TIMEOUT_MS);
   });
 }

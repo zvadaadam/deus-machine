@@ -3,23 +3,42 @@ import { serverFrameSchema, clientAuthFrameSchema, pairerFrameSchema } from "../
 
 describe("serverFrameSchema", () => {
   it("parses valid register frame", () => {
-    const result = serverFrameSchema.safeParse({
-      type: "register",
-      serverId: "abc123",
-      relayToken: "tok_abc",
-    });
+    const result = serverFrameSchema.safeParse({ type: "register" });
     expect(result.success).toBe(true);
   });
 
   it("parses register frame with optional serverName", () => {
     const result = serverFrameSchema.safeParse({
       type: "register",
-      serverId: "abc123",
-      relayToken: "tok_abc",
       serverName: "My Server",
     });
     expect(result.success).toBe(true);
     if (result.success) expect(result.data.serverName).toBe("My Server");
+  });
+
+  it("preserves the route key and validates the host file control frames", () => {
+    const routeKey = "-".repeat(22);
+    expect(serverFrameSchema.parse({ type: "register", routeKey })).toEqual({
+      type: "register",
+      routeKey,
+    });
+    expect(serverFrameSchema.safeParse({ type: "register", routeKey: "bad" }).success).toBe(false);
+    const head = {
+      type: "file_head",
+      streamId: 0xffff_ffff,
+      status: 200,
+      headers: { "Content-Length": "2" },
+    };
+    const end = { type: "file_end", streamId: 0, error: "read failed" };
+    expect(serverFrameSchema.parse(head)).toEqual(head);
+    expect(serverFrameSchema.parse(end)).toEqual(end);
+    for (const frame of [
+      { ...head, headers: { x: 1 } },
+      { ...end, streamId: 0x1_0000_0000 },
+      { ...head, streamId: -1 },
+    ]) {
+      expect(serverFrameSchema.safeParse(frame).success).toBe(false);
+    }
   });
 
   it("parses valid data frame", () => {
@@ -98,11 +117,8 @@ describe("serverFrameSchema", () => {
     expect(result.success).toBe(false);
   });
 
-  it("rejects register frame missing relayToken", () => {
-    const result = serverFrameSchema.safeParse({
-      type: "register",
-      serverId: "abc123",
-    });
+  it("rejects an oversized server name", () => {
+    const result = serverFrameSchema.safeParse({ type: "register", serverName: "x".repeat(201) });
     expect(result.success).toBe(false);
   });
 });

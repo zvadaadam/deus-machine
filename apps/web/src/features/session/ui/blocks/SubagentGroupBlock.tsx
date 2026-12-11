@@ -7,10 +7,11 @@
  * Header: Cpu icon + description + subagent_type badge + tool count + status
  */
 
-import { useState, useMemo } from "react";
+import { Collapse } from "@/components/ui/collapse";
+import { useMemo } from "react";
 import { ChevronRight, Cpu, Loader2 } from "lucide-react";
 import NumberFlow from "@number-flow/react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence } from "framer-motion";
 import { cn } from "@/shared/lib/utils";
 import type { Message } from "../../types";
 import type { ToolUseBlock, ToolResultBlock } from "../tools/types";
@@ -18,6 +19,7 @@ import type { SubagentMetadata } from "@shared/protocol-types";
 
 import { SubagentMessageList } from "./SubagentMessageList";
 import { useSession, SessionProvider } from "../../context";
+import { useTranscriptFold } from "../../lib/openChat";
 
 interface SubagentGroupBlockProps {
   toolUse: ToolUseBlock;
@@ -27,18 +29,19 @@ interface SubagentGroupBlockProps {
   subagent?: SubagentMetadata;
 }
 
-const expandTransition = { duration: 0.15, ease: [0.165, 0.84, 0.44, 1] as const };
-
 export function SubagentGroupBlock({
   toolUse,
   toolResult,
   childMessages,
   subagent,
 }: SubagentGroupBlockProps) {
-  const { sessionStatus, workspaceId, workspacePath, subagentMessages } = useSession();
+  const session = useSession();
   // The protocol normalizes subagent metadata onto the tool part; the raw
   // tool input is the fallback for harnesses that report neither.
-  const { description, prompt, subagent_type } = toolUse.input ?? {};
+  const input = toolUse.input ?? {};
+  const description = typeof input.description === "string" ? input.description : undefined;
+  const prompt = typeof input.prompt === "string" ? input.prompt : undefined;
+  const subagent_type = typeof input.subagent_type === "string" ? input.subagent_type : undefined;
   const label =
     compactAgentLabel(subagent?.description) ||
     compactAgentLabel(subagent?.type) ||
@@ -47,10 +50,10 @@ export function SubagentGroupBlock({
     compactAgentLabel(prompt) ||
     "Agent";
 
-  const isRunning = sessionStatus === "working" && !toolResult;
+  const isRunning = session.sessionStatus === "working" && !toolResult;
   const isError = toolResult?.is_error;
 
-  const [isExpanded, setIsExpanded] = useState(false);
+  const [isExpanded, toggle] = useTranscriptFold("agent", toolUse.id);
 
   // Count tool parts across child messages
   const toolCount = useMemo(() => {
@@ -67,11 +70,11 @@ export function SubagentGroupBlock({
     <div className="flex flex-col gap-0.5">
       <button
         type="button"
-        onClick={() => setIsExpanded(!isExpanded)}
+        onClick={toggle}
         className={cn(
           "group flex items-center gap-2 px-2 py-1.5 text-sm",
           "w-full cursor-pointer text-left",
-          "transition-opacity duration-150 ease-out",
+          "transition-opacity",
           "opacity-80 hover:opacity-100",
           "focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none"
         )}
@@ -86,7 +89,7 @@ export function SubagentGroupBlock({
               <>
                 <div
                   className={cn(
-                    "absolute top-0 left-0 transition-opacity duration-150 ease-out",
+                    "absolute top-0 left-0 transition-opacity",
                     isExpanded ? "opacity-0" : "opacity-100 group-hover:opacity-0"
                   )}
                 >
@@ -94,7 +97,7 @@ export function SubagentGroupBlock({
                 </div>
                 <ChevronRight
                   className={cn(
-                    "text-muted-foreground/50 absolute top-0 left-0 h-3.5 w-3.5 transition-[transform,opacity] duration-150 ease-out",
+                    "text-muted-foreground/50 absolute top-0 left-0 h-3.5 w-3.5 transition-[rotate,opacity]",
                     isExpanded && "rotate-90",
                     isExpanded ? "opacity-100" : "opacity-0 group-hover:opacity-100"
                   )}
@@ -132,24 +135,11 @@ export function SubagentGroupBlock({
 
       <AnimatePresence initial={false}>
         {isExpanded && childMessages.length > 0 && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={expandTransition}
-            style={{ overflow: "hidden" }}
-            className="mt-0.5 ml-6"
-          >
-            <SessionProvider
-              sessionStatus={sessionStatus}
-              workspaceId={workspaceId}
-              workspacePath={workspacePath}
-              subagentMessages={subagentMessages}
-              insideSubagent={true}
-            >
+          <Collapse className="mt-0.5 ml-6">
+            <SessionProvider {...session} insideSubagent>
               <SubagentMessageList messages={childMessages} />
             </SessionProvider>
-          </motion.div>
+          </Collapse>
         )}
       </AnimatePresence>
     </div>

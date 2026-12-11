@@ -4,8 +4,15 @@
 // local agent-server produces (deus session id, monotonic seq, lifecycle event
 // verbatim), and agnt platform frames become deus effects. These tests drive
 // the captured onFrame callback directly — no sockets, no network — and assert
-// what reaches the (mocked) event handler and the (mocked) socket.
+// what reaches the (mocked) event handler and what is published, on which
+// stream and to which workspace's or chat's clients (the mocked stream hub).
 
+import { claimTurn, holdingTurn, refuseTurn } from "../../../src/services/agent/chat-turn";
+vi.mock("../../../src/services/agent/chat-turn", () => ({
+  claimTurn: vi.fn(() => true),
+  refuseTurn: vi.fn(() => true),
+  holdingTurn: vi.fn(),
+}));
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SCHEMA_SQL } from "@shared/schema";
@@ -80,13 +87,14 @@ vi.mock("@deus-hq/sdk", () => ({
   getWorkspace: (...args: unknown[]) => mockGetWorkspace(...args),
   resumeWorkspace: (...args: unknown[]) => mockResumeWorkspace(...args),
 }));
-vi.mock("../../../src/services/aap", () => ({ stopAppsForWorkspace: vi.fn() }));
 vi.mock("../../../src/services/workspace-status.service", () => ({ autoProgressStatus: vi.fn() }));
 
 const mockRelay = vi.fn(async (..._args: unknown[]) => ({ answers: ["yes"] }));
 const mockCancelSessionRelays = vi.fn((..._args: unknown[]) => [] as string[]);
+const mockCancelRelay = vi.fn((..._args: unknown[]) => true);
 vi.mock("../../../src/services/agent/tool-relay", () => ({
   relay: (...args: unknown[]) => mockRelay(...args),
+  cancelRelay: (...args: unknown[]) => mockCancelRelay(...args),
   cancelSessionRelays: (...args: unknown[]) => mockCancelSessionRelays(...args),
 }));
 
@@ -100,13 +108,19 @@ vi.mock("../../../src/services/query-engine", () => ({
   invalidate: (...args: unknown[]) => mockInvalidate(...args),
 }));
 
-const mockBroadcast = vi.fn();
-vi.mock("../../../src/services/ws.service", () => ({
-  broadcast: (...args: unknown[]) => mockBroadcast(...args),
+const mockPublish = vi.fn();
+vi.mock("../../../src/services/streams", () => ({
+  publish: (...args: unknown[]) => mockPublish(...args),
 }));
 
-const mockRun = vi.fn();
-const mockGet = vi.fn(() => ({ kind: "cloud", provider_workspace_id: "agnt-ws-1" }));
+const mockRun = vi.fn((..._args: unknown[]) => ({ changes: 0, lastInsertRowid: 0 }));
+const mockGet = vi.fn(
+  (): Record<string, unknown> => ({
+    kind: "cloud",
+    provider_workspace_id: "agnt-ws-1",
+    chat: "deus-session-1",
+  })
+);
 const mockPrepare = vi.fn<(sql: string) => Pick<Database.Statement, "run" | "get">>(() => ({
   run: mockRun,
   get: mockGet,
@@ -127,11 +141,20 @@ vi.mock("../../../src/db", () => ({
   })),
 }));
 
+// A turn's apps and skills: nothing by default, held open by the test that needs it.
+const { mockExtensions } = vi.hoisted(() => ({
+  mockExtensions: vi.fn(async (): Promise<Record<string, unknown>> => ({})),
+}));
+vi.mock("../../../src/services/integrations", () => ({
+  resolveCloudTurnExtensions: () => mockExtensions(),
+}));
+
 import {
   initCloudDriver,
   shutdownCloudDriver,
   ensureCloudSession,
   startCloudTurn,
+  cancelCloudTurn,
   requestCloudDiff,
   pushCloudSessionFacts,
   startCloudSimulator,
@@ -140,24 +163,52 @@ import {
   parseCloudSimulatorPlatform,
   getCloudSimulatorStatus,
   readCloudPreviewTemplate,
+  getCloudIdentityGeneration,
 } from "../../../src/services/agent/cloud/driver";
+import * as simulator from "../../../src/services/agent/cloud/simulator";
 import { getCloudPreviewTemplate } from "../../../src/services/agent/cloud/preview";
 import {
   resetCloudConfigForTests,
   setCloudRuntimeCredentials,
 } from "../../../src/services/agent/cloud/config";
 import { unarchiveWorkspace } from "../../../src/services/workspace-archive.service";
+import { persistSessionBackToWorking } from "../../../src/services/agent/persistence";
+import { cloudPreviewChanges } from "@shared/api/browser";
+import { sessionEvents } from "@shared/api/sessions";
+import { cloudSimulatorEvents } from "@shared/api/cloud-device";
+import { cloudEnvironment, cloudIdentity } from "@shared/api/workspaces";
+import type { CloudSimulatorEvent } from "@shared/events";
+import { published } from "../../helpers";
+
+/**
+ * The device events published so far, in order. Each goes out under its own
+ * workspace's scope, so the clients following another workspace's device never
+ * receive it: that is checked here, for every test that reads them.
+ */
+function deviceEvents(): CloudSimulatorEvent[] {
+  return published(mockPublish, cloudSimulatorEvents).map(({ scope, event }) => {
+    expect(scope).toEqual({ workspaceId: event.workspaceId });
+    return event;
+  });
+}
+
+/** A device status event for the test workspace carrying (at least) these fields. */
+const deviceStatus = (data: Record<string, unknown> = {}) =>
+  expect.objectContaining({
+    workspaceId: "deus-ws-1",
+    kind: "status",
+    data: expect.objectContaining(data),
+  });
+
+/** Everything published so far, as text: for "nothing about X went out, on any stream". */
+const publishedText = () =>
+  mockPublish.mock.calls.map(([, scope, event]) => JSON.stringify({ scope, event }));
 
 function makeHandler() {
   return {
     handle: vi.fn(),
     hydrateCloudSnapshot: vi.fn(),
-    beginTurn: vi.fn(() => true),
-    abortTurn: vi.fn(() => true),
-    confirmTurn: vi.fn(),
     handleEventGap: vi.fn(),
-    settleEventGap: vi.fn(),
-    liveTurnId: vi.fn(() => undefined as string | undefined),
     handleTitle: vi.fn(),
   };
 }
@@ -194,7 +245,7 @@ beforeEach(async () => {
   resetCloudConfigForTests();
   setCloudRuntimeCredentials({
     baseUrl: "https://agnt.test",
-    apiKey: "agnt_sk_test_x",
+    orgKeys: { org: "agnt_sk_test_x" },
     deusCloudSessionToken: "workos-default",
   });
   vi.clearAllMocks();
@@ -209,6 +260,7 @@ beforeEach(async () => {
   capturedOnFrame = null;
   capturedOnDown = null;
   socketOpen = true;
+  vi.mocked(holdingTurn).mockReset();
   handler = makeHandler();
   initCloudDriver(handler);
   await ensureCloudSession("deus-session-1");
@@ -239,6 +291,37 @@ describe("cloud driver frame → fold contract", () => {
     expect(second.seq).toBe(2);
   });
 
+  it("numbers a token delta the way the engine does: with the seq of the kept event before it", () => {
+    const delta = {
+      type: "message.part.delta",
+      sessionId: "agnt-session-1",
+      turnId: "t1",
+      messageId: "m1",
+      partId: "p1",
+      outputIndex: 1,
+      partIndex: 0,
+      delta: { type: "text", text: "hi" },
+    };
+    capturedOnFrame!({ type: "turn.started", sessionId: "agnt-session-1", turnId: "t1" });
+    capturedOnFrame!(delta);
+    capturedOnFrame!(delta);
+    capturedOnFrame!({
+      type: "message.started",
+      sessionId: "agnt-session-1",
+      messageId: "m1",
+      role: "assistant",
+    });
+
+    // Deltas are never kept or replayed, so they take no number of their own:
+    // a client resumes after the last kept event and loses nothing it needs.
+    expect(handler.handle.mock.calls.map((c) => [c[0].event.type, c[0].seq])).toEqual([
+      ["turn.started", 1],
+      ["message.part.delta", 1],
+      ["message.part.delta", 1],
+      ["message.started", 2],
+    ]);
+  });
+
   it("maps agnt session.error to the engine error event", () => {
     capturedOnFrame!(
       SessionErrorEventSchema.parse({
@@ -257,8 +340,42 @@ describe("cloud driver frame → fold contract", () => {
     });
   });
 
+  it("reads a refused send as the platform's sentence, and an account refusal as not internal", () => {
+    capturedOnFrame!({
+      type: "error",
+      code: "MESSAGE_SEND_FAILED",
+      message:
+        "PROVIDER_ACCOUNT_RECONNECT_REQUIRED: Your default Claude account must be reconnected in Settings → AI Providers, or choose another default.",
+      messageId: "turn-refused",
+    });
+
+    expect(refuseTurn).toHaveBeenCalledWith("deus-session-1", "turn-refused");
+    expect(handler.handle.mock.calls[0][0].event).toMatchObject({
+      type: "error",
+      category: "_provider_account",
+      message:
+        "Your default Claude account must be reconnected in Settings → AI Providers, or choose another default.",
+      turnId: "turn-refused",
+      _meta: { cloudErrorCode: "MESSAGE_SEND_FAILED" },
+    });
+  });
+
+  it("keeps a refusal with no way out internal, its sentence whole and without codes", () => {
+    capturedOnFrame!({
+      type: "error",
+      code: "MESSAGE_SEND_FAILED",
+      message: "TURN_ID_IN_USE: This turn was admitted concurrently; retry with a new turn ID.",
+      messageId: "turn-x",
+    });
+
+    expect(handler.handle.mock.calls[0][0].event).toMatchObject({
+      category: "internal",
+      message: "This turn was admitted concurrently; retry with a new turn ID.",
+    });
+  });
+
   it("preserves the failed turn and recoverability from session.error", () => {
-    handler.liveTurnId.mockReturnValue("turn-current");
+    vi.mocked(holdingTurn).mockReturnValue({ turnId: "turn-current", phase: "running" });
     capturedOnFrame!(
       SessionErrorEventSchema.parse({
         type: "session.error",
@@ -276,7 +393,7 @@ describe("cloud driver frame → fold contract", () => {
   });
 
   it("does not apply an old turn's session.error to the current turn", () => {
-    handler.liveTurnId.mockReturnValue("turn-current");
+    vi.mocked(holdingTurn).mockReturnValue({ turnId: "turn-current", phase: "running" });
     capturedOnFrame!(
       SessionErrorEventSchema.parse({
         type: "session.error",
@@ -291,12 +408,12 @@ describe("cloud driver frame → fold contract", () => {
   it.each(["error", "cancelled"])(
     "preserves a fatal session.error delivered after a %s terminal",
     (stopReason) => {
-      handler.liveTurnId.mockReturnValue("turn-current");
+      vi.mocked(holdingTurn).mockReturnValue({ turnId: "turn-current", phase: "running" });
       capturedOnFrame!({ type: "turn.started", turnId: "turn-current" });
       capturedOnFrame!({ type: "turn.ended", turnId: "turn-current", stopReason });
       // The real handler releases ownership at turn.ended. AGNT sends the
       // session.error afterward, including deferred auth errors on cancel.
-      handler.liveTurnId.mockReturnValue(undefined);
+      vi.mocked(holdingTurn).mockReturnValue(undefined);
       handler.handle.mockClear();
       capturedOnFrame!(
         SessionErrorEventSchema.parse({
@@ -337,7 +454,7 @@ describe("cloud driver frame → fold contract", () => {
   });
 
   it("synthesizes the missed turn.ended from a snapshot's turns[] outcome", () => {
-    handler.liveTurnId.mockReturnValue("turn-x");
+    vi.mocked(holdingTurn).mockReturnValue({ turnId: "turn-x", phase: "running" });
     capturedOnFrame!({
       type: "session.snapshot",
       state: {
@@ -355,6 +472,35 @@ describe("cloud driver frame → fold contract", () => {
     });
   });
 
+  it("publishes a restored transcript to that chat's clients as a restart, and nothing when there is nothing to restore", () => {
+    const restored = { conversation: { timeline: [], turns: [] }, messageIds: ["m1"] };
+    handler.hydrateCloudSnapshot.mockReturnValueOnce(restored);
+    mockPublish.mockClear();
+    capturedOnFrame!(simulatorSnapshot({}));
+
+    expect(handler.hydrateCloudSnapshot).toHaveBeenCalledWith(
+      "deus-session-1",
+      expect.objectContaining({ type: "session.snapshot" })
+    );
+    expect(published(mockPublish, sessionEvents)).toEqual([
+      {
+        // Under the deus chat's id, never the platform's: its clients and no other chat's.
+        scope: { sessionId: "deus-session-1" },
+        event: { type: "snapshot", snapshot: { sessionId: "deus-session-1", ...restored } },
+        // It restates the chat: a client that was away starts again from it.
+        options: { restart: true },
+      },
+    ]);
+    // The stream numbers it; the snapshot carries no position of its own.
+    expect(published(mockPublish, sessionEvents)[0].event).not.toHaveProperty("snapshot.seq");
+
+    // The handler restored nothing (a snapshot it would not take): nothing to restate.
+    mockPublish.mockClear();
+    capturedOnFrame!(simulatorSnapshot({}));
+    expect(handler.hydrateCloudSnapshot).toHaveBeenCalledTimes(2);
+    expect(published(mockPublish, sessionEvents)).toEqual([]);
+  });
+
   it("fails the live turn when the sandbox dies mid-turn — after the recovery grace window", () => {
     // Real case: sidecar dies on a credential error → workspace 'stopped' —
     // without this the spinner hangs forever and the cause is an ephemeral
@@ -363,7 +509,7 @@ describe("cloud driver frame → fold contract", () => {
     // a stopped sandbox, and recovery announces itself within seconds.
     vi.useFakeTimers();
     try {
-      handler.liveTurnId.mockReturnValue("turn-x");
+      vi.mocked(holdingTurn).mockReturnValue({ turnId: "turn-x", phase: "running" });
       capturedOnFrame!({
         type: "workspace.state",
         data: { status: "stopped", reason: "sidecar_disconnected (code=1006)" },
@@ -396,7 +542,7 @@ describe("cloud driver frame → fold contract", () => {
     // sandbox.
     vi.useFakeTimers();
     try {
-      handler.liveTurnId.mockReturnValue("turn-x");
+      vi.mocked(holdingTurn).mockReturnValue({ turnId: "turn-x", phase: "running" });
       capturedOnFrame!({ type: "workspace.state", data: { status: "stopped" } });
       capturedOnFrame!({ type: "workspace.state", data: { status: "provisioning" } });
       vi.advanceTimersByTime(60_000);
@@ -408,7 +554,7 @@ describe("cloud driver frame → fold contract", () => {
   });
 
   it("leaves settled sessions alone when the sandbox stops (no live turn)", () => {
-    handler.liveTurnId.mockReturnValue(undefined);
+    vi.mocked(holdingTurn).mockReturnValue(undefined);
     capturedOnFrame!({ type: "workspace.state", data: { status: "stopped" } });
     expect(handler.handle).not.toHaveBeenCalled();
   });
@@ -416,7 +562,7 @@ describe("cloud driver frame → fold contract", () => {
   it("keeps a live turn during Workspace-owned recovery, without changing the source frame", () => {
     vi.useFakeTimers();
     try {
-      handler.liveTurnId.mockReturnValue("turn-x");
+      vi.mocked(holdingTurn).mockReturnValue({ turnId: "turn-x", phase: "running" });
       capturedOnFrame!({ type: "workspace.state", data: { status: "stopped" } });
       const data = Object.freeze({
         status: "error",
@@ -433,7 +579,7 @@ describe("cloud driver frame → fold contract", () => {
   });
 
   it("ignores a snapshot while our live turn is still current server-side", () => {
-    handler.liveTurnId.mockReturnValue("turn-x");
+    vi.mocked(holdingTurn).mockReturnValue({ turnId: "turn-x", phase: "running" });
     capturedOnFrame!({ type: "session.snapshot", state: { currentTurnId: "turn-x", turns: [] } });
     expect(handler.handle).not.toHaveBeenCalled();
   });
@@ -451,70 +597,6 @@ describe("cloud driver frame → fold contract", () => {
     expect(handler.handle).not.toHaveBeenCalled();
   });
 
-  it("relays the built-in AskUserQuestion (a permission request) through the overlay and answers in updatedInput", async () => {
-    mockRelay.mockResolvedValueOnce({ answers: ["A"] });
-    const input = {
-      questions: [
-        {
-          question: "Which letter?",
-          options: [{ label: "A" }, { label: "B" }],
-          multiSelect: false,
-        },
-      ],
-    };
-    capturedOnFrame!({
-      type: "permission.request",
-      data: { requestId: "req-q", toolName: "AskUserQuestion", input },
-    });
-    await vi.waitFor(() =>
-      expect(mockSend).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: "permission.response",
-          data: expect.objectContaining({
-            requestId: "req-q",
-            result: {
-              behavior: "allow",
-              updatedInput: { ...input, answers: { "Which letter?": "A" } },
-            },
-          }),
-        })
-      )
-    );
-    // The overlay saw the question in the RPC handler's shape.
-    expect(mockRelay).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: "askUserQuestion",
-        params: {
-          sessionId: "deus-session-1",
-          questions: [{ question: "Which letter?", options: ["A", "B"], multiSelect: false }],
-        },
-      })
-    );
-  });
-
-  it("denies a dismissed AskUserQuestion — the overlay's sentinel is not an answer", async () => {
-    mockRelay.mockResolvedValueOnce({ answers: ["USER_CANCELLED"] });
-    capturedOnFrame!({
-      type: "permission.request",
-      data: {
-        requestId: "req-c",
-        toolName: "AskUserQuestion",
-        input: { questions: [{ question: "Which?", options: ["A"] }] },
-      },
-    });
-    await vi.waitFor(() =>
-      expect(mockSend).toHaveBeenCalledWith(
-        expect.objectContaining({
-          type: "permission.response",
-          data: expect.objectContaining({
-            requestId: "req-c",
-            result: { behavior: "deny", message: "The user dismissed the question" },
-          }),
-        })
-      )
-    );
-  });
-
   it("delivers an answer given after the socket dropped by reconnecting, not by dropping it", async () => {
     let settle: (value: { answers: string[] }) => void = () => {};
     mockRelay.mockImplementationOnce(
@@ -524,12 +606,11 @@ describe("cloud driver frame → fold contract", () => {
         })
     );
     capturedOnFrame!({
-      type: "permission.request",
-      data: {
-        requestId: "req-r",
-        toolName: "AskUserQuestion",
-        input: { questions: [{ question: "Which?", options: ["A"] }] },
-      },
+      type: "elicitation.requested",
+      sessionId: "agnt-session-1",
+      requestId: "req-r",
+      mode: "question",
+      questions: [{ id: "q1", question: "Which?", options: [{ label: "A" }] }],
     });
     await vi.waitFor(() => expect(mockRelay).toHaveBeenCalled());
 
@@ -544,10 +625,10 @@ describe("cloud driver frame → fold contract", () => {
     await vi.waitFor(() =>
       expect(mockSend).toHaveBeenCalledWith(
         expect.objectContaining({
-          type: "permission.response",
+          type: "elicitation.respond",
           data: expect.objectContaining({
             requestId: "req-r",
-            result: expect.objectContaining({ behavior: "allow" }),
+            outcome: { action: "accept", content: { q1: "A" } },
           }),
         })
       )
@@ -564,12 +645,11 @@ describe("cloud driver frame → fold contract", () => {
         })
     );
     capturedOnFrame!({
-      type: "permission.request",
-      data: {
-        requestId: "req-o",
-        toolName: "AskUserQuestion",
-        input: { questions: [{ question: "Which?", options: ["A"] }] },
-      },
+      type: "elicitation.requested",
+      sessionId: "agnt-session-1",
+      requestId: "req-o",
+      mode: "question",
+      questions: [{ id: "q1", question: "Which?", options: [{ label: "A" }] }],
     });
     await vi.waitFor(() => expect(mockRelay).toHaveBeenCalled());
 
@@ -579,14 +659,14 @@ describe("cloud driver frame → fold contract", () => {
     settle({ answers: ["A"] });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(mockSend).not.toHaveBeenCalledWith(
-      expect.objectContaining({ type: "permission.response" })
+      expect.objectContaining({ type: "elicitation.respond" })
     );
 
     socketOpen = true;
     capturedOnOpen!();
     expect(mockSend).toHaveBeenCalledWith(
       expect.objectContaining({
-        type: "permission.response",
+        type: "elicitation.respond",
         data: expect.objectContaining({ requestId: "req-o" }),
       })
     );
@@ -601,12 +681,11 @@ describe("cloud driver frame → fold contract", () => {
         })
     );
     capturedOnFrame!({
-      type: "permission.request",
-      data: {
-        requestId: "req-x",
-        toolName: "AskUserQuestion",
-        input: { questions: [{ question: "Which?", options: ["A"] }] },
-      },
+      type: "elicitation.requested",
+      sessionId: "agnt-session-1",
+      requestId: "req-x",
+      mode: "question",
+      questions: [{ id: "q1", question: "Which?", options: [{ label: "A" }] }],
     });
     await vi.waitFor(() => expect(mockRelay).toHaveBeenCalled());
 
@@ -615,7 +694,7 @@ describe("cloud driver frame → fold contract", () => {
     settle({ answers: ["A"] });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(mockSend).not.toHaveBeenCalledWith(
-      expect.objectContaining({ type: "permission.response" })
+      expect.objectContaining({ type: "elicitation.respond" })
     );
 
     // That socket gives up (terminal onDown) — the queue must not die with it.
@@ -631,7 +710,7 @@ describe("cloud driver frame → fold contract", () => {
     capturedOnOpen!();
     expect(mockSend).toHaveBeenCalledWith(
       expect.objectContaining({
-        type: "permission.response",
+        type: "elicitation.respond",
         data: expect.objectContaining({ requestId: "req-x" }),
       })
     );
@@ -646,12 +725,11 @@ describe("cloud driver frame → fold contract", () => {
         })
     );
     capturedOnFrame!({
-      type: "permission.request",
-      data: {
-        requestId: "req-late",
-        toolName: "AskUserQuestion",
-        input: { questions: [{ question: "Which?", options: ["A"] }] },
-      },
+      type: "elicitation.requested",
+      sessionId: "agnt-session-1",
+      requestId: "req-late",
+      mode: "question",
+      questions: [{ id: "q1", question: "Which?", options: [{ label: "A" }] }],
     });
     await vi.waitFor(() => expect(mockRelay).toHaveBeenCalled());
 
@@ -663,7 +741,7 @@ describe("cloud driver frame → fold contract", () => {
     settle({ answers: ["A"] });
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(mockSend).not.toHaveBeenCalledWith(
-      expect.objectContaining({ type: "permission.response" })
+      expect.objectContaining({ type: "elicitation.respond" })
     );
 
     // The next connect delivers it.
@@ -672,9 +750,284 @@ describe("cloud driver frame → fold contract", () => {
     capturedOnOpen!();
     expect(mockSend).toHaveBeenCalledWith(
       expect.objectContaining({
-        type: "permission.response",
+        type: "elicitation.respond",
         data: expect.objectContaining({ requestId: "req-late" }),
       })
+    );
+  });
+
+  it("declines a request Deus has no card for, without showing anything", async () => {
+    capturedOnFrame!({
+      type: "elicitation.requested",
+      sessionId: "agnt-session-1",
+      requestId: "req-form",
+      mode: "form",
+      message: "Fill this in",
+    });
+    await vi.waitFor(() =>
+      expect(mockSend).toHaveBeenCalledWith({
+        type: "elicitation.respond",
+        data: {
+          sessionId: "agnt-session-1",
+          requestId: "req-form",
+          outcome: { action: "decline" },
+        },
+      })
+    );
+    expect(mockRelay).not.toHaveBeenCalled();
+  });
+
+  it("cancels the request when the card goes away unanswered, so the agent isn't left waiting", async () => {
+    mockRelay.mockRejectedValueOnce(new Error("relay cleared"));
+    capturedOnFrame!({
+      type: "elicitation.requested",
+      sessionId: "agnt-session-1",
+      requestId: "req-gone",
+      mode: "question",
+      questions: [{ id: "q1", question: "Which?", options: [{ label: "A" }] }],
+    });
+    await vi.waitFor(() =>
+      expect(mockSend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "elicitation.respond",
+          data: expect.objectContaining({ requestId: "req-gone", outcome: { action: "cancel" } }),
+        })
+      )
+    );
+  });
+
+  it("asks what a reconnect snapshot lists as unanswered in the live turn, once", () => {
+    mockRelay.mockImplementationOnce(() => new Promise(() => {}));
+    const question = {
+      type: "elicitation.requested",
+      sessionId: "agnt-session-1",
+      turnId: "turn-live",
+      mode: "question",
+      questions: [{ id: "q1", question: "Which?", options: [{ label: "A" }] }],
+    };
+    const snapshot = {
+      type: "session.snapshot",
+      state: { currentTurnId: "turn-live", turns: [] },
+      interactions: [
+        { request: { ...question, requestId: "req-snap" } },
+        // Answered on another device, and one its turn left behind.
+        {
+          request: { ...question, requestId: "req-answered" },
+          receipt: {
+            type: "interaction.receipt",
+            sessionId: "agnt-session-1",
+            turnId: "turn-live",
+            requestType: "elicitation.requested",
+            requestId: "req-answered",
+            responseId: "phone-1",
+            status: "accepted",
+          },
+        },
+        { request: { ...question, turnId: "turn-old", requestId: "req-old" } },
+      ],
+    };
+    capturedOnFrame!(snapshot);
+    // The next reconnect lists it again while it is still on the card.
+    capturedOnFrame!(snapshot);
+    expect(mockRelay).toHaveBeenCalledTimes(1);
+    expect(mockRelay).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "askUserQuestion",
+        params: expect.objectContaining({ questions: [{ question: "Which?", options: ["A"] }] }),
+      })
+    );
+  });
+
+  it("takes the card down when another device answers, without cancelling the answer", async () => {
+    let fail: (err: Error) => void = () => {};
+    mockRelay.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        })
+    );
+    mockCancelRelay.mockImplementationOnce(() => {
+      fail(new Error("cancelled"));
+      return true;
+    });
+    capturedOnFrame!({
+      type: "elicitation.requested",
+      sessionId: "agnt-session-1",
+      turnId: "turn-1",
+      requestId: "req-elsewhere",
+      mode: "question",
+      questions: [{ id: "q1", question: "Which?", options: [{ label: "A" }] }],
+    });
+    const relayId = (mockRelay.mock.calls.at(-1)![0] as { requestId: string }).requestId;
+    capturedOnFrame!({
+      type: "elicitation.resolved",
+      sessionId: "agnt-session-1",
+      turnId: "turn-1",
+      requestId: "req-elsewhere",
+      outcome: { action: "accept", content: { q1: "A" } },
+    });
+    expect(mockCancelRelay).toHaveBeenCalledWith(relayId, expect.any(String));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mockSend).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "elicitation.respond" })
+    );
+  });
+
+  it("asks the live turn's question after a snapshot ends the stale one, without cancelling it", () => {
+    mockRelay.mockImplementationOnce(() => new Promise(() => {}));
+    // This backend still thinks turn A runs; A ended in the gap and B asked.
+    vi.mocked(holdingTurn).mockReturnValue({ turnId: "turn-a", phase: "running" });
+    capturedOnFrame!({
+      type: "session.snapshot",
+      state: {
+        currentTurnId: "turn-b",
+        turns: [{ turnId: "turn-a", stopReason: "end_turn" }],
+      },
+      interactions: [
+        {
+          request: {
+            type: "elicitation.requested",
+            sessionId: "agnt-session-1",
+            turnId: "turn-b",
+            requestId: "req-b",
+            mode: "question",
+            questions: [{ id: "q1", question: "Which?" }],
+          },
+        },
+      ],
+    });
+    const order = [
+      mockCancelSessionRelays.mock.invocationCallOrder[0],
+      mockRelay.mock.invocationCallOrder[0],
+    ];
+    expect(order[0]).toBeLessThan(order[1]);
+    expect(mockSend).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "elicitation.respond" })
+    );
+  });
+
+  it("takes down a card the snapshot no longer lists, and allows an approval asked in the gap", () => {
+    mockRelay.mockImplementationOnce(() => new Promise(() => {}));
+    capturedOnFrame!({
+      type: "elicitation.requested",
+      sessionId: "agnt-session-1",
+      turnId: "turn-live",
+      requestId: "req-gap",
+      mode: "question",
+      questions: [{ id: "q1", question: "Which?" }],
+    });
+    const relayId = (mockRelay.mock.calls.at(-1)![0] as { requestId: string }).requestId;
+    // Answered on the phone while this socket was down.
+    capturedOnFrame!({
+      type: "session.snapshot",
+      state: { currentTurnId: "turn-live", turns: [] },
+      interactions: [
+        {
+          request: {
+            type: "permission.request",
+            turnId: "turn-live",
+            data: { sessionId: "agnt-session-1", requestId: "perm-gap" },
+          },
+        },
+      ],
+    });
+    expect(mockCancelRelay).toHaveBeenCalledWith(relayId, expect.any(String));
+    expect(mockSend).toHaveBeenCalledWith({
+      type: "permission.response",
+      data: { requestId: "perm-gap", sessionId: "agnt-session-1", result: { behavior: "allow" } },
+    });
+  });
+
+  it("keeps the session waiting when a recovered question replaces one answered elsewhere", async () => {
+    let fail: (err: Error) => void = () => {};
+    mockRelay
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            fail = reject;
+          })
+      )
+      .mockImplementationOnce(() => new Promise(() => {}));
+    mockCancelRelay.mockImplementationOnce(() => {
+      fail(new Error("cancelled"));
+      return true;
+    });
+    const ask = (requestId: string) => ({
+      type: "elicitation.requested",
+      sessionId: "agnt-session-1",
+      turnId: "turn-live",
+      requestId,
+      mode: "question",
+      questions: [{ id: "q1", question: "Which?" }],
+    });
+    capturedOnFrame!(ask("req-a"));
+    // A was answered on the phone in the gap, and the agent asked B.
+    capturedOnFrame!({
+      type: "session.snapshot",
+      state: { currentTurnId: "turn-live", turns: [] },
+      interactions: [{ request: ask("req-b") }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mockRelay).toHaveBeenCalledTimes(2);
+    expect(persistSessionBackToWorking).not.toHaveBeenCalled();
+  });
+
+  it("does not ask again what was answered while its answer waits for the socket", async () => {
+    let settle: (value: { answers: string[] }) => void = () => {};
+    mockRelay.mockImplementationOnce(
+      () =>
+        new Promise<{ answers: string[] }>((resolve) => {
+          settle = resolve;
+        })
+    );
+    const question = {
+      type: "elicitation.requested",
+      sessionId: "agnt-session-1",
+      turnId: "turn-live",
+      requestId: "req-queued",
+      mode: "question",
+      questions: [{ id: "q1", question: "Which?" }],
+    };
+    capturedOnFrame!(question);
+    socketOpen = false;
+    settle({ answers: ["A"] });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The reconnect's snapshot predates the queued answer.
+    capturedOnFrame!({
+      type: "session.snapshot",
+      state: { currentTurnId: "turn-live", turns: [] },
+      interactions: [{ request: question }],
+    });
+    expect(mockRelay).toHaveBeenCalledTimes(1);
+    socketOpen = true;
+    capturedOnOpen!();
+    expect(mockSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "elicitation.respond",
+        data: expect.objectContaining({
+          requestId: "req-queued",
+          outcome: { action: "accept", content: { q1: "A" } },
+        }),
+      })
+    );
+  });
+
+  it("cancels rather than invent an answer when the card responds without answers", async () => {
+    mockRelay.mockResolvedValueOnce({} as { answers: string[] });
+    capturedOnFrame!({
+      type: "elicitation.requested",
+      sessionId: "agnt-session-1",
+      requestId: "req-empty",
+      mode: "question",
+      questions: [{ id: "q1", question: "Which?" }],
+    });
+    await vi.waitFor(() =>
+      expect(mockSend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "elicitation.respond",
+          data: expect.objectContaining({ requestId: "req-empty", outcome: { action: "cancel" } }),
+        })
+      )
     );
   });
 
@@ -730,14 +1083,66 @@ describe("cloud driver frame → fold contract", () => {
 
   it("updates the workspace row from workspace.state frames", () => {
     capturedOnFrame!({ type: "workspace.state", data: { status: "running" } });
-    expect(mockRun).toHaveBeenCalledWith("deus-ws-1");
+    expect(mockRun).toHaveBeenCalledWith("ready", null, null, null, "deus-ws-1");
     expect(mockInvalidate).toHaveBeenCalled();
+  });
+
+  it("parks and publishes a paused report even when its workspace row is gone", async () => {
+    const park = vi.spyOn(simulator, "parkCloudSimulator");
+    mockInvalidate.mockClear();
+    try {
+      await mockPrepare.withImplementation(
+        () => ({ get: () => undefined, run: mockRun }),
+        () => {
+          capturedOnFrame!({ type: "workspace.state", data: { status: "paused" } });
+        }
+      );
+      expect(park).toHaveBeenCalledExactlyOnceWith("deus-ws-1");
+      expect(mockInvalidate).toHaveBeenCalledExactlyOnceWith(["workspaces"], {});
+    } finally {
+      park.mockRestore();
+    }
+  });
+
+  it.each([
+    ["ready", "paused"],
+    ["archived", "running"],
+  ])("parks the simulator before publishing a %s computer's sleep report", async (state, stage) => {
+    const db = new Database(":memory:");
+    const park = vi.spyOn(simulator, "parkCloudSimulator");
+    try {
+      db.exec(SCHEMA_SQL);
+      db.exec("INSERT INTO repositories (id, name) VALUES ('repo', 'Repo')");
+      db.prepare(
+        "INSERT INTO workspaces (id, repository_id, slug, kind, state, init_stage) VALUES ('deus-ws-1', 'repo', 'vm', 'cloud', ?, 'running')"
+      ).run(state);
+      db.exec(
+        "INSERT INTO sessions (id, workspace_id) VALUES ('chat','deus-ws-1'); UPDATE workspaces SET current_session_id='chat'"
+      );
+      mockInvalidate.mockClear();
+      await mockPrepare.withImplementation(
+        (sql) => db.prepare(sql),
+        () => {
+          capturedOnFrame!({ type: "workspace.state", data: { status: "paused" } });
+        }
+      );
+      expect(db.prepare("SELECT state, init_stage FROM workspaces").get()).toEqual({
+        state,
+        init_stage: stage,
+      });
+      expect(park).toHaveBeenCalledExactlyOnceWith("deus-ws-1");
+      expect(park).toHaveBeenCalledBefore(mockInvalidate);
+      expect(mockInvalidate).toHaveBeenCalledExactlyOnceWith(["workspaces"], {});
+    } finally {
+      park.mockRestore();
+      db.close();
+    }
   });
 
   it.each([
     { status: "running", expectedState: "ready", expectedStage: null },
     { status: "provisioning", expectedState: "initializing", expectedStage: "restoring" },
-    { status: "error", expectedState: "error", expectedStage: "resuming" },
+    { status: "error", expectedState: "error", expectedStage: null },
     { status: "already-running", expectedState: "ready", expectedStage: null },
     { status: "refresh-failed", expectedState: "ready", expectedStage: null },
     { status: "resume-failed", expectedState: "archived", expectedStage: "paused" },
@@ -758,6 +1163,7 @@ describe("cloud driver frame → fold contract", () => {
       mockGetWorkspace.mockResolvedValueOnce({
         status: status === "already-running" || status === "refresh-failed" ? "running" : "paused",
       });
+      db.exec("INSERT INTO sessions (id, workspace_id) VALUES ('deus-session-1','deus-ws-1')");
       const connectionsBefore = connectCount;
       try {
         await mockPrepare.withImplementation(
@@ -776,8 +1182,8 @@ describe("cloud driver frame → fold contract", () => {
               },
               async () => {
                 const opening = unarchiveWorkspace("deus-ws-1");
-                if (status === "resume-failed")
-                  await expect(opening).rejects.toThrow("Could not wake");
+                if (expectedState === "archived")
+                  await expect(opening).rejects.toThrow("resume unavailable");
                 else await opening;
               }
             );
@@ -798,7 +1204,7 @@ describe("cloud driver frame → fold contract", () => {
 
   it("remembers the sandbox's public host template in memory (running state + snapshot) and announces it", () => {
     mockPrepare.mockClear();
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     capturedOnFrame!({
       type: "workspace.state",
       data: { status: "running", sandboxUrlTemplate: "https://{{port}}-sb123.e2b.app" },
@@ -806,15 +1212,12 @@ describe("cloud driver frame → fold contract", () => {
     expect(getCloudPreviewTemplate("deus-ws-1")).toBe("https://{{port}}-sb123.e2b.app");
     // The template is a capability URL: it never touches the row.
     expect(mockPrepare).not.toHaveBeenCalledWith(expect.stringContaining("cloud_preview"));
-    const previews = () =>
-      mockBroadcast.mock.calls
-        .map((c) => JSON.parse(c[0] as string))
-        .filter((e) => e.event === "cloud:preview");
+    const previews = () => published(mockPublish, cloudPreviewChanges);
+    // Announced to the clients following this workspace's preview, and no one else's.
     expect(previews()).toEqual([
       {
-        type: "q:event",
-        event: "cloud:preview",
-        data: {
+        scope: { workspaceId: "deus-ws-1" },
+        event: {
           workspaceId: "deus-ws-1",
           sessionId: "deus-session-1",
           template: "https://{{port}}-sb123.e2b.app",
@@ -837,6 +1240,14 @@ describe("cloud driver frame → fold contract", () => {
     });
     expect(getCloudPreviewTemplate("deus-ws-1")).toBe("https://{{port}}-sb456.e2b.app");
     expect(previews()).toHaveLength(2);
+    expect(previews()[1]).toEqual({
+      scope: { workspaceId: "deus-ws-1" },
+      event: {
+        workspaceId: "deus-ws-1",
+        sessionId: "deus-session-1",
+        template: "https://{{port}}-sb456.e2b.app",
+      },
+    });
   });
 
   it("drops the host template when the platform reports none (no sandbox behind the session)", () => {
@@ -844,16 +1255,20 @@ describe("cloud driver frame → fold contract", () => {
       type: "workspace.state",
       data: { status: "running", sandboxUrlTemplate: "https://{{port}}-sb1.e2b.app" },
     });
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     capturedOnFrame!({
       type: "workspace.state",
       data: { status: "running", sandboxUrlTemplate: null },
     });
     expect(getCloudPreviewTemplate("deus-ws-1")).toBeNull();
-    expect(JSON.parse(mockBroadcast.mock.calls[0][0] as string)).toMatchObject({
-      event: "cloud:preview",
-      data: { template: null },
-    });
+    // The first thing published, ahead of the state that carried it.
+    expect(mockPublish.mock.calls[0][0]).toBe(cloudPreviewChanges);
+    expect(published(mockPublish, cloudPreviewChanges)).toEqual([
+      {
+        scope: { workspaceId: "deus-ws-1" },
+        event: { workspaceId: "deus-ws-1", sessionId: "deus-session-1", template: null },
+      },
+    ]);
 
     // Absent (an older platform, or a state that never carries it): untouched.
     capturedOnFrame!({
@@ -877,53 +1292,61 @@ describe("cloud driver frame → fold contract", () => {
     expect(mockPrepare).not.toHaveBeenCalledWith(expect.stringContaining("UPDATE workspaces"));
   });
 
-  it("broadcasts workspace.state as an ephemeral cloud:env q:event", () => {
-    mockBroadcast.mockClear();
+  it("publishes workspace.state as an ephemeral event to the clients following that workspace", () => {
+    mockPublish.mockClear();
     capturedOnFrame!({
       type: "workspace.state",
       data: { status: "provisioning", step: "cloning_repository" },
     });
-    expect(mockBroadcast).toHaveBeenCalledTimes(1);
-    const frame = JSON.parse(mockBroadcast.mock.calls[0][0] as string);
-    expect(frame).toEqual({
-      type: "q:event",
-      event: "cloud:env",
-      data: {
-        workspaceId: "deus-ws-1",
-        sessionId: "deus-session-1",
-        data: { status: "provisioning", step: "cloning_repository" },
+    expect(mockPublish).toHaveBeenCalledTimes(1);
+    expect(published(mockPublish, cloudEnvironment)).toEqual([
+      {
+        scope: { workspaceId: "deus-ws-1" },
+        event: {
+          workspaceId: "deus-ws-1",
+          sessionId: "deus-session-1",
+          data: { status: "provisioning", step: "cloning_repository" },
+        },
       },
-    });
+    ]);
+    // Ephemeral: the stream keeps nothing for a client that was away.
+    expect(cloudEnvironment.resumable).toBe(false);
   });
 
-  it("drops malformed workspace.state data at the broadcast seam", () => {
-    mockBroadcast.mockClear();
+  it("drops malformed workspace.state data at the publishing seam", () => {
+    mockPublish.mockClear();
     mockRun.mockClear();
     capturedOnFrame!({ type: "workspace.state", data: { step: 42 } });
-    expect(mockBroadcast).not.toHaveBeenCalled();
-    // The row update has its own tolerance and still runs.
-    expect(mockRun).toHaveBeenCalled();
+    expect(mockPublish).not.toHaveBeenCalled();
+    expect(mockRun).not.toHaveBeenCalled();
   });
 
   it("learns an asleep sandbox from the connect snapshot (row + chat line)", () => {
     // After a backend restart no workspace.state ever fires for an
     // already-paused VM — the snapshot's session status is the only truth.
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     mockRun.mockClear();
     capturedOnFrame!({ type: "session.snapshot", state: { status: "paused" } });
     expect(mockRun).toHaveBeenCalled();
-    const frame = JSON.parse(mockBroadcast.mock.calls[0][0] as string);
-    expect(frame.event).toBe("cloud:env");
-    expect(frame.data.data).toEqual({ status: "paused" });
+    // The first thing published: the chat line, to this workspace's clients.
+    expect(mockPublish.mock.calls[0][0]).toBe(cloudEnvironment);
+    expect(published(mockPublish, cloudEnvironment)[0]).toEqual({
+      scope: { workspaceId: "deus-ws-1" },
+      event: {
+        workspaceId: "deus-ws-1",
+        sessionId: "deus-session-1",
+        data: { status: "paused" },
+      },
+    });
   });
 
   it("snapshot with an awake status refreshes the row silently", () => {
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     mockRun.mockClear();
     capturedOnFrame!({ type: "session.snapshot", state: { status: "ready" } });
     expect(mockRun).toHaveBeenCalled();
     // No "Environment ready" noise pushed at the chat on every reconnect.
-    expect(mockBroadcast).not.toHaveBeenCalled();
+    expect(mockPublish).not.toHaveBeenCalled();
   });
 });
 
@@ -1015,6 +1438,107 @@ describe("cloud driver session lifecycle", () => {
     expect(capturedToken).toBe("bob-session");
   });
 
+  it("records the organization every snapshot names on a row that has none or another", () => {
+    mockRun.mockClear();
+    mockInvalidate.mockClear();
+    mockRun.mockImplementationOnce(() => ({ changes: 1, lastInsertRowid: 0 }));
+    capturedOnFrame!(simulatorSnapshot({}));
+    expect(mockPrepare).toHaveBeenCalledWith(
+      "UPDATE workspaces SET organization_id = ? WHERE id = ? AND kind = 'cloud' AND organization_id IS NOT ?"
+    );
+    expect(mockRun).toHaveBeenCalledWith("org-1", "deus-ws-1", "org-1");
+    expect(mockInvalidate).toHaveBeenCalledWith(["workspaces"], {});
+    // Already recorded: nothing changes, nobody is told.
+    mockInvalidate.mockClear();
+    capturedOnFrame!(simulatorSnapshot({}, "provisioning"));
+    expect(mockInvalidate.mock.calls.filter(([names]) => names[0] === "workspaces")).toHaveLength(
+      1 // the provisioning status's own row update, not the organization
+    );
+  });
+
+  it("keeps open sockets, and the identity, when an organization's key is added or replaced", async () => {
+    setCloudRuntimeCredentials({ orgKeys: { org_a: "key_a" } });
+    const generation = getCloudIdentityGeneration();
+    const first = await ensureCloudSession("deus-session-1");
+    mockClose.mockClear();
+    mockPublish.mockClear();
+    connectCount = 0;
+
+    setCloudRuntimeCredentials({ orgKeys: { org_a: "key_a", org_b: "key_b" } });
+    setCloudRuntimeCredentials({ orgKeys: { org_a: "key_a2", org_b: "key_b" } });
+
+    expect(getCloudIdentityGeneration()).toBe(generation);
+    expect(mockClose).not.toHaveBeenCalled();
+    expect(published(mockPublish, cloudIdentity)).toEqual([]);
+    expect(await ensureCloudSession("deus-session-1")).toBe(first);
+    expect(connectCount).toBe(0);
+  });
+
+  it("names a workspace's own organization key on its organization-scoped calls", async () => {
+    setCloudRuntimeCredentials({ orgKeys: { org_a: "key_a", org_b: "key_b" } });
+    shutdownCloudDriver();
+    initCloudDriver(handler);
+    const fetchMock = vi.fn(async (url: unknown, _init?: RequestInit) =>
+      String(url).includes("/dashboard/sessions/")
+        ? new Response(JSON.stringify({ token: "session-jwt", expires_in: 86400 }))
+        : new Response(null)
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    mockGet.mockImplementation(() => ({
+      kind: "cloud",
+      provider_workspace_id: "agnt-ws-1",
+      organization_id: "org_b",
+    }));
+    try {
+      await ensureCloudSession("deus-session-1");
+      await vi.waitFor(() =>
+        expect(fetchMock).toHaveBeenCalledWith(
+          "https://agnt.test/sessions/agnt-session-1/metadata",
+          expect.objectContaining({
+            method: "PATCH",
+            headers: expect.objectContaining({ authorization: "Bearer key_b" }),
+          })
+        )
+      );
+    } finally {
+      mockGet.mockImplementation(() => ({
+        kind: "cloud",
+        provider_workspace_id: "agnt-ws-1",
+        chat: "deus-session-1",
+      }));
+    }
+  });
+
+  it("still connects a workspace whose organization has no key here: the socket is the person's", async () => {
+    setCloudRuntimeCredentials({ orgId: null, orgKeys: { org_a: "key_a" } });
+    shutdownCloudDriver();
+    initCloudDriver(handler);
+    connectCount = 0;
+    const fetchMock = vi.fn(async (url: unknown, _init?: RequestInit) =>
+      String(url).includes("/dashboard/sessions/")
+        ? new Response(JSON.stringify({ token: "session-jwt", expires_in: 86400 }))
+        : new Response(null)
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    mockGet.mockImplementation(() => ({
+      kind: "cloud",
+      provider_workspace_id: "agnt-ws-1",
+      organization_id: "org_elsewhere",
+    }));
+    try {
+      await ensureCloudSession("deus-session-1");
+      expect(connectCount).toBe(1);
+      // No key for its organization: the organization-scoped metadata push is skipped.
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/metadata"))).toBe(false);
+    } finally {
+      mockGet.mockImplementation(() => ({
+        kind: "cloud",
+        provider_workspace_id: "agnt-ws-1",
+        chat: "deus-session-1",
+      }));
+    }
+  });
+
   it("lazily creates the agnt session for a bare new-tab session row", async () => {
     // New chat tabs insert plain session rows with no provider twin — the
     // driver must create one on first cloud contact, not error out.
@@ -1083,7 +1607,7 @@ describe("cloud driver turn API", () => {
   it("sends message.send with the deus turnId as both turn id and idempotency key", async () => {
     await startCloudTurn("deus-session-1", "turn-42", "hello", SELECTION);
 
-    expect(handler.beginTurn).toHaveBeenCalledWith("deus-session-1", "turn-42");
+    expect(claimTurn).toHaveBeenCalledWith("deus-session-1", "turn-42");
     const frame = mockSend.mock.calls.at(-1)![0];
     expect(frame).toMatchObject({
       type: "message.send",
@@ -1110,8 +1634,33 @@ describe("cloud driver turn API", () => {
     }
   );
 
+  it("registers the turn once its apps and skills are resolved, so a Stop is never sent ahead of it", async () => {
+    let release = () => {};
+    mockExtensions.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ skills: [] });
+        })
+    );
+    const starting = startCloudTurn("deus-session-1", "turn-slow", "hello", SELECTION);
+    await new Promise((next) => setTimeout(next, 10));
+    // Still resolving: no turn is live, so a Stop has nothing to cancel and sends nothing.
+    expect(claimTurn).not.toHaveBeenCalled();
+    expect(await cancelCloudTurn("deus-session-1")).toEqual({ outcome: "no_active_turn" });
+    expect(mockSend).not.toHaveBeenCalled();
+
+    release();
+    await starting;
+    expect(claimTurn).toHaveBeenCalledWith("deus-session-1", "turn-slow");
+    expect(mockSend.mock.calls.at(-1)![0]).toMatchObject({
+      type: "message.send",
+      turnId: "turn-slow",
+      options: { skills: [] },
+    });
+  });
+
   it("rejects a send while a turn is live (agnt would queue, deus's contract is one turn)", async () => {
-    handler.liveTurnId.mockReturnValue("busy-turn");
+    vi.mocked(holdingTurn).mockReturnValue({ turnId: "busy-turn", phase: "running" });
     await expect(startCloudTurn("deus-session-1", "turn-43", "hi", SELECTION)).rejects.toThrow(
       /still working/
     );
@@ -1153,9 +1702,9 @@ describe("cloud driver simulator channel", () => {
   const currentSession = () =>
     mockGet.mockReturnValueOnce({ kind: "cloud", session_id: "deus-session-1" } as never);
 
-  it("remembers a simulator.status frame in memory and broadcasts it — nothing lands on the row", async () => {
+  it("remembers a simulator.status frame in memory and publishes it to the workspace's clients — nothing lands on the row", async () => {
     mockPrepare.mockClear();
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     capturedOnFrame!({
       type: "simulator.status",
       sessionId: "agnt-session-1",
@@ -1176,29 +1725,31 @@ describe("cloud driver simulator channel", () => {
       streamUrl: "https://stream.expo.dev/eas-1",
       timestamp: T,
     });
-    expect(mockBroadcast).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(mockBroadcast.mock.calls[0][0] as string)).toEqual({
-      type: "q:event",
-      event: "cloud:simulator",
-      data: {
-        workspaceId: "deus-ws-1",
-        sessionId: "deus-session-1",
-        kind: "status",
-        // The platform payload minus `type` — its sessionId is agnt's.
-        data: {
-          sessionId: "agnt-session-1",
-          status: "ready",
-          platform: "ios",
-          easSessionIdentifier: "eas-1",
-          streamUrl: "https://stream.expo.dev/eas-1",
-          timestamp: T,
+    expect(mockPublish).toHaveBeenCalledTimes(1);
+    expect(published(mockPublish, cloudSimulatorEvents)).toEqual([
+      {
+        // The device belongs to the workspace: its clients, whichever chat they show.
+        scope: { workspaceId: "deus-ws-1" },
+        event: {
+          workspaceId: "deus-ws-1",
+          sessionId: "deus-session-1",
+          kind: "status",
+          // The platform payload minus `type` — its sessionId is agnt's.
+          data: {
+            sessionId: "agnt-session-1",
+            status: "ready",
+            platform: "ios",
+            easSessionIdentifier: "eas-1",
+            streamUrl: "https://stream.expo.dev/eas-1",
+            timestamp: T,
+          },
         },
       },
-    });
+    ]);
   });
 
   it("never keeps a stream URL past a terminal status, whatever the frame says", async () => {
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     capturedOnFrame!({
       type: "simulator.status",
       sessionId: "agnt-session-1",
@@ -1210,15 +1761,17 @@ describe("cloud driver simulator channel", () => {
     const status = await getCloudSimulatorStatus("deus-ws-1");
     expect(status).toMatchObject({ status: "stopped", platform: "ios" });
     expect(status).not.toHaveProperty("streamUrl");
-    // The broadcast carries the same normalized shape the cache holds.
-    const event = JSON.parse(mockBroadcast.mock.calls[0][0] as string);
-    expect(event.data.data).not.toHaveProperty("streamUrl");
+    // What is published carries the same normalized shape the cache holds.
+    expect(mockPublish.mock.calls[0][0]).toBe(cloudSimulatorEvents);
+    const [event] = deviceEvents();
+    expect(event).toEqual(deviceStatus({ status: "stopped", platform: "ios" }));
+    expect(event).not.toHaveProperty("data.streamUrl");
   });
 
   it("learns the device from the connect snapshot's latestSimulatorStatus", async () => {
     // After a backend restart no simulator.status fires for a device that is
     // already running (and billing) — the snapshot mirror is the only truth.
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     capturedOnFrame!(
       simulatorSnapshot({
         latestSimulatorStatus: {
@@ -1236,16 +1789,7 @@ describe("cloud driver simulator channel", () => {
       platform: "android",
       streamUrl: "https://stream.expo.dev/eas-2",
     });
-    const events = mockBroadcast.mock.calls.map((c) => JSON.parse(c[0] as string));
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        event: "cloud:simulator",
-        data: expect.objectContaining({
-          kind: "status",
-          data: expect.objectContaining({ status: "ready", platform: "android" }),
-        }),
-      })
-    );
+    expect(deviceEvents()).toContainEqual(deviceStatus({ status: "ready", platform: "android" }));
   });
 
   it("marks the device stopped when the sandbox parks — the platform's settle frame may ride a socket that is down", async () => {
@@ -1263,35 +1807,39 @@ describe("cloud driver simulator channel", () => {
       });
     for (const status of ["stopped", "paused", "error"]) {
       ready();
-      mockBroadcast.mockClear();
+      mockPublish.mockClear();
+      mockInvalidate.mockClear();
+      mockRun.mockClear();
       capturedOnFrame!({ type: "workspace.state", data: { status } });
+      expect(mockPublish.mock.calls[0][0]).toBe(cloudSimulatorEvents);
+      expect(mockRun.mock.invocationCallOrder[0]).toBeLessThan(
+        mockPublish.mock.invocationCallOrder[0]
+      );
+      expect(mockPublish.mock.invocationCallOrder[0]).toBeLessThan(
+        mockInvalidate.mock.invocationCallOrder[0]
+      );
       // The park is announced (clients drop the URL) and cached.
-      const events = mockBroadcast.mock.calls.map((c) => JSON.parse(c[0] as string));
-      const parked = events.find((e) => e.event === "cloud:simulator");
-      expect(parked?.data?.data).toMatchObject({ status: "stopped", platform: "ios" });
-      expect(parked?.data?.data).not.toHaveProperty("streamUrl");
+      const [parked] = deviceEvents();
+      expect(parked).toEqual(deviceStatus({ status: "stopped", platform: "ios" }));
+      expect(parked).not.toHaveProperty("data.streamUrl");
       const cached = await getCloudSimulatorStatus("deus-ws-1");
       expect(cached).toMatchObject({ status: "stopped" });
       expect(cached).not.toHaveProperty("streamUrl");
     }
     // A live sandbox leaves the device alone.
     ready();
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     capturedOnFrame!({ type: "workspace.state", data: { status: "running" } });
-    expect(mockBroadcast.mock.calls.map((c) => JSON.parse(c[0] as string))).not.toContainEqual(
-      expect.objectContaining({ event: "cloud:simulator" })
-    );
+    expect(deviceEvents()).toEqual([]);
     await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toMatchObject({ status: "ready" });
     capturedOnFrame!({ type: "workspace.state", data: { status: "error", recovering: true } });
     await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toMatchObject({ status: "ready" });
   });
 
   it("stays silent about a workspace no device was ever known for when its sandbox parks", () => {
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     capturedOnFrame!({ type: "workspace.state", data: { status: "stopped" } });
-    expect(mockBroadcast.mock.calls.map((c) => JSON.parse(c[0] as string))).not.toContainEqual(
-      expect.objectContaining({ event: "cloud:simulator" })
-    );
+    expect(deviceEvents()).toEqual([]);
   });
 
   it("lets a parked sandbox override a stale device status in the same snapshot", async () => {
@@ -1326,14 +1874,15 @@ describe("cloud driver simulator channel", () => {
       streamUrl: "https://stream.expo.dev/a",
       timestamp: T,
     });
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     identityChanged!();
-    // The clients hold the same account-scoped caches: one broadcast tells
-    // every store to start over.
-    expect(mockBroadcast).toHaveBeenCalledWith(expect.stringContaining('"event":"cloud:identity"'));
-    expect(JSON.parse(mockBroadcast.mock.calls[0][0] as string).data.generation).toEqual(
-      expect.any(Number)
-    );
+    // The clients hold the same account-scoped caches: one event, with no
+    // scope to narrow it (whoever follows the account), tells every store to
+    // start over.
+    expect(mockPublish.mock.calls[0][0]).toBe(cloudIdentity);
+    expect(published(mockPublish, cloudIdentity)).toEqual([
+      { scope: {}, event: { generation: expect.any(Number) } },
+    ]);
     // Nothing cached and (the default row mock names no provider session) no
     // REST read either: unknown.
     await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toBeNull();
@@ -1349,9 +1898,9 @@ describe("cloud driver simulator channel", () => {
       streamUrl: "https://stream.expo.dev/live",
       timestamp: "2026-09-03T10:00:05.000Z",
     });
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     // A delayed copy of the earlier `starting` from another socket: older
-    // than what the cache holds — dropped, not broadcast; the stream URL and
+    // than what the cache holds — dropped, not published; the stream URL and
     // the ready state survive.
     capturedOnFrame!({
       type: "simulator.status",
@@ -1360,7 +1909,7 @@ describe("cloud driver simulator channel", () => {
       platform: "ios",
       timestamp: "2026-09-03T10:00:01.000Z",
     });
-    expect(mockBroadcast).not.toHaveBeenCalled();
+    expect(mockPublish).not.toHaveBeenCalled();
     currentSession();
     await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toMatchObject({
       status: "ready",
@@ -1374,7 +1923,8 @@ describe("cloud driver simulator channel", () => {
       platform: "ios",
       timestamp: "2026-09-03T10:00:09.000Z",
     });
-    expect(mockBroadcast).toHaveBeenCalledTimes(1);
+    expect(mockPublish).toHaveBeenCalledTimes(1);
+    expect(deviceEvents()).toEqual([deviceStatus({ status: "stopped", platform: "ios" })]);
     currentSession();
     await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toMatchObject({
       status: "stopped",
@@ -1390,7 +1940,7 @@ describe("cloud driver simulator channel", () => {
       streamUrl: "https://stream.expo.dev/ios",
       timestamp: "2026-09-03T10:00:05.000Z",
     });
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     capturedOnFrame!({
       type: "simulator.status",
       sessionId: "agnt-session-1",
@@ -1398,8 +1948,8 @@ describe("cloud driver simulator channel", () => {
       platform: "android",
       timestamp: "2026-09-03T10:00:06.000Z",
     });
-    // The tab still shows the running ios device: no broadcast, same read.
-    expect(mockBroadcast).not.toHaveBeenCalled();
+    // The tab still shows the running ios device: nothing published, same read.
+    expect(mockPublish).not.toHaveBeenCalled();
     currentSession();
     await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toMatchObject({
       status: "ready",
@@ -1417,7 +1967,7 @@ describe("cloud driver simulator channel", () => {
       streamUrl: "https://stream.expo.dev/ios",
       timestamp: "2026-09-03T10:00:05.000Z",
     });
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     capturedOnFrame!({
       type: "simulator.status",
       sessionId: "agnt-session-1",
@@ -1426,7 +1976,7 @@ describe("cloud driver simulator channel", () => {
       timestamp: "2026-09-03T10:00:06.000Z",
     });
     // A booting android beside a running ios: ios stays in front.
-    expect(mockBroadcast).not.toHaveBeenCalled();
+    expect(mockPublish).not.toHaveBeenCalled();
     capturedOnFrame!({
       type: "simulator.status",
       sessionId: "agnt-session-1",
@@ -1434,12 +1984,9 @@ describe("cloud driver simulator channel", () => {
       platform: "ios",
       timestamp: "2026-09-03T10:00:07.000Z",
     });
-    // Now the android device is the workspace's device — the clients hear it.
-    expect(mockBroadcast).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(mockBroadcast.mock.calls[0][0] as string).data.data).toMatchObject({
-      status: "starting",
-      platform: "android",
-    });
+    // Now the android device is the workspace's device — its clients hear it.
+    expect(mockPublish).toHaveBeenCalledTimes(1);
+    expect(deviceEvents()).toEqual([deviceStatus({ status: "starting", platform: "android" })]);
     currentSession();
     await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toMatchObject({
       status: "starting",
@@ -1456,19 +2003,23 @@ describe("cloud driver simulator channel", () => {
       format: "png",
       timestamp: "2026-09-03T10:00:08.000Z",
     };
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     capturedOnFrame!(shot);
     capturedOnFrame!(shot); // the second session socket's copy
-    expect(mockBroadcast).toHaveBeenCalledTimes(1);
+    expect(mockPublish).toHaveBeenCalledTimes(1);
     // A genuinely new capture still goes through.
     capturedOnFrame!({ ...shot, timestamp: "2026-09-03T10:00:09.000Z" });
-    expect(mockBroadcast).toHaveBeenCalledTimes(2);
+    expect(mockPublish).toHaveBeenCalledTimes(2);
+    expect(deviceEvents()).toEqual([
+      expect.objectContaining({ workspaceId: "deus-ws-1", kind: "screenshot" }),
+      expect.objectContaining({ workspaceId: "deus-ws-1", kind: "screenshot" }),
+    ]);
   });
 
   it("drops a frame from a socket the identity change closed — account A's device never lands under B", async () => {
     const deliver = capturedOnFrame!;
     identityChanged!();
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     deliver({
       type: "simulator.status",
       sessionId: "agnt-session-1",
@@ -1477,9 +2028,8 @@ describe("cloud driver simulator channel", () => {
       streamUrl: "https://stream.expo.dev/account-a",
       timestamp: "2026-09-03T10:00:05.000Z",
     });
-    expect(mockBroadcast.mock.calls.map((c) => String(c[0]))).not.toContainEqual(
-      expect.stringContaining("account-a")
-    );
+    expect(publishedText()).not.toContainEqual(expect.stringContaining("account-a"));
+    expect(deviceEvents()).toEqual([]);
     currentSession();
     await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toBeNull();
   });
@@ -1494,13 +2044,13 @@ describe("cloud driver simulator channel", () => {
       timestamp: "2026-09-03T10:00:05.000Z",
     };
     capturedOnFrame!(ready);
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     capturedOnFrame!({ type: "workspace.state", data: { status: "paused" } });
-    expect(mockBroadcast).toHaveBeenCalledWith(expect.stringContaining('"status":"stopped"'));
-    mockBroadcast.mockClear();
+    expect(deviceEvents()).toEqual([deviceStatus({ status: "stopped" })]);
+    mockPublish.mockClear();
     // The other session socket's late copy of the very last platform frame.
     capturedOnFrame!(ready);
-    expect(mockBroadcast).not.toHaveBeenCalled();
+    expect(mockPublish).not.toHaveBeenCalled();
     currentSession();
     await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toMatchObject({
       status: "stopped",
@@ -1582,7 +2132,7 @@ describe("cloud driver simulator channel", () => {
     mockGetSession.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     const read = getCloudSimulatorStatus("deus-ws-1");
     await Promise.resolve();
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     identityChanged!();
     answer({
       simulator: {
@@ -1594,9 +2144,8 @@ describe("cloud driver simulator channel", () => {
       },
     });
     await expect(read).resolves.toBeNull();
-    expect(mockBroadcast.mock.calls.map((c) => String(c[0]))).not.toContainEqual(
-      expect.stringContaining("account-a")
-    );
+    expect(publishedText()).not.toContainEqual(expect.stringContaining("account-a"));
+    expect(deviceEvents()).toEqual([]);
     // Nothing cached: the next read asks the platform again.
     mockGet.mockReturnValueOnce({
       kind: "cloud",
@@ -1618,7 +2167,7 @@ describe("cloud driver simulator channel", () => {
       timestamp: "2026-09-03T10:00:05.000Z",
     });
     capturedOnFrame!({ type: "workspace.state", data: { status: "paused" } });
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     capturedOnFrame!({
       type: "simulator.status",
       sessionId: "agnt-session-1",
@@ -1626,7 +2175,7 @@ describe("cloud driver simulator channel", () => {
       platform: "ios",
       streamUrl: "https://stream.expo.dev/live",
     });
-    expect(mockBroadcast).not.toHaveBeenCalled();
+    expect(mockPublish).not.toHaveBeenCalled();
     currentSession();
     const status = await getCloudSimulatorStatus("deus-ws-1");
     expect(status).toMatchObject({ status: "stopped" });
@@ -1661,11 +2210,11 @@ describe("cloud driver simulator channel", () => {
           timestamp: "2026-09-03T10:00:05.000Z",
         },
       });
-      mockBroadcast.mockClear();
+      mockPublish.mockClear();
       const parked = await getCloudSimulatorStatus("deus-ws-1");
       expect(parked).toMatchObject({ status: "stopped" });
       expect(parked).not.toHaveProperty("streamUrl");
-      expect(mockBroadcast).not.toHaveBeenCalled();
+      expect(mockPublish).not.toHaveBeenCalled();
       row();
       mockGetSession.mockResolvedValueOnce({
         simulator: {
@@ -1678,14 +2227,14 @@ describe("cloud driver simulator channel", () => {
       await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toMatchObject({
         status: "starting",
       });
-      // The replacement reached every client, not just the requester.
-      expect(mockBroadcast).toHaveBeenCalledWith(expect.stringContaining('"status":"starting"'));
+      // The replacement reached the workspace's clients, not just the requester.
+      expect(deviceEvents()).toEqual([deviceStatus({ status: "starting" })]);
     } finally {
       socketOpen = true;
     }
   });
 
-  it("broadcasts what a REST read changed, and a gone when the platform knows of no device any more", async () => {
+  it("publishes what a REST read changed to the workspace's clients, and a gone when the platform knows of no device any more", async () => {
     socketOpen = false;
     try {
       const row = () =>
@@ -1703,13 +2252,15 @@ describe("cloud driver simulator channel", () => {
           timestamp: T,
         },
       });
-      mockBroadcast.mockClear();
+      mockPublish.mockClear();
       await getCloudSimulatorStatus("deus-ws-1");
-      expect(mockBroadcast).toHaveBeenCalledTimes(1);
-      expect(JSON.parse(mockBroadcast.mock.calls[0][0] as string)).toMatchObject({
-        event: "cloud:simulator",
-        data: { workspaceId: "deus-ws-1", kind: "status", data: { status: "starting" } },
-      });
+      expect(mockPublish).toHaveBeenCalledTimes(1);
+      expect(published(mockPublish, cloudSimulatorEvents)).toMatchObject([
+        {
+          scope: { workspaceId: "deus-ws-1" },
+          event: { workspaceId: "deus-ws-1", kind: "status", data: { status: "starting" } },
+        },
+      ]);
       // Same answer again: nothing to tell.
       row();
       mockGetSession.mockResolvedValueOnce({
@@ -1720,16 +2271,17 @@ describe("cloud driver simulator channel", () => {
           timestamp: T,
         },
       });
-      mockBroadcast.mockClear();
+      mockPublish.mockClear();
       await getCloudSimulatorStatus("deus-ws-1");
-      expect(mockBroadcast).not.toHaveBeenCalled();
-      // The device is gone from the platform: every client drops it.
+      expect(mockPublish).not.toHaveBeenCalled();
+      // The device is gone from the platform: every client of the workspace drops it.
       row();
       mockGetSession.mockResolvedValueOnce({ simulator: null });
       await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toBeNull();
-      expect(JSON.parse(mockBroadcast.mock.calls[0][0] as string)).toMatchObject({
-        event: "cloud:simulator",
-        data: { workspaceId: "deus-ws-1", kind: "gone" },
+      expect(mockPublish.mock.calls[0][0]).toBe(cloudSimulatorEvents);
+      expect(published(mockPublish, cloudSimulatorEvents)[0]).toMatchObject({
+        scope: { workspaceId: "deus-ws-1" },
+        event: { workspaceId: "deus-ws-1", kind: "gone" },
       });
     } finally {
       socketOpen = true;
@@ -1808,9 +2360,9 @@ describe("cloud driver simulator channel", () => {
     await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toBeNull();
   });
 
-  it("broadcasts screenshots and action results without touching the row (live-only by design)", () => {
+  it("publishes screenshots and action results to the workspace's clients without touching the row (live-only by design)", () => {
     mockRun.mockClear();
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     capturedOnFrame!({
       type: "simulator.screenshot",
       sessionId: "agnt-session-1",
@@ -1831,25 +2383,37 @@ describe("cloud driver simulator channel", () => {
     });
 
     expect(mockRun).not.toHaveBeenCalled();
-    const events = mockBroadcast.mock.calls.map((c) => JSON.parse(c[0] as string));
-    expect(events.map((e) => e.data.kind)).toEqual(["screenshot", "action_result"]);
-    expect(events[0].data.data).toEqual({
-      sessionId: "agnt-session-1",
-      platform: "ios",
-      imageBase64: "iVBORw0KGgo=",
-      format: "png",
-      timestamp: T,
+    // Nothing but the two device events went out, both under the workspace's scope.
+    expect(mockPublish).toHaveBeenCalledTimes(2);
+    const events = deviceEvents();
+    expect(events.map((e) => e.kind)).toEqual(["screenshot", "action_result"]);
+    expect(events[0]).toEqual({
+      workspaceId: "deus-ws-1",
+      sessionId: "deus-session-1",
+      kind: "screenshot",
+      data: {
+        sessionId: "agnt-session-1",
+        platform: "ios",
+        imageBase64: "iVBORw0KGgo=",
+        format: "png",
+        timestamp: T,
+      },
     });
-    expect(events[1].data.data).toMatchObject({ verb: "press", success: true });
+    expect(events[1]).toMatchObject({
+      workspaceId: "deus-ws-1",
+      data: { verb: "press", success: true },
+    });
+    // Live-only: the stream keeps nothing for a client that was away.
+    expect(cloudSimulatorEvents.resumable).toBe(false);
   });
 
   it("drops a malformed simulator frame at the seam, with a warning", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       mockRun.mockClear();
-      mockBroadcast.mockClear();
+      mockPublish.mockClear();
       capturedOnFrame!({ type: "simulator.status", sessionId: "agnt-session-1", status: 7 });
-      expect(mockBroadcast).not.toHaveBeenCalled();
+      expect(mockPublish).not.toHaveBeenCalled();
       expect(mockRun).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("simulator"));
     } finally {
@@ -2034,7 +2598,7 @@ describe("cloud simulator cache — round six (every platform, ordered REST, reg
     expect(connectCount).toBe(0);
     // No socket (this backend restarted): the REST answer is what it is, but
     // the next transition must have a channel to arrive on — nothing else
-    // reopens it on mobile, where the Simulator tab may be the only reader.
+    // reopens it on mobile, where the Device tab may be the only reader.
     shutdownCloudDriver();
     initCloudDriver(handler);
     connectCount = 0;
@@ -2073,13 +2637,13 @@ describe("cloud simulator cache — round six (every platform, ordered REST, reg
         { session_id: "agnt-session-1", status: "stopped", platform: "android", timestamp: T2 },
       ],
     });
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toMatchObject({
       status: "stopped",
       platform: "android",
     });
-    // The primary changed (ready ios → stopped android): every client hears it.
-    expect(mockBroadcast).toHaveBeenCalledWith(expect.stringContaining('"kind":"status"'));
+    // The primary changed (ready ios → stopped android): the workspace's clients hear it.
+    expect(deviceEvents()).toContainEqual(deviceStatus());
     // The REST read also reconnects; subsequent frames come from that channel.
     await ensureCloudSession("deus-session-1");
     // The single-status shape of an older platform prunes nothing.
@@ -2107,8 +2671,8 @@ describe("cloud simulator cache — round six (every platform, ordered REST, reg
     socketOpen = true;
   });
 
-  it("broadcasts a platformless error to the clients without caching it — it names a command, not a device", async () => {
-    mockBroadcast.mockClear();
+  it("publishes a platformless error to the workspace's clients without caching it — it names a command, not a device", async () => {
+    mockPublish.mockClear();
     capturedOnFrame!({
       type: "simulator.status",
       sessionId: "agnt-session-1",
@@ -2116,11 +2680,11 @@ describe("cloud simulator cache — round six (every platform, ordered REST, reg
       error: "SIDECAR_NOT_CONNECTED: sandbox is not connected — retry when running",
       timestamp: T1,
     });
-    const sent = JSON.parse(mockBroadcast.mock.calls.at(-1)![0] as string);
-    expect(sent.data.data).toMatchObject({
-      status: "error",
-      error: expect.stringMatching(/SIDECAR/),
-    });
+    // The last thing published, on the device stream.
+    expect(mockPublish.mock.calls.at(-1)![0]).toBe(cloudSimulatorEvents);
+    expect(deviceEvents().at(-1)).toEqual(
+      deviceStatus({ status: "error", error: expect.stringMatching(/SIDECAR/) })
+    );
     // Nothing to read back: the cache holds devices, and this was none.
     await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toBeNull();
   });
@@ -2164,7 +2728,7 @@ describe("cloud simulator cache — round six (every platform, ordered REST, reg
       platform: "android",
       timestamp: T1,
     });
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     // The socket reconnects; the ios device was removed meanwhile.
     capturedOnFrame!(
       simulatorSnapshot({
@@ -2183,10 +2747,12 @@ describe("cloud simulator cache — round six (every platform, ordered REST, reg
       status: "stopped",
       platform: "android",
     });
-    expect(mockBroadcast).toHaveBeenCalledWith(expect.stringContaining('"kind":"status"'));
+    expect(deviceEvents()).toContainEqual(deviceStatus());
     // An empty list: everything this session spoke for is gone.
     capturedOnFrame!(simulatorSnapshot({ latestSimulatorStatuses: [] }));
-    expect(mockBroadcast).toHaveBeenCalledWith(expect.stringContaining('"kind":"gone"'));
+    expect(deviceEvents()).toContainEqual(
+      expect.objectContaining({ workspaceId: "deus-ws-1", kind: "gone" })
+    );
     await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toBeNull();
   });
 
@@ -2208,14 +2774,14 @@ describe("cloud simulator cache — round six (every platform, ordered REST, reg
         timestamp: T1,
       };
       capturedOnFrame!(simulatorSnapshot({ latestSimulatorStatuses: [ios, android] }));
-      mockBroadcast.mockClear();
+      mockPublish.mockClear();
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       try {
         capturedOnFrame!({
           ...simulatorSnapshot({}),
           latestSimulatorStatuses: [{ ...ios, status: "stopped" }, malformed],
         });
-        expect(mockBroadcast).not.toHaveBeenCalled();
+        expect(mockPublish).not.toHaveBeenCalled();
         await expect(getCloudSimulatorStatus("deus-ws-1")).resolves.toMatchObject({
           status: "ready",
           platform: "ios",
@@ -2244,15 +2810,15 @@ describe("cloud simulator cache — round six (every platform, ordered REST, reg
       error: "EAS GraphQL error: device quota exhausted",
     };
     capturedOnFrame!({ ...error, timestamp: T1 });
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     // A replay of the same frame (the snapshot mirror): silent.
     capturedOnFrame!({ ...error, timestamp: T1 });
-    expect(mockBroadcast).not.toHaveBeenCalled();
+    expect(mockPublish).not.toHaveBeenCalled();
     // The retry failed the same way, later: the clients must hear it (the
     // renderer clears "Booting the device" on any status event).
     capturedOnFrame!({ ...error, timestamp: T2 });
-    expect(mockBroadcast).toHaveBeenCalledTimes(1);
-    expect(mockBroadcast).toHaveBeenCalledWith(expect.stringContaining('"kind":"status"'));
+    expect(mockPublish).toHaveBeenCalledTimes(1);
+    expect(deviceEvents()).toEqual([deviceStatus({ status: "error", timestamp: T2 })]);
   });
 
   it("drops a frame from a replaced channel that arrives while nothing is registered for the session", async () => {
@@ -2264,7 +2830,7 @@ describe("cloud simulator cache — round six (every platform, ordered REST, reg
     await Promise.resolve();
     await Promise.resolve();
     // Past `sessions.delete`, parked on the token mint: the registry is empty.
-    mockBroadcast.mockClear();
+    mockPublish.mockClear();
     oldOnFrame({
       type: "simulator.status",
       sessionId: "agnt-session-1",
@@ -2273,7 +2839,7 @@ describe("cloud simulator cache — round six (every platform, ordered REST, reg
       streamUrl: "https://stream.expo.dev/stale",
       timestamp: T1,
     });
-    expect(mockBroadcast).not.toHaveBeenCalled();
+    expect(mockPublish).not.toHaveBeenCalled();
     socketOpen = true;
     release({ token: "session-jwt" });
     await next;

@@ -1,112 +1,97 @@
-/**
- * File System Watcher Service — Backend
- *
- * Manages chokidar watchers for workspace directories.
- * File change events are broadcast to all WS clients as q:event frames.
- */
+import { watch } from "node:fs";
+import { fileChanges } from "@shared/api/files";
+import { ValidationError } from "../lib/errors";
+import { invalidateCache } from "./files.service";
+import { publish, refuseSubscribers } from "./streams";
 
-import chokidar, { type FSWatcher } from "chokidar";
-import path from "node:path";
-import { broadcast } from "./ws.service";
+const watchers = new Map<string, ReturnType<typeof startWatch>>();
+const watchedDotFolders = new Set([
+  ".github",
+  ".vscode",
+  ".devcontainer",
+  ".husky",
+  ".config",
+  ".storybook",
+]);
+const ignoredFolders = new Set(["node_modules", "target", "dist", "build"]);
 
-// Active watchers keyed by workspace path
-const watchers = new Map<string, FSWatcher>();
-const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const DEBOUNCE_MS = 500;
-
-function pushEvent(event: string, data: unknown): void {
-  broadcast(JSON.stringify({ type: "q:event", event, data }));
+function ignored(filename: string | null): boolean {
+  if (!filename || filename === ".deus/environment.json") return false;
+  // Ignore descendants only. The leaf can be a regular file or an editor's hidden temporary file.
+  const folders = filename.split("/");
+  folders.pop();
+  return folders.some((folder) =>
+    folder.startsWith(".") ? !watchedDotFolders.has(folder) : ignoredFolders.has(folder)
+  );
 }
 
-export async function watchWorkspace(workspacePath: string): Promise<void> {
-  if (watchers.has(workspacePath)) return; // Already watching
-
-  // cwd makes emitted paths relative; ignore callbacks still receive absolute paths.
-  const watcher = chokidar.watch(".", {
-    cwd: workspacePath,
-    ignored: [
-      (entry: string) => {
-        const relative = (path.isAbsolute(entry) ? path.relative(workspacePath, entry) : entry)
-          .replaceAll("\\", "/")
-          .replace(/^\.\//, "");
-        if (relative === ".deus" || relative === ".deus/environment.json") return false;
-        return (
-          /(^|\/)\.[^/]/.test(relative) ||
-          /(^|\/)(node_modules|target|dist|build)(\/|$)/.test(relative)
-        );
-      },
-    ],
-    persistent: true,
-    ignoreInitial: true,
-    usePolling: false,
-    awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 100 },
-  });
-
-  let pendingCount = 0;
-  let pendingType: string | null = null;
-
-  const flushChanges = (): void => {
-    if (pendingCount > 0) {
-      pushEvent("fs:changed", {
-        workspace_path: workspacePath,
-        change_type: pendingType ?? "mixed",
-        affected_count: pendingCount,
-      });
-    }
-    pendingCount = 0;
-    pendingType = null;
-  };
-
-  const onFileChange = (changeType: string): void => {
-    pendingCount++;
-    pendingType =
-      pendingType === null ? changeType : pendingType === changeType ? changeType : "mixed";
-
-    const existing = debounceTimers.get(workspacePath);
-    if (existing) clearTimeout(existing);
-    debounceTimers.set(
-      workspacePath,
-      setTimeout(() => {
-        flushChanges();
-        debounceTimers.delete(workspacePath);
-      }, DEBOUNCE_MS)
-    );
-  };
-
-  watcher
-    .on("add", () => onFileChange("add"))
-    .on("change", () => onFileChange("change"))
-    .on("unlink", () => onFileChange("unlink"))
-    .on("addDir", () => onFileChange("add"))
-    .on("unlinkDir", () => onFileChange("unlink"))
-    .on("error", (error) => {
-      console.error(`[fs-watcher] Error watching ${workspacePath}:`, error);
-      watchers.delete(workspacePath);
-      watcher.close().catch(() => {});
-    });
-
-  watchers.set(workspacePath, watcher);
+export function canWatchWorkspace(): boolean {
+  // On Linux, Node 22 misses a delete after an atomic replace.
+  return (
+    process.platform === "darwin" || (process.platform === "linux" && Boolean(process.versions.bun))
+  );
 }
 
-export async function unwatchWorkspace(workspacePath: string): Promise<void> {
-  const watcher = watchers.get(workspacePath);
-  if (watcher) {
-    await watcher.close();
-    watchers.delete(workspacePath);
-  }
-  const timer = debounceTimers.get(workspacePath);
-  if (timer) {
+function startWatch(workspaceId: string, workspacePath: string) {
+  if (!canWatchWorkspace())
+    throw new ValidationError("File watching is unavailable on this platform.");
+
+  const scope = { workspaceId };
+  let active = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let deadline: number | undefined;
+  const flush = () => {
+    deadline = undefined;
+    invalidateCache(workspacePath);
+    publish(fileChanges, scope, null);
+  };
+  const watcher = watch(workspacePath, { recursive: true }, (_kind, filename) => {
+    if (!active || ignored(filename)) return;
+    // A busy log or database must not postpone every other edit in the checkout.
+    const now = performance.now();
+    deadline ??= now + 2000;
     clearTimeout(timer);
-    debounceTimers.delete(workspacePath);
-  }
+    if (now >= deadline) flush();
+    else timer = setTimeout(flush, Math.min(500, deadline - now));
+  });
+  // Someone may have edited the checkout while no client was following it.
+  invalidateCache(workspacePath);
+  const entry = {
+    followers: 0,
+    idle: undefined as ReturnType<typeof setTimeout> | undefined,
+    close() {
+      active = false;
+      watchers.delete(workspaceId);
+      clearTimeout(entry.idle);
+      clearTimeout(timer);
+      watcher.close();
+    },
+  };
+  watcher.on("error", (error) => {
+    if (!active) return;
+    entry.close();
+    console.warn(`[fs-watcher] Stopped watching ${workspacePath}:`, error);
+    refuseSubscribers(fileChanges, scope, "The workspace file watcher stopped.");
+  });
+  return entry;
 }
 
-/** Clean up all watchers. Called on shutdown. */
-export function destroyAllWatchers(): void {
-  for (const [_path, watcher] of watchers) {
-    watcher.close().catch(() => {});
+/** Keep the native watch across a brief disconnect or switch away and back. */
+export function watchWorkspace(workspaceId: string, workspacePath: string): () => void {
+  let watcher = watchers.get(workspaceId);
+  if (!watcher) {
+    watcher = startWatch(workspaceId, workspacePath);
+    watchers.set(workspaceId, watcher);
   }
-  watchers.clear();
-  for (const timer of debounceTimers.values()) clearTimeout(timer);
-  debounceTimers.clear();
+  const held = watcher;
+  clearTimeout(held.idle);
+  held.followers++;
+  return () => {
+    if (--held.followers || watchers.get(workspaceId) !== held) return;
+    held.idle = setTimeout(held.close, 3000);
+  };
+}
+
+export function destroyAllWatchers(): void {
+  for (const watcher of watchers.values()) watcher.close();
 }

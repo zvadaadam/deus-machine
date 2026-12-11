@@ -3,19 +3,19 @@
  *
  * Watches the current input value and cursor position to detect when the user
  * types `@` to start a file mention. Extracts the search query (text after @)
- * and calls the backend HTTP endpoint for fuzzy file search results.
+ * and asks the backend for fuzzy file search results.
  *
  * Returns state and handlers that the MessageInput and FileMentionPopover consume.
  */
 
-import { useState, useCallback, useRef, useEffect } from "react";
-import { sendRequest } from "@/platform/ws";
+import { useState, useCallback, useRef, useEffect, useMemo } from "react";
+import { api } from "@shared/api";
+import type { ArtifactTemplateSummary } from "@shared/artifacts";
+import type { Bot } from "@shared/bots";
+import type { FileMatch } from "@shared/types/files";
+import { call } from "@/platform/ws";
 
-export interface FuzzyFileResult {
-  path: string;
-  name: string;
-  score: number;
-}
+export type FuzzyFileResult = FileMatch;
 
 interface UseFileMentionOptions {
   /** Current textarea value */
@@ -30,6 +30,10 @@ interface UseFileMentionOptions {
    * removed from the textarea, and the file is surfaced as a pill above it.
    */
   onAddMention?: (result: FuzzyFileResult) => void;
+  /** Bots listed before the files (Experimental: Bots). */
+  bots?: readonly Bot[];
+  /** Enabled artifact templates listed in the `@` sheet. */
+  artifactTemplates?: readonly ArtifactTemplateSummary[];
 }
 
 interface UseFileMentionReturn {
@@ -37,21 +41,34 @@ interface UseFileMentionReturn {
   isOpen: boolean;
   /** The search query extracted from text after @ */
   query: string;
-  /** Fuzzy search results from backend HTTP endpoint */
-  results: FuzzyFileResult[];
   /** Whether a search is in progress */
   loading: boolean;
-  /** Call when user selects a file from the popover */
-  selectFile: (filePath: string) => void;
+  /** What the sheet lists: the bots matching the query first, then the files. */
+  options: readonly MentionOption[];
+  /** The highlighted option (keyboard navigation). */
+  selected: MentionOption | undefined;
+  select: (option: MentionOption) => void;
   /** Call to dismiss the popover */
   dismiss: () => void;
   /** Attach to textarea's onKeyDown for arrow/enter/escape handling */
   handleKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => boolean;
   /** Attach to textarea's onSelect/onClick to track cursor position */
   handleCursorChange: (e: React.SyntheticEvent<HTMLTextAreaElement>) => void;
-  /** Index of currently highlighted result (for keyboard navigation) */
-  selectedIndex: number;
 }
+
+/** One row of the `@` sheet. */
+export type MentionOption =
+  | { kind: "bot"; bot: Bot }
+  | { kind: "template"; template: ArtifactTemplateSummary }
+  | { kind: "file"; file: FuzzyFileResult };
+
+/** An option's stable value, for its element id. */
+export const mentionValue = (option: MentionOption) =>
+  option.kind === "bot"
+    ? `bot:${option.bot.slug}`
+    : option.kind === "template"
+      ? `tpl:${option.template.id}`
+      : option.file.path;
 
 /**
  * Find the @ trigger position relative to the cursor.
@@ -62,7 +79,7 @@ interface UseFileMentionReturn {
  * - The `@` is either at position 0 or preceded by whitespace
  * - No whitespace between `@` and cursor (the query is a single "word")
  */
-function findMentionTrigger(value: string, cursorPos: number): number {
+export function findMentionTrigger(value: string, cursorPos: number): number {
   // Search backwards from cursor for @
   const beforeCursor = value.slice(0, cursorPos);
 
@@ -85,6 +102,8 @@ export function useFileMention({
   workspaceId,
   onChange,
   onAddMention,
+  bots: allBots,
+  artifactTemplates: allTemplates,
 }: UseFileMentionOptions): UseFileMentionReturn {
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -149,14 +168,11 @@ export function useFileMention({
 
     searchTimerRef.current = setTimeout(async () => {
       try {
-        const searchResults = await sendRequest<FuzzyFileResult[]>("fileSearch", {
-          workspaceId,
-          query: query || "",
-          limit: 15,
-        });
+        const searchResults = await call(api.fileSearch, { workspaceId, query, limit: 15 });
         // Only apply results if this is still the latest search
         if (searchIdRef.current !== currentSearchId) return;
         setResults(searchResults);
+        setSelectedIndex(0);
       } catch (err) {
         if (searchIdRef.current !== currentSearchId) return;
         console.error("[useFileMention] Search failed:", err);
@@ -221,6 +237,56 @@ export function useFileMention({
     [value, cursorPos, onChange, onAddMention, results]
   );
 
+  const bots = useMemo(() => {
+    const key = query.toLowerCase();
+    return isOpen && allBots
+      ? allBots.filter((bot) => bot.name.toLowerCase().includes(key) || bot.slug.includes(key))
+      : [];
+  }, [allBots, isOpen, query]);
+
+  const templates = useMemo(() => {
+    const key = query.toLowerCase();
+    return isOpen && allTemplates
+      ? allTemplates.filter(
+          (tpl) => tpl.id.toLowerCase().includes(key) || tpl.description.toLowerCase().includes(key)
+        )
+      : [];
+  }, [allTemplates, isOpen, query]);
+
+  // A bot or artifact template inserts `@Name ` inline.
+  const selectInlineTag = useCallback(
+    (name: string) => {
+      const atIndex = triggerIndexRef.current;
+      if (atIndex === -1) return;
+      const mention = `@${name} `;
+      const before = value.slice(0, atIndex);
+      setCursorPos(before.length + mention.length);
+      onChange(before + mention + value.slice(cursorPos));
+      setIsOpen(false);
+      setQuery("");
+      triggerIndexRef.current = -1;
+    },
+    [value, cursorPos, onChange]
+  );
+
+  const options = useMemo<MentionOption[]>(
+    () => [
+      ...bots.map((bot) => ({ kind: "bot" as const, bot })),
+      ...templates.map((template) => ({ kind: "template" as const, template })),
+      ...results.map((file) => ({ kind: "file" as const, file })),
+    ],
+    [bots, templates, results]
+  );
+  const select = useCallback(
+    (option: MentionOption) =>
+      option.kind === "bot"
+        ? selectInlineTag(option.bot.name)
+        : option.kind === "template"
+          ? selectInlineTag(option.template.id)
+          : selectFile(option.file.path),
+    [selectInlineTag, selectFile]
+  );
+
   // Dismiss the popover
   const dismiss = useCallback(() => {
     setIsOpen(false);
@@ -232,11 +298,17 @@ export function useFileMention({
   // Returns true if the event was handled (caller should preventDefault)
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
-      if (!isOpen || results.length === 0) return false;
+      if (!isOpen) return false;
+      if (e.key === "Escape") {
+        dismiss();
+        return true;
+      }
+      const total = options.length;
+      if (total === 0) return false;
 
       switch (e.key) {
         case "ArrowDown":
-          setSelectedIndex((prev) => Math.min(prev + 1, results.length - 1));
+          setSelectedIndex((prev) => Math.min(prev + 1, total - 1));
           return true;
         case "ArrowUp":
           setSelectedIndex((prev) => Math.max(prev - 1, 0));
@@ -245,31 +317,26 @@ export function useFileMention({
         case "Enter": {
           // Don't consume Cmd+Enter (that's "send message")
           if (e.metaKey || e.ctrlKey) return false;
-          const selected = results[selectedIndex];
-          if (selected) {
-            selectFile(selected.path);
-          }
+          const option = options[selectedIndex];
+          if (option) select(option);
           return true;
         }
-        case "Escape":
-          dismiss();
-          return true;
         default:
           return false;
       }
     },
-    [isOpen, results, selectedIndex, selectFile, dismiss]
+    [isOpen, options, selectedIndex, select, dismiss]
   );
 
   return {
     isOpen,
     query,
-    results,
     loading,
-    selectFile,
+    options,
+    selected: options[selectedIndex],
+    select,
     dismiss,
     handleKeyDown,
     handleCursorChange,
-    selectedIndex,
   };
 }

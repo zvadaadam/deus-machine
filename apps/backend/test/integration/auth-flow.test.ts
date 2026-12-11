@@ -18,13 +18,12 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vites
 
 // ---- Hoisted setup: create DB in vi.hoisted scope so vi.mock can reference it ----
 
-const { testDb, TEST_DB_PATH, TEST_DIR } = vi.hoisted(() => {
-  // Import better-sqlite3 synchronously in the hoisted block.
-  // vi.hoisted runs before any vi.mock factory but after module imports are resolved.
-  const Database = require("better-sqlite3");
-  const os = require("os");
-  const path = require("path");
-  const fs = require("fs");
+const { testDb, TEST_DB_PATH, TEST_DIR } = await vi.hoisted(async () => {
+  // Import better-sqlite3 in the hoisted block before vi.mock factories run.
+  const { default: Database } = await import("better-sqlite3");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const fs = await import("node:fs");
 
   // Use a real temp directory so PREFS_PATH (derived from DB_PATH) resolves correctly.
   // Settings are now stored in preferences.json, not the settings DB table.
@@ -55,17 +54,16 @@ vi.mock("../../src/server", () => ({
 
 // Now import everything (after mocks are hoisted)
 import fs from "fs";
-import type Database from "better-sqlite3";
 import { SCHEMA_SQL } from "@shared/schema";
 import { createApp } from "../../src/app";
-import { _clearAll as clearAuthState } from "../../src/services/remote-auth.service";
-import { invalidateRemoteGateCache } from "../../src/middleware/remote-gate";
+import { _clearAll as clearAuthState, revokeDevice } from "../../src/services/remote-auth.service";
 import { closeAll as closeAllWs } from "../../src/services/ws.service";
-import { saveSetting, PREFS_PATH } from "../../src/services/settings.service";
+import { saveSetting } from "../../src/services/settings.service";
 
 // Headers that simulate a remote client (non-localhost IP)
 const REMOTE_HEADERS = { "x-forwarded-for": "203.0.113.50" };
-const LOCAL_HEADERS = { "x-forwarded-for": "127.0.0.1" };
+// A request from this computer is addressed to it (the loopback origin gate).
+const LOCAL_HEADERS = { "x-forwarded-for": "127.0.0.1", host: "127.0.0.1:3000" };
 
 let app: ReturnType<typeof createApp>["app"];
 
@@ -76,14 +74,10 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  // Clean slate for each test: clear in-memory auth state + DB rows + preferences + caches
+  // Clean slate for each test: clear in-memory auth state + DB rows + preferences
   clearAuthState();
-  invalidateRemoteGateCache();
   testDb.exec("DELETE FROM paired_devices");
-  // Settings live in preferences.json now (settings table was removed)
-  try {
-    fs.unlinkSync(PREFS_PATH);
-  } catch {}
+  saveSetting("remote_access_enabled", false);
 });
 
 afterAll(() => {
@@ -92,7 +86,9 @@ afterAll(() => {
   // Clean up temp directory
   try {
     fs.rmSync(TEST_DIR, { recursive: true });
-  } catch {}
+  } catch {
+    // Best-effort temp cleanup
+  }
 });
 
 // ---- Helpers ----
@@ -100,13 +96,11 @@ afterAll(() => {
 /** Enable remote access in settings (writes preferences.json). */
 function enableRemoteAccess() {
   saveSetting("remote_access_enabled", true);
-  invalidateRemoteGateCache();
 }
 
 /** Disable remote access in settings. */
 function disableRemoteAccess() {
   saveSetting("remote_access_enabled", false);
-  invalidateRemoteGateCache();
 }
 
 /** Generate a pairing code from localhost. Returns the code string. */
@@ -199,8 +193,8 @@ describe("Full pairing flow: generate code -> pair -> use token", () => {
     const code = await generateCode();
     const { token } = await pairDevice(code);
 
-    // Use /api/settings (not in PUBLIC_PATHS) to prove token auth works end-to-end
-    const res = await app.request("/api/settings", {
+    // Use /api/relay/status (not in PUBLIC_PATHS) to prove token auth works end-to-end
+    const res = await app.request("/api/relay/status", {
       headers: {
         ...REMOTE_HEADERS,
         authorization: `Bearer ${token}`,
@@ -209,14 +203,19 @@ describe("Full pairing flow: generate code -> pair -> use token", () => {
     expect(res.status).toBe(200);
   });
 
-  it("allows reuse of a pairing code within its TTL", async () => {
+  it("consumes a pairing code without revoking the device it authorized", async () => {
     const code = await generateCode();
-    await pairDevice(code, "Phone"); // First use succeeds
-
-    // Second use also succeeds (codes are reusable for multi-device sharing)
-    const { token, device } = await pairDevice(code, "Tablet");
-    expect(token).toHaveLength(64);
-    expect(device.name).toBe("Tablet");
+    const { token } = await pairDevice(code, "Phone");
+    const replay = await app.request("/api/remote-auth/pair", {
+      method: "POST",
+      headers: { ...REMOTE_HEADERS, "Content-Type": "application/json" },
+      body: JSON.stringify({ code, deviceName: "Tablet" }),
+    });
+    expect(replay.status).toBe(401);
+    const authorized = await app.request("/api/relay/status", {
+      headers: { ...REMOTE_HEADERS, authorization: `Bearer ${token}` },
+    });
+    expect(authorized.status).toBe(200);
   });
 
   it("rejects an invalid token on protected endpoints", async () => {
@@ -271,26 +270,13 @@ describe("Device management: list, revoke, verify revocation", () => {
     // May be 200 or 500 depending on DB state, but NOT 401
     expect(before.status).not.toBe(401);
 
-    // Revoke the device
-    const revokeRes = await app.request(`/api/remote-auth/devices/${device.id}`, {
-      method: "DELETE",
-      headers: LOCAL_HEADERS,
-    });
-    expect(revokeRes.status).toBe(200);
+    expect(revokeDevice(device.id)).toBe(true);
 
     // Token should no longer work
     const after = await app.request("/api/workspaces", {
       headers: { ...REMOTE_HEADERS, authorization: `Bearer ${token}` },
     });
     expect(after.status).toBe(401);
-  });
-
-  it("returns 404 when revoking a nonexistent device", async () => {
-    const res = await app.request("/api/remote-auth/devices/does-not-exist", {
-      method: "DELETE",
-      headers: LOCAL_HEADERS,
-    });
-    expect(res.status).toBe(404);
   });
 
   it("rejects device management from remote IPs", async () => {
@@ -415,10 +401,10 @@ describe("Multiple devices: independent tokens", () => {
     const { token: token2 } = await pairDevice(code2, "Tablet");
 
     // Both tokens should pass auth (use non-public path to exercise auth middleware)
-    const res1 = await app.request("/api/settings", {
+    const res1 = await app.request("/api/relay/status", {
       headers: { ...REMOTE_HEADERS, authorization: `Bearer ${token1}` },
     });
-    const res2 = await app.request("/api/settings", {
+    const res2 = await app.request("/api/relay/status", {
       headers: { ...REMOTE_HEADERS, authorization: `Bearer ${token2}` },
     });
     expect(res1.status).toBe(200);
@@ -438,10 +424,7 @@ describe("Multiple devices: independent tokens", () => {
     const { token: token2 } = await pairDevice(code2, "Tablet");
 
     // Revoke Phone
-    await app.request(`/api/remote-auth/devices/${device1.id}`, {
-      method: "DELETE",
-      headers: LOCAL_HEADERS,
-    });
+    revokeDevice(device1.id);
 
     // Phone token dead (use non-public path to exercise auth middleware)
     const res1 = await app.request("/api/workspaces", {

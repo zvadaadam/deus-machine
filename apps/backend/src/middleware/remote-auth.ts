@@ -5,10 +5,9 @@
 
 import { createMiddleware } from "hono/factory";
 import {
-  validateDeviceToken,
+  validateDirectDeviceToken,
   updateLastSeen,
   checkRateLimit,
-  type PairedDevice,
 } from "../services/remote-auth.service";
 import { isLocalhost, getClientIp } from "../lib/network";
 
@@ -16,22 +15,13 @@ const PUBLIC_PATHS = new Set(["/api/health", "/api/remote-auth/pair"]);
 
 /**
  * Auth middleware for remote access.
- * 1. Relay-bridged (via Hono env bindings) → skip auth
- * 2. Localhost → skip auth entirely
- * 3. Public paths → skip auth
- * 4. Rate-limited IP → 429
- * 5. Valid Bearer token → attach device to context, update last_seen
- * 6. Missing/invalid token → 401
+ * 1. Localhost → skip auth entirely
+ * 2. Public paths → skip auth
+ * 3. Rate-limited IP → 429
+ * 4. Valid Bearer token → attach device to context, update last_seen
+ * 5. Missing/invalid token → 401
  */
 export const authMiddleware = createMiddleware(async (c, next) => {
-  // In-process requests from the HTTP-over-WS bridge pass relayBridged via
-  // Hono env bindings. This is structurally impossible to spoof — external
-  // HTTP requests never pass env bindings to app.fetch().
-  if (c.env?.relayBridged) {
-    await next();
-    return;
-  }
-
   const clientIp = getClientIp(c);
 
   // Localhost exempt — desktop app unchanged
@@ -61,7 +51,8 @@ export const authMiddleware = createMiddleware(async (c, next) => {
   }
 
   const token = authHeader.slice(7);
-  const device = validateDeviceToken(token);
+  // A relay grant only works through the relay, under its account.
+  const device = validateDirectDeviceToken(token);
   if (!device) {
     return c.json({ error: "Invalid or revoked token" }, 401);
   }

@@ -8,7 +8,7 @@
 // wait-for-ready here — the sandbox may still be provisioning when the user
 // sends the first prompt; agnt queues it and runs it when the sidecar is up.
 
-import { v7 as uuidv7 } from "uuid";
+import { uuidv7 } from "@shared/lib/uuid";
 import {
   createWorkspace as agntCreateWorkspace,
   createSession as agntCreateSession,
@@ -25,12 +25,37 @@ import type { RepositoryAuth } from "@deus-hq/api";
 import { githubRepoSlug, httpsOrigin } from "@shared/git-origin";
 import type { CloudRepoAccess, CloudRepoAccessStatus } from "@shared/types/cloud-access";
 import { getDatabase } from "../lib/database";
-import { ConflictError } from "../lib/errors";
-import { getRepositoryById } from "../db";
+import { ConflictError, NotFoundError, ValidationError } from "../lib/errors";
+import { getRepositoryById, getWorkspaceRaw } from "../db";
 import { invalidate } from "./query-engine";
 import { generateUniqueName } from "./workspace.service";
-import { getCloudConfig, getCloudIdentitySignal, setCloudConnectHook } from "./agent/cloud/config";
+import {
+  CLOUD_STILL_STARTING,
+  applyCloudStatus,
+  watchCloudReports,
+  attachCloudComputer,
+  attachCloudChat,
+  failCloudStart,
+  insertCloudWorkspace,
+  claimCloudRetry,
+  setCloudWakeStage,
+  runWorkspaceAttempt,
+  claimCloudChatRepair,
+  selectedWorkspaceChat,
+  workspaceAttemptDone,
+  changeWorkspaceState,
+} from "./workspace-lifecycle";
+import {
+  cloudAccount,
+  cloudOrg,
+  cloudOrgOf,
+  requireCloudOrg,
+  getCloudIdentitySignal,
+  setCloudConnectHook,
+  type CloudOrg,
+} from "./agent/cloud/config";
 import { getCloudWorkspaceUserId } from "./cloud-settings.service";
+import { isPublicGithubRepo, mintRepoInstallationToken } from "./github-remote";
 import {
   ensureCloudSession,
   announceCloudEnv,
@@ -42,15 +67,18 @@ import {
   enableCloudEnvironmentSimulator,
 } from "./cloud-environment.service";
 
-const WORKSPACE_RESOURCES = ["workspaces", "sessions", "session", "stats"] as const;
-
-/** Provisioning waits on the mint, so it must fail fast rather than park the row. */
-const MINT_TIMEOUT_MS = 10_000;
-
-export interface CreateCloudWorkspaceParams {
+interface CreateCloudWorkspaceParams {
   repositoryId: string;
   /** Branch the sandbox checks out; defaults to the repo's default branch. */
   sourceBranch?: string;
+  /** The organization it runs in; the default organization when omitted. */
+  organizationId?: string | null;
+}
+
+/** The columns a cloud workspace's platform calls are derived from. */
+interface CloudWorkspaceRef {
+  provider_workspace_id?: string | null;
+  organization_id?: string | null;
 }
 
 /**
@@ -62,18 +90,18 @@ export function createCloudWorkspace(params: CreateCloudWorkspaceParams): {
   workspaceId: string;
   slug: string;
 } {
-  const config = getCloudConfig();
-  if (!config) {
-    throw new Error(
+  if (!cloudAccount()) {
+    throw new ValidationError(
       "Cloud workspaces are not configured — set DEUS_CLOUD_AGNT_API_KEY (and DEUS_CLOUD_AGNT_URL for a non-production backend)."
     );
   }
+  const org = requireCloudOrg(params.organizationId);
 
   const db = getDatabase();
   const repo = getRepositoryById(db, params.repositoryId);
-  if (!repo) throw new Error(`Repository not found: ${params.repositoryId}`);
+  if (!repo) throw new NotFoundError(`Repository not found: ${params.repositoryId}`);
   if (!repo.git_origin_url) {
-    throw new Error(
+    throw new ValidationError(
       "Cloud workspaces need a git remote: this repository has no origin URL for the sandbox to clone."
     );
   }
@@ -86,52 +114,77 @@ export function createCloudWorkspace(params: CreateCloudWorkspaceParams): {
   // this branch's history.
   const workBranch = slug;
 
-  db.prepare(
-    `INSERT INTO workspaces (
-       id, repository_id, slug, kind, git_branch, git_target_branch,
-       state, init_stage, updated_at
-     ) VALUES (?, ?, ?, 'cloud', ?, ?, 'initializing', 'creating cloud workspace', datetime('now'))`
-  ).run(workspaceId, params.repositoryId, slug, workBranch, sourceBranch);
-  invalidate([...WORKSPACE_RESOURCES], {});
+  insertCloudWorkspace({
+    id: workspaceId,
+    repository_id: params.repositoryId,
+    slug,
+    git_branch: workBranch,
+    git_target_branch: sourceBranch,
+    organization_id: org.orgId,
+  });
 
-  void provisionInBackground(
-    workspaceId,
-    httpsOrigin(repo.git_origin_url),
-    { source: sourceBranch, work: workBranch },
-    config.baseUrl,
-    config.apiKey
+  const origin = httpsOrigin(repo.git_origin_url);
+  const branch = { source: sourceBranch, work: workBranch };
+  void runWorkspaceAttempt(workspaceId, (token) =>
+    provisionCloudWorkspace(workspaceId, token, origin, branch, org)
   );
 
   return { workspaceId, slug };
 }
 
+/**
+ * Provision a failed cloud workspace again, on the same row. Only while no
+ * computer exists for it: everything that fails before the platform is asked
+ * for one (GitHub access, project settings, the request itself) is safe to
+ * repeat. Once a computer exists, waking it is the way back.
+ */
+export function retryCloudWorkspace(workspaceId: string): Promise<void> {
+  return changeWorkspaceState(workspaceId, async () => {
+    if (!cloudAccount())
+      throw new ValidationError("Sign in to Deus Cloud to try this workspace again.");
+    const db = getDatabase();
+    const workspace = getWorkspaceRaw(db, workspaceId);
+    const repo =
+      workspace?.kind === "cloud" ? getRepositoryById(db, workspace.repository_id) : undefined;
+    if (!workspace?.git_branch || !repo?.git_origin_url)
+      throw new NotFoundError("Workspace not found");
+    if (workspace.state === "error") await workspaceAttemptDone(workspaceId);
+    const org = requireCloudOrg(workspace.organization_id);
+    claimCloudRetry(workspaceId);
+    const origin = httpsOrigin(repo.git_origin_url);
+    const branch = {
+      source: workspace.git_target_branch || repo.git_default_branch || "main",
+      work: workspace.git_branch,
+    };
+    void runWorkspaceAttempt(workspaceId, (token) =>
+      provisionCloudWorkspace(workspaceId, token, origin, branch, org)
+    );
+  });
+}
+
 /** Archive suspends the VM and keeps both its filesystem and remote backups. */
-export async function pauseCloudWorkspace(providerWorkspaceId: string): Promise<void> {
-  const config = getCloudConfig();
-  if (!config) throw new Error("Cloud workspaces are not configured");
-  // Let the lifecycle owner decide: a disconnected VM may report stopped
-  // while its processes are still running.
+export async function pauseCloudWorkspace(
+  workspace: CloudWorkspaceRef & { provider_workspace_id: string }
+): Promise<void> {
+  if (!cloudAccount()) throw new ValidationError("Cloud workspaces are not configured");
+  const { baseUrl, apiKey } = requireCloudOrg(workspace.organization_id);
   try {
-    await agntPauseWorkspace(providerWorkspaceId, {
-      baseUrl: config.baseUrl,
-      apiKey: config.apiKey,
-    });
+    await agntPauseWorkspace(workspace.provider_workspace_id, { baseUrl, apiKey });
   } catch (err) {
-    if (isDeusError(err) && err.code === "WORKSPACE_STARTING") {
-      throw new ConflictError(
-        "The cloud computer is still starting. Try archiving it once it is ready."
-      );
-    }
+    if (isDeusError(err) && err.code === "WORKSPACE_STARTING")
+      throw new ConflictError(CLOUD_STILL_STARTING);
     throw err;
   }
 }
 
 /** Platform-truth status of the sandbox ("paused" | "stopped" | "running" | ...), null if unreachable. */
-async function getCloudWorkspaceStatus(providerWorkspaceId: string): Promise<string | null> {
-  const config = getCloudConfig();
+async function getCloudWorkspaceStatus(
+  workspace: CloudWorkspaceRef & { provider_workspace_id: string }
+): Promise<string | null> {
+  const config = cloudOrgOf(workspace);
   if (!config) return null;
   try {
-    const summary = await agntGetWorkspace(providerWorkspaceId, {
+    const summary = await agntGetWorkspace(workspace.provider_workspace_id, {
       baseUrl: config.baseUrl,
       apiKey: config.apiKey,
     });
@@ -163,12 +216,13 @@ async function getCloudWorkspaceStatus(providerWorkspaceId: string): Promise<str
  * restart vehicle must treat false as "nothing moved" (unconfigured cloud,
  * no origin, identity change mid-lookup) and revert their optimistic state.
  */
-export async function refreshWorkspaceGithubToken(workspace: {
-  repository_id: string | null;
-  provider_workspace_id?: string | null;
-}): Promise<boolean> {
+export async function refreshWorkspaceGithubToken(
+  workspace: CloudWorkspaceRef & { repository_id: string | null }
+): Promise<boolean> {
   if (!workspace.repository_id) return false;
-  const config = getCloudConfig();
+  // The workspace's own organization: its environment, its secrets and the
+  // GitHub App installation token are all that organization's.
+  const config = cloudOrgOf(workspace);
   // Only the AGNT config gates this function: the deus-cloud session bits
   // gate the MINT, and mintRepoInstallationToken already no-ops to null
   // without them — the tokenless re-create (public repos, org-PAT setups,
@@ -178,7 +232,7 @@ export async function refreshWorkspaceGithubToken(workspace: {
   const originUrl = getRepositoryById(getDatabase(), workspace.repository_id)?.git_origin_url;
   if (!originUrl) return false;
   const generationAtStart = getCloudIdentityGeneration();
-  const envInfo = await getCloudEnvironmentInfo(originUrl);
+  const envInfo = await getCloudEnvironmentInfo(originUrl, config.orgId);
   if (envInfo.lookupFailed) {
     // UNKNOWN is not unconfigured: falling through to the inline lane would
     // re-create a NAMED-environment workspace from agnt-base and replace its
@@ -200,8 +254,7 @@ export async function refreshWorkspaceGithubToken(workspace: {
     const repositoryAuth = await refreshEnvironmentGithubTokenOnce(
       originUrl,
       envInfo.environmentId,
-      config.baseUrl,
-      config.apiKey
+      config
     );
     if (workspace.provider_workspace_id) {
       // Re-resolve the (just-refreshed) environment secrets into the DO's
@@ -243,7 +296,7 @@ export async function refreshWorkspaceGithubToken(workspace: {
   // stored token keeps working until its own expiry; the next refresh
   // retries.
   if (!workspace.provider_workspace_id) return false;
-  const mint = await mintRepoInstallationToken(originUrl);
+  const mint = await mintRepoInstallationToken(originUrl, config.orgId);
   if (!mint.token && !mint.definitive) {
     // Unknown outcome — proceed with the tokenless re-create only when the
     // DO map provably holds nothing worth protecting: stamp 0 = the map is
@@ -272,7 +325,7 @@ export async function refreshWorkspaceGithubToken(workspace: {
         ? { type: "secret" }
         : undefined,
   });
-  setInlineMintStamp(workspace, mint.token ? Date.now() : 0);
+  setInlineMintStamp(workspace.provider_workspace_id, mint.token ? Date.now() : 0);
   if (generationAtStart === getCloudIdentityGeneration()) {
     markWorkspaceTokenRefreshed(workspace.provider_workspace_id);
   }
@@ -329,17 +382,24 @@ export async function refreshWorkspaceGithubTokenIfStale(
 ): Promise<void> {
   const row = getDatabase()
     .prepare(
-      "SELECT kind, repository_id, provider_workspace_id, last_inline_mint_at FROM workspaces WHERE id = ?"
+      "SELECT kind, repository_id, provider_workspace_id, organization_id, last_inline_mint_at FROM workspaces WHERE id = ?"
     )
     .get(workspaceId) as
     | {
         kind?: string;
         repository_id?: string | null;
         provider_workspace_id?: string | null;
+        organization_id?: string | null;
         last_inline_mint_at?: number | null;
       }
     | undefined;
   if (!row || row.kind !== "cloud" || !row.provider_workspace_id) return;
+  // Stamp 0 = the map is KNOWN tokenless (created or last refreshed without
+  // a mint: no App access, a public repo). A connect has nothing to keep
+  // fresh there — and refreshing anyway would mint-and-fail once per window
+  // for every such workspace each time the backend reconnects its sessions.
+  // The send and wake paths still retry the mint, in case access was granted.
+  if (row.last_inline_mint_at === 0) return;
   const id = row.provider_workspace_id;
   if (
     isMintFresh(row.last_inline_mint_at ?? null, tokenRefreshMarks.get(id), Date.now(), freshMs)
@@ -354,6 +414,7 @@ export async function refreshWorkspaceGithubTokenIfStale(
   const flight = refreshWorkspaceGithubToken({
     repository_id: row.repository_id ?? null,
     provider_workspace_id: id,
+    organization_id: row.organization_id ?? null,
   }).finally(() => {
     if (tokenRefreshFlights.get(id) === flight) tokenRefreshFlights.delete(id);
   });
@@ -372,14 +433,10 @@ function getInlineMintStamp(workspace: { provider_workspace_id?: string | null }
   return row?.last_inline_mint_at ?? null;
 }
 
-function setInlineMintStamp(
-  workspace: { provider_workspace_id?: string | null },
-  stamp: number | null
-): void {
-  if (!workspace.provider_workspace_id) return;
+function setInlineMintStamp(providerWorkspaceId: string, stamp: number | null): void {
   getDatabase()
     .prepare("UPDATE workspaces SET last_inline_mint_at = ? WHERE provider_workspace_id = ?")
-    .run(stamp, workspace.provider_workspace_id);
+    .run(stamp, providerWorkspaceId);
 }
 
 const githubTokenRefreshes = new Map<string, Promise<RepositoryAuth | null>>();
@@ -390,35 +447,34 @@ export async function wakeCloudWorkspaceWithFeedback(workspace: {
   provider_workspace_id: string;
   current_session_id: string | null;
   repository_id?: string | null;
+  organization_id?: string | null;
 }): Promise<{ ok: boolean; status: string; error?: string }> {
+  const latest = watchCloudReports(workspace.id);
   const db = getDatabase();
-  const sessionId = workspace.current_session_id;
+  const sessionId = await ensureWorkspaceChat(workspace);
+  if (!sessionId) throw new ConflictError(CHAT_OPEN_FAILED);
   const announce = (data: Record<string, unknown>) => {
-    if (sessionId) announceCloudEnv(workspace.id, sessionId, data);
-  };
-  const setStage = (stage: string | null) => {
-    db.prepare("UPDATE workspaces SET init_stage = ? WHERE id = ?").run(stage, workspace.id);
-    invalidate(["workspaces", "stats"], {});
+    announceCloudEnv(workspace.id, sessionId, data);
   };
 
   const isServing = () => {
-    if (!sessionId || !hasLiveCloudSession(sessionId)) return false;
+    if (!hasLiveCloudSession(sessionId)) return false;
     const row = db
       .prepare("SELECT state, init_stage FROM workspaces WHERE id = ?")
       .get(workspace.id) as { state: string; init_stage: string | null } | undefined;
     return row?.state === "ready" && (row.init_stage === null || row.init_stage === "running");
   };
 
-  const status = await getCloudWorkspaceStatus(workspace.provider_workspace_id);
+  const status = await getCloudWorkspaceStatus(workspace);
   // HTTP status can fail while the existing session still serves the computer.
   // A channel alone is insufficient: it also stays open while the VM sleeps.
   const refreshing = status === "running" || (status === null && isServing());
-  if (status === "running") {
+  if (!latest() && status === "running") {
     // An earlier wake may have succeeded despite a lost response. An online
     // resume is a no-op, so no later frame is guaranteed to clear stale sleep.
-    setStage(null);
-  } else if (!refreshing) {
-    setStage("resuming");
+    setCloudWakeStage(workspace.id, null);
+  } else if (!latest() && !refreshing) {
+    setCloudWakeStage(workspace.id, "resuming");
     announce({ status: "resuming" });
   }
   // Legacy workspaces may still carry a desktop-minted token. Refresh it when
@@ -427,53 +483,58 @@ export async function wakeCloudWorkspaceWithFeedback(workspace: {
     await refreshWorkspaceGithubToken({
       repository_id: workspace.repository_id ?? null,
       provider_workspace_id: workspace.provider_workspace_id,
+      organization_id: workspace.organization_id ?? null,
     });
   } catch (err) {
     console.warn(`[WORKSPACE] legacy GitHub refresh unavailable: ${err}`);
   }
   try {
-    await resumeCloudWorkspace(workspace.provider_workspace_id);
+    await resumeCloudWorkspace(workspace);
   } catch (err) {
+    const news = latest();
+    if (news?.outcome) return news.outcome;
     console.warn(`[WORKSPACE] cloud wake failed: ${err}`);
     if (refreshing && isServing()) return { ok: false, status: "running" };
     const failedStatus = status === "paused" || status === "stopped" ? status : "error";
-    setStage(failedStatus);
     const error =
       err instanceof Error ? err.message : "Could not wake the cloud machine. Try again.";
-    announce({ status: failedStatus, reason: error });
+    if (!news) {
+      setCloudWakeStage(workspace.id, failedStatus);
+      announce({ status: failedStatus, reason: error });
+    }
     return { ok: false, status: failedStatus, error };
   }
 
-  if (sessionId) {
-    try {
-      await ensureCloudSession(sessionId);
-    } catch (err) {
-      // The resume may have succeeded; the channel reconnects on the next
-      // send — a transient connect failure must not fail the wake.
-      console.warn(`[WORKSPACE] cloud wake reconnect failed (continuing): ${err}`);
-    }
-  }
-  invalidate(["workspaces", "stats"], {});
+  await connectCloudChat(sessionId);
+  // An already-running VM need not emit another frame for its newly repaired chat.
+  if (sessionId !== workspace.current_session_id && status === "running" && !latest())
+    applyCloudStatus(workspace.id, { status });
+  invalidate(["workspaces"], {});
   return { ok: true, status: status === "running" ? "running" : "resuming" };
 }
 
 /** Release an explicit pause and resume the retained VM. */
-export async function resumeCloudWorkspace(providerWorkspaceId: string): Promise<void> {
-  const config = getCloudConfig();
-  if (!config) throw new Error("Cloud workspaces are not configured");
-  await agntResumeWorkspace(providerWorkspaceId, {
+export async function resumeCloudWorkspace(
+  workspace: CloudWorkspaceRef & { provider_workspace_id: string }
+): Promise<void> {
+  if (!cloudAccount()) throw new ValidationError("Cloud workspaces are not configured");
+  const config = requireCloudOrg(workspace.organization_id);
+  await agntResumeWorkspace(workspace.provider_workspace_id, {
     baseUrl: config.baseUrl,
     apiKey: config.apiKey,
   });
 }
 
-/** Connection and repository access; provider accounts have their own personal API. */
-export async function getCloudSettingsStatus(): Promise<{
+/**
+ * Connection and repository access in one organization (the default when
+ * omitted); provider accounts have their own personal API.
+ */
+export async function getCloudSettingsStatus(organizationId?: string | null): Promise<{
   enabled: boolean;
   baseUrl: string | null;
   hasGithubToken: boolean;
 }> {
-  const config = getCloudConfig();
+  const config = cloudOrg(organizationId);
   if (!config) return { enabled: false, baseUrl: null, hasGithubToken: false };
   let hasGithubToken = false;
   try {
@@ -495,9 +556,12 @@ export async function getCloudSettingsStatus(): Promise<{
 }
 
 /** Store the org github_token secret (unlocks private repos in sandboxes). */
-export async function saveCloudGithubToken(token: string): Promise<void> {
-  const config = getCloudConfig();
-  if (!config) throw new Error("Cloud workspaces are not configured");
+export async function saveCloudGithubToken(
+  token: string,
+  organizationId?: string | null
+): Promise<void> {
+  if (!cloudAccount()) throw new ValidationError("Cloud workspaces are not configured");
+  const config = requireCloudOrg(organizationId);
   await agntCreateSecret("github_token", token, {
     baseUrl: config.baseUrl,
     apiKey: config.apiKey,
@@ -505,113 +569,10 @@ export async function saveCloudGithubToken(token: string): Promise<void> {
   });
 }
 
-/**
- * Mint a per-repo GitHub App installation token via deus-cloud (1-hour,
- * down-scoped to exactly this repository). Best-effort by design: missing
- * mint context, an expired session, an uncovered repo, or an unregistered
- * App all resolve to a null token — the workspace then rides the org PAT
- * secret (or clones anonymously when the repo is public).
- *
- * `definitive` is the DESTRUCTIVE-ACTION gate: true only when deus-cloud
- * positively answered "this identity may not mint for this repo" (403/404)
- * or the origin has no slug at all. A timeout, 5xx, network error or
- * missing mint context is an UNKNOWN — callers that remove or blank
- * existing credentials on a null token must not do so on unknowns, or a
- * ten-second deus-cloud blip strips a working sandbox of its git access.
- */
-async function mintRepoInstallationToken(
-  originUrl: string
-): Promise<{ token: string | null; definitive: boolean }> {
-  const config = getCloudConfig();
-  // A missing desktop session says nothing about the cloud's installation.
-  // Preserve existing provenance and let the runtime renew its own lease.
-  if (!config?.deusCloudUrl || !config.deusCloudSessionToken || !config.orgId)
-    return { token: null, definitive: false };
-  const slug = githubRepoSlug(originUrl);
-  if (!slug) return { token: null, definitive: true };
-  try {
-    const res = await fetch(
-      `${config.deusCloudUrl}/orgs/${config.orgId}/github/installation-token`,
-      {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${config.deusCloudSessionToken}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ repository: slug }),
-        // This await sits on user-visible paths — before workspace creation
-        // at provision time, and on the wake/send refresh — so an
-        // unresponsive deus-cloud would otherwise stall them for undici's
-        // 300s header timeout. Best-effort by design: giving up fast falls
-        // back to the PAT path.
-        signal: AbortSignal.timeout(MINT_TIMEOUT_MS),
-      }
-    );
-    if (!res.ok) {
-      console.warn(`[CloudInit] GitHub App token mint unavailable (${res.status}) for ${slug}`);
-      // 404 is definitive ONLY when deus-cloud itself answered (its
-      // AppError body is JSON: "No GitHub App installation for …"). A bare
-      // routing 404 — GitHub routes not deployed yet, a worker fallthrough —
-      // is a deployment skew, and stripping credentials on it would break a
-      // working sandbox during a deploy mismatch.
-      let definitive = res.status === 403;
-      if (res.status === 404) {
-        // Only deus-cloud's OWN answer is permission truth. Its AppError
-        // serializes as { error: "NOT_FOUND", message: "No GitHub App
-        // installation for <owner>", … } — a proxy/routing 404 (plain text,
-        // {"error":"Not Found"}, null) must stay UNKNOWN, or a deployment
-        // skew strips a working credential.
-        const body = await res.text().catch(() => "");
-        try {
-          const parsed = JSON.parse(body) as { error?: unknown; message?: unknown } | null;
-          definitive =
-            parsed?.error === "NOT_FOUND" &&
-            typeof parsed.message === "string" &&
-            parsed.message.includes("GitHub App installation");
-        } catch {
-          definitive = false;
-        }
-      }
-      return { token: null, definitive };
-    }
-    const body = (await res.json()) as { token?: string };
-    return { token: body.token ?? null, definitive: body.token ? true : false };
-  } catch {
-    return { token: null, definitive: false };
-  }
-}
-
-/**
- * Is this GitHub repo public — i.e. cloneable by a tokenless sandbox?
- *
- * Unauthenticated GitHub API: a public repo answers 200, a private (or
- * missing) one answers 404 — GitHub hides private repos from anonymous
- * callers. We deliberately send NO credential so the answer reflects what the
- * *sandbox* (which has none) can reach, NOT what the user's local git creds
- * can. TRI-STATE: 200 -> public, 404 -> private (invisible to anon), anything
- * else (rate-limit — the anon limit is 60/hr PER IP, a shared quota on the
- * hosted backend — 5xx, network) -> null = "couldn't tell". The null case is
- * what stops a rate-limited probe from being read as "private" and wrongly
- * emitting needs_grant on a public repo.
- */
-async function isPublicGithubRepo(slug: string): Promise<boolean | null> {
-  try {
-    const res = await fetch(`https://api.github.com/repos/${slug}`, {
-      headers: { accept: "application/vnd.github+json", "user-agent": "deus-machine" },
-      signal: AbortSignal.timeout(MINT_TIMEOUT_MS),
-    });
-    if (res.status === 200) return true;
-    if (res.status === 404) return false;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 /** The App grant path is only usable when a deus-cloud session is configured. */
-function isGrantPathConfigured(): boolean {
-  const c = getCloudConfig();
-  return !!(c?.deusCloudUrl && c.deusCloudSessionToken && c.orgId);
+function isGrantPathConfigured(orgId: string | null): boolean {
+  const c = cloudAccount();
+  return !!(c?.deusCloudUrl && c.sessionToken && orgId);
 }
 
 /**
@@ -627,10 +588,12 @@ function isGrantPathConfigured(): boolean {
  */
 async function classifyRepoAccess(
   slug: string,
-  mint: { token: string | null; definitive: boolean }
+  mint: { token: string | null; definitive: boolean },
+  orgId: string | null,
+  fresh = false
 ): Promise<CloudRepoAccessStatus> {
   if (mint.token) return "ok";
-  const isPublic = await isPublicGithubRepo(slug);
+  const isPublic = await isPublicGithubRepo(slug, { fresh });
   if (isPublic) return "ok";
   if (isPublic === null) return "unknown"; // probe couldn't tell → never block
   // isPublic === false: provably not anonymously cloneable. Emit needs_grant
@@ -639,7 +602,7 @@ async function classifyRepoAccess(
   // setup that clones private repos via the org PAT server-side), so prompting
   // to install an App that isn't in use would dead-end AND wrongly block a
   // create that succeeds via the PAT. That stays "unknown".
-  if (mint.definitive && isGrantPathConfigured()) return "needs_grant";
+  if (mint.definitive && isGrantPathConfigured(orgId)) return "needs_grant";
   return "unknown";
 }
 
@@ -651,14 +614,21 @@ async function classifyRepoAccess(
  * No cloud session / no origin / non-GitHub origin all resolve to "unknown":
  * there is nothing to grant, and the composer only ever acts on "needs_grant".
  */
-export async function resolveCloudRepoAccess(repoId: string): Promise<CloudRepoAccess> {
-  if (!getCloudConfig()) return { status: "unknown", slug: null };
+export async function resolveCloudRepoAccess(
+  repoId: string,
+  /** The organization the workspace would run in; the default when omitted. */
+  organizationId?: string | null,
+  /** Ask again rather than reuse a recent answer: the gate is waiting for a grant. */
+  { fresh = false }: { fresh?: boolean } = {}
+): Promise<CloudRepoAccess> {
+  const org = cloudOrg(organizationId);
+  if (!org) return { status: "unknown", slug: null };
   const originUrl = getRepositoryById(getDatabase(), repoId)?.git_origin_url;
   if (!originUrl) return { status: "unknown", slug: null };
   const slug = githubRepoSlug(originUrl);
   if (!slug) return { status: "unknown", slug: null };
-  const mint = await mintRepoInstallationToken(originUrl);
-  return { status: await classifyRepoAccess(slug, mint), slug };
+  const mint = await mintRepoInstallationToken(originUrl, org.orgId, { fresh });
+  return { status: await classifyRepoAccess(slug, mint, org.orgId, fresh), slug };
 }
 
 /**
@@ -679,9 +649,12 @@ export async function resolveCloudRepoAccess(repoId: string): Promise<CloudRepoA
  */
 /** Best-effort: the workspace still provisions without device support, and
  *  Start then says so. Enabling twice is harmless. */
-async function enableEnvironmentSimulator(environmentId: string): Promise<void> {
+async function enableEnvironmentSimulator(
+  environmentId: string,
+  orgId: string | null
+): Promise<void> {
   try {
-    await enableCloudEnvironmentSimulator(environmentId);
+    await enableCloudEnvironmentSimulator(environmentId, orgId);
     console.log(`[CloudInit] enabled hosted devices on environment ${environmentId}`);
   } catch (err) {
     console.warn(
@@ -693,21 +666,22 @@ async function enableEnvironmentSimulator(environmentId: string): Promise<void> 
 function refreshEnvironmentGithubTokenOnce(
   originUrl: string,
   environmentId: string,
-  baseUrl: string,
-  apiKey: string
+  org: CloudOrg
 ): Promise<RepositoryAuth | null> {
   // Normalized key: provisioning passes the https form, wake/send pass the
   // raw stored origin — an ssh-form remote would otherwise key two separate
   // flights for the same environment and re-open the delete-vs-write race
-  // the single-flight exists to close.
-  const key = httpsOrigin(originUrl);
+  // the single-flight exists to close. Keyed by organization too: the same
+  // repository has a different environment, and a different installation
+  // token, in each organization; sharing a flight would hand one
+  // organization's token to the other.
+  const key = JSON.stringify([org.orgId, httpsOrigin(originUrl)]);
   const inFlight = githubTokenRefreshes.get(key);
   if (inFlight) return inFlight;
   const run: Promise<RepositoryAuth | null> = refreshEnvironmentGithubToken(
     originUrl,
     environmentId,
-    baseUrl,
-    apiKey
+    org
   ).finally(() => {
     // Only OUR entry: the identity-change clear may have let a replacement
     // flight occupy this key — an unconditional delete would evict it and
@@ -733,10 +707,10 @@ export function clearGithubTokenRefreshFlights(): void {
 async function refreshEnvironmentGithubToken(
   originUrl: string,
   environmentId: string,
-  baseUrl: string,
-  apiKey: string
+  org: CloudOrg
 ): Promise<RepositoryAuth | null> {
-  const mint = await mintRepoInstallationToken(originUrl);
+  const { baseUrl, apiKey } = org;
+  const mint = await mintRepoInstallationToken(originUrl, org.orgId);
   try {
     if (mint.token) {
       await agntCreateSecret("github_token", mint.token, {
@@ -784,22 +758,85 @@ async function refreshEnvironmentGithubToken(
   }
 }
 
-async function provisionInBackground(
+/** Once the chat exists a socket failure is recoverable on the next send or wake. */
+async function connectCloudChat(sessionId: string) {
+  try {
+    await ensureCloudSession(sessionId);
+  } catch (err) {
+    console.warn(
+      `[CloudInit] session channel connect failed for ${sessionId} (send/wake will retry): ${err}`
+    );
+  }
+}
+
+const CHAT_OPEN_FAILED = "The cloud computer exists, but its chat did not open.";
+
+async function ensureWorkspaceChat(
+  workspace: CloudWorkspaceRef & { id: string; provider_workspace_id: string }
+) {
+  const { id } = workspace;
+  const selected = selectedWorkspaceChat(id);
+  if (selected) return selected;
+  // A wake may arrive while the allocation's original chat request is still in flight.
+  await workspaceAttemptDone(id);
+  const attached = selectedWorkspaceChat(id);
+  if (attached) return attached;
+  let sessionId: string | null = null;
+  await runWorkspaceAttempt(id, async (token) => {
+    if (claimCloudChatRepair(id, token)) {
+      sessionId = await openCloudChat(
+        id,
+        workspace.provider_workspace_id,
+        () => requireCloudOrg(workspace.organization_id),
+        token
+      );
+    }
+  });
+  return sessionId;
+}
+
+/** A room retry on this computer reuses the id of its first platform request. */
+async function openCloudChat(
   workspaceId: string,
+  providerWorkspaceId: string,
+  credentials: () => CloudOrg,
+  token: AbortSignal
+) {
+  try {
+    const org = credentials();
+    const session = await agntCreateSession({
+      baseUrl: org.baseUrl,
+      apiKey: org.apiKey,
+      workspaceId: providerWorkspaceId,
+      sessionId: workspaceId,
+    });
+    return attachCloudChat(workspaceId, session.id, token);
+  } catch (err) {
+    failCloudStart(
+      workspaceId,
+      { message: CHAT_OPEN_FAILED, detail: err instanceof Error ? err.message : String(err) },
+      token
+    );
+    return null;
+  }
+}
+
+async function provisionCloudWorkspace(
+  workspaceId: string,
+  token: AbortSignal,
   originUrl: string,
   branch: { source: string; work: string },
-  baseUrl: string,
-  apiKey: string
+  org: CloudOrg
 ): Promise<void> {
-  const db = getDatabase();
   const identity = getCloudIdentitySignal();
+  const { baseUrl, apiKey } = org;
   try {
-    const userId = await getCloudWorkspaceUserId();
+    const userId = await getCloudWorkspaceUserId(org.orgId);
     identity.throwIfAborted();
     // A specialized environment (agent-authored via agnt_configure_environment,
     // resolved by the derived repo name) wins; absence of one IS the default —
     // the inline recipe below, exactly as before.
-    const envInfo = await getCloudEnvironmentInfo(originUrl);
+    const envInfo = await getCloudEnvironmentInfo(originUrl, org.orgId);
     identity.throwIfAborted();
     if (envInfo.lookupFailed)
       throw new Error(
@@ -819,25 +856,21 @@ async function provisionInBackground(
       // fails on a private repo. So write the mint as an environment-scoped
       // secret just before create; agnt resolves it by environment id.
       repositoryAuth =
-        (await refreshEnvironmentGithubTokenOnce(
-          originUrl,
-          envInfo.environmentId,
-          baseUrl,
-          apiKey
-        )) ?? undefined;
+        (await refreshEnvironmentGithubTokenOnce(originUrl, envInfo.environmentId, org)) ??
+        undefined;
       identity.throwIfAborted();
-      // Every cloud workspace shows a Simulator tab; an environment saved
+      // Every cloud workspace shows a Device tab; an environment saved
       // before devices existed cannot honour it, and the recipe is captured
       // at create — so upgrade the environment FIRST (enabling is free:
       // billing starts with a device). Best-effort: the workspace still
       // provisions without it, and Start then says so.
       if (envInfo.simulator === false) {
-        await enableEnvironmentSimulator(envInfo.environmentId);
+        await enableEnvironmentSimulator(envInfo.environmentId, org.orgId);
       }
       // Adding a personal secret scope must not select a same-name personal recipe.
       environment = envInfo.environmentId;
     } else {
-      // Every inline cloud workspace can host a device (the Simulator tab):
+      // Every inline cloud workspace can host a device (the Device tab):
       // `.simulator()` only ENABLES it — billing starts when a device starts,
       // so the flag is free until the tab is used. Named environments (above)
       // are the agent's own config and are left alone.
@@ -849,7 +882,7 @@ async function provisionInBackground(
       // secret: it drives agnt's git-auth step and NEVER lands in pg — the
       // DO refreshes secrets on every ensure, so each provision gets a
       // fresh mint instead of replaying a stale one.
-      const mint = await mintRepoInstallationToken(originUrl);
+      const mint = await mintRepoInstallationToken(originUrl, org.orgId);
       identity.throwIfAborted();
       repositoryAuth = mint.token
         ? { type: "github_app" }
@@ -870,12 +903,15 @@ async function provisionInBackground(
         // still provisions. NOTE: only the INLINE lane — a repo with a named
         // environment resolves its token separately and relies on the modal.
         const slug = githubRepoSlug(originUrl);
-        if (slug && (await classifyRepoAccess(slug, mint)) === "needs_grant") {
-          db.prepare("UPDATE workspaces SET state = 'error', error_message = ? WHERE id = ?").run(
-            `GitHub access required — install the Deus GitHub App for ${slug} to run it in the cloud.`,
-            workspaceId
+        if (slug && (await classifyRepoAccess(slug, mint, org.orgId)) === "needs_grant") {
+          failCloudStart(
+            workspaceId,
+            {
+              message: `GitHub access required — install the Deus GitHub App for ${slug} to run it in the cloud.`,
+              detail: null,
+            },
+            token
           );
-          invalidate([...WORKSPACE_RESOURCES], {});
           return;
         }
         // The DO map is KNOWN tokenless from birth (nothing baked) — record
@@ -895,44 +931,25 @@ async function provisionInBackground(
       // New branch off the source — the sandbox's whole life happens here.
       checkout: { branch: branch.work, from: branch.source },
     });
-    db.prepare(
-      "UPDATE workspaces SET provider_workspace_id = ?, init_stage = 'creating cloud session', last_inline_mint_at = ? WHERE id = ?"
-    ).run(provider.id, inlineMintStampAtCreate, workspaceId);
-    if (repositoryAuth) markWorkspaceTokenRefreshed(provider.id);
-    invalidate([...WORKSPACE_RESOURCES], {});
-
-    const providerSession = await agntCreateSession({ baseUrl, apiKey, workspaceId: provider.id });
-    const sessionId = uuidv7();
-    db.transaction(() => {
-      db.prepare(
-        "INSERT INTO sessions (id, workspace_id, provider_session_id, status, updated_at) VALUES (?, ?, ?, 'idle', datetime('now'))"
-      ).run(sessionId, workspaceId, providerSession.id);
-      db.prepare(
-        "UPDATE workspaces SET current_session_id = ?, init_stage = 'provisioning sandbox' WHERE id = ?"
-      ).run(sessionId, workspaceId);
-    })();
-    invalidate([...WORKSPACE_RESOURCES], {});
-
-    // Open the session socket now: workspace.state events drive init_stage →
-    // 'ready', and the first user send needs the channel anyway. A socket
-    // failure here is NOT a provisioning failure — the workspace and session
-    // exist and the sandbox keeps provisioning; the next send (or the wake
-    // button) reconnects. Marking the row 'error' would report a dead
-    // workspace for a transient connect problem.
+    if (!attachCloudComputer(workspaceId, provider.id, token)) return;
     try {
-      await ensureCloudSession(sessionId);
-    } catch (err) {
-      console.warn(
-        `[CloudInit] session channel connect failed for ${workspaceId} (send/wake will retry): ${err}`
-      );
+      setInlineMintStamp(provider.id, inlineMintStampAtCreate);
+      if (repositoryAuth) markWorkspaceTokenRefreshed(provider.id);
+    } finally {
+      invalidate(["workspaces", "sessions", "session"], {});
     }
+    const sessionId = await openCloudChat(workspaceId, provider.id, () => org, token);
+    if (!sessionId || token.aborted) return;
+
+    await connectCloudChat(sessionId);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    if (token.aborted) return;
     console.error(`[CloudInit] provisioning failed for ${workspaceId}: ${message}`);
-    db.prepare(
-      // Keep the failed stage as diagnostic context alongside the specific error.
-      "UPDATE workspaces SET state = 'error', error_message = ? WHERE id = ?"
-    ).run(`Cloud provisioning failed: ${message}`, workspaceId);
-    invalidate([...WORKSPACE_RESOURCES], {});
+    failCloudStart(
+      workspaceId,
+      { message: `Cloud provisioning failed: ${message}`, detail: null },
+      token
+    );
   }
 }

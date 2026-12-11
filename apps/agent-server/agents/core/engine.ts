@@ -1,27 +1,22 @@
 // agent-server/agents/core/engine.ts
 // The one construction site for the embedded @zvada/agent-server/core engine:
-// lazy registry + runtime singletons, deus's claude embed-tier options
-// (in-process deus MCP suite, tool policy, checkpoint hooks), and the
-// AAP-registered MCP server set with its live hot-swap.
+// lazy registry + runtime singletons, the Deus tools every harness gets
+// (`hostTools`), and deus's Claude embed-tier options (tool policy, checkpoint hooks).
 
-import {
-  AgentRuntime,
-  createAgentRegistry,
-  type AgentRegistry,
-  type ClaudeCodeAgent,
-} from "@zvada/agent-server/core";
-import type { SdkMcpServers } from "@zvada/agent-server/core";
-import type { McpServerConfig } from "@zvada/agent-server/protocol";
-import { createDeusMCPServer } from "../deus-tools";
+import { AgentRuntime, createAgentRegistry, type AgentRegistry } from "@zvada/agent-server/core";
+import { spawn } from "node:child_process";
+import { LOCAL_HARNESSES } from "@shared/harnesses";
+import { createBackendChildEnv } from "@shared/lib/child-env";
+import { deusTools } from "../deus-tools";
+import { getShellEnvironment } from "../environment";
+import { chatTools, heldCredential } from "../../host-link";
 import { trackedSessions } from "../../session-tracker";
 import { createCheckpoint } from "./checkpoint";
 import { decideToolUse } from "./tool-policy";
 
 let registry: AgentRegistry | undefined;
 let runtime: AgentRuntime | undefined;
-
-/** AAP-registered MCP servers, applied to every claude turn + live-swapped. */
-let aapServers: Record<string, McpServerConfig> = {};
+const SHELL_RUNTIME_KEYS = ["NODE_ENV", "PORT", "NODE_PATH", "BUN_OPTIONS"] as const;
 
 async function checkpointHook(
   kind: "start" | "end",
@@ -35,14 +30,23 @@ async function checkpointHook(
 
 export function getRegistry(): AgentRegistry {
   registry ??= createAgentRegistry({
-    harnesses: ["claude-code", "codex-app-server"],
-    // Deterministic CLIs: always the engine's tested pins (sha-verified,
-    // cached downloads), never whatever binary the host happens to have.
-    // Operator escape hatches ($CLAUDE_CLI_PATH / $CODEX_CLI_PATH) still win.
+    harnesses: [...LOCAL_HARNESSES],
+    credentials: heldCredential,
+    // The engine uses a staged CLI or its verified pin. It downloads agy on first use.
     provision: { mode: "pinned" },
+    // Harnesses merge their environment with process.env before reaching this hook.
+    nativeProcesses: {
+      spawn: (command, args, options) => {
+        const env = createBackendChildEnv({}, options.env);
+        const shell = getShellEnvironment();
+        for (const key of SHELL_RUNTIME_KEYS) {
+          if (shell[key] !== undefined) env[key] = shell[key];
+        }
+        return spawn(command, args, { ...options, env });
+      },
+    },
+    hostTools: ({ sessionId }) => chatTools(sessionId, deusTools(sessionId)),
     claudeCode: {
-      sdkMcpServers: ({ sessionId }) =>
-        ({ deus: createDeusMCPServer(sessionId) }) as unknown as SdkMcpServers,
       // Sub-agent text must reach the wire. Claude's own Cron* tools are off by
       // agent-server (CLAUDE_CODE_DISABLE_CRON): scheduling is Automations'
       // (the deus MCP automation_update tool).
@@ -70,7 +74,6 @@ export function getRegistry(): AgentRegistry {
           },
         ],
       }),
-      // AAP MCP servers ride each Claude turn's config (`beginTurnStart`).
     },
   });
   return registry;
@@ -79,39 +82,4 @@ export function getRegistry(): AgentRegistry {
 export function getRuntime(): AgentRuntime {
   runtime ??= new AgentRuntime(getRegistry());
   return runtime;
-}
-
-/** The AAP server set claude sessions should carry (hot-swapped when it changes). */
-export function currentAapServers(): Record<string, McpServerConfig> {
-  return aapServers;
-}
-
-/**
- * AAP app registration: remember the server set for every future claude turn
- * AND live-swap it onto the given running claude sessions (mid-conversation
- * apps). Defaults to every live claude session — other harnesses have no MCP
- * hot-swap.
- */
-export async function setAapMcpServers(
-  servers: Record<string, McpServerConfig>,
-  liveSessionIds: string[] = [...trackedSessions.entries()]
-    .filter(([, s]) => s.harness === "claude-code")
-    .map(([id]) => id)
-): Promise<void> {
-  aapServers = servers;
-  const claude = getRegistry().getAgent("claude-code") as ClaudeCodeAgent;
-  const failures: string[] = [];
-  for (const sessionId of liveSessionIds) {
-    try {
-      await claude.setMcpServers(sessionId, servers);
-    } catch (error) {
-      console.error(`[core] mcp hot-swap failed for ${sessionId}:`, error);
-      failures.push(sessionId);
-    }
-  }
-  // Every session was attempted; a failed swap must surface to the caller
-  // (the registrar contract: never report a failed set as attached).
-  if (failures.length) {
-    throw new Error(`mcp hot-swap failed for session(s): ${failures.join(", ")}`);
-  }
 }

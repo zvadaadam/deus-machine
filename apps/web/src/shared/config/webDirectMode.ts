@@ -32,23 +32,26 @@ export function isRelayEntryPath(pathname: string): boolean {
  * The `deus.cloudDirectWeb` localStorage override forces it on/off on any
  * build; the production signal is the build-time env `VITE_CLOUD_DIRECT`.
  */
-export function isCloudDirectWebMode(): boolean {
+export function isCloudDirectWebMode(pathname?: string): boolean {
   // Electron always has its own backend — web-direct (env flag OR override)
   // must never hijack the desktop's data path.
   if (capabilities.ipcInvoke) return false;
   try {
     // A relay entry keeps its existing behavior even on a web-direct build —
     // except in web-dev, where /s/local is the app's own synthetic path.
-    if (
-      !import.meta.env.VITE_BACKEND_PORT &&
-      typeof window !== "undefined" &&
-      isRelayEntryPath(window.location?.pathname ?? "")
-    ) {
+    const currentPath =
+      pathname ?? (typeof window !== "undefined" ? (window.location?.pathname ?? "") : "");
+    if (!import.meta.env.VITE_BACKEND_PORT && currentPath && isRelayEntryPath(currentPath)) {
       return false;
     }
   } catch {
     /* no window (tests) — fall through to the flags */
   }
+  return cloudDirectFlag();
+}
+
+/** The build flag, or the localStorage override of it. */
+function cloudDirectFlag(): boolean {
   try {
     const override = localStorage.getItem("deus.cloudDirectWeb");
     if (override === "1") return true;
@@ -58,4 +61,14 @@ export function isCloudDirectWebMode(): boolean {
   }
   const flag = import.meta.env.VITE_CLOUD_DIRECT;
   return flag === "1" || flag === "true";
+}
+
+/**
+ * Whether this build serves the hosted cloud app at `/`, asked from a relay page
+ * (`/connect`), where `isCloudDirectWebMode()` is vetoed. The router's root guard
+ * decides the same way: web-direct, never Electron or web-dev.
+ */
+export function servesCloudAtRoot(): boolean {
+  if (capabilities.ipcInvoke || import.meta.env.VITE_BACKEND_PORT) return false;
+  return cloudDirectFlag();
 }

@@ -1,55 +1,42 @@
-/**
- * Text Block
- *
- * Renders text content blocks from messages.
- * - Assistant messages: Rendered as markdown (secure, CSS-highlighted for speed)
- * - User messages: Rendered as plain text with <inspect> pills (user input)
- *
- * Weight variants (assistant messages only):
- * - 'muted': Text currently being streamed (60% opacity — in-progress feel)
- * - 'normal': Completed text (100% opacity — the default)
- *
- * Dimming rule: only the text block actively being generated is muted.
- * All completed text — in every turn, every message — renders at full opacity.
- *
- * Uses ChatMarkdown component for secure, beautiful rendering with:
- * - CSS-based syntax highlighting (instant rendering)
- * - Sanitized HTML (security)
- * - Copy buttons on code blocks
- * - Dense IDE-friendly typography
- */
-
-import { useCallback, useMemo } from "react";
+/** Assistant Markdown and the user’s text, inspection references and diff comments. */
+import { useMemo } from "react";
+import { Sparkles } from "lucide-react";
+import { splitMarkdownArtifactEmbeds } from "@shared/artifacts";
+import { isBoardDeliveryText } from "@shared/boards";
+import { bubbleClass, type BubbleJoins } from "../bubble";
 import type { MessageRole } from "@/shared/types";
-import type { MarkdownFileLinkResolution } from "@/components/markdown/MarkdownRenderer";
-
+import { useWorkspaceLinks } from "@/features/workspace/lib/useWorkspaceLinks";
+import { ArtifactEmbedCard } from "@/features/artifacts";
 import { ChatMarkdown } from "@/components/markdown";
 import { cn } from "@/shared/lib/utils";
-import {
-  createWorkspacePreviewUrl,
-  isBrowserPreviewPath,
-  normalizeResourcePath,
-} from "../../lib/chatResources";
 import { parseUserMessageReferences } from "../../lib/parseUserMessageReferences";
 import { InspectElementPill } from "../InspectElementPill";
 import { DiffCommentPill } from "../DiffCommentPill";
+import { ArtifactCommentPill } from "../ArtifactCommentPill";
 import { useSession } from "../../context";
-import { workspaceLayoutActions } from "@/features/workspace/store/workspaceLayoutStore";
-import { browserWindowActions } from "@/features/browser/store/browserWindowStore";
-import { getBaseURL } from "@/shared/config/api.config";
-
-export type TextWeight = "muted" | "normal";
+import { BotMentions } from "@/features/bots/BotMentions";
 
 interface TextBlockProps {
   /** The markdown to render. Every caller holds a string: the engine's
    *  `TextPart.text`, or one of a user message's text parts. */
   block: string;
   role?: MessageRole;
-  weight?: TextWeight;
+  muted?: boolean;
+  bubble?: BubbleJoins;
+  streaming?: boolean;
 }
 
-export function TextBlock({ block: text, role = "assistant", weight = "normal" }: TextBlockProps) {
-  const { workspaceId, workspacePath } = useSession();
+/** The person's `@Name` tags of their bots as chips; the bots' list is read only for text with "@". */
+const mentions = (text: string) => (text.includes("@") ? <BotMentions text={text} /> : text);
+
+export function TextBlock({
+  block: text,
+  role = "assistant",
+  muted = false,
+  bubble,
+  streaming = false,
+}: TextBlockProps) {
+  const { workspaceId, workspacePath, cloud } = useSession();
 
   const referenceSegments = useMemo(
     () =>
@@ -57,152 +44,126 @@ export function TextBlock({ block: text, role = "assistant", weight = "normal" }
       (text?.includes("<inspect") ||
         text?.includes("&lt;inspect") ||
         text?.includes("<diff-comment") ||
-        text?.includes("Diff comment"))
+        text?.includes("<artifact-comment"))
         ? parseUserMessageReferences(text)
         : [],
     [role, text]
   );
 
-  const handleMarkdownLinkOpen = useCallback(
-    async (href: string) => {
-      if (!workspaceId) return;
-      const url = resolveBrowserLinkUrl(href);
-      if (!url) return;
-      workspaceLayoutActions.openContentTab(workspaceId, "browser");
-      browserWindowActions.requestNewTab(workspaceId, url);
-    },
-    [workspaceId]
-  );
+  const links = useWorkspaceLinks(workspaceId, { cloud, folder: workspacePath });
 
-  const resolveFileLink = useCallback(
-    (href: string): MarkdownFileLinkResolution => {
-      const path = getWorkspaceFilePathFromHref(href, workspacePath);
-      if (!path) {
-        if (/^file:\/\//iu.test(href.trim())) {
-          return {
-            path: href,
-            disabled: true,
-            target: "file",
-            title: "Only workspace files can be opened",
-          };
-        }
-        return null;
-      }
-
-      const target = isBrowserPreviewPath(path) ? "browser" : "file";
-      return {
-        path,
-        target,
-        title: target === "browser" ? `Open preview ${path}` : `Open ${path} in Files`,
-      };
-    },
-    [workspacePath]
-  );
-
-  const handleFileLinkOpen = useCallback(
-    async (path: string) => {
-      if (!workspaceId) return;
-
-      if (isBrowserPreviewPath(path)) {
-        const baseUrl = await getBaseURL();
-        const url = createWorkspacePreviewUrl(baseUrl, workspaceId, path);
-        workspaceLayoutActions.openContentTab(workspaceId, "browser");
-        browserWindowActions.requestNewTab(workspaceId, url);
-        return;
-      }
-
-      workspaceLayoutActions.openFileInContent(workspaceId, path, "files");
-    },
-    [workspaceId]
-  );
+  const assistantSegments = useMemo(() => {
+    if (role !== "assistant" || !text || !/<artifact/i.test(text)) return null;
+    const segments = splitMarkdownArtifactEmbeds(text, { streaming });
+    return segments.some((seg) => seg.kind === "artifact") ? segments : null;
+  }, [role, streaming, text]);
 
   if (!text || text.trim() === "") {
     return null;
   }
 
-  // Weight-based styling
-  // Note: For assistant messages, we use opacity wrapper (line 77) instead of text color
-  // because .markdown-content in global.css has explicit colors that override utilities
-
-  // User messages: plain text with inline <inspect> pills
-  if (role === "user") {
-    if (referenceSegments.length > 0) {
-      return (
-        <p className={cn("text-base whitespace-pre-wrap", "font-normal", "text-foreground")}>
-          {referenceSegments.map((segment, i) => {
-            if (segment.type === "text") return <span key={`text-${i}`}>{segment.text}</span>;
-            if (segment.type === "diff-comment") {
-              return <DiffCommentPill key={`diff-comment-${i}`} comment={segment.comment} />;
-            }
-            return <InspectElementPill key={`inspect-${i}`} element={segment.element} />;
-          })}
-        </p>
-      );
-    }
-
-    // No <inspect> tags: plain text
+  // The person's own words stay as typed; a board post delivered here is Markdown the coordinator wrote for.
+  if (role === "user" && !isBoardDeliveryText(text)) {
     return (
-      <p className={cn("text-base whitespace-pre-wrap", "font-normal", "text-foreground")}>
-        {text}
+      <p className="text-foreground text-base font-normal wrap-anywhere whitespace-pre-wrap">
+        {referenceSegments.length
+          ? referenceSegments.map((segment, i) => {
+              if (segment.type === "text") return <span key={i}>{mentions(segment.text)}</span>;
+              if (segment.type === "diff-comment")
+                return <DiffCommentPill key={i} comment={segment.comment} />;
+              if (segment.type === "artifact-comment")
+                return <ArtifactCommentPill key={i} comment={segment.comment} />;
+              return <InspectElementPill key={i} element={segment.element} />;
+            })
+          : mentions(text)}
       </p>
     );
   }
 
-  // Assistant messages: markdown with Shiki highlighting
-  // Wrap in div for weight control (opacity) since .markdown-content has explicit color
-  return (
-    <div className={weight === "muted" ? "opacity-60" : ""}>
-      <ChatMarkdown
-        className="flex flex-col gap-1.5 px-2 py-1.5"
-        resolveFileLink={resolveFileLink}
-        onFileLinkOpen={handleFileLinkOpen}
-        onLinkOpen={handleMarkdownLinkOpen}
-      >
-        {text}
-      </ChatMarkdown>
-    </div>
-  );
-}
+  // Pop interactive <artifact> cards outside chat bubbles so prose stays inside
+  // calm bubbles while artifacts stand out cleanly at full width.
+  if (assistantSegments) {
+    const visibleSegments = assistantSegments.filter(
+      (seg) => seg.kind === "artifact" || seg.text.trim().length > 0
+    );
+    if (visibleSegments.length === 0) return null;
+    return (
+      <div className="flex w-full min-w-0 flex-col gap-2">
+        {visibleSegments.map((seg, index) => {
+          if (seg.kind === "artifact") {
+            if (!seg.id) {
+              return (
+                <div
+                  key={`artifact-missing-${index}`}
+                  className={cn(
+                    "border-border bg-muted/60 text-muted-foreground inline-flex w-fit items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs select-none",
+                    bubble && "ml-1"
+                  )}
+                >
+                  <Sparkles className="h-3 w-3 opacity-60" />
+                  <span>Artifact unavailable</span>
+                </div>
+              );
+            }
+            return (
+              <ArtifactEmbedCard
+                key={`artifact-${seg.id}-${seg.version ?? "latest"}-${index}`}
+                artifactId={seg.id}
+                version={seg.version}
+                className={cn("my-0", bubble && "ml-1")}
+              />
+            );
+          }
 
-function resolveBrowserLinkUrl(href: string): string | null {
-  const trimmed = href.trim();
-  if (!trimmed || /^(?:#|mailto:|tel:)/iu.test(trimmed)) return null;
-  if (/^https?:\/\//iu.test(trimmed)) return trimmed;
-  if (/^\/\//u.test(trimmed)) return `https:${trimmed}`;
-  if (/^www\./iu.test(trimmed)) return `https://${trimmed}`;
-  if (/^(?:localhost|127\.0\.0\.1|\[::1\]):\d+/iu.test(trimmed)) return `http://${trimmed}`;
-  return null;
-}
+          const segBubble = bubble
+            ? {
+                previous: index === 0 ? bubble.previous : false,
+                next: index === visibleSegments.length - 1 ? bubble.next : false,
+              }
+            : undefined;
 
-function getWorkspaceFilePathFromHref(
-  href: string,
-  workspacePath: string | null | undefined
-): string | null {
-  const trimmed = href.trim();
-  const path = fileUrlToPath(trimmed) ?? trimmed.replace(/[?#].*$/u, "");
-  if (!looksLikeWorkspaceFileHref(path)) return null;
-  return normalizeResourcePath(path, workspacePath);
-}
-
-function looksLikeWorkspaceFileHref(href: string): boolean {
-  if (!href || /^(?:#|mailto:|tel:)/iu.test(href)) return false;
-  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|www\.)/iu.test(href)) return false;
-
-  return (
-    href.startsWith("./") ||
-    href.startsWith("../") ||
-    href.includes("/") ||
-    /\.[^/.?#]+(?:[?#].*)?$/u.test(href)
-  );
-}
-
-function fileUrlToPath(href: string): string | null {
-  if (!/^file:\/\//iu.test(href)) return null;
-
-  try {
-    const url = new URL(href);
-    return decodeURIComponent(url.pathname);
-  } catch {
-    return null;
+          return (
+            <ChatMarkdown
+              key={`md-${index}`}
+              className={cn(
+                "flex flex-col gap-1.5",
+                muted && "opacity-60",
+                segBubble
+                  ? cn(
+                      bubbleClass("assistant", segBubble),
+                      "bg-agent-bubble overflow-x-auto [&_table]:break-normal [&_td_code]:wrap-anywhere"
+                    )
+                  : "px-2 py-1.5"
+              )}
+              streaming={streaming && index === visibleSegments.length - 1}
+              {...links}
+            >
+              {seg.text}
+            </ChatMarkdown>
+          );
+        })}
+      </div>
+    );
   }
+
+  return (
+    <ChatMarkdown
+      className={cn(
+        "flex flex-col gap-1.5",
+        muted && "opacity-60",
+        role === "user"
+          ? "text-foreground wrap-anywhere"
+          : bubble
+            ? cn(
+                bubbleClass("assistant", bubble),
+                "bg-agent-bubble overflow-x-auto [&_table]:break-normal [&_td_code]:wrap-anywhere"
+              )
+            : "px-2 py-1.5"
+      )}
+      streaming={streaming}
+      {...links}
+    >
+      {text}
+    </ChatMarkdown>
+  );
 }

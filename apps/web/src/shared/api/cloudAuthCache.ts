@@ -18,21 +18,24 @@ export function applyDeusCloudAuthChange(
   // The web-direct adapter coalesces list reads through a short in-flight
   // cache; without dropping it, the reset below refetches the OLD account's
   // list. A no-op on backed builds (the cache is only ever filled in web-direct).
-  bustCloudSessionsListCache();
+  bustCloudSessionsListCache(queryClient);
   // EVERY account-scoped cache, and RESET rather than invalidate — invalidate
   // keeps the old account's data rendering while the refetch runs, and with
   // `retry: false` a failed refetch strands it indefinitely. The curated-subset
   // + invalidate combination is how account B kept seeing A's data, four
   // separate times on this branch. Concretely:
-  //  - settings/* + repo-cloud-environment: A's subscriptions and environments.
+  //  - settings/*: A's subscriptions and environments.
   //  - workspaces + sessions (detail, by-workspace, messages): in web-direct
   //    these are A's repo names and TRANSCRIPTS, cached with staleTime
   //    Infinity; on desktop the mixed list carries A's cloud rows (the local
   //    rows refetch from the Mac backend in the same beat).
-  //  - cloudRepoAccess GATES the create action (B must not reuse A's "ok").
+  //  - cloudRepoAccess GATES the create action (B must not reuse A's "ok");
+  //    cloudRepositories is A's organization's GitHub repositories.
   //  - cloudDirectToken is an account-scoped JWT driving a live agnt socket —
   //    dropping the data tears the socket down (useCloudDirect passes null
   //    params once it's gone).
+  //  - cloudOrganizations is A's organizations: kept, the sidebar files B's
+  //    workspaces under them until the list is read again.
   for (const key of [
     ["settings", "cloud"],
     ["settings", "github-app"],
@@ -40,12 +43,21 @@ export function applyDeusCloudAuthChange(
     ["settings", "environment-secrets"],
     ["settings", "slack"],
     ["settings", "compute-usage"],
-    ["repo-cloud-environment"],
     ["workspaces"],
     ["sessions"],
     ["cloudRepoAccess"],
+    ["cloudRepositories"],
     ["cloudDirectToken"],
+    ["cloudOrganizations"],
   ]) {
     void queryClient.resetQueries({ queryKey: key });
   }
+  // A project's branches (`queryKeys.repos.branches`): for a project with no folder
+  // here, read from GitHub with an organization's token, so A's.
+  void queryClient.resetQueries({ predicate: isRepoBranchesQuery });
+}
+
+/** `["repos", <repoId>, "branches", <organizationId>]`: no shared prefix, so by shape. */
+export function isRepoBranchesQuery(query: { queryKey: readonly unknown[] }): boolean {
+  return query.queryKey[0] === "repos" && query.queryKey[2] === "branches";
 }

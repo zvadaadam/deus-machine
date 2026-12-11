@@ -1,239 +1,67 @@
-import { Hono } from "hono";
-import path from "path";
+import { Hono, type Context } from "hono";
 import fs from "fs";
-import { tmpdir } from "os";
-import { Readable } from "stream";
-import { withWorkspace } from "../middleware/workspace-loader";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { SANDBOXED_HTML_HTTP_CSP } from "@shared/boards";
 import { ValidationError } from "../lib/errors";
-import { resolveNode } from "../services/node/driver";
-import * as gitService from "../services/git.service";
-import type { WorkspaceWithDetailsRow } from "../db";
+import { fileRange, resolveBrowserFile } from "../services/browser-files";
 
-type Env = { Variables: { workspace: WorkspaceWithDetailsRow; workspacePath: string } };
-const app = new Hono<Env>();
+const app = new Hono();
 
-/**
- * The file-tree / read / search / invalidate routes delegate to the owning
- * node's driver (local fs or the cloud session socket) — see
- * services/node/driver.ts. The route only knows the HTTP shape; which node
- * answers is the driver's concern. The media routes below are local-only.
- */
+function fileResponse(method: string, init: ResponseInit, open: () => fs.ReadStream): Response {
+  if (method === "HEAD") return new Response(null, init);
+  return new Response(Readable.toWeb(open()) as unknown as BodyInit, init);
+}
 
-/**
- * GET /workspaces/:id/files — Scan workspace files.
- * Returns a hierarchical tree of all files (.gitignore-aware).
- */
-app.get("/workspaces/:id/files", withWorkspace, async (c) => {
-  return c.json(await resolveNode(c.get("workspace"), c.get("workspacePath")).fsTree());
-});
+app.get("/workspaces/:id/file-preview", async (c) =>
+  serveFile(c, {
+    kind: "preview",
+    workspaceId: c.req.param("id"),
+    path: c.req.query("path") ?? "",
+  })
+);
 
-/**
- * POST /workspaces/:id/files/invalidate-cache — Clear file scan cache for this workspace.
- */
-app.post("/workspaces/:id/files/invalidate-cache", withWorkspace, (c) => {
-  resolveNode(c.get("workspace"), c.get("workspacePath")).fsInvalidate();
-  return c.json({ ok: true });
-});
+app.get("/files/stream", (c) =>
+  serveFile(c, { kind: "recording", path: c.req.query("path") ?? "" })
+);
+app.get("/files/board-attachment", (c) =>
+  serveFile(c, { kind: "boardAttachment", path: c.req.query("path") ?? "" })
+);
 
-/**
- * GET /workspaces/:id/file-content — Read a file's text content.
- * Query param: ?path=relative/file/path
- */
-app.get("/workspaces/:id/file-content", withWorkspace, async (c) => {
-  const filePath = c.req.query("path");
-  if (!filePath) throw new ValidationError("path parameter is required");
-
-  const outcome = await resolveNode(c.get("workspace"), c.get("workspacePath")).fsRead(filePath);
-  if (!outcome.ok) return c.json(outcome.body, outcome.status);
-  return c.json({ content: outcome.content });
-});
-
-/**
- * POST /workspaces/:id/files/search — Fuzzy search workspace files by name.
- * Body: { query: string, limit?: number }
- * Returns: Array<{ path, name, score }>
- */
-app.post("/workspaces/:id/files/search", withWorkspace, async (c) => {
-  const { query, limit = 15 } = await c.req.json<{ query: string; limit?: number }>();
-  const results = await resolveNode(c.get("workspace"), c.get("workspacePath")).fsSearch(
-    query,
-    limit
-  );
-  return c.json(results);
-});
-
-// ---------------------------------------------------------------------------
-// Media streaming — serves local video/image files for recording previews.
-// Supports HTTP Range for video seeking.
-// ---------------------------------------------------------------------------
-
-const ALLOWED_MEDIA_EXT: Record<string, string> = {
-  ".mp4": "video/mp4",
-  ".webm": "video/webm",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".png": "image/png",
-};
-
-const toResponseBody = (stream: fs.ReadStream): BodyInit =>
-  Readable.toWeb(stream) as unknown as BodyInit;
-
-const ALLOWED_WORKSPACE_PREVIEW_EXT: Record<string, string> = {
-  ".avif": "image/avif",
-  ".gif": "image/gif",
-  ".htm": "text/html; charset=utf-8",
-  ".html": "text/html; charset=utf-8",
-  ".jpeg": "image/jpeg",
-  ".jpg": "image/jpeg",
-  ".pdf": "application/pdf",
-  ".png": "image/png",
-  ".webp": "image/webp",
-};
-
-/**
- * GET /workspaces/:id/file-preview — Stream a browser-previewable workspace file.
- * Query param: ?path=relative/file/path
- */
-app.get("/workspaces/:id/file-preview", withWorkspace, (c) => {
-  const filePath = c.req.query("path");
-  if (!filePath) throw new ValidationError("path parameter is required");
-
-  const workspacePath = c.get("workspacePath");
-  const safeRelativePath = gitService.resolveWorkspaceRelativePath(workspacePath, filePath);
-  if (!safeRelativePath) throw new ValidationError("Invalid file path");
-
-  const absolutePath = path.resolve(workspacePath, safeRelativePath);
-  if (!fs.existsSync(absolutePath)) {
-    throw new ValidationError("File not found");
-  }
-
-  let realWorkspacePath: string;
-  let realPath: string;
-  try {
-    realWorkspacePath = fs.realpathSync(workspacePath);
-    realPath = fs.realpathSync(absolutePath);
-  } catch {
-    throw new ValidationError("File not found");
-  }
-
-  const relativeRealPath = path.relative(realWorkspacePath, realPath);
-  if (relativeRealPath.startsWith("..") || path.isAbsolute(relativeRealPath)) {
-    throw new ValidationError("Invalid file path");
-  }
-
-  const stat = fs.statSync(realPath);
-  if (!stat.isFile()) throw new ValidationError("Not a file");
-
-  const ext = path.extname(realPath).toLowerCase();
-  const mimeType = ALLOWED_WORKSPACE_PREVIEW_EXT[ext];
-  if (!mimeType) throw new ValidationError("Unsupported preview file type");
-
-  const stream = fs.createReadStream(realPath);
-  return new Response(toResponseBody(stream), {
-    status: 200,
-    headers: {
-      "Content-Type": mimeType,
+async function serveFile(c: Context, input: Parameters<typeof resolveBrowserFile>[0]) {
+  if (input.kind !== "preview" && !input.path)
+    throw new ValidationError("path parameter is required");
+  const { realPath, type, stat } = await resolveBrowserFile(input);
+  const isHtml = type.startsWith("text/html");
+  const contentType = isHtml ? "text/html; charset=utf-8" : type;
+  if (input.kind === "preview" && !type.startsWith("video/")) {
+    const headers: Record<string, string> = {
+      "Content-Type": contentType,
       "Content-Length": String(stat.size),
-      "Content-Disposition": `inline; filename="${path.basename(realPath).replace(/"/g, "")}"`,
+      "Content-Disposition": `inline; filename="${path.basename(realPath).replace(/[^ -~]|["\\]/g, "_")}"`,
       "Cache-Control": "private, max-age=60",
-    },
-  });
-});
-
-/**
- * GET /files/stream — Stream a local media file.
- * Query param: ?path=/tmp/recording-rec_a1b2c3.mp4
- *
- * Used by recording tool renderers to display video previews and thumbnails.
- * Only serves files with allowed media extensions.
- */
-app.get("/files/stream", (c) => {
-  const filePath = c.req.query("path");
-  if (!filePath) return c.json({ error: "path parameter is required" }, 400);
-
-  if (!path.isAbsolute(filePath)) {
-    return c.json({ error: "path must be absolute" }, 400);
+    };
+    if (isHtml) headers["Content-Security-Policy"] = SANDBOXED_HTML_HTTP_CSP;
+    return fileResponse(c.req.method, { headers }, () => fs.createReadStream(realPath));
   }
-
-  // Path containment: only serve files from allowed directories.
-  // Recordings may be in tmpdir() OR /tmp (macOS /tmp → /private/tmp).
-  let realPath: string;
-  try {
-    realPath = fs.realpathSync(filePath);
-  } catch {
-    return c.json({ error: "file not found" }, 404);
-  }
-  const allowedRoots = [tmpdir()];
-  // macOS: /tmp symlinks to /private/tmp, but tmpdir() returns /var/folders/...
-  try {
-    allowedRoots.push(fs.realpathSync("/tmp"));
-  } catch {
-    // /tmp doesn't exist on this platform
-  }
-  const isAllowed = allowedRoots.some((root) => {
-    try {
-      const realRoot = fs.realpathSync(root);
-      return realPath.startsWith(realRoot + path.sep);
-    } catch {
-      return false;
-    }
-  });
-  if (!isAllowed) {
-    return c.json({ error: "access denied" }, 403);
-  }
-
-  // Use validated realPath for all subsequent operations (TOCTOU safety)
-  const ext = path.extname(realPath).toLowerCase();
-  const mimeType = ALLOWED_MEDIA_EXT[ext];
-  if (!mimeType) return c.json({ error: "unsupported file type" }, 400);
-
-  if (!fs.existsSync(realPath)) return c.json({ error: "file not found" }, 404);
-
-  const stat = fs.statSync(realPath);
-  if (!stat.isFile()) return c.json({ error: "not a file" }, 400);
-
-  const fileSize = stat.size;
-  const rangeHeader = c.req.header("range");
-
-  // Range request — required for <video> seeking
-  if (rangeHeader) {
-    const match = rangeHeader.match(/bytes=(\d+)-(\d*)/);
-    if (match) {
-      const start = parseInt(match[1], 10);
-      const end = match[2] ? parseInt(match[2], 10) : fileSize - 1;
-
-      if (start >= fileSize || end >= fileSize || start > end) {
-        return new Response(null, {
-          status: 416,
-          headers: { "Content-Range": `bytes */${fileSize}` },
-        });
-      }
-
-      const stream = fs.createReadStream(realPath, { start, end });
-      return new Response(toResponseBody(stream), {
-        status: 206,
-        headers: {
-          "Content-Type": mimeType,
-          "Content-Range": `bytes ${start}-${end}/${fileSize}`,
-          "Content-Length": String(end - start + 1),
-          "Accept-Ranges": "bytes",
-          "Cache-Control": "private, max-age=3600",
-        },
-      });
-    }
-  }
-
-  // Full file
-  const stream = fs.createReadStream(realPath);
-  return new Response(toResponseBody(stream), {
-    status: 200,
+  const range = fileRange(stat.size, c.req.method === "GET" ? c.req.header("range") : undefined);
+  if (range.status === 416) return new Response(null, { status: 416, headers: range.headers });
+  const init = {
+    status: range.status,
     headers: {
-      "Content-Type": mimeType,
-      "Content-Length": String(fileSize),
+      ...range.headers,
+      "Content-Type": contentType,
+      "X-Content-Type-Options": "nosniff",
       "Accept-Ranges": "bytes",
       "Cache-Control": "private, max-age=3600",
+      ...(isHtml && { "Content-Security-Policy": SANDBOXED_HTML_HTTP_CSP }),
     },
-  });
-});
+  };
+  return fileResponse(c.req.method, init, () =>
+    range.status === 206
+      ? fs.createReadStream(realPath, { start: range.start, end: range.start + range.length - 1 })
+      : fs.createReadStream(realPath)
+  );
+}
 
 export default app;

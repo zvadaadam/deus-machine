@@ -6,7 +6,8 @@
  * developer tools may not be found.
  *
  * This module runs the user's login shell to capture the full PATH for dev
- * only. Packaged runtime uses bundled binaries plus deterministic system paths.
+ * only. Packaged, the backend's engine adds the login shell's PATH itself
+ * (apps/agent-server/agents/environment), after the bundled bin folder.
  *
  * Ensures dev child processes get the user's full shell environment.
  */
@@ -16,9 +17,21 @@ import { promisify } from "util";
 
 const execFileAsync = promisify(execFile);
 
+/** PATH as the app was started, before the first sync replaced it. */
+let launchPath: string | undefined;
+
+/**
+ * The PATH the app was started with: the terminal's for `bun run dev` (the
+ * `node` `bun run native:node` checked), Finder's minimal one otherwise. The
+ * current PATH when no sync has replaced it.
+ */
+export function getLaunchPath(): string {
+  return launchPath ?? process.env.PATH ?? "";
+}
+
 export async function syncShellEnvironment(): Promise<void> {
   if (process.platform !== "darwin") return;
-  if (process.env.DEUS_PACKAGED === "1" || process.env.DEUS_RUNTIME === "1") return;
+  if (process.env.DEUS_PACKAGED === "1") return;
 
   try {
     // Detect user's actual login shell via dscl (macOS directory service),
@@ -47,6 +60,7 @@ export async function syncShellEnvironment(): Promise<void> {
     // Parse the PATH from output
     const match = stdout.match(/__PATH__=(.+)/);
     if (match?.[1]) {
+      launchPath ??= process.env.PATH ?? "";
       process.env.PATH = match[1].trim();
     }
   } catch (err) {

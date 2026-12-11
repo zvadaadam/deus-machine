@@ -1,4 +1,5 @@
 import { toSnakeCaseKeys } from "@deus-hq/api";
+import { isRelayMode } from "@/shared/config/backend.config";
 import {
   isCloudDirectWebMode,
   resolveDeusCloudUrl,
@@ -49,7 +50,10 @@ export function validateSlackInstallUrl(value: string): string {
   if (url.pathname !== "/slack/install" || !url.searchParams.has("state")) {
     throw new Error("Slack connection returned an invalid link.");
   }
-  if (isCloudDirectWebMode() && url.origin !== new URL(resolveDeusCloudUrl()).origin) {
+  if (
+    (isCloudDirectWebMode() || isRelayMode()) &&
+    url.origin !== new URL(resolveDeusCloudUrl()).origin
+  ) {
     throw new Error("Slack connection returned an invalid link.");
   }
   return url.toString();

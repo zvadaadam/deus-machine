@@ -1,21 +1,8 @@
-/**
- * sendMessage and the "no turn was admitted" paths.
- *
- * The user's prompt is NOT written by this command. The engine echoes it back
- * as message.started{role:"user"} and that echo is the single persistence path
- * for the row — so between the send and the echo, the prompt exists in exactly
- * one place: the frontend's optimistic bubble, keyed by the send's turn id.
- *
- * That makes the command's RESULT load-bearing. `handleCommand` (query-engine)
- * answers `accepted: true` when this function returns and `accepted: false`
- * when it throws, and only the false answer runs the composer's rollback. A
- * path that flips the session to "error" but still returns normally leaves the
- * bubble on screen for a turn that never ran and is durable nowhere — which is
- * why the two no-turn guards below must reject, not return.
- *
- * Runs against a real in-memory SQLite, like the stopSession suite.
- */
+// Turn admission through the person's send operation, and the strict sender's busy refusal.
+// The engine echo writes the prompt. The operation tells the composer whether it was
+// admitted, queued for a later turn, or refused.
 
+import { wireTestTurnNotices } from "../../fixtures/turn-notices";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -35,15 +22,30 @@ const { mockGetDatabase, mockInvalidate } = vi.hoisted(() => ({
 }));
 
 vi.mock("../../../src/lib/database", () => ({ getDatabase: mockGetDatabase }));
-vi.mock("../../../src/services/query-engine", () => ({ invalidate: mockInvalidate }));
+vi.mock("../../../src/services/settings.service", () => ({ getSetting: () => null }));
+vi.mock("../../../src/services/query-engine", () => ({
+  invalidate: mockInvalidate,
+  onInvalidate: () => () => {},
+}));
 
 import { WireRequestError } from "@zvada/agent-server/client";
 import { WIRE_ERROR_CODES } from "@zvada/agent-server/protocol";
-import { runCommand } from "../../../src/services/agent/commands";
+import * as api from "@shared/api/sessions";
+import type { InputOf } from "@shared/api/op";
+import { operations } from "../../helpers";
+import sessionHandlers from "../../../src/api/sessions";
+import {
+  admitTurn,
+  claimTurn,
+  forgetChatTurns,
+  wireTurn,
+} from "../../../src/services/agent/chat-turn";
 import * as agentService from "../../../src/services/agent/service";
+import { sendMessage as sendStrict } from "../../../src/services/agent/turns";
 import * as cloudDriver from "../../../src/services/agent/cloud/driver";
+import { applyCloudStatus } from "../../../src/services/workspace-lifecycle";
 
-const SESSION = "sess-send";
+let SESSION: string;
 /** A session whose workspace row is gone — the worktree-deleted case. */
 const ORPHAN = "sess-orphan";
 
@@ -69,8 +71,12 @@ function createTestDb(): Database.Database {
   return db;
 }
 
+// Through the operation, as a client's frame arrives: input checked, then the send.
+const run = operations(sessionHandlers);
+const sendMessage = (input: InputOf<typeof api.sendMessage>) => run(api.sendMessage, input);
+
 const send = (sessionId: string, turnId = "turn-1") =>
-  runCommand("sendMessage", {
+  sendMessage({
     sessionId,
     content: "hello",
     model: "claude-opus-4-6",
@@ -88,6 +94,9 @@ describeWithDb("sendMessage", () => {
     };
 
   beforeEach(() => {
+    forgetChatTurns();
+    wireTestTurnNotices();
+    SESSION = crypto.randomUUID();
     db = createTestDb();
     mockGetDatabase.mockReturnValue(db);
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -104,7 +113,7 @@ describeWithDb("sendMessage", () => {
     vi.spyOn(agentService, "isConnected").mockReturnValue(true);
     const startTurn = vi.spyOn(agentService, "startTurn").mockResolvedValue(undefined as never);
 
-    await expect(send(SESSION)).resolves.toEqual({ commandId: "turn-1" });
+    await expect(send(SESSION)).resolves.toEqual({ turnId: "turn-1" });
 
     expect(startTurn).toHaveBeenCalledOnce();
     // The turn id the caller minted, not a fresh one — it is the key the
@@ -113,27 +122,149 @@ describeWithDb("sendMessage", () => {
     expect(row(SESSION).status).toBe("working");
   });
 
-  it.each(["read-only", "bypassPermissions", "", null, 123])(
+  it("the same turn asked again: the first's answer once it is known, its state left as it is", async () => {
+    vi.spyOn(agentService, "isConnected").mockReturnValue(true);
+    let admit!: () => void;
+    const startTurn = vi
+      .spyOn(agentService, "startTurn")
+      .mockImplementation(() => new Promise<never>((resolve) => (admit = resolve as () => void)));
+    const first = send(SESSION);
+    // Still pending: the retry waits for it, and is not acknowledged before it.
+    let answered = false;
+    const retry = send(SESSION).then((r) => ((answered = true), r));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(answered).toBe(false);
+    admit();
+    await expect(first).resolves.toEqual({ turnId: "turn-1" });
+    await expect(retry).resolves.toEqual({ turnId: "turn-1" });
+    // A different request under the same id is a conflict, never acknowledged.
+    await expect(
+      sendMessage({
+        sessionId: SESSION,
+        content: "other",
+        model: "claude-opus-4-6",
+        agentHarness: "claude-code",
+        turnId: "turn-1",
+      })
+    ).rejects.toThrow("A different message");
+    expect(startTurn).toHaveBeenCalledOnce();
+  });
+
+  it("an ended turn asked again answers from its stored echo, and is not flipped back to working", async () => {
+    db.prepare("INSERT INTO turns (session_id, turn_id, ended_at) VALUES (?, 'turn-1', 1)").run(
+      SESSION
+    );
+    db.prepare(
+      "INSERT INTO messages (id, session_id, role, turn_id) VALUES ('m1', ?, 'user', 'turn-1')"
+    ).run(SESSION);
+    db.prepare(
+      "INSERT INTO parts (id, message_id, session_id, type, data) VALUES ('p1', 'm1', ?, 'text', ?)"
+    ).run(SESSION, JSON.stringify({ type: "text", text: "hello" }));
+    const startTurn = vi.spyOn(agentService, "startTurn");
+    await expect(send(SESSION)).resolves.toEqual({ turnId: "turn-1" });
+    expect(row(SESSION).status).toBe("idle");
+    expect(startTurn).not.toHaveBeenCalled();
+  });
+
+  it("the same turn asked again after its admission failed is sent anew", async () => {
+    vi.spyOn(agentService, "isConnected").mockReturnValue(true);
+    const startTurn = vi
+      .spyOn(agentService, "startTurn")
+      .mockRejectedValueOnce(new Error("spawn failed"))
+      .mockResolvedValueOnce(undefined as never);
+    await expect(send(SESSION, "turn-9")).rejects.toThrow();
+    db.prepare("UPDATE sessions SET status = 'idle' WHERE id = ?").run(SESSION);
+    await expect(send(SESSION, "turn-9")).resolves.toEqual({ turnId: "turn-9" });
+    expect(startTurn).toHaveBeenCalledTimes(2);
+  });
+
+  it("a Stop during a refused admission leaves the error and no turn row, so a retry runs anew", async () => {
+    vi.spyOn(agentService, "isConnected").mockReturnValue(true);
+    let refuse!: (err: unknown) => void;
+    const startTurn = vi
+      .spyOn(agentService, "startTurn")
+      .mockImplementationOnce(() => new Promise<never>((_, reject) => (refuse = reject)))
+      .mockResolvedValueOnce(undefined as never);
+    const first = send(SESSION, "turn-7");
+    // The handler has registered this turn, but the engine has not accepted it.
+    wireTurn(SESSION, "turn-7");
+    const cancel = vi
+      .spyOn(agentService, "stopSession")
+      .mockResolvedValue({ outcome: "no_active_turn" });
+    const stopping = run(api.stopSession, { sessionId: SESSION });
+    refuse(new WireRequestError(WIRE_ERROR_CODES.shuttingDown, "server is shutting down"));
+    await expect(first).rejects.toThrow();
+    await expect(stopping).resolves.toEqual({ unconfirmed: false });
+    expect(cancel).not.toHaveBeenCalled();
+    expect(row(SESSION)).toMatchObject({
+      status: "error",
+      error_message: "server is shutting down",
+    });
+    // No turn of that id exists, so a read has no running turn to show.
+    expect(db.prepare("SELECT COUNT(*) AS n FROM turns WHERE turn_id = 'turn-7'").get()).toEqual({
+      n: 0,
+    });
+    await expect(send(SESSION, "turn-7")).resolves.toEqual({ turnId: "turn-7" });
+    expect(startTurn).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the typed busy refusal for strict callers", async () => {
+    claimTurn(SESSION, "active");
+    db.prepare("UPDATE sessions SET status = 'working' WHERE id = ?").run(SESSION);
+    await expect(
+      sendStrict({
+        sessionId: SESSION,
+        content: "hello",
+        model: "opus",
+        agentHarness: "claude-code",
+      })
+    ).rejects.toMatchObject({ name: "ChatBusyError" });
+  });
+
+  it.each([
+    ["read-only", "Unsupported permission mode"],
+    ["bypassPermissions", "Unsupported permission mode"],
+    ["", "Unsupported permission mode"],
+    // Not even a string: refused where the frame arrives, before the send runs.
+    [null, "sendMessage: permissionMode"],
+    [123, "sendMessage: permissionMode"],
+  ])(
     "rejects an unsupported permission mode %s before changing session state",
-    async (permissionMode) => {
+    async (permissionMode, message) => {
       const startTurn = vi.spyOn(agentService, "startTurn");
       const before = db.prepare("SELECT * FROM sessions WHERE id = ?").get(SESSION);
 
       await expect(
-        runCommand("sendMessage", {
+        sendMessage({
           sessionId: SESSION,
           content: "hello",
           model: "gpt-6-astra",
           agentHarness: "codex-app-server",
-          permissionMode,
+          permissionMode: permissionMode as string,
         })
-      ).rejects.toThrow("Unsupported permission mode");
+      ).rejects.toThrow(message);
 
       expect(startTurn).not.toHaveBeenCalled();
       expect(mockInvalidate).not.toHaveBeenCalled();
       expect(db.prepare("SELECT * FROM sessions WHERE id = ?").get(SESSION)).toEqual(before);
     }
   );
+
+  it("refuses a Gemini plan before admitting the turn or switching the chat's agent", async () => {
+    const startTurn = vi.spyOn(agentService, "startTurn");
+    const before = db.prepare("SELECT * FROM sessions WHERE id = ?").get(SESSION);
+    await expect(
+      sendMessage({
+        sessionId: SESSION,
+        content: "plan the migration",
+        agentHarness: "gemini",
+        model: "gemini-4-neon",
+        permissionMode: "plan",
+      })
+    ).rejects.toThrow("Gemini does not offer plan mode.");
+    expect(startTurn).not.toHaveBeenCalled();
+    expect(db.prepare("SELECT * FROM sessions WHERE id = ?").get(SESSION)).toEqual(before);
+  });
 
   it("REJECTS the send when the agent server is disconnected", async () => {
     vi.spyOn(agentService, "isConnected").mockReturnValue(false);
@@ -164,7 +295,7 @@ describeWithDb("sendMessage", () => {
   // to await admission. `turn/start` acks the moment the turn is admitted
   // (before the harness runs a step), so awaiting costs a hop, not a turn.
   describe("when the wire refuses admission", () => {
-    it("REJECTS the send on turnActive without disturbing the running turn", async () => {
+    it("queues the person's send on turnActive without disturbing the running turn", async () => {
       vi.spyOn(agentService, "isConnected").mockReturnValue(true);
       vi.spyOn(agentService, "startTurn").mockRejectedValue(
         new WireRequestError(
@@ -173,13 +304,20 @@ describeWithDb("sendMessage", () => {
         )
       );
 
-      // Not accepted: returning normally here would ack `accepted: true` for a
-      // turn the server refused, stranding the optimistic bubble.
-      await expect(send(SESSION)).rejects.toThrow(/still working/i);
+      await expect(send(SESSION)).resolves.toEqual({ turnId: "turn-1", queued: true });
+      const held = { sessionId: SESSION, id: "turn-1" };
+      expect(await run(api.queuedMessage, held)).toEqual({ content: "hello" });
+      expect(await run(api.removeQueuedMessage, held)).toEqual({ removed: true });
 
-      // The turn that IS running belongs to somebody — it must not be
-      // flipped to an error status just because our send lost the race.
-      expect(row(SESSION)).toMatchObject({ status: "working", error_message: null });
+      expect(
+        db
+          .prepare("SELECT status, error_message, error_category FROM sessions WHERE id = ?")
+          .get(SESSION)
+      ).toEqual({
+        status: "idle",
+        error_message: null,
+        error_category: null,
+      });
     });
 
     it("REJECTS the send and errors the session when no turn was admitted", async () => {
@@ -266,11 +404,15 @@ describeWithDb("sendMessage", () => {
   // status is already "working" while `message_count` is still 0, because the
   // user row is written by the engine's echo and not by this command.
   describe("the harness binding", () => {
-    const sendWith = (harness: string, turnId: string) =>
-      runCommand("sendMessage", {
+    const sendWith = (
+      harness: InputOf<typeof api.sendMessage>["agentHarness"],
+      turnId: string,
+      model = "gpt-5.5-codex"
+    ) =>
+      sendMessage({
         sessionId: SESSION,
         content: "hello",
-        model: "gpt-5.5-codex",
+        model,
         agentHarness: harness,
         turnId,
       });
@@ -282,17 +424,25 @@ describeWithDb("sendMessage", () => {
         }
       ).agent_harness;
 
-    it("moves to the harness of a send that is admitted", async () => {
+    it.each([
+      ["codex-app-server", "gpt-5.5-codex"],
+      ["gemini", "gemini-4-neon"],
+    ] as const)("opens the first turn on the selected %s model", async (agent, model) => {
       vi.spyOn(agentService, "isConnected").mockReturnValue(true);
       const startTurn = vi.spyOn(agentService, "startTurn").mockResolvedValue(undefined as never);
 
-      await expect(sendWith("codex-sdk", "turn-1")).resolves.toEqual({ commandId: "turn-1" });
-
-      expect(harness()).toBe("codex-sdk");
-      expect(startTurn.mock.calls[0][2]).toBe("codex-sdk");
+      await expect(sendWith(agent, "turn-1", model)).resolves.toEqual({ turnId: "turn-1" });
+      expect(harness()).toBe(agent);
+      expect(startTurn).toHaveBeenCalledWith(
+        SESSION,
+        "turn-1",
+        agent,
+        "hello",
+        expect.objectContaining({ model })
+      );
     });
 
-    it("does NOT move for a second client's send inside the echo-only window", async () => {
+    it("refuses a different harness at queue admission before the first echo", async () => {
       vi.spyOn(agentService, "isConnected").mockReturnValue(true);
       const startTurn = vi.spyOn(agentService, "startTurn").mockResolvedValue(undefined as never);
 
@@ -305,13 +455,19 @@ describeWithDb("sendMessage", () => {
         message_count: 0,
       });
 
-      // Client B sends a different harness. The harness lock cannot stop it
-      // (0 messages, nothing locked); the active-turn guard has to.
-      await expect(sendWith("codex-sdk", "turn-b")).rejects.toThrow(/still working/i);
-
-      // The row still describes the turn that is actually running. Rebinding
-      // here would strand the session on a harness that never ran, and the
-      // lock would then reject every follow-up send under the real one.
+      await expect(sendWith("codex-app-server", "turn-b")).rejects.toThrow(/Cannot switch agent/i);
+      await expect(
+        run(api.steerMessage, {
+          sessionId: SESSION,
+          agentHarness: "codex-app-server",
+          model: "gpt-5.5-codex",
+          content: "hello",
+        })
+      ).rejects.toThrow(/Cannot switch agent/i);
+      expect(await run(api.queuedMessages, { sessionId: SESSION })).toEqual({
+        paused: null,
+        items: [],
+      });
       expect(harness()).toBe("claude-code");
       expect(startTurn).toHaveBeenCalledOnce();
     });
@@ -328,7 +484,7 @@ describeWithDb("sendMessage", () => {
       db.prepare(`UPDATE workspaces SET kind = 'cloud', state = 'ready' WHERE id = 'w1'`).run();
 
       await expect(
-        runCommand("sendMessage", {
+        sendMessage({
           sessionId: SESSION,
           content: "hello",
           model: "gpt-6.1-sol",
@@ -336,7 +492,7 @@ describeWithDb("sendMessage", () => {
           thinkingLevel: "medium",
           turnId: "turn-1",
         })
-      ).resolves.toEqual({ commandId: "turn-1" });
+      ).resolves.toEqual({ turnId: "turn-1" });
 
       expect(harness()).toBe("codex-app-server");
       expect(push).toHaveBeenCalledWith(SESSION, { harness: "codex-app-server" });
@@ -347,7 +503,7 @@ describeWithDb("sendMessage", () => {
       const startTurn = vi.spyOn(agentService, "startTurn").mockResolvedValue(undefined as never);
       db.prepare(`UPDATE sessions SET message_count = 2 WHERE id = ?`).run(SESSION);
 
-      await expect(sendWith("codex-sdk", "turn-1")).rejects.toThrow(/Cannot switch agent/i);
+      await expect(sendWith("codex-app-server", "turn-1")).rejects.toThrow(/Cannot switch agent/i);
 
       expect(harness()).toBe("claude-code");
       expect(startTurn).not.toHaveBeenCalled();
@@ -356,13 +512,13 @@ describeWithDb("sendMessage", () => {
 
   describe("cloud turns", () => {
     const cloudSend = (thinkingLevel: unknown, model = "opus") =>
-      runCommand("sendMessage", {
+      sendMessage({
         sessionId: SESSION,
         content: "hello",
         model,
         agentHarness: "claude-code",
         turnId: "turn-1",
-        ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+        ...(thinkingLevel !== undefined ? { thinkingLevel: thinkingLevel as string } : {}),
       });
 
     beforeEach(() => {
@@ -370,13 +526,49 @@ describeWithDb("sendMessage", () => {
       vi.spyOn(cloudDriver, "hasLiveCloudSession").mockReturnValue(true);
     });
 
+    it.each([
+      {
+        report: null,
+        stage: "paused",
+        lastLine: { status: "paused", reason: "wake failed — try again" },
+      },
+      { report: "resuming", stage: "resuming", lastLine: { status: "resuming" } },
+      { report: "running", stage: null, lastLine: { status: "running" } },
+      { report: "paused", stage: "paused", lastLine: { status: "paused" } },
+    ])(
+      "keeps the row and chat line from a $report report when a send fails",
+      async ({ report, stage, lastLine }) => {
+        db.prepare(
+          "UPDATE workspaces SET init_stage='paused', current_session_id=? WHERE id='w1'"
+        ).run(SESSION);
+        const announce = vi.spyOn(cloudDriver, "announceCloudEnv");
+        vi.spyOn(cloudDriver, "startCloudTurn").mockImplementation(async () => {
+          expect(db.prepare("SELECT init_stage FROM workspaces WHERE id='w1'").get()).toEqual({
+            init_stage: "resuming",
+          });
+          if (report) {
+            applyCloudStatus("w1", { status: report });
+            cloudDriver.announceCloudEnv("w1", SESSION, { status: report });
+          }
+          throw new Error("send refused");
+        });
+        await expect(cloudSend("high")).rejects.toThrow("send refused");
+        expect(db.prepare("SELECT state, init_stage FROM workspaces WHERE id='w1'").get()).toEqual({
+          state: "ready",
+          init_stage: stage,
+        });
+        expect(announce).toHaveBeenCalledTimes(2);
+        expect(announce).toHaveBeenLastCalledWith("w1", SESSION, lastLine);
+      }
+    );
+
     it("hands the driver the turn's harness, model and thinking level, in the platform's vocabulary", async () => {
       const startCloudTurn = vi
         .spyOn(cloudDriver, "startCloudTurn")
         .mockResolvedValue(undefined as never);
 
       // `max` is AGNT's level; the engine deus runs locally has no such level.
-      await expect(cloudSend("max")).resolves.toEqual({ commandId: "turn-1" });
+      await expect(cloudSend("max")).resolves.toEqual({ turnId: "turn-1" });
 
       expect(startCloudTurn).toHaveBeenCalledWith(SESSION, "turn-1", "hello", {
         harness: "claude-code",
@@ -405,14 +597,16 @@ describeWithDb("sendMessage", () => {
     );
   });
 
-  it("still refuses a send while a turn is running, from every active status", async () => {
+  it("queues a person's message from every active status", async () => {
     vi.spyOn(agentService, "isConnected").mockReturnValue(true);
     vi.spyOn(agentService, "startTurn").mockResolvedValue(undefined as never);
 
+    claimTurn(SESSION, "active");
+    admitTurn(SESSION, "active");
     for (const status of ["working", "needs_plan_response", "needs_response"]) {
       db.prepare(`UPDATE sessions SET status = ? WHERE id = ?`).run(status, SESSION);
-      await expect(send(SESSION)).rejects.toThrow();
-      // Refused, not errored — the running turn is untouched.
+      await expect(send(SESSION)).resolves.toEqual({ turnId: "turn-1", queued: true });
+      await run(api.removeQueuedMessage, { sessionId: SESSION, id: "turn-1" });
       expect(row(SESSION).status).toBe(status);
     }
   });

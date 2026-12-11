@@ -29,15 +29,17 @@ describe("getShellEnvironment", () => {
     expect(env.HOME).toBe("/home/test");
   });
 
-  it("strips ANTHROPIC_API_KEY from environment", async () => {
+  it("strips sign-ins that would replace the accounts Deus manages", async () => {
     mockExecFileSync.mockReturnValue(
-      "_SHELL_ENV_DELIMITER_ANTHROPIC_API_KEY=sk-123\nPATH=/usr/bin\n_SHELL_ENV_DELIMITER_"
+      "_SHELL_ENV_DELIMITER_ANTHROPIC_API_KEY=sk-123\nANTHROPIC_AUTH_TOKEN=t\nGH_TOKEN=ghp_1\nPATH=/usr/bin\n_SHELL_ENV_DELIMITER_"
     );
 
     const { getShellEnvironment } = await importFresh();
     const env = getShellEnvironment();
 
     expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+    expect(env.GH_TOKEN).toBeUndefined();
     expect(env.PATH).toBe("/usr/bin");
   });
 
@@ -86,6 +88,17 @@ describe("getShellEnvironment", () => {
     expect(first).toBe(second); // Same reference
   });
 
+  it("caches an empty environment when the login shell fails", async () => {
+    mockExecFileSync.mockImplementationOnce(() => {
+      throw Object.assign(new Error("shell timed out"), { signal: "SIGKILL" });
+    });
+
+    const { getShellEnvironment } = await importFresh();
+    expect(getShellEnvironment()).toEqual({});
+    expect(getShellEnvironment()).toEqual({});
+    expect(mockExecFileSync).toHaveBeenCalledTimes(1);
+  });
+
   it("handles empty environment section", async () => {
     mockExecFileSync.mockReturnValue("_SHELL_ENV_DELIMITER__SHELL_ENV_DELIMITER_");
 
@@ -126,4 +139,77 @@ describe("getShellEnvironment", () => {
       process.env.SHELL = originalShell;
     }
   });
+
+  it("gives the installed app the login shell's PATH after its own", async () => {
+    const saved = { PATH: process.env.PATH, DEUS_PACKAGED: process.env.DEUS_PACKAGED };
+    process.env.DEUS_PACKAGED = "1";
+    process.env.PATH = "/App/Resources/bin:/usr/bin:/bin";
+    mockExecFileSync.mockReturnValue(
+      "_SHELL_ENV_DELIMITER_PATH=/opt/homebrew/bin:/usr/bin\n_SHELL_ENV_DELIMITER_"
+    );
+    try {
+      const { applyShellEnvironment } = await import("../agents/environment");
+      applyShellEnvironment();
+      expect(process.env.PATH).toBe("/App/Resources/bin:/usr/bin:/bin:/opt/homebrew/bin");
+    } finally {
+      process.env.PATH = saved.PATH;
+      if (saved.DEUS_PACKAGED === undefined) delete process.env.DEUS_PACKAGED;
+      else process.env.DEUS_PACKAGED = saved.DEUS_PACKAGED;
+    }
+  });
+
+  it.each(["backend first", "shell first"])(
+    "keeps shell and inherited proxy exclusions in both spellings, %s",
+    async (order) => {
+      vi.stubEnv("NO_PROXY", "inherited.example");
+      vi.stubEnv("no_proxy", "");
+      mockExecFileSync.mockReturnValue(
+        "_SHELL_ENV_DELIMITER_NO_PROXY=.corp.internal\nno_proxy=.lab.internal\n_SHELL_ENV_DELIMITER_"
+      );
+      try {
+        const { configureBackendEnv } = await import("../../backend/runtime-env");
+        const { applyShellEnvironment } = await import("../agents/environment");
+        if (order === "shell first") applyShellEnvironment();
+        configureBackendEnv();
+        expect(process.env.no_proxy?.split(",")).toContain("inherited.example");
+        if (order === "backend first") applyShellEnvironment();
+        expect(new Set(process.env.no_proxy?.split(","))).toEqual(
+          new Set([
+            "inherited.example",
+            ".corp.internal",
+            ".lab.internal",
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "[::1]",
+          ])
+        );
+        expect(process.env.NO_PROXY).toBe(process.env.no_proxy);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  );
+
+  it.each(["inherited", "login shell"])(
+    "preserves an explicit wildcard from the %s",
+    async (source) => {
+      vi.stubEnv("NO_PROXY", source === "inherited" ? "*" : "inherited.example");
+      vi.stubEnv("no_proxy", "lower.example");
+      mockExecFileSync.mockReturnValue(
+        "_SHELL_ENV_DELIMITER_no_proxy=" +
+          (source === "login shell" ? "*" : ".corp.internal") +
+          "\n_SHELL_ENV_DELIMITER_"
+      );
+      try {
+        const { configureBackendEnv } = await import("../../backend/runtime-env");
+        const { applyShellEnvironment } = await import("../agents/environment");
+        configureBackendEnv();
+        applyShellEnvironment();
+        expect([process.env.NO_PROXY, process.env.no_proxy]).toEqual(["*", "*"]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  );
 });

@@ -1,12 +1,9 @@
 /**
  * MessageInput — the chat composer pill.
  *
- * Session-aware presentational view: all staged content (draft, pastes,
- * inspected elements, file/skill mentions, image attachments, model,
- * thinking level, plan mode) is read from `sessionComposerStore` keyed
- * by `sessionId`. Two surfaces rendering with the same sessionId — main
- * chat, focus-mode overlay, activity modal — see and mutate the same
- * state in real time.
+ * The chat, focus-mode overlay and activity modal share staged content and
+ * explicit choices in `sessionComposerStore` by sessionId. The parent
+ * supplies the model from those choices, the chat's turns and its lane's lists.
  *
  * What DOES live locally here:
  *   - @ file-picker popover open/close + query + highlighted row
@@ -14,53 +11,63 @@
  *   - textarea cursor / focus / scroll (implicit in DOM)
  * These are per-interaction UI ephemera — they shouldn't cross surfaces.
  *
- * The only thing the parent still owns is the *send path*: we call
- * `onSend(combinedContent)` and the parent (SessionComposer) wires it
- * into the session mutation + clears store content on success.
+ * The parent submits the message. Its acknowledgement clears this input’s
+ * submitted snapshot, even if more was staged in the meantime.
  */
 
+import type { OpenChatWithModel } from "@/shared/agents/picker";
+import { tempo } from "@/shared/lib/tempo";
+import { ComposerTray } from "./ComposerTray";
+import { useEffect, useId, useMemo } from "react";
 import type { SessionStatus } from "@/shared/types";
+import { agentConfigOf } from "@/features/workspace/lib/reach";
+import { locationOf } from "@/features/sidebar/lib/location";
+import { isMac } from "@/platform/capabilities";
+import { canPlan } from "@shared/harnesses";
 import { ACTIVE_TURN_STATUSES, type WorkspaceKind } from "@shared/enums";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { AnimatePresence, motion } from "framer-motion";
-import { Minimize2, ArrowUp, Square, Wrench } from "lucide-react";
-import { useFileMention } from "../hooks/useFileMention";
+import { Minimize2, Square, Wrench } from "lucide-react";
+import { useEditQueuedMessage } from "../api/session.queries";
+import { mentionValue, useFileMention } from "../hooks/useFileMention";
+import { useSession } from "../api/session.queries";
+import { useArtifactTemplates } from "@/features/artifacts";
+import { useCloudSlashItems } from "../hooks/useCloudSlashItems";
 import { useSlashCommand } from "../hooks/useSlashCommand";
+import { attachImageFiles } from "../store/sessionComposerStore";
 import { useSessionComposer } from "../hooks/useSessionComposer";
 import { FileMentionPopover } from "./FileMentionPopover";
 import { SlashCommandPopover } from "./SlashCommandPopover";
 import { setupEnvironmentPrompt } from "../lib/sessionPrompts";
+import { willQueueMessage } from "../lib/queuedMessages";
+import { extractImagesFromClipboard, buildMessageContent } from "../lib/imageAttachments";
 import {
-  extractImagesFromClipboard,
-  processImageFiles,
-  buildMessageContent,
-} from "../lib/imageAttachments";
-import {
-  InputGroup,
+  ComposerInputGroup,
+  ComposerSendButton,
   InputGroupAddon,
   InputGroupButton,
   InputGroupTextarea,
 } from "@/components/ui/input-group";
 import { Button } from "@/components/ui/button";
+import { isImeComposing } from "@/shared/lib/keyboard";
 import { cn } from "@/shared/lib/utils";
 import { PastedTextCard } from "./PastedTextCard";
+import { MissingAttachments } from "./MissingAttachments";
+import { QueuedMessageList } from "./QueuedMessageList";
+import { useComposerBots } from "@/features/bots/useComposerBots";
+import { botAgentLabel } from "@shared/bots";
 import { PastedImageCard } from "./PastedImageCard";
 import { InspectedElementCard } from "./InspectedElementCard";
+import { ArtifactCommentCard } from "./ArtifactCommentCard";
 import { FileMentionCard } from "./FileMentionCard";
 import { SkillMentionCard } from "./SkillMentionCard";
 import { serializeInspectElement } from "../lib/parseInspectTags";
-import {
-  DEFAULT_MODEL,
-  DEFAULT_THINKING_LEVEL,
-  getAgentHarnessForModel,
-  getModelOption,
-  getThinkingLevelsForModel,
-  type AgentHarness,
-  type ThinkingLevel,
-} from "@/shared/agents";
-import { ThinkingPicker } from "./ThinkingPicker";
-import { ModelPicker } from "./ModelPicker";
+import { serializeArtifactCommentReference } from "../lib/parseArtifactCommentTags";
+import { DEFAULT_THINKING_LEVEL, composerThinking, type ThinkingLevel } from "@/shared/agents";
+import type { ChatModelSelection } from "@/shared/hooks/useModelLists";
+import { gatewayEffort } from "@shared/gateways";
+import { ModelPicker } from "./model-picker/ModelPicker";
 import { PlanModeToggle } from "./PlanModeToggle";
 import { ContextTokenIndicator } from "./ContextTokenIndicator";
 
@@ -76,12 +83,11 @@ interface MessageInputProps {
   workspacePath?: string | null;
   /** Cloud sessions hide plan mode because the sidecar runs bypass. */
   workspaceKind?: WorkspaceKind | null;
-  /** Seed initial model on first mount if the store doesn't have this
-   *  session yet. Ignored afterwards. */
-  initialModel?: string;
+  selection: ChatModelSelection;
 
   sending: boolean;
   sessionStatus?: SessionStatus;
+  steerTurnId?: string;
   contextTokenCount?: number;
   contextUsedPercent?: number;
   /** Whether the session already has messages (gates model-switch behaviour). */
@@ -90,10 +96,21 @@ interface MessageInputProps {
   environmentUnconfigured?: boolean;
   showCompactButton?: boolean;
 
-  onSend: (content: string) => void;
+  onSend: (content: string, mode?: "steer") => boolean | Promise<boolean>;
+  /** The draft can still be edited while its workspace starts. */
+  sendDisabledReason?: string;
   onCompact?: () => void;
   onStop?: () => void;
-  onOpenNewTab?: (initialModel?: string) => void;
+  onOpenNewTab?: OpenChatWithModel;
+
+  /** Replaces the default "Ask a follow-up…" hint. */
+  placeholder?: string;
+  /** Whether `@` lists the workspace's files. Off where there is no checkout
+   *  to list yet (a workspace that is still starting). */
+  fileMentionsEnabled?: boolean;
+
+  /** The level the chat starts on (its latest turn's); `defaultThinking` without one. */
+  initialThinking?: ThinkingLevel;
 
   /** User setting — default thinking level for new sessions / clamp target
    *  when switching to a model that doesn't support the current level. */
@@ -105,11 +122,13 @@ interface MessageInputProps {
 interface ComposerStagedContentProps {
   skillMentions: ReturnType<typeof useSessionComposer>["skillMentions"];
   inspectedElements: ReturnType<typeof useSessionComposer>["inspectedElements"];
+  artifactComments: ReturnType<typeof useSessionComposer>["artifactComments"];
   fileMentions: ReturnType<typeof useSessionComposer>["fileMentions"];
   imageAttachments: ReturnType<typeof useSessionComposer>["imageAttachments"];
   pastedTexts: ReturnType<typeof useSessionComposer>["pastedTexts"];
   onRemoveSkill: (id: string) => void;
   onRemoveInspectedElement: (id: string) => void;
+  onRemoveArtifactComment: (id: string) => void;
   onRemoveFileMention: (id: string) => void;
   onRemoveImage: (id: string) => void;
   onRemovePastedText: (id: string) => void;
@@ -118,17 +137,22 @@ interface ComposerStagedContentProps {
 function ComposerStagedContent({
   skillMentions,
   inspectedElements,
+  artifactComments,
   fileMentions,
   imageAttachments,
   pastedTexts,
   onRemoveSkill,
   onRemoveInspectedElement,
+  onRemoveArtifactComment,
   onRemoveFileMention,
   onRemoveImage,
   onRemovePastedText,
 }: ComposerStagedContentProps) {
   const hasPills =
-    skillMentions.length > 0 || inspectedElements.length > 0 || fileMentions.length > 0;
+    skillMentions.length > 0 ||
+    inspectedElements.length > 0 ||
+    artifactComments.length > 0 ||
+    fileMentions.length > 0;
   const hasImages = imageAttachments.length > 0;
   const hasPastes = pastedTexts.length > 0;
 
@@ -151,6 +175,13 @@ function ComposerStagedContent({
                 key={element.id}
                 element={element}
                 onRemove={() => onRemoveInspectedElement(element.id)}
+              />
+            ))}
+            {artifactComments.map((comment) => (
+              <ArtifactCommentCard
+                key={comment.id}
+                comment={comment}
+                onRemove={() => onRemoveArtifactComment(comment.id)}
               />
             ))}
             {fileMentions.map((mention) => (
@@ -206,51 +237,57 @@ export function MessageInput({
   workspaceId = null,
   workspacePath = null,
   workspaceKind = null,
-  initialModel,
+  selection,
   sending,
   sessionStatus,
+  steerTurnId,
   contextTokenCount = 0,
   contextUsedPercent = 0,
   hasMessages = false,
   environmentUnconfigured = false,
   showCompactButton = false,
   onSend,
+  sendDisabledReason,
   onCompact,
   onStop,
   onOpenNewTab,
+  initialThinking,
   defaultThinking = DEFAULT_THINKING_LEVEL,
+  placeholder,
+  fileMentionsEnabled = true,
   className,
 }: MessageInputProps) {
   const isMobile = useIsMobile();
+  const location = workspaceKind ? locationOf({ kind: workspaceKind }) : null;
+  const localChat = location === "local" && sessionStatus !== undefined;
+  const canSteer = localChat && sessionStatus === "working";
+  const queueing = willQueueMessage(workspaceKind, sessionStatus);
+  const { edit, editing } = useEditQueuedMessage(sessionId);
 
   // Composer content — subscribed from the store, mutated via bound setters.
   const composer = useSessionComposer(sessionId, {
-    initialModel: initialModel ?? DEFAULT_MODEL,
+    initialModel: selection.picked,
+    initialThinking,
     defaultThinking,
   });
 
   const {
     draft,
-    model,
     thinkingLevel,
     planModeEnabled,
     pastedTexts,
     inspectedElements,
+    artifactComments,
     fileMentions,
     skillMentions,
     imageAttachments,
   } = composer;
 
-  const selectedOption = getModelOption(model);
-  const agentHarness: AgentHarness = selectedOption?.agentHarness ?? getAgentHarnessForModel(model);
-  const modelId = selectedOption?.model ?? model;
+  const { model, agentHarness, lists: modelLists, live: listIsLive } = selection;
   const isClaudeAgent = agentHarness === "claude-code";
 
-  // Build combined message content from all staged sources.
-  // See the big block-comment in the previous revision for ordering rationale
-  // (skills first → inspected elements → file mentions → pastes → typed text,
-  // then images appended as canonical `image` PartInputs).
-  const buildCombinedContent = () => {
+  const showPlanMode = canPlan(agentHarness, workspaceKind);
+  const buildCombinedContent = (typed: string) => {
     const textParts: string[] = [];
     if (skillMentions.length > 0) {
       textParts.push(skillMentions.map((s) => `/${s.name}`).join(" "));
@@ -258,13 +295,15 @@ export function MessageInput({
     for (const el of inspectedElements) {
       textParts.push(serializeInspectElement(el));
     }
+    for (const comment of artifactComments) {
+      textParts.push(serializeArtifactCommentReference(comment));
+    }
     if (fileMentions.length > 0) {
       textParts.push(fileMentions.map((fm) => `@${fm.path}`).join(" "));
     }
     for (const paste of pastedTexts) {
       textParts.push(paste.content);
     }
-    const typed = draft.trim();
     if (typed) textParts.push(typed);
     const combinedText = textParts.join("\n\n");
 
@@ -276,57 +315,106 @@ export function MessageInput({
     pastedTexts.length > 0 ||
     imageAttachments.length > 0 ||
     inspectedElements.length > 0 ||
+    artifactComments.length > 0 ||
     fileMentions.length > 0 ||
     skillMentions.length > 0;
 
-  const handleSend = () => {
-    if (sending || !hasContent) return;
-    const combined = buildCombinedContent();
-    if (combined) onSend(combined);
-    // Parent clears store content on successful send (see SessionComposer
-    // onMessageSent → composer.clearContent).
+  const disabledReason = sendDisabledReason || selection.unavailable;
+  const canSend = hasContent && !sending && !editing && !disabledReason;
+  const handleSend = async (mode?: "steer") => {
+    if (!canSend) return;
+    let typed = draft.trim();
+    if (showPlanMode && /^\/plan(?:\s|$)/.test(draft)) {
+      typed = typed.slice("/plan".length).trimStart();
+      if (!typed) {
+        composer.setDraft("");
+        composer.togglePlanMode();
+        return;
+      }
+      if (!planModeEnabled) composer.togglePlanMode();
+    }
+    const combined = buildCombinedContent(typed);
+    if (combined && (await onSend(combined, mode))) composer.clearSent();
   };
 
   // @ file mention popover — local UI-ephemeral state (open/close, query,
   // selected index). Picked files get pushed into the composer store.
+  const bots = useComposerBots({
+    sessionId,
+    local: localChat,
+    chat: useSession(sessionId).data,
+  });
+  const { data: artifactTemplates } = useArtifactTemplates(true, !isCloudDirectWebMode());
   const fileMention = useFileMention({
+    bots: bots.offered,
+    artifactTemplates,
     value: draft,
-    workspaceId: workspaceId ?? null,
+    workspaceId: fileMentionsEnabled ? (workspaceId ?? null) : null,
     onChange: composer.setDraft,
     onAddMention: (result) => composer.addFileMention({ path: result.path, name: result.name }),
   });
 
-  // / slash command popover — same pattern. Picked skills → store.
+  // / slash command popover — same pattern. Picked skills → store. Rule 1: the
+  // configuration where the agent runs; in the cloud, what reaches it from here.
+  const agentConfig = agentConfigOf({
+    kind: workspaceKind ?? "worktree",
+    workspace_path: workspacePath ?? "",
+    current_session_id: sessionId ?? null,
+  });
+  const cloudSlashItems = useCloudSlashItems(agentConfig.where === "cloud" && isClaudeAgent);
+  const { togglePlanMode } = composer;
+  const slashActions = useMemo(
+    () =>
+      showPlanMode
+        ? [
+            {
+              kind: "action" as const,
+              name: "plan",
+              description: planModeEnabled ? "Exit plan mode" : "Enter plan mode",
+              run: togglePlanMode,
+            },
+          ]
+        : [],
+    [showPlanMode, planModeEnabled, togglePlanMode]
+  );
   const slashCommand = useSlashCommand({
     value: draft,
-    workspacePath,
+    config: agentConfig,
+    cloudItems: cloudSlashItems,
     onChange: composer.setDraft,
-    enabled: isClaudeAgent,
+    includeAgentCommands: isClaudeAgent,
+    actions: slashActions,
     onAddSkill: (skill) =>
       composer.addSkillMention({ name: skill.name, description: skill.description }),
   });
 
+  const composerId = useId();
+  const showSlash =
+    slashCommand.isOpen &&
+    (slashCommand.loading || !!slashCommand.query || slashCommand.results.length > 0);
+  const listId = showSlash
+    ? `${composerId}-slash`
+    : fileMention.isOpen
+      ? `${composerId}-files`
+      : undefined;
+  const getOptionId = (value: string) => `${listId}-${encodeURIComponent(value)}`;
+  const activeList = showSlash ? slashCommand : fileMention;
+  const selected = showSlash
+    ? slashCommand.results[slashCommand.selectedIndex]?.name
+    : fileMention.selected && mentionValue(fileMention.selected);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isImeComposing(e)) return;
     // Popovers get first pass at arrow/enter/escape.
-    if (slashCommand.handleKeyDown(e)) {
+    if (listId && activeList.handleKeyDown(e)) {
       e.preventDefault();
       return;
     }
-    if (fileMention.handleKeyDown(e)) {
-      e.preventDefault();
-      return;
-    }
-    if (
-      e.key === "Enter" &&
-      !isMobile &&
-      !e.shiftKey &&
-      !e.metaKey &&
-      !e.ctrlKey &&
-      !e.nativeEvent.isComposing
-    ) {
-      e.preventDefault();
-      handleSend();
-    }
+    if (e.key !== "Enter" || isMobile || e.shiftKey) return;
+    const modified = e.metaKey || e.ctrlKey;
+    if (modified && (!localChat || e.altKey || (isMac ? e.ctrlKey : e.metaKey))) return;
+    e.preventDefault();
+    void handleSend(canSteer && modified ? "steer" : undefined);
   };
 
   const handlePaste = async (e: React.ClipboardEvent) => {
@@ -334,8 +422,7 @@ export function MessageInput({
     const imageFiles = extractImagesFromClipboard(e);
     if (imageFiles.length > 0) {
       e.preventDefault();
-      const processed = await processImageFiles(imageFiles);
-      if (processed.length) composer.addImageAttachments(processed);
+      await attachImageFiles(sessionId, imageFiles);
       return;
     }
     // Long text paste: preventDefault + stash as a card. Short pastes fall
@@ -349,23 +436,36 @@ export function MessageInput({
     }
   };
 
-  const modelThinkingLevels = getThinkingLevelsForModel(agentHarness, modelId);
+  // A level the model lacks runs as the nearest it has: once the model list is
+  // live, that is the one shown, and the chat keeps it, so what the picker shows
+  // is what a send carries. Against the catalog alone the chat keeps its own.
+  const fitTo =
+    model && agentHarness && listIsLive(agentHarness) ? selection.thinkingLevels : undefined;
+  const shownThinking = selection.gatewayModel
+    ? (gatewayEffort(selection.gatewayThinking, thinkingLevel) ?? "off")
+    : composerThinking(thinkingLevel, fitTo, defaultThinking);
+  const live = !!selection.gatewayModel || fitTo !== undefined;
+  const { setThinkingLevel } = composer;
+  useEffect(() => {
+    if (live && shownThinking !== thinkingLevel) setThinkingLevel(shownThinking);
+  }, [live, shownThinking, thinkingLevel, setThinkingLevel]);
 
   // Suggest setup only in an empty, idle chat with a known missing recipe.
-  const setupLocation =
-    workspaceKind === "cloud" ? "cloud" : workspaceKind === "worktree" ? "local" : null;
   const showSetupNudge =
-    setupLocation !== null &&
+    location !== null &&
     environmentUnconfigured &&
     !hasMessages &&
+    !!model &&
     !sending &&
     (!sessionStatus || !ACTIVE_TURN_STATUSES.includes(sessionStatus));
   const handleSetupEnvironment = () => {
-    if (setupLocation) onSend(setupEnvironmentPrompt(setupLocation));
+    if (location) onSend(setupEnvironmentPrompt(location));
   };
 
-  // Only local Claude sessions support plan mode; cloud sidecars run bypass.
-  const showPlanMode = isClaudeAgent && workspaceKind !== "cloud";
+  const sendLabel = queueing ? "Queue message" : "Send message";
+  let sendTitle = `${sendLabel} (Enter)`;
+  if (queueing && isMobile) sendTitle = sendLabel;
+  else if (canSteer) sendTitle += ` · Steer (${isMac ? "⌘" : "Ctrl+"}Enter)`;
   return (
     <div className={cn("relative z-20 shrink-0 px-2 pb-2", className)}>
       <AnimatePresence initial={false}>
@@ -374,8 +474,8 @@ export function MessageInput({
             key="setup-nudge"
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 6 }}
-            transition={{ duration: 0.2, ease: [0.215, 0.61, 0.355, 1] }}
+            exit={{ opacity: 0, y: 6, transition: tempo.moderate.exit }}
+            transition={tempo.moderate}
             className="mb-2 flex"
           >
             <button
@@ -392,164 +492,192 @@ export function MessageInput({
           </motion.div>
         )}
       </AnimatePresence>
-
-      <InputGroup
-        data-no-ring={true}
-        className="bg-bg-muted/75 ring-border-subtle relative overflow-visible rounded-2xl border-0 shadow-sm ring-1 backdrop-blur-xl"
-      >
-        <ComposerStagedContent
-          skillMentions={skillMentions}
-          inspectedElements={inspectedElements}
-          fileMentions={fileMentions}
-          imageAttachments={imageAttachments}
-          pastedTexts={pastedTexts}
-          onRemoveSkill={composer.removeSkillMention}
-          onRemoveInspectedElement={composer.removeInspectedElement}
-          onRemoveFileMention={composer.removeFileMention}
-          onRemoveImage={composer.removeImageAttachment}
-          onRemovePastedText={composer.removePastedText}
-        />
-
+      <div className="relative isolate grid grid-cols-1 [--tray-cap:min(320px,40dvh)] [&>[data-slot=input-group]]:z-10 [&>[data-slot=input-group]]:row-start-2">
+        {localChat && (
+          <QueuedMessageList
+            leading={bots.tray}
+            leadingOpen={bots.waiting}
+            sessionId={sessionId}
+            canSteer={canSteer}
+            turnId={steerTurnId}
+            editDisabled={sending || editing}
+            onEdit={edit}
+          />
+        )}
         <AnimatePresence initial={false}>
-          {slashCommand.isOpen && (
-            <motion.div
-              key="slash-command-sheet"
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: "auto", opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: 0.18, ease: [0.215, 0.61, 0.355, 1] }}
-              className="w-full overflow-hidden"
-            >
-              <SlashCommandPopover
-                results={slashCommand.results}
-                loading={slashCommand.loading}
-                selectedIndex={slashCommand.selectedIndex}
-                query={slashCommand.query}
-                onSelect={slashCommand.selectItem}
-              />
-            </motion.div>
+          {listId && (
+            <ComposerTray>
+              {showSlash ? (
+                <SlashCommandPopover
+                  listId={listId}
+                  getOptionId={getOptionId}
+                  results={slashCommand.results}
+                  loading={slashCommand.loading}
+                  selectedIndex={slashCommand.selectedIndex}
+                  query={slashCommand.query}
+                  onHighlight={slashCommand.setSelectedIndex}
+                  onSelect={slashCommand.selectItem}
+                />
+              ) : (
+                <FileMentionPopover
+                  listId={listId}
+                  optionId={(option) => getOptionId(mentionValue(option))}
+                  options={fileMention.options}
+                  selected={fileMention.selected}
+                  loading={fileMention.loading}
+                  query={fileMention.query}
+                  onSelect={fileMention.select}
+                  modelLists={selection.lists}
+                />
+              )}
+            </ComposerTray>
           )}
         </AnimatePresence>
+        <ComposerInputGroup>
+          <MissingAttachments
+            pictures={composer.missingPictures}
+            pastedTexts={composer.missingPastedTexts}
+            onDismiss={composer.dismissMissingAttachments}
+          />
+          {disabledReason &&
+            (sendDisabledReason ||
+              modelLists.find((list) => list.harness === agentHarness)?.unanswered !==
+                "pending") && (
+              <p className="text-text-muted w-full px-4 pt-2 text-xs">{disabledReason}</p>
+            )}
+          <ComposerStagedContent
+            skillMentions={skillMentions}
+            inspectedElements={inspectedElements}
+            artifactComments={artifactComments}
+            fileMentions={fileMentions}
+            imageAttachments={imageAttachments}
+            pastedTexts={pastedTexts}
+            onRemoveSkill={composer.removeSkillMention}
+            onRemoveInspectedElement={composer.removeInspectedElement}
+            onRemoveArtifactComment={composer.removeArtifactComment}
+            onRemoveFileMention={composer.removeFileMention}
+            onRemoveImage={composer.removeImageAttachment}
+            onRemovePastedText={composer.removePastedText}
+          />
 
-        <AnimatePresence initial={false}>
-          {fileMention.isOpen && (
-            <motion.div
-              key="file-mention-sheet"
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: "auto", opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: 0.18, ease: [0.215, 0.61, 0.355, 1] }}
-              className="w-full overflow-hidden"
-            >
-              <FileMentionPopover
-                results={fileMention.results}
-                loading={fileMention.loading}
-                selectedIndex={fileMention.selectedIndex}
-                query={fileMention.query}
-                onSelect={fileMention.selectFile}
+          <InputGroupTextarea
+            aria-controls={selected === undefined ? undefined : listId}
+            aria-activedescendant={
+              listId && selected !== undefined ? getOptionId(selected) : undefined
+            }
+            value={draft}
+            onChange={(e) => {
+              composer.setDraft(e.target.value);
+              fileMention.handleCursorChange(e);
+            }}
+            onPaste={handlePaste}
+            // @ files and / skills read the Mac backend — web-direct has none, so
+            // the hint would promise pickers that come back empty. A cloud chat's
+            // `/` menu lists only what reaches a cloud turn: named when it has any.
+            placeholder={
+              placeholder ??
+              (isCloudDirectWebMode()
+                ? "Ask a follow-up…"
+                : isClaudeAgent && (agentConfig.where !== "cloud" || cloudSlashItems.length > 0)
+                  ? "Ask a follow-up… (@ files, / skills)"
+                  : "Ask a follow-up… (@ files)")
+            }
+            disabled={sending}
+            onKeyDown={handleKeyDown}
+            onBlur={listId ? activeList.dismiss : undefined}
+            onSelect={fileMention.handleCursorChange}
+            onClick={fileMention.handleCursorChange}
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            className="placeholder:text-placeholder max-h-48 min-h-12 overflow-y-auto px-4 py-3"
+          />
+
+          <InputGroupAddon
+            align="block-end"
+            className="flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 pt-0 pb-2"
+          >
+            <div className="flex items-center gap-0.5">
+              {bots.own ? (
+                // A bot's chat runs on the bot's agent and model, whoever sends.
+                <span className="text-text-secondary px-2 text-sm">
+                  {botAgentLabel(bots.own, modelLists)}
+                </span>
+              ) : (
+                <ModelPicker
+                  cloud={location === "cloud"}
+                  model={model}
+                  agentHarness={agentHarness}
+                  lists={modelLists}
+                  gateways={selection.gateways}
+                  previousGateway={selection.previousGateway}
+                  previousLabel={selection.previousLabel}
+                  thinkingLevel={shownThinking}
+                  preferredThinking={thinkingLevel}
+                  defaultThinking={defaultThinking}
+                  hasMessages={hasMessages}
+                  onModelChange={(option, level) => {
+                    if (level !== undefined) composer.pickModel(option.value, level);
+                    else
+                      composer.setModel(
+                        option.value,
+                        listIsLive(option.agentHarness) ? option.thinking?.levels : undefined
+                      );
+                  }}
+                  onThinkingLevelChange={composer.setThinkingLevel}
+                  onOpenNewTab={onOpenNewTab}
+                />
+              )}
+              {showPlanMode && planModeEnabled && (
+                <PlanModeToggle onClick={composer.togglePlanMode} />
+              )}
+            </div>
+
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              {showCompactButton && (
+                <Button
+                  onClick={onCompact}
+                  disabled={sending}
+                  title="Compact conversation"
+                  variant="ghost"
+                  size="sm"
+                  className="text-warning border"
+                >
+                  <Minimize2 className="size-3.5" />
+                  <span className="text-xs font-normal">Compact</span>
+                </Button>
+              )}
+
+              <ContextTokenIndicator
+                contextTokenCount={contextTokenCount}
+                contextUsedPercent={contextUsedPercent}
+                onCompact={onCompact}
               />
-            </motion.div>
-          )}
-        </AnimatePresence>
 
-        <InputGroupTextarea
-          value={draft}
-          onChange={(e) => {
-            composer.setDraft(e.target.value);
-            fileMention.handleCursorChange(e);
-          }}
-          onPaste={handlePaste}
-          // @ files and / skills read the Mac backend — web-direct has none, so
-          // the hint would promise pickers that come back empty.
-          placeholder={
-            isCloudDirectWebMode()
-              ? "Ask a follow-up…"
-              : isClaudeAgent
-                ? "Ask a follow-up… (@ files, / skills)"
-                : "Ask a follow-up… (@ files)"
-          }
-          disabled={sending}
-          onKeyDown={handleKeyDown}
-          onSelect={fileMention.handleCursorChange}
-          onClick={fileMention.handleCursorChange}
-          autoCorrect="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          className="placeholder:text-placeholder max-h-48 min-h-12 overflow-y-auto px-4 py-3"
-        />
+              {sessionStatus && ACTIVE_TURN_STATUSES.includes(sessionStatus) && (
+                <InputGroupButton
+                  onClick={onStop}
+                  variant="default"
+                  size="icon-sm"
+                  title="Stop execution"
+                  aria-label="Stop execution"
+                  className="rounded-full"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                </InputGroupButton>
+              )}
 
-        <InputGroupAddon
-          align="block-end"
-          className="flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 pt-0 pb-2"
-        >
-          <div className="flex items-center gap-0.5">
-            <ModelPicker
-              model={model}
-              hasMessages={hasMessages}
-              onModelChange={composer.setModel}
-              onOpenNewTab={onOpenNewTab}
-            />
-
-            {modelThinkingLevels.length > 0 && (
-              <ThinkingPicker
-                level={thinkingLevel}
-                levels={modelThinkingLevels}
-                onLevelChange={composer.setThinkingLevel}
+              <ComposerSendButton
+                onClick={() => void handleSend()}
+                disabled={!canSend}
+                hasContent={hasContent}
+                title={disabledReason ?? sendTitle}
+                aria-label={sendLabel}
               />
-            )}
-            {showPlanMode && (
-              <PlanModeToggle enabled={planModeEnabled} onClick={composer.togglePlanMode} />
-            )}
-          </div>
-
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            {showCompactButton && (
-              <Button
-                onClick={onCompact}
-                disabled={sending}
-                title="Compact conversation"
-                variant="ghost"
-                size="sm"
-                className="text-warning border"
-              >
-                <Minimize2 className="size-3.5" />
-                <span className="text-xs font-normal">Compact</span>
-              </Button>
-            )}
-
-            <ContextTokenIndicator
-              contextTokenCount={contextTokenCount}
-              contextUsedPercent={contextUsedPercent}
-              onCompact={onCompact}
-            />
-
-            {sessionStatus && ACTIVE_TURN_STATUSES.includes(sessionStatus) && (
-              <InputGroupButton
-                onClick={onStop}
-                variant="default"
-                size="icon-sm"
-                title="Stop execution"
-                aria-label="Stop execution"
-                className="rounded-full"
-              >
-                <Square className="h-3.5 w-3.5 fill-current" />
-              </InputGroupButton>
-            )}
-
-            <InputGroupButton
-              onClick={handleSend}
-              disabled={sending || !hasContent}
-              variant={hasContent ? "default" : "outline"}
-              size="icon-sm"
-              title="Send message (Enter)"
-              aria-label="Send message"
-              className="rounded-full"
-            >
-              <ArrowUp className="h-4 w-4" />
-            </InputGroupButton>
-          </div>
-        </InputGroupAddon>
-      </InputGroup>
+            </div>
+          </InputGroupAddon>
+        </ComposerInputGroup>
+      </div>
     </div>
   );
 }

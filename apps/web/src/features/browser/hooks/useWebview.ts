@@ -27,6 +27,10 @@ interface UseWebviewOptions {
   bounds: Bounds | null;
   /** Whether the panel hosting this tab is currently visible. */
   isVisible: boolean;
+  /** True when the tab carries a persisted unclicked auto-handoff lock across restart. */
+  autoHandoffLocked?: boolean;
+  /** Called when user interaction or explicit navigation lifts the auto-handoff lock. */
+  onAutoHandoffUnlock?: () => void;
 }
 
 interface UseWebviewResult {
@@ -41,11 +45,17 @@ export function useWebview({
   initialUrl,
   bounds,
   isVisible,
+  autoHandoffLocked,
+  onAutoHandoffUnlock,
 }: UseWebviewOptions): UseWebviewResult {
   const instanceRef = useRef<WebviewInstance | null>(null);
   if (instanceRef.current === null) {
-    instanceRef.current = webviewManager.getOrCreate(id, initialUrl);
+    instanceRef.current = webviewManager.getOrCreate(id, initialUrl, { autoHandoffLocked });
   }
+
+  useLayoutEffect(() => {
+    instanceRef.current?.setOnUnlock(onAutoHandoffUnlock);
+  }, [onAutoHandoffUnlock]);
 
   // Single sync point — writes container style synchronously at commit time.
   useLayoutEffect(() => {

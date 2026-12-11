@@ -1,15 +1,21 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useDeusCloudSession } from "@/shared/hooks/useDeusCloudSession";
-import { apiClient } from "@/shared/api/client";
-import type { SessionPanelRef } from "@/features/session";
+import { api } from "@shared/api";
+import { call } from "@/platform/ws";
+import type { ThinkingLevel } from "@/shared/agents";
 import {
-  NewWorkspaceModal,
-  NewWorkspacePromptModal,
+  AddRepositoryDialog,
   CloneRepositoryModal,
   StartNewProjectModal,
 } from "@/features/repository";
-import { SystemPromptModal } from "@/features/session";
-import { SettingsSidebar, SettingsPage } from "@/features/settings";
+import { addProjectActions, hiddenAddProjectCommands } from "@/features/repository/lib/addProject";
+import {
+  SettingsSidebar,
+  SettingsPage,
+  useAssistantArrivals,
+  useDeviceArrivals,
+} from "@/features/settings";
 import {
   useKeyboardShortcuts,
   useZoom,
@@ -20,6 +26,7 @@ import {
 import {
   useWorkspacesByRepo,
   useBulkDiffStats,
+  rereadDiffStats,
   usePRStatus,
   useGhStatus,
   useArchiveWorkspace,
@@ -30,25 +37,49 @@ import { useResizeHandle } from "@/features/workspace";
 import { useRepos } from "@/features/repository/api";
 import { SidebarProvider, useSidebar } from "@/components/ui";
 import { AppSidebar, SidebarSkeleton } from "@/features/sidebar";
-import { useWorkspaceStore, workspaceLayoutActions } from "@/features/workspace/store";
+import { useWorkspaceStore } from "@/features/workspace/store";
+import { openWorkspace, showWorkspace } from "@/features/workspace/lib/openWorkspace";
+import { openNewWorkspace } from "@/features/workspace/lib/newWorkspace";
+import { derivePRActionState } from "@/features/workspace/lib/prState";
+import { hasCheckout } from "@/features/workspace/lib/startState";
+import { pendingFirstMessages } from "@/features/workspace/store/workspaceStartStore";
+import { chatView, type ChatView } from "@/features/settings/lib/chatView";
+import {
+  useEditableSettings,
+  useSettings,
+  useUpdateSettings,
+} from "@/features/settings/api/settings.queries";
+import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
+import { useFirstMessageDelivery } from "@/features/session/hooks/useFirstMessageDelivery";
 import { useSidebarStore } from "@/features/sidebar/store";
-import { uiActions, useUIStore } from "@/shared/stores/uiStore";
+import { useWindowPlace } from "@/features/sidebar/hooks/useWindowPlace";
+import { offersNewFromBranch } from "@/features/sidebar/lib/location";
+import { openableFolder } from "@/features/workspace/lib/reach";
+import { cloudPresence } from "@/features/workspace/lib/cloudPresence";
+import { wokeUp, type OpenCloudWorkspace } from "@/features/workspace/lib/diffStats";
+import { useUIStore } from "@/shared/stores/uiStore";
 import { ResizeHandle } from "@/shared/components/ResizeHandle";
-import type { Workspace } from "@/shared/types";
-import { unreadActions } from "@/features/session/store/unreadStore";
+import { tempo } from "@/shared/lib/tempo";
 import { native } from "@/platform";
 import { capabilities } from "@/platform/capabilities";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { getLastOpenInAppId } from "@/shared/hooks/useLastOpenInApp";
 import { track } from "@/platform/analytics";
 import { CommandPalette } from "@/features/command-palette";
+import {
+  copyWorkspaceLink,
+  currentChatLink,
+  useHasWorkspaceChat,
+} from "@/features/workspace/lib/workspaceAddress";
 import { AutomationsPage, useAutomations } from "@/features/automations";
+import { BoardPage } from "@/features/board/BoardPage";
+import { useBoardAddress } from "@/features/board/address";
+import { CustomizePage } from "@/features/customize";
 import { setupEnvironmentPrompt } from "@/features/session/lib/sessionPrompts";
 import { GitHubPickerModal } from "@/features/sidebar/ui/GitHubPickerModal";
 import { useConnectionStateInit } from "@/features/connection";
 import { MainContent } from "./MainContent";
 import { useRepoActions } from "./hooks/useRepoActions";
-import { useSystemPrompt, useUpdateSystemPrompt } from "@/features/workspace/api";
 import { toast } from "sonner";
 import { getErrorMessage } from "@shared/lib/errors";
 import { useCreateWorkspace } from "@/features/workspace/api";
@@ -56,30 +87,33 @@ import { useCreateWorkspace } from "@/features/workspace/api";
 /**
  * SidebarResizeHandle — drag handle on the sidebar's right edge.
  * Must be rendered inside SidebarProvider to access sidebar open state.
- * Reports isDragging so the parent can disable sidebar CSS transitions during resize.
+ * Drives --sidebar-width and data-resizing imperatively during drag so
+ * MainLayout does not re-render on mousemove, committing once on drag end.
  */
 function SidebarResizeHandle({
   onSizeChange,
-  onDraggingChange,
+  onDragStart,
+  onDragMove,
+  onDragEnd,
 }: {
   onSizeChange: (size: number | null) => void;
-  onDraggingChange: (dragging: boolean) => void;
+  onDragStart: () => void;
+  onDragMove: (size: number) => void;
+  onDragEnd: () => void;
 }) {
   const { open } = useSidebar();
 
   const { handleProps, isDragging } = useResizeHandle({
     onSizeChange,
+    onDragStart,
+    onDragMove,
+    onDragEnd,
     enabled: open,
     direction: "horizontal",
     mode: "primary",
     minPrimarySize: 200,
     minSecondarySize: 400,
   });
-
-  // Notify parent of drag state changes to disable sidebar transitions
-  useEffect(() => {
-    onDraggingChange(isDragging);
-  }, [isDragging, onDraggingChange]);
 
   if (!open) return null;
 
@@ -97,22 +131,45 @@ export function MainLayout() {
   const selectWorkspace = useWorkspaceStore((state) => state.selectWorkspace);
   const expandRepo = useSidebarStore((s) => s.expandRepo);
 
-  const showNewWorkspaceModal = useUIStore((s) => s.showNewWorkspaceModal);
-  const newWorkspaceMode = useUIStore((s) => s.newWorkspaceMode);
-  const newWorkspaceDraft = useUIStore((s) => s.newWorkspaceDraft);
-  const showSystemPromptModal = useUIStore((s) => s.showSystemPromptModal);
+  const board = useBoardAddress();
   const settingsOpen = useUIStore((s) => s.settingsOpen);
   const automationsOpen = useUIStore((s) => s.automationsOpen);
   const openAutomations = useUIStore((s) => s.openAutomations);
-  const openNewWorkspaceModal = useUIStore((s) => s.openNewWorkspaceModal);
-  const closeNewWorkspaceModal = useUIStore((s) => s.closeNewWorkspaceModal);
-  const closeSystemPromptModal = useUIStore((s) => s.closeSystemPromptModal);
+  const closeAutomations = useUIStore((s) => s.closeAutomations);
+  const customizeOpen = useUIStore((s) => s.customizeOpen);
+  const openCustomize = useUIStore((s) => s.openCustomize);
+  const closeCustomize = useUIStore((s) => s.closeCustomize);
+
+  const settingsLoaded = useSettings().data !== undefined;
+  const automationsEnabled = useExperimentalFeature("experimental_automations");
+  const customizeEnabled = useExperimentalFeature("experimental_customize");
+  const showAutomations = automationsOpen && automationsEnabled;
+  const showCustomize = customizeOpen && customizeEnabled;
+
+  // Close a gated view cleanly if its experimental toggle is turned off while open.
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    if (automationsOpen && !automationsEnabled) closeAutomations();
+    if (customizeOpen && !customizeEnabled) closeCustomize();
+  }, [
+    settingsLoaded,
+    automationsOpen,
+    automationsEnabled,
+    closeAutomations,
+    customizeOpen,
+    customizeEnabled,
+    closeCustomize,
+  ]);
 
   // TanStack Query
   const workspacesQuery = useWorkspacesByRepo();
   // Keep the automations cache warm app-wide: the sidebar zap and the header
   // chip derive provenance from it, not just the Automations view.
   useAutomations();
+  // An assistant asking to connect is announced wherever the person is.
+  useAssistantArrivals();
+  // A same-account browser connecting for the first time shows a quiet desktop notice.
+  useDeviceArrivals();
 
   const repoGroups = useMemo(() => workspacesQuery.data ?? [], [workspacesQuery.data]);
   const loading = workspacesQuery.isLoading;
@@ -129,10 +186,7 @@ export function MainLayout() {
     return null;
   }, [selectedWorkspaceId, repoGroups]);
 
-  const selectedWorkspaceIdRef = useRef(selectedWorkspaceId);
-  useEffect(() => {
-    selectedWorkspaceIdRef.current = selectedWorkspaceId;
-  });
+  const webDirect = isCloudDirectWebMode();
 
   // Opening a cloud workspace attaches its session channel (Durable Object
   // side — does NOT wake the VM). The snapshot that comes back is how deus
@@ -140,26 +194,59 @@ export function MainLayout() {
   // "Sandbox paused — wakes on your next message". Idempotent server-side.
   const selectedCloudWorkspaceId =
     selectedWorkspace?.kind === "cloud" ? selectedWorkspace.id : null;
+  // Its channel open (the connect answers once it is), its diff numbers are read
+  // again: the sidebar's were read with none open, as zeros.
+  const queryClient = useQueryClient();
   useEffect(() => {
     if (!selectedCloudWorkspaceId) return;
-    apiClient.post(`/workspaces/${selectedCloudWorkspaceId}/cloud-connect`).catch(() => {
-      // Best-effort — an unreachable platform just means no truth refresh.
-    });
-  }, [selectedCloudWorkspaceId]);
+    call(api.connectCloudWorkspace, { workspaceId: selectedCloudWorkspaceId })
+      .then(() => rereadDiffStats(queryClient, selectedCloudWorkspaceId))
+      .catch(() => {
+        // Best-effort — an unreachable platform just means no truth refresh.
+      });
+  }, [selectedCloudWorkspaceId, queryClient]);
+  // Its computer waking, they are read again too: read while it slept, as zeros.
+  const selectedCloudPresence =
+    selectedWorkspace?.kind === "cloud" ? cloudPresence(selectedWorkspace) : null;
+  const openCloudRef = useRef<OpenCloudWorkspace | null>(null);
+  useEffect(() => {
+    const current =
+      selectedCloudWorkspaceId && selectedCloudPresence
+        ? { workspaceId: selectedCloudWorkspaceId, presence: selectedCloudPresence }
+        : null;
+    if (wokeUp(openCloudRef.current, current) && current) {
+      rereadDiffStats(queryClient, current.workspaceId);
+    }
+    openCloudRef.current = current;
+  }, [selectedCloudWorkspaceId, selectedCloudPresence, queryClient]);
 
-  // Bulk-fetch diff stats for all workspaces (replaces per-item useDiffStats in sidebar)
+  // Bulk-fetch diff stats for all workspaces: one query for the whole sidebar
   const bulkDiffStatsQuery = useBulkDiffStats(repoGroups);
 
-  // Sidebar resize: null = default 344px, number = user-set width
+  // Sidebar resize: null = default 344px, number = user-set width.
+  // Active drags update --sidebar-width and data-resizing directly on the wrapper
+  // DOM element to avoid per-frame MainLayout re-renders, committing once on drag end.
   const [sidebarWidth, setSidebarWidth] = useState<number | null>(null);
-  // Tracks drag state to disable sidebar CSS transitions during resize
-  const [sidebarDragging, setSidebarDragging] = useState(false);
+  const sidebarWrapperRef = useRef<HTMLDivElement | null>(null);
+  const handleSidebarDragStart = useCallback(() => {
+    sidebarWrapperRef.current?.setAttribute("data-resizing", "true");
+  }, []);
+  const handleSidebarDragMove = useCallback((size: number) => {
+    sidebarWrapperRef.current?.style.setProperty("--sidebar-width", `${size}px`);
+  }, []);
+  const handleSidebarDragEnd = useCallback(() => {
+    sidebarWrapperRef.current?.removeAttribute("data-resizing");
+  }, []);
+  const handleSidebarWidthChange = useCallback((size: number | null) => {
+    sidebarWrapperRef.current?.style.setProperty(
+      "--sidebar-width",
+      size !== null ? `${size}px` : "344px"
+    );
+    setSidebarWidth(size);
+  }, []);
 
   // GitHub picker modal state
   const [githubPickerRepoId, setGithubPickerRepoId] = useState<string | null>(null);
-
-  // Ref for inserting text from browser element selector
-  const workspaceChatPanelRef = useRef<SessionPanelRef | null>(null);
 
   // Queries for repos
   const reposQuery = useRepos();
@@ -175,34 +262,33 @@ export function MainLayout() {
     avatarUrl: ghIdentity?.avatarUrl ?? null,
   };
 
-  // PR status query — gated on GitHub auth, polls while agent is working
-  const prStatusQuery = usePRStatus(selectedWorkspace?.id || null, {
+  const prWorkspaceId =
+    selectedWorkspace && hasCheckout(selectedWorkspace) ? selectedWorkspace.id : null;
+  const prStatusQuery = usePRStatus(prWorkspaceId, {
     ghInstalled: ghStatusQuery.data?.isInstalled,
     ghAuthenticated: ghStatusQuery.data?.isAuthenticated,
-    sessionStatus: selectedWorkspace?.session_status ?? undefined,
+    workspace: selectedWorkspace,
   });
 
   // --- Extracted hooks ---
 
-  const repoActions = useRepoActions({
-    selectWorkspace,
-    openNewWorkspaceModal,
-    closeNewWorkspaceModal,
-  });
+  const repoActions = useRepoActions({ selectWorkspace });
+
+  // A workspace starts on Home: from the sidebar's row, or a project's "+"
+  // (which hands Home that project).
+  const handleNewWorkspace = useCallback((repoId?: string) => openNewWorkspace({ repoId }), []);
 
   // --- Home screen send flow ---
   // When the user sends a message from the home screen, we:
   // 1. Create a workspace for the selected repo
   // 2. Select it (transitions to two-panel layout)
-  // 3. Queue the message to be sent once the workspace has a session
+  // 3. Queue the message to be sent once the workspace has its first chat
   const welcomeCreateMutation = useCreateWorkspace();
-  // Keyed by workspace: a single slot meant the NEXT started workspace stole
-  // the pending prompt — most damagingly the environment-setup turn, which
-  // then silently never ran. Delivery stays selection-gated (the send rides
-  // the selected panel's ref), so an entry simply waits until its workspace
-  // is selected again.
-  const pendingWelcomeMessagesRef = useRef(new Map<string, { message: string; model: string }>());
-  const welcomeSendsInFlightRef = useRef(new Set<string>());
+  // The message waits in workspaceStartStore, keyed by workspace, and is sent
+  // by useFirstMessageDelivery when that workspace is ready — whichever one is
+  // on screen. A start that fails keeps it: the workspace's start view shows
+  // it, and a retry sends it.
+  useFirstMessageDelivery(repoGroups, workspacesQuery.isSuccess);
 
   const handleStartWorkspace = useCallback(
     async (
@@ -210,22 +296,38 @@ export function MainLayout() {
       message: string,
       model: string,
       branch?: string,
-      location?: "local" | "cloud"
+      location?: "local" | "cloud",
+      thinkingLevel?: ThinkingLevel,
+      organizationId?: string | null,
+      role?: "coordinator"
     ) => {
       try {
         const workspace = await welcomeCreateMutation.mutateAsync(
-          branch || location ? { repositoryId: repoId, source_branch: branch, location } : repoId
+          branch || location || role
+            ? {
+                repositoryId: repoId,
+                source_branch: branch,
+                ...(role && { role }),
+                location,
+                // A cloud workspace starts in the organization the composer names.
+                ...(location === "cloud" && organizationId
+                  ? { organization_id: organizationId }
+                  : {}),
+              }
+            : repoId
         );
         // Store pending message — will be sent when workspace gets a session
-        pendingWelcomeMessagesRef.current.set(workspace.id, { message, model });
-        selectWorkspace(workspace.id);
+        pendingFirstMessages.set(workspace.id, { message, model, thinkingLevel });
+        showWorkspace(workspace.id);
         expandRepo(workspace.repository_id);
+        return true;
       } catch (error) {
         console.error("Failed to create workspace from home:", error);
         toast.error(getErrorMessage(error));
+        return false;
       }
     },
-    [welcomeCreateMutation, selectWorkspace, expandRepo]
+    [welcomeCreateMutation, expandRepo]
   );
 
   // Settings uses the same creation/send path as the home composer.
@@ -238,43 +340,21 @@ export function MainLayout() {
       setupEnvironmentPrompt(pendingEnvSetup.location),
       pendingEnvSetup.model,
       undefined,
-      pendingEnvSetup.location
+      pendingEnvSetup.location,
+      undefined,
+      pendingEnvSetup.organizationId
     );
   }, [pendingEnvSetup, handleStartWorkspace]);
 
-  // Effect: when the pending workspace becomes ready with a session, send the queued message.
-  // Uses the SessionPanel ref so the message goes through useSendMessage() → optimistic UI.
-  // React effect ordering guarantees child useImperativeHandle runs before parent useEffect,
-  // so workspaceChatPanelRef.current is set when this fires.
+  // Onboarding hands a requested repository clone to the shared sidebar clone flow.
+  const pendingClone = useUIStore((s) => s.pendingClone);
+  const cloneRepositoryRef = useRef(repoActions.handleCloneRepository);
+  cloneRepositoryRef.current = repoActions.handleCloneRepository;
   useEffect(() => {
-    if (!selectedWorkspace) return;
-    const pending = pendingWelcomeMessagesRef.current.get(selectedWorkspace.id);
-    if (!pending) return;
-    if (selectedWorkspace.state !== "ready" || !selectedWorkspace.current_session_id) return;
-    if (!workspaceChatPanelRef.current) return;
-
-    // Keep the entry until the send RESOLVES: deleting up front turns a
-    // transient failure (backend hiccup mid-provision) into a silently lost
-    // prompt. The in-flight set stops effect re-runs from double-sending
-    // while the first attempt is still settling.
-    if (welcomeSendsInFlightRef.current.has(selectedWorkspace.id)) return;
-    welcomeSendsInFlightRef.current.add(selectedWorkspace.id);
-    const workspaceId = selectedWorkspace.id;
-    workspaceChatPanelRef.current
-      .sendMessage(pending.message, pending.model)
-      .then((sent) => {
-        // sendMessage RESOLVES on failure too (it toasts and reports false) —
-        // only a true delivery may consume the queued prompt.
-        if (sent) pendingWelcomeMessagesRef.current.delete(workspaceId);
-      })
-      .catch((error) => {
-        console.error("Failed to send welcome message:", error);
-        toast.error(getErrorMessage(error));
-      })
-      .finally(() => {
-        welcomeSendsInFlightRef.current.delete(workspaceId);
-      });
-  }, [selectedWorkspace]);
+    if (!pendingClone) return;
+    useUIStore.getState().clearCloneRequest();
+    void cloneRepositoryRef.current(pendingClone.url, pendingClone.targetPath ?? "");
+  }, [pendingClone]);
 
   // Derive repo name for GitHub picker modal from repoGroups
   const githubPickerRepoName = useMemo(() => {
@@ -283,109 +363,44 @@ export function MainLayout() {
     return group?.repo_name ?? "";
   }, [githubPickerRepoId, repoGroups]);
 
-  // Hide native WebContentsViews when any dialog is open — they render above
-  // the DOM so dialogs would appear behind them. BrowserTab's own visible
-  // effect handles re-showing when the dialog closes.
-  const commandPaletteOpen = useUIStore((s) => s.commandPaletteOpen);
-  // Note: <webview> elements stack normally under dialogs/modals — no
-  // hideAll IPC dance needed when dialogs open.
-
-  // --- System prompt (inline — small scope, one modal) ---
-
-  const systemPromptQuery = useSystemPrompt(selectedWorkspace?.id || null);
-  const updateSystemPromptMutation = useUpdateSystemPrompt();
-  // Track user edits separately; reset to null when modal closes so the
-  // derived value from the query takes over again (no useEffect + setState).
-  const [systemPromptEdit, setSystemPromptEdit] = useState<string | null>(null);
-  const systemPromptDraft = systemPromptEdit ?? (systemPromptQuery.data || "");
-  const setSystemPromptDraft = useCallback((value: string) => setSystemPromptEdit(value), []);
-
-  async function saveSystemPrompt() {
-    if (!selectedWorkspace) return;
-    try {
-      await updateSystemPromptMutation.mutateAsync({
-        workspaceId: selectedWorkspace.id,
-        systemPrompt: systemPromptDraft,
-      });
-      closeSystemPromptModal();
-      setSystemPromptEdit(null);
-    } catch (error) {
-      console.error("Failed to save system prompt:", error);
-      toast.error(getErrorMessage(error));
-    }
-  }
-
-  // --- Archive with undo (ref-stable for memoized sidebar items) ---
-
-  const archiveWorkspaceMutation = useArchiveWorkspace();
-  const unarchiveMutation = useUnarchiveWorkspace();
-
-  // Ref-stable archive handler: archiveWorkspaceMutation and selectedWorkspace
-  // change frequently (every render / every workspace click), so we capture
-  // them in refs to keep the callback identity stable. This matters because
-  // onArchive flows through the entire sidebar tree to every memoized WorkspaceItem.
-  const archiveMutationRef = useRef(archiveWorkspaceMutation);
-  const unarchiveMutationRef = useRef(unarchiveMutation);
-  const selectedWorkspaceRef = useRef(selectedWorkspace);
-  useEffect(() => {
-    archiveMutationRef.current = archiveWorkspaceMutation;
-    unarchiveMutationRef.current = unarchiveMutation;
-    selectedWorkspaceRef.current = selectedWorkspace;
-  });
-
+  const { mutateAsync: archive } = useArchiveWorkspace();
+  const { mutate: restore } = useUnarchiveWorkspace();
   const archiveWorkspace = useCallback(
     async (workspaceId: string) => {
+      let toastId: ReturnType<typeof toast.loading> | undefined;
+      // A local archive usually finishes before a progress message can be read.
+      const pending = setTimeout(() => {
+        toastId = toast.loading("Archiving…");
+      }, tempo.moderate.duration * 1000);
       try {
-        await archiveMutationRef.current.mutateAsync(workspaceId);
-        if (selectedWorkspaceRef.current?.id === workspaceId) {
-          selectWorkspace(null);
-        }
-        toast("Workspace archived", {
+        await archive(workspaceId);
+        if (useWorkspaceStore.getState().selectedWorkspaceId === workspaceId) selectWorkspace(null);
+        toast.success("Workspace archived", {
+          id: toastId,
           duration: 5000,
           action: {
             label: "Undo",
-            onClick: () => {
-              unarchiveMutationRef.current.mutateAsync(workspaceId).catch((error) => {
-                toast.error(getErrorMessage(error));
-              });
-            },
+            onClick: () => restore(workspaceId),
           },
         });
       } catch (error) {
-        console.error("Error archiving workspace:", error);
-        toast.error(
-          isCloudDirectWebMode()
-            ? "Archiving is done from the desktop app for now"
-            : getErrorMessage(error)
-        );
+        toast.error(getErrorMessage(error), { id: toastId });
+      } finally {
+        clearTimeout(pending);
       }
     },
-    [selectWorkspace]
+    [archive, restore, selectWorkspace]
   );
 
-  // --- Workflow status change (ref-stable like archive) ---
-
-  const statusMutation = useUpdateWorkspaceStatus();
-  const statusMutationRef = useRef(statusMutation);
-  useEffect(() => {
-    statusMutationRef.current = statusMutation;
-  });
-
+  const { mutate: updateStatus } = useUpdateWorkspaceStatus();
   const handleStatusChange = useCallback(
     (workspaceId: string, status: import("@shared/enums").WorkspaceStatus) => {
-      statusMutationRef.current.mutate(
+      updateStatus(
         { workspaceId, status },
-        {
-          onError: (error) =>
-            toast.error(
-              isCloudDirectWebMode()
-                ? "Workflow status is set from the desktop app for now"
-                : getErrorMessage(error)
-            ),
-        }
+        { onError: (error) => toast.error(getErrorMessage(error)) }
       );
     },
-    []
+    [updateStatus]
   );
 
   // --- Global hooks ---
@@ -406,9 +421,13 @@ export function MainLayout() {
   // Disable CSS transitions during native window resize to prevent content "sticking"
   useWindowResizing();
 
+  // Rule 1: an editor opens the workspace's folder on this computer; with
+  // none (a cloud workspace, or no checkout yet) ⌘O and the palette offer nothing.
+  const selectedFolder = selectedWorkspace ? openableFolder(selectedWorkspace) : null;
+  const canOpenInApp = selectedFolder !== null;
   function openInLastApp() {
     const lastAppId = getLastOpenInAppId();
-    const path = selectedWorkspace?.workspace_path;
+    const path = selectedFolder;
     if (lastAppId && path) {
       track("open_in_app", { app_id: lastAppId });
       native.apps.openIn(lastAppId, path).catch((err) => {
@@ -417,59 +436,80 @@ export function MainLayout() {
     }
   }
 
+  // Where this window's workspaces run: this computer, or the cloud (by organization).
+  // The sidebar lists that place; the rest of the app reads the full list.
+  const places = useWindowPlace({
+    repoGroups,
+    selectedWorkspaceId,
+    selectedWorkspace,
+    openWorkspace,
+    selectWorkspace,
+  });
+  const { place: windowPlace } = places;
+  // Adding a project follows the window's place: a folder on this computer, a
+  // GitHub repository (no clone) in the cloud, in the window's organization.
+  const folderPicker = { nativeFolderPicker: capabilities.nativeFolderPicker };
+  const addActions = addProjectActions(windowPlace.location, folderPicker);
+  const { openAddFromGitHub } = repoActions;
+  const handleAddFromGitHub = useCallback(
+    (organizationId?: string | null) =>
+      openAddFromGitHub(organizationId !== undefined ? organizationId : windowPlace.organizationId),
+    [openAddFromGitHub, windowPlace.organizationId]
+  );
+
   // Keyboard shortcuts
   useKeyboardShortcuts({
     onRefresh: async () => {
       workspacesQuery.refetch();
-      if (selectedWorkspace) {
+      if (prWorkspaceId) {
         prStatusQuery.refetch();
       }
     },
-    onEscape: () => {
-      if (showNewWorkspaceModal) {
-        closeNewWorkspaceModal();
-      } else if (showSystemPromptModal) {
-        closeSystemPromptModal();
-      }
-    },
-    onOpenInApp: capabilities.openInExternalApp ? openInLastApp : undefined,
-    selectedWorkspace,
-    modalStates: {
-      showNewWorkspaceModal,
-      showSystemPromptModal,
-    },
+    onOpenInApp: canOpenInApp ? openInLastApp : undefined,
+    onSwitchPlace: places.chooseIndex,
   });
 
-  // Archive + workflow status are Mac-backend mutations; web-direct has no
-  // transport for them, so the sidebar gets no handlers and never renders the
-  // hover archive button or the status menu (the toasts above stay as a net).
-  const webDirect = isCloudDirectWebMode();
+  const { settings } = useEditableSettings();
+  const { mutate: updateSettings } = useUpdateSettings();
+  function showChatView(view: ChatView) {
+    updateSettings(
+      { key: "chat_view", value: view },
+      { onError: (error) => toast.error(getErrorMessage(error)) }
+    );
+  }
 
-  const handleWorkspaceClick = useCallback(
-    (workspace: Workspace) => {
-      // The Automations view overlays MainContent — a workspace click while
-      // it is open must land ON the workspace, not silently under the view.
-      uiActions.closeAutomations();
-      selectWorkspace(workspace.id);
-      expandRepo(workspace.repository_id);
-      // Only mark the active tab's session as read — other tabs keep their
-      // unread dots until the user actually switches to them.
-      const layout = workspaceLayoutActions.getLayout(workspace.id);
-      const activeSessionId = layout.activeChatTabSessionId || workspace.current_session_id;
-      if (activeSessionId) {
-        unreadActions.markRead(activeSessionId);
+  const hasChat = useHasWorkspaceChat(selectedWorkspace?.id);
+  function copyLink(target: "workspace" | "chat") {
+    if (!selectedWorkspace) return;
+    const workspaceId = selectedWorkspace.id;
+    return copyWorkspaceLink(target === "chat" ? currentChatLink(workspaceId) : { workspaceId });
+  }
+
+  const backgroundClone = repoActions.cloning
+    ? {
+        kind: "cloning" as const,
+        repoName: repoActions.cloneRepoName || "repository",
+        phase: repoActions.cloneProgress.phase,
+        percent: repoActions.cloneProgress.percent,
+        detail: repoActions.cloneProgress.detail,
       }
-    },
-    [selectWorkspace, expandRepo]
-  );
+    : !repoActions.showCloneModal && repoActions.cloneError
+      ? {
+          kind: "error" as const,
+          repoName: repoActions.cloneRepoName,
+          message: repoActions.cloneError,
+          onRetry: repoActions.openCloneModal,
+          onDismiss: repoActions.dismissCloneError,
+        }
+      : null;
 
   return (
     <SidebarProvider
+      ref={sidebarWrapperRef}
       className="h-full"
-      data-resizing={sidebarDragging || undefined}
       style={
         {
-          "--sidebar-width": sidebarWidth ? `${sidebarWidth}px` : "344px",
+          "--sidebar-width": sidebarWidth !== null ? `${sidebarWidth}px` : "344px",
           "--sidebar-width-mobile": "344px",
         } as React.CSSProperties
       }
@@ -481,114 +521,91 @@ export function MainLayout() {
         <SidebarSkeleton />
       ) : (
         <AppSidebar
-          repositories={repoGroups}
-          selectedWorkspaceId={selectedWorkspace?.id || null}
+          places={places}
+          selectedWorkspaceId={board ? null : selectedWorkspace?.id || null}
           diffStatsMap={bulkDiffStatsQuery.data}
-          onWorkspaceClick={handleWorkspaceClick}
-          onNewWorkspace={repoActions.handleNewWorkspace}
+          onWorkspaceClick={openWorkspace}
+          onNewWorkspace={handleNewWorkspace}
+          newWorkspaceActive={!board && !selectedWorkspace && !showAutomations && !showCustomize}
           onNewWorkspaceFromGitHub={setGithubPickerRepoId}
           onAddRepository={repoActions.handleOpenProject}
-          onCloneRepository={() => repoActions.setShowCloneModal(true)}
+          onCloneRepository={repoActions.openCloneModal}
           onStartNewProject={() => repoActions.setShowStartNewModal(true)}
+          onAddFromGitHub={() => handleAddFromGitHub()}
+          addActions={addActions}
+          backgroundClone={backgroundClone}
+          // The connected computer handles archive and workflow changes.
           onArchive={webDirect ? undefined : archiveWorkspace}
           onStatusChange={webDirect ? undefined : handleStatusChange}
-          onNewSession={() => {
-            uiActions.closeAutomations();
-            selectWorkspace(null);
-          }}
           onOpenAutomations={openAutomations}
-          automationsActive={automationsOpen}
+          automationsActive={showAutomations}
+          onOpenCustomize={openCustomize}
+          customizeActive={showCustomize}
           profile={sidebarProfile}
         />
       )}
 
       {/* Sidebar resize handle */}
-      <SidebarResizeHandle onSizeChange={setSidebarWidth} onDraggingChange={setSidebarDragging} />
+      <SidebarResizeHandle
+        onSizeChange={handleSidebarWidthChange}
+        onDragStart={handleSidebarDragStart}
+        onDragMove={handleSidebarDragMove}
+        onDragEnd={handleSidebarDragEnd}
+      />
 
-      {/* Main Content — swap between app content, settings and automations */}
+      {/* Main Content — swap between app content, settings, automations and Customize */}
       {settingsOpen ? (
         <SettingsPage />
-      ) : automationsOpen ? (
+      ) : showAutomations ? (
         <AutomationsPage />
+      ) : showCustomize ? (
+        <CustomizePage />
+      ) : board ? (
+        <BoardPage key={board.boardId} address={board} profile={sidebarProfile} />
       ) : (
         <MainContent
           selectedWorkspace={selectedWorkspace}
-          prStatus={prStatusQuery.data ?? null}
-          ghStatus={ghStatusQuery.data}
-          workspaceChatPanelRef={workspaceChatPanelRef}
-          onCreateWorkspace={openNewWorkspaceModal}
+          onArchive={
+            selectedWorkspace && !webDirect
+              ? () => archiveWorkspace(selectedWorkspace.id)
+              : undefined
+          }
+          prState={derivePRActionState(prStatusQuery, ghIdentity, selectedWorkspace)}
           onOpenProject={repoActions.handleOpenProject}
-          onCloneRepository={() => repoActions.setShowCloneModal(true)}
+          onCloneRepository={repoActions.openCloneModal}
           onStartNewProject={() => repoActions.setShowStartNewModal(true)}
+          onAddFromGitHub={handleAddFromGitHub}
+          addActions={addActions}
           repos={repos}
-          repoGroups={repoGroups}
+          hasWorkspaces={repoGroups.some((group) =>
+            group.workspaces.some((workspace) => workspace.state !== "archived")
+          )}
           repoGroupsLoading={workspacesQuery.isLoading}
           repoGroupsError={workspacesQuery.isError ? getErrorMessage(workspacesQuery.error) : null}
           onStartWorkspace={handleStartWorkspace}
-          onWorkspaceClick={handleWorkspaceClick}
         />
       )}
 
       {/* Modals */}
-      {newWorkspaceMode === "from-github" ? (
-        <NewWorkspaceModal
-          show={showNewWorkspaceModal}
-          repos={repos}
-          selectedRepoId={repoActions.selectedRepoId}
-          creating={repoActions.creating}
-          onClose={closeNewWorkspaceModal}
-          onRepoChange={repoActions.setSelectedRepoId}
-          onCreate={() => {
-            const repoId = repoActions.selectedRepoId;
-            closeNewWorkspaceModal();
-            if (repoId) setGithubPickerRepoId(repoId);
-          }}
-          mode="from-github"
-        />
-      ) : (
-        <NewWorkspacePromptModal
-          key={newWorkspaceDraft ?? "blank"}
-          initialPrompt={newWorkspaceDraft ?? undefined}
-          show={showNewWorkspaceModal}
-          repos={repos}
-          selectedRepoId={repoActions.selectedRepoId}
-          creating={repoActions.creating}
-          onClose={closeNewWorkspaceModal}
-          onRepoChange={repoActions.setSelectedRepoId}
-          onSubmit={({ repoId, prompt, branch, location, model }) => {
-            closeNewWorkspaceModal();
-            if (prompt) {
-              // Composer semantics: create, then the prompt rides as turn one.
-              void handleStartWorkspace(repoId, prompt, model, branch, location);
-            } else {
-              void repoActions.createAndSelectWorkspace(repoId, location, branch);
-            }
-          }}
-        />
-      )}
-
-      <SystemPromptModal
-        show={showSystemPromptModal && !!selectedWorkspace}
-        workspaceName={selectedWorkspace?.slug || ""}
-        systemPrompt={systemPromptDraft}
-        loading={systemPromptQuery.isLoading}
-        saving={updateSystemPromptMutation.isPending}
-        onClose={() => {
-          closeSystemPromptModal();
-          setSystemPromptEdit(null);
-        }}
-        onChange={setSystemPromptDraft}
-        onSave={saveSystemPrompt}
-      />
 
       <CloneRepositoryModal
         show={repoActions.showCloneModal}
-        cloning={repoActions.cloning}
         error={repoActions.cloneError}
-        statusMessage={repoActions.cloneStatus}
+        githubUrl={repoActions.cloneGithubUrl}
+        targetPath={repoActions.cloneTargetPath}
+        onGithubUrlChange={repoActions.setCloneGithubUrl}
+        onTargetPathChange={repoActions.setCloneTargetPath}
         onClose={repoActions.closeCloneModal}
         onClone={repoActions.handleCloneRepository}
         onClearError={repoActions.clearCloneError}
+      />
+
+      <AddRepositoryDialog
+        open={!!repoActions.addFromGitHub}
+        organizationId={repoActions.addFromGitHub?.organizationId ?? null}
+        onClose={repoActions.closeAddFromGitHub}
+        onAdded={repoActions.handleCloudRepoAdded}
+        projects={repoGroups}
       />
 
       <StartNewProjectModal
@@ -611,11 +628,38 @@ export function MainLayout() {
 
       {/* Command Palette (Cmd+K) */}
       <CommandPalette
+        hiddenCommands={[
+          `chat-view-${chatView(settings)}`,
+          ...hiddenAddProjectCommands(windowPlace.location, folderPicker),
+          ...(canOpenInApp ? [] : ["open-in-app"]),
+          ...(selectedWorkspace ? [] : ["copy-workspace-link"]),
+          ...(hasChat ? [] : ["copy-chat-link"]),
+          // A workspace from a pull request or branch is local: not from the cloud.
+          ...(windowPlace.location === "local" ? [] : ["new-workspace-from"]),
+        ]}
         actionOverrides={{
+          "chat-view-bubbles": () => showChatView("bubbles"),
+          "chat-view-full": () => showChatView("full"),
+          "add-from-github": () => handleAddFromGitHub(),
           "open-project": repoActions.handleOpenProject,
-          "clone-repository": () => repoActions.setShowCloneModal(true),
+          "clone-repository": repoActions.openCloneModal,
           "start-new-project": () => repoActions.setShowStartNewModal(true),
+          // A pull request or branch belongs to a project: the one on screen, else the first.
+          "new-workspace-from": () => {
+            const repoId = selectedWorkspace?.repository_id ?? repos[0]?.id;
+            const project = repoGroups.find((g) => g.repo_id === repoId);
+            if (!repoId || !project) toast("Add a project first");
+            else if (!offersNewFromBranch(windowPlace.location, project))
+              toast(
+                project.has_folder === false
+                  ? `${project.repo_name} is not on this Mac`
+                  : `${project.repo_name} is not a GitHub repository`
+              );
+            else setGithubPickerRepoId(repoId);
+          },
           "open-in-app": openInLastApp,
+          "copy-workspace-link": () => void copyLink("workspace"),
+          "copy-chat-link": () => void copyLink("chat"),
         }}
       />
     </SidebarProvider>

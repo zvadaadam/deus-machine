@@ -1,36 +1,60 @@
-import { useState, useCallback, useRef, useMemo, useEffect } from "react";
+import { Collapse } from "@/components/ui/collapse";
+import { useState, useCallback, useRef, useMemo, useLayoutEffect } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/shared/api/queryKeys";
 import {
   ArrowUp,
   ChevronDown,
-  Check,
+  ChevronRight,
   FolderGit2,
   FolderOpen,
   GitBranch,
-  Search,
-  Upload,
+  Monitor,
 } from "lucide-react";
 import { capabilities } from "@/platform/capabilities";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
+import { useRemoteMachines, type RemoteMachineWithStatus } from "@/shared/hooks/useRemoteMachines";
+import { navigateWebPath } from "@/shared/lib/appHistory";
+import { formatTimeAgo } from "@/shared/lib/formatters";
+import { machineLastSeenIso, partitionRemoteMachines } from "@/shared/lib/remoteMachines";
 import { cn } from "@/shared/lib/utils";
-import { getStoredModel, setStoredModel } from "@/features/session/lib/modelPreference";
-import { useImageAttachments } from "@/features/session/hooks/useImageAttachments";
-import { PastedImageCard } from "@/features/session/ui/PastedImageCard";
+import { THIS_COMPUTER } from "@/features/sidebar/lib/location";
+import { useSidebarStore } from "@/features/sidebar/store/sidebarStore";
+import { useHomeComposer } from "@/features/session/hooks/useSessionComposer";
+import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-  SheetDescription,
-} from "@/components/ui/sheet";
-import { useIsMobile } from "@/shared/hooks/use-mobile";
-import type { RepoGroup, Workspace } from "@/shared/types";
+  extractImagesFromClipboard,
+  buildMessageContent,
+} from "@/features/session/lib/imageAttachments";
+import { attachImageFiles, HOME_COMPOSER_ID } from "@/features/session/store/sessionComposerStore";
+import { returnContentToComposer } from "@/features/session/lib/returnToComposer";
+import { ImageDropTarget } from "@/features/session/ui/ImageDropTarget";
+import { MissingAttachments } from "@/features/session/ui/MissingAttachments";
+import { PastedImageCard } from "@/features/session/ui/PastedImageCard";
 import type { Repository } from "../types";
-import { EASE_OUT_QUART } from "@/shared/lib/animation";
-import { RecentWorkspaces, buildRecentWorkspaceGroups } from "./RecentWorkspaces";
-import { ModelPicker, CloudToggle, BranchPickerButton } from "./composer/ComposerControls";
+import { tempo } from "@/shared/lib/tempo";
+import { CloudToggle, BranchPickerButton } from "./composer/ComposerControls";
+import { CoordinatorToggle, coordinatorDescription } from "./composer/CoordinatorToggle";
+import { RepoPicker } from "./composer/RepoPicker";
+import { useNewChatSelection } from "./composer/useNewChatSelection";
+import { useComposerLocation } from "./composer/useComposerLocation";
+import { ModelPicker } from "@/features/session/ui/model-picker/ModelPicker";
+import type { ThinkingLevel } from "@/shared/agents";
+import { uiActions, useUIStore } from "@/shared/stores/uiStore";
+import { FIRST_MESSAGE_PLACEHOLDER } from "@/features/workspace/lib/newWorkspace";
+import { GitHubIcon } from "@/shared/components/icons/GitHubIcon";
+import { addProjectActions, composerProjects, type AddProjectAction } from "../lib/addProject";
+import { cloudOnlyReason, cloudOnlySendBlock } from "../lib/cloudControl";
+import { useRepoBranches } from "@/features/workspace/api";
+import { toast } from "sonner";
+
+const HOME_PANE =
+  "flex h-full min-h-0 flex-1 flex-col items-center overflow-y-auto [container-type:size]";
+// 112px is half the measured 223.6px empty heading-and-composer block.
+// A fixed offset keeps the heading in place as the composer grows.
+const HOME_HEADING =
+  "enter-step text-text-primary mt-[max(24px,calc(45cqh-112px))] w-full max-w-[720px] px-4 text-center text-2xl font-medium tracking-tight [--enter-y:8px] sm:px-6";
 
 // ── Persistence ─────────────────────────────────────────────────────
 const LAST_REPO_KEY = "deus:welcome-last-repo";
@@ -63,29 +87,32 @@ const QUICK_PROMPTS = [
 // ── Types ───────────────────────────────────────────────────────────
 interface HomeViewProps {
   repos: Repository[];
-  repoGroups?: RepoGroup[];
+  hasWorkspaces: boolean;
   /** Web-direct discovery state: loading and a failed load are not an empty account. */
   repoGroupsLoading?: boolean;
   repoGroupsError?: string | null;
-  selectedWorkspaceId?: string | null;
   onSendMessage: (
     repoId: string,
     message: string,
     model: string,
     branch?: string,
-    location?: "local" | "cloud"
-  ) => void;
-  onWorkspaceClick?: (workspace: Workspace) => void;
+    location?: "local" | "cloud",
+    /** The thinking level picked here; absent for a model with no thinking control. */
+    thinkingLevel?: ThinkingLevel,
+    /** In the cloud, the organization it starts in (the composer's). */
+    organizationId?: string | null,
+    role?: "coordinator"
+  ) => Promise<boolean>;
   onOpenProject?: () => void;
   onCloneRepository?: () => void;
   onStartNewProject?: () => void;
-}
-
-// ── Path Utility ────────────────────────────────────────────────────
-function abbreviatePath(path: string): string {
-  const home = path.match(/^\/Users\/[^/]+/)?.[0];
-  if (home) return path.replace(home, "~");
-  return path;
+  /**
+   * The cloud's add dialog, for an organization (the composer's, from its
+   * project picker); the window's when none is given.
+   */
+  onAddFromGitHub?: (organizationId?: string | null) => void;
+  /** The ways to add a project by the window's place (the zero state and the footer). */
+  addActions?: AddProjectAction[];
 }
 
 /**
@@ -101,157 +128,212 @@ function abbreviatePath(path: string): string {
  */
 export function HomeView({
   repos = [],
-  repoGroups = [],
+  hasWorkspaces,
   repoGroupsLoading = false,
   repoGroupsError = null,
-  selectedWorkspaceId = null,
   onSendMessage,
-  onWorkspaceClick,
   onOpenProject,
   onCloneRepository,
   onStartNewProject,
+  onAddFromGitHub,
+  addActions: windowAddActions,
 }: HomeViewProps) {
   const hasRepos = repos.length > 0;
-  const isMobile = useIsMobile();
+
+  // What sent the user here may name a project to start in and a draft to
+  // start from (a project's "+", a starter prompt, a message handed back).
+  const request = useUIStore((s) => s.newWorkspaceRequest);
 
   // ── Input state ─────────────────────────────────────────────────
-  const [message, setMessage] = useState("");
-  const [model, setModel] = useState(getStoredModel);
-  const [isDragging, setIsDragging] = useState(false);
+  const {
+    draft: message,
+    setDraft: setMessage,
+    imageAttachments: attachments,
+    removeImageAttachment: removeAttachment,
+    missingPictures,
+    missingPastedTexts,
+    dismissMissingAttachments,
+    clearSent,
+  } = useHomeComposer();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const coordinatorWorkspaces = useExperimentalFeature("coordinator_workspaces");
+  const [coordinatorSelected, setCoordinatorSelected] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Image attachments (shared hook with MessageInput)
-  const {
-    attachments,
-    processFiles,
-    removeAttachment,
-    clearAttachments,
-    extractImagesFromClipboard,
-    buildMessageContent,
-  } = useImageAttachments();
-
-  const handlePaste = useCallback(
-    (e: React.ClipboardEvent) => {
-      const imageFiles = extractImagesFromClipboard(e);
-      if (imageFiles.length > 0) {
-        e.preventDefault();
-        processFiles(imageFiles);
-      }
-    },
-    [extractImagesFromClipboard, processFiles]
-  );
-
-  // Build content in the canonical PartInput vocabulary (text-only stays a
-  // bare string; attachments promote it to a JSON-encoded PartInput[]).
-  const buildCombinedContent = useCallback(
-    () => buildMessageContent(message.trim()),
-    [message, buildMessageContent]
-  );
+  const handlePaste = async (e: React.ClipboardEvent) => {
+    const files = extractImagesFromClipboard(e);
+    if (!files.length) return;
+    e.preventDefault();
+    await attachImageFiles(HOME_COMPOSER_ID, files);
+  };
 
   // ── Repo selection ──────────────────────────────────────────────
   // User-chosen repo ID — null means "use derived default"
-  const [userRepoId, setUserRepoId] = useState<string | null>(() => {
-    const stored = getStoredRepoId();
-    if (stored && repos.some((r) => r.id === stored)) return stored;
-    return null;
-  });
+  // Only a deliberate choice (picked, or named by what sent the user here);
+  // the last project used is the derived default, if it can run where the
+  // composer points.
+  const [userRepoId, setUserRepoId] = useState<string | null>(
+    // Not checked against `repos`: a project added a moment ago is not listed yet.
+    () => request?.repoId ?? null
+  );
 
-  // Derive effective repo: user pick > stored > first repo
-  const selectedRepoId = useMemo(() => {
-    if (!hasRepos) return null;
-    if (userRepoId && repos.some((r) => r.id === userRepoId)) return userRepoId;
-    const stored = getStoredRepoId();
-    if (stored && repos.some((r) => r.id === stored)) return stored;
-    return repos[0]?.id ?? null;
-  }, [hasRepos, userRepoId, repos]);
+  if (request?.repoId && request.repoId !== userRepoId) setUserRepoId(request.repoId);
+  useLayoutEffect(() => {
+    if (!request || useUIStore.getState().newWorkspaceRequest !== request) return;
+    if (request.draft !== undefined) setMessage(request.draft);
+    if (request.returnedMessage !== undefined)
+      void returnContentToComposer(HOME_COMPOSER_ID, request.returnedMessage);
+    if (request.repoId) setStoredRepoId(request.repoId);
+    // Not cancelled on cleanup: clearing the request runs this effect again.
+    setTimeout(() => textareaRef.current?.focus(), 50);
+    uiActions.clearNewWorkspaceRequest();
+  }, [request, setMessage]);
+
+  // Where the new workspace runs: local worktree (default) or agnt cloud
+  // sandbox. Starts from the window's place (cloud only when ready there) and
+  // follows it.
+  const composerPlace = useComposerLocation();
+  const { setLocation } = composerPlace;
+
+  // The projects the composer offers follow where it points (the sidebar's
+  // rule), and so does its preselection: user pick > stored > first that runs.
+  const [shownRepoId, setShownRepoId] = useState<string | null>(null);
+  const { listed: pickerRepos, selectedId: selectedRepoId } = useMemo(
+    () =>
+      composerProjects(repos, composerPlace.location, {
+        chosen: userRepoId,
+        shown: shownRepoId,
+        stored: getStoredRepoId(),
+      }),
+    [repos, composerPlace.location, userRepoId, shownRepoId]
+  );
+  if (selectedRepoId !== shownRepoId) setShownRepoId(selectedRepoId);
 
   const selectedRepo = useMemo(
     () => repos.find((r) => r.id === selectedRepoId) ?? null,
     [repos, selectedRepoId]
   );
 
-  const recentWorkspaceGroups = useMemo(() => buildRecentWorkspaceGroups(repoGroups), [repoGroups]);
-
   // ── Branch selection ──────────────────────────────────────────────
-  // Tracks the repo the branch was chosen for — resets when repo changes
-  // Where the new workspace runs: local worktree (default) or agnt cloud
-  // sandbox. Cloud needs a git remote for the sandbox to clone.
-  const [location, setLocation] = useState<"local" | "cloud">("local");
+  // A project with no folder on this computer runs only in the cloud: the
+  // switch is on and cannot be turned off, whatever the composer's own choice.
+  const lockedReason = cloudOnlyReason(selectedRepo);
+  const location = lockedReason ? "cloud" : composerPlace.location;
+  const coordinator = coordinatorWorkspaces && location === "local" && coordinatorSelected;
+  const cloudOrganizationId =
+    location === "cloud" ? (composerPlace.organization?.id ?? null) : null;
+  const ignoreLocation = useCallback(() => {}, []);
+  // The model and thinking level the new chat runs on.
+  const selection = useNewChatSelection(location);
+
+  // Adding a project follows the place: the picker the composer's, the rest the window's.
+  const folderPicker = { nativeFolderPicker: capabilities.nativeFolderPicker };
+  const pickerActions = addProjectActions(location, folderPicker);
+  const windowActions = windowAddActions ?? addProjectActions("local", folderPicker);
+  const addCards: Record<
+    AddProjectAction,
+    { icon: typeof FolderOpen; title: string; hint: string; link: string; run?: () => void }
+  > = {
+    "start-new": {
+      icon: FolderGit2,
+      title: "Start a new project",
+      hint: "Create a project from scratch or a template",
+      link: "Start new project",
+      run: onStartNewProject,
+    },
+    clone: {
+      icon: GitBranch,
+      title: "Clone from GitHub",
+      hint: "Paste a repository URL or search your GitHub repos",
+      link: "Clone from GitHub",
+      run: onCloneRepository,
+    },
+    "open-local": {
+      icon: FolderOpen,
+      title: "Open a local project",
+      hint: "Browse your filesystem for an existing codebase",
+      link: "Open local project",
+      run: onOpenProject,
+    },
+    "add-from-github": {
+      icon: GitHubIcon as typeof FolderOpen,
+      title: "Add from GitHub",
+      hint: "A repository to work on in the cloud, without cloning it here",
+      link: "Add from GitHub",
+      run: () => onAddFromGitHub?.(),
+    },
+  };
   const [branchSelection, setBranchSelection] = useState<{ repoId: string; branch: string } | null>(
     null
   );
   const selectedBranch = branchSelection?.repoId === selectedRepoId ? branchSelection.branch : null;
-  const displayBranch = selectedBranch ?? selectedRepo?.git_default_branch ?? "main";
-
-  // ── Repo picker dropdown ────────────────────────────────────────
-  const [repoPickerOpen, setRepoPickerOpen] = useState(false);
-  const [repoFilter, setRepoFilter] = useState("");
-  const repoPickerRef = useRef<HTMLDivElement>(null);
-  const filterInputRef = useRef<HTMLInputElement>(null);
-
-  const filteredRepos = useMemo(() => {
-    if (!repoFilter) return repos;
-    const q = repoFilter.toLowerCase();
-    return repos.filter((r) => r.name.toLowerCase().includes(q));
-  }, [repos, repoFilter]);
-
-  // Close on outside click (desktop only — Sheet handles its own dismissal on mobile)
-  const closeRepoPicker = useCallback(() => {
-    setRepoPickerOpen(false);
-    setRepoFilter("");
-  }, []);
-
-  useEffect(() => {
-    if (isMobile || !repoPickerOpen) return;
-    function handleClick(e: MouseEvent) {
-      if (repoPickerRef.current && !repoPickerRef.current.contains(e.target as Node)) {
-        closeRepoPicker();
-      }
-    }
-    document.addEventListener("mousedown", handleClick);
-    return () => document.removeEventListener("mousedown", handleClick);
-  }, [isMobile, repoPickerOpen, closeRepoPicker]);
+  // A project with no folder here: GitHub names its default branch (listed first).
+  const githubBranches = useRepoBranches(lockedReason ? selectedRepoId : null, cloudOrganizationId);
+  const defaultBranch =
+    (lockedReason ? githubBranches.data?.branches[0]?.name : undefined) ??
+    selectedRepo?.git_default_branch ??
+    "main";
+  const displayBranch = selectedBranch ?? defaultBranch;
 
   const handleSelectRepo = useCallback((repoId: string) => {
     setUserRepoId(repoId);
     setStoredRepoId(repoId);
-    setRepoPickerOpen(false);
-    setRepoFilter("");
     setTimeout(() => textareaRef.current?.focus(), 50);
-  }, []);
-
-  const handleSelectModel = useCallback((value: string) => {
-    setModel(value);
-    setStoredModel(value);
   }, []);
 
   // ── Send ────────────────────────────────────────────────────────
   const hasContent = message.trim().length > 0 || attachments.length > 0;
-  const canSend = hasContent && !!selectedRepoId && !isSubmitting;
+  const canSend =
+    hasContent && !!selectedRepoId && !!selection.model && !selection.unavailable && !isSubmitting;
+
+  // A project that runs only in the cloud, where the cloud cannot be used now.
+  const sendBlock = cloudOnlySendBlock({
+    repo: selectedRepo,
+    cloudReady: composerPlace.cloudReady,
+    organizationName: composerPlace.organization?.name ?? null,
+  });
 
   const handleSend = useCallback(async () => {
-    if (!canSend || !selectedRepoId) return;
-    const content = buildCombinedContent();
+    if (!canSend || !selectedRepoId || !selection.model) return;
+    if (sendBlock) {
+      toast.error(sendBlock);
+      return;
+    }
+    const content = buildMessageContent(message.trim(), attachments);
     if (!content) return;
     setIsSubmitting(true);
     try {
-      onSendMessage(selectedRepoId, content, model, selectedBranch ?? undefined, location);
-      clearAttachments();
-      setMessage("");
+      // The message stays in the composer until its workspace exists: one that
+      // could not be created (the reason is toasted) is still here to send again.
+      const started = await onSendMessage(
+        selectedRepoId,
+        content,
+        selection.model,
+        selectedBranch ?? undefined,
+        location,
+        selection.sentThinkingLevel,
+        cloudOrganizationId,
+        ...(coordinator ? ["coordinator" as const] : [])
+      );
+      if (!started) return;
+      clearSent();
     } finally {
       setIsSubmitting(false);
     }
   }, [
     canSend,
     selectedRepoId,
-    buildCombinedContent,
-    model,
+    sendBlock,
+    message,
+    attachments,
+    selection.model,
+    selection.sentThinkingLevel,
     selectedBranch,
     location,
+    cloudOrganizationId,
+    coordinator,
     onSendMessage,
-    clearAttachments,
-    isSubmitting,
+    clearSent,
   ]);
 
   const handleKeyDown = useCallback(
@@ -286,27 +368,24 @@ export function HomeView({
         }
       }, 10);
     },
-    [selectedRepoId, isSubmitting]
+    [selectedRepoId, isSubmitting, setMessage]
   );
 
   // Auto-resize textarea
-  const handleTextareaChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setMessage(e.target.value);
-    const ta = e.target;
-    ta.style.height = "auto";
-    ta.style.height = `${Math.min(ta.scrollHeight, 192)}px`;
-  }, []);
+  const handleTextareaChange = useCallback(
+    (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+      setMessage(e.target.value);
+      const ta = e.target;
+      ta.style.height = "auto";
+      ta.style.height = `${Math.min(ta.scrollHeight, 192)}px`;
+    },
+    [setMessage]
+  );
 
-  // Fully Mac-closed web: there is no local project to start from — the home
-  // is the user's cloud sessions (the sidebar's rows, surfaced) or an honest
-  // pointer to where new ones come from. Every other affordance on this screen
-  // (repo picker, clone, new project, composer) needs the Mac backend.
   if (isCloudDirectWebMode()) {
     return (
       <CloudSessionsHome
-        groups={recentWorkspaceGroups}
-        selectedWorkspaceId={selectedWorkspaceId}
-        onWorkspaceClick={onWorkspaceClick}
+        hasSessions={hasWorkspaces}
         loading={repoGroupsLoading}
         error={repoGroupsError}
       />
@@ -314,333 +393,33 @@ export function HomeView({
   }
 
   return (
-    <div className="relative flex h-full min-h-0 flex-1 flex-col items-center overflow-hidden">
-      {/* Top spacer — keeps the input high enough that recent workspaces can breathe below. */}
-      <div className="flex-[0_0_14%] shrink-0 sm:flex-[0_0_18%]" />
-
-      <motion.h1
-        key={hasRepos ? "has-repos" : "zero-repos"}
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.3, ease: EASE_OUT_QUART }}
-        className="text-text-primary mb-6 w-full max-w-[720px] px-4 text-center text-2xl font-medium tracking-tight sm:px-6"
-      >
+    <div className={HOME_PANE}>
+      <h1 key={hasRepos ? "has-repos" : "zero-repos"} className={cn(HOME_HEADING, "mb-6")}>
         {hasRepos ? "What are we building?" : "Start with a project"}
-      </motion.h1>
+      </h1>
 
       {/* Input Card — the gravitational center */}
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4, delay: 0.06, ease: EASE_OUT_QUART }}
-        className="w-full max-w-[720px] px-4 sm:px-6"
-      >
-        <div
-          className={cn(
-            "bg-bg-raised dark:bg-bg-surface relative overflow-visible rounded-2xl p-1 transition-shadow duration-200",
-            isDragging && "ring-primary/25 ring-2"
-          )}
-          onDragOver={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (!hasRepos || isSubmitting) return;
-            if (!isDragging) setIsDragging(true);
-          }}
-          onDragLeave={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (!hasRepos || isSubmitting) {
-              setIsDragging(false);
-              return;
-            }
-            // Only dismiss when cursor truly leaves the card bounds
-            const rect = e.currentTarget.getBoundingClientRect();
-            if (
-              e.clientX < rect.left ||
-              e.clientX >= rect.right ||
-              e.clientY < rect.top ||
-              e.clientY >= rect.bottom
-            ) {
-              setIsDragging(false);
-            }
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            setIsDragging(false);
-            if (!hasRepos || isSubmitting) return;
-            const files = Array.from(e.dataTransfer.files);
-            if (files.length > 0) processFiles(files);
-          }}
+      <div className="enter-step w-full max-w-[720px] px-4 [--enter-y:12px] [--step:1] sm:px-6">
+        <ImageDropTarget
+          composerId={HOME_COMPOSER_ID}
+          disabled={!hasRepos || isSubmitting}
+          className="bg-bg-raised dark:bg-bg-surface overflow-visible rounded-2xl p-1 transition-shadow"
         >
-          {/* Drop overlay */}
-          {isDragging && (
-            <div className="absolute inset-0 z-50 flex items-center justify-center gap-2 rounded-2xl bg-black/30 backdrop-blur-[2px]">
-              <Upload className="h-4 w-4 text-white/70" />
-              <p className="text-sm font-medium text-white/70">Drop images here</p>
-            </div>
-          )}
           {/* Context bar — repo + branch grouped left, cloud toggle right */}
           <div className="flex items-center justify-between px-1 py-0.5">
             <div className="flex min-w-0 items-center">
               {/* Repo picker trigger */}
               {hasRepos ? (
-                <div ref={repoPickerRef} className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setRepoPickerOpen(!repoPickerOpen)}
-                    className="control-interaction text-text-muted hover:text-text-secondary group flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm"
-                  >
-                    {/* Green glow dot — active project indicator */}
-                    <span className="relative flex h-1.5 w-1.5 shrink-0" aria-hidden>
-                      <span className="bg-accent-green/30 absolute -inset-0.5 rounded-full blur-[2px]" />
-                      <span className="bg-accent-green relative h-1.5 w-1.5 rounded-full" />
-                    </span>
-                    <span className="max-w-[200px] truncate font-medium">
-                      {selectedRepo?.name ?? "Select repo"}
-                    </span>
-                    <ChevronDown
-                      className={cn(
-                        "text-text-disabled size-3 transition-transform duration-200",
-                        repoPickerOpen && "rotate-180"
-                      )}
-                    />
-                  </button>
-
-                  {/* Mobile: bottom sheet */}
-                  {isMobile ? (
-                    <Sheet
-                      open={repoPickerOpen}
-                      onOpenChange={(v) => {
-                        setRepoPickerOpen(v);
-                        if (!v) setRepoFilter("");
-                      }}
-                    >
-                      <SheetContent side="bottom" className="rounded-t-xl px-0">
-                        <SheetHeader className="px-4 pb-0">
-                          <SheetTitle className="text-sm">Select repository</SheetTitle>
-                          <SheetDescription className="sr-only">
-                            Choose a repository for your workspace
-                          </SheetDescription>
-                        </SheetHeader>
-
-                        {/* Filter input */}
-                        <div className="border-border-subtle flex items-center gap-2 border-b px-3 py-2">
-                          <Search className="text-text-disabled size-3.5 shrink-0" />
-                          <input
-                            type="text"
-                            value={repoFilter}
-                            onChange={(e) => setRepoFilter(e.target.value)}
-                            placeholder="Search repos..."
-                            className="text-text-primary placeholder:text-text-disabled w-full bg-transparent text-sm outline-none"
-                          />
-                        </div>
-
-                        {/* Repo list */}
-                        <div className="max-h-[50vh] overflow-y-auto py-1">
-                          {filteredRepos.length === 0 && (
-                            <div className="text-text-disabled px-3 py-3 text-center text-sm">
-                              No repos match
-                            </div>
-                          )}
-                          {filteredRepos.map((repo) => {
-                            const isSelected = repo.id === selectedRepoId;
-                            return (
-                              <button
-                                key={repo.id}
-                                type="button"
-                                onClick={() => handleSelectRepo(repo.id)}
-                                className={cn(
-                                  "flex w-full items-center justify-between px-3 py-2.5 text-left text-sm transition-colors duration-100",
-                                  "hover:bg-bg-raised/45",
-                                  isSelected ? "text-text-primary" : "text-text-secondary"
-                                )}
-                              >
-                                <div className="flex items-center gap-2 overflow-hidden">
-                                  {isSelected ? (
-                                    <span
-                                      className="relative flex h-1.5 w-1.5 shrink-0"
-                                      aria-hidden
-                                    >
-                                      <span className="bg-accent-green/25 absolute -inset-px rounded-full blur-[1.5px]" />
-                                      <span className="bg-accent-green relative h-1.5 w-1.5 rounded-full" />
-                                    </span>
-                                  ) : (
-                                    <span className="h-1.5 w-1.5 shrink-0" />
-                                  )}
-                                  <span className="truncate font-medium">{repo.name}</span>
-                                </div>
-                                {isSelected && (
-                                  <Check className="text-text-primary size-3.5 shrink-0" />
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        {/* Add repo actions */}
-                        <div className="border-border-subtle border-t py-1">
-                          {onStartNewProject && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                closeRepoPicker();
-                                onStartNewProject();
-                              }}
-                              className="text-text-muted hover:text-text-secondary hover:bg-bg-raised/45 flex w-full items-center gap-2 px-3 py-2.5 text-sm transition-colors duration-100"
-                            >
-                              <FolderGit2 className="size-4 shrink-0" />
-                              <span>Start new project</span>
-                            </button>
-                          )}
-                          {onCloneRepository && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                closeRepoPicker();
-                                onCloneRepository();
-                              }}
-                              className="text-text-muted hover:text-text-secondary hover:bg-bg-raised/45 flex w-full items-center gap-2 px-3 py-2.5 text-sm transition-colors duration-100"
-                            >
-                              <GitBranch className="size-4 shrink-0" />
-                              <span>Clone from GitHub</span>
-                            </button>
-                          )}
-                          {capabilities.nativeFolderPicker && onOpenProject && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                closeRepoPicker();
-                                onOpenProject();
-                              }}
-                              className="text-text-muted hover:text-text-secondary hover:bg-bg-raised/45 flex w-full items-center gap-2 px-3 py-2.5 text-sm transition-colors duration-100"
-                            >
-                              <FolderOpen className="size-4 shrink-0" />
-                              <span>Open local...</span>
-                            </button>
-                          )}
-                        </div>
-                      </SheetContent>
-                    </Sheet>
-                  ) : (
-                    /* Desktop: animated dropdown */
-                    <AnimatePresence>
-                      {repoPickerOpen && (
-                        <motion.div
-                          initial={{ opacity: 0, scale: 0.96, y: -4 }}
-                          animate={{ opacity: 1, scale: 1, y: 0 }}
-                          exit={{ opacity: 0, scale: 0.96, y: -4 }}
-                          transition={{ duration: 0.15, ease: [0.215, 0.61, 0.355, 1] }}
-                          className={cn(
-                            "absolute top-full left-0 z-50 mt-1 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border",
-                            "border-border/55 from-bg-overlay/95 to-bg-elevated/94 bg-linear-to-b backdrop-blur-2xl",
-                            "shadow-[var(--shadow-elevated)]"
-                          )}
-                        >
-                          {/* Filter input */}
-                          <div className="border-border-subtle flex items-center gap-2 border-b px-3 py-2">
-                            <Search className="text-text-disabled size-3.5 shrink-0" />
-                            <input
-                              ref={filterInputRef}
-                              type="text"
-                              value={repoFilter}
-                              onChange={(e) => setRepoFilter(e.target.value)}
-                              placeholder="Search repos..."
-                              className="text-text-primary placeholder:text-text-disabled w-full bg-transparent text-xs outline-none"
-                            />
-                          </div>
-
-                          {/* Repo list */}
-                          <div className="max-h-[224px] overflow-y-auto py-1">
-                            {filteredRepos.length === 0 && (
-                              <div className="text-text-disabled px-3 py-3 text-center text-xs">
-                                No repos match
-                              </div>
-                            )}
-                            {filteredRepos.map((repo) => {
-                              const isSelected = repo.id === selectedRepoId;
-                              return (
-                                <button
-                                  key={repo.id}
-                                  type="button"
-                                  onClick={() => handleSelectRepo(repo.id)}
-                                  className={cn(
-                                    "flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition-colors duration-100",
-                                    "hover:bg-bg-raised/45",
-                                    isSelected ? "text-text-primary" : "text-text-secondary"
-                                  )}
-                                >
-                                  <div className="flex items-center gap-2 overflow-hidden">
-                                    {isSelected ? (
-                                      <span className="relative flex h-1 w-1 shrink-0" aria-hidden>
-                                        <span className="bg-accent-green/25 absolute -inset-px rounded-full blur-[1.5px]" />
-                                        <span className="bg-accent-green relative h-1 w-1 rounded-full" />
-                                      </span>
-                                    ) : (
-                                      <span className="h-1.5 w-1.5 shrink-0" />
-                                    )}
-                                    <span className="truncate font-medium">{repo.name}</span>
-                                  </div>
-                                  <div className="flex items-center gap-2">
-                                    <span className="text-text-disabled text-2xs max-w-[120px] truncate">
-                                      {abbreviatePath(repo.root_path)}
-                                    </span>
-                                    {isSelected && (
-                                      <Check className="text-text-primary size-3 shrink-0" />
-                                    )}
-                                  </div>
-                                </button>
-                              );
-                            })}
-                          </div>
-
-                          {/* Add repo actions */}
-                          <div className="border-border-subtle border-t py-1">
-                            {onStartNewProject && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  closeRepoPicker();
-                                  onStartNewProject();
-                                }}
-                                className="text-text-muted hover:text-text-secondary hover:bg-bg-raised/45 flex w-full items-center gap-2 px-3 py-1.5 text-xs transition-colors duration-100"
-                              >
-                                <FolderGit2 className="size-3 shrink-0" />
-                                <span>Start new project</span>
-                              </button>
-                            )}
-                            {onCloneRepository && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  closeRepoPicker();
-                                  onCloneRepository();
-                                }}
-                                className="text-text-muted hover:text-text-secondary hover:bg-bg-raised/45 flex w-full items-center gap-2 px-3 py-1.5 text-xs transition-colors duration-100"
-                              >
-                                <GitBranch className="size-3 shrink-0" />
-                                <span>Clone from GitHub</span>
-                              </button>
-                            )}
-                            {capabilities.nativeFolderPicker && onOpenProject && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  closeRepoPicker();
-                                  onOpenProject();
-                                }}
-                                className="text-text-muted hover:text-text-secondary hover:bg-bg-raised/45 flex w-full items-center gap-2 px-3 py-1.5 text-xs transition-colors duration-100"
-                              >
-                                <FolderOpen className="size-3 shrink-0" />
-                                <span>Open local...</span>
-                              </button>
-                            )}
-                          </div>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  )}
-                </div>
+                <RepoPicker
+                  repos={pickerRepos}
+                  selectedRepo={selectedRepo}
+                  onSelect={handleSelectRepo}
+                  addActions={pickerActions}
+                  onOpenProject={onOpenProject}
+                  onCloneRepository={onCloneRepository}
+                  onStartNewProject={onStartNewProject}
+                  onAddFromGitHub={() => onAddFromGitHub?.(composerPlace.organization?.id ?? null)}
+                />
               ) : (
                 /* Zero repos — "Add a project" label */
                 <span className="text-text-muted flex items-center gap-1.5 px-2.5 py-1.5 text-xs">
@@ -653,9 +432,10 @@ export function HomeView({
               {hasRepos && selectedRepoId && (
                 <BranchPickerButton
                   repoId={selectedRepoId}
+                  organizationId={cloudOrganizationId}
                   displayBranch={displayBranch}
                   onBranchSelect={(name) => {
-                    if (name === selectedRepo?.git_default_branch) {
+                    if (name === defaultBranch) {
                       setBranchSelection(null);
                     } else if (selectedRepoId) {
                       setBranchSelection({ repoId: selectedRepoId, branch: name });
@@ -669,25 +449,29 @@ export function HomeView({
             {hasRepos && (
               <CloudToggle
                 location={location}
-                onLocationChange={setLocation}
+                onLocationChange={lockedReason ? ignoreLocation : setLocation}
+                lockedReason={lockedReason}
                 repoId={selectedRepoId || null}
+                organization={composerPlace.organization}
+                organizations={composerPlace.organizations}
+                onOrganizationChange={composerPlace.setOrganization}
+                cloudReady={composerPlace.cloudReady}
                 withTooltip
               />
             )}
           </div>
 
           {/* Inner card — typing surface (textarea + bottom toolbar) */}
-          <div className="bg-bg-elevated relative overflow-visible rounded-xl transition-shadow duration-200 focus-within:shadow-sm">
+          <div className="bg-bg-elevated relative overflow-visible rounded-xl transition-shadow focus-within:shadow-sm">
+            <MissingAttachments
+              pictures={missingPictures}
+              pastedTexts={missingPastedTexts}
+              onDismiss={dismissMissingAttachments}
+            />
             {/* Image previews — shown above textarea when images are pasted/dropped */}
             <AnimatePresence>
               {attachments.length > 0 && (
-                <motion.div
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: "auto" }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={{ duration: 0.2, ease: EASE_OUT_QUART }}
-                  className="flex gap-2 overflow-x-auto px-3 pt-3"
-                >
+                <Collapse className="flex gap-2 overflow-x-auto px-3 pt-3">
                   <AnimatePresence mode="popLayout">
                     {attachments.map((attachment) => (
                       <PastedImageCard
@@ -699,7 +483,7 @@ export function HomeView({
                       />
                     ))}
                   </AnimatePresence>
-                </motion.div>
+                </Collapse>
               )}
             </AnimatePresence>
 
@@ -710,9 +494,7 @@ export function HomeView({
               onChange={handleTextareaChange}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
-              placeholder={
-                hasRepos ? "Describe what you'd like to do..." : "Add a project to get started"
-              }
+              placeholder={hasRepos ? FIRST_MESSAGE_PLACEHOLDER : "Add a project to get started"}
               disabled={!hasRepos || isSubmitting}
               aria-label="Message to start a new workspace"
               autoCorrect="off"
@@ -728,7 +510,30 @@ export function HomeView({
 
             {/* Bottom toolbar — model picker (left) + send button (right) */}
             <div className="flex items-center justify-between px-1.5 pt-0.5 pb-2">
-              <ModelPicker model={model} onModelChange={handleSelectModel} />
+              <div className="flex min-w-0 items-center">
+                <ModelPicker
+                  cloud={location === "cloud"}
+                  model={selection.model}
+                  agentHarness={selection.agentHarness}
+                  lists={selection.lists}
+                  gateways={selection.gateways}
+                  thinkingLevel={selection.thinkingLevel}
+                  preferredThinking={selection.preferredThinking}
+                  defaultThinking={selection.defaultThinking}
+                  hasMessages={false}
+                  onModelChange={selection.setModel}
+                  onThinkingLevelChange={selection.setThinkingLevel}
+                  side="bottom"
+                />
+
+                {hasRepos && coordinatorWorkspaces && (
+                  <CoordinatorToggle
+                    cloud={location === "cloud"}
+                    enabled={coordinator}
+                    onToggle={() => setCoordinatorSelected((on) => !on)}
+                  />
+                )}
+              </div>
 
               {/* Send button */}
               <button
@@ -736,7 +541,7 @@ export function HomeView({
                 onClick={handleSend}
                 disabled={!canSend}
                 aria-label="Send message"
-                title="Send message (Enter)"
+                title={selection.unavailable ?? "Send message (Enter)"}
                 className={cn(
                   "control-interaction mr-1 flex h-7 w-7 items-center justify-center rounded-full",
                   canSend
@@ -752,195 +557,114 @@ export function HomeView({
               </button>
             </div>
           </div>
-        </div>
-      </motion.div>
+        </ImageDropTarget>
+        <AnimatePresence initial={false}>
+          {hasRepos && coordinator && (
+            <Collapse key="coordinator">
+              <p className="text-text-muted px-2 pt-2 text-sm">{coordinatorDescription}</p>
+            </Collapse>
+          )}
+        </AnimatePresence>
+      </div>
 
-      {/* Quick Prompts — chip row below input card (only when repos exist) */}
       <AnimatePresence>
-        {hasRepos && !message.trim() && recentWorkspaceGroups.length === 0 && (
+        {hasRepos && !message.trim() && !hasWorkspaces && (
           <motion.div
             key="quick-prompts"
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 4 }}
-            transition={{ duration: 0.2, delay: 0.12, ease: EASE_OUT_QUART }}
+            exit={{ opacity: 0, y: 4, transition: tempo.moderate.exit }}
+            transition={{ ...tempo.moderate, delay: 2 * tempo.step }}
             className="mt-3 flex w-full max-w-[720px] flex-wrap gap-2 px-4 sm:px-6"
           >
             {QUICK_PROMPTS.map((prompt, i) => (
-              <motion.button
+              <button
                 key={prompt}
                 type="button"
-                initial={{ opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.2, delay: 0.14 + i * 0.04, ease: EASE_OUT_QUART }}
+                style={{ "--step": 2 + i } as React.CSSProperties}
                 onClick={() => handleQuickPrompt(prompt)}
                 disabled={!selectedRepoId || isSubmitting}
                 className={cn(
-                  "bg-bg-raised dark:bg-bg-surface text-text-muted rounded-lg px-3 py-2 text-xs transition-colors duration-150",
+                  "enter-step [--enter-time:var(--tempo-moderate)] [--enter-y:4px]",
+                  "bg-bg-raised dark:bg-bg-surface text-text-muted rounded-lg px-3 py-2 text-xs transition-colors",
                   "hover:bg-bg-muted dark:hover:bg-bg-elevated hover:text-text-secondary",
                   "disabled:pointer-events-none disabled:opacity-40"
                 )}
               >
                 {prompt}
-              </motion.button>
+              </button>
             ))}
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* Scrollable middle — recents (or zero state) get their own scroll container
-       * so the input + header stay pinned at the top. The footer below is absolutely
-       * positioned over this area; pb-32 gives the last item room to scroll past
-       * the button row instead of staying stuck behind the gradient. */}
-      <div className="flex min-h-0 w-full flex-1 flex-col items-center overflow-y-auto pb-32">
-        <AnimatePresence>
-          {hasRepos && recentWorkspaceGroups.length > 0 && (
-            <RecentWorkspaces
-              groups={recentWorkspaceGroups}
-              selectedWorkspaceId={selectedWorkspaceId}
-              onWorkspaceClick={onWorkspaceClick}
-            />
-          )}
-        </AnimatePresence>
+      {/* Zero-repo state — project action cards replace quick prompts */}
+      <AnimatePresence>
+        {!hasRepos && (
+          <motion.div
+            key="zero-state"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12, transition: tempo.slow.exit }}
+            transition={{ ...tempo.slow, delay: 3 * tempo.step }}
+            className="mt-6 w-full max-w-[560px] px-4 pb-6 sm:px-6"
+          >
+            <p className="text-text-muted mb-4 text-sm">
+              Add a project to start working with your AI coding agent.
+            </p>
 
-        {/* Zero-repo state — project action cards replace quick prompts */}
-        <AnimatePresence>
-          {!hasRepos && (
-            <motion.div
-              key="zero-state"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 12 }}
-              transition={{ duration: 0.3, delay: 0.15, ease: EASE_OUT_QUART }}
-              className="mt-6 w-full max-w-[560px] px-4 sm:px-6"
-            >
-              <p className="text-text-muted mb-4 text-sm">
-                Add a project to start working with your AI coding agent.
-              </p>
+            <div className="border-border-subtle bg-bg-elevated/60 overflow-hidden rounded-xl border">
+              {windowActions.map((action, index) => {
+                const card = addCards[action];
+                const Icon = card.icon;
+                return (
+                  <div key={action}>
+                    {index > 0 && <div className="border-border-subtle/50 mx-4 border-t" />}
+                    <button
+                      type="button"
+                      onClick={card.run}
+                      className="hover:bg-bg-raised/40 flex w-full items-start gap-3.5 px-4 py-3.5 text-left transition-colors"
+                    >
+                      <div className="bg-bg-muted mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg">
+                        <Icon className="text-text-tertiary h-4 w-4" />
+                      </div>
+                      <div>
+                        <h3 className="text-text-primary text-sm font-medium">{card.title}</h3>
+                        <p className="text-text-muted mt-0.5 text-xs">{card.hint}</p>
+                      </div>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-              <div className="border-border-subtle bg-bg-elevated/60 overflow-hidden rounded-xl border">
-                {onStartNewProject && (
-                  <button
-                    type="button"
-                    onClick={onStartNewProject}
-                    className="hover:bg-bg-raised/40 flex w-full items-start gap-3.5 px-4 py-3.5 text-left transition-colors duration-150"
-                  >
-                    <div className="bg-bg-muted mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg">
-                      <FolderGit2 className="text-text-tertiary h-4 w-4" />
-                    </div>
-                    <div>
-                      <h3 className="text-text-primary text-sm font-medium">Start a new project</h3>
-                      <p className="text-text-muted mt-0.5 text-xs">
-                        Create a project from scratch or a template
-                      </p>
-                    </div>
-                  </button>
-                )}
-
-                {onStartNewProject && onCloneRepository && (
-                  <div className="border-border-subtle/50 mx-4 border-t" />
-                )}
-
-                {onCloneRepository && (
-                  <button
-                    type="button"
-                    onClick={onCloneRepository}
-                    className="hover:bg-bg-raised/40 flex w-full items-start gap-3.5 px-4 py-3.5 text-left transition-colors duration-150"
-                  >
-                    <div className="bg-bg-muted mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg">
-                      <GitBranch className="text-text-tertiary h-4 w-4" />
-                    </div>
-                    <div>
-                      <h3 className="text-text-primary text-sm font-medium">Clone from GitHub</h3>
-                      <p className="text-text-muted mt-0.5 text-xs">
-                        Paste a repository URL or search your GitHub repos
-                      </p>
-                    </div>
-                  </button>
-                )}
-
-                {capabilities.nativeFolderPicker &&
-                  onOpenProject &&
-                  (onCloneRepository || onStartNewProject) && (
-                    <div className="border-border-subtle/50 mx-4 border-t" />
-                  )}
-
-                {capabilities.nativeFolderPicker && onOpenProject && (
-                  <button
-                    type="button"
-                    onClick={onOpenProject}
-                    className="hover:bg-bg-raised/40 flex w-full items-start gap-3.5 px-4 py-3.5 text-left transition-colors duration-150"
-                  >
-                    <div className="bg-bg-muted mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg">
-                      <FolderOpen className="text-text-tertiary h-4 w-4" />
-                    </div>
-                    <div>
-                      <h3 className="text-text-primary text-sm font-medium">
-                        Open a local project
-                      </h3>
-                      <p className="text-text-muted mt-0.5 text-xs">
-                        Browse your filesystem for an existing codebase
-                      </p>
-                    </div>
-                  </button>
-                )}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-
-      {/* Footer actions — absolute so the recents scroll container above
-       * fills the full viewport and items can fade behind the buttons. */}
       <AnimatePresence>
         {hasRepos && (
           <motion.div
             key="footer"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.3, delay: 0.25, ease: EASE_OUT_QUART }}
-            className="home-footer-fade pointer-events-none absolute right-0 bottom-0 left-0 z-20 flex w-full justify-center pt-24 pb-6"
+            exit={{ opacity: 0, transition: tempo.slow.exit }}
+            transition={{ ...tempo.slow, delay: 4 * tempo.step }}
+            className="mt-auto flex items-center justify-center gap-3 py-6"
           >
-            <div className="pointer-events-auto flex items-center gap-3">
-              {onStartNewProject && (
-                <>
-                  <button
-                    type="button"
-                    onClick={onStartNewProject}
-                    className="text-text-disabled hover:text-text-muted text-xs underline-offset-4 transition-colors duration-150 hover:underline"
-                  >
-                    Start new project
-                  </button>
-                  {(onCloneRepository || (capabilities.nativeFolderPicker && onOpenProject)) && (
-                    <span className="bg-foreground/10 inline-block h-1 w-1 rounded-full" />
-                  )}
-                </>
-              )}
-              {onCloneRepository && (
-                <>
-                  <button
-                    type="button"
-                    onClick={onCloneRepository}
-                    className="text-text-disabled hover:text-text-muted text-xs underline-offset-4 transition-colors duration-150 hover:underline"
-                  >
-                    Clone from GitHub
-                  </button>
-                  {capabilities.nativeFolderPicker && onOpenProject && (
-                    <span className="bg-foreground/10 inline-block h-1 w-1 rounded-full" />
-                  )}
-                </>
-              )}
-              {capabilities.nativeFolderPicker && onOpenProject && (
+            {windowActions.map((action, index) => (
+              <span key={action} className="flex items-center gap-3">
+                {index > 0 && (
+                  <span className="bg-foreground/10 inline-block h-1 w-1 rounded-full" />
+                )}
                 <button
                   type="button"
-                  onClick={onOpenProject}
-                  className="text-text-disabled hover:text-text-muted text-xs underline-offset-4 transition-colors duration-150 hover:underline"
+                  onClick={addCards[action].run}
+                  className="text-text-disabled hover:text-text-muted text-xs underline-offset-4 transition-colors hover:underline"
                 >
-                  Open local project
+                  {addCards[action].link}
                 </button>
-              )}
-            </div>
+              </span>
+            ))}
           </motion.div>
         )}
       </AnimatePresence>
@@ -951,104 +675,202 @@ export function HomeView({
 // ── Web-direct home ─────────────────────────────────────────────────
 const DESKTOP_DOWNLOAD_URL = "https://github.com/zvadaadam/deus-machine/releases";
 
-/**
- * The home for a browser with no Mac behind it: the cloud sessions discovery
- * found, or — for a brand-new account — where to start one. Sessions are
- * created from the desktop app for now (creation needs the Mac backend), so
- * the empty state says exactly that instead of offering dead controls.
- */
 const CLOUD_HOME_COPY = {
   loading: ["Loading your cloud sessions…", "Fetching them from Deus Cloud."],
   error: ["Couldn't load your cloud sessions", "Discovery failed."],
   sessions: [
     "Your cloud sessions",
-    "Pick up any conversation from here. New sessions start from the Deus desktop app and show up the moment they exist.",
+    "Open one from the sidebar, which refreshes every minute and when you return to this tab. Start a session in the Deus desktop app.",
   ],
   empty: [
     "No cloud sessions yet",
-    "Start one from the Deus desktop app — it shows up here, and you can keep the conversation going from any browser or your phone.",
+    "Start a session in the Deus desktop app, then open it from the sidebar in any browser.",
   ],
 } as const;
 
+export function HomeComputersSection({
+  machines,
+}: {
+  machines: readonly RemoteMachineWithStatus[];
+}) {
+  const [offlineExpanded, setOfflineExpanded] = useState(false);
+  const { inline, collapsedOffline } = useMemo(() => partitionRemoteMachines(machines), [machines]);
+
+  if (machines.length === 0) return null;
+
+  function openComputer(machineId: string) {
+    useSidebarStore.getState().setPlace(THIS_COMPUTER);
+    navigateWebPath(`/s/${encodeURIComponent(machineId)}`);
+  }
+
+  return (
+    <div className="enter-step mb-6 w-full max-w-[460px] px-4 [--enter-y:8px] [--step:2] sm:px-6">
+      <p className="text-text-muted mb-2.5 text-left text-xs font-medium tracking-wide uppercase">
+        Your computers
+      </p>
+      {inline.length > 0 && (
+        <div className="border-border-subtle bg-bg-elevated/60 divide-border-subtle/60 divide-y overflow-hidden rounded-xl border">
+          {inline.map((machine) => (
+            <HomeComputerCardRow
+              key={machine.id}
+              machine={machine}
+              onSelect={() => openComputer(machine.id)}
+            />
+          ))}
+        </div>
+      )}
+      {collapsedOffline.length > 0 && (
+        <div className={cn(inline.length > 0 && "mt-2.5")}>
+          <button
+            type="button"
+            data-slot="home-offline-computers-toggle"
+            aria-expanded={offlineExpanded}
+            onClick={() => setOfflineExpanded((prev) => !prev)}
+            className="text-text-muted hover:text-text-secondary flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs transition-colors"
+          >
+            <span>Offline computers ({collapsedOffline.length})</span>
+            <span className="inline-flex items-center gap-1">
+              <span>{offlineExpanded ? "Hide" : "Show"}</span>
+              {offlineExpanded ? (
+                <ChevronDown className="size-3.5" />
+              ) : (
+                <ChevronRight className="size-3.5" />
+              )}
+            </span>
+          </button>
+          {offlineExpanded && (
+            <>
+              <div className="border-border-subtle/80 bg-bg-elevated/40 divide-border-subtle/50 mt-1.5 divide-y overflow-hidden rounded-xl border">
+                {collapsedOffline.map((machine) => (
+                  <HomeComputerCardRow
+                    key={machine.id}
+                    machine={machine}
+                    onSelect={() => openComputer(machine.id)}
+                  />
+                ))}
+              </div>
+              <div className="mt-2 flex justify-end px-1">
+                <button
+                  type="button"
+                  data-slot="home-manage-computers"
+                  onClick={() => navigateWebPath("/connect")}
+                  className="text-text-muted hover:text-text-primary text-xs underline-offset-4 transition-colors hover:underline"
+                >
+                  Manage computers
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function HomeComputerCardRow({
+  machine,
+  onSelect,
+}: {
+  machine: RemoteMachineWithStatus;
+  onSelect: () => void;
+}) {
+  const lastSeen = machineLastSeenIso(machine);
+  const subtitle =
+    machine.online === true
+      ? "Online"
+      : machine.online === false
+        ? lastSeen
+          ? `Offline · Last seen ${formatTimeAgo(lastSeen)}`
+          : "Offline"
+        : lastSeen
+          ? `Last seen ${formatTimeAgo(lastSeen)}`
+          : "Ready to connect";
+
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      className="hover:bg-bg-raised/60 flex w-full items-center gap-3 px-4 py-3 text-left transition-colors"
+    >
+      <span className="bg-bg-muted relative flex size-8 shrink-0 items-center justify-center rounded-lg">
+        <Monitor className="text-text-secondary size-4" />
+        {machine.online !== null && (
+          <span
+            data-slot="home-machine-dot"
+            data-online={machine.online ? "true" : "false"}
+            className={cn(
+              "ring-bg-elevated absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2",
+              machine.online ? "bg-success" : "bg-text-muted/40"
+            )}
+          />
+        )}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="text-text-primary block truncate text-sm font-medium">
+          Connect to {machine.name}
+        </span>
+        <span className="text-text-muted block text-xs">{subtitle}</span>
+      </span>
+      <ChevronRight className="text-text-muted size-4 shrink-0" />
+    </button>
+  );
+}
+
 function CloudSessionsHome({
-  groups,
-  selectedWorkspaceId,
-  onWorkspaceClick,
+  hasSessions,
   loading,
   error,
 }: {
-  groups: ReturnType<typeof buildRecentWorkspaceGroups>;
-  selectedWorkspaceId: string | null;
-  onWorkspaceClick?: (workspace: Workspace) => void;
+  hasSessions: boolean;
   /** Discovery in flight. */
   loading: boolean;
   /** Discovery failed (the message). */
   error: string | null;
 }) {
   const queryClient = useQueryClient();
-  const hasSessions = groups.length > 0;
-  // Loading and a failed load are NOT the empty state: on a cold load the
-  // groups are [] for a beat, and the empty screen would tell a user with
-  // sessions to go download the desktop app. A failed BACKGROUND refresh
-  // keeps the cached list on screen: the error screen is for having nothing.
+  const { machines } = useRemoteMachines();
+  const hasMachines = machines.length > 0;
+  // A background refresh can fail while the sidebar still has sessions.
   const state = loading ? "loading" : hasSessions ? "sessions" : error ? "error" : "empty";
-  const [title, subtitle] = CLOUD_HOME_COPY[state];
+  const [defaultTitle, defaultSubtitle] = CLOUD_HOME_COPY[state];
+  const title = state === "empty" && hasMachines ? "Your computers & cloud" : defaultTitle;
+  const subtitle =
+    state === "empty" && hasMachines
+      ? "Connect directly to a computer running Deus, or start a cloud session from desktop."
+      : defaultSubtitle;
+
   return (
-    <div className="relative flex h-full min-h-0 flex-1 flex-col items-center overflow-hidden">
-      <div className="flex-[0_0_14%] shrink-0 sm:flex-[0_0_18%]" />
-      <motion.h1
-        key={state}
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.3, ease: EASE_OUT_QUART }}
-        className="text-text-primary mb-2 w-full max-w-[720px] px-4 text-center text-2xl font-medium tracking-tight sm:px-6"
-      >
+    <div className={HOME_PANE}>
+      <h1 key={state} className={cn(HOME_HEADING, "mb-2")}>
         {title}
-      </motion.h1>
-      <motion.p
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.3, delay: 0.06, ease: EASE_OUT_QUART }}
-        className="text-text-muted mb-8 w-full max-w-[560px] px-4 text-center text-sm sm:px-6"
-      >
+      </h1>
+      <p className="enter-step text-text-muted mb-6 w-full max-w-[560px] px-4 text-center text-sm [--enter-y:8px] [--step:1] sm:px-6">
         {state === "error" && error ? error : subtitle}
-      </motion.p>
+      </p>
+
+      <HomeComputersSection machines={machines} />
+
       {state === "error" && (
-        <motion.button
+        <button
           type="button"
           onClick={() => void queryClient.invalidateQueries({ queryKey: queryKeys.workspaces.all })}
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.3, delay: 0.12, ease: EASE_OUT_QUART }}
-          className="control-interaction bg-button-primary text-button-primary-foreground hover:bg-button-primary/90 active:bg-button-primary/80 rounded-lg px-4 py-2 text-sm font-normal"
+          className="enter-step control-interaction bg-button-primary text-button-primary-foreground hover:bg-button-primary/90 active:bg-button-primary/80 rounded-lg px-4 py-2 text-sm font-normal [--enter-time:var(--tempo-moderate)] [--enter-y:8px] [--step:2]"
         >
           Try again
-        </motion.button>
+        </button>
       )}
-      {state === "empty" && (
-        <motion.a
-          href={DESKTOP_DOWNLOAD_URL}
-          target="_blank"
-          rel="noreferrer"
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.3, delay: 0.12, ease: EASE_OUT_QUART }}
-          className="control-interaction bg-button-primary text-button-primary-foreground hover:bg-button-primary/90 active:bg-button-primary/80 rounded-lg px-4 py-2 text-sm font-normal"
-        >
-          Download Deus for macOS
-        </motion.a>
+      {state === "empty" && !hasMachines && (
+        <div className="enter-step flex flex-wrap items-center justify-center gap-3 [--enter-time:var(--tempo-moderate)] [--enter-y:8px] [--step:2]">
+          <a
+            href={DESKTOP_DOWNLOAD_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="control-interaction bg-button-primary text-button-primary-foreground hover:bg-button-primary/90 active:bg-button-primary/80 rounded-lg px-4 py-2 text-sm font-normal"
+          >
+            Download Deus for macOS
+          </a>
+        </div>
       )}
-      <div className="flex min-h-0 w-full flex-1 flex-col items-center overflow-y-auto pb-32">
-        <AnimatePresence>
-          {state === "sessions" && (
-            <RecentWorkspaces
-              groups={groups}
-              selectedWorkspaceId={selectedWorkspaceId}
-              onWorkspaceClick={onWorkspaceClick}
-            />
-          )}
-        </AnimatePresence>
-      </div>
     </div>
   );
 }

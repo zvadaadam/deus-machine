@@ -1,24 +1,20 @@
-import { execFileSync } from "child_process";
+import { runGit } from "@shared/lib/git-process";
 import fs from "fs";
+import { readFile, realpath, stat } from "node:fs/promises";
 import path from "path";
 import { PROJECT_ENVIRONMENT_PATH } from "@deus-hq/api";
-
-interface FileTreeNode {
-  name: string;
-  path: string;
-  type: "file" | "directory";
-  size?: number;
-  children?: FileTreeNode[];
-}
-
-interface FileTreeResponse {
-  files: FileTreeNode[];
-  totalFiles: number;
-  totalSize: number;
-}
+import {
+  WORKSPACE_FILES_GONE,
+  type FileMatch,
+  type FileTreeNode,
+  type FileTreeResponse,
+} from "@shared/types/files";
+import { isBinaryContent } from "../lib/file-content";
+import { AppError, ValidationError } from "../lib/errors";
+import { resolveWorkspaceRelativePath } from "./git.service";
 
 /** In-memory cache with TTL to avoid rescanning on every request. */
-const scanCache = new Map<string, { data: FileTreeResponse; expiresAt: number }>();
+const scanCache = new Map<string, { data: Promise<FileTreeResponse>; expiresAt: number }>();
 const CACHE_TTL_MS = 15_000;
 const MAX_CACHE_ENTRIES = 8;
 
@@ -45,33 +41,16 @@ const IGNORED_DIRS = new Set([
 
 const MAX_ENTRIES = 25_000;
 const GIT_TIMEOUT_MS = 20_000;
-const READDIR_CONCURRENCY = 32;
 
 /**
  * Scan workspace files using git ls-files (preferred) with fallback to readdir.
  * Returns a tree structure matching the FileTreeResponse shape the frontend expects.
  */
-export function scanWorkspaceFiles(workspacePath: string): FileTreeResponse {
-  // Check cache first
+export async function scanWorkspaceFiles(workspacePath: string): Promise<FileTreeResponse> {
   const cached = scanCache.get(workspacePath);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.data;
   }
-
-  let filePaths: string[];
-  try {
-    filePaths = scanWithGit(workspacePath);
-  } catch {
-    filePaths = scanWithReaddir(workspacePath);
-  }
-
-  // The recipe must remain editable even in projects that ignore the .deus folder.
-  if (
-    !filePaths.includes(PROJECT_ENVIRONMENT_PATH) &&
-    fs.existsSync(path.join(workspacePath, PROJECT_ENVIRONMENT_PATH))
-  )
-    filePaths.push(PROJECT_ENVIRONMENT_PATH);
-  const result = buildTree(workspacePath, filePaths);
 
   // Evict oldest if cache is full
   if (scanCache.size >= MAX_CACHE_ENTRIES) {
@@ -79,8 +58,17 @@ export function scanWorkspaceFiles(workspacePath: string): FileTreeResponse {
     if (oldest) scanCache.delete(oldest[0]);
   }
 
-  scanCache.set(workspacePath, { data: result, expiresAt: Date.now() + CACHE_TTL_MS });
-  return result;
+  // Publish the pending scan so invalidation during git's read also drops its result.
+  const entry = { data: readFileTree(workspacePath), expiresAt: Infinity };
+  scanCache.set(workspacePath, entry);
+  try {
+    const result = await entry.data;
+    entry.expiresAt = Date.now() + CACHE_TTL_MS;
+    return result;
+  } catch (error) {
+    if (scanCache.get(workspacePath) === entry) scanCache.delete(workspacePath);
+    throw error;
+  }
 }
 
 /** Invalidate cache for a specific workspace. */
@@ -93,32 +81,27 @@ export function clearCache(): void {
   scanCache.clear();
 }
 
-/**
- * Scan using `git ls-files` — fast, .gitignore-aware, works in worktrees.
- * Lists tracked files + untracked-but-not-ignored files.
- */
-function scanWithGit(workspacePath: string): string[] {
-  // Verify it's a git repo first
-  execFileSync("git", ["rev-parse", "--git-dir"], {
-    cwd: workspacePath,
-    encoding: "utf-8",
-    timeout: 2000,
-  });
+async function readFileTree(workspacePath: string): Promise<FileTreeResponse> {
+  const paths = await listWorkspacePaths(workspacePath);
+  // The recipe must remain editable even in projects that ignore the .deus folder.
+  if (
+    !paths.includes(PROJECT_ENVIRONMENT_PATH) &&
+    fs.existsSync(path.join(workspacePath, PROJECT_ENVIRONMENT_PATH))
+  )
+    paths.push(PROJECT_ENVIRONMENT_PATH);
+  return buildTree(workspacePath, paths);
+}
 
-  // List all tracked + untracked (non-ignored) files with null separator
-  const output = execFileSync(
-    "git",
-    ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-    { cwd: workspacePath, encoding: "utf-8", timeout: GIT_TIMEOUT_MS, maxBuffer: 50 * 1024 * 1024 }
-  ).toString();
-
-  if (!output) return [];
-
-  // Split on null bytes, filter empty strings
-  const paths = output.split("\0").filter(Boolean);
-
-  // Cap at max entries
-  return paths.length > MAX_ENTRIES ? paths.slice(0, MAX_ENTRIES) : paths;
+async function listWorkspacePaths(workspacePath: string): Promise<string[]> {
+  try {
+    const output = await runGit(
+      ["ls-files", "--cached", "--others", "--exclude-standard", "--deduplicate", "-z"],
+      { cwd: workspacePath, timeoutMs: GIT_TIMEOUT_MS, maxOutputBytes: 50 * 1024 * 1024 }
+    );
+    return output.split("\0", MAX_ENTRIES).filter(Boolean);
+  } catch {
+    return scanWithReaddir(workspacePath);
+  }
 }
 
 /**
@@ -167,7 +150,7 @@ function buildTree(workspacePath: string, filePaths: string[]): FileTreeResponse
 
   for (const filePath of filePaths) {
     const parts = filePath.split("/");
-    let currentMap = rootMap;
+    let currentMap: Map<string, FileTreeNode> | undefined = rootMap;
     let currentChildren: FileTreeNode[] | undefined;
 
     for (let i = 0; i < parts.length; i++) {
@@ -196,7 +179,7 @@ function buildTree(workspacePath: string, filePaths: string[]): FileTreeResponse
         if (currentChildren) {
           currentChildren.push(fileNode);
         } else {
-          currentMap.set(part, fileNode);
+          currentMap?.set(part, fileNode);
         }
         totalFiles++;
       } else {
@@ -210,16 +193,16 @@ function buildTree(workspacePath: string, filePaths: string[]): FileTreeResponse
             currentChildren.push(dirNode);
           }
         } else {
-          dirNode = currentMap.get(part);
+          dirNode = currentMap?.get(part);
           if (!dirNode) {
             dirNode = { name: part, path: currentPath, type: "directory", children: [] };
-            currentMap.set(part, dirNode);
+            currentMap?.set(part, dirNode);
           }
         }
 
         currentChildren = dirNode.children!;
         // Switch to using children array for deeper levels
-        currentMap = undefined as any;
+        currentMap = undefined;
       }
     }
   }
@@ -250,24 +233,15 @@ function sortTree(nodes: FileTreeNode[]): FileTreeNode[] {
  * Return the top N files, preferring shorter paths (more prominent files).
  * Used when the user opens the @ mention popover without typing a query yet.
  */
-export function listTopFiles(
+export async function listTopFiles(
   workspacePath: string,
   limit: number = 15
-): Array<{ path: string; name: string; score: number }> {
-  let filePaths: string[];
-  try {
-    filePaths = scanWithGit(workspacePath);
-  } catch {
-    filePaths = scanWithReaddir(workspacePath);
-  }
-  return scoreTopFiles(filePaths, limit);
+): Promise<FileMatch[]> {
+  return scoreTopFiles(await listWorkspacePaths(workspacePath), limit);
 }
 
 /** Depth/length scoring over ANY flat path list — cloud trees reuse this. */
-export function scoreTopFiles(
-  filePaths: string[],
-  limit: number = 15
-): Array<{ path: string; name: string; score: number }> {
+export function scoreTopFiles(filePaths: string[], limit: number = 15): FileMatch[] {
   // Score by path depth (fewer segments = higher score) and shorter names
   const scored = filePaths.map((filePath) => {
     const name = filePath.split("/").pop() || filePath;
@@ -280,24 +254,12 @@ export function scoreTopFiles(
   return scored.slice(0, limit);
 }
 
-/**
- * Fuzzy search files by name/path.
- * Uses the cached flat file list from scanWorkspaceFiles and scores
- * each path against the query using a simple substring + position scoring.
- */
-export function fuzzySearchFiles(
+export async function fuzzySearchFiles(
   workspacePath: string,
   query: string,
   limit: number = 15
-): Array<{ path: string; name: string; score: number }> {
-  // Get the flat file list from cache (or trigger a scan)
-  let filePaths: string[];
-  try {
-    filePaths = scanWithGit(workspacePath);
-  } catch {
-    filePaths = scanWithReaddir(workspacePath);
-  }
-  return fuzzySearchPaths(filePaths, query, limit);
+): Promise<FileMatch[]> {
+  return fuzzySearchPaths(await listWorkspacePaths(workspacePath), query, limit);
 }
 
 /** Subsequence scoring over ANY flat path list — cloud trees reuse this. */
@@ -305,9 +267,9 @@ export function fuzzySearchPaths(
   filePaths: string[],
   query: string,
   limit: number = 15
-): Array<{ path: string; name: string; score: number }> {
+): FileMatch[] {
   const lowerQuery = query.toLowerCase();
-  const scored: Array<{ path: string; name: string; score: number }> = [];
+  const scored: FileMatch[] = [];
 
   for (const filePath of filePaths) {
     const lowerPath = filePath.toLowerCase();
@@ -344,14 +306,30 @@ export function fuzzySearchPaths(
   return scored.slice(0, limit);
 }
 
-/**
- * Read a text file from the working tree.
- * Returns null for binary files (null bytes in first 8KB).
- */
-export function readTextFile(filePath: string): string | null {
-  const buf = fs.readFileSync(filePath);
-  // Detect binary files
-  const sample = buf.subarray(0, 8192);
-  if (sample.includes(0)) return null;
-  return buf.toString("utf-8");
+function checkoutReadError(error: NodeJS.ErrnoException): never {
+  if (error.code === "ENOENT" || error.code === "ENOTDIR")
+    throw new AppError(410, WORKSPACE_FILES_GONE);
+  throw error;
+}
+
+/** The selected file must still belong to the checkout after following symlinks. */
+export async function resolveWorkspaceFile(workspacePath: string, file: string) {
+  const relative = resolveWorkspaceRelativePath(workspacePath, file);
+  if (!relative) throw new ValidationError("Invalid file path");
+  const root = await realpath(workspacePath).catch(checkoutReadError);
+  const realPath = await realpath(path.join(root, relative)).catch(async () => {
+    if (!(await stat(workspacePath).catch(checkoutReadError)).isDirectory())
+      throw new AppError(410, WORKSPACE_FILES_GONE);
+    throw new ValidationError("File not found");
+  });
+  const realRelative = path.relative(root, realPath);
+  if (realRelative && !resolveWorkspaceRelativePath(root, realRelative))
+    throw new ValidationError("Invalid file path");
+  return { realPath, realRelative };
+}
+
+/** A text file from the working tree, or null for binary content. */
+export async function readTextFile(filePath: string): Promise<string | null> {
+  const buf = await readFile(filePath);
+  return isBinaryContent(buf) ? null : buf.toString("utf-8");
 }

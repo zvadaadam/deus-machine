@@ -1,17 +1,21 @@
-import type { WorkspaceWithDetailsRow } from "../db";
+import type { RepoGroup, Workspace } from "@shared/types/workspace";
+import type { RepositoryWithCountsRow, WorkspaceWithDetailsRow } from "../db";
 import { computeWorkspacePath } from "../middleware/workspace-loader";
 
-export interface RepoGroup {
-  repo_id: string;
-  repo_name: string;
-  sort_order: number;
-  git_origin_url?: string | null;
-  workspaces: unknown[];
+/** A workspace row as clients read it: its folder resolved, its repository named. */
+export function toWorkspace(row: WorkspaceWithDetailsRow): Workspace {
+  return {
+    ...row,
+    repo_name: row.repo_name ?? "Unknown",
+    root_path: row.root_path ?? "",
+    git_default_branch: row.git_default_branch ?? undefined,
+    workspace_path: computeWorkspacePath(row),
+  };
 }
 
 export function groupWorkspacesByRepo(
   workspaces: WorkspaceWithDetailsRow[],
-  allRepos: { id: string; name: string; sort_order: number; git_origin_url: string | null }[]
+  allRepos: RepositoryWithCountsRow[]
 ): RepoGroup[] {
   const grouped: Record<string, RepoGroup> = {};
 
@@ -23,13 +27,11 @@ export function groupWorkspacesByRepo(
         repo_name: workspace.repo_name || "Unknown",
         sort_order: workspace.repo_sort_order ?? 999,
         git_origin_url: workspace.git_origin_url ?? null,
+        has_folder: !!workspace.root_path,
         workspaces: [],
       };
     }
-    grouped[repoId].workspaces.push({
-      ...workspace,
-      workspace_path: computeWorkspacePath(workspace),
-    });
+    grouped[repoId].workspaces.push(toWorkspace(workspace));
   }
 
   for (const repo of allRepos) {
@@ -39,8 +41,13 @@ export function groupWorkspacesByRepo(
         repo_name: repo.name,
         sort_order: repo.sort_order ?? 999,
         git_origin_url: repo.git_origin_url ?? null,
+        has_folder: !!repo.root_path,
         workspaces: [],
       };
+    }
+    grouped[repo.id].archived_count = repo.archived_count;
+    if (repo.total_count === repo.archived_count) {
+      grouped[repo.id].removal = repo.cloud_count ? "cloud" : "offered";
     }
   }
 

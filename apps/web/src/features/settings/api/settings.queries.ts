@@ -3,36 +3,50 @@
  * TanStack Query hooks for settings management
  */
 
-import { useEffect } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { produce } from "immer";
+import {
+  useQuery,
+  useMutation,
+  useMutationState,
+  useQueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 import { toast } from "sonner";
-import type { AgentAuthAnswer, AgentAuthEvent, HarnessCliProgress } from "@shared/agent-auth";
-import { onEvent } from "@/platform/ws";
-import { SettingsService } from "./settings.service";
+import type { AgentAuthAnswer, HarnessCliProgress } from "@shared/agent-auth";
+import { api } from "@shared/api";
+import type { InputOf } from "@shared/api/op";
+import type { Settings } from "@shared/types/settings";
+import { call } from "@/platform/ws";
+import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
+import { useQuerySubscription } from "@/shared/hooks/useQuerySubscription";
+import { useStream } from "@/shared/hooks/useStream";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { track } from "@/platform/analytics";
-import type { Settings } from "../types";
+import { reconcileAgentInstalls, reportInstallProgress } from "../lib/local-agent-installs";
+import { DEFAULT_THINKING_LEVEL } from "@shared/models";
+import { readThinkingLevel, type ThinkingLevel } from "@shared/protocol";
+import { writeWebDirectChatView, type ChatView } from "../lib/chatView";
 
-/**
- * Fetch all settings
- */
 export function useSettings() {
+  useQuerySubscription(api.settings, {
+    queryKey: queryKeys.settings.all,
+    enabled: !isCloudDirectWebMode(),
+  });
   return useQuery({
     queryKey: queryKeys.settings.all,
-    queryFn: () => SettingsService.fetch(),
-    staleTime: 30000, // Cache for 30s (settings change less frequently)
+    queryFn: () => call(api.settings),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
   });
 }
 
 /**
- * Each local agent's login (Claude Code / Codex), as the engine reads it from
+ * Each local agent's login, as the engine reads it from
  * the agent's CLI, and the sign-ins under way
  */
 export function useAgentAuth(enabled = true) {
   return useQuery({
     queryKey: queryKeys.settings.agentAuth,
-    queryFn: () => SettingsService.fetchAgentAuth(),
+    queryFn: () => call(api.agentAuth),
     staleTime: 60000, // Cache for 60s — agent-server says when a login changes
     enabled,
   });
@@ -49,7 +63,7 @@ function withProgress(answer: AgentAuthAnswer, progress: HarnessCliProgress): Ag
         ? {
             harness: cli.harness,
             state,
-            version: progress.version,
+            version: progress.version || cli.version,
             receivedBytes: progress.receivedBytes,
             ...(progress.totalBytes !== undefined && { totalBytes: progress.totalBytes }),
             ...(progress.error && { error: progress.error }),
@@ -60,81 +74,97 @@ function withProgress(answer: AgentAuthAnswer, progress: HarnessCliProgress): Ag
 }
 
 /**
+ * The thinking level a new chat starts on: the user's (Settings → AI Providers), else
+ * Deus's.
+ */
+export function useDefaultThinkingLevel(): ThinkingLevel {
+  const { data: settings } = useSettings();
+  return readThinkingLevel(settings?.default_thinking_level) ?? DEFAULT_THINKING_LEVEL;
+}
+
+/**
  * Follows the local agents: a CLI installing (its progress, then the agent's
  * login once it is ready), a login changing, a sign-in ending (and how one
  * failed).
  */
 export function useAgentAuthEvents(): void {
   const queryClient = useQueryClient();
-  useEffect(
-    () =>
-      onEvent((event, data) => {
-        if (event === "agent:cli") {
-          const progress = data as HarnessCliProgress;
-          queryClient.setQueryData<AgentAuthAnswer>(queryKeys.settings.agentAuth, (answer) =>
-            answer ? withProgress(answer, progress) : answer
-          );
-          if (progress.phase === "ready" || progress.phase === "failed") {
-            void queryClient.invalidateQueries({ queryKey: queryKeys.settings.agentAuth });
-          }
-          return;
-        }
-        if (event !== "agent:auth") return;
-        void queryClient.invalidateQueries({ queryKey: queryKeys.settings.agentAuth });
-        const login = (data as AgentAuthEvent | undefined)?.login;
-        if (login && (login.outcome === "failed" || login.outcome === "expired")) {
-          toast.error(login.error ?? "The sign-in didn’t finish");
-        }
-      }),
-    [queryClient]
+  const filter = isCloudDirectWebMode() ? null : {};
+  const readAgain = async (queryKey: QueryKey) => {
+    const filters = { queryKey };
+    // Invalidation alone can reuse a first read started before the login or CLI changed.
+    await queryClient.cancelQueries(filters);
+    await queryClient.invalidateQueries(filters);
+  };
+  const readLoginAndModels = () => {
+    void readAgain(queryKeys.settings.agentAuth);
+    void readAgain(queryKeys.settings.agentModels);
+  };
+  useStream(
+    api.agentCliProgress,
+    filter,
+    (progress) => {
+      queryClient.setQueryData<AgentAuthAnswer>(queryKeys.settings.agentAuth, (answer) =>
+        answer ? withProgress(answer, progress) : answer
+      );
+      reportInstallProgress(queryClient, progress.harness, progress.phase, progress.error);
+      if (progress.phase === "ready") readLoginAndModels();
+      if (progress.phase === "failed") void readAgain(queryKeys.settings.agentAuth);
+    },
+    () => {
+      readLoginAndModels();
+      return reconcileAgentInstalls(queryClient);
+    }
+  );
+  useStream(
+    api.agentAuthChanges,
+    filter,
+    ({ login }) => {
+      readLoginAndModels();
+      if (login && (login.outcome === "failed" || login.outcome === "expired")) {
+        toast.error(login.error ?? "The sign-in didn’t finish");
+      }
+    },
+    readLoginAndModels
   );
 }
 
-/**
- * Update settings mutation with optimistic update
- */
+type SettingWrite = InputOf<typeof api.saveSetting> & { key: keyof Settings };
+
 export function useUpdateSettings() {
   const queryClient = useQueryClient();
-
   return useMutation({
-    mutationFn: (settings: Partial<Settings>) => SettingsService.update(settings),
-
-    // Optimistic update: Apply settings immediately
-    onMutate: async (newSettings: Partial<Settings>) => {
-      await queryClient.cancelQueries({ queryKey: queryKeys.settings.all });
-
-      const previousSettings = queryClient.getQueryData<Settings>(queryKeys.settings.all);
-
-      queryClient.setQueryData<Settings>(queryKeys.settings.all, (old) => {
-        if (!old) return old;
-        return produce(old, (draft) => {
-          Object.assign(draft, newSettings);
-        });
+    mutationKey: [api.saveSetting.name],
+    mutationFn: async (setting: SettingWrite) => {
+      const { key, value } = setting;
+      if (isCloudDirectWebMode() && key === "chat_view") {
+        const view: ChatView = value === "full" ? "full" : "bubbles";
+        writeWebDirectChatView(view);
+        queryClient.setQueryData<Settings>(queryKeys.settings.all, (prev) => ({
+          ...prev,
+          chat_view: view,
+        }));
+      } else {
+        await call(api.saveSetting, setting);
+      }
+      track("setting_changed", {
+        key,
+        value: key === "chat_view" || key === "diff_view_mode" ? String(value) : undefined,
       });
-
-      return { previousSettings };
-    },
-
-    onError: (_err, _newSettings, context) => {
-      if (context?.previousSettings) {
-        queryClient.setQueryData(queryKeys.settings.all, context.previousSettings);
-      }
-    },
-
-    onSuccess: (_data, newSettings) => {
-      // Track each changed key. Only include value for safe enum-type settings
-      // (theme, diff view). Never log API keys or free-text inputs.
-      const SAFE_VALUE_KEYS = new Set(["theme", "diff_view_mode"]);
-      for (const key of Object.keys(newSettings)) {
-        const value = SAFE_VALUE_KEYS.has(key)
-          ? String((newSettings as Record<string, unknown>)[key])
-          : undefined;
-        track("setting_changed", { key, value });
-      }
-    },
-
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.settings.all });
     },
   });
+}
+
+/** Saves arrive here in submission order. A settled choice also clears an older pending one. */
+export function useEditableSettings() {
+  const { data, isLoading } = useSettings();
+  const saves = useMutationState({ filters: { mutationKey: [api.saveSetting.name] } });
+  const pending: Settings = {};
+  for (const { variables, status } of saves) {
+    if (!variables) continue;
+    const { key, value } = variables as SettingWrite;
+    if (status === "pending") Object.assign(pending, { [key]: value });
+    else delete pending[key];
+  }
+  return { settings: { ...data, ...pending }, isLoading };
 }

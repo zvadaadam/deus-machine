@@ -1,25 +1,26 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { makeCloudFrameHandler } from "@/features/session/cloud/cloudFrameHandler";
+import { setDirectQuestionParked } from "@/features/session/cloud/directQuestionState";
+import { buildChatTimeline } from "@/features/session/lib/chatTimeline";
 import {
-  createStreamCursor,
   flushDeltas,
   messagesKey,
   type AgentStreamContext,
   type SessionFold,
 } from "@/features/session/lib/agentEventFold";
-import type { PaginatedMessages } from "@/features/session/api/session.service";
+import type { PaginatedMessages } from "@shared/types/session";
+import type { RepoGroup } from "@shared/types/workspace";
 
 const T = 1_700_000_000_000;
+afterEach(() => vi.unstubAllEnvs());
 
 function makeCtx(qc: QueryClient, sessionId: string): AgentStreamContext {
   const folds = new Map<string, SessionFold>();
-  const cursor = createStreamCursor();
   return {
     queryClient: qc,
     activeSessionId: sessionId,
     folds,
-    cursor,
     // Flush synchronously in the test (no requestAnimationFrame).
     scheduleFlush: () => {
       const fold = folds.get(sessionId);
@@ -344,13 +345,11 @@ describe("makeCloudFrameHandler", () => {
 
     // A shared fold lane (folds survive remounts, like the hook's).
     const folds = new Map<string, SessionFold>();
-    const cursor = createStreamCursor();
     const requestRefetch = vi.fn();
     const ctx: AgentStreamContext = {
       queryClient: qc,
       activeSessionId: SESSION,
       folds,
-      cursor,
       scheduleFlush: () => {
         const fold = folds.get(SESSION);
         if (fold) flushDeltas(qc, SESSION, fold);
@@ -394,8 +393,8 @@ describe("makeCloudFrameHandler", () => {
     requestRefetch.mockClear();
     makeCloudFrameHandler(ctx, SESSION)(snapshot);
 
-    // Re-folding the same snapshot is upsert-by-id — no duplicates, and with no
-    // wire seq there is no cursor to reset, so no refetch churn.
+    // Re-folding the same snapshot is upsert-by-id — no duplicates, and nothing
+    // in the fold reads a restated snapshot as lost events, so no refetch churn.
     expect(qc.getQueryData<PaginatedMessages>(messagesKey(SESSION))!.messages).toHaveLength(2);
     expect(requestRefetch).not.toHaveBeenCalled();
   });
@@ -460,19 +459,28 @@ describe("makeCloudFrameHandler", () => {
     expect(page.has_older).toBe(false);
   });
 
-  it("unrolls a snapshot's state.compactions into the page's compactions list", () => {
+  it("holds each running reply's compaction through end-only history and delayed live frames", () => {
     const SESSION = "sess-snap-compaction";
     const qc = new QueryClient();
-    seedEmptyPage(qc, SESSION);
     const onFrame = makeCloudFrameHandler(makeCtx(qc, SESSION), SESSION);
+    const base = Date.now() - 1100;
+    const items = () => {
+      const { messages, compactions, turns } = qc.getQueryData<PaginatedMessages>(
+        messagesKey(SESSION)
+      )!;
+      return buildChatTimeline(messages, compactions, true, [], turns).items;
+    };
 
     onFrame({
       type: "session.snapshot",
       state: {
         sessionId: SESSION,
         status: "ready",
-        currentTurnId: null,
-        turns: [],
+        currentTurnId: "t1",
+        turns: [
+          { turnId: "old", endedAt: base, stopReason: "end_turn" },
+          { turnId: "Old", endedAt: base, stopReason: "end_turn" },
+        ],
         compactions: [
           {
             compactionId: "c1",
@@ -482,7 +490,7 @@ describe("makeCloudFrameHandler", () => {
             preTokens: 100_000,
             postTokens: 20_000,
             summary: "summarized the context",
-            timestamp: T,
+            timestamp: base + 400,
           },
         ],
       },
@@ -493,27 +501,72 @@ describe("makeCloudFrameHandler", () => {
           sessionId: SESSION,
           turnId: "t1",
           outputIndex: 1,
-          role: "user",
-          createdAt: T,
-          parts: [textPart("p1", SESSION, "m1", "a question")],
+          role: "assistant",
+          createdAt: base + 350,
+          parts: [{ ...textPart("p1", SESSION, "m1", "Still working"), state: "streaming" }],
         },
       ],
       events: [],
-    } as Record<string, unknown>);
+    });
+    const settledHistory = [
+      { type: "assistant", turnId: "old", footerGroups: [[]] },
+      { type: "assistant", turnId: "Old", footerGroups: [[]] },
+    ];
+    expect(items()).toMatchObject([
+      ...settledHistory,
+      { type: "assistant", turnId: "t1", footerGroups: undefined, isStreaming: true },
+    ]);
 
-    const page = qc.getQueryData<PaginatedMessages>(messagesKey(SESSION))!;
-    expect(page.compactions).toHaveLength(1);
-    expect(page.compactions[0]).toMatchObject({
-      compaction_id: "c1",
-      session_id: SESSION,
-      turn_id: "t1",
+    onFrame({ type: "turn.ended", turnId: "t1", stopReason: "end_turn", timestamp: base + 650 });
+    const history = [
+      ...settledHistory,
+      { type: "assistant", turnId: "t1", footerGroups: [[{ id: "m1" }]] },
+      {
+        type: "compaction",
+        compaction: {
+          compaction_id: "c1",
+          session_id: SESSION,
+          turn_id: "t1",
+          status: "completed",
+          trigger: "auto",
+          pre_tokens: 100_000,
+          post_tokens: 20_000,
+          summary: "summarized the context",
+          created_at: new Date(base + 400).toISOString(),
+        },
+      },
+    ];
+    expect(items()).toMatchObject(history);
+
+    onFrame({ type: "turn.started", turnId: "t2", timestamp: base + 750 });
+    const reply = { turnId: "t2", messageId: "m2", outputIndex: 1, timestamp: base + 800 };
+    onFrame({ type: "message.started", ...reply, role: "assistant" });
+    onFrame({
+      type: "message.part",
+      ...reply,
+      partIndex: 0,
+      part: { ...textPart("p2", SESSION, "m2", "Next reply"), state: "streaming" },
+    });
+    onFrame({
+      type: "session.compaction",
+      turnId: "t2",
+      compactionId: "c2",
       status: "completed",
       trigger: "auto",
-      pre_tokens: 100_000,
-      post_tokens: 20_000,
-      summary: "summarized the context",
-      created_at: new Date(T).toISOString(),
+      timestamp: base + 850,
     });
+    expect(items()).toMatchObject([
+      ...history,
+      { type: "assistant", turnId: "t2", footerGroups: undefined, isStreaming: true },
+    ]);
+    onFrame({ type: "turn.ended", turnId: "t2", stopReason: "end_turn", timestamp: base + 950 });
+    expect(items()).toMatchObject([
+      ...history,
+      { type: "assistant", turnId: "t2", footerGroups: [[{ id: "m2" }]] },
+      { type: "compaction", compaction: { compaction_id: "c2" } },
+    ]);
+    const page = qc.getQueryData<PaginatedMessages>(messagesKey(SESSION))!;
+    expect(page.turns.map((turn) => turn.turnId)).toEqual(["t1", "old", "Old", "t2"]);
   });
 
   it("projects a LIVE session.compaction into the page (not just a refetch)", () => {
@@ -586,7 +639,8 @@ describe("makeCloudFrameHandler", () => {
     });
   });
 
-  it("projects the turn lifecycle onto sessions.detail (web-direct has no q: push)", () => {
+  it.each([true, false])("projects the workspace row on hosted web (%s)", (hosted) => {
+    vi.stubEnv("VITE_CLOUD_DIRECT", hosted ? "1" : "0");
     const SESSION = "sess-status";
     const qc = new QueryClient();
     seedEmptyPage(qc, SESSION);
@@ -598,7 +652,16 @@ describe("makeCloudFrameHandler", () => {
     });
     const onFrame = makeCloudFrameHandler(makeCtx(qc, SESSION), SESSION);
 
+    const workspaceList = ["workspaces", "by-repo"];
+    qc.setQueryData(workspaceList, [
+      {
+        workspaces: [{ current_session_id: SESSION, chats: [{ id: SESSION, status: "working" }] }],
+      },
+    ]);
+    const chatStatus = () =>
+      qc.getQueryData<RepoGroup[]>(workspaceList)?.[0].workspaces[0].chats?.[0].status;
     onFrame({ type: "turn.started", sessionId: SESSION, turnId: "t1", timestamp: T });
+    expect(chatStatus()).toBe("working");
     expect(qc.getQueryData<{ status: string }>(["sessions", "detail", SESSION])!.status).toBe(
       "working"
     );
@@ -613,6 +676,7 @@ describe("makeCloudFrameHandler", () => {
     expect(qc.getQueryData<{ status: string }>(["sessions", "detail", SESSION])!.status).toBe(
       "idle"
     );
+    expect(chatStatus()).toBe(hosted ? "idle" : "working");
 
     onFrame({
       type: "turn.ended",
@@ -626,6 +690,7 @@ describe("makeCloudFrameHandler", () => {
       "error"
     );
 
+    expect(chatStatus()).toBe(hosted ? "error" : "working");
     // `stopReason: "error"` with NO inline error object is a valid terminal
     // shape (the backend classifies it as an internal error) — still an error.
     onFrame({ type: "turn.started", sessionId: SESSION, turnId: "t3", timestamp: T });
@@ -681,7 +746,7 @@ describe("makeCloudFrameHandler", () => {
     expect(d.context_used_percent).toBe(30);
   });
 
-  it("snapshot restates session facts: live turn → working, real message_count", () => {
+  it("restates a snapshot's message count and whether the live turn is working or waiting", () => {
     const SESSION = "sess-snap-facts";
     const qc = new QueryClient();
     seedEmptyPage(qc, SESSION);
@@ -692,7 +757,7 @@ describe("makeCloudFrameHandler", () => {
     });
     const onFrame = makeCloudFrameHandler(makeCtx(qc, SESSION), SESSION);
 
-    onFrame({
+    const snapshot = {
       type: "session.snapshot",
       state: { sessionId: SESSION, status: "running", currentTurnId: "t-live", turns: [] },
       messages: [
@@ -718,7 +783,8 @@ describe("makeCloudFrameHandler", () => {
         },
       ],
       events: [],
-    } as Record<string, unknown>);
+    };
+    onFrame(snapshot);
 
     const detail = qc.getQueryData<{ status: string; message_count: number }>([
       "sessions",
@@ -728,6 +794,12 @@ describe("makeCloudFrameHandler", () => {
     // A live turn in the snapshot means working NOW; count fixes discovery's zero.
     expect(detail.status).toBe("working");
     expect(detail.message_count).toBe(2);
+
+    setDirectQuestionParked(SESSION, true, qc);
+    onFrame(snapshot);
+    expect(qc.getQueryData(["sessions", "detail", SESSION])).toMatchObject({
+      status: "needs_response",
+    });
   });
 
   it("seeds the live turn as ACTIVE from a snapshot (the one-live-turn send guard reads it)", () => {

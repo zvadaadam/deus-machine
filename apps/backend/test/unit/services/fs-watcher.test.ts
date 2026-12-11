@@ -1,358 +1,284 @@
-import { beforeEach, describe, expect, it, vi, afterEach } from "vitest";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fileChanges } from "@shared/api/files";
+import { SCHEMA_SQL } from "@shared/schema";
+import * as database from "../../../src/lib/database";
+import { removeRepo, repoRemoval } from "../../../src/services/workspace-lifecycle";
+import { dropConnection, subscribe, unsubscribe } from "../../../src/services/streams";
+import { destroyAllWatchers } from "../../../src/services/fs-watcher.service";
+import { scanWorkspaceFiles } from "../../../src/services/files.service";
+import "../../../src/api/files";
 
-// ============================================================================
-// Mocks
-// ============================================================================
-
-const { mockBroadcast, mockWatcherOn, mockWatcherClose } = vi.hoisted(() => ({
-  mockBroadcast: vi.fn(),
-  mockWatcherOn: vi.fn().mockReturnThis(), // chainable .on()
-  mockWatcherClose: vi.fn().mockResolvedValue(undefined),
+const { watch, load, clients } = vi.hoisted(() => ({
+  watch: vi.fn(),
+  load: vi.fn(),
+  clients: new Map<string, { type: string; data?: unknown }[]>(),
 }));
-
+vi.mock("node:fs", async (original) => ({
+  ...(await original<typeof import("node:fs")>()),
+  watch,
+}));
+vi.mock("../../../src/middleware/workspace-loader", () => ({ loadWorkspace: load }));
+vi.mock("../../../src/services/relay.service", () => ({ getRelayStatus: vi.fn() }));
 vi.mock("../../../src/services/ws.service", () => ({
-  broadcast: mockBroadcast,
+  sendFrame: (id: string, frame: { type: string; data?: unknown }) => clients.get(id)?.push(frame),
 }));
 
-vi.mock("chokidar", () => ({
-  default: {
-    watch: vi.fn(() => ({
-      on: mockWatcherOn,
-      close: mockWatcherClose,
-    })),
-  },
-}));
-
-// ============================================================================
-// Import after mocks
-// ============================================================================
-
-import chokidar from "chokidar";
-import {
-  watchWorkspace,
-  unwatchWorkspace,
-  destroyAllWatchers,
-} from "../../../src/services/fs-watcher.service";
-
-// ============================================================================
-// Helpers
-// ============================================================================
-
-/** Extract the handler registered for a chokidar event (e.g. "change", "add") */
-function getChokidarHandler(eventName: string): ((...args: unknown[]) => void) | undefined {
-  const call = mockWatcherOn.mock.calls.find((c: unknown[]) => c[0] === eventName);
-  return call?.[1] as ((...args: unknown[]) => void) | undefined;
+const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+const asPlatform = (value: string) =>
+  Object.defineProperty(process, "platform", { ...platform, value });
+function open(client: string, workspaceId = "w") {
+  const frames: { type: string; data?: unknown }[] = [];
+  clients.set(client, frames);
+  subscribe(client, "files", fileChanges, { workspaceId });
+  expect(frames.map((frame) => frame.type)).toEqual(["q:event", "q:subscribed"]);
+  frames.length = 0; // From here the caller observes only subsequent edits or errors.
+  return frames;
 }
+const native = (n = 0) => watch.mock.results[n].value as EventEmitter & { close: () => void };
+const changed = (name: string | null, n = 0) => watch.mock.calls[n][2]("rename", name);
 
-// ============================================================================
-// Tests
-// ============================================================================
+beforeEach(() => {
+  asPlatform("darwin");
+  vi.useFakeTimers();
+  watch.mockReset().mockImplementation(() => Object.assign(new EventEmitter(), { close: vi.fn() }));
+  load.mockReset().mockImplementation((id: string) => ({
+    workspace: { current_session_id: "chat", state: "ready" },
+    workspacePath: "/repo/.deus/" + id,
+  }));
+});
+afterEach(() => {
+  for (const id of clients.keys()) dropConnection(id);
+  clients.clear();
+  destroyAllWatchers();
+  vi.useRealTimers();
+  Object.defineProperty(process, "platform", platform);
+});
 
-describe("fs-watcher.service", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.useFakeTimers();
-    // Reset internal state between tests
-    destroyAllWatchers();
-    vi.clearAllMocks(); // clear the destroy calls
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  // --------------------------------------------------------------------------
-  // watchWorkspace — chokidar setup
-  // --------------------------------------------------------------------------
-
-  describe("watchWorkspace", () => {
-    it("uses the workspace cwd for relative change events", async () => {
-      const workspacePath = "/Users/dev/project/.deus/my-workspace";
-      await watchWorkspace(workspacePath);
-
-      expect(chokidar.watch).toHaveBeenCalledWith(
-        ".",
-        expect.objectContaining({
-          cwd: workspacePath,
-        })
-      );
-    });
-
-    it("ignores generated directories at any depth", async () => {
-      await watchWorkspace("/tmp/test-workspace");
-      const ignores = (chokidar.watch as ReturnType<typeof vi.fn>).mock.calls[0][1].ignored[0];
-      for (const name of ["node_modules", "target", "dist", "build"]) {
-        expect(ignores(`/tmp/test-workspace/${name}`)).toBe(true);
-        expect(ignores(`apps/web/${name}/output.js`)).toBe(true);
-      }
-    });
-
-    it("does not create duplicate watchers for the same path", async () => {
-      await watchWorkspace("/tmp/workspace-a");
-      await watchWorkspace("/tmp/workspace-a");
-
-      expect(chokidar.watch).toHaveBeenCalledTimes(1);
-    });
-
-    it("registers handlers for add, change, unlink, addDir, unlinkDir, error", async () => {
-      await watchWorkspace("/tmp/workspace");
-
-      const registeredEvents = mockWatcherOn.mock.calls.map((c: unknown[]) => c[0]);
-      expect(registeredEvents).toContain("add");
-      expect(registeredEvents).toContain("change");
-      expect(registeredEvents).toContain("unlink");
-      expect(registeredEvents).toContain("addDir");
-      expect(registeredEvents).toContain("unlinkDir");
-      expect(registeredEvents).toContain("error");
-    });
-  });
-
-  // --------------------------------------------------------------------------
-  // Dotfile regex — the core bug fix
-  // --------------------------------------------------------------------------
-
-  describe("dotfile regex vs workspace paths", () => {
-    it("the dotfile regex does NOT match normal relative file paths", async () => {
-      await watchWorkspace("/tmp/workspace");
-
-      const options = (chokidar.watch as ReturnType<typeof vi.fn>).mock.calls[0][1];
-      const ignores = options.ignored.find((p: unknown) => typeof p === "function") as (
-        path: string
-      ) => boolean;
-
-      // Normal source files should NOT be ignored
-      expect(ignores("apps/web/src/App.tsx")).toBe(false);
-      expect(ignores("src/index.ts")).toBe(false);
-      expect(ignores("package.json")).toBe(false);
-      expect(ignores("README.md")).toBe(false);
-    });
-
-    it("the dotfile regex matches dotfiles and dotdirs in relative paths", async () => {
-      await watchWorkspace("/tmp/workspace");
-
-      const options = (chokidar.watch as ReturnType<typeof vi.fn>).mock.calls[0][1];
-      const ignores = options.ignored.find((p: unknown) => typeof p === "function") as (
-        path: string
-      ) => boolean;
-
-      // Dotfiles/dirs should be ignored
-      expect(ignores(".git")).toBe(true);
-      expect(ignores(".env")).toBe(true);
-      expect(ignores(".context/reviews")).toBe(true);
-      expect(ignores("src/.hidden")).toBe(true);
-    });
-
-    it("watches the environment file without descending into sibling worktrees", async () => {
-      await watchWorkspace("/tmp/workspace");
-      const ignores = (chokidar.watch as ReturnType<typeof vi.fn>).mock.calls[0][1].ignored[0];
-      expect(ignores(".deus")).toBe(false);
-      expect(ignores(".deus/environment.json")).toBe(false);
-      expect(ignores(".deus/another-workspace")).toBe(true);
-      expect(ignores("src/.deus/environment.json")).toBe(true);
-    });
-
-    it("normalizes absolute callback paths inside a .deus workspace", async () => {
-      const workspacePath = "/tmp/project/.deus/workspace";
-      await watchWorkspace(workspacePath);
-      const ignores = (chokidar.watch as ReturnType<typeof vi.fn>).mock.calls[0][1].ignored[0];
-      expect(ignores(workspacePath)).toBe(false);
-      expect(ignores(`${workspacePath}/src/index.ts`)).toBe(false);
-      expect(ignores(`${workspacePath}/.deus`)).toBe(false);
-      expect(ignores(`${workspacePath}/.deus/environment.json`)).toBe(false);
-      expect(ignores(`${workspacePath}/.env`)).toBe(true);
-      expect(ignores(`${workspacePath}/.deus/other-workspace`)).toBe(true);
-    });
-  });
-
-  it("broadcasts real recipe edits inside a .deus workspace while ignoring private and generated files", async () => {
-    vi.useRealTimers();
-    const realChokidar = await vi.importActual<typeof import("chokidar")>("chokidar");
-    vi.mocked(chokidar.watch).mockImplementationOnce(realChokidar.watch);
-    const fixtureRoot = path.resolve(import.meta.dirname, "../../../../../.context");
-    await mkdir(fixtureRoot, { recursive: true });
-    const fixture = await mkdtemp(path.join(fixtureRoot, "fs-watcher-test-"));
-    const workspacePath = path.join(fixture, ".deus", "workspace");
-    const recipePath = path.join(workspacePath, ".deus", "environment.json");
-    const ignoredFiles = [
-      ".env",
-      ".git/config",
-      ".deus/other-workspace/private.txt",
-      "node_modules/package/index.js",
-      "apps/web/node_modules/package/index.js",
-      "dist/app.js",
-      "target/artifact",
-      "build/output.js",
-    ].map((file) => path.join(workspacePath, file));
+describe("the fileChanges subscription", () => {
+  it("closes the window's last watch and refuses a new fileChanges follow after project removal", async () => {
+    const db = new Database(":memory:");
+    const connection = vi.spyOn(database, "getDatabase").mockReturnValue(db);
+    const loader = await vi.importActual<typeof import("../../../src/middleware/workspace-loader")>(
+      "../../../src/middleware/workspace-loader"
+    );
+    load.mockImplementation(loader.loadWorkspace);
     try {
-      for (const file of [recipePath, ...ignoredFiles]) {
-        await mkdir(path.dirname(file), { recursive: true });
-        await writeFile(file, "initial\n");
-      }
-      await watchWorkspace(workspacePath);
-      const watcher = vi.mocked(chokidar.watch).mock.results.at(-1)!.value as ReturnType<
-        typeof realChokidar.watch
-      >;
-      await new Promise<void>((resolve, reject) => {
-        watcher.once("ready", resolve);
-        watcher.once("error", reject);
-      });
+      db.exec(SCHEMA_SQL);
+      db.exec(`
+        INSERT INTO repositories (id, name, root_path) VALUES ('r', 'Project', '/repo');
+        INSERT INTO workspaces (id, repository_id, slug, state) VALUES ('w', 'r', 'work', 'ready');
+        INSERT INTO sessions (id, workspace_id) VALUES ('s', 'w');
+        UPDATE workspaces SET current_session_id = 's' WHERE id = 'w';
+      `);
+      open("window");
+      db.exec("UPDATE workspaces SET state = 'archived' WHERE id = 'w'");
+      unsubscribe("window", "files");
+      const noLiveTurn = () => undefined;
+      removeRepo("r", repoRemoval("r", noLiveTurn).confirmation, noLiveTurn);
 
-      await Promise.all([recipePath, ...ignoredFiles].map((file) => writeFile(file, "changed\n")));
-      await vi.waitFor(() => expect(mockBroadcast).toHaveBeenCalledOnce(), { timeout: 3000 });
-      expect(JSON.parse(mockBroadcast.mock.calls[0][0])).toEqual({
-        type: "q:event",
-        event: "fs:changed",
-        data: {
-          workspace_path: workspacePath,
-          change_type: "change",
-          affected_count: 1,
-        },
-      });
+      expect(() => subscribe("later", "files", fileChanges, { workspaceId: "w" })).toThrow(
+        expect.objectContaining({ statusCode: 404, message: "Workspace not found" })
+      );
+      vi.advanceTimersByTime(3000);
+      expect(watch).toHaveBeenCalledOnce();
+      expect(native().close).toHaveBeenCalledOnce();
     } finally {
-      await unwatchWorkspace(workspacePath);
-      await rm(fixture, { recursive: true, force: true });
+      connection.mockRestore();
+      db.close();
     }
   });
 
-  // --------------------------------------------------------------------------
-  // Event debouncing + broadcast
-  // --------------------------------------------------------------------------
-
-  describe("file change events", () => {
-    it("debounces rapid changes into a single broadcast", async () => {
-      const workspacePath = "/tmp/workspace";
-      await watchWorkspace(workspacePath);
-
-      const onFileChange = getChokidarHandler("change")!;
-
-      // Simulate 5 rapid file changes
-      onFileChange("src/a.ts");
-      onFileChange("src/b.ts");
-      onFileChange("src/c.ts");
-      onFileChange("src/d.ts");
-      onFileChange("src/e.ts");
-
-      // Not broadcast yet — debounce timer hasn't fired
-      expect(mockBroadcast).not.toHaveBeenCalled();
-
-      // Advance past the 500ms debounce
+  it("returns the current cached tree when the watch starts and when it publishes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "deus-watch-cache-"));
+    const tree = async () => (await scanWorkspaceFiles(root)).files.map((file) => file.path);
+    try {
+      execFileSync("git", ["init", "-q", root]);
+      expect(await tree()).toEqual([]);
+      await writeFile(join(root, "before-watch.txt"), "");
+      load.mockReturnValueOnce({ workspacePath: root, workspace: { current_session_id: "chat" } });
+      const frames = open("ui");
+      const atStart = await tree();
+      await writeFile(join(root, "during-watch.txt"), "");
+      changed("during-watch.txt");
       vi.advanceTimersByTime(500);
-
-      expect(mockBroadcast).toHaveBeenCalledOnce();
-      const frame = JSON.parse(mockBroadcast.mock.calls[0][0]);
-      expect(frame).toEqual({
-        type: "q:event",
-        event: "fs:changed",
-        data: {
-          workspace_path: workspacePath,
-          change_type: "change",
-          affected_count: 5,
-        },
+      expect(frames.map((frame) => frame.type)).toEqual(["q:event"]);
+      expect({ atStart, afterEvent: await tree() }).toEqual({
+        atStart: ["before-watch.txt"],
+        afterEvent: ["before-watch.txt", "during-watch.txt"],
       });
-    });
-
-    it("reports mixed change_type when different event types fire together", async () => {
-      const workspacePath = "/tmp/workspace";
-      await watchWorkspace(workspacePath);
-
-      const onAdd = getChokidarHandler("add")!;
-      const onChange = getChokidarHandler("change")!;
-      const onUnlink = getChokidarHandler("unlink")!;
-
-      onAdd("src/new.ts");
-      onChange("src/existing.ts");
-      onUnlink("src/deleted.ts");
-
-      vi.advanceTimersByTime(500);
-
-      const frame = JSON.parse(mockBroadcast.mock.calls[0][0]);
-      expect(frame.data.change_type).toBe("mixed");
-      expect(frame.data.affected_count).toBe(3);
-    });
-
-    it("resets count after flushing", async () => {
-      await watchWorkspace("/tmp/workspace");
-
-      const onChange = getChokidarHandler("change")!;
-
-      // First batch
-      onChange("a.ts");
-      onChange("b.ts");
-      vi.advanceTimersByTime(500);
-
-      expect(mockBroadcast).toHaveBeenCalledTimes(1);
-      expect(JSON.parse(mockBroadcast.mock.calls[0][0]).data.affected_count).toBe(2);
-
-      // Second batch
-      onChange("c.ts");
-      vi.advanceTimersByTime(500);
-
-      expect(mockBroadcast).toHaveBeenCalledTimes(2);
-      expect(JSON.parse(mockBroadcast.mock.calls[1][0]).data.affected_count).toBe(1);
-    });
-
-    it("does not broadcast if no changes occurred", async () => {
-      await watchWorkspace("/tmp/workspace");
-
-      // Just advance time without any file changes
-      vi.advanceTimersByTime(5000);
-
-      expect(mockBroadcast).not.toHaveBeenCalled();
-    });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
-  // --------------------------------------------------------------------------
-  // unwatchWorkspace
-  // --------------------------------------------------------------------------
-
-  describe("unwatchWorkspace", () => {
-    it("closes the watcher and allows re-watching the same path", async () => {
-      await watchWorkspace("/tmp/workspace");
-      expect(chokidar.watch).toHaveBeenCalledTimes(1);
-
-      await unwatchWorkspace("/tmp/workspace");
-      expect(mockWatcherClose).toHaveBeenCalledOnce();
-
-      // Can re-watch after unwatch
-      await watchWorkspace("/tmp/workspace");
-      expect(chokidar.watch).toHaveBeenCalledTimes(2);
-    });
-
-    it("clears pending debounce timers on unwatch", async () => {
-      await watchWorkspace("/tmp/workspace");
-
-      const onChange = getChokidarHandler("change")!;
-      onChange("a.ts"); // Start debounce timer
-
-      await unwatchWorkspace("/tmp/workspace");
-
-      // Advance past debounce — should NOT broadcast since we unwatched
-      vi.advanceTimersByTime(500);
-      expect(mockBroadcast).not.toHaveBeenCalled();
-    });
-
-    it("no-ops for paths that are not being watched", async () => {
-      // Should not throw
-      await unwatchWorkspace("/tmp/not-watched");
-      expect(mockWatcherClose).not.toHaveBeenCalled();
-    });
+  it("publishes during three seconds of continuous writes and again when they settle", () => {
+    const frames = open("ui");
+    for (let i = 0; i < 30; i++) {
+      changed("dev.db-wal");
+      vi.advanceTimersByTime(100);
+    }
+    expect(frames.map((frame) => frame.type)).toEqual(["q:event"]);
+    vi.advanceTimersByTime(500);
+    expect(frames.map((frame) => frame.type)).toEqual(["q:event", "q:event"]);
   });
 
-  // --------------------------------------------------------------------------
-  // destroyAllWatchers
-  // --------------------------------------------------------------------------
+  it("keeps watching for the second window, reuses a brief disconnect and closes after the last leaves", () => {
+    const a = open("a");
+    const b = open("b");
+    expect(watch).toHaveBeenCalledExactlyOnceWith(
+      "/repo/.deus/w",
+      { recursive: true },
+      expect.any(Function)
+    );
+    unsubscribe("a", "files");
+    changed("src/a");
+    vi.advanceTimersByTime(500);
+    expect(a.map((f) => f.type)).toEqual([]);
+    expect(b.map((f) => f.type)).toEqual(["q:event"]);
+    dropConnection("b");
+    vi.advanceTimersByTime(2000);
+    open("back");
+    vi.advanceTimersByTime(3000);
+    expect(watch).toHaveBeenCalledTimes(1);
+    expect(native().close).not.toHaveBeenCalled();
+    dropConnection("back");
+    vi.advanceTimersByTime(3000);
+    expect(native().close).toHaveBeenCalledOnce();
+    const back = open("new connection");
+    expect(watch).toHaveBeenCalledTimes(2);
+    // A late callback from the retired handle cannot stop its replacement.
+    native().emit("error", new Error("closed"));
+    changed("src/b", 1);
+    vi.advanceTimersByTime(500);
+    expect(back.map((f) => f.type)).toEqual(["q:event"]);
+  });
 
-  describe("destroyAllWatchers", () => {
-    it("closes all active watchers", async () => {
-      await watchWorkspace("/tmp/workspace-1");
-      await watchWorkspace("/tmp/workspace-2");
+  it("ignores git, worktrees and generated subtrees, but hears edits under project dot-folders", () => {
+    const frames = open("a");
+    for (const name of [
+      ".git/index.lock",
+      "build/output",
+      "foo/node_modules/pkg",
+      "target/log",
+      "dist/app",
+      ".deus/other/src",
+      "src/.deus/environment.json",
+      "src/.cache/a",
+      ".venv/lib/site-packages/pkg.py",
+      ".github/.cache/a",
+    ])
+      changed(name);
+    vi.advanceTimersByTime(500);
+    expect(frames).toHaveLength(0);
+    const heard = [
+      ".github/workflows/ci.yml",
+      ".vscode/settings.json",
+      ".devcontainer/devcontainer.json",
+      ".husky/pre-commit",
+      "src/.config/tool.toml",
+      ".storybook/main.ts",
+      ".deus",
+      ".deus/environment.json",
+      ".gitignore",
+      "src/.save-tmp",
+      null,
+      "",
+    ];
+    for (const name of heard) {
+      changed(name);
+      vi.advanceTimersByTime(500);
+    }
+    expect(frames.map((f) => f.data)).toEqual(Array(heard.length).fill(null));
+    for (let i = 0; i < 20; i++) {
+      changed(".DS_Store");
+      vi.advanceTimersByTime(10);
+    }
+    vi.advanceTimersByTime(499);
+    expect(frames).toHaveLength(heard.length + 1);
+  });
 
+  it.each(["dist", "literal\\node_modules\\source"])(
+    "hears an edit to the regular file %s",
+    (name) => {
+      const frames = open("ui");
+      changed(name);
+      vi.advanceTimersByTime(500);
+      expect(frames.map((frame) => frame.type)).toEqual(["q:event"]);
+    }
+  );
+
+  it("resolves the workspace on the host and refuses a missing scope, cloud workspace or absent checkout", () => {
+    expect(() => subscribe("ui", "files", fileChanges, { workspacePath: "/" })).toThrow(
+      "fileChanges"
+    );
+    for (const [workspacePath, current_session_id] of [
+      ["", "chat"],
+      ["/repo/.deus/w", null],
+    ]) {
+      load.mockReturnValueOnce({ workspacePath, workspace: { current_session_id } });
+      expect(() => open("ui")).toThrow("local checkout");
+    }
+    expect(watch).not.toHaveBeenCalled();
+  });
+
+  it.each(["linux", "win32"])("leaves Node on %s polling", (platform) => {
+    asPlatform(platform);
+    expect(() => open("ui")).toThrow("File watching is unavailable");
+    expect(watch).not.toHaveBeenCalled();
+  });
+
+  it("refuses a failed start before acknowledging, and the next attempt can start", () => {
+    watch.mockImplementationOnce(() => {
+      throw new Error("ENOSPC");
+    });
+    expect(() => open("ui")).toThrow("ENOSPC");
+    expect(clients.get("ui")).toEqual([]);
+    open("ui");
+    expect(watch).toHaveBeenCalledTimes(2);
+  });
+
+  it("ends every follower of a broken watch and leaves the other workspace delivering", () => {
+    const a = open("a"),
+      b = open("b"),
+      other = open("c", "other");
+    changed("pending");
+    native().emit("error", new Error("watch failed"));
+    changed("src/c", 1);
+    vi.advanceTimersByTime(500);
+    for (const frames of [a, b]) expect(frames.map((f) => f.type)).toEqual(["q:error"]);
+    expect(other.map((f) => f.type)).toEqual(["q:event"]);
+    expect(native().close).toHaveBeenCalledOnce();
+    expect(unsubscribe("a", "files")).toBe(false);
+    open("retry");
+    expect(watch).toHaveBeenCalledTimes(3);
+  });
+
+  it.skipIf(platform.value !== "darwin")("hears a real hidden-sibling atomic save", async () => {
+    vi.useRealTimers();
+    const real = await vi.importActual<typeof import("node:fs")>("node:fs");
+    watch.mockImplementationOnce(real.watch);
+    const root = await mkdtemp(join(tmpdir(), "deus-atomic-"));
+    try {
+      await writeFile(join(root, "visible"), "old");
+      load.mockReturnValueOnce({
+        workspacePath: root,
+        workspace: { current_session_id: "chat", state: "ready" },
+      });
+      const frames = open("ui");
+      await writeFile(join(root, ".save-tmp"), "new");
+      await rename(join(root, ".save-tmp"), join(root, "visible"));
+      await vi.waitFor(() => expect(frames.map((f) => f.type)).toContain("q:event"), {
+        timeout: 3500,
+      });
+    } finally {
       destroyAllWatchers();
-
-      // Each watcher's close() should have been called
-      expect(mockWatcherClose).toHaveBeenCalledTimes(2);
-    });
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

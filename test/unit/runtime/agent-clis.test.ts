@@ -17,26 +17,11 @@ import {
   AGENT_CLI_TARGETS,
   prepareAgentClis,
   resolveStagedAgentCliPath,
-  validateStagedAgentClis,
 } from "../../../scripts/runtime/agent-clis";
 
-// Keep real filesystem staging and Electron's resource copier. Only `file`
-// inspection is replaced so the fixtures can exercise every target on any host.
-vi.mock("node:child_process", async (importOriginal) => {
-  const original = await importOriginal<typeof import("node:child_process")>();
-  return {
-    ...original,
-    execFileSync: (command: string, args: string[]) => {
-      if (command !== "file") throw new Error(`Unexpected command: ${command}`);
-      const file = args.at(-1)!;
-      const target = AGENT_CLI_TARGETS.find((t) => file.includes(t.runtimeKey))!;
-      return `${file}: ${target.fileFormat} ${target.fileArch}`;
-    },
-  };
-});
-
-// agent-server's installer, offline: the trees `install --dir` lays out, at the
-// versions the engine pins.
+// Real filesystem staging and Electron's resource copier. agent-server's
+// installer, offline: the trees `install --dir` lays out, at the versions the
+// engine pins.
 vi.mock("@zvada/agent-server/server", async () => {
   const { DEFAULT_PINS } = await import("@zvada/agent-server/core");
   return {
@@ -51,7 +36,6 @@ vi.mock("@zvada/agent-server/server", async () => {
         "bin/codex",
         "bin/codex-code-mode-host",
         "codex-path/rg",
-        "codex-resources/zsh/bin/zsh",
         ...(platform?.startsWith("linux-") ? ["codex-resources/bwrap"] : []),
       ]) {
         write(path.join(codex, entry), entry, true);
@@ -94,13 +78,20 @@ function write(file: string, content: string, executable = false) {
 async function stage(target: (typeof AGENT_CLI_TARGETS)[number]) {
   const root = mkdtempSync(path.join(os.tmpdir(), "deus-codex-package-"));
   roots.push(root);
-  // agent-browser is still staged from the lockfile; Codex and Claude come from agent-server.
+  // agent-browser and agent-device are staged from the lockfile; Codex and Claude come from agent-server.
   write(
     path.join(root, "bun.lock"),
-    `  "agent-browser": ["agent-browser@0.21.4", "", {}, "sha512-fixture"],`
+    `  "${target.agentBrowserPackage}": ["${target.agentBrowserPackage}@0.45.0", "", {}, "sha512-fixture"],\n` +
+      `  "agent-device": ["agent-device@0.21.39", "", {}, "sha512-fixture"],`
   );
+  write(path.join(root, "node_modules", "agent-device", "bin", "agent-device.mjs"), "");
   write(
-    path.join(root, "node_modules", "agent-browser", target.agentBrowserEntry),
+    path.join(
+      root,
+      "node_modules",
+      ...target.agentBrowserPackage.split("/"),
+      target.agentBrowserEntry
+    ),
     "agent-browser",
     true
   );
@@ -112,29 +103,6 @@ async function stage(target: (typeof AGENT_CLI_TARGETS)[number]) {
 }
 
 describe("bundled Codex package", () => {
-  it.each(AGENT_CLI_TARGETS)(
-    "keeps helpers beside Codex and validates them for $runtimeKey",
-    async (target) => {
-      const { root, binDir } = await stage(target);
-      const executable = realpathSync(path.join(binDir, "codex"));
-      expect(executable).toBe(realpathSync(path.join(binDir, "codex-runtime/bin/codex")));
-      const helper = path.join(path.dirname(executable), "codex-code-mode-host");
-      expect(readFileSync(helper, "utf8")).toBe("bin/codex-code-mode-host");
-      expect(
-        readFileSync(path.join(path.dirname(executable), "../codex-resources/zsh/bin/zsh"), "utf8")
-      ).toBe("codex-resources/zsh/bin/zsh");
-      const validate = () =>
-        validateStagedAgentClis({
-          projectRoot: root,
-          runtimeKey: target.runtimeKey,
-          log: () => {},
-        });
-      expect(validate).not.toThrow();
-      rmSync(helper);
-      expect(validate).toThrow("codex-code-mode-host");
-    }
-  );
-
   it.each(AGENT_CLI_TARGETS)(
     "copies a self-contained package into Electron resources for $runtimeKey",
     async (target) => {
@@ -174,7 +142,6 @@ describe("bundled Codex package", () => {
         "bin/codex-code-mode-host"
       );
       expect(existsSync(path.join(payload, "codex-package.json"))).toBe(true);
-      expect(existsSync(path.join(payload, "codex-resources/zsh/bin/zsh"))).toBe(true);
       if (platform === "linux")
         expect(existsSync(path.join(payload, "codex-resources/bwrap"))).toBe(true);
       expect(existsSync(path.join(packaged, "bin/index.js.map"))).toBe(false);

@@ -1,42 +1,22 @@
 import { promisify } from "util";
+import type { PRStatus } from "@shared/types/github";
 import { execFile } from "child_process";
 import { getErrorMessage, isExecError } from "@shared/lib/errors";
+import { createBackendChildEnv } from "@shared/lib/child-env";
 import { extendCliPath, resolveCliExecutable } from "@shared/lib/cli-path";
 import { parseGitHubRepo } from "@shared/lib/github";
 import { getGitRemoteUrl } from "../lib/git-remotes";
+import { runGit } from "@shared/lib/git-process";
 export { parseGitHubRepo };
 
 const execFileAsync = promisify(execFile);
-const GH_CHILD_ENV_DENYLIST = [
-  "AUTH_TOKEN",
-  "BUN_OPTIONS",
-  "DATABASE_PATH",
-  "DEUS_AUTH_TOKEN",
-  "DEUS_BACKEND_PORT",
-  "DEUS_BUNDLED_BIN_DIR",
-  "DEUS_DATA_DIR",
-  "DEUS_PACKAGED",
-  "DEUS_RESOURCES_PATH",
-  "DEUS_RUNTIME",
-  "DEUS_RUNTIME_COMMAND",
-  "DEUS_RUNTIME_EXECUTABLE",
-  "ELECTRON_RUN_AS_NODE",
-  "NODE_PATH",
-  "PORT",
-] as const;
-
-function ghChildEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of GH_CHILD_ENV_DENYLIST) {
-    delete env[key];
-  }
-  return {
-    ...env,
+export function ghChildEnv(): NodeJS.ProcessEnv {
+  return createBackendChildEnv({
     PATH: extendCliPath(process.env.PATH),
     GIT_TERMINAL_PROMPT: "0",
     GH_PROMPT_DISABLED: "1",
     GH_NO_UPDATE_NOTIFIER: "1",
-  };
+  });
 }
 
 // Helper: run gh CLI command with timeout, explicit error classification
@@ -47,7 +27,7 @@ export async function runGh(
   | { success: true; stdout: string }
   | {
       success: false;
-      error: "gh_not_installed" | "gh_not_authenticated" | "timeout" | "unknown";
+      error: NonNullable<PRStatus["error"]>;
       message: string;
     }
 > {
@@ -69,8 +49,7 @@ export async function runGh(
         };
       if (err.killed)
         return { success: false, error: "timeout", message: "GitHub CLI command timed out" };
-      const output = `${err.stderr ?? ""} ${err.stdout ?? ""}`.toLowerCase();
-      if (output.includes("gh auth login") || output.includes("not logged into any github hosts"))
+      if (err.code === 4)
         return {
           success: false,
           error: "gh_not_authenticated",
@@ -110,52 +89,55 @@ export const PENDING_STATUSES = new Set([
   "REQUESTED",
 ]);
 
+export interface GhStatusCheck {
+  __typename?: string;
+  name?: string;
+  context?: string;
+  state?: string;
+  conclusion?: string | null;
+  status?: string;
+  detailsUrl?: string;
+  targetUrl?: string;
+}
+
+interface GhPrEntry {
+  state?: string;
+  number: number;
+  title: string;
+  url: string;
+  baseRefName: string;
+  isDraft?: boolean;
+  mergeable?: string;
+  mergeStateStatus?: string;
+  reviewDecision?: string | null;
+  statusCheckRollup?: GhStatusCheck[];
+}
+
 /**
  * Classify a single GitHub check (CheckRun or StatusContext) into a uniform status.
  * GitHub's statusCheckRollup contains two object types:
  *   - CheckRun (__typename: "CheckRun"): uses `conclusion` + `status`
  *   - StatusContext (__typename: "StatusContext"): uses `state`
  */
-export function classifyCheck(check: any): "passing" | "failing" | "pending" {
+export function classifyCheck(check: GhStatusCheck): "passing" | "failing" | "pending" {
   if (check.__typename === "StatusContext") {
     if (check.state === "FAILURE" || check.state === "ERROR") return "failing";
     if (check.state === "PENDING" || check.state === "EXPECTED") return "pending";
     return "passing";
   }
   // CheckRun
-  if (FAILING_CONCLUSIONS.has(check.conclusion)) return "failing";
+  if (check.conclusion && FAILING_CONCLUSIONS.has(check.conclusion)) return "failing";
   if (
     check.conclusion === "STALE" ||
     check.conclusion == null ||
-    PENDING_STATUSES.has(check.status)
+    (check.status !== undefined && PENDING_STATUSES.has(check.status))
   )
     return "pending";
   return "passing";
 }
 
-export interface PrStatusResponse {
-  has_pr: boolean;
-  /**
-   * True only when GitHub was successfully queried, so `has_pr: false` means
-   * "authoritatively no PR" rather than "couldn't check" (missing worktree,
-   * detached HEAD, unparseable gh output). Consumers persisting state must
-   * not clear a stored snapshot on inconclusive results.
-   */
-  conclusive?: boolean;
-  pr_number?: number;
-  pr_title?: string;
-  pr_url?: string;
-  pr_state?: "open" | "merged" | "closed";
-  merge_status?: "ready" | "blocked" | "merged";
-  is_draft?: boolean;
-  has_conflicts?: boolean;
-  ci_status?: "passing" | "failing" | "pending" | "unknown";
-  checks_done?: number;
-  checks_total?: number;
-  checks?: Array<{ name: string; status: string; url?: string }>;
-  review_status?: "approved" | "changes_requested" | "review_required" | "none";
-  error: string | null;
-}
+/** What a PR lookup answers: the shape clients read (shared/types/github.ts). */
+export type PrStatusResponse = PRStatus;
 
 /**
  * Resolve the PR status for a workspace by inspecting HEAD branch
@@ -166,10 +148,9 @@ export async function getPrStatus(workspacePath: string): Promise<PrStatusRespon
   // Resolve current branch name
   let headBranch: string;
   try {
-    const { stdout } = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+    const stdout = await runGit(["rev-parse", "--abbrev-ref", "HEAD"], {
       cwd: workspacePath,
-      encoding: "utf-8",
-      timeout: 3000,
+      timeoutMs: 3000,
     });
     headBranch = stdout.trim();
   } catch {
@@ -186,13 +167,11 @@ export async function getPrStatus(workspacePath: string): Promise<PrStatusRespon
   // A local-only project has no PR to look up. Letting gh infer a repository
   // here turns its "no git remotes found" error into a false network warning.
   if (!originUrl && !upstreamUrl) {
-    const remotes = await execFileAsync("git", ["remote"], {
-      cwd: workspacePath,
-      encoding: "utf-8",
-      timeout: 3000,
-    }).catch(() => undefined);
-    if (remotes?.stdout.trim() === "") {
-      return { has_pr: false, conclusive: false, error: null };
+    const remotes = await runGit(["remote"], { cwd: workspacePath, timeoutMs: 3000 }).catch(
+      () => undefined
+    );
+    if (remotes?.trim() === "") {
+      return { has_pr: false, conclusive: false, no_remote: true, error: null };
     }
     // A custom remote name (or an inconclusive check) still lets gh resolve it.
   }
@@ -228,9 +207,7 @@ async function queryPrStatus(
   attempts: { repoArg: string | null; headArg: string }[],
   workspacePath: string | undefined
 ): Promise<PrStatusResponse> {
-  let lastError: string | null = null;
-  let hadSuccessfulResponse = false;
-  let allAttemptsSucceeded = true;
+  let lookupFailed = false;
 
   for (const { repoArg, headArg } of attempts) {
     const args = [
@@ -241,69 +218,64 @@ async function queryPrStatus(
       "--state",
       "all",
       "--json",
-      "number,title,url,state,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,isDraft",
+      "number,title,url,state,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,isDraft",
     ];
     if (repoArg) {
-      const parsed = parseGitHubRepo(repoArg);
-      if (parsed) args.push("--repo", parsed);
-      else args.push("--repo", repoArg);
+      args.push("--repo", parseGitHubRepo(repoArg) ?? repoArg);
     }
 
     const result = await runGh(args, { cwd: workspacePath });
     if (!result.success) {
-      // Surface specific errors (installed/auth) immediately
-      if (
-        result.error === "gh_not_installed" ||
-        result.error === "gh_not_authenticated" ||
-        result.error === "timeout"
-      ) {
+      if (result.error !== "unknown") {
         return { has_pr: false, conclusive: false, error: result.error };
       }
-      lastError = result.error; // Track for surfacing if all attempts fail
-      allAttemptsSucceeded = false;
+      lookupFailed = true;
       continue;
     }
 
-    let prs: any[];
+    let prs: GhPrEntry[];
     try {
-      prs = JSON.parse(result.stdout || "[]");
+      prs = JSON.parse(result.stdout) as GhPrEntry[];
     } catch {
-      allAttemptsSucceeded = false;
+      lookupFailed = true;
       continue;
     }
     if (!Array.isArray(prs)) {
-      allAttemptsSucceeded = false;
+      lookupFailed = true;
       continue;
     }
-    hadSuccessfulResponse = true;
 
     // Priority: OPEN > MERGED > CLOSED. Open PRs are actionable,
     // merged PRs show archive, closed PRs show a non-actionable status.
-    const openPr = prs.find((pr: any) => pr.state?.toUpperCase() === "OPEN");
-    const mergedPr = prs.find((pr: any) => pr.state?.toUpperCase() === "MERGED");
-    const closedPr = prs.find((pr: any) => pr.state?.toUpperCase() === "CLOSED");
+    const openPr = prs.find((pr) => pr.state?.toUpperCase() === "OPEN");
+    const mergedPr = prs.find((pr) => pr.state?.toUpperCase() === "MERGED");
+    const closedPr = prs.find((pr) => pr.state?.toUpperCase() === "CLOSED");
     const pr = openPr ?? mergedPr ?? closedPr;
 
     if (pr) {
       const upperState = pr.state?.toUpperCase();
       const state: "open" | "merged" | "closed" =
         upperState === "MERGED" ? "merged" : upperState === "CLOSED" ? "closed" : "open";
+      const identity = {
+        has_pr: true,
+        conclusive: true,
+        pr_number: pr.number,
+        pr_title: pr.title,
+        pr_url: pr.url,
+        base_branch: pr.baseRefName,
+        pr_state: state,
+        is_draft: pr.isDraft === true,
+        error: null,
+      };
 
       // Closed PRs are terminal — no CI or merge status is relevant
       if (state === "closed") {
         return {
-          has_pr: true,
-          conclusive: true,
-          pr_number: pr.number,
-          pr_title: pr.title,
-          pr_url: pr.url,
-          pr_state: "closed",
+          ...identity,
           merge_status: "blocked",
-          is_draft: pr.isDraft === true,
           has_conflicts: false,
           ci_status: "unknown",
           review_status: "none",
-          error: null,
         };
       }
 
@@ -311,17 +283,17 @@ async function queryPrStatus(
       if (state === "merged") mergeStatus = "merged";
       else if (pr.mergeable === "MERGEABLE") mergeStatus = "ready";
 
-      const rawChecks: any[] = pr.statusCheckRollup ?? [];
+      const rawChecks: GhStatusCheck[] = pr.statusCheckRollup ?? [];
       let ciStatus: "passing" | "failing" | "pending" | "unknown" = "unknown";
       let checksDone = 0;
       const checksTotal = rawChecks.length;
-      const checkDetails = rawChecks.map((check: any) => ({
+      const checkDetails = rawChecks.map((check) => ({
         name: check.name || check.context || "Unknown",
         status: classifyCheck(check),
         url: check.detailsUrl || check.targetUrl || undefined,
       }));
       if (rawChecks.length > 0) {
-        const statuses = checkDetails.map((c: any) => c.status);
+        const statuses = checkDetails.map((c) => c.status);
         checksDone = statuses.filter((s: string) => s !== "pending").length;
         if (statuses.includes("failing")) ciStatus = "failing";
         else if (statuses.includes("pending")) ciStatus = "pending";
@@ -340,33 +312,18 @@ async function queryPrStatus(
       const reviewStatus = reviewMap[pr.reviewDecision ?? ""] ?? "none";
 
       return {
-        has_pr: true,
-        conclusive: true,
-        pr_number: pr.number,
-        pr_title: pr.title,
-        pr_url: pr.url,
-        pr_state: state,
+        ...identity,
         merge_status: mergeStatus,
-        is_draft: pr.isDraft === true,
         has_conflicts: pr.mergeStateStatus === "DIRTY",
         ci_status: ciStatus,
         checks_done: checksDone,
         checks_total: checksTotal,
         checks: checkDetails,
         review_status: reviewStatus,
-        error: null,
       };
     }
   }
 
-  // If all attempts failed with errors, surface it instead of silently showing "no PR".
-  // lastError is only set for 'unknown' errors (timeout/auth/install return immediately).
-  // "No PR" is authoritative only when EVERY attempted repo lookup returned
-  // valid output — a fork whose upstream query succeeded (empty) but whose
-  // origin query failed has NOT been conclusively checked.
-  return {
-    has_pr: false,
-    conclusive: hadSuccessfulResponse && allAttemptsSucceeded,
-    error: !hadSuccessfulResponse && lastError ? "network" : null,
-  };
+  // A fork can have a PR in either repository.
+  return { has_pr: false, conclusive: !lookupFailed, error: lookupFailed ? "unknown" : null };
 }

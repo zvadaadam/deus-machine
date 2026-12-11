@@ -1,19 +1,21 @@
 /**
  * ServerOfflinePage — full-page state when the backend is unreachable.
  *
- * Replaces the plain "Cannot connect to server" error pages in both
- * DesktopShell and ServerLayout. Features the warm illustration,
- * clear copy, and a "Waiting for connection" indicator.
+ * Shares the hosted-web gate card geometry, typography, and contrast polish
+ * with WebSignInGate, MachineUnavailablePage, PairGatePage, and ConnectPage.
  *
  * Two variants:
- *   "desktop" — "Desktop app not detected", shows retry button
- *   "relay"   — "Your computer isn't connected", no retry (relay handles it)
+ *   "desktop" — "Desktop app not detected", primary retry + live waiting indicator
+ *   "relay"   — "Your computer isn't connected", Cloud / Computers actions + integrated Retry
  */
 
-import { m, useReducedMotion } from "framer-motion";
+import { Cloud, Monitor, MonitorOff, RefreshCw, WifiOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { EASE_OUT_QUART } from "@/shared/lib/animation";
-import { ConnectionIllustration } from "./ConnectionIllustration";
+import { servesCloudAtRoot } from "@/shared/config/webDirectMode";
+import { navigateWebPath } from "@/shared/lib/appHistory";
+import { limitTime } from "@/shared/lib/formatters";
+import { cn } from "@/shared/lib/utils";
+import { useHostDisconnectedAt } from "../hooks/useHostDisconnectedAt";
 
 interface ServerOfflinePageProps {
   onRetry: () => void;
@@ -27,95 +29,90 @@ const COPY = {
   },
   relay: {
     heading: "Your computer isn't connected",
-    body: "Make sure the Deus desktop app is running on your computer. This page will connect automatically.",
+    body: "Make sure the Deus desktop app is running on your computer. This page reconnects automatically once it's back online.",
   },
 } as const;
 
-// Staggered fade-in variants
-const containerVariants = {
-  hidden: {},
-  visible: {
-    transition: { staggerChildren: 0.08 },
-  },
-};
-
-const itemVariants = {
-  hidden: { opacity: 0, y: 12 },
-  visible: {
-    opacity: 1,
-    y: 0,
-    transition: { duration: 0.35, ease: EASE_OUT_QUART },
-  },
-};
-
 export function ServerOfflinePage({ onRetry, variant }: ServerOfflinePageProps) {
   const copy = COPY[variant];
-  const reduceMotion = useReducedMotion();
-  const variants = reduceMotion ? undefined : itemVariants;
+  const StatusIcon = variant === "relay" ? MonitorOff : WifiOff;
+  const showCloud = variant === "relay" && servesCloudAtRoot();
+  const hostDisconnectedAt = useHostDisconnectedAt();
+  const statusLabel =
+    variant === "relay" && hostDisconnectedAt !== null
+      ? `Offline since ${limitTime(hostDisconnectedAt)}`
+      : "Waiting for connection…";
 
   return (
-    <div className="bg-background flex h-screen w-full items-center justify-center p-6">
-      <m.div
-        className="flex max-w-[380px] flex-col items-center gap-6 text-center"
-        {...(!reduceMotion && {
-          variants: containerVariants,
-          initial: "hidden",
-          animate: "visible",
-        })}
-      >
-        <m.div variants={variants}>
-          <ConnectionIllustration className="w-[260px] opacity-80" />
-        </m.div>
+    <div className="bg-background flex min-h-dvh w-full items-center justify-center p-4 sm:p-6">
+      <div className="border-border-subtle bg-bg-surface/90 flex w-full max-w-[392px] flex-col items-center gap-6 rounded-2xl border px-6 py-8 text-center shadow-sm [--enter-y:10px] sm:px-7">
+        <div className="enter-step flex flex-col items-center gap-4 [--step:0]">
+          <div className="border-border-subtle bg-muted/70 relative flex size-12 items-center justify-center rounded-xl border shadow-xs">
+            <StatusIcon className="text-foreground/85 size-5" />
+            <span
+              aria-hidden
+              className="ring-bg-surface absolute -right-1 -bottom-1 size-3 rounded-full bg-amber-500 ring-2"
+            />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-foreground text-xl font-semibold tracking-tight">{copy.heading}</h1>
+            <p className="text-muted-foreground mx-auto max-w-[316px] text-sm leading-relaxed">
+              {copy.body}
+            </p>
+          </div>
+        </div>
 
-        <m.h1 variants={variants} className="text-foreground text-xl font-semibold tracking-tight">
-          {copy.heading}
-        </m.h1>
-
-        <m.p
-          variants={variants}
-          className="text-muted-foreground max-w-[340px] text-sm leading-relaxed"
-        >
-          {copy.body}
-        </m.p>
-
-        {variant === "desktop" && (
-          <m.div variants={variants}>
-            <Button variant="outline" size="sm" onClick={onRetry}>
+        <div className="enter-step flex w-full flex-col gap-2 [--step:1]">
+          {variant === "desktop" ? (
+            <Button className="h-10 w-full gap-2" onClick={onRetry}>
+              <RefreshCw className="size-4" />
               Try again
             </Button>
-          </m.div>
-        )}
+          ) : (
+            <>
+              {showCloud && (
+                <Button className="h-10 w-full gap-2" onClick={() => navigateWebPath("/")}>
+                  <Cloud className="size-4" />
+                  Open Deus Cloud
+                </Button>
+              )}
+              <Button
+                variant={showCloud ? "outline" : "default"}
+                className="h-10 w-full gap-2"
+                onClick={() => navigateWebPath("/connect")}
+              >
+                <Monitor className="size-4" />
+                Your computers
+              </Button>
+            </>
+          )}
+        </div>
 
-        <m.div variants={variants} className="flex items-center gap-2">
-          <WaitingDots reduced={reduceMotion} />
-          <span className="text-text-muted text-xs">Waiting for connection</span>
-        </m.div>
-      </m.div>
-    </div>
-  );
-}
-
-/** Three pulsing dots — communicates "I'm alive and checking" */
-function WaitingDots({ reduced }: { reduced: boolean | null }) {
-  return (
-    <div className="flex items-center gap-1">
-      {[0, 1, 2].map((i) =>
-        reduced ? (
-          <span key={i} className="bg-text-muted size-1 rounded-full opacity-40" />
-        ) : (
-          <m.span
-            key={i}
-            className="bg-text-muted size-1 rounded-full"
-            animate={{ opacity: [0.2, 0.8, 0.2] }}
-            transition={{
-              duration: 1.5,
-              repeat: Infinity,
-              delay: i * 0.2,
-              ease: "linear",
-            }}
-          />
-        )
-      )}
+        <div
+          className={cn(
+            "enter-step border-border-subtle/70 flex w-full items-center gap-3 border-t pt-4 [--step:2]",
+            variant === "relay" ? "justify-between" : "justify-center"
+          )}
+        >
+          <span className="text-muted-foreground inline-flex items-center gap-2 text-xs">
+            <span className="relative flex size-2 shrink-0" aria-hidden>
+              <span className="absolute inline-flex h-full w-full rounded-full bg-amber-500/40 motion-safe:animate-pulse" />
+              <span className="relative inline-flex size-2 rounded-full bg-amber-500/90" />
+            </span>
+            {statusLabel}
+          </span>
+          {variant === "relay" && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="text-muted-foreground hover:bg-muted/70 hover:text-foreground inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors"
+            >
+              <RefreshCw className="size-3" />
+              Retry
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

@@ -2,43 +2,43 @@
  * MobileLayout -- single-panel mobile layout with bottom tab bar.
  *
  * Replaces the desktop ResizablePanelGroup on screens < 768px.
- * Two views: Chat (full-width ChatArea) and Code (full-width ChangesDiffViewer).
- * Chat is the default -- "AI chat as a first-class citizen".
+ * Chat opens first. The tab bar shows Code and any available Device panel.
  */
 
-import { useState, useCallback, useMemo } from "react";
+import { lazy, Suspense, useState, useCallback, useMemo } from "react";
+import { localFolder } from "@/features/workspace/lib/reach";
 import type { CloudPresence } from "@/features/workspace/lib/cloudPresence";
 import type { Dispatch, SetStateAction } from "react";
-import type { SessionPanelRef } from "@/features/session";
 import { REVIEW_CODE } from "@/features/session/lib/sessionPrompts";
 import { sessionComposerActions } from "@/features/session/store/sessionComposerStore";
 import { workspaceLayoutActions } from "@/features/workspace/store";
 import { useFileChanges } from "@/features/workspace";
 import { ChangesView } from "@/features/workspace/ui/ChangesView";
 import { CloudSandboxGate } from "@/features/workspace/ui/CloudSandboxGate";
-import { CloudSimulatorPanel } from "@/features/simulator/cloud/CloudSimulatorPanel";
-import { useCloudSimulatorStore } from "@/features/simulator/cloud/cloudSimulatorStore";
+import { CloudDevicePanel } from "@/features/device/cloud";
+import { useDeviceActive } from "@/features/device/useDeviceActive";
+import { isTabVisible, type ContentTabVisibility } from "@/features/workspace-tabs/registry";
 import { cloudGateStage } from "@/features/workspace/lib/cloudPresence";
 import { WorkspaceHeader } from "@/features/workspace/ui/WorkspaceHeader";
-import type { Workspace, PRStatus, GhCliStatus } from "@/shared/types";
+import type { Workspace } from "@/shared/types";
+import type { PRActionState } from "@/features/workspace/lib/prState";
 import type { WorkspaceStatus } from "@shared/enums";
-import type { ProjectTask } from "@/features/workspace/api/workspace.service";
+import type { ProjectTask } from "@shared/types/project-environment";
 import { cn } from "@/shared/lib/utils";
+import { failedToStart, hasCheckout } from "@/features/workspace/lib/startState";
 import { ChatArea } from "./ChatArea";
 import { MobileTabBar } from "./MobileTabBar";
 import type { MobileTab } from "./MobileTabBar";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { MobilePRHeaderAction, MobilePRStatusBar } from "./MobilePRBar";
 
+const DevicePanel = lazy(() => import("@/features/device/DevicePanel"));
+
 interface MobileLayoutProps {
+  visibility: ContentTabVisibility;
   workspace: Workspace;
-  workspaceChatPanelRef: React.MutableRefObject<SessionPanelRef | null>;
   sendAgentMessageHandler: ((text: string) => Promise<void>) | null;
   handleSendAgentMessage: (text: string) => void;
-  /** Pre-gated by caller: only passed when setup_status === "failed" */
-  onRetrySetup?: () => void;
-  /** Pre-gated by caller: only passed when setup_status === "failed" */
-  onViewSetupLogs?: () => void;
   setCreatePRHandler: (handler: (() => void) | null) => void;
   setSendAgentMessageHandler: Dispatch<SetStateAction<((text: string) => Promise<void>) | null>>;
   isWatched: boolean;
@@ -49,8 +49,7 @@ interface MobileLayoutProps {
   cloudPresence?: CloudPresence;
   onCloudWake?: () => void;
   // PR actions
-  prStatus: PRStatus | null;
-  ghStatus?: GhCliStatus | null;
+  prState: PRActionState;
   onCreatePR?: () => void;
   onArchive?: () => void;
   targetBranch: string;
@@ -59,21 +58,18 @@ interface MobileLayoutProps {
 
 export function MobileLayout({
   workspace,
-  workspaceChatPanelRef,
   sendAgentMessageHandler,
   handleSendAgentMessage,
-  onRetrySetup,
-  onViewSetupLogs,
   setCreatePRHandler,
   setSendAgentMessageHandler,
   isWatched,
   environmentTasks,
+  visibility,
   onRunTask,
   onStatusChange,
   cloudPresence,
   onCloudWake,
-  prStatus,
-  ghStatus,
+  prState,
   onCreatePR,
   onArchive,
   targetBranch,
@@ -81,32 +77,15 @@ export function MobileLayout({
 }: MobileLayoutProps) {
   const [activeTab, setActiveTab] = useState<MobileTab>("chat");
 
-  // Web-direct is chat-only on mobile too: the Code tab's diff traffic reads
-  // the Mac backend, which the direct lane doesn't have — so the tab bar and
-  // Code panel don't mount and the diff query never fires.
-  const chatOnly = isCloudDirectWebMode();
-
-  // A cloud computer hosts a device in the platform — billable, so a phone
-  // must be able to see and stop it. Web-direct has no Mac backend to relay
-  // the device commands through, so it stays chat-only.
-  const cloudSimulator = workspace.kind === "cloud" && !chatOnly;
+  const chatOnly = isCloudDirectWebMode() || failedToStart(workspace);
+  const showDevice = !chatOnly && isTabVisible("device", visibility);
   const cloudStage = cloudGateStage(workspace);
-  const simulatorLive = useCloudSimulatorStore(
-    (s) => s.byWorkspace[workspace.id]?.status === "ready"
-  );
-  // The layout outlives a workspace switch: a Simulator tab left selected on
-  // a cloud computer must not leave a local workspace with no panel showing.
-  const tab: MobileTab = !cloudSimulator && activeTab === "simulator" ? "chat" : activeTab;
+  const deviceLive = useDeviceActive(workspace.id);
+  const tab = chatOnly || (activeTab === "device" && !showDevice) ? "chat" : activeTab;
 
   // File changes -- always queried for the badge count on the code tab,
   // and used by ChangesDiffViewer when the code tab is active.
-  const isReady = workspace.state === "ready";
-  const { data: fileChangesData } = useFileChanges(
-    !chatOnly && isReady ? workspace.id : null,
-    workspace.session_status,
-    isWatched,
-    workspace.state
-  );
+  const { data: fileChangesData } = useFileChanges(chatOnly ? null : workspace, isWatched);
   const fileChanges = useMemo(() => fileChangesData?.files ?? [], [fileChangesData]);
 
   // Insert code review prompt into the active chat's composer and switch
@@ -120,8 +99,7 @@ export function MobileLayout({
 
   // Shared PR bar props -- avoids repeating the same prop bag twice.
   const prBarProps = {
-    prStatus,
-    ghStatus,
+    state: prState,
     onCreatePR,
     onSendAgentMessage: sendAgentMessageHandler ? handleSendAgentMessage : undefined,
     onArchive,
@@ -132,23 +110,25 @@ export function MobileLayout({
   };
 
   return (
-    <div className="flex h-dvh min-w-0 flex-col overflow-hidden">
+    <div className="flex h-dvh min-w-0 flex-1 flex-col overflow-hidden">
       {/* Header row -- workspace title on left, compact Create PR pill on right */}
       <div className="flex min-w-0 flex-shrink-0 items-center justify-between pr-2">
         <WorkspaceHeader
+          workspace={workspace}
+          workspaceId={workspace.id}
           repositoryId={workspace.repository_id}
           title={workspace.title ?? undefined}
+          coordinator={workspace.role === "coordinator"}
           repositoryName={workspace.repo_name}
           branch={workspace.git_branch ?? undefined}
-          workspacePath={workspace.workspace_path}
+          workspacePath={localFolder(workspace) ?? undefined}
           kind={workspace.kind}
           cloudPresence={cloudPresence}
           onCloudWake={onCloudWake}
           setupStatus={workspace.setup_status}
           setupError={workspace.error_message}
+          setupErrorDetail={workspace.error_detail}
           onSendAgentMessage={sendAgentMessageHandler ? handleSendAgentMessage : undefined}
-          onRetrySetup={onRetrySetup}
-          onViewSetupLogs={onViewSetupLogs}
           workspaceStatus={workspace.status}
           onStatusChange={onStatusChange}
           tasks={environmentTasks}
@@ -157,11 +137,11 @@ export function MobileLayout({
         />
         {/* PRs are Mac-side (gh + the worktree): web-direct has neither, so the
             Create PR sheet and the status bar don't mount. */}
-        {!chatOnly && <MobilePRHeaderAction {...prBarProps} />}
+        {!chatOnly && hasCheckout(workspace) && <MobilePRHeaderAction {...prBarProps} />}
       </div>
 
       {/* PR status bar -- only shown when a PR exists, 32px */}
-      {!chatOnly && <MobilePRStatusBar {...prBarProps} />}
+      {!chatOnly && hasCheckout(workspace) && <MobilePRStatusBar {...prBarProps} />}
 
       {/* Content area -- both views always mounted, inactive hidden via display:none */}
       <div
@@ -173,7 +153,6 @@ export function MobileLayout({
         <ChatArea
           key={workspace.id}
           workspace={workspace}
-          workspaceChatPanelRef={workspaceChatPanelRef}
           onCreatePRHandlerChange={setCreatePRHandler}
           onSendAgentMessageHandlerChange={setSendAgentMessageHandler}
         />
@@ -196,35 +175,35 @@ export function MobileLayout({
         </div>
       )}
 
-      {/* Hosted simulator — the same gate/panel pair the desktop Simulator tab
-          renders; hidden (not unmounted) like the other panels. */}
-      {cloudSimulator && (
+      {showDevice && (workspace.kind === "cloud" || tab === "device") && (
         <div
-          className={cn("min-h-0 flex-1 overflow-hidden", tab !== "simulator" && "hidden")}
-          id="mobile-panel-simulator"
+          className={cn("min-h-0 flex-1 overflow-hidden", tab !== "device" && "hidden")}
+          id="mobile-panel-device"
           role="tabpanel"
-          aria-labelledby="mobile-tab-simulator"
+          aria-labelledby="mobile-tab-device"
         >
-          {cloudStage ? (
+          {workspace.kind !== "cloud" ? (
+            <Suspense fallback={null}>
+              <DevicePanel
+                key={workspace.id}
+                workspaceId={workspace.id}
+                defaultSession={workspace.current_session_id ?? null}
+              />
+            </Suspense>
+          ) : cloudStage ? (
             <CloudSandboxGate workspaceId={workspace.id} stage={cloudStage} />
           ) : (
-            <CloudSimulatorPanel
-              key={workspace.id}
-              workspace={workspace}
-              visible={tab === "simulator"}
-            />
+            <CloudDevicePanel key={workspace.id} workspace={workspace} visible={tab === "device"} />
           )}
         </div>
       )}
-
-      {/* Bottom tab bar — a one-tab bar is noise, so chat-only drops it */}
       {!chatOnly && (
         <MobileTabBar
           activeTab={tab}
           onTabChange={setActiveTab}
           fileChangesCount={fileChanges.length}
-          showSimulator={cloudSimulator}
-          simulatorLive={simulatorLive}
+          showDevice={showDevice}
+          deviceLive={deviceLive}
         />
       )}
     </div>

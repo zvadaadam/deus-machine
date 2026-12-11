@@ -7,6 +7,7 @@
 // Both are exported from this file.
 
 import { z } from "zod";
+import { LOCAL_HARNESSES } from "./harnesses";
 
 // ── Session ──────────────────────────────────────────────────────────────
 
@@ -27,8 +28,7 @@ export const ACTIVE_TURN_STATUSES: readonly string[] = [
   "needs_response",
 ] satisfies SessionStatus[];
 
-const MessageRoleSchema = z.enum(["user", "assistant"]);
-export type MessageRole = z.infer<typeof MessageRoleSchema>;
+export type MessageRole = "user" | "assistant";
 
 // ── Workspace ────────────────────────────────────────────────────────────
 
@@ -45,8 +45,16 @@ export const WorkspaceStateSchema = z.enum(["ready", "initializing", "archived",
 export type WorkspaceState = z.infer<typeof WorkspaceStateSchema>;
 
 /** Workspace initialization progress. */
-const SetupStatusSchema = z.enum(["none", "running", "completed", "failed"]);
-export type SetupStatus = z.infer<typeof SetupStatusSchema>;
+export type SetupStatus = "none" | "running" | "completed" | "failed";
+
+/**
+ * Why a new workspace did not get origin's latest first. It still starts, from
+ * the copy of the branch already on this computer. With `no_origin` there was
+ * no origin to check. A failed fetch records `offline` (unreachable), `auth`
+ * (Git could not sign in) or `failed` (anything else).
+ */
+export const InitFetchIssueSchema = z.enum(["no_origin", "offline", "auth", "failed"]);
+export type InitFetchIssue = z.infer<typeof InitFetchIssueSchema>;
 
 /** Workflow states for workspaces. */
 export const WorkspaceStatusSchema = z.enum([
@@ -81,11 +89,11 @@ export const STATUS_RANK: Record<WorkspaceStatus, number> = {
  *
  * Once a session has messages, its harness is fixed — the engine binds the
  * session to a specific runtime and cannot switch mid-session. See the
- * harness-lock guard in apps/backend/src/services/agent/commands.ts.
+ * harness-lock guard in apps/backend/src/services/agent/turns.ts.
  *
  * Display names ("Claude", "Codex") are a frontend concern, never wire values.
  */
-export const AgentHarnessSchema = z.enum(["claude-code", "codex-sdk", "codex-app-server"]);
+export const AgentHarnessSchema = z.enum(LOCAL_HARNESSES);
 export type AgentHarness = z.infer<typeof AgentHarnessSchema>;
 
 // ── Automations ──────────────────────────────────────────────────────────

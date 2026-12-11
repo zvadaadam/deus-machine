@@ -1,6 +1,6 @@
-# Release workflow (macOS + Linux desktop + CLI)
+# Release workflow (macOS and Linux desktop, npm CLI and hosted web)
 #
-# Builds and publishes Electron desktop artifacts via GitHub Releases.
+# Publishes Electron artifacts and the npm CLI, then deploys the tagged web app.
 # electron-updater reads latest-mac.yml from the release assets to deliver
 # auto-updates.
 #
@@ -10,12 +10,15 @@
 #          gh workflow run release.yml -f bump=minor
 #          gh workflow run release.yml -f bump=patch -f dry_run=true
 #
-# Required GitHub Secrets:
-#   APPLE_CERTIFICATE                  — Base64-encoded .p12 Developer ID Application certificate
-#   APPLE_CERTIFICATE_PASSWORD         — Password for the .p12 file
-#   APPLE_API_KEY                      — App Store Connect API key (.p8 file contents)
-#   APPLE_API_KEY_ID                   — Key ID from App Store Connect
-#   APPLE_API_ISSUER                   — Issuer ID from App Store Connect
+# Required GitHub secrets. Apple signing uses Cognitic s.r.o.'s team (V3MA6M9H6Q),
+# the same Developer ID and notarization account as the Rafina app (docs/releases.md).
+#   APPLE_CERT_P12                     — Base64-encoded .p12 of the Developer ID Application identity
+#   APPLE_CERT_PASSWORD                — Password for the .p12
+#   APPLE_ID                           — Apple Account that notarizes, a member of the team
+#   APPLE_APP_SPECIFIC_PASSWORD        — App-specific password of that account
+#   APPLE_TEAM_ID                      — The team's id
+#   CLOUDFLARE_API_TOKEN               — Deploys the hosted web to Cloudflare Pages
+#   CLOUDFLARE_ACCOUNT_ID              — Cloudflare account hosting the web app
 #
 # Optional GitHub Secrets:
 #   SENTRY_AUTH_TOKEN                  — Sentry auth token for source map upload
@@ -47,13 +50,11 @@ on:
 
 permissions:
   contents: write
+  actions: read # validate-and-bump reads the Tests workflow's runs
 
 concurrency:
   group: desktop-release
   cancel-in-progress: false
-
-env:
-  BUN_VERSION: 1.2.19
 
 jobs:
   # ── Step 1: Validate version & bump files ───────────────────────────
@@ -63,10 +64,28 @@ jobs:
       version: ${{ steps.validate.outputs.version }}
       tag: ${{ steps.validate.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
+
+      # Nothing here runs the tests: a release ships only a commit the Tests
+      # workflow (test.yml) has already passed. A dry run only warns.
+      - name: Require passing Tests for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          SHA="$(git rev-parse HEAD)"
+          PASSED="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?head_sha=$SHA&status=success&per_page=1" --jq '.total_count')"
+          if [[ "$PASSED" -ge 1 ]]; then
+            echo "Tests passed for $SHA"
+          elif [[ "$DRY_RUN" == "true" ]]; then
+            echo "::warning::The Tests workflow has no successful run for $SHA; a real release of this commit would stop here."
+          else
+            echo "::error::The Tests workflow (test.yml) has no completed, successful run for $SHA, the commit being released. Wait for it to pass (or re-run it) and start the release again."
+            exit 1
+          fi
 
       - name: Ensure release source is on main
         if: ${{ !inputs.dry_run }}
@@ -117,18 +136,6 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-
-      - name: Verify Bun version pin
-        run: |
-          package_manager="$(sed -nE 's/.*"packageManager": "bun@([^"]+)".*/\1/p' package.json)"
-          if [[ "$package_manager" != "$BUN_VERSION" ]]; then
-            echo "::error::release workflow BUN_VERSION=$BUN_VERSION but package.json packageManager=bun@$package_manager"
-            exit 1
-          fi
-
       - name: Bump version, commit & create tag
         if: ${{ github.ref_type != 'tag' && !inputs.dry_run }}
         run: |
@@ -150,34 +157,20 @@ jobs:
     env:
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ !inputs.dry_run && needs.validate-and-bump.outputs.tag || github.ref }}
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: ${{ env.BUN_VERSION }}
+          bun-version-file: package.json
 
-      - name: Verify Bun version pin
-        run: |
-          package_manager="$(sed -nE 's/.*"packageManager": "bun@([^"]+)".*/\1/p' package.json)"
-          if [[ "$package_manager" != "$BUN_VERSION" ]]; then
-            echo "::error::release workflow BUN_VERSION=$BUN_VERSION but package.json packageManager=bun@$package_manager"
-            exit 1
-          fi
-
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
-
-      - name: Typecheck runtime surfaces
-        run: |
-          bun run typecheck
-          bun run typecheck:backend
-          bun run typecheck:agent-server
 
       - name: Build all
         run: bun run build:all
@@ -185,95 +178,96 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=6144
 
-      - name: Smoke test staged native runtime
-        run: bun run smoke:runtime-native
-
-      - name: Smoke test packaged runtime resources
-        run: bun run smoke:runtime-resources
-
-      - name: Prepare Apple API key for notarization
+      # electron-builder skips notarization without a word when it has no
+      # credentials, so a missing secret stops the release here instead.
+      - name: Require Apple signing and notarization secrets
         run: |
-          if [[ -z "$APPLE_API_KEY" || -z "$APPLE_API_KEY_ID" || -z "$APPLE_API_ISSUER" ]]; then
-            echo "::error::APPLE_API_KEY, APPLE_API_KEY_ID, and APPLE_API_ISSUER secrets must be set"
-            exit 1
-          fi
-          key_path="${RUNNER_TEMP}/AuthKey_${APPLE_API_KEY_ID}.p8"
-          printf '%s\n' "$APPLE_API_KEY" > "$key_path"
-          echo "APPLE_API_KEY_PATH=$key_path" >> "$GITHUB_ENV"
+          for name in APPLE_CERT_P12 APPLE_CERT_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::The $name secret must be set"
+              exit 1
+            fi
+          done
         env:
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
       - name: Package macOS (arm64 + x64)
         run: bunx electron-builder --mac --publish never
         env:
-          CSC_LINK: ${{ secrets.APPLE_CERTIFICATE }}
-          CSC_KEY_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_API_KEY: ${{ env.APPLE_API_KEY_PATH }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          CSC_LINK: ${{ secrets.APPLE_CERT_P12 }}
+          CSC_KEY_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
       - name: Notarize macOS distribution artifacts
         run: |
           set -euo pipefail
 
-          # electron-builder's notarize:true only covers the .app bundle.
-          # DMG/ZIP wrappers must be submitted separately so Gatekeeper
-          # trusts them and `xcrun stapler validate` passes.
-          for artifact in dist-electron/*.dmg dist-electron/*.zip; do
-            [ -f "$artifact" ] || continue
-            echo "Submitting ${artifact} for notarization..."
-            xcrun notarytool submit "$artifact" \
-              --key "$APPLE_API_KEY_PATH" \
-              --key-id "$APPLE_API_KEY_ID" \
-              --issuer "$APPLE_API_ISSUER" \
-              --wait
+          dmgs=(dist-electron/*.dmg)
+          if [[ ${#dmgs[@]} != 2 ]]; then
+            echo "::error::Expected the arm64 and x64 DMGs"
+            exit 1
+          fi
+          auth=(--apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID")
+          ids=()
+          for dmg in "${dmgs[@]}"; do
+            echo "Submitting $dmg"
+            response=$(xcrun notarytool submit "$dmg" "${auth[@]}" --output-format json) || { echo "$response"; exit 1; }
+            echo "$response"
+            id=$(jq -er '.id' <<< "$response")
+            ids+=("$id")
           done
 
-          # Staple tickets to DMGs (ZIPs cannot be stapled; Gatekeeper
-          # checks online for those)
-          for dmg in dist-electron/*.dmg; do
-            [ -f "$dmg" ] || continue
-            echo "Stapling ticket to ${dmg}..."
+          failed=0
+          for id in "${ids[@]}"; do
+            if ! xcrun notarytool wait "$id" "${auth[@]}" --output-format json --timeout 10m | jq -e 'select(.status == "Accepted")'; then
+              failed=1
+              xcrun notarytool log "$id" "${auth[@]}" || true
+            fi
+          done
+          if [[ "$failed" != 0 ]]; then exit 1; fi
+          for dmg in "${dmgs[@]}"; do
             xcrun stapler staple "$dmg"
           done
         env:
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
+      # afterPack checked each app's layout (every executable built for its
+      # architecture) and afterSign the
+      # runtime's signature; this checks what notarization decides, for both.
       - name: Verify macOS artifacts
         run: |
           set -euo pipefail
 
-          found_resources=0
-          while IFS= read -r resources_dir; do
-            found_resources=1
-            echo "Verifying packaged simulator helpers in $resources_dir"
-            test -x "$resources_dir/simulator/simbridge"
-            test -f "$resources_dir/simulator/siminspector.dylib"
-            lipo "$resources_dir/simulator/simbridge" -verify_arch arm64 x86_64
-            lipo "$resources_dir/simulator/siminspector.dylib" -verify_arch arm64 x86_64
-          done < <(find dist-electron -maxdepth 4 -path '*/Deus.app/Contents/Resources' -type d | sort)
-          if [[ "$found_resources" -ne 1 ]]; then
-            echo "::error::No packaged Deus.app Resources directory found for simulator helper verification"
+          zips=(dist-electron/*.zip)
+          if [[ ${#zips[@]} != 2 ]]; then
+            echo "::error::Expected the arm64 and x64 updater ZIPs"
             exit 1
           fi
-
-          while IFS= read -r app_path; do
-            echo "Verifying signature for $app_path"
+          for zip in "${zips[@]}"; do
+            unpacked="$(mktemp -d)"
+            ditto -x -k "$zip" "$unpacked"
+            app_path="$unpacked/Deus.app"
+            echo "Verifying signature, ticket and Gatekeeper for $zip"
+            xcrun stapler validate "$app_path"
             codesign --verify --deep --strict --verbose=2 "$app_path"
-            bun run smoke:packaged-app -- --app "$app_path" --require-gatekeeper
-          done < <(find dist-electron -maxdepth 2 -path '*/Deus.app' -type d | sort)
+            # Keychain recognizes Codex by OpenAI's signature.
+            codesign --verify --strict -R='identifier codex and anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"' "$app_path/Contents/Resources/bin/codex"
+            spctl --assess --type execute --verbose=4 "$app_path"
+            rm -rf "$unpacked"
+          done
 
           while IFS= read -r dmg_path; do
             echo "Validating notarization for $dmg_path"
             xcrun stapler validate "$dmg_path"
           done < <(find dist-electron -maxdepth 1 -name '*.dmg' -type f | sort)
-
-          bun run smoke:packaged-dmgs -- \
-            --require-gatekeeper \
-            $(find dist-electron -maxdepth 1 -name '*.dmg' -type f | sort)
 
       - name: Smoke test packaged runtime and desktop from DMG copy
         run: |
@@ -318,15 +312,7 @@ jobs:
           hdiutil detach "$mount_dir" -quiet
           attached=0
 
-          app_bin="$copied_app/Contents/MacOS/Deus"
-          resources_dir="$copied_app/Contents/Resources"
-          test -x "$resources_dir/simulator/simbridge"
-          test -f "$resources_dir/simulator/siminspector.dylib"
-          test -x "$app_bin"
-
-          bun run smoke:packaged-runtime -- \
-            --app "$copied_app" \
-            --require-gatekeeper
+          bun run smoke:packaged-runtime -- --app "$copied_app"
 
           bun run smoke:packaged-desktop -- \
             --app "$copied_app" \
@@ -334,13 +320,7 @@ jobs:
             --launch-in-place \
             --require-gatekeeper
 
-      - name: Clean up Apple API key
-        if: always()
-        run: rm -f "${RUNNER_TEMP}/AuthKey_${APPLE_API_KEY_ID}.p8"
-        env:
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: |
@@ -358,57 +338,37 @@ jobs:
     env:
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ !inputs.dry_run && needs.validate-and-bump.outputs.tag || github.ref }}
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: ${{ env.BUN_VERSION }}
+          bun-version-file: package.json
 
-      - name: Verify Bun version pin
-        run: |
-          package_manager="$(sed -nE 's/.*"packageManager": "bun@([^"]+)".*/\1/p' package.json)"
-          if [[ "$package_manager" != "$BUN_VERSION" ]]; then
-            echo "::error::release workflow BUN_VERSION=$BUN_VERSION but package.json packageManager=bun@$package_manager"
-            exit 1
-          fi
-
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Typecheck runtime surfaces
-        run: |
-          bun run typecheck
-          bun run typecheck:backend
-          bun run typecheck:agent-server
-
       - name: Package Linux (x64)
         run: |
           bun run build:all
-          bun run validate:runtime
-          bun run smoke:runtime-source
           bunx electron-builder --linux --publish never
 
       - name: Verify Linux artifacts
+        # afterPack checked every bundled executable in linux-unpacked; the
+        # smoke runs each, then the runtime's self-test and backend.
         run: |
           set -euo pipefail
           test -f dist-electron/Deus-*.AppImage
           test -f dist-electron/deus_*_amd64.deb
-          test -x dist-electron/linux-unpacked/resources/bin/deus-runtime
-          test -x dist-electron/linux-unpacked/resources/bin/codex
-          test -x dist-electron/linux-unpacked/resources/bin/claude
-          test -x dist-electron/linux-unpacked/resources/bin/gh
-          test -x dist-electron/linux-unpacked/resources/bin/rg
-          test -x dist-electron/linux-unpacked/resources/bin/agent-browser
-          file dist-electron/linux-unpacked/resources/bin/deus-runtime | grep 'ELF 64-bit'
+          bun run smoke:packaged-runtime -- --app dist-electron/linux-unpacked/resources
 
       - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-artifacts
           path: |
@@ -423,7 +383,7 @@ jobs:
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
 
@@ -459,23 +419,15 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate-and-bump.outputs.tag }}
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: ${{ env.BUN_VERSION }}
+          bun-version-file: package.json
 
-      - name: Verify Bun version pin
-        run: |
-          package_manager="$(sed -nE 's/.*"packageManager": "bun@([^"]+)".*/\1/p' package.json)"
-          if [[ "$package_manager" != "$BUN_VERSION" ]]; then
-            echo "::error::release workflow BUN_VERSION=$BUN_VERSION but package.json packageManager=bun@$package_manager"
-            exit 1
-          fi
-
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
@@ -484,17 +436,20 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Build CLI
-        run: |
-          bun run build:runtime
-          cd apps/cli && bun run build
+        run: bun run build:runtime
+
+      - name: Build, pack and smoke CLI
+        # Builds apps/cli, packs it, installs the tarball into an empty
+        # directory with npm and requires `deus --version` to print the version.
+        run: bun run smoke:cli-package -- --tarball "$RUNNER_TEMP/deus-machine.tgz"
 
       - name: Publish to npm
         working-directory: apps/cli
         run: |
           # Bun builds and packs; npm's publisher performs the GitHub OIDC exchange.
           # Clear setup-node's token config so publishing uses workflow identity.
+          # The tarball is the one the smoke installed and ran.
           unset NODE_AUTH_TOKEN NPM_CONFIG_TOKEN NPM_CONFIG_USERCONFIG
-          bun pm pack --filename "$RUNNER_TEMP/deus-machine.tgz"
           bunx npm@11.14.1 publish "$RUNNER_TEMP/deus-machine.tgz" --access public
 
   # ── Step 5: Publish GitHub Release after CLI publish succeeds ───────
@@ -511,3 +466,16 @@ jobs:
           gh release edit "$TAG" \
             --repo "${{ github.repository }}" \
             --draft=false
+
+  deploy-web:
+    needs: [validate-and-bump, publish-release]
+    if: ${{ !inputs.dry_run }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy.yml
+    with:
+      service: web
+      ref: ${{ needs.validate-and-bump.outputs.tag }}
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

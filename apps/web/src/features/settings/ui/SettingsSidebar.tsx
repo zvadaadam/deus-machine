@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { Glide } from "@/components/ui/glide";
 import { ArrowLeft } from "lucide-react";
 import {
   settingsNavigation,
@@ -15,12 +16,18 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { useUIStore } from "@/shared/stores/uiStore";
+import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
+import { useAssistants } from "../api/assistants.queries";
+import { waitingCount } from "../lib/assistants";
+
 export function SettingsSidebar() {
   const closeSettings = useUIStore((s) => s.closeSettings);
   const storedSection = useUIStore((s) => s.activeSettingsSection);
   const activeSection = resolveSettingsSection(storedSection).id;
   const visibleItems = settingsNavigation.filter(isSettingsSectionAvailable);
   const setActiveSection = useUIStore((s) => s.setActiveSettingsSection);
+  // Assistants waiting for approval mark Remote access, quietly.
+  const waiting = waitingCount(useAssistants(!isCloudDirectWebMode()).data);
 
   // Settings sidebar must always be visible — force open if the app sidebar was collapsed.
   // Capture prior state so we can restore it when settings closes.
@@ -43,7 +50,7 @@ export function SettingsSidebar() {
   }, [setOpen]);
 
   return (
-    <Sidebar variant="inset" collapsible="offcanvas" className="p-0">
+    <Sidebar className="p-0">
       <SidebarHeader className="px-3.5 py-3">
         <button
           type="button"
@@ -55,7 +62,12 @@ export function SettingsSidebar() {
         </button>
       </SidebarHeader>
 
-      <SidebarContent className="px-1.5">
+      <SidebarContent className="relative isolate flex-initial px-1.5">
+        <Glide
+          rows="[data-sidebar=menu-button]"
+          selected="[data-active=true]"
+          className="bg-sidebar-accent rounded-lg"
+        />
         <SidebarMenu className="gap-0.5">
           {visibleItems.map((item) => {
             const isActive = activeSection === item.id;
@@ -74,6 +86,13 @@ export function SettingsSidebar() {
                   <span className="text-base font-medium">{item.label}</span>
                   {item.badge && (
                     <span className="text-text-muted text-xs font-medium">{item.badge}</span>
+                  )}
+                  {item.id === "access" && waiting > 0 && (
+                    <span
+                      role="img"
+                      className="bg-warning ml-auto size-[7px] shrink-0 rounded-full"
+                      aria-label={`${waiting} ${waiting === 1 ? "assistant" : "assistants"} waiting`}
+                    />
                   )}
                 </SidebarMenuButton>
               </SidebarMenuItem>

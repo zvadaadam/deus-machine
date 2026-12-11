@@ -15,10 +15,8 @@
  * (the swap-a-look-alike approach is where image and file parts got dropped,
  * because the look-alike had to be built a second time by hand).
  *
- * Consequently there is no "local" id space any more. A bubble is retired
- * exactly once — by `dropOptimisticMessage` when the send is REJECTED — so a
- * failed send leaves the typed message on screen instead of evaporating on the
- * next unrelated delta.
+ * A refusal or a queued answer retires the prediction with `dropOptimisticMessage`.
+ * A local chat already known to be busy skips the prediction.
  */
 
 import type { QueryClient } from "@tanstack/react-query";
@@ -32,7 +30,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { parseAgentInput } from "@zvada/agent-server/protocol";
 import { createUserEchoParts, echoMessageId } from "@zvada/agent-server/protocol/factories";
 import { queryKeys } from "@/shared/api/queryKeys";
-import type { PaginatedMessages } from "../api/session.service";
+import type { PaginatedMessages } from "@shared/types/session";
 import type { Message } from "../types";
 import type { AgentInput } from "@shared/protocol-types";
 
@@ -63,7 +61,7 @@ export function createOptimisticUserMessage(args: {
 }
 
 /**
- * Retire one send's bubble after a rejection.
+ * Retire one send's predicted bubble.
  *
  * Targeted on purpose. Restoring the pre-send snapshot would also discard
  * anything that streamed in while the send was in flight, and doing nothing
@@ -75,16 +73,19 @@ export function dropOptimisticMessage(
   queryClient: QueryClient,
   sessionId: string,
   turnId: string
-): void {
+): Message | undefined {
   const id = echoMessageId(turnId);
+  let dropped: Message | undefined;
   queryClient.setQueryData<PaginatedMessages>(
     queryKeys.sessions.messages(sessionId),
     (old): PaginatedMessages | undefined => {
       if (!old) return old;
+      dropped = old.messages.find((m) => m.id === id);
       const messages = old.messages.filter((m) => m.id !== id);
       return messages.length === old.messages.length ? old : { ...old, messages };
     }
   );
+  return dropped;
 }
 
 /**

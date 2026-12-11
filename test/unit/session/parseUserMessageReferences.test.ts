@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { serializeArtifactCommentReference } from "../../../apps/web/src/features/session/lib/parseArtifactCommentTags";
 import { serializeDiffCommentReference } from "../../../apps/web/src/features/session/lib/parseDiffCommentTags";
 import { serializeInspectElement } from "../../../apps/web/src/features/session/lib/parseInspectTags";
 import { parseUserMessageReferences } from "../../../apps/web/src/features/session/lib/parseUserMessageReferences";
@@ -49,23 +50,39 @@ describe("parseUserMessageReferences", () => {
     });
   });
 
-  it("parses inspect refs before legacy markdown diff comments", () => {
-    const legacyDiff = [
-      "### 💬 Diff comment",
-      "- **File:** `apps/web/src/App.tsx`",
-      "- **Line:** 42 (addition)",
-      "Please fix this",
-    ].join("\n");
-    const segments = parseUserMessageReferences(`${inspect}\n\n${legacyDiff}`);
-
-    expect(segments.map((segment) => segment.type)).toEqual(["inspect", "text", "diff-comment"]);
-    expect(segments[2]).toMatchObject({
-      type: "diff-comment",
-      comment: { file: "apps/web/src/App.tsx", line: 42, text: "Please fix this" },
-    });
-  });
-
   it("keeps plain text plain when there are no reference tags", () => {
     expect(parseUserMessageReferences("hello world")).toEqual([]);
+  });
+
+  it("round-trips artifact-comment references with multi-selectors and special characters", () => {
+    const artifactComment = serializeArtifactCommentReference({
+      artifactId: "art_abc123",
+      directory: "release-metrics",
+      title: 'Metrics & "Status"',
+      version: 3,
+      number: 2,
+      kind: "element",
+      selectors: ["#dash-title", ".kpi-card:nth-of-type(2)"],
+      elementText: "Release <v2> KPI",
+      text: "Align these two <cards> & tighten spacing",
+    });
+
+    const segments = parseUserMessageReferences(`${artifactComment}\n\nPlease update both.`);
+    expect(segments.map((segment) => segment.type)).toEqual(["artifact-comment", "text"]);
+    expect(segments[0]).toEqual({
+      type: "artifact-comment",
+      comment: {
+        artifactId: "art_abc123",
+        directory: "release-metrics",
+        title: 'Metrics & "Status"',
+        version: 3,
+        number: 2,
+        kind: "element",
+        selectors: ["#dash-title", ".kpi-card:nth-of-type(2)"],
+        elementText: "Release <v2> KPI",
+        text: "Align these two <cards> & tighten spacing",
+      },
+    });
+    expect(segments[1]).toEqual({ type: "text", text: "\n\nPlease update both." });
   });
 });

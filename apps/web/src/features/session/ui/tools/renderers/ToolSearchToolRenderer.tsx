@@ -55,6 +55,7 @@ export function ToolSearchToolRenderer({ toolUse, toolResult, isLoading }: ToolR
         </>
       )}
       renderContent={() => {
+        if (!toolResult) return null;
         if (!tools.length) {
           return (
             <div className="text-muted-foreground px-2 pb-2 text-xs italic">

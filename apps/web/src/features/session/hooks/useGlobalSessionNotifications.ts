@@ -9,6 +9,17 @@
  * - Agent needs input (→ needs_response)                   → Ping sound
  * - Plan ready for review (→ needs_plan_response)          → Ping sound
  * - Setup failed/completed                                 → Basso/Glass sound
+ * - Workspace didn't start                                 → Basso sound
+ *
+ * A bot's chat answering an ask (`asked`) marks nothing unread and sends neither the
+ * finished nor the error notification: the chat that asked reports how it ended. Its
+ * questions and plans notify as any chat's.
+ *
+ * A workspace that fails to start is the one event that also toasts in the
+ * foreground: its failure is shown where its chat would be, which nobody is
+ * looking at once they have moved on to another workspace. One that starts
+ * records the chat it started with, which then tells the story of the start
+ * under its first message (workspaceStartStore).
  *
  * All transitions are detected by observing the workspace React Query cache,
  * which is kept fresh by the WS subscription. No IPC event listeners needed.
@@ -20,19 +31,27 @@
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { match } from "ts-pattern";
+import { toast } from "sonner";
 import { capabilities } from "@/platform/capabilities";
 import { sendNotification } from "@/platform/notifications";
 import { isWindowFocused } from "@/shared/hooks/useWindowFocus";
 import { track } from "@/platform/analytics";
 import { unreadActions } from "@/features/session/store/unreadStore";
+import { openWorkspace } from "@/features/workspace/lib/openWorkspace";
 import { useWorkspaceStore } from "@/features/workspace/store";
-import {
-  useWorkspaceLayoutStore,
-  workspaceLayoutActions,
-} from "@/features/workspace/store/workspaceLayoutStore";
+import { markStartedIn } from "@/features/workspace/store/workspaceStartStore";
+import { workspaceLayoutActions } from "@/features/workspace/store/workspaceLayoutStore";
 import { show as showWindow } from "@/platform/native/window";
+import { openChat } from "@/features/session/lib/openChat";
 import type { SessionStatus } from "@shared/types/session";
-import type { RepoGroup, SetupStatus, Workspace } from "@shared/types/workspace";
+import {
+  workspaceChats,
+  type RepoGroup,
+  type SetupStatus,
+  type Workspace,
+  type WorkspaceChat,
+  type WorkspaceState,
+} from "@shared/types/workspace";
 
 /**
  * Batches multiple notifications within a short window into a single one.
@@ -53,41 +72,33 @@ function formatBody(repoName: string, ws: Workspace): string {
 }
 
 function navigateToWorkspace(workspaceId: string, sessionId: string): void {
-  unreadActions.markRead(sessionId);
   showWindow();
-  useWorkspaceStore.getState().selectWorkspace(workspaceId);
-  // Only update chat tabs if workspace has existing layout state.
-  // Stale notification clicks (workspace archived) skip this to avoid orphaned entries.
-  const existing = useWorkspaceLayoutStore.getState().layouts[workspaceId];
-  if (!existing || existing.activeChatTabSessionId === sessionId) return;
-  const sessionIds = existing.chatTabSessionIds.includes(sessionId)
-    ? existing.chatTabSessionIds
-    : [...existing.chatTabSessionIds, sessionId];
-  workspaceLayoutActions.setChatTabState(workspaceId, sessionIds, sessionId);
+  openChat(workspaceId, sessionId);
 }
 
 /**
  * Check if the user is currently viewing a specific session.
  * True when the workspace is selected AND the active chat tab matches the session.
  */
-function checkIsViewingSession(workspaceId: string, sessionId: string): boolean {
+function checkIsViewingSession(ws: Workspace, sessionId: string): boolean {
   const selectedWorkspaceId = useWorkspaceStore.getState().selectedWorkspaceId;
-  if (selectedWorkspaceId !== workspaceId) return false;
+  if (selectedWorkspaceId !== ws.id) return false;
 
-  const layout = workspaceLayoutActions.getLayout(workspaceId);
+  const layout = workspaceLayoutActions.getLayout(ws.id);
   // If no persisted active tab, the workspace's current_session_id is shown
-  return layout.activeChatTabSessionId === sessionId || !layout.activeChatTabSessionId;
+  return (layout.activeChatTabSessionId ?? ws.current_session_id) === sessionId;
 }
 
 export function useGlobalSessionNotifications() {
-  const prevStatusMap = useRef(new Map<string, SessionStatus>());
   const prevSetupStatusMap = useRef(new Map<string, SetupStatus>());
+  const prevStateMap = useRef(new Map<string, WorkspaceState>());
   const finishedBatch = useRef<FinishedEntry[]>([]);
   const batchTimerRef = useRef<ReturnType<typeof setTimeout>>();
 
   const queryClient = useQueryClient();
 
   useEffect(() => {
+    let previous = new Map<string, SessionStatus>();
     const canNotify = capabilities.nativeNotifications;
 
     function flushFinishedBatch() {
@@ -107,9 +118,10 @@ export function useGlobalSessionNotifications() {
         });
       } else {
         const repos = [...new Set(batch.map((e) => e.repoName))];
+        const workspaces = new Set(batch.map((e) => e.workspaceId)).size;
         const body =
           repos.length === 1
-            ? `${repos[0]} · ${batch.length} workspaces`
+            ? `${repos[0]} · ${workspaces} workspace${workspaces === 1 ? "" : "s"}`
             : `${repos[0]} + ${repos.length - 1} more`;
         const first = batch[0];
         sendNotification({
@@ -121,6 +133,82 @@ export function useGlobalSessionNotifications() {
       }
     }
 
+    function sessionStatusChanged(ws: Workspace, repoName: string, chat: WorkspaceChat) {
+      const { id: sessionId, status, error_category: errorCategory, asked } = chat;
+      const prevStatus = previous.get(sessionId);
+
+      if (!prevStatus || prevStatus === status) return;
+
+      // A bot's chat answering an ask: the asking chat reports how it ended.
+      if (
+        (prevStatus === "working" || status === "error") &&
+        !asked &&
+        !checkIsViewingSession(ws, sessionId)
+      ) {
+        unreadActions.markUnread(sessionId);
+      }
+
+      // working → idle = agent finished
+      if (prevStatus === "working" && status === "idle") {
+        track("ai_turn_completed", { session_id: sessionId });
+        if (canNotify && !asked && !isWindowFocused()) {
+          queueFinished({
+            workspaceId: ws.id,
+            sessionId,
+            repoName,
+            label: ws.title || ws.git_branch || ws.slug,
+          });
+        }
+      }
+
+      // → needs_response = agent needs user input
+      if (status === "needs_response" && canNotify && !isWindowFocused()) {
+        sendNotification({
+          title: "Agent needs input",
+          body: formatBody(repoName, ws),
+          sound: "Ping",
+          onClick: () => navigateToWorkspace(ws.id, sessionId),
+        });
+      }
+
+      // → needs_plan_response = plan ready for review
+      if (status === "needs_plan_response" && canNotify && !isWindowFocused()) {
+        sendNotification({
+          title: "Plan ready for review",
+          body: formatBody(repoName, ws),
+          sound: "Ping",
+          onClick: () => navigateToWorkspace(ws.id, sessionId),
+        });
+      }
+
+      // → error = agent errored (with category-aware title)
+      if (status === "error") {
+        const category = errorCategory ?? undefined;
+        track("session_error_displayed", {
+          session_id: sessionId,
+          error_category: category,
+        });
+
+        if (canNotify && !asked && !isWindowFocused()) {
+          const title = match(category)
+            .with("auth", () => "Authentication Error")
+            .with("usage_limit", () => "Usage limit reached")
+            .with("rate_limit", () => "Rate Limited")
+            .with("context_limit", () => "Context Limit Reached")
+            .with("network", () => "Network Error")
+            .with("db_write", () => "Database Error")
+            .with("process_exit", () => "Agent Process Crashed")
+            .otherwise(() => "Agent Error");
+          sendNotification({
+            title,
+            body: formatBody(repoName, ws),
+            sound: "Basso",
+            onClick: () => navigateToWorkspace(ws.id, sessionId),
+          });
+        }
+      }
+    }
+
     function queueFinished(entry: FinishedEntry) {
       finishedBatch.current.push(entry);
       if (!batchTimerRef.current) {
@@ -128,102 +216,58 @@ export function useGlobalSessionNotifications() {
       }
     }
 
-    // Detect session + setup transitions from the workspace query cache.
-    // Only watches current_session_id per workspace. Non-current sessions
-    // (extra tabs) are handled by ChatArea which tracks workingSessionIds.
     const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-      if (event.type !== "updated" || !event.query.queryKey[0]) return;
-
+      if (event.type !== "updated") return;
       const key = event.query.queryKey;
       if (key[0] !== "workspaces" || key[1] !== "by-repo") return;
 
       const groups = event.query.state.data as RepoGroup[] | undefined;
       if (!groups) return;
 
+      const current = new Map<string, SessionStatus>();
       for (const group of groups) {
         for (const ws of group.workspaces) {
-          // --- Session status transitions ---
-          if (ws.current_session_id && ws.session_status) {
-            const sessionId = ws.current_session_id;
-            const status = ws.session_status as SessionStatus;
-            const prevStatus = prevStatusMap.current.get(sessionId);
-            prevStatusMap.current.set(sessionId, status);
+          for (const chat of workspaceChats(ws)) {
+            current.set(chat.id, chat.status);
+            sessionStatusChanged(ws, group.repo_name, chat);
+          }
 
-            if (prevStatus && prevStatus !== status) {
-              // Mark session as unread when transitioning out of "working"
-              // to any terminal state — but only if user is not currently
-              // viewing that exact session.
-              if (
-                prevStatus === "working" &&
-                (status === "idle" ||
-                  status === "error" ||
-                  status === "needs_response" ||
-                  status === "needs_plan_response")
-              ) {
-                const isViewingSession = checkIsViewingSession(ws.id, sessionId);
-                if (!isViewingSession) {
-                  unreadActions.markUnread(sessionId);
-                }
-              }
+          // --- Start transitions ---
+          const prevState = prevStateMap.current.get(ws.id);
+          prevStateMap.current.set(ws.id, ws.state);
 
-              // working → idle = agent finished
-              if (prevStatus === "working" && status === "idle") {
-                track("ai_turn_completed", { session_id: sessionId });
-                if (canNotify && !isWindowFocused()) {
-                  queueFinished({
-                    workspaceId: ws.id,
-                    sessionId,
-                    repoName: group.repo_name,
-                    label: ws.title || ws.git_branch || ws.slug,
-                  });
-                }
-              }
+          // Local only: a cloud chat already tells its computer's story (cloud:env).
+          // The start is told in the workspace's first chat, whatever chat is current.
+          const firstChat = ws.first_session_id ?? ws.current_session_id;
+          if (
+            prevState === "initializing" &&
+            ws.state === "ready" &&
+            ws.kind !== "cloud" &&
+            firstChat
+          ) {
+            markStartedIn(ws.id, firstChat);
+          }
 
-              // → needs_response = agent needs user input
-              if (status === "needs_response" && canNotify && !isWindowFocused()) {
+          function openFromNotification() {
+            showWindow();
+            openWorkspace(ws);
+          }
+          if (prevState === "initializing" && ws.state === "error") {
+            if (!isWindowFocused()) {
+              if (canNotify) {
                 sendNotification({
-                  title: "Agent needs input",
+                  title: "Workspace didn't start",
                   body: formatBody(group.repo_name, ws),
-                  sound: "Ping",
-                  onClick: () => navigateToWorkspace(ws.id, sessionId),
+                  sound: "Basso",
+                  onClick: openFromNotification,
                 });
               }
-
-              // → needs_plan_response = plan ready for review
-              if (status === "needs_plan_response" && canNotify && !isWindowFocused()) {
-                sendNotification({
-                  title: "Plan ready for review",
-                  body: formatBody(group.repo_name, ws),
-                  sound: "Ping",
-                  onClick: () => navigateToWorkspace(ws.id, sessionId),
-                });
-              }
-
-              // → error = agent errored (with category-aware title)
-              if (status === "error") {
-                const category = ws.session_error_category ?? undefined;
-                track("session_error_displayed", {
-                  session_id: sessionId,
-                  error_category: category,
-                });
-
-                if (canNotify && !isWindowFocused()) {
-                  const title = match(category)
-                    .with("auth", () => "Authentication Error")
-                    .with("rate_limit", () => "Rate Limited")
-                    .with("context_limit", () => "Context Limit Reached")
-                    .with("network", () => "Network Error")
-                    .with("db_write", () => "Database Error")
-                    .with("process_exit", () => "Agent Process Crashed")
-                    .otherwise(() => "Agent Error");
-                  sendNotification({
-                    title,
-                    body: formatBody(group.repo_name, ws),
-                    sound: "Basso",
-                    onClick: () => navigateToWorkspace(ws.id, sessionId),
-                  });
-                }
-              }
+            } else if (useWorkspaceStore.getState().selectedWorkspaceId !== ws.id) {
+              toast.error(`${ws.title || ws.slug} didn't start`, {
+                description: ws.error_message ?? undefined,
+                duration: 10_000,
+                action: { label: "View", onClick: openFromNotification },
+              });
             }
           }
 
@@ -254,10 +298,7 @@ export function useGlobalSessionNotifications() {
               title: "Setup failed",
               body: formatBody(group.repo_name, ws),
               sound: "Basso",
-              onClick: () => {
-                showWindow();
-                useWorkspaceStore.getState().selectWorkspace(ws.id);
-              },
+              onClick: openFromNotification,
             });
           }
 
@@ -268,15 +309,13 @@ export function useGlobalSessionNotifications() {
                 title: "Setup complete",
                 body: formatBody(group.repo_name, ws),
                 sound: "Glass",
-                onClick: () => {
-                  showWindow();
-                  useWorkspaceStore.getState().selectWorkspace(ws.id);
-                },
+                onClick: openFromNotification,
               });
             }
           }
         }
       }
+      previous = current;
     });
 
     return () => {

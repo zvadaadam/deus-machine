@@ -6,21 +6,39 @@
  * The `as` casts live in queries.ts, not in route handlers.
  */
 
+import type {
+  AutomationPausedReason,
+  AutomationRunStatus,
+  AutomationRunTrigger,
+  AutomationSessionPolicy,
+  AutomationStatus,
+  InitFetchIssue,
+  MessageRole,
+  SessionStatus,
+  SetupStatus,
+  WorkspaceKind,
+  WorkspaceState,
+  WorkspaceStatus,
+} from "@shared/enums";
+import type { WorkspaceChat } from "@shared/types/workspace";
+import type { ErrorCategory } from "@shared/protocol-types";
+
 // ─── repositories ────────────────────────────────────────────
 
 export interface RepositoryRow {
   id: string;
   name: string;
-  root_path: string;
+  /** Null for a project that is not on this computer (cloud only). */
+  root_path: string | null;
   git_default_branch: string;
   sort_order: number;
   git_origin_url: string | null;
   updated_at: string;
 }
 
-/** GET /repos — repositories with workspace counts from LEFT JOIN aggregate. */
+/** Project groups count workspaces across every place, including those outside the sidebar filter. */
 export interface RepositoryWithCountsRow extends RepositoryRow {
-  ready_count: number;
+  cloud_count: number;
   archived_count: number;
   total_count: number;
 }
@@ -28,6 +46,7 @@ export interface RepositoryWithCountsRow extends RepositoryRow {
 // ─── workspaces ──────────────────────────────────────────────
 
 export interface WorkspaceRow {
+  role?: "coordinator" | null;
   id: string;
   repository_id: string;
   slug: string;
@@ -35,28 +54,38 @@ export interface WorkspaceRow {
   git_branch: string | null;
   git_target_branch: string | null;
   /** Where the files live: 'worktree' (local) | 'cloud' (agnt sandbox). */
-  kind: string;
+  kind: WorkspaceKind;
   /** agnt workspace id backing a cloud workspace (null for local). */
   provider_workspace_id: string | null;
-  state: string;
-  status: string;
+  /** The cloud organization it runs in (null for local, or not yet known: the default one). */
+  organization_id: string | null;
+  state: WorkspaceState;
+  status: WorkspaceStatus;
   current_session_id: string | null;
   pr_url: string | null;
   pr_number: number | null;
+  pr_state: "open" | "merged" | "closed" | null;
+  pr_is_draft: number;
+  pr_review_status: "approved" | "changes_requested" | "review_required" | "none" | null;
+  pr_has_conflicts: number;
+  pr_ci_status: "passing" | "failing" | "pending" | "unknown" | null;
+  pr_checked_at: string | null;
   archive_commit: string | null;
   archived_at: string | null;
-  setup_status: string;
+  archived_by: string | null;
+  setup_status: SetupStatus;
   init_stage: string | null;
   error_message: string | null;
-  /** Cloud: `https://{{port}}-<sandboxId>.e2b.app`, learned from the running state. */
+  error_detail: string | null;
+  git_source_branch: string | null;
+  init_fetch_issue: InitFetchIssue | null;
+  last_inline_mint_at: number | null;
+  started_by: string | null;
+  first_session_id: string | null;
   updated_at: string;
 }
 
-/**
- * Workspace joined with repo + active session.
- * Used by GET /workspaces, GET /workspaces/:id, GET /workspaces/by-repo,
- * and the withWorkspace middleware.
- */
+/** Workspace with its repository and, when the query joins it, its active chat. */
 export interface WorkspaceWithDetailsRow {
   // From workspaces table
   id: string;
@@ -66,26 +95,31 @@ export interface WorkspaceWithDetailsRow {
   git_branch: string | null;
   git_target_branch: string | null;
   /** Where the files live: 'worktree' (local) | 'cloud' (agnt sandbox). */
-  kind: string;
+  kind: WorkspaceKind;
   /** agnt workspace id backing a cloud workspace (null for local). */
   provider_workspace_id: string | null;
-  state: string;
-  status: string;
+  /** The cloud organization it runs in (null for local, or not yet known: the default one). */
+  organization_id: string | null;
+  state: WorkspaceState;
+  start_recoverable: boolean;
+  status: WorkspaceStatus;
   current_session_id: string | null;
   pr_url: string | null;
   pr_number: number | null;
-  pr_state: string | null;
+  pr_state: "open" | "merged" | "closed" | null;
   pr_is_draft: number;
-  pr_review_status: string | null;
+  pr_review_status: "approved" | "changes_requested" | "review_required" | "none" | null;
   pr_has_conflicts: number;
-  pr_ci_status: string | null;
+  pr_ci_status: "passing" | "failing" | "pending" | "unknown" | null;
   pr_checked_at: string | null;
   init_stage: string | null;
   updated_at: string;
 
   // Project preparation status
-  setup_status: string;
+  setup_status: SetupStatus;
   error_message: string | null;
+  error_detail: string | null;
+  init_fetch_issue: InitFetchIssue | null;
 
   // From repositories JOIN
   repo_name: string | null;
@@ -93,14 +127,18 @@ export interface WorkspaceWithDetailsRow {
   git_default_branch: string | null;
   /** Only in by-repo query */
   repo_sort_order?: number;
-  /** Only in by-repo query — GitHub remote URL */
+  /** Repository remote when the query includes it (e.g. setup and its retry). */
   git_origin_url?: string | null;
 
+  /** The list, detail and delta reads include the workspace's visible chats. */
+  chats?: WorkspaceChat[];
   // From sessions JOIN (null when no active session)
-  session_status: string | null;
-  session_error_category: string | null;
-  session_error_message: string | null;
+  session_status: SessionStatus | null;
   latest_message_sent_at: string | null;
+  /** The first chat's id, minted with the workspace, and that chat's own status and when it was last spoken to. */
+  first_session_id?: string | null;
+  first_session_status?: SessionStatus | null;
+  first_session_last_message_at?: string | null;
 }
 
 // ─── sessions ────────────────────────────────────────────────
@@ -110,17 +148,27 @@ export interface SessionRow {
   workspace_id: string;
   agent_harness: string;
   agent_session_id: string | null;
+  agent_messages: boolean;
+  /** Whether this conversation started with its workspace's board tools (0 | 1 | null). */
+  board_tools?: number | null;
+  /** The bot whose chat this is (Experimental: Bots). */
+  bot_id: string | null;
+  /** Its number in its workspace, from 1, assigned by trigger. */
+  chat?: number | null;
+  gateway_revision?: string | null;
   /** agnt session id for cloud-workspace sessions (null for local). */
   provider_session_id: string | null;
   title: string | null;
-  status: string;
+  status: SessionStatus;
   message_count: number;
   error_message: string | null;
-  error_category: string | null;
+  error_category: ErrorCategory | null;
   last_user_message_at: string | null;
   context_token_count: number;
   context_used_percent: number;
   is_hidden: boolean; // SQLite stores as INTEGER 0/1, coerced by coerceSessionBooleans
+  /** Who started the chat, as the engine's origin (JSON); null for the person. */
+  started_by?: string | null;
   updated_at: string;
 }
 
@@ -129,7 +177,7 @@ export interface SessionWithDetailsRow extends SessionRow {
   slug: string | null;
   workspace_state: string | null;
   /** Owning workspace's kind, joined on s.workspace_id ("worktree" | "cloud"). */
-  workspace_kind: string | null;
+  workspace_kind: WorkspaceKind | null;
 }
 
 // ─── messages ────────────────────────────────────────────────
@@ -138,11 +186,14 @@ export interface MessageRow {
   id: string;
   session_id: string;
   seq: number;
-  role: string;
+  role: MessageRole;
   turn_id: string | null;
   model: string | null;
   sent_at: string | null;
   parent_tool_call_id: string | null;
+  /** The engine's origin of a user message not the person's, as JSON. */
+  origin: string | null;
+  steer_id: string | null;
 }
 
 export interface PartRow {
@@ -171,7 +222,9 @@ export interface CompactionRow {
 }
 
 /** MessageRow enriched with the engine Part snapshots from the parts table. */
-export interface MessageRowWithParts extends MessageRow {
+export interface MessageRowWithParts extends Omit<MessageRow, "origin"> {
+  /** Who sent a user message when not the person (`ReportedOrigin`). */
+  origin: import("@zvada/agent-server/protocol").ReportedOrigin | null;
   parts: Array<
     import("@shared/protocol-types").Part | import("@shared/protocol-types").UnknownPart
   >;
@@ -191,9 +244,9 @@ export interface AutomationRow {
   environment: string;
   /** Local repo resolved from the environment name; null off this machine. */
   repository_id: string | null;
-  status: string;
-  paused_reason: string | null;
-  session_policy: string;
+  status: AutomationStatus;
+  paused_reason: AutomationPausedReason | null;
+  session_policy: AutomationSessionPolicy;
   model: string | null;
   thinking_level: string | null;
   next_run_at: string | null;
@@ -202,6 +255,8 @@ export interface AutomationRow {
   created_by: string;
   /** Adopted deus workspace row for the held sandbox. */
   workspace_id: string | null;
+  /** The cloud organization it was listed under (null for rows from before that was kept). */
+  organization_id: string | null;
   synced_at: string;
   updated_at: string;
 }
@@ -209,15 +264,15 @@ export interface AutomationRow {
 /** List/detail shape: row + the derived fields the UI renders. */
 export interface AutomationWithDetailsRow extends AutomationRow {
   repo_name: string | null;
-  last_run_status: string | null;
+  last_run_status: AutomationRunStatus | null;
 }
 
 export interface AutomationRunRow {
   /** agnt run id. */
   id: string;
   automation_id: string;
-  status: string;
-  trigger: string;
+  status: AutomationRunStatus;
+  trigger: AutomationRunTrigger;
   provider_session_id: string | null;
   session_id: string | null;
   workspace_id: string | null;
@@ -228,20 +283,4 @@ export interface AutomationRunRow {
   error_message: string | null;
   cost: number | null;
   summary: string | null;
-}
-
-// ─── stats ───────────────────────────────────────────────────
-
-export interface StatsRow {
-  workspaces: number;
-  workspaces_ready: number;
-  workspaces_archived: number;
-  workspaces_backlog: number;
-  workspaces_in_progress: number;
-  workspaces_in_review: number;
-  repositories: number;
-  sessions: number;
-  sessions_idle: number;
-  sessions_working: number;
-  messages: number;
 }

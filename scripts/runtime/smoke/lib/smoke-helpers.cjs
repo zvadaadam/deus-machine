@@ -1,31 +1,26 @@
 const fs = require("node:fs");
-const http = require("node:http");
 const path = require("node:path");
-const { execFileSync, spawn, spawnSync } = require("node:child_process");
+const { execFileSync, spawn } = require("node:child_process");
+const WebSocket = require("ws");
 
 const PROJECT_ROOT = path.resolve(__dirname, "../../../..");
 const DEFAULT_RUNTIME_TIMEOUT_MS = 45_000;
 const DEFAULT_STOP_TIMEOUT_MS = 5_000;
 const PACKAGED_SYSTEM_PATHS = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 const RUNTIME_ENV_DENYLIST = [
-  "AUTH_TOKEN",
   "BUN_OPTIONS",
   "DATABASE_PATH",
-  "DEUS_AUTH_TOKEN",
   "DEUS_BACKEND_PORT",
   "DEUS_BUNDLED_BIN_DIR",
   "DEUS_DATA_DIR",
   "DEUS_PACKAGED",
   "DEUS_RESOURCES_PATH",
   "DEUS_RUNTIME",
-  "DEUS_RUNTIME_COMMAND",
   "DEUS_RUNTIME_EXECUTABLE",
   "ELECTRON_RUN_AS_NODE",
   "NODE_PATH",
   "PORT",
 ];
-const RUNTIME_BINARIES = ["deus-runtime", "codex", "claude", "gh", "rg", "agent-browser"];
-const RUNTIME_MANIFESTS = ["deus-runtime.json", "agent-clis.json", "gh-cli.json"];
 const OBSOLETE_RUNTIME_PATTERNS = [
   /spawn (codex|claude).*ENOENT/,
   /ELECTRON_RUN_AS_NODE/,
@@ -37,21 +32,11 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-function assertDirectory(dirPath, label) {
-  assert(fs.existsSync(dirPath), `Missing ${label}: ${dirPath}`);
-  assert(fs.statSync(dirPath).isDirectory(), `${label} is not a directory: ${dirPath}`);
-}
-
 function assertExecutable(filePath, label) {
   assert(fs.existsSync(filePath), `Missing ${label}: ${filePath}`);
   const stat = fs.statSync(filePath);
   assert(stat.isFile(), `${label} is not a regular file: ${filePath}`);
   assert((stat.mode & 0o111) !== 0, `${label} is not executable: ${filePath}`);
-}
-
-function assertRegularFile(filePath, label) {
-  assert(fs.existsSync(filePath), `Missing ${label}: ${filePath}`);
-  assert(fs.statSync(filePath).isFile(), `${label} is not a regular file: ${filePath}`);
 }
 
 function resolveDefaultAppPath() {
@@ -86,7 +71,7 @@ function runtimeEnv(binDir, extraEnv = {}) {
     env.DEUS_BUNDLED_BIN_DIR = binDir;
     env.PATH = deterministicRuntimePath(binDir);
   }
-  return { ...env, ...extraEnv };
+  return { ...env, ...extraEnv, DEUS_VAULT_NO_KEYCHAIN: "1" };
 }
 
 function packagedDesktopEnv(tempHome) {
@@ -118,78 +103,10 @@ function bundledAgentCliPatterns(binDir) {
   ];
 }
 
-function runDiagnostic(command, args) {
-  const result = spawnSync(command, args, {
-    cwd: PROJECT_ROOT,
-    encoding: "utf8",
-    timeout: 20_000,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const output = `${result.stdout || ""}${result.stderr || ""}`.trim();
-  if (result.error) {
-    return [result.error.code || result.error.message, output].filter(Boolean).join("\n");
-  }
-  if (result.status !== 0) {
-    return output || `${command} exited with status ${result.status}`;
-  }
-  return output;
-}
-
-function runtimeDiagnostics(runtimeBin) {
-  if (process.platform !== "darwin") return "";
-  return [
-    `file: ${runDiagnostic("file", [runtimeBin])}`,
-    `codesign: ${runDiagnostic("codesign", ["-dv", "--verbose=4", runtimeBin])}`,
-    `spctl: ${runDiagnostic("spctl", [
-      "--assess",
-      "--type",
-      "execute",
-      "--verbose=4",
-      runtimeBin,
-    ])}`,
-    `xattr: ${runDiagnostic("xattr", ["-l", runtimeBin]) || "none"}`,
-  ].join("\n");
-}
-
-function appDiagnostics(appPath, appBinary) {
-  if (process.platform !== "darwin") return "";
-  return [
-    `file: ${runDiagnostic("file", [appBinary])}`,
-    `codesign: ${runDiagnostic("codesign", ["-dv", "--verbose=4", appBinary])}`,
-    `spctl: ${runDiagnostic("spctl", ["--assess", "--type", "execute", "--verbose=4", appPath])}`,
-    `xattr: ${runDiagnostic("xattr", ["-lr", appBinary]) || "none"}`,
-  ].join("\n");
-}
-
-function macExecutionPolicyHint(diagnostics, kind = "runtime") {
-  if (process.platform !== "darwin") return "";
-  if (!/spctl:[\s\S]*rejected/.test(diagnostics)) return "";
-  if (!/com\.apple\.(provenance|quarantine)/.test(diagnostics)) return "";
-
-  if (kind === "app") {
-    return [
-      "",
-      "macOS rejected this app before packaged Electron reached main-process startup.",
-      "This is a host execution-policy failure, not evidence that bundled backend startup failed.",
-      "If the app is already installed in /Applications, rerun this smoke with --launch-in-place to avoid copying the Mach-O payload.",
-      "Verify packaged desktop readiness on a notarized artifact or a macOS host that allows generated/copied Mach-O app bundles to launch.",
-    ].join("\n");
-  }
-
-  return [
-    "",
-    "macOS rejected this executable before user code reached readiness.",
-    "If the process times out with no stdout/stderr, verify on a notarized artifact or a macOS host that allows generated Mach-O binaries to launch.",
-  ].join("\n");
-}
-
-function formatRuntimeFailure(runtimeBin, args, reason, stdout, stderr, diagnostics) {
-  const hint = macExecutionPolicyHint(diagnostics);
+function formatRuntimeFailure(runtimeBin, args, reason, stdout, stderr) {
   return `${path.basename(runtimeBin)} ${args.join(" ")} ${reason} stdout=${stdout
     .trim()
-    .slice(-4000)} stderr=${stderr.trim().slice(-4000)}${
-    diagnostics ? `\n${diagnostics}` : ""
-  }${hint}`;
+    .slice(-4000)} stderr=${stderr.trim().slice(-4000)}`;
 }
 
 async function runRuntimeCommand(runtimeBin, args, binDir, options = {}) {
@@ -214,17 +131,9 @@ async function runRuntimeCommand(runtimeBin, args, binDir, options = {}) {
         reject(error);
       };
       const timeout = setTimeout(() => {
-        const diagnostics = runtimeDiagnostics(runtimeBin);
         fail(
           new Error(
-            formatRuntimeFailure(
-              runtimeBin,
-              args,
-              `timed out after ${timeoutMs}ms`,
-              stdout,
-              stderr,
-              diagnostics
-            )
+            formatRuntimeFailure(runtimeBin, args, `timed out after ${timeoutMs}ms`, stdout, stderr)
           )
         );
       }, timeoutMs);
@@ -236,7 +145,6 @@ async function runRuntimeCommand(runtimeBin, args, binDir, options = {}) {
         stderr += data.toString();
       });
       child.on("error", (error) => {
-        const diagnostics = runtimeDiagnostics(runtimeBin);
         fail(
           new Error(
             formatRuntimeFailure(
@@ -244,8 +152,7 @@ async function runRuntimeCommand(runtimeBin, args, binDir, options = {}) {
               args,
               `failed to spawn: error=${error.code || error.message}`,
               stdout,
-              stderr,
-              diagnostics
+              stderr
             )
           )
         );
@@ -258,8 +165,6 @@ async function runRuntimeCommand(runtimeBin, args, binDir, options = {}) {
           resolve(stdout.trim());
           return;
         }
-
-        const diagnostics = runtimeDiagnostics(runtimeBin);
         fail(
           new Error(
             formatRuntimeFailure(
@@ -267,8 +172,7 @@ async function runRuntimeCommand(runtimeBin, args, binDir, options = {}) {
               args,
               `failed: status=${code} signal=${signal ?? "none"}`,
               stdout,
-              stderr,
-              diagnostics
+              stderr
             )
           )
         );
@@ -309,7 +213,6 @@ async function waitForRuntimePatterns(runtimeBin, args, binDir, patterns, option
         const missing = patterns
           .filter((_, index) => !matched.has(index))
           .map((pattern) => pattern.toString());
-        const diagnostics = runtimeDiagnostics(runtimeBin);
         reject(
           new Error(
             formatRuntimeFailure(
@@ -317,8 +220,7 @@ async function waitForRuntimePatterns(runtimeBin, args, binDir, patterns, option
               args,
               `did not reach readiness. missing=${missing.join(", ") || "none"}`,
               stdout,
-              stderr,
-              diagnostics
+              stderr
             )
           )
         );
@@ -359,7 +261,6 @@ async function waitForRuntimePatterns(runtimeBin, args, binDir, patterns, option
       child.on("error", fail);
       child.on("exit", (code, signal) => {
         if (settled || matched.size === patterns.length) return;
-        const diagnostics = runtimeDiagnostics(runtimeBin);
         fail(
           new Error(
             formatRuntimeFailure(
@@ -367,8 +268,7 @@ async function waitForRuntimePatterns(runtimeBin, args, binDir, patterns, option
               args,
               `exited before readiness: code=${code} signal=${signal}`,
               stdout,
-              stderr,
-              diagnostics
+              stderr
             )
           )
         );
@@ -416,57 +316,104 @@ function stopChild(child, stopTimeoutMs = DEFAULT_STOP_TIMEOUT_MS) {
   });
 }
 
-function getJson(port, pathname) {
+/**
+ * Ask a running backend one read over its socket, the way the app does. From
+ * this computer the backend admits the socket as its own window.
+ */
+function readFromBackend(port, resource, params = {}, timeoutMs = 30_000) {
   return new Promise((resolve, reject) => {
-    const request = http.get(
-      {
-        hostname: "127.0.0.1",
-        port,
-        path: pathname,
-        timeout: 5_000,
-      },
-      (response) => {
-        let body = "";
-        response.setEncoding("utf8");
-        response.on("data", (chunk) => {
-          body += chunk;
-        });
-        response.on("end", () => {
-          resolve({ statusCode: response.statusCode, body });
-        });
+    const id = `${resource}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    let settled = false;
+    let sent = false;
+
+    const cleanup = () => {
+      clearTimeout(timeout);
+      ws.removeAllListeners();
+      try {
+        ws.close();
+      } catch {
+        // Best-effort cleanup.
       }
-    );
-    request.on("error", reject);
-    request.on("timeout", () => request.destroy(new Error(`Timed out requesting ${pathname}`)));
+    };
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn(value);
+    };
+    const timeout = setTimeout(() => {
+      finish(reject, new Error(`Timed out waiting for q:response ${resource}`));
+    }, timeoutMs);
+    const send = () => {
+      if (sent) return;
+      sent = true;
+      ws.send(JSON.stringify({ type: "q:request", id, resource, params }));
+    };
+
+    ws.on("message", (data) => {
+      let message;
+      try {
+        message = JSON.parse(data.toString());
+      } catch {
+        return;
+      }
+      if (message.type === "connected") {
+        send();
+        return;
+      }
+      if (message.type === "ping") {
+        ws.send(JSON.stringify({ type: "pong" }));
+        return;
+      }
+      if (message.id !== id) return;
+      if (message.type === "q:response") {
+        finish(resolve, message.data);
+      } else if (message.type === "q:error") {
+        finish(reject, new Error(`q:request ${resource} rejected: ${message.message}`));
+      }
+    });
+    ws.on("open", () => {
+      // Localhost backends immediately send a connected frame, which triggers
+      // the request. Keep this handler only so websocket errors before open are
+      // clearly separated from a missing connected frame timeout.
+    });
+    ws.on("error", (error) => finish(reject, error));
+    ws.on("close", (code, reason) => {
+      if (!settled) {
+        finish(
+          reject,
+          new Error(`WebSocket closed before q:response ${resource}: ${code} ${reason}`)
+        );
+      }
+    });
   });
 }
 
-async function assertBackendDbRoute(port, label = "Backend DB route") {
-  const response = await getJson(port, "/api/workspaces");
-  if (response.statusCode !== 200) {
-    throw new Error(
-      `${label} failed: GET /api/workspaces returned ${response.statusCode}: ${response.body.slice(
-        0,
-        500
-      )}`
-    );
+/** The backend answers a read that goes through its database (the native SQLite module loaded). */
+async function assertBackendReadsDatabase(port, label = "Backend database read") {
+  let workspaces;
+  try {
+    workspaces = await readFromBackend(port, "workspaces", {}, 10_000);
+  } catch (error) {
+    throw new Error(`${label} failed: ${error instanceof Error ? error.message : String(error)}`);
   }
-
-  const parsed = JSON.parse(response.body);
-  if (!Array.isArray(parsed)) {
-    throw new Error(`${label} returned non-array payload: ${response.body.slice(0, 500)}`);
+  if (!Array.isArray(workspaces)) {
+    throw new Error(
+      `${label} returned a non-array payload: ${JSON.stringify(workspaces).slice(0, 500)}`
+    );
   }
 }
 
-async function assertBackendDbRouteFromOutput(output, options = {}) {
+async function assertBackendReadsDatabaseFromOutput(output, options = {}) {
   const pattern = options.pattern ?? /^\[BACKEND_PORT\](\d+)/m;
   const match = output.match(pattern);
   if (!match) {
     throw new Error(
-      options.missingMessage ?? "Backend DB route check could not find [BACKEND_PORT]"
+      options.missingMessage ?? "Backend database check could not find [BACKEND_PORT]"
     );
   }
-  await assertBackendDbRoute(Number(match[1]), options.label);
+  await assertBackendReadsDatabase(Number(match[1]), options.label);
 }
 
 function assertRuntimeSelfTest(selfTest, options) {
@@ -497,18 +444,6 @@ function assertRuntimeSelfTest(selfTest, options) {
       `${label} self-test resolved unexpected resourcesPath: ${selfTest.resourcesPath}; expected ${options.resourcesPath}`
     );
   }
-
-  const nodePathEntries = String(selfTest.nodePath || "")
-    .split(path.delimiter)
-    .filter(Boolean)
-    .map((entry) => path.resolve(entry));
-  for (const expectedNodePath of options.expectedNodePaths) {
-    if (!nodePathEntries.includes(path.resolve(expectedNodePath))) {
-      throw new Error(
-        `${label} self-test NODE_PATH is missing ${expectedNodePath}: ${selfTest.nodePath}`
-      );
-    }
-  }
 }
 
 function assertHostRunnableArch(filePath, label) {
@@ -517,7 +452,7 @@ function assertHostRunnableArch(filePath, label) {
     process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "x86_64" : null;
   if (!expectedArch) return;
 
-  const output = execFileSync("file", [filePath], {
+  const output = execFileSync("file", ["-b", filePath], {
     encoding: "utf8",
     timeout: 20_000,
     stdio: ["ignore", "pipe", "pipe"],
@@ -538,36 +473,19 @@ function verifyGatekeeperAssessment(appPath) {
 }
 
 module.exports = {
-  DEFAULT_RUNTIME_TIMEOUT_MS,
-  DEFAULT_STOP_TIMEOUT_MS,
-  OBSOLETE_RUNTIME_PATTERNS,
-  PACKAGED_SYSTEM_PATHS,
   PROJECT_ROOT,
-  RUNTIME_BINARIES,
-  RUNTIME_ENV_DENYLIST,
-  RUNTIME_MANIFESTS,
-  appDiagnostics,
   assert,
-  assertBackendDbRoute,
-  assertBackendDbRouteFromOutput,
-  assertDirectory,
+  assertBackendReadsDatabase,
+  assertBackendReadsDatabaseFromOutput,
   assertExecutable,
   assertHostRunnableArch,
-  assertRegularFile,
   assertRuntimeSelfTest,
   bundledAgentCliPatterns,
-  deterministicRuntimePath,
-  escapeRegExp,
-  getJson,
-  macExecutionPolicyHint,
   packagedDesktopEnv,
   pathPattern,
+  readFromBackend,
   resolveDefaultAppPath,
-  runDiagnostic,
   runRuntimeCommand,
-  runtimeDiagnostics,
-  runtimeEnv,
-  scrubRuntimeEnv,
   stopChild,
   verifyGatekeeperAssessment,
   waitForRuntimePatterns,

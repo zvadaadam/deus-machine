@@ -32,7 +32,7 @@ const HELP_COMMANDS = [
 ];
 
 /** Each call is its own process, the way an agent uses the CLI. */
-async function cli(...args: string[]): Promise<{ code: number; json: Record<string, any> }> {
+async function cli(...args: string[]): Promise<{ code: number; json: Record<string, unknown> }> {
   try {
     const { stdout } = await exec("bun", [CLI, ...args], { timeout: 60_000 });
     return { code: 0, json: JSON.parse(stdout.trim().split("\n").pop()!) };

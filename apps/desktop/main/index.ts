@@ -12,34 +12,59 @@
  * process is purely a desktop shell that spawns it and bridges native OS features.
  */
 
-import { app, BrowserWindow, ipcMain, shell } from "electron";
+import { app, BrowserWindow, ipcMain, session, shell, type IpcMainInvokeEvent } from "electron";
+import { mkdirSync } from "node:fs";
 import { join } from "path";
 import { homedir } from "os";
 import { is } from "@electron-toolkit/utils";
-import { spawnBackend, stopBackend, CDP_PORT } from "./backend-process";
+import { spawnBackend, stopBackend } from "./backend-process";
+import {
+  databaseRecoveryMessage,
+  datedBackupPath,
+  OutdatedDatabaseError,
+  startFresh,
+} from "./database-recovery";
+import {
+  APP_URL,
+  originOf,
+  registerAppScheme,
+  rendererOrigin,
+  serveRenderer,
+} from "./app-protocol";
+import {
+  ArtifactPages,
+  guardArtifactFrames,
+  guardArtifactRequests,
+  registerArtifactIpcHandlers,
+  registerArtifactProtocol,
+} from "./artifact-protocol";
 import { registerNativeHandlers } from "./native-handlers";
-import { registerBrowserEmulationHandlers } from "./browser-emulation";
+import { limitPermissions } from "./permissions";
+import { registerWorkspaceLinks } from "./workspace-links";
+import { WEBVIEW_PARTITION } from "../../../shared/browser";
+import {
+  attachAutoHandoffGuard,
+  registerBrowserEmulationHandlers,
+  shouldAllowGuestWindowOpen,
+} from "./browser-emulation";
 import { registerBrowserCookieHandlers } from "./browser-cookies";
-// PTY, file watching, and browser server are now handled by the backend
-// via WebSocket commands — no Electron IPC needed for these.
 import { registerUpdateHandlers, setupAutoUpdater } from "./auto-updater";
 import { syncShellEnvironment } from "./shell-env";
 import { setupAppMenu } from "./app-menu";
-import { setupTray, destroyTray } from "./tray";
+import { setupTray, destroyTray, setTrayStatus } from "./tray";
 import { ensureInstalledInApplications } from "./install-preflight";
 import { configurePackagedMainRuntimeEnv } from "./runtime-env";
 import { getStoredDeusCloudSessionToken, registerDeusCloudAuthHandlers } from "./deus-cloud-auth";
-import { registerDeusCloudDirectTokenHandler } from "./deus-cloud-direct-token";
 import { resolveDeusCloudUrl } from "./deus-cloud-auth-contract";
-import { provisionAtStartup } from "./deus-cloud-provision";
-import { registerGithubAppHandlers } from "./github-app";
+import { provisionAtStartup, stopCloudProvisioning } from "./deus-cloud-provision";
+import { startWakeRecovery, stopWakeRecovery } from "./wake-recovery";
 import {
   formatStartupFailureDetail,
   getMainLogPath,
   initMainProcessLogging,
   logMainProcess,
 } from "./startup-diagnostics";
-import { resolveDefaultDataDir } from "../../../shared/runtime";
+import { DatabaseInUseError, resolveDefaultDataDir } from "../../../shared/runtime";
 
 // ---------------------------------------------------------------------------
 // Single Instance Lock
@@ -48,14 +73,17 @@ import { resolveDefaultDataDir } from "../../../shared/runtime";
 // DEUS_USER_DATA_DIR isolates a whole app instance (dev parallel instances,
 // e2e runs) WITHOUT overriding HOME — a HOME override breaks macOS Keychain
 // resolution and with it safeStorage, which the credential vault requires.
+const userDataOverride = process.env.DEUS_USER_DATA_DIR;
+const devRoot = app.isPackaged || userDataOverride ? undefined : app.getAppPath();
 const canonicalUserDataPath =
-  process.env.DEUS_USER_DATA_DIR ||
+  userDataOverride ||
   resolveDefaultDataDir({
     platform: process.platform,
     homeDir: process.env.HOME || homedir(),
-    appData: process.env.APPDATA,
     xdgDataHome: process.env.XDG_DATA_HOME,
+    devRoot,
   });
+if (devRoot) mkdirSync(canonicalUserDataPath, { recursive: true });
 app.setPath("userData", canonicalUserDataPath);
 
 if (!app.requestSingleInstanceLock()) {
@@ -63,14 +91,48 @@ if (!app.requestSingleInstanceLock()) {
   process.exit(0);
 }
 
-// Enable Chrome DevTools Protocol so agent-browser can connect to IDE browser views
-// via CDP instead of spawning a separate Chrome process. Listens on 127.0.0.1 only.
-// Agent tools use `agent-browser --cdp <port>` to interact with the same browser
-// the user sees — shared cookies, real-time visibility of agent actions.
-app.commandLine.appendSwitch("remote-debugging-port", CDP_PORT);
-app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
+// The window loads from app://deus (app-protocol.ts); the scheme must be
+// registered before `ready`. No remote-debugging port is opened: it would let
+// any process on this computer drive the window, and agents' browser tools run
+// their own browser.
+registerAppScheme();
+
+// Every renderer runs in Chromium's sandbox: the window, and each Browser tab
+// guest. Their preloads are single CommonJS files that require only `electron`.
+app.enableSandbox();
 
 let mainWindow: BrowserWindow | null = null;
+const artifactPages = new ArtifactPages();
+
+// The window's origin: Vite's in dev, app://deus otherwise (the one the
+// backend was told to trust, backend-process.ts).
+const devRendererUrl = is.dev ? process.env.ELECTRON_RENDERER_URL : undefined;
+const windowOrigin = rendererOrigin({
+  isDev: is.dev,
+  rendererUrl: devRendererUrl,
+});
+
+/** The window's own page: not a Browser-tab guest, nor a frame inside the window. */
+function fromWindow(event: IpcMainInvokeEvent): boolean {
+  const frame = event.senderFrame;
+  return (
+    event.sender === mainWindow?.webContents &&
+    frame?.parent === null &&
+    originOf(frame.url) === windowOrigin
+  );
+}
+
+// Every handler answers only the window's page, whichever file registers it.
+const handle = ipcMain.handle.bind(ipcMain);
+ipcMain.handle = (channel, listener) =>
+  handle(channel, (event, ...args) => {
+    if (!fromWindow(event)) throw new Error(`"${channel}" answers only the app's window`);
+    return listener(event, ...args);
+  });
+
+registerWorkspaceLinks(() => mainWindow);
+
+let quitState: "running" | "stopping" | "stopped" = "running";
 
 // ---------------------------------------------------------------------------
 // Window Creation
@@ -93,11 +155,10 @@ async function createWindow(): Promise<void> {
       ? { icon: join(__dirname, "../../resources/icons/icon.png") }
       : {}),
     webPreferences: {
-      preload: join(__dirname, "../preload/index.mjs"),
+      preload: join(__dirname, "../preload/index.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false, // ESM preload requires sandbox: false (package.json "type": "module")
-      webviewTag: true, // Phase 1 of WebContentsView→<webview> migration — enables <webview> for guest pages
+      webviewTag: true, // the Browser tab renders guest pages in <webview>
     },
   });
 
@@ -115,7 +176,10 @@ async function createWindow(): Promise<void> {
   //   3. Strip disallowed guest-supplied webview attributes from params.
   const ALLOWED_WEBVIEW_PARAM_KEYS = new Set(["src", "partition", "useragent"]);
   mainWindow.webContents.on("will-attach-webview", (_event, webPreferences, params) => {
-    webPreferences.preload = join(__dirname, "../preload/browser-preload.mjs");
+    webPreferences.preload = join(__dirname, "../preload/browser-preload.cjs");
+    // One session for every guest, the one whose permissions are limited
+    // (permissions.ts), whatever partition the page asked for.
+    webPreferences.partition = WEBVIEW_PARTITION;
     webPreferences.contextIsolation = true;
     webPreferences.nodeIntegration = false;
 
@@ -155,14 +219,9 @@ async function createWindow(): Promise<void> {
   // inherits cookies from every legitimate site. Any non-http(s) scheme is
   // silently dropped; the renderer never sees it, no new tab is spawned.
   mainWindow.webContents.on("did-attach-webview", (_event, guestContents) => {
+    attachAutoHandoffGuard(guestContents);
     guestContents.setWindowOpenHandler(({ url, disposition }) => {
-      try {
-        const parsed = new URL(url);
-        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-          return { action: "deny" };
-        }
-      } catch {
-        // Unparseable URL — deny silently.
+      if (!shouldAllowGuestWindowOpen(guestContents.id, url)) {
         return { action: "deny" };
       }
       mainWindow?.webContents.send("browser:new-tab-requested", {
@@ -194,10 +253,14 @@ async function createWindow(): Promise<void> {
 
   // Forward renderer console to main process stdout (dev only — avoid leaking PII in prod logs)
   if (!app.isPackaged) {
-    mainWindow.webContents.on("console-message", (_event, level, message, line, sourceId) => {
+    mainWindow.webContents.on("console-message", ({ level, message, lineNumber, sourceId }) => {
       const prefix =
-        level === 2 ? "[renderer:warn]" : level === 3 ? "[renderer:error]" : "[renderer]";
-      const source = sourceId ? ` (${sourceId.split("/").pop()}:${line})` : "";
+        level === "warning"
+          ? "[renderer:warn]"
+          : level === "error"
+            ? "[renderer:error]"
+            : "[renderer]";
+      const source = sourceId ? ` (${sourceId.split("/").pop()}:${lineNumber})` : "";
       console.log(`${prefix} ${message}${source}`);
     });
   }
@@ -217,10 +280,7 @@ async function createWindow(): Promise<void> {
 
   // Block top-level navigation to external URLs (security: prevent redirect hijacks)
   mainWindow.webContents.on("will-navigate", (event, url) => {
-    const appUrl = is.dev
-      ? process.env.ELECTRON_RENDERER_URL
-      : `file://${join(__dirname, "../renderer")}`;
-    if (appUrl && url.startsWith(appUrl)) return; // allow app navigation
+    if (originOf(url) === windowOrigin) return; // allow app navigation
     event.preventDefault();
     try {
       const parsed = new URL(url);
@@ -232,6 +292,15 @@ async function createWindow(): Promise<void> {
     }
   });
 
+  // Block navigations inside process-isolated `deus-artifact://` frames.
+  guardArtifactFrames(mainWindow.webContents);
+
+  // A closed window is gone for good: nothing may act on it afterwards.
+  mainWindow.on("closed", () => {
+    artifactPages.clear();
+    mainWindow = null;
+  });
+
   // Track fullscreen state for CSS selectors (.fullscreen)
   mainWindow.on("enter-full-screen", () => {
     mainWindow?.webContents.send("fullscreen-change", { isFullscreen: true });
@@ -240,11 +309,12 @@ async function createWindow(): Promise<void> {
     mainWindow?.webContents.send("fullscreen-change", { isFullscreen: false });
   });
 
-  // Dev: load Vite dev server. Prod: load built files.
-  if (is.dev && process.env.ELECTRON_RENDERER_URL) {
-    mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
+  // Dev: load Vite dev server. Prod: the built files, at app://deus.
+  if (devRendererUrl) {
+    mainWindow.loadURL(devRendererUrl);
   } else {
-    mainWindow.loadFile(join(__dirname, "../renderer/index.html"));
+    serveRenderer(join(__dirname, "../renderer"));
+    mainWindow.loadURL(APP_URL);
   }
 }
 
@@ -269,7 +339,8 @@ app.whenReady().then(async () => {
   // Set up the native app menu (File, Edit, View, Window, Help)
   setupAppMenu();
   // Dev-only: mirror terminal PATH when Electron is launched outside a shell.
-  // Packaged runtime uses bundled binaries and a deterministic system PATH.
+  // Packaged, main keeps the bundled bin folder and the system folders; the
+  // backend's engine adds the login shell's PATH after them for agents and terminals.
   if (process.platform === "darwin" && !app.isPackaged) {
     try {
       await syncShellEnvironment();
@@ -287,14 +358,13 @@ app.whenReady().then(async () => {
     // there put a copy in a place the desktop cannot retract: sign-out clears
     // the vault and pushes an explicit null, but the backend's documented
     // null-falls-back-to-env rule then resurrected the revoked key until a
-    // restart — and every backend descendant (setup scripts, agent CLIs,
-    // AAP processes) inherited it. provisionAtStartup pushes credentials over
+    // restart — and every backend descendant (setup scripts, agent CLIs)
+    // inherited it. provisionAtStartup pushes credentials over
     // the runtime route immediately below, which is retractable by design.
-    const { port: backendPort, authToken } = await spawnBackend({
+    const { port: backendPort } = await spawnBackend({
+      // The tray follows whichever backend is current (each restart has a new port).
+      onReady: () => setTrayStatus("running"),
       onStdoutLine: (source, line) => {
-        if (source === "backend" && line.startsWith("DEUS_WORKSPACE_PROGRESS:")) {
-          return;
-        }
         logMainProcess(`[${source}] ${line}`);
       },
       onStderrLine: (source, line) => {
@@ -302,67 +372,74 @@ app.whenReady().then(async () => {
       },
       onExit: (source, code, signal) => {
         logMainProcess(`[${source}] Exited with code=${code} signal=${signal}`);
+        setTrayStatus("offline");
       },
     });
     logMainProcess("[main] Backend started on port: " + backendPort);
 
     // Expose backend connection info so IPC handlers can return it to renderer
     process.env.DEUS_BACKEND_PORT = String(backendPort);
-    process.env.DEUS_AUTH_TOKEN = authToken;
 
     provisionAtStartup(getStoredDeusCloudSessionToken, resolveDeusCloudUrl());
+    startWakeRecovery();
 
     // System tray icon with backend health status
-    setupTray(backendPort);
+    setupTray();
   } catch (err) {
     logMainProcess(
       "[main] Backend spawn FAILED: " + (err instanceof Error ? err.message : String(err))
     );
+    // A Quit while the backend was starting stopped it; that is not a failure.
+    if (quitState !== "running") return;
     const { dialog } = await import("electron");
+    const database = err instanceof OutdatedDatabaseError ? err.databasePath : undefined;
+    const backup = database && datedBackupPath(database);
     const { response } = await dialog.showMessageBox({
       type: "error",
-      buttons: ["Show Logs", "OK"],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
-      message: "Failed to Start",
-      detail: formatStartupFailureDetail(err),
+      ...(backup
+        ? databaseRecoveryMessage(backup, devRendererUrl)
+        : {
+            message:
+              err instanceof DatabaseInUseError
+                ? "Quit the other Deus app or stop “deus start”, then open Deus again."
+                : "Failed to Start",
+            detail: formatStartupFailureDetail(err),
+            buttons: ["Show Logs", "OK"],
+          }),
     });
     if (response === 0) {
       shell.showItemInFolder(getMainLogPath());
+    } else if (response === 2 && database && backup) {
+      try {
+        startFresh(database, backup, devRendererUrl);
+      } catch (error) {
+        dialog.showErrorBox(
+          "Couldn't start fresh",
+          error instanceof Error ? error.message : String(error)
+        );
+      }
     }
     app.quit();
     return;
   }
 
-  // The backend runs the agent engine; Electron only supervises the packaged runtime entrypoint.
-
   // Register IPC handlers before window creation so they're ready immediately
   registerNativeHandlers();
   registerDeusCloudAuthHandlers();
-  registerDeusCloudDirectTokenHandler();
-  registerGithubAppHandlers();
   registerBrowserEmulationHandlers();
   registerBrowserCookieHandlers();
   registerUpdateHandlers(quitAfterStopping);
+  registerArtifactProtocol(artifactPages);
+  guardArtifactRequests(windowOrigin);
+  registerArtifactIpcHandlers(artifactPages);
 
-  // Cross-window event relay — forwards a sender's event to all other windows.
-  // Used for chat-insert (e.g. terminal/simulator feeding the main composer).
-  const RELAY_EVENTS = new Set(["chat-insert"]);
-
-  for (const channel of RELAY_EVENTS) {
-    ipcMain.on(channel, (event, ...args) => {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (win.webContents.id !== event.sender.id && !win.isDestroyed()) {
-          win.webContents.send(channel, ...args);
-        }
-      }
-    });
-  }
+  limitPermissions(session.defaultSession, windowOrigin);
+  limitPermissions(session.fromPartition(WEBVIEW_PARTITION));
 
   logMainProcess("[main] Creating window...");
-  // PTY, FS watching, browser server — all handled by backend now
-
   await createWindow();
   logMainProcess("[main] Window created");
 
@@ -388,23 +465,16 @@ app.whenReady().then(async () => {
   }
 });
 
-// Second instance: focus existing window.
-app.on("second-instance", (_event, _commandLine) => {
-  if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
-  }
-});
-
 // Quit when all windows are closed (all platforms including macOS)
 app.on("window-all-closed", () => {
   app.quit();
 });
 
-let quitState: "running" | "stopping" | "stopped" = "running";
 function quitAfterStopping(quit: () => void): void {
   if (quitState !== "running") return;
   quitState = "stopping";
+  stopWakeRecovery();
+  stopCloudProvisioning();
   destroyTray();
   // Keep the parent and its log pipes alive until the backend has closed
   // its agent process, terminals, and database. The first Quit or successful update
@@ -420,8 +490,3 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   quitAfterStopping(() => app.quit());
 });
-
-// Export for IPC handlers that need window reference
-export function getMainWindow(): BrowserWindow | null {
-  return mainWindow;
-}

@@ -19,16 +19,19 @@ import * as network from "../../src/lib/network";
 
 // ---- Hoisted setup: create DB before vi.mock factories run ----
 
-const { testDb, TEST_DB_PATH, TEST_DIR } = vi.hoisted(() => {
-  const Database = require("better-sqlite3");
-  const os = require("os");
-  const path = require("path");
-  const fs = require("fs");
+const { testDb, TEST_DB_PATH, TEST_DIR } = await vi.hoisted(async () => {
+  const { default: Database } = await import("better-sqlite3");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const fs = await import("node:fs");
 
   // Use a real temp directory so PREFS_PATH (derived from DB_PATH) resolves correctly.
   const testDir = path.join(os.tmpdir(), `deus-test-ws-auth-${process.pid}-${Date.now()}`);
   fs.mkdirSync(testDir, { recursive: true });
   const dbPath = path.join(testDir, "deus.db");
+
+  // As the desktop app starts it: its window is the one page it trusts.
+  process.env.DEUS_WEB_ORIGINS = "app://deus";
 
   const db = new Database(dbPath);
   db.pragma("journal_mode = WAL");
@@ -53,10 +56,10 @@ import { createApp } from "../../src/app";
 import {
   _clearAll as clearAuthState,
   createDeviceToken,
+  revokeDevice,
 } from "../../src/services/remote-auth.service";
-import { invalidateRemoteGateCache } from "../../src/middleware/remote-gate";
 import { closeAll as closeAllWs, getConnection } from "../../src/services/ws.service";
-import { saveSetting, PREFS_PATH } from "../../src/services/settings.service";
+import { saveSetting } from "../../src/services/settings.service";
 
 let server: ReturnType<typeof serve>;
 let port: number;
@@ -65,7 +68,6 @@ let app: ReturnType<typeof createApp>["app"];
 /** Enable remote access in preferences. */
 function enableRemoteAccess() {
   saveSetting("remote_access_enabled", true);
-  invalidateRemoteGateCache();
 }
 
 /** Create a device token directly (bypasses pairing for WS-focused tests). */
@@ -75,10 +77,10 @@ function createTestToken(): string {
 }
 
 /** Connect a WebSocket. Returns the WebSocket and a promise for the first message. */
-function connectWs(): { ws: WebSocket; firstMessage: Promise<any> } {
+function connectWs(): { ws: WebSocket; firstMessage: Promise<Record<string, unknown>> } {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
 
-  const firstMessage = new Promise<any>((resolve, reject) => {
+  const firstMessage = new Promise<Record<string, unknown>>((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error("WS first message timeout")), 5000);
     ws.onmessage = (evt) => {
       clearTimeout(timeout);
@@ -121,12 +123,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   clearAuthState();
-  invalidateRemoteGateCache();
   testDb.exec("DELETE FROM paired_devices");
-  // Settings live in preferences.json now (settings table was removed)
-  try {
-    fs.unlinkSync(PREFS_PATH);
-  } catch {}
   enableRemoteAccess();
 });
 
@@ -137,7 +134,9 @@ afterAll(() => {
   // Clean up temp directory
   try {
     fs.rmSync(TEST_DIR, { recursive: true });
-  } catch {}
+  } catch {
+    // Best-effort temp cleanup
+  }
 });
 
 // ============================================================================
@@ -157,13 +156,42 @@ describe("WebSocket: localhost auto-auth", () => {
   });
 });
 
+describe("WebSocket: who may open a localhost socket", () => {
+  /** Open /ws from loopback with these headers: "connected", or the HTTP status that refused it. */
+  async function open(headers: Record<string, string>): Promise<string | number> {
+    const socket = new RemoteWebSocket(`ws://127.0.0.1:${port}/ws`, { headers });
+    try {
+      return await new Promise<string | number>((resolve, reject) => {
+        socket.once("message", (data) => resolve(JSON.parse(String(data)).type));
+        socket.once("unexpected-response", (_req, res) => resolve(res.statusCode ?? 0));
+        socket.once("error", reject);
+      });
+    } finally {
+      socket.terminate();
+    }
+  }
+
+  it("admits the app's window and callers that are not a page", async () => {
+    expect(await open({ Origin: "app://deus" })).toBe("connected");
+    expect(await open({})).toBe("connected");
+  });
+
+  it("refuses any other page, and a name rebound to this computer, before upgrading", async () => {
+    expect(await open({ Origin: "https://evil.example" })).toBe(403);
+    expect(await open({ Origin: "null" })).toBe(403);
+    expect(await open({ Origin: "file://" })).toBe(403);
+    expect(await open({ Origin: `http://127.0.0.1:${port}` })).toBe(403);
+    expect(await open({ Host: `evil.example:${port}` })).toBe(403);
+  });
+});
+
 describe("WebSocket: token validation via real hash path", () => {
   it("createDeviceToken + validateDeviceToken agree on SHA-256 hashing", async () => {
     // This verifies end-to-end: create token -> hash stored in DB -> validate by re-hashing
     const token = createTestToken();
 
     // Use non-public path to exercise auth middleware's token validation
-    const res = await app.request("/api/settings", {
+    const res = await app.request("/api/relay/status", {
       headers: {
         "x-forwarded-for": "203.0.113.50",
         authorization: `Bearer ${token}`,
@@ -172,7 +200,7 @@ describe("WebSocket: token validation via real hash path", () => {
     expect(res.status).toBe(200);
 
     // Wrong token fails
-    const res2 = await app.request("/api/settings", {
+    const res2 = await app.request("/api/relay/status", {
       headers: {
         "x-forwarded-for": "203.0.113.50",
         authorization: "Bearer wrong-token",
@@ -255,17 +283,13 @@ describe("WebSocket: connection lifecycle", () => {
       });
 
       const closed = once(remote, "close");
-      const response = await fetch(
-        `http://127.0.0.1:${port}/api/remote-auth/devices/${device.id}`,
-        { method: "DELETE" }
-      );
-      expect(response.status).toBe(200);
+      expect(revokeDevice(device.id)).toBe(true);
       const [code, reason] = await closed;
       expect(code).toBe(4001);
       expect(String(reason)).toBe("Device access revoked");
       expect(getConnection(connected.connectionId)).toBeUndefined();
 
-      const revokedRequest = await app.request("/api/settings", {
+      const revokedRequest = await app.request("/api/relay/status", {
         headers: { "x-test-remote": "1", authorization: `Bearer ${token}` },
       });
       expect(revokedRequest.status).toBe(401);

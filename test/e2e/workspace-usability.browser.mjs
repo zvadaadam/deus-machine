@@ -9,6 +9,7 @@ import tailwindcss from "@tailwindcss/vite";
 import svgr from "vite-plugin-svgr";
 import { chromium } from "playwright";
 import { WebSocketServer } from "ws";
+import { freePort } from "./remote-access/stack.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const artifacts = path.join(root, ".context/workspace-usability-ui");
@@ -16,7 +17,7 @@ await mkdir(artifacts, { recursive: true });
 await writeFile(
   path.join(artifacts, "entry.tsx"),
   `
-import React, { useEffect, useRef, useState } from "react";
+import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -24,47 +25,68 @@ import { GithubCloudAccess } from "@/features/settings/ui/sections/GithubCloudAc
 import { CloudSection } from "@/features/settings/ui/sections/CloudSection";
 import { OnboardingOverlay } from "@/features/onboarding/ui/OnboardingOverlay";
 import { AssistantTurn } from "@/features/session/ui/AssistantTurn";
+import { MessageItem } from "@/features/session/ui/MessageItem";
+import { TurnFooterSlot } from "@/features/session/ui/TurnFooter";
 import { SessionComposer } from "@/features/session/ui/SessionComposer";
 import { SessionPanel } from "@/features/session/ui/SessionPanel";
-import { emptyComposer, sessionComposerActions, useSessionComposerStore } from "@/features/session/store/sessionComposerStore";
+import { composerStore, emptyComposer, sessionComposerActions } from "@/features/session/store/sessionComposerStore";
+import { useFirstMessageDelivery } from "@/features/session/hooks/useFirstMessageDelivery";
+import { pendingFirstMessages } from "@/features/workspace/store/workspaceStartStore";
 import { makeCloudFrameHandler } from "@/features/session/cloud/cloudFrameHandler";
-import { createStreamCursor } from "@/features/session/lib/agentEventFold";
 import { SessionProvider } from "@/features/session/context";
-import { FileBrowserPanel } from "@/features/file-browser/ui/FileBrowserPanel";
+import { FilesView } from "@/features/workspace/ui/FilesView";
+import type { Workspace } from "@/shared/types";
 import { useChatTabs } from "@/app/layouts/useChatTabs";
+import { chatTabLabel } from "@/features/session/ui/tabs/types";
 import { workspaceLayoutActions } from "@/features/workspace/store/workspaceLayoutStore";
 import { queryKeys } from "@/shared/api/queryKeys";
+import { useUIStore } from "@/shared/stores/uiStore";
+import { call, selectRuntime } from "@/platform/ws";
 import { Toaster } from "@/components/ui/sonner";
 import "@/global.css";
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 window.welcomeCommands = [];
-window.welcomeSendAttempts = 0;
-window.composerForSession = sessionId => useSessionComposerStore.getState().composers[sessionId];
+if (location.search === "?onboarding") {
+  selectRuntime().call = call;
+  window.requestedClone = () => useUIStore.getState().pendingClone;
+}
+window.composerForSession = sessionId => composerStore().getState().composers[sessionId];
 window.deliverWelcomeHistory = () => client.setQueryData(queryKeys.sessions.messages("history-session"), {
   messages: [{id: "saved-message", session_id: "history-session", turn_id: "saved-turn", role: "user", seq: 1, parts: [{type: "text", id: "saved-text", text: "Earlier recorded prompt", state: "done"}]}],
   compactions: [], has_older: false, has_newer: false,
   turns: [{turnId: "saved-turn", startedAt: 1, execution: {harness: "codex-app-server", model: "gpt-5.6-sol"}}],
 });
-if (location.search === "?welcome-existing") {
-  sessionComposerActions.seedIfAbsent("history-session", {
-    ...emptyComposer("codex-app-server:gpt-5.6-sol", "medium"), planModeEnabled: true,
+// The message typed on Home waits for its workspace, and is sent to the first
+// chat once the workspace is ready (MainLayout mounts the same hook).
+const welcomeWorkspace = {id: "welcome-workspace", state: "ready", current_session_id: "history-session", latest_message_sent_at: null, session_status: "idle"};
+const welcomeGroups = [{repo_id: "repo", repo_name: "repo", sort_order: 0, git_origin_url: null, workspaces: [welcomeWorkspace]}];
+if (location.search.startsWith("?welcome")) {
+  selectRuntime();
+  pendingFirstMessages.set("welcome-workspace", {
+    message: "Start from home",
+    model: "codex-app-server:gpt-6-astra",
+    // "?welcome-picked": Home's picker chose a thinking level too. "?welcome-existing":
+    // it was sent from the start page's composer, in plan mode.
+    thinkingLevel: location.search === "?welcome-picked" ? "low" : location.search === "?welcome-existing" ? "medium" : undefined,
+    planMode: location.search === "?welcome-existing" || undefined,
   });
 }
+if (location.search === "?welcome-existing") {
+  // What was typed on the start page after it moves to the chat when it opens.
+  sessionComposerActions.seedIfAbsent("welcome-workspace", {
+    ...emptyComposer("codex-app-server:gpt-6-astra", "medium"), planModeEnabled: true,
+  });
+  sessionComposerActions.setDraft("welcome-workspace", "Then add tests");
+}
+window.firstMessageWaiting = () => !!pendingFirstMessages.get("welcome-workspace");
 function WelcomeSendJourney() {
-  const panel = useRef(null);
-  // Like MainLayout's workspace-selection effect: this runs before history,
-  // and resolving the child queries must not require a second send attempt.
-  useEffect(() => {
-    window.welcomeSendAttempts++;
-    void panel.current.sendMessage("Start from home", "codex-app-server:gpt-6-astra")
-      .then(sent => { window.welcomeSendResult = sent; });
-  }, []);
-  return <SessionPanel ref={panel} sessionId="history-session" workspacePath="" embedded />;
+  useFirstMessageDelivery(welcomeGroups, true);
+  return <SessionPanel sessionId="history-session" workspacePath="" embedded />;
 }
 window.containsCredential = value => JSON.stringify([client.getQueryCache().getAll().map(q => q.state), client.getMutationCache().getAll().map(m => m.state)]).includes(value);
 window.deliverEmptyCloudSnapshot = () => makeCloudFrameHandler({
   queryClient: client, activeSessionId: "history-session", folds: new Map(),
-  cursor: createStreamCursor(), scheduleFlush: () => {}, requestRefetch: () => {},
+  scheduleFlush: () => {}, requestRefetch: () => {},
 }, "history-session")({
   type: "session.snapshot", messages: [], events: [],
   state: {sessionId: "provider-session", status: "ready", currentTurnId: null, turns: []},
@@ -75,7 +97,7 @@ client.setQueryData(queryKeys.sessions.byWorkspace("tab-workspace"), tabSessions
 function TabJourney() {
   const tabs = useChatTabs({workspaceId: "tab-workspace", activeSessionId: "a"});
   return <>
-    <output data-model={tabs.activeTab?.initialModel ?? ""} data-harness={tabs.activeTab?.agentHarness} data-session={tabs.activeTab?.sessionId}>{tabs.tabs.map(tab => tab.label).join(" | ")}</output>
+    <output data-model={tabs.activeTab?.initialModel ?? ""} data-harness={tabs.activeTab?.agentHarness} data-session={tabs.activeTab?.sessionId}>{tabs.tabs.map(chatTabLabel).join(" | ")}</output>
     <button onClick={() => client.setQueryData(queryKeys.sessions.byWorkspace("tab-workspace"), tabSessions.map(s => s.id === "a" ? {...s, message_count: 2} : s))}>Discover earlier chat</button>
     <button onClick={() => tabs.markChatTabStarted("tab-c")}>Start third chat</button>
     <button onClick={() => tabs.handleTabClose("tab-b")}>Close original chat</button>
@@ -85,7 +107,7 @@ function TabJourney() {
     {["gpt-5.6-sol", "gpt-6-astra"].map(model => <button key={model} onClick={() => {
       const sessionId = tabs.activeTab.sessionId;
       sessionComposerActions.seedIfAbsent(sessionId, emptyComposer(tabs.activeTab.initialModel, "high"));
-      sessionComposerActions.setModel(sessionId, "codex-app-server:" + model, "high");
+      sessionComposerActions.setModel(sessionId, "codex-app-server:" + model, ["low", "medium", "high"], "high");
       client.setQueryData(queryKeys.sessions.messages(sessionId), {messages: [], turns: [], compactions: [], has_older: false, has_newer: false});
     }}>Choose {model} in composer</button>)}
     <button onClick={() => tabs.updateChatTabAgentHarness(tabs.activeTab.id, "claude-code")}>Choose Claude</button>
@@ -98,11 +120,14 @@ function App() {
   const [view, setView] = useState(location.search.startsWith("?welcome") ? "Welcome" : location.search.startsWith("?direct") ? "Direct" : location.search === "?history" ? "History" : location.search ? "Onboarding" : "GitHub");
   const [phase, setPhase] = useState(0);
   const [laterTool, setLaterTool] = useState(false);
-  const [fileMode, setFileMode] = useState("all");
-  const messages = [{ id: "m", session_id: "s", turn_id: "turn", role: "assistant", seq: 1, parts: [
+  const messages: any[] = [{ id: "m", session_id: "s", turn_id: "turn", role: "assistant", seq: 1, parts: [
     { type: "reasoning", id: "r", text: "Check the project before changing it.", state: "done" },
     { type: "tool", id: "t", toolCallId: "t", toolName: "Bash", kind: "execute", state: { status: "completed", input: {command: "bun test"}, output: "All checks passed", title: "Run tests" } },
     { type: "text", id: "a", text: "The useful answer stays visible.", state: phase ? "done" : "streaming" },
+    { type: "tool", id: "image", toolCallId: "image", toolName: "Read", kind: "read", state: {
+      status: "completed", input: {file_path: "pixel.png"}, output: "",
+      content: [{type: "image", mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC"}],
+    } },
     ...(laterTool ? [{ type: "tool", id: "t2", toolCallId: "t2", toolName: "Bash", kind: "execute", state: {status: phase ? "completed" : "in_progress", input: {command: "bun run build"}, title: "Build project", output: ""} }] : []),
   ] }];
   return <QueryClientProvider client={client}><TooltipProvider>
@@ -115,13 +140,22 @@ function App() {
         {view === "Direct" && <SessionPanel sessionId="history-session" workspacePath="" workspaceKind="cloud" embedded={location.search !== "?direct-modal"} />}
         {view === "GitHub" && <GithubCloudAccess />}
         {view === "Cloud" && <CloudSection />}
-        {view === "Files" && <div className="h-[650px]"><FileBrowserPanel selectedWorkspace={{id: "workspace", kind: "cloud"} as any} filterMode={fileMode as any} onFilterModeChange={setFileMode} /></div>}
+        {view === "Files" && <div className="h-[650px]"><FilesView workspace={{id: "workspace", kind: "cloud", state: "ready"} as Workspace} /></div>}
         {view === "Tabs" && <TabJourney />}
         {view === "Chat" && <>
           <button onClick={() => setPhase(p => p + 1)}>Advance turn</button>
           <button onClick={() => setLaterTool(true)}>Run another tool</button>
-          <SessionProvider sessionStatus={phase === 1 ? "idle" : "working"} workspaceId="workspace" subagentMessages={new Map()}>
-            <AssistantTurn messages={messages as any} isLatest={phase < 2} isWorking={phase !== 1} turn={phase ? {turnId: "turn", stopReason: "end_turn", endedAt: 1} : undefined} />
+          <SessionProvider sessionId="s" sessionStatus={phase === 1 ? "idle" : "working"} workspaceId="workspace" subagentMessages={new Map()}>
+            <MessageItem message={{id: "joined-prompt", session_id: "s", turn_id: "turn", role: "user", seq: 0, parts: [
+              {type: "text", id: "joined-prompt-text", text: "First in a pair of user messages.", state: "done"},
+            ]}} next />
+            <MessageItem message={{id: "medium-prompt", session_id: "s", turn_id: "turn", role: "user", seq: 0, parts: [
+              {type: "text", id: "medium-prompt-text", text: Array.from({length: 8}, (_, i) => \`Line \${i + 1} of a message that only overflows by a line.\`).join("\\n"), state: "done"},
+            ]}} previous />
+            <MessageItem message={{id: "prompt", session_id: "s", turn_id: "turn", role: "user", seq: 0, parts: [
+              {type: "text", id: "prompt-text", text: "Please check this change. ".repeat(100), state: "done"},
+            ]}} />
+            <AssistantTurn rowId="turn:turn" view="bubbles" messages={messages} ended={phase > 0} streaming={phase === 0} footerGroups={phase ? [messages] : undefined} progressSlot={phase === 0 ? <TurnFooterSlot>Working</TurnFooterSlot> : undefined} turn={phase ? {turnId: "turn", stopReason: "end_turn", endedAt: 1} : undefined} />
           </SessionProvider>
         </>}
       </main>
@@ -181,7 +215,7 @@ const server = await createServer({
         if (id === "\0native")
           return `
         export * from ${JSON.stringify(path.join(root, "apps/web/src/platform/native/deus-cloud.ts"))};
-        export const getSession = async () => ({signedIn: true, accountId: "fixture-user"});
+        export const getSession = async () => window.electronAPI?.getDeusCloudSession ? window.electronAPI.getDeusCloudSession() : ({signedIn: true, accountId: "fixture-user"});
         export const onAuthChanged = () => () => {};
         export const getGithubAppStatus = async () => { const r = await fetch("/api/github-status"); return r.json(); };
         export const installGithubApp = async () => ({ok: true});
@@ -192,10 +226,18 @@ const server = await createServer({
         const listeners = new Set();
         window.reconnectFiles = () => { for (const fn of listeners) fn(true); };
         export const onConnectionChange = fn => { listeners.add(fn); return () => listeners.delete(fn); };
-        export const sendRequest = async name => { const r = await fetch("/api/query/" + name); if (!r.ok) throw new Error("Cloud computer is reconnecting"); return r.json(); };
-        export const sendMutate = async (name, params) => { const r = await fetch("/api/mutate/" + name, {method: "POST", body: JSON.stringify(params)}); return r.json(); };
+        const sendRequest = async name => { const r = await fetch("/api/query/" + name); if (!r.ok) throw new Error("Cloud computer is reconnecting"); return r.json(); };
+        const sendMutate = async (name, params) => { const r = await fetch("/api/mutate/" + name, {method: "POST", body: JSON.stringify(params)}); return r.json(); };
         export const isConnected = () => location.search.startsWith("?welcome");
-        export const sendCommand = async (name, params) => { window.welcomeCommands.push({name, params}); return {accepted: true}; };
+        // Writes this fixture answers are fetched; every other write is recorded for the test to inspect.
+        const answered = new Set(["createSession", "addRepo", "saveSetting"]);
+        export const call = async (op, input) => {
+          if (op.kind === "read") return sendRequest(op.name);
+          if (!answered.has(op.name)) { window.welcomeCommands.push({name: op.name, params: input}); return {}; }
+          const result = await sendMutate(op.name, input);
+          if (!result.success) throw new Error(result.error || op.name + " failed");
+          return result.data;
+        };
       `;
       },
       configureServer(vite) {
@@ -314,6 +356,7 @@ const server = await createServer({
             createdSessions.push(session);
             return json({ success: true, data: session });
           }
+          if (req.url === "/api/query/queuedMessages") return json({ paused: null, items: [] });
           if (req.url === "/api/query/messages") {
             historyRequests++;
             const respond = () =>
@@ -342,9 +385,15 @@ const server = await createServer({
               : json({
                   projects: [{ name: "test-project", path: "/fixture/project", source: "cursor" }],
                 });
-          if (req.url === "/api/mutate/invalidateFileCache") return json({ success: true });
-          if (req.url === "/api/mutate/addRepo")
-            return json({ success: false, error: "not a git repository" });
+          if (req.url === "/api/mutate/addRepo") {
+            // The Deus source, cloned at the end of onboarding, registers; any other folder is not a repository.
+            let body = "";
+            for await (const chunk of req) body += chunk;
+            const { root_path } = JSON.parse(body);
+            return root_path.endsWith("/deus-machine")
+              ? json({ success: true, data: { id: "deus-repo", root_path } })
+              : json({ success: false, error: "not a git repository" });
+          }
           if (req.url === "/api/mutate/saveSetting")
             return json({
               success: !failFinishSetup,
@@ -355,6 +404,7 @@ const server = await createServer({
               { git_origin_url: "https://github.com/deus/app.git" },
               { git_origin_url: "https://github.com/deus/other.git" },
             ]);
+          if (req.url === "/api/query/diffFiles") return json({ files: [] });
           if (req.url === "/api/query/workspaceFiles") {
             fileRequests++;
             return filesOnline
@@ -376,7 +426,7 @@ const server = await createServer({
       },
     },
   ],
-  server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
+  server: { host: "127.0.0.1", port: await freePort(), strictPort: true, watch: null, hmr: false },
 });
 // Real browser socket and reconnect loop, with failures at the server boundary.
 const directServer = new WebSocketServer({ noServer: true });
@@ -420,9 +470,14 @@ let page;
 try {
   await server.listen();
   browser = await chromium.launch({ headless: true });
-  page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    reducedMotion: "reduce",
+  });
+  page = await context.newPage();
   const errors = [];
-  page.on("pageerror", (err) => {
+  context.on("weberror", (event) => {
+    const err = event.error();
     errors.push(err.message);
     console.error(err.stack);
   });
@@ -456,35 +511,105 @@ try {
   await page.screenshot({ path: path.join(artifacts, "cloud-desktop.png") });
 
   await page.getByRole("button", { name: "Chat", exact: true }).click();
-  await page.getByText("The useful answer stays visible.", { exact: true }).waitFor();
-  const disclosure = page.getByRole("button", { name: /Expand activity/ });
+  const answer = page.getByText("The useful answer stays visible.", { exact: true });
+  const disclosure = page.getByRole("button", { name: /activity, Activity · 1 tool call/ });
+  await disclosure.waitFor();
+  await answer.waitFor();
   await disclosure.click();
+  const bash = page.getByRole("button", { name: /Bash tool details$/ });
+  const read = page.getByRole("button", { name: /Read tool details$/ });
+  const mediumHeight = await page
+    .locator("#message-content-medium-prompt")
+    .evaluate((el) => ({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }));
+  assert(
+    mediumHeight.scrollHeight > 144 && mediumHeight.clientHeight === mediumHeight.scrollHeight,
+    "A message that only overflows by a line or two stays expanded"
+  );
+  assert.equal(
+    await page.locator('button[aria-controls="message-content-medium-prompt"]').count(),
+    0,
+    "No Show more toggle appears inside the overflow buffer"
+  );
+  const copyBelowBubble = await page
+    .locator("#message-content-medium-prompt")
+    .evaluate((content) => {
+      const bubble = content.closest(".user-bubble");
+      const copy = bubble?.closest(".group")?.querySelector('button[aria-label="Copy"]');
+      return (
+        !!bubble &&
+        !!copy &&
+        !bubble.contains(copy) &&
+        copy.getBoundingClientRect().top >= bubble.getBoundingClientRect().bottom
+      );
+    });
+  assert(copyBelowBubble, "User message Copy button sits in a footer below the bubble");
+  const joinedCopyBesideBubble = await page
+    .locator("#message-content-joined-prompt")
+    .evaluate((content) => {
+      const bubble = content.closest(".user-bubble");
+      const copy = bubble?.closest(".group")?.querySelector('button[aria-label="Copy"]');
+      if (!bubble || !copy || bubble.contains(copy)) return false;
+      const b = bubble.getBoundingClientRect();
+      const c = copy.getBoundingClientRect();
+      return c.right <= b.left && c.top >= b.top && c.bottom <= b.bottom;
+    });
+  assert(
+    joinedCopyBesideBubble,
+    "A consecutive user message keeps Copy inside its row beside the bubble"
+  );
+  const longMessage = page.getByRole("button", { name: /^Show (more|less)$/ });
+  await longMessage.click();
+  await bash.click();
+  assert.equal(await read.getAttribute("aria-expanded"), "true", "An image Read opens by default");
+  await read.click();
+  assert.equal(await read.getAttribute("aria-expanded"), "false", "Its first click closes it");
+  await page.getByRole("button", { name: "Cloud", exact: true }).click();
+  await bash.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  assert.equal(await longMessage.getAttribute("aria-expanded"), "true", "The message stays open");
+  await longMessage.click();
+  assert.equal(await bash.getAttribute("aria-expanded"), "true", "Bash stays open after remount");
+  assert.equal(
+    await read.getAttribute("aria-expanded"),
+    "false",
+    "Read stays closed after remount"
+  );
+  const activityId = await disclosure.getAttribute("aria-controls");
+  const details = page.locator(`[id="${activityId}"]`);
+  const node = await details.elementHandle();
   await page.getByRole("button", { name: "Toggle thinking details" }).waitFor();
-  const activityId = await page
-    .getByRole("button", { name: /Collapse activity/ })
-    .getAttribute("aria-controls");
-  await page.evaluate((id) => {
-    window.activityNode = document.getElementById(id);
-  }, activityId);
   await page.getByRole("button", { name: "Run another tool" }).click();
-  await page.waitForFunction(() => document.querySelector(".assistant-turn .opacity-60") === null);
+  await page.getByText("Build project · 1 tool call", { exact: true }).waitFor();
   for (let i = 0; i < 2; i++) {
     await page.getByRole("button", { name: "Advance turn" }).click();
-    assert.equal(
-      await page.getByRole("button", { name: /Collapse activity/ }).getAttribute("aria-expanded"),
-      "true"
-    );
+    await page.getByRole("button", { name: "Copy response" }).waitFor();
     assert(
-      await page.evaluate((id) => window.activityNode === document.getElementById(id), activityId),
-      "Completing or starting another turn must not remount activity"
+      await node.evaluate((el) => el.isConnected),
+      "The open fold survives the end of the turn"
     );
   }
-  await page.getByRole("button", { name: /Collapse activity/ }).click();
-  await page.getByText("The useful answer stays visible.", { exact: true }).waitFor();
+  const worked = page.getByRole("button", { name: /^Expand activity, Worked/ });
+  await page.keyboard.press("Tab");
+  await worked.focus();
+  assert(
+    await worked.evaluate((button) => {
+      const rows = document.getElementById(button.getAttribute("aria-controls"));
+      return (
+        rows &&
+        !rows.contains(button) &&
+        button.matches(":focus-visible") &&
+        globalThis.getComputedStyle(button).boxShadow.includes("2px inset")
+      );
+    }),
+    "Worked has visible keyboard focus outside its controlled rows"
+  );
+  await worked.press("Enter");
+  await page.locator(`button[aria-controls="${activityId}"]`).click();
+  await answer.waitFor();
   await page.screenshot({ path: path.join(artifacts, "chat-desktop.png") });
 
   await page.getByRole("button", { name: "Files", exact: true }).click();
-  await page.getByRole("alert").waitFor();
+  await page.getByRole("alert").filter({ hasText: "Cloud computer is reconnecting" }).waitFor();
   filesOnline = true;
   await page.getByRole("button", { name: "Try again", exact: true }).click();
   await page.getByRole("treeitem", { name: "README.md", exact: true }).waitFor();
@@ -495,17 +620,6 @@ try {
   await page.evaluate(() => window.reconnectFiles());
   await reconnectResponse;
   assert.equal(fileRequests, before + 1, "A reconnect refreshes Files without a polling loop");
-  await page.getByRole("button", { name: "Changes", exact: true }).click();
-  await page.getByRole("button", { name: "All changes", exact: true }).click();
-  filesOnline = false;
-  await page.getByRole("menuitem", { name: "Refresh files", exact: true }).click();
-  await page
-    .locator('[data-sonner-toast][data-type="error"]')
-    .filter({ hasText: "Cloud computer is reconnecting" })
-    .waitFor();
-  filesOnline = true;
-  await page.getByRole("button", { name: "Try again", exact: true }).click();
-  await page.getByRole("button", { name: "All files", exact: true }).waitFor();
 
   await page.getByRole("button", { name: "Tabs", exact: true }).click();
   const labels = page.locator("output");
@@ -516,8 +630,8 @@ try {
     ["Discover earlier chat", "Claude Code #2 | Claude Code #1 | New chat | New chat"],
     ["Start third chat", "Claude Code #2 | Claude Code #1 | Claude Code #3 | New chat"],
     ["Close original chat", "Claude Code #2 | Claude Code #3 | New chat"],
-    ["Start fourth chat", "Claude Code #2 | Claude Code #3 | Claude Code #1"],
-    ["Restore original chat", "Claude Code #2 | Claude Code #3 | Claude Code #1 | Claude Code #4"],
+    ["Start fourth chat", "Claude Code #2 | Claude Code #3 | Claude Code #4"],
+    ["Restore original chat", "Claude Code #2 | Claude Code #3 | Claude Code #4 | Claude Code #1"],
   ]) {
     await page.getByRole("button", { name: action, exact: true }).click();
     await page.getByText(expected, { exact: true }).waitFor();
@@ -535,8 +649,7 @@ try {
     assert.equal(await labels.getAttribute("data-model"), "", "Started chats restore from history");
     assert.equal(await labels.getAttribute("data-harness"), "claude-code");
   }
-  // A send ACK can mark a tab started before turn history records its model.
-  // Closing discards composer state, so restore must snapshot the current pick.
+  // A send ACK can precede history. The kept composer still owns its model while the tab is closed.
   await page.getByRole("button", { name: "Open Codex chat", exact: true }).click();
   await page.locator('output[data-model="codex-app-server:gpt-6-astra"]').waitFor();
   for (const model of ["gpt-5.6-sol", "gpt-6-astra"]) {
@@ -552,14 +665,19 @@ try {
     }
     await page.getByRole("button", { name: "Close active chat", exact: true }).click();
     assert.equal(
-      await page.evaluate((sid) => window.composerForSession(sid), sessionId),
-      undefined
+      await page.evaluate((sid) => window.composerForSession(sid).model, sessionId),
+      `codex-app-server:${model}`
     );
     await page.getByRole("button", { name: "Restore original chat", exact: true }).click();
+    assert.equal(await labels.getAttribute("data-session"), sessionId);
     assert.equal(
       await labels.getAttribute("data-model"),
-      `codex-app-server:${model}`,
-      "Restore keeps the latest composer model before history arrives"
+      "",
+      "A restored started tab needs no model seed"
+    );
+    assert.equal(
+      await page.evaluate((sid) => window.composerForSession(sid).model, sessionId),
+      `codex-app-server:${model}`
     );
   }
 
@@ -577,45 +695,52 @@ try {
   failGithub = false;
   await page.getByRole("button", { name: "Try again", exact: true }).click();
   await page.getByText("Installed for fixture-user").waitFor();
-  // The welcome effect only gets one attempt when the workspace is selected.
-  // Its explicit model must be sufficient before either session or history arrives.
+  // The first message goes to the workspace's first chat once it is ready, with
+  // what it was typed with, before the chat's session or history arrives.
   failHistory = false;
-  for (const existing of [false, true]) {
+  for (const [query, level] of [
+    ["?welcome", "high"],
+    ["?welcome-existing", "medium"],
+    ["?welcome-picked", "low"],
+  ]) {
+    // Each start reuses the fixture chat id and needs its own draft storage.
+    const welcome = await context.newPage();
+    const existing = query === "?welcome-existing";
     delayWelcomeHistory = true;
-    await page.goto(server.resolvedUrls.local[0] + (existing ? "?welcome-existing" : "?welcome"));
-    await page.waitForFunction(() => window.welcomeSendResult !== undefined);
-    assert.equal(
-      await page.evaluate(() => window.welcomeSendResult),
-      true,
-      "An explicit welcome send must succeed before the composer UI mounts"
-    );
-    assert.equal(await page.getByRole("textbox").count(), 0);
-    const commands = await page.evaluate(() => window.welcomeCommands);
+    await welcome.goto(server.resolvedUrls.local[0] + query);
+    // Still held: the session and its history cannot have arrived.
+    await welcome.waitForFunction(() => window.welcomeCommands.length > 0);
+    await welcome.waitForFunction(() => !window.firstMessageWaiting());
+    const commands = await welcome.evaluate(() => window.welcomeCommands);
     assert.equal(commands.length, 1);
     assert.equal(commands[0].name, "sendMessage");
     assert.equal(commands[0].params.content, "Start from home");
     assert.equal(commands[0].params.model, "gpt-6-astra");
     assert.equal(commands[0].params.agentHarness, "codex-app-server");
-    assert.equal(commands[0].params.thinkingLevel, existing ? "medium" : "high");
+    assert.equal(commands[0].params.thinkingLevel, level);
     assert.equal(commands[0].params.permissionMode, existing ? "plan" : undefined);
     delayWelcomeHistory = false;
     for (const respond of pendingWelcomeHistory.splice(0)) respond();
-    await page.getByRole("textbox").waitFor();
-    await page.evaluate(() => window.deliverWelcomeHistory());
-    await page.getByText("Earlier recorded prompt", { exact: true }).waitFor();
-    await page
-      .getByRole("button", { name: "Select model, currently GPT-6 Astra", exact: true })
-      .waitFor();
+    await welcome.getByRole("textbox").waitFor();
+    await welcome.evaluate(() => window.deliverWelcomeHistory());
+    await welcome.getByText("Earlier recorded prompt", { exact: true }).waitFor();
+    await welcome.getByRole("button", { name: /^Select model, currently GPT-6-Astra\b/ }).waitFor();
     assert.equal(
-      await page.evaluate(() => window.welcomeCommands.length),
+      await welcome.evaluate(() => window.welcomeCommands.length),
       1,
-      "Resolving history must not dispatch the accepted welcome prompt again"
+      "Resolving history must not send the first message again"
     );
-    assert.equal(await page.evaluate(() => window.welcomeSendAttempts), 1);
-    const composer = await page.evaluate(() => window.composerForSession("history-session"));
+    const composer = await welcome.evaluate(() => window.composerForSession("history-session"));
     assert.equal(composer.model, "codex-app-server:gpt-6-astra");
-    assert.equal(composer.thinkingLevel, existing ? "medium" : "high");
+    assert.equal(composer.thinkingLevel, level);
     assert.equal(composer.planModeEnabled, existing);
+    assert.equal(composer.draft, existing ? "Then add tests" : "");
+    assert.equal(
+      await welcome.evaluate(() => window.composerForSession("welcome-workspace")),
+      undefined,
+      "What was typed on the start page lives in the chat's composer now"
+    );
+    await welcome.close();
   }
   // Exercise the real query retry: failed history must not seed the default model.
   failHistory = true;
@@ -625,9 +750,7 @@ try {
   const failedHistoryRequests = historyRequests;
   failHistory = false;
   await page.getByRole("button", { name: "Try again", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Select model, currently GPT-5.6 Sol", exact: true })
-    .waitFor();
+  await page.getByRole("button", { name: /^Select model, currently GPT-5\.6-Sol\b/ }).waitFor();
   await page.getByRole("textbox").waitFor();
   assert.equal(historyRequests, failedHistoryRequests + 1, "Try again must refetch history");
   // Direct cloud history arrives only through the socket. An empty snapshot
@@ -651,9 +774,7 @@ try {
   assert.equal(directSocketAttempts, 0, "No socket is opened without a token");
   failDirectToken = false;
   await historyError.getByRole("button", { name: "Try again", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Select model, currently GPT-5.6 Sol", exact: true })
-    .waitFor();
+  await page.getByRole("button", { name: /^Select model, currently GPT-5\.6-Sol\b/ }).waitFor();
   await page.getByRole("textbox").waitFor();
   // Exhaust connection attempts before a snapshot, this time using the modal composer.
   directSocketOnline = false;
@@ -671,9 +792,7 @@ try {
   failDirectToken = false;
   directSocketOnline = true;
   await retryButton.click();
-  await page
-    .getByRole("button", { name: "Select model, currently GPT-5.6 Sol", exact: true })
-    .waitFor();
+  await page.getByRole("button", { name: /^Select model, currently GPT-5\.6-Sol\b/ }).waitFor();
   await page.getByRole("textbox").waitFor();
   assert.equal(directTokenRequests, beforeRetryTokens + 1, "Retry refreshes the token once");
   assert.equal(
@@ -690,23 +809,72 @@ try {
   // The normal-profile credentials and filesystem are never used by this test.
   await page.setViewportSize({ width: 1200, height: 800 });
   await page.addInitScript(() => {
+    let signedIn = false;
+    let loginUrlListener = null;
+    let cancelPending = null;
+    let attempt = 0;
+    const signedOutSession = {
+      signedIn: false,
+      accountId: null,
+      expiresAt: null,
+      tokenType: null,
+      cloudUrl: "https://cloud.deusmachine.ai",
+      hasPlatformKey: false,
+    };
+    const signedInSession = {
+      signedIn: true,
+      accountId: "user_fixture",
+      accountName: "Fixture User",
+      accountEmail: "fixture@example.com",
+      expiresAt: "2030-01-01T00:00:00Z",
+      tokenType: "Bearer",
+      cloudUrl: "https://cloud.deusmachine.ai",
+      hasPlatformKey: true,
+    };
     window.electronAPI = {
-      invoke: async (command) =>
-        command === "check_cli_tool"
-          ? { installed: true, path: "/bundled/cli" }
-          : command === "native:pickFolder"
-            ? "/fixture/not-git"
-            : undefined,
+      invoke: async (command) => (command === "native:pickFolder" ? "/fixture/not-git" : undefined),
+      getDeusCloudSession: async () => (signedIn ? signedInSession : signedOutSession),
+      onDeusCloudAuthChanged: () => () => {},
+      onDeusCloudLoginUrl: (cb) => {
+        loginUrlListener = cb;
+        return () => {
+          if (loginUrlListener === cb) loginUrlListener = null;
+        };
+      },
+      startDeusCloudLogin: () => {
+        attempt += 1;
+        if (attempt === 1) {
+          setTimeout(() => loginUrlListener?.("https://cloud.deusmachine.ai/auth/fixture"), 10);
+          return new Promise((resolve) => {
+            cancelPending = () => {
+              loginUrlListener?.(null);
+              resolve({ success: false, cancelled: true, session: signedOutSession });
+            };
+          });
+        }
+        signedIn = true;
+        return Promise.resolve({ success: true, session: signedInSession });
+      },
+      cancelDeusCloudLogin: async () => {
+        cancelPending?.();
+        cancelPending = null;
+      },
     };
   });
   await page.goto(server.resolvedUrls.local[0] + "?onboarding");
   await page.getByRole("button", { name: "Run Deus", exact: true }).click();
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await page.getByRole("heading", { name: "Connect GitHub", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Continue", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Sign in to Deus", exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Skip", exact: true }).count(), 0);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByText("Continue signing in with your browser", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Copy sign-in link", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Cancel sign-in", exact: true }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).waitFor();
+  assert.equal(await page.locator('[data-sonner-toast][data-type="error"]').count(), 0);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await page.getByRole("heading", { name: "Connect your AI tools", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Connect your tools", exact: true }).waitFor();
+  await page.getByText("fixture-user", { exact: true }).waitFor();
   const signIns = page.getByRole("button", { name: "Sign in", exact: true });
   await page.getByText("Couldn’t check account", { exact: true }).first().waitFor();
   assert.equal(await signIns.count(), 0, "A failed login read must offer retry, not sign-in");
@@ -723,6 +891,7 @@ try {
   );
   assert.equal(await page.getByText("/bundled/cli", { exact: false }).count(), 0);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("heading", { name: "Pick or clone a project", exact: true }).waitFor();
   await page.getByRole("alert").filter({ hasText: "Couldn’t load recent projects" }).waitFor();
   failRecentProjects = false;
   await page.getByRole("button", { name: "Try again", exact: true }).click();
@@ -737,19 +906,29 @@ try {
     .locator('[data-sonner-toast][data-type="error"]')
     .filter({ hasText: "git repository" })
     .waitFor();
-  await page.getByRole("heading", { name: "Your Projects", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await page.getByRole("button", { name: "Skip", exact: true }).click();
+  await page.getByRole("heading", { name: "Pick or clone a project", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Skip for now", exact: true }).click();
   await page
     .getByRole("alert")
     .filter({ hasText: "Couldn’t finish setup. Disk is full" })
     .waitFor();
   await page.screenshot({ path: path.join(artifacts, "onboarding-error.png") });
   failFinishSetup = false;
-  await page.getByRole("button", { name: "Skip", exact: true }).click();
-  await page.waitForFunction(() =>
-    document.querySelector('[class*="transition-opacity"]')?.classList.contains("opacity-0")
+  // Invalid clone URL is caught synchronously without finishing onboarding.
+  const cloneInput = page.getByLabel("Clone a repository");
+  await cloneInput.fill("http://github.com/zvadaadam/deus-machine");
+  await page.getByRole("button", { name: "Clone & finish", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "https://" }).waitFor();
+  assert.equal(await page.evaluate(() => window.requestedClone()), null);
+  // Valid repo address saves onboarding_completed and hands off to the shared clone flow.
+  await cloneInput.fill("zvadaadam/deus-machine");
+  await page.getByText("Clones into ~/Developer/deus-machine", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Clone & finish", exact: true }).click();
+  await page.waitForFunction(() => window.requestedClone()?.url === "zvadaadam/deus-machine");
+  const onboardingWrites = await page.evaluate(() =>
+    window.welcomeCommands.map(({ name }) => name)
   );
+  assert(!onboardingWrites.includes("createWorkspace"), "no workspace is created behind the user");
   assert.deepEqual(errors, []);
   console.log(
     "PASS: GitHub form focus/Enter/cache hygiene, Cloud ownership, stable chat grouping/dimming, unique tab labels and model restoration, Files retry/reconnect/refresh failures, mobile layout/error recovery, conversation history retry, direct snapshot/token/socket recovery, and onboarding auth/login/project/finish recovery"

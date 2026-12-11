@@ -6,13 +6,16 @@
 
 import { parseAgentInput } from "@zvada/agent-server/protocol";
 import type {
-  AgentHarness as EngineHarness,
   AgentInput,
+  McpServerConfig,
+  Origin,
   TurnStartParams,
 } from "@zvada/agent-server/protocol";
 import type { AgentHarness } from "@shared/enums";
 import type { ThinkingLevel, PermissionMode } from "@shared/protocol";
 import { buildSystemPromptAppend } from "./system-prompt";
+import { getEnabledArtifactTemplateBriefSync } from "../artifacts/templates";
+import type { WorkspaceDevice, WorkspaceSetup } from "./workspace-context";
 
 /**
  * The composer speaks the canonical `PartInput` vocabulary: a text-only send is
@@ -70,26 +73,65 @@ export function withoutImageParts(input: AgentInput): AgentInput {
 
 export interface DeusTurnOptions {
   cwd: string;
+  agentMessages: boolean;
+  toolInstructions?: string;
   model?: string;
   thinkingLevel?: ThinkingLevel;
   permissionMode?: PermissionMode;
-  maxTurns?: number;
-  additionalDirectories?: string[];
   /** Native session id to resume (sessions.agent_session_id). */
   resume?: string;
-  /** Checkpoint revert: fork the resumed session at a specific message. */
-  resumeSessionAt?: string;
   /** From the initialize handshake — whether this harness accepts image parts. */
   supportsImages?: boolean;
+  /** The installed apps' MCP servers (services/integrations/runtime.ts). */
+  mcpServers?: Record<string, McpServerConfig>;
+  /** Extra env for the agent process (NO_PROXY past a proxy, for the app proxy). */
+  env?: Record<string, string>;
+  /** The device this workspace is showing when the turn starts. */
+  device?: WorkspaceDevice | null;
+  setup?: WorkspaceSetup | null;
+  /** Whether the chat's workspace already has a non-empty title. */
+  workspaceHasTitle?: boolean;
+  /** The workspace's agent-device session (`agentDeviceFor`); the chat's id without one. */
+  agentDeviceSession?: string;
+  /** Who sent the message when not the person: set by the operator's host only, never a client. */
+  origin?: Origin;
+  /** Folders beside `cwd` the agent may also edit (a bot's own folder, in its chats). */
+  additionalDirectories?: string[];
+  /** A bot's chat: it renames nothing, so it is not told to. */
+  botChat?: boolean;
 }
 
-/**
- * The engine's harness for a deus one. The engine retired `codex-sdk`
- * (0.3.19), so a session begun on it continues on the app-server, the
- * engine's one Codex harness.
- */
-export function engineHarness(agentHarness: AgentHarness): EngineHarness {
-  return agentHarness === "codex-sdk" ? "codex-app-server" : agentHarness;
+/** Extract `@template-id` mentions matching enabled artifact templates and format concise authoring guidance. */
+function buildMentionedArtifactTemplatesNote(input: AgentInput): string {
+  const text =
+    typeof input === "string"
+      ? input
+      : input
+          .filter((part): part is { type: "text"; text: string } => part.type === "text")
+          .map((part) => part.text)
+          .join("\n");
+  if (!text.includes("@")) return "";
+
+  const seen = new Set<string>();
+  const matched: Array<{ id: string; version: number; description: string; instructions: string }> =
+    [];
+  for (const match of text.matchAll(/(?:^|[\s(])@([a-z0-9][a-z0-9-]{0,63})\b/gi)) {
+    const id = match[1]!.toLowerCase();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const brief = getEnabledArtifactTemplateBriefSync(id);
+    if (brief) matched.push(brief);
+  }
+  if (matched.length === 0) return "";
+
+  const sections = matched.map(
+    (tpl) =>
+      `## @${tpl.id} (v${tpl.version})\n` +
+      `Summary: ${tpl.description}\n` +
+      `Call \`GetArtifactTemplate(id: "${tpl.id}")\` to read its starter \`htmlPath\`, adapt it into \`.context/artifacts/<dir>/index.html\`, then call \`PublishArtifact(directory: "<dir>", template: "${tpl.id}", templateVersion: ${tpl.version})\` and embed the returned \`<artifact>\` tag in your reply.\n\n` +
+      `Template instructions:\n${tpl.instructions}`
+  );
+  return `\n# Mentioned Artifact Templates\nThe user explicitly referenced the following artifact template(s) with \`@\`. Follow them:\n\n${sections.join("\n\n")}`;
 }
 
 /** Assemble the wire params for one turn (ids are minted by the caller). */
@@ -101,26 +143,50 @@ export function buildTurnStartParams(
   options: DeusTurnOptions
 ): TurnStartParams {
   const input = toEngineInput(prompt);
+  const templateMentionNote = buildMentionedArtifactTemplatesNote(input);
+  // Deus runs with full access by default, like its cloud runtime.
+  // Explicit modes (including the composer's plan mode) stay unchanged.
+  const permissionMode = options.permissionMode ?? "bypass_permissions";
   return {
     sessionId,
     turnId,
     input: options.supportsImages ? input : withoutImageParts(input),
+    ...(options.origin && options.origin.kind !== "person" ? { origin: options.origin } : {}),
     config: {
-      harness: engineHarness(agentHarness),
+      harness: agentHarness,
       cwd: options.cwd,
       model: options.model,
       thinkingLevel: options.thinkingLevel,
-      systemPromptAppend: buildSystemPromptAppend(agentHarness, options.cwd),
-      // Deus runs with full access by default, like its cloud runtime.
-      // Explicit modes (including the composer's plan mode) stay unchanged.
-      permissionMode: options.permissionMode ?? "bypass_permissions",
-      maxTurns: options.maxTurns ?? 1000,
+      systemPromptAppend:
+        buildSystemPromptAppend(
+          options.agentMessages,
+          options.cwd,
+          options.device,
+          options.setup,
+          {
+            workspaceHasTitle: options.workspaceHasTitle,
+            canRename: !options.botChat && permissionMode !== "plan",
+            additionalDirectories: options.additionalDirectories,
+          },
+          agentHarness
+        ) +
+        templateMentionNote +
+        (options.toolInstructions ? "\n" + options.toolInstructions : ""),
+      permissionMode,
+      maxTurns: 1000,
       // The agent's questions reach the question card (the service answers
       // `elicitation.requested`), Claude's and Codex's alike.
       elicitation: true,
-      additionalDirectories: options.additionalDirectories,
       resumeSessionId: options.resume,
-      resumeSessionAt: options.resumeSessionAt,
+      ...(options.additionalDirectories?.length
+        ? { additionalDirectories: options.additionalDirectories }
+        : {}),
+      ...(options.mcpServers && Object.keys(options.mcpServers).length
+        ? { mcpServers: options.mcpServers }
+        : {}),
+      // The workspace's agent-device session: every chat of it shares the
+      // device, and a simulator recording joins it to see the agent's touches.
+      env: { AGENT_DEVICE_SESSION: options.agentDeviceSession ?? sessionId, ...options.env },
     },
   };
 }

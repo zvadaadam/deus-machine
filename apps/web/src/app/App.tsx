@@ -2,9 +2,10 @@ import { useEffect, useRef } from "react";
 import { ErrorBoundary } from "react-error-boundary";
 import { QueryErrorResetBoundary } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
-import { LazyMotion, domAnimation } from "framer-motion";
+import { LazyMotion, MotionConfig, domAnimation } from "framer-motion";
 import { ErrorFallback } from "@/shared/components";
 import { createBoundaryErrorHandler } from "@/shared/utils/errorReporting";
+import { Toaster } from "@/components/ui/sonner";
 import { QueryClientProvider, ThemeProvider } from "./providers";
 import { capabilities } from "@/platform";
 import { native } from "@/platform";
@@ -31,7 +32,7 @@ function useWindowShowSafetyNet() {
   useEffect(() => {
     if (shownRef.current || !capabilities.windowLifecycle) return;
     const timer = setTimeout(() => {
-      if (!shownRef.current) {
+      if (!shownRef.current && !native.window.hasRevealedWindow()) {
         shownRef.current = true;
         console.warn("[App] Safety net: force-showing window after timeout");
         native.window.show().catch(console.error);
@@ -56,6 +57,7 @@ function App() {
             onError={createBoundaryErrorHandler("react.error-boundary")}
           >
             <ThemeProvider>
+              <Toaster />
               <DesktopShell reset={reset} />
             </ThemeProvider>
           </ErrorBoundary>
@@ -83,7 +85,7 @@ function App() {
 
   return (
     <LazyMotion features={domAnimation} strict>
-      {content}
+      <MotionConfig reducedMotion="user">{content}</MotionConfig>
     </LazyMotion>
   );
 }

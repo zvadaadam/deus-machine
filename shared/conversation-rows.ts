@@ -7,9 +7,14 @@ import type {
   ConversationCompaction,
   ConversationMessage,
   ConversationState,
-  ConversationTurn,
 } from "./protocol-types";
-import { isUnknownEvent, type AnyLifecycleEvent } from "./protocol-types";
+import {
+  isUnknownEvent,
+  isUnknownPart,
+  type AnyLifecycleEvent,
+  type Part,
+  type UnknownPart,
+} from "./protocol-types";
 import type { Compaction, SessionTurn } from "./types/session";
 
 /**
@@ -28,6 +33,17 @@ export function findConversationMessage(
     if (entry.kind === "message" && entry.messageId === messageId) return entry;
   }
   return undefined;
+}
+
+/**
+ * Content beyond this part's last kept snapshot may still arrive (text or
+ * reasoning being typed, a tool whose input is still arriving): its stored row
+ * is behind whoever folds the tokens.
+ */
+export function isOpenPart(part: Part | UnknownPart): boolean {
+  if (isUnknownPart(part)) return false;
+  if (part.type === "text" || part.type === "reasoning") return part.state === "streaming";
+  return part.type === "tool" && part.state.status === "pending";
 }
 
 /**
@@ -60,7 +76,7 @@ export function turnProviderCredentialSource(
  * A partial replay keeps facts it omits; an explicit redacted source replaces
  * the previous source as a whole, so private account details cannot linger. */
 export function turnRecord(
-  turn: ConversationTurn,
+  turn: Omit<SessionTurn, "providerCredentialSource">,
   providerCredentialSource?: TurnProviderCredentialSource,
   previous?: SessionTurn
 ): SessionTurn {
@@ -71,6 +87,11 @@ export function turnRecord(
     stopReason: turn.stopReason ?? previous?.stopReason,
     finishReason: turn.finishReason ?? previous?.finishReason,
     error: turn.error ?? previous?.error,
+    // A native terminal can arrive after the host gave up the turn and kept its steers.
+    undeliveredSteers:
+      previous?.undeliveredSteers?.length && turn.undeliveredSteers
+        ? [...new Set([...previous.undeliveredSteers, ...turn.undeliveredSteers])]
+        : (turn.undeliveredSteers ?? previous?.undeliveredSteers),
     execution: turn.execution ?? previous?.execution,
     providerCredentialSource: providerCredentialSource ?? previous?.providerCredentialSource,
     tokens: turn.tokens ?? previous?.tokens,

@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
-import { cn } from "@/shared/lib/utils";
+import { OutputBlock } from "@/components/ui/output-block";
+import { ToolInput } from "../components/ToolInput";
+import type { ToolRendererProps } from "../../chat-types";
 
 type TextResultBlock = {
   type: "text";
@@ -27,7 +28,9 @@ function isImageResultBlock(block: unknown): block is ImageResultBlock {
   return (block as Record<string, unknown>).type === "image";
 }
 
-export function extractImage(content: unknown): { data: string; mediaType: string } | null {
+type ToolImage = { data: string; mediaType: string };
+
+export function extractImage(content: unknown): ToolImage | null {
   if (!Array.isArray(content)) return null;
 
   // Iterate through all image blocks — don't stop at the first one if its
@@ -46,7 +49,17 @@ export function extractImage(content: unknown): { data: string; mediaType: strin
   return null;
 }
 
-export function extractText(content: unknown): string {
+export function renderToolImage(image: ToolImage, alt: string) {
+  return (
+    <img
+      src={`data:${image.mediaType};base64,${image.data}`}
+      alt={alt}
+      className="border-border/40 max-w-full rounded-lg border shadow-sm"
+    />
+  );
+}
+
+export function extractText(content: unknown = ""): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
     return content
@@ -57,17 +70,13 @@ export function extractText(content: unknown): string {
   return JSON.stringify(content, null, 2);
 }
 
-export function OutputBlock({ children }: { children: ReactNode }) {
-  return (
-    <pre
-      className={cn(
-        "overflow-x-auto rounded-lg p-3 font-mono text-xs whitespace-pre-wrap",
-        "chat-scroll-contain max-h-96 overflow-y-auto border",
-        "bg-muted/50 text-foreground border-border/60"
-      )}
-    >
-      {children}
-    </pre>
+export function renderTextResult({ toolUse, toolResult }: ToolRendererProps, empty: string) {
+  if (!toolResult) return <ToolInput input={toolUse.input} />;
+  const text = extractText(toolResult.content);
+  return text ? (
+    <OutputBlock>{text}</OutputBlock>
+  ) : (
+    <div className="text-muted-foreground px-2 pb-2 text-xs italic">{empty}</div>
   );
 }
 

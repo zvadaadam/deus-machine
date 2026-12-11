@@ -14,6 +14,9 @@ import type {
   TurnEndedEvent,
   WireEventEnvelope,
 } from "@zvada/agent-server/protocol";
+import { emptyConversation, reduceConversationWithChanges } from "@zvada/agent-server/protocol";
+import { SessionSnapshotEventSchema, type SessionSnapshotEvent } from "@deus-hq/api";
+import { projectCloudSnapshot } from "@shared/cloud-session-snapshot";
 import type { ChangeWrite, TurnOutcomeWrite } from "../../../src/services/agent/persistence";
 
 // ============================================================================
@@ -23,34 +26,64 @@ import type { ChangeWrite, TurnOutcomeWrite } from "../../../src/services/agent/
 const {
   mockPersistAgentSessionId,
   mockPersistChanges,
+  mockPersistTurn,
   mockPersistSessionError,
   mockPersistSessionTitle,
+  mockPersistSessionWorking,
   mockInvalidate,
-  mockBroadcast,
+  mockPublish,
+  mockResetSubscribers,
+  mockOpenWith,
   mockRefreshPr,
+  mockRestoreCloudSnapshot,
   outcomes,
 } = vi.hoisted(() => ({
-  mockPersistAgentSessionId: vi.fn<(...args: any[]) => any>(() => ({ ok: true, value: undefined })),
-  mockPersistChanges: vi.fn<(...args: any[]) => any>(),
-  mockPersistSessionError: vi.fn<(...args: any[]) => any>(() => ({ ok: true, value: undefined })),
-  mockPersistSessionTitle: vi.fn<(...args: any[]) => any>(() => ({ ok: true, value: undefined })),
-  mockInvalidate: vi.fn<(...args: any[]) => any>(),
-  mockBroadcast: vi.fn<(...args: any[]) => any>(),
-  mockRefreshPr: vi.fn<(...args: any[]) => any>(),
+  mockRestoreCloudSnapshot: vi.fn(),
+  mockPersistAgentSessionId: vi.fn(() => ({ ok: true, value: undefined })),
+  mockPersistChanges: vi.fn(),
+  mockPersistTurn: vi.fn(() => ({ ok: true })),
+  mockPersistSessionError: vi.fn<(...args: unknown[]) => { ok: boolean; value: undefined }>(() => ({
+    ok: true,
+    value: undefined,
+  })),
+  mockPersistSessionTitle: vi.fn(() => ({ ok: true, value: undefined })),
+  mockPersistSessionWorking: vi.fn<(...args: unknown[]) => { ok: boolean; value: undefined }>(
+    () => ({
+      ok: true,
+      value: undefined,
+    })
+  ),
+  mockInvalidate: vi.fn(),
+  mockPublish: vi.fn(),
+  mockResetSubscribers: vi.fn(),
+  mockOpenWith: vi.fn(),
+  mockRefreshPr: vi.fn(),
   outcomes: [] as Array<{ turn: ConversationTurn; outcome: TurnOutcomeWrite }>,
 }));
 
 vi.mock("../../../src/services/agent/persistence", () => ({
   persistAgentSessionId: mockPersistAgentSessionId,
   persistChanges: mockPersistChanges,
-  persistSessionError: mockPersistSessionError,
+  persistTurn: mockPersistTurn,
+  persistStopStatus: vi.fn(() => ({ ok: true, value: true })),
+  persistSessionStatus: (id: string, status: string, message?: string, category?: string) =>
+    status === "working" && message === undefined
+      ? mockPersistSessionWorking(id)
+      : mockPersistSessionError(id, message, category, ...(status === "working" ? [status] : [])),
   persistSessionTitle: mockPersistSessionTitle,
 }));
 
 vi.mock("../../../src/services/query-engine", () => ({ invalidate: mockInvalidate }));
-vi.mock("../../../src/services/ws.service", () => ({ broadcast: mockBroadcast }));
+vi.mock("../../../src/services/streams", () => ({
+  publish: mockPublish,
+  resetSubscribers: mockResetSubscribers,
+  openWith: mockOpenWith,
+}));
 vi.mock("../../../src/services/pr-snapshot.service", () => ({
   refreshPrSnapshotForSession: mockRefreshPr,
+}));
+vi.mock("../../../src/services/agent/cloud/snapshot", () => ({
+  restoreCloudSnapshot: mockRestoreCloudSnapshot,
 }));
 
 /**
@@ -94,7 +127,20 @@ function invalidated(): string[] {
 // Import after mocks
 // ============================================================================
 
+import {
+  admitTurn,
+  claimTurn,
+  forgetChatTurns,
+  lastTurn,
+  holdingTurn,
+  refuseTurn,
+  releaseTurn,
+} from "../../../src/services/agent/chat-turn";
+import { wireTestTurnNotices } from "../../fixtures/turn-notices";
 import { createAgentEventHandler } from "../../../src/services/agent/event-handler";
+import * as cloud from "../../../src/services/agent/cloud/driver";
+import { cloudSaveFailures, sessionEvents } from "@shared/api/sessions";
+import { published } from "../../helpers";
 
 const SESSION = "sess-1";
 const TURN = "turn-1";
@@ -147,24 +193,51 @@ const partEvent: LifecycleEvent = {
   timestamp: T,
 };
 
-/** Every agent:event frame the handler pushed, decoded. */
+/**
+ * Every envelope the handler published, with whether the stream keeps it for a
+ * client that was away. The handler publishes on `sessionEvents` only, and each
+ * envelope under its own chat's scope: the clients following another chat never
+ * receive it. Both are checked here, so every test that reads a push checks them.
+ */
+function pushed(): { envelope: WireEventEnvelope; keep: boolean | undefined }[] {
+  const sent = published(mockPublish, sessionEvents);
+  expect(sent).toHaveLength(mockPublish.mock.calls.length);
+  return sent.map(({ scope, event, options }) => {
+    if (event.type !== "event") throw new Error(`the handler published a ${event.type}`);
+    expect(scope).toEqual({ sessionId: event.envelope.sessionId });
+    // Never a restart: only a snapshot restates what came before it.
+    expect(options).toEqual({ keep: expect.any(Boolean) });
+    return { envelope: event.envelope as WireEventEnvelope, keep: options?.keep };
+  });
+}
+
+/** Every envelope the handler published to the clients following its chat. */
 function pushedEnvelopes(): WireEventEnvelope[] {
-  return mockBroadcast.mock.calls
-    .map(([raw]) => JSON.parse(raw as unknown as string))
-    .filter((frame) => frame.event === "agent:event")
-    .map((frame) => frame.data as WireEventEnvelope);
+  return pushed().map(({ envelope }) => envelope);
 }
 
 describe("agent event handler (canonical lifecycle stream)", () => {
   let handler: ReturnType<typeof createAgentEventHandler>;
 
   beforeEach(() => {
+    forgetChatTurns();
     vi.clearAllMocks();
     outcomes.length = 0;
     mockPersistChanges.mockImplementation(stubPersistChanges as never);
+    mockRestoreCloudSnapshot.mockImplementation(
+      (sessionId: string, snapshot: SessionSnapshotEvent) => {
+        const { events, messageIds } = projectCloudSnapshot(snapshot);
+        const conversation = events.reduce(
+          (state, event) => reduceConversationWithChanges(state, { ...event, sessionId }).state,
+          emptyConversation()
+        );
+        return { ok: true, value: { conversation, messageIds, providerCredentialSources: {} } };
+      }
+    );
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
     handler = createAgentEventHandler();
+    wireTestTurnNotices({ stored: handler.turnStored });
   });
 
   // ==========================================================================
@@ -231,9 +304,11 @@ describe("agent event handler (canonical lifecycle stream)", () => {
         invalidatedFor: mockInvalidate.mock.calls
           .filter(([, opts]) => (opts as { sessionIds?: string[] })?.sessionIds?.includes(sid))
           .flatMap(([resources]) => resources as string[]),
-        pushedTypes: pushedEnvelopes()
-          .filter((e) => e.sessionId === sid)
-          .map((e) => e.event.type),
+        // By the scope it was published under: that, not the envelope's own
+        // field, is what decides which clients receive it.
+        pushedTypes: published(mockPublish, sessionEvents)
+          .filter(({ scope }) => scope.sessionId === sid)
+          .map(({ event }) => (event.type === "event" ? event.envelope.event.type : event.type)),
       };
     }
 
@@ -252,7 +327,140 @@ describe("agent event handler (canonical lifecycle stream)", () => {
       expect(a.persistedFor).toBeGreaterThan(0);
       expect(b.persistedFor).toBe(a.persistedFor);
       expect(b.invalidatedFor).toEqual(a.invalidatedFor);
+      expect(a.pushedTypes).toEqual([
+        "session.created",
+        "message.started",
+        "message.part",
+        "turn.ended",
+      ]);
       expect(b.pushedTypes).toEqual(a.pushedTypes);
+      // Each chat's envelopes went under that chat's scope, and nothing else was published.
+      expect(pushed().map(({ envelope }) => envelope.sessionId)).toEqual([
+        ...Array(4).fill("node-a-sess"),
+        ...Array(4).fill("node-b-sess"),
+      ]);
+    });
+  });
+
+  // ==========================================================================
+  // The push: to the chat's own clients, kept unless it is a token delta
+  // ==========================================================================
+
+  describe("publishing to the clients following the chat", () => {
+    const delta: LifecycleEvent = {
+      type: "message.part.delta",
+      sessionId: SESSION,
+      turnId: TURN,
+      messageId: "msg-1",
+      outputIndex: 1,
+      partIndex: 0,
+      partId: "part-1",
+      delta: { type: "text", text: "he" },
+      timestamp: T,
+    };
+
+    it("publishes the envelope as it arrived, under its chat's scope", () => {
+      const sent = envelope(messageStarted());
+
+      handler.handle(sent);
+
+      expect(mockPublish).toHaveBeenCalledTimes(1);
+      const [stream, scope, event] = mockPublish.mock.calls[0];
+      expect(stream).toBe(sessionEvents);
+      expect(scope).toEqual({ sessionId: SESSION });
+      // Not reshaped on its way through: the client folds what the engine sent.
+      expect(event).toEqual({ type: "event", envelope: sent });
+      expect(event.envelope).toBe(sent);
+    });
+
+    it("scopes by the envelope's session, so another chat's clients receive nothing", () => {
+      handler.handle({
+        sessionId: "sess-2",
+        seq: 1,
+        event: messageStarted({ sessionId: "sess-2" }),
+      });
+      handler.handle(envelope(messageStarted()));
+
+      expect(
+        published(mockPublish, sessionEvents).map(({ scope, event }) => [
+          scope,
+          event.type === "event" && event.envelope.sessionId,
+        ])
+      ).toEqual([
+        [{ sessionId: "sess-2" }, "sess-2"],
+        [{ sessionId: SESSION }, SESSION],
+      ]);
+    });
+
+    it("keeps what a returning client must replay, and does not keep a token delta", () => {
+      handler.handle(envelope(messageStarted()));
+      handler.handle(envelope(delta));
+      handler.handle(envelope(partEvent));
+      handler.handle(envelope(turnEnded()));
+
+      expect(pushed().map(({ envelope: e, keep }) => [e.event.type, keep])).toEqual([
+        ["message.started", true],
+        // Delivered, never replayed: the part's next event restates what it streamed.
+        ["message.part.delta", false],
+        ["message.part", true],
+        ["turn.ended", true],
+      ]);
+    });
+
+    it("does not keep an open part the engine sent live after a subscription", () => {
+      // `live: true` carries the seq of the last kept event before it; keeping
+      // it would number an event the engine itself did not keep.
+      handler.handle({ ...envelope(partEvent), live: true });
+
+      expect(pushed().map(({ envelope: e, keep }) => [e.event.type, keep])).toEqual([
+        ["message.part", false],
+      ]);
+    });
+
+    it("publishes nothing for the events that reach the clients another way, or not at all", () => {
+      const quiet: LifecycleEvent[] = [
+        { type: "session.usage", sessionId: SESSION, turnId: TURN, used: 1, timestamp: T },
+        {
+          type: "permission.requested",
+          sessionId: SESSION,
+          turnId: TURN,
+          requestId: "r",
+          title: "Allow?",
+          options: [],
+          timestamp: T,
+        },
+        {
+          type: "permission.resolved",
+          sessionId: SESSION,
+          turnId: TURN,
+          requestId: "r",
+          outcome: { outcome: "cancelled" },
+          timestamp: T,
+        },
+        {
+          type: "raw",
+          sessionId: SESSION,
+          turnId: TURN,
+          harness: "claude-code",
+          data: {},
+          timestamp: T,
+        },
+        { type: "session.ended", sessionId: SESSION, reason: "idle", timestamp: T },
+      ];
+
+      for (const event of quiet) handler.handle(envelope(event));
+
+      expect(mockPublish).not.toHaveBeenCalled();
+    });
+
+    it("publishes a turn's start: a client has no other source for when it began", () => {
+      handler.handle(
+        envelope({ type: "turn.started", sessionId: SESSION, turnId: TURN, timestamp: T })
+      );
+      // Kept, so a client that was away when the turn began still learns its start.
+      expect(pushed().map(({ envelope: e, keep }) => [e.event.type, keep])).toEqual([
+        ["turn.started", true],
+      ]);
     });
   });
 
@@ -274,7 +482,7 @@ describe("agent event handler (canonical lifecycle stream)", () => {
       handler.handle(envelope(created()));
 
       expect(mockPersistAgentSessionId).toHaveBeenCalledWith(SESSION, "native-abc");
-      expect(mockInvalidate).toHaveBeenCalledWith(["workspaces", "sessions", "session", "stats"], {
+      expect(mockInvalidate).toHaveBeenCalledWith(["workspaces", "sessions", "session"], {
         sessionIds: [SESSION],
       });
     });
@@ -285,8 +493,12 @@ describe("agent event handler (canonical lifecycle stream)", () => {
       handler.handle(envelope(created(false)));
 
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("did NOT resume"));
-      // The flag reaches the UI too — the envelope is pushed verbatim.
-      expect(pushedEnvelopes().at(-1)?.event).toMatchObject({ resumed: false });
+      // The flag reaches the UI too — the envelope is published verbatim, and
+      // kept: a client that reconnects must still learn the context was lost.
+      expect(pushed().at(-1)).toMatchObject({
+        envelope: { sessionId: SESSION, event: { type: "session.created", resumed: false } },
+        keep: true,
+      });
     });
 
     it("does not warn on a successful resume", () => {
@@ -301,7 +513,7 @@ describe("agent event handler (canonical lifecycle stream)", () => {
   // ==========================================================================
 
   describe("message.started", () => {
-    it("folds the engine's user echo into a message row and invalidates the page", () => {
+    it("folds the engine's user echo into a message row and invalidates the session, not the transcript", () => {
       const echo = messageStarted({ role: "user", outputIndex: 0, messageId: "user-msg" });
 
       handler.handle(envelope(echo));
@@ -313,9 +525,9 @@ describe("agent event handler (canonical lifecycle stream)", () => {
         role: "user",
         turnId: TURN,
       });
-      expect(mockInvalidate).toHaveBeenCalledWith(["messages", "session"], {
-        sessionIds: [SESSION],
-      });
+      // The row reaches clients on the chat's stream; only the session's own row is read again.
+      expect(mockInvalidate).toHaveBeenCalledWith(["session"], { sessionIds: [SESSION] });
+      expect(pushedEnvelopes().map((e) => e.event.type)).toEqual(["message.started"]);
     });
 
     it("carries turn, parent tool call and model into the folded message", () => {
@@ -344,7 +556,9 @@ describe("agent event handler (canonical lifecycle stream)", () => {
 
       expect(mockInvalidate).not.toHaveBeenCalled();
       // The push still happens: live rendering must not depend on the write.
-      expect(pushedEnvelopes()).toHaveLength(1);
+      expect(pushed().map(({ envelope: e, keep }) => [e.event.type, keep])).toEqual([
+        ["message.started", true],
+      ]);
     });
 
     it("reports only the part when its message is already known, and does not re-invalidate", () => {
@@ -386,10 +600,12 @@ describe("agent event handler (canonical lifecycle stream)", () => {
           partIndex: 0,
         },
       ]);
-      expect(pushedEnvelopes()).toHaveLength(1);
+      expect(pushed().map(({ envelope: e, keep }) => [e.event.type, keep])).toEqual([
+        ["message.part", true],
+      ]);
     });
 
-    it("forwards deltas without touching the database", () => {
+    it("forwards deltas without touching the database, and without keeping them", () => {
       handler.handle(
         envelope({
           type: "message.part.delta",
@@ -410,7 +626,126 @@ describe("agent event handler (canonical lifecycle stream)", () => {
       // protocol does not promise. The settling message.part snapshot writes.
       expect(mockPersistChanges).not.toHaveBeenCalled();
       expect(mockInvalidate).not.toHaveBeenCalled();
-      expect(pushedEnvelopes()).toHaveLength(1);
+      // Delivered to the chat's clients now; a client that was away never gets
+      // it again (the settling message.part restates the text).
+      expect(pushed().map(({ envelope: e, keep }) => [e.event.type, keep])).toEqual([
+        ["message.part.delta", false],
+      ]);
+    });
+
+    it("opens a chat's subscription with the reply still being typed, as it stands", () => {
+      // What the stream sends a client that starts following a chat, or returns to it.
+      const [stream, opening] = mockOpenWith.mock.calls.at(-1)!;
+      expect(stream.name).toBe("sessionEvents");
+      expect(opening({ sessionId: SESSION })).toEqual([]);
+
+      const streaming = { ...partEvent.part, text: "", state: "streaming" };
+      handler.handle(envelope({ ...partEvent, part: streaming } as LifecycleEvent));
+      for (const text of ["hel", "lo"]) {
+        handler.handle(
+          envelope({
+            type: "message.part.delta",
+            sessionId: SESSION,
+            turnId: TURN,
+            messageId: "msg-1",
+            outputIndex: 1,
+            partIndex: 0,
+            partId: "part-1",
+            delta: { type: "text", text },
+            timestamp: T,
+          })
+        );
+      }
+
+      expect(opening({ sessionId: SESSION })).toEqual([
+        {
+          type: "event",
+          envelope: expect.objectContaining({
+            sessionId: SESSION,
+            live: true,
+            event: expect.objectContaining({
+              type: "message.part",
+              part: expect.objectContaining({ id: "part-1", text: "hello", state: "streaming" }),
+            }),
+          }),
+        },
+      ]);
+      // Another chat is told nothing of this one.
+      expect(opening({ sessionId: "other-chat" })).toEqual([]);
+
+      handler.handle(envelope(partEvent));
+      expect(opening({ sessionId: SESSION })).toEqual([]);
+    });
+
+    it("opens it with the part a restored cloud transcript left being typed", () => {
+      // The backend attached to a cloud chat mid-reply: the platform's snapshot holds the
+      // part as typed so far, and its tokens keep arriving on the live stream.
+      const snapshot = SessionSnapshotEventSchema.parse({
+        type: "session.snapshot",
+        state: {
+          sessionId: "agnt-session",
+          organizationId: "org",
+          workspaceId: "workspace",
+          status: "ready",
+          currentTurnId: TURN,
+        },
+        messages: [
+          {
+            id: "msg-1",
+            sessionId: "agnt-session",
+            turnId: TURN,
+            messageIndex: 0,
+            outputIndex: 1,
+            role: "assistant",
+            createdAt: T,
+            parts: [
+              {
+                type: "text",
+                id: "part-1",
+                sessionId: "agnt-session",
+                messageId: "msg-1",
+                text: "Typed so",
+                state: "streaming",
+              },
+            ],
+          },
+        ],
+      });
+      handler.hydrateCloudSnapshot(SESSION, snapshot);
+      handler.handle(
+        envelope({
+          type: "message.part.delta",
+          sessionId: SESSION,
+          turnId: TURN,
+          messageId: "msg-1",
+          outputIndex: 1,
+          partIndex: 0,
+          partId: "part-1",
+          delta: { type: "text", text: " far" },
+          timestamp: T,
+        })
+      );
+
+      // A client that opens the chat only now is sent the part as it stands.
+      const [, opening] = mockOpenWith.mock.calls.at(-1)!;
+      expect(opening({ sessionId: SESSION })).toEqual([
+        {
+          type: "event",
+          envelope: expect.objectContaining({
+            sessionId: SESSION,
+            live: true,
+            event: expect.objectContaining({
+              type: "message.part",
+              sessionId: SESSION,
+              part: expect.objectContaining({
+                id: "part-1",
+                text: "Typed so far",
+                state: "streaming",
+              }),
+            }),
+          }),
+        },
+      ]);
     });
   });
 
@@ -438,6 +773,25 @@ describe("agent event handler (canonical lifecycle stream)", () => {
       });
       expect(lastOutcome()).toEqual({ status: "idle" });
       expect(mockRefreshPr).toHaveBeenCalledWith(SESSION);
+    });
+
+    it("tells every client when a cloud turn's work was not saved, and nothing when it was", () => {
+      const saved = { committed: true, pushed: true, sha: "remote-commit" };
+      handler.handle(envelope(turnEnded({ gitSync: saved } as Partial<TurnEndedEvent>)));
+      expect(published(mockPublish, cloudSaveFailures)).toEqual([]);
+
+      const failed = { committed: true, pushed: false, error: "GitHub rejected the push" };
+      handler.handle(
+        envelope(turnEnded({ turnId: "turn-2", gitSync: failed } as Partial<TurnEndedEvent>))
+      );
+      // Under no scope: a client hears it whichever chats it follows.
+      expect(published(mockPublish, cloudSaveFailures)).toEqual([
+        {
+          scope: {},
+          event: { sessionId: SESSION, turnId: "turn-2", error: "GitHub rejected the push" },
+          options: undefined,
+        },
+      ]);
     });
 
     it("marks a cancelled turn instead of inserting a synthetic message", () => {
@@ -622,7 +976,7 @@ describe("agent event handler (canonical lifecycle stream)", () => {
       const [, state, changes] = mockPersistChanges.mock.calls[0];
       expect(changes).toEqual([{ kind: "usage_updated" }]);
       expect((state as ConversationState).usage).toMatchObject({ used: 1234, size: 200_000 });
-      expect(mockInvalidate).toHaveBeenCalledWith(["workspaces", "sessions", "session", "stats"], {
+      expect(mockInvalidate).toHaveBeenCalledWith(["workspaces", "sessions", "session"], {
         sessionIds: [SESSION],
       });
       expect(pushedEnvelopes()).toHaveLength(0);
@@ -677,10 +1031,10 @@ describe("agent event handler (canonical lifecycle stream)", () => {
         compactionId: "cmp-1",
         status: "completed",
       });
-      expect(mockInvalidate).toHaveBeenCalledWith(["messages", "session"], {
-        sessionIds: [SESSION],
-      });
-      expect(pushedEnvelopes()).toHaveLength(1);
+      expect(mockInvalidate).toHaveBeenCalledWith(["session"], { sessionIds: [SESSION] });
+      expect(pushed().map(({ envelope: e, keep }) => [e.event.type, keep])).toEqual([
+        ["session.compaction", true],
+      ]);
     });
   });
 
@@ -701,7 +1055,9 @@ describe("agent event handler (canonical lifecycle stream)", () => {
       expect(mockPersistSessionError).not.toHaveBeenCalled();
       expect(invalidated()).toEqual([]);
       // Still forwarded as a diagnostic.
-      expect(pushedEnvelopes()).toHaveLength(1);
+      expect(pushed().map(({ envelope: e, keep }) => [e.event.type, keep])).toEqual([
+        ["error", true],
+      ]);
     });
 
     it("keeps a swallowed recoverable error from suppressing the real one", () => {
@@ -729,13 +1085,99 @@ describe("agent event handler (canonical lifecycle stream)", () => {
   // Turn admission mirror
   // ==========================================================================
 
+  describe("cloud snapshots", () => {
+    function restore(state: Partial<SessionSnapshotEvent["state"]>) {
+      const snapshot = SessionSnapshotEventSchema.parse({
+        type: "session.snapshot",
+        state: {
+          sessionId: SESSION,
+          organizationId: "org",
+          workspaceId: "w",
+          status: "ready",
+          ...state,
+        },
+      });
+      handler.hydrateCloudSnapshot(SESSION, snapshot);
+    }
+
+    it("adopts another client's turn on a free chat", () => {
+      restore({ currentTurnId: "browser-turn" });
+      expect(holdingTurn(SESSION)?.turnId).toBe("browser-turn");
+    });
+
+    it("releases the turn the snapshot replaced and leaves the successor's status alone on replay", () => {
+      claimTurn(SESSION, TURN);
+      handler.handle(
+        envelope({ type: "turn.started", sessionId: SESSION, turnId: TURN, timestamp: T })
+      );
+      restore({
+        currentTurnId: "browser-turn",
+        turns: [{ turnId: TURN, startedAt: T, endedAt: T + 1, stopReason: "end_turn" }],
+      });
+      expect(holdingTurn(SESSION)?.turnId).toBe("browser-turn");
+      expect(mockPersistTurn).not.toHaveBeenCalled();
+      handler.handle(envelope(turnEnded({ stopReason: "cancelled", timestamp: T + 2 })));
+      expect(lastOutcome()).toBeUndefined();
+      expect(holdingTurn(SESSION)?.turnId).toBe("browser-turn");
+    });
+
+    it("admits a platform start after a snapshot terminal stamped by a faster desktop clock", () => {
+      restore({ currentTurnId: TURN });
+      // The driver synthesizes this envelope from a metadata-only terminal on reconnect.
+      handler.handle(envelope(turnEnded({ timestamp: T + 60_000 })));
+      mockPersistSessionWorking.mockClear();
+      handler.handle(
+        envelope({ type: "turn.started", sessionId: SESSION, turnId: "next", timestamp: T })
+      );
+      expect(holdingTurn(SESSION)?.turnId).toBe("next");
+      expect(mockPersistSessionWorking).toHaveBeenCalledExactlyOnceWith(SESSION);
+    });
+
+    it("leaves a quiet snapshot release open to a later native end", () => {
+      restore({ currentTurnId: TURN });
+      restore({ currentTurnId: null });
+      expect(lastTurn(SESSION)).toMatchObject({ turnId: TURN, nativeEnd: false });
+    });
+
+    it("keeps our pending send when the snapshot has not seen it yet", () => {
+      claimTurn(SESSION, TURN);
+      restore({ currentTurnId: null });
+      expect(holdingTurn(SESSION)?.turnId).toBe(TURN);
+      expect(mockRestoreCloudSnapshot).toHaveBeenCalledWith(SESSION, expect.anything(), true);
+    });
+  });
+
   describe("turn admission mirror", () => {
+    it("notifies the open chat when its admitted turn with a user message ends locally", () => {
+      wireTestTurnNotices({ recover: () => ["unread"], stored: handler.turnStored });
+      claimTurn(SESSION, TURN);
+      handler.handle(
+        envelope({ type: "turn.started", sessionId: SESSION, turnId: TURN, timestamp: T })
+      );
+      handler.handle(envelope(messageStarted({ role: "user", outputIndex: 0 })));
+      handler.handle(envelope(partEvent));
+      mockPublish.mockClear();
+      releaseTurn(SESSION, TURN, { type: "cancelled" });
+      expect(mockPersistTurn).toHaveBeenCalledWith(SESSION, {
+        turnId: TURN,
+        stopReason: "cancelled",
+        endedAt: expect.any(Number),
+        undeliveredSteers: ["unread"],
+      });
+      expect(mockResetSubscribers).toHaveBeenCalledExactlyOnceWith(sessionEvents, {
+        sessionId: SESSION,
+      });
+      expect(mockPublish).not.toHaveBeenCalled();
+    });
+
     it("adopts a cloud turn started by another client after our turn ends", () => {
-      handler.beginTurn(SESSION, TURN);
+      claimTurn(SESSION, TURN);
       handler.handle(
         envelope({ type: "turn.started", sessionId: SESSION, turnId: TURN, timestamp: T })
       );
       handler.handle(envelope(turnEnded()));
+      expect(mockPersistSessionWorking).toHaveBeenCalledExactlyOnceWith(SESSION);
+      mockPersistSessionWorking.mockClear();
 
       handler.handle(
         envelope({
@@ -745,7 +1187,9 @@ describe("agent event handler (canonical lifecycle stream)", () => {
           timestamp: T + 1,
         })
       );
-      expect(handler.liveTurnId(SESSION)).toBe("browser-turn");
+      expect(holdingTurn(SESSION)?.turnId).toBe("browser-turn");
+      // Another client's turn: the chat is working from its first event.
+      expect(mockPersistSessionWorking).toHaveBeenCalledExactlyOnceWith(SESSION);
       handler.handle(
         envelope(
           turnEnded({
@@ -761,14 +1205,26 @@ describe("agent event handler (canonical lifecycle stream)", () => {
       });
     });
 
-    it("records a native ACK that returns after an instant terminal", () => {
-      handler.beginTurn(SESSION, TURN);
-      handler.handle(
-        envelope({ type: "turn.started", sessionId: SESSION, turnId: TURN, timestamp: T })
-      );
-      handler.handle(envelope(turnEnded()));
-      handler.confirmTurn(SESSION, TURN);
+    it.each([false, true])(
+      "a late ACK leaves the chat free after its turn ends (a second turn ended: %s)",
+      (secondEnded) => {
+        claimTurn(SESSION, TURN);
+        handler.handle(envelope(turnEnded()));
+        if (secondEnded) {
+          claimTurn(SESSION, "second");
+          handler.handle(envelope(turnEnded({ turnId: "second" })));
+        }
+        admitTurn(SESSION, TURN);
+        expect(holdingTurn(SESSION)).toBeUndefined();
+        expect(lastTurn(SESSION)?.turnId).toBe(secondEnded ? "second" : TURN);
+      }
+    );
 
+    it("keeps a replayed start and end in the history after a later turn has ended", () => {
+      handler.handle(envelope(turnEnded({ turnId: "historical", timestamp: T - 1 })));
+      claimTurn(SESSION, TURN);
+      handler.handle(envelope(turnEnded()));
+      outcomes.length = 0;
       handler.handle(
         envelope({
           type: "turn.started",
@@ -778,32 +1234,27 @@ describe("agent event handler (canonical lifecycle stream)", () => {
         })
       );
       handler.handle(envelope(turnEnded({ turnId: "historical", stopReason: "error" })));
-      expect(handler.liveTurnId(SESSION)).toBeUndefined();
+      expect(holdingTurn(SESSION)?.turnId).toBeUndefined();
       expect(lastOutcome("historical")).toBeUndefined();
-      expect(handler.beginTurn(SESSION, "next")).toBe(true);
+      expect(claimTurn(SESSION, "next")).toBe(true);
     });
 
     it("refuses a second turn while one is live, and frees it at turn.ended", () => {
-      expect(handler.beginTurn(SESSION, TURN)).toBe(true);
-      expect(handler.beginTurn(SESSION, "turn-2")).toBe(false);
+      expect(claimTurn(SESSION, TURN)).toBe(true);
+      expect(claimTurn(SESSION, "turn-2")).toBe(false);
 
       handler.handle(envelope(turnEnded()));
 
-      expect(handler.beginTurn(SESSION, "turn-2")).toBe(true);
-    });
-
-    it("force-registers when the server accepted a turn we thought was busy", () => {
-      handler.beginTurn(SESSION, TURN);
-      expect(handler.beginTurn(SESSION, "turn-2", { force: true })).toBe(true);
+      expect(claimTurn(SESSION, "turn-2")).toBe(true);
     });
 
     it("rolls back only its own rejected admission", () => {
-      handler.beginTurn(SESSION, TURN);
-      handler.abortTurn(SESSION, "someone-else");
-      expect(handler.beginTurn(SESSION, "turn-2")).toBe(false);
+      claimTurn(SESSION, TURN);
+      refuseTurn(SESSION, "someone-else");
+      expect(claimTurn(SESSION, "turn-2")).toBe(false);
 
-      handler.abortTurn(SESSION, TURN);
-      expect(handler.beginTurn(SESSION, "turn-2")).toBe(true);
+      refuseTurn(SESSION, TURN);
+      expect(claimTurn(SESSION, "turn-2")).toBe(true);
     });
   });
 
@@ -915,9 +1366,13 @@ describe("agent event handler (canonical lifecycle stream)", () => {
     } as unknown as LifecycleEvent;
 
     it("forwards it verbatim instead of throwing or dropping it", () => {
-      expect(() => handler.handle(envelope(future))).not.toThrow();
+      const sent = envelope(future);
 
-      expect(pushedEnvelopes().map((e) => e.event.type)).toEqual(["session.checkpoint"]);
+      expect(() => handler.handle(sent)).not.toThrow();
+
+      // Kept like any event the engine numbered: leaving it out of a replay
+      // would be the same hole in a returning client's transcript.
+      expect(pushed()).toEqual([{ envelope: sent, keep: true }]);
     });
 
     it("persists nothing — there are no columns for a shape it cannot read", () => {
@@ -969,7 +1424,7 @@ describe("agent event handler (canonical lifecycle stream)", () => {
 
       // A fresh entry means the old one is gone: beginTurn only refuses when a
       // live turn is still registered.
-      expect(handler.beginTurn(SESSION, "turn-3")).toBe(true);
+      expect(claimTurn(SESSION, "turn-3")).toBe(true);
     });
   });
 
@@ -979,12 +1434,14 @@ describe("agent event handler (canonical lifecycle stream)", () => {
 
   describe("handleTitle", () => {
     it("persists the title and invalidates the session resources", () => {
+      const push = vi.spyOn(cloud, "pushCloudSessionFacts");
       handler.handleTitle(SESSION, "Fix the login bug");
 
       expect(mockPersistSessionTitle).toHaveBeenCalledWith(SESSION, "Fix the login bug");
-      expect(mockInvalidate).toHaveBeenCalledWith(["workspaces", "sessions", "session", "stats"], {
+      expect(mockInvalidate).toHaveBeenCalledWith(["workspaces", "sessions", "session"], {
         sessionIds: [SESSION],
       });
+      expect(push).not.toHaveBeenCalled();
     });
   });
 });
