@@ -17,10 +17,11 @@ import { applyShellEnvironment } from "./agents/environment";
 import { setHost, type DeusHost } from "./host-link";
 import { observeLifecycleEvent, observeTurnStart, trackedSessions } from "./session-tracker";
 import { maybeFetchTitle } from "./title-watch";
+import { closeAllRecordingSessions, closeRecordingSession } from "./agents/deus-tools/recording";
 import {
   buildAgentBrowserTurnEnv,
   closeAllBrowserSessions,
-  closeBrowserSession,
+  closeBrowserSession as closeBrowser,
   setBrowserInstanceScope,
   sweepStaleBrowserSessions,
 } from "./agents/deus-tools/agent-browser-client";
@@ -29,10 +30,18 @@ export type { DeusHost, SessionTitle } from "./host-link";
 export {
   buildAgentBrowserTurnEnv,
   closeAllBrowserSessions,
-  closeBrowserSession,
   setBrowserInstanceScope,
   sweepStaleBrowserSessions,
 };
+
+/** Finalize capture before closing the chat's source. Detached renders continue. */
+export async function closeBrowserSession(sessionId: string): Promise<void> {
+  try {
+    await closeRecordingSession(sessionId);
+  } finally {
+    await closeBrowser(sessionId);
+  }
+}
 
 let server: AgentServer | null = null;
 
@@ -94,6 +103,7 @@ export async function stopEngine(): Promise<void> {
   try {
     await running?.shutdown();
   } finally {
+    await closeAllRecordingSessions();
     await closeAllBrowserSessions();
   }
 }

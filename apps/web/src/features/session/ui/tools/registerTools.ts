@@ -106,6 +106,7 @@ export function registerAllTools() {
   // Deus MCP — Recording tools
   toolRegistry.register("recording_start", RecordingStartToolRenderer);
   toolRegistry.register("recording_stop", RecordingStopToolRenderer);
+  toolRegistry.register("recording_status", RecordingStopToolRenderer);
 
   // Deus MCP — Automations (a card reads the tool's own name from its part)
   toolRegistry.register("automation_update", AutomationToolRenderer);

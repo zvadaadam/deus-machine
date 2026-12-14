@@ -1,0 +1,30 @@
+{
+  "lockfileVersion": 1,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "deus-recording-media",
+      "optionalDependencies": {
+        "@seankit/ffmpeg-darwin-arm64": "9.0.2",
+        "@seankit/ffmpeg-darwin-x64": "9.0.2",
+        "@seankit/ffmpeg-linux-x64": "9.0.2",
+        "@seankit/ffprobe-darwin-arm64": "9.0.2",
+        "@seankit/ffprobe-darwin-x64": "9.0.2",
+        "@seankit/ffprobe-linux-x64": "9.0.2",
+      },
+    },
+  },
+  "packages": {
+    "@seankit/ffmpeg-darwin-arm64": ["@seankit/ffmpeg-darwin-arm64@9.0.2", "", { "os": "darwin", "cpu": "arm64" }, "sha512-PhoVSG3pUti6ZlCcftQjfnrqkIt8TIfjuvj7N3yrTe0HucA7K/tEVGfRfDdnQ+YsiekvKdpfh2a3/9bepuCcvw=="],
+
+    "@seankit/ffmpeg-darwin-x64": ["@seankit/ffmpeg-darwin-x64@9.0.2", "", { "os": "darwin", "cpu": "x64" }, "sha512-8iBwGbha0ewEF7dtWyrjXmi/V+PiR2srVLA57C0N+hsRhkk1+lA7quVW8cdemHOjp3clgICJS/r0+NToK1B3Ow=="],
+
+    "@seankit/ffmpeg-linux-x64": ["@seankit/ffmpeg-linux-x64@9.0.2", "", { "os": "linux", "cpu": "x64" }, "sha512-aNMGg6wt+Fj4KMZfIGbUe0EzJlBq1kD8JZdt4OaqFfEL/s7N93Dnsir+gwOkgjw108EhLbRtW5IxaOSeXJDssQ=="],
+
+    "@seankit/ffprobe-darwin-arm64": ["@seankit/ffprobe-darwin-arm64@9.0.2", "", { "os": "darwin", "cpu": "arm64" }, "sha512-8iSW6z74+TbhRPWzeBJdFRZsQStStvuAQK3PZfd00Uw0Hg9zpIc9TZjm7ia3s5gtFhlJ4OGHWZNuAhCIc4EvmA=="],
+
+    "@seankit/ffprobe-darwin-x64": ["@seankit/ffprobe-darwin-x64@9.0.2", "", { "os": "darwin", "cpu": "x64" }, "sha512-gVl+2bQ3Inuh/1Zq3Y8iWeRIbqttat45qWqlvzEvKFUuyzGiOBFCZtc6720NUMw7wBX+kMLcAw+ya3gt/muW0Q=="],
+
+    "@seankit/ffprobe-linux-x64": ["@seankit/ffprobe-linux-x64@9.0.2", "", { "os": "linux", "cpu": "x64" }, "sha512-isieiFAUC86jw3zAENXl1dbC6OtIKsyAFfQmMoT7WxILiz+zoDTkdZaQUT+ALInQZvkjn+2w5CK6SU4Be6cedw=="],
+  }
+}

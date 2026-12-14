@@ -35,6 +35,13 @@ asarUnpack:
   - "resources/**"
   - "node_modules/@napi-rs/canvas/**"
   - "node_modules/@napi-rs/canvas-*/**"
+extraResources:
+  # electron-builder excludes bun.lock from the ordinary app file collector.
+  - from: "resources/recording-media/bun.lock"
+    to: "app.asar.unpacked/resources/recording-media/bun.lock"
+  - from: "node_modules/@deus/screen-studio"
+    to: "licenses/screen-studio"
+    filter: ["LICENSE", "NOTICE"]
 mac:
   category: public.app-category.developer-tools
   # Ship vendor-signed CLIs as received. Keychain recognizes Codex by OpenAI's signature.

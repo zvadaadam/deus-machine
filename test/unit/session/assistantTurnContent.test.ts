@@ -85,6 +85,37 @@ const picture = tool("picture", {
   state: { ...done, content: [{ type: "image", data: "sample", mimeType: "image/png" }] },
 });
 const recording = tool("recording", { toolName: "deus_chat_tools.recording_stop" });
+it("keeps the final video from recording_status and folds prior progress", () => {
+  const stop = tool("stop", {
+    toolName: "deus_chat_tools.recording_stop",
+    state: { ...done, output: JSON.stringify({ status: "rendering" }) },
+  });
+  const status = "deus_chat_tools.recording_status";
+  const waiting = tool("wait", {
+    toolName: status,
+    state: {
+      ...done,
+      output: JSON.stringify({ status: "complete", video: { status: "rendering" } }),
+    },
+  });
+  const result = tool("result", {
+    toolName: status,
+    state: {
+      ...done,
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            status: "complete",
+            video: { status: "done", outputPath: "/tmp/video.mp4" },
+          }),
+        },
+      ],
+    },
+  });
+  expect([...staysAtEnd([stop, waiting, result, a])]).toEqual(["answer", "result"]);
+});
+
 type RowShape = (string | string[])[];
 it.each<[string, Part[], RowShape, RowShape, string[]]>([
   ["text only", [a], ["answer"], [], ["answer"]],

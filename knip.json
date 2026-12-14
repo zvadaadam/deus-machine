@@ -3,7 +3,7 @@
   "workspaces": {
     ".": {
       "entry": [
-        "apps/backend/src/server.ts",
+        "apps/backend/bundle.ts",
         "apps/agent-server/index.ts",
         "apps/desktop/main/index.ts",
         "apps/desktop/preload/index.ts",
@@ -54,10 +54,6 @@
       "eslint": {
         "config": ["eslint.config.mjs"]
       }
-    },
-    "packages/screen-studio": {
-      "entry": ["test/**/*.ts"],
-      "project": ["src/**/*.ts", "test/**/*.ts"]
     },
     "packages/runtime-client": {
       "entry": ["test/**/*.ts"],

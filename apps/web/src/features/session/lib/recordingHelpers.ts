@@ -16,6 +16,7 @@ export interface MappedEvent {
 }
 
 interface RecordingStopData {
+  summary?: string;
   outputPath?: string;
   thumbnailPath?: string;
   duration?: number;
@@ -63,8 +64,33 @@ export function parseRecordingResult(toolResult?: {
   }
 }
 
-export function parseRecordingStopResult(toolResult?: { content?: unknown }): RecordingStopData {
+/** Status reports capture on the outside and the render (including chapters) under video. */
+export function recordingVideo(toolResult?: { content?: unknown }) {
   const result = parseRecordingResult(toolResult);
+  return isRecord(result?.video) ? result.video : result;
+}
+
+function recordingSummary(result: Record<string, unknown>): string | undefined {
+  switch (result.status) {
+    case "rendering":
+      return typeof result.progress === "string"
+        ? `Rendering · ${result.progress}`
+        : "Rendering video";
+    case "failed":
+      return typeof result.error === "string" ? result.error : "Rendering failed";
+    case "cancelled":
+      return "Render cancelled";
+    case "recording":
+      return "Recording";
+    case "complete":
+      return "Capture complete";
+    default:
+      return undefined;
+  }
+}
+
+export function parseRecordingStopResult(toolResult?: { content?: unknown }): RecordingStopData {
+  const result = recordingVideo(toolResult);
   if (!result) {
     return { chapters: [], events: [], eventCount: 0 };
   }
@@ -106,7 +132,15 @@ export function parseRecordingStopResult(toolResult?: { content?: unknown }): Re
 
   const eventCount = finiteNonNegative(result.eventCount) ?? events.length;
 
-  return { outputPath, thumbnailPath, duration, chapters, events, eventCount };
+  return {
+    outputPath,
+    thumbnailPath,
+    duration,
+    chapters,
+    events,
+    eventCount,
+    summary: recordingSummary(result),
+  };
 }
 
 /**

@@ -40,7 +40,8 @@ apps/
   backend/        Node.js API server (Hono, SQLite, agent coordination)
   agent-server/   Stateless Claude/Codex SDK wrapper (JSON-RPC 2.0)
 shared/           Types and constants shared across apps
-packages/         Internal packages (screen-studio)
+packages/         Shared runtime client
+vendor/           Compiled recorder package (see docs/recording.md)
 ```
 
 ## Code Style

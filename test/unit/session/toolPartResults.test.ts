@@ -8,6 +8,9 @@ import type { BaseToolRendererProps } from "@/features/session/ui/tools/componen
 import { GlobToolRenderer } from "@/features/session/ui/tools/renderers/GlobToolRenderer";
 
 vi.mock("@/shared/theme/ThemeProvider", () => ({ useTheme: () => ({ actualTheme: "light" }) }));
+vi.mock("@/features/file-browser/api/useFileUrl", () => ({
+  useFileUrl: (_kind: string, path?: string) => ({ url: path }),
+}));
 
 vi.mock("@/features/session/ui/tools/components/BaseToolRenderer", async (importOriginal) => {
   const { BaseToolRenderer } =
@@ -127,6 +130,24 @@ it("keeps the code and line count for a text Read", () => {
   const html = expanded({ ...part, mcp: undefined });
   expect(html).toContain("const x = 1;");
   expect(html).toContain("2 lines");
+});
+
+it("shows render progress and plays the video returned by recording_status", () => {
+  const stop = completed(
+    "recording_stop",
+    "recording_stop",
+    {},
+    JSON.stringify({
+      status: "rendering",
+      progress: "38%",
+    })
+  );
+  expect(expanded(stop)).toContain("Rendering · 38%");
+  const video = { status: "done", outputPath: "/tmp/demo.mp4", duration: 12 };
+  const result = completed("recording_status", "mcp__deus_chat_tools__recording_status", {}, "", [
+    { type: "text", text: JSON.stringify({ status: "complete", video }) },
+  ]);
+  expect(expanded(result)).toContain('aria-label="Open recording player"');
 });
 
 it("shows why a recording stop failed", () => {

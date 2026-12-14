@@ -7,6 +7,7 @@ import packageJson from "../../package.json";
 import { DEUS_DB_FILENAME, PACKAGED_SYSTEM_PATHS } from "../../shared/runtime";
 import { defaultDatabasePathForEnv } from "../../shared/lib/child-env";
 import { configureBackendEnv } from "../backend/runtime-env";
+import { runRecordingWorker } from "../backend/recording-worker";
 
 const VERSION = packageJson.version;
 const RUNTIME_NAME = "deus-runtime";
@@ -102,7 +103,7 @@ const RUNTIME_CHECKS = {
     }
   },
   canvas: async () => {
-    const { loadCanvas } = await import("../../packages/screen-studio/src/render/painter");
+    const { loadCanvas } = await import("@deus/screen-studio/canvas");
     const canvas = await loadCanvas();
     if (!canvas) throw new Error("@napi-rs/canvas did not load");
     const png = await canvas.createCanvas(8, 8).encode("png");
@@ -230,6 +231,9 @@ async function run(command: RuntimeCommand, dataDir?: string): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  // The backend already provided its native modules and login-shell PATH.
+  if (process.argv[2] === "recorder") return runRecordingWorker(process.argv.slice(3));
+
   let args: ParsedArgs;
   try {
     args = parseArgs(process.argv.slice(2));

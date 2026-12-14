@@ -573,28 +573,28 @@ export class AgentBrowser {
 
   async getRecordingTarget(
     signal?: AbortSignal
-  ): Promise<{ endpoint: string; url?: string } | null> {
+  ): Promise<{ endpoint: string; targetId: string } | null> {
     try {
       return await this.enqueue(async () => {
         if (!this.started && !(await isDaemonActive(this.sessionName, signal))) {
           return null;
         }
-        const batch = await this.batchQueued(
-          [
-            ["get", "cdp-url"],
-            ["get", "url"],
-          ],
-          { timeoutMs: 15_000, signal }
-        );
+        const batch = await this.batchQueued([["get", "cdp-url"], ["tab"]], {
+          timeoutMs: 15_000,
+          signal,
+        });
         if (!batch.success) return null;
         const [cdpItem, pageItem] = batch.items;
         const endpoint =
           cdpItem?.success && typeof cdpItem.result?.cdpUrl === "string"
             ? cdpItem.result.cdpUrl
             : null;
-        if (!endpoint) return null;
-        const { url } = parsePageMeta(pageItem, undefined);
-        return { endpoint, ...(url ? { url } : {}) };
+        // Two tabs may have identical URLs. Never guess which tab to record.
+        const tabs = pageItem?.success && pageItem.result?.tabs;
+        if (!endpoint || !Array.isArray(tabs)) return null;
+        const active = tabs.filter((tab) => tab?.active === true);
+        const targetId = active.length === 1 && active[0].targetId;
+        return typeof targetId === "string" && targetId ? { endpoint, targetId } : null;
       }, signal);
     } catch {
       return null;

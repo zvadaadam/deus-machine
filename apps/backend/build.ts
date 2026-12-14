@@ -29,7 +29,7 @@ const result = Bun.spawnSync({
   cmd: [
     "bun",
     "build",
-    path.join(backendDir, "src/server.ts"),
+    path.join(backendDir, "bundle.ts"),
     "--target=node",
     "--format=cjs",
     "--sourcemap=none",
