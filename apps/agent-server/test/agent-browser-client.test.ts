@@ -97,6 +97,19 @@ function makeFakeChild(
 
 function defaultBatchResponder(commands: string[][]) {
   return commands.map((command) => {
+    if (command[0] === "tab") {
+      return {
+        command,
+        success: true,
+        error: null,
+        result: {
+          tabs: [
+            { targetId: "A", active: false, url: "http://localhost:3000/app" },
+            { targetId: "B", active: true, url: "http://localhost:3000/app" },
+          ],
+        },
+      };
+    }
     if (command[0] === "get" && command[1] === "url") {
       return { command, success: true, error: null, result: { url: "http://localhost:3000/app" } };
     }
@@ -108,7 +121,7 @@ function defaultBatchResponder(commands: string[][]) {
         command,
         success: true,
         error: null,
-        result: { cdpUrl: "ws://127.0.0.1:41000/devtools/page/A" },
+        result: { cdpUrl: "ws://127.0.0.1:41000/devtools/browser/demo" },
       };
     }
     return { command, success: true, error: null, result: { ok: true } };
@@ -261,18 +274,13 @@ describe("agent-browser host client", () => {
     await expect(browserFor("session-inactive").getRecordingTarget()).resolves.toBeNull();
     expect(capturedBatches).toEqual([]);
 
-    // Active CLI-started session resolves endpoint + page URL in one batch.
+    // Both tabs have the same URL. Only the active one should be recorded.
     activeExternalSessions.add(browserSessionName("session-rec"));
     await expect(browserFor("session-rec").getRecordingTarget()).resolves.toEqual({
-      endpoint: "ws://127.0.0.1:41000/devtools/page/A",
-      url: "http://localhost:3000/app",
+      endpoint: "ws://127.0.0.1:41000/devtools/browser/demo",
+      targetId: "B",
     });
-    expect(capturedBatches).toEqual([
-      [
-        ["get", "cdp-url"],
-        ["get", "url"],
-      ],
-    ]);
+    expect(capturedBatches).toEqual([[["get", "cdp-url"], ["tab"]]]);
 
     // Element box lookup rejects leading-dash refs and resolves normal refs.
     await expect(browserFor("session-rec").getElementBox("--cdp")).resolves.toBeNull();

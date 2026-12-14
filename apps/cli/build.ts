@@ -63,6 +63,11 @@ async function main() {
   mkdirSync(bundlesDir, { recursive: true });
 
   const copies = [
+    ...["LICENSE", "NOTICE"].map((file) => ({
+      src: join(monorepoRoot, "node_modules/@deus/screen-studio", file),
+      dest: join(bundlesDir, "screen-studio", file),
+      name: `recorder ${file}`,
+    })),
     {
       src: runtimePaths.common.backendBundle,
       dest: join(bundlesDir, "server.bundled.cjs"),

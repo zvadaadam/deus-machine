@@ -12,7 +12,7 @@ export const groups = {
     "bun run typecheck:all",
     "bun run test:relay",
     "bun run test:preview-relay",
-    "bun run test:screen-studio",
+    "bun run test:recording",
     "VITE_CLOUD_DIRECT=1 bun run build:web",
   ],
   app: [

@@ -56,8 +56,8 @@
     "cli:backend": "bun apps/backend/cli.ts",
     "test:agent-server": "node node_modules/vitest/vitest.mjs run --config apps/agent-server/vitest.config.ts",
     "test:agent-server:watch": "node node_modules/vitest/vitest.mjs --config apps/agent-server/vitest.config.ts",
-    "test:agent-browser": "DEUS_AGENT_BROWSER_SMOKE=1 node node_modules/vitest/vitest.mjs run --config apps/agent-server/vitest.config.ts test/agent-browser-smoke.test.ts",
-    "test:screen-studio": "node node_modules/vitest/vitest.mjs run --root packages/screen-studio",
+    "test:agent-browser": "DEUS_AGENT_BROWSER_SMOKE=1 node node_modules/vitest/vitest.mjs run --config apps/agent-server/vitest.config.ts test/agent-browser-smoke.test.ts test/recording.test.ts",
+    "test:recording": "DEUS_RECORDING_SMOKE=1 node node_modules/vitest/vitest.mjs run --config apps/agent-server/vitest.config.ts test/recording.test.ts",
     "test:runtime-client": "node node_modules/vitest/vitest.mjs run --config packages/runtime-client/vitest.config.ts",
     "typecheck": "bun run typecheck:runtime-client && bun node_modules/typescript/bin/tsc -b",
     "typecheck:runtime-client": "bun run --cwd packages/runtime-client typecheck",
@@ -123,6 +123,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@deus/screen-studio": "file:vendor/deus-screen-studio-0.3.2.tgz",
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",

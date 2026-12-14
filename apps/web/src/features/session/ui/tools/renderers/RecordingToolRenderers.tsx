@@ -2,7 +2,7 @@
  * Recording Tool Renderers
  *
  * - recording_start → minimal status row
- * - recording_stop → prominent video card in chat, click opens modal player
+ * - recording_stop and recording_status → render progress or a playable video
  */
 
 import { useState, useRef, useCallback, type KeyboardEvent, type MouseEvent } from "react";
@@ -28,7 +28,7 @@ import {
   seekTimeForKey,
   type MappedChapter,
   type MappedEvent,
-} from "./recordingHelpers";
+} from "@/features/session/lib/recordingHelpers";
 
 // ---------------------------------------------------------------------------
 // recording_start
@@ -59,7 +59,7 @@ export function RecordingStartToolRenderer({ toolUse, toolResult, isLoading }: T
 // ---------------------------------------------------------------------------
 
 export function RecordingStopToolRenderer({ toolUse, toolResult, isLoading }: ToolRendererProps) {
-  const { outputPath, thumbnailPath, duration, chapters, events, eventCount } =
+  const { outputPath, thumbnailPath, duration, chapters, events, eventCount, summary } =
     parseRecordingStopResult(toolResult);
 
   if (!outputPath || isLoading || toolResult?.is_error) {
@@ -73,7 +73,9 @@ export function RecordingStopToolRenderer({ toolUse, toolResult, isLoading }: To
         renderSummary={() =>
           !isLoading &&
           !toolResult?.is_error && (
-            <span className="text-muted-foreground text-xs italic">events-only, no video</span>
+            <span className="text-muted-foreground text-xs italic">
+              {summary ?? "No video available"}
+            </span>
           )
         }
       />

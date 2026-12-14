@@ -98,6 +98,17 @@ async function smokePackagedRuntime(options) {
   assertExecutable(runtimeBin, "packaged Deus runtime");
   assertHostRunnableArch(runtimeBin, "Packaged runtime");
 
+  for (const file of ["package.json", "bun.lock"]) {
+    const manifest = path.join("resources", "recording-media", file);
+    const packaged = fs.readFileSync(path.join(resourcesDir, "app.asar.unpacked", manifest));
+    if (!packaged.equals(fs.readFileSync(path.join(PROJECT_ROOT, manifest)))) {
+      throw new Error(`Packaged recorder manifest differs from ${manifest}`);
+    }
+  }
+  for (const file of ["LICENSE", "NOTICE"]) {
+    fs.accessSync(path.join(resourcesDir, "licenses", "screen-studio", file));
+  }
+
   const { version, dependencies } = JSON.parse(
     fs.readFileSync(path.join(PROJECT_ROOT, "package.json"), "utf8")
   );

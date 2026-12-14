@@ -28,7 +28,8 @@ You have screen recording tools available directly — just call them, do NOT se
 2. Use \`agent-browser\` or \`agent-device\` normally. Every action is captured automatically; you never report coordinates.
 3. Call recording_chapter at the start of each step ("Sign in", "Create a project").
 4. Results that appear after an action are found and framed automatically. Use recording_focus (with an element ref) only to point at something specific the video should show.
-5. Call recording_stop. Waiting time is sped up or cut, each action is framed, and your chapters carry over. Use preset "demo" for the shortest cut.
+5. Call recording_stop. Use preset "demo" for the shortest cut. If the result includes nextCall, call recording_status with nextCall.arguments. Repeat while nextCall is present. The same bundlePath works after reconnecting.
+6. Only present the video once outputPath is available. If video.status is "failed" or "cancelled", report the reason. A completed capture can still be rendering.
 
 The recording stops itself after maxDurationSeconds (default 300). If recording_stop reports a failure, its hint says what to fix.
 `;

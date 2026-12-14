@@ -8,7 +8,7 @@ import {
   parseRecordingResult,
   parseRecordingStopResult,
   seekTimeForKey,
-} from "@/features/session/ui/tools/renderers/recordingHelpers";
+} from "@/features/session/lib/recordingHelpers";
 
 vi.mock("@/features/file-browser/api/useFileUrl", () => ({
   useFileUrl: (_kind: string, path?: string) => ({
@@ -60,6 +60,34 @@ describe("parseRecordingResult", () => {
 });
 
 describe("parseRecordingStopResult", () => {
+  it("distinguishes capture completion from render progress, failure and cancellation", () => {
+    const status = (video: object) =>
+      parseRecordingStopResult({ content: JSON.stringify({ status: "complete", video }) });
+    expect(status({ status: "rendering", progress: "45%" }).summary).toBe("Rendering · 45%");
+    expect(status({ status: "failed", error: "Disk full" }).summary).toBe("Disk full");
+    expect(status({ status: "cancelled" }).summary).toBe("Render cancelled");
+    expect(parseRecordingStopResult({ content: { status: "rendering" } }).summary).toBe(
+      "Rendering video"
+    );
+  });
+
+  it("retains the timeline when the video arrives on a later status call", () => {
+    const video = {
+      status: "done",
+      outputPath: "/tmp/result.mp4",
+      duration: 7,
+      chapters: [{ title: "Finish", time: 4 }],
+      events: [{ type: "click", time: 5 }],
+    };
+    const reply = { status: "complete", outputPath: video.outputPath, video };
+    expect(parseRecordingStopResult({ content: JSON.stringify(reply) })).toMatchObject({
+      outputPath: video.outputPath,
+      chapters: video.chapters,
+      events: video.events,
+      eventCount: 1,
+    });
+  });
+
   it("validates fields and ignores malformed chapters or events", () => {
     const parsed = parseRecordingStopResult({
       content: {

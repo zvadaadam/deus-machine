@@ -1,0 +1,12 @@
+{
+  "name": "deus-recording-media",
+  "private": true,
+  "optionalDependencies": {
+    "@seankit/ffmpeg-darwin-arm64": "9.0.2",
+    "@seankit/ffprobe-darwin-arm64": "9.0.2",
+    "@seankit/ffmpeg-darwin-x64": "9.0.2",
+    "@seankit/ffprobe-darwin-x64": "9.0.2",
+    "@seankit/ffmpeg-linux-x64": "9.0.2",
+    "@seankit/ffprobe-linux-x64": "9.0.2"
+  }
+}

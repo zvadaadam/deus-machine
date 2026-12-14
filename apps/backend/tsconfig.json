@@ -19,5 +19,5 @@
   // a deleted file (shared/agent-events) and at columns renamed out of the
   // schema. The engine's own declarations (apps/agent-server/types) come with
   // it: the backend runs it in process.
-  "include": ["src", "cli.ts", "test", "../../shared", "../agent-server/types"]
+  "include": ["src", "cli.ts", "bundle.ts", "test", "../../shared", "../agent-server/types"]
 }
