@@ -1,6 +1,7 @@
 import * as Menu from "@radix-ui/react-context-menu";
 import { ChevronRight } from "lucide-react";
-import type { ComponentProps, KeyboardEvent, ReactElement, ReactNode } from "react";
+import type { ComponentProps, KeyboardEvent, ReactElement, ReactNode, SyntheticEvent } from "react";
+import { cn } from "@/shared/lib/utils";
 import { DropdownMenuGlide } from "./dropdown-menu";
 
 const contentClass =
@@ -22,18 +23,31 @@ function openFromKeyboard(event: KeyboardEvent<HTMLElement>) {
   );
 }
 
+// On sortable triggers a long press belongs to the drag sensor.
+function keepTouchForDrag(event: SyntheticEvent) {
+  if ("pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch")
+    event.preventDefault();
+}
+
 export function ContextMenu({
   trigger,
   children,
   onCloseAutoFocus,
+  touchDrag,
   ...props
 }: ComponentProps<typeof Menu.Root> & {
   trigger: ReactElement;
   onCloseAutoFocus?: ComponentProps<typeof Menu.Content>["onCloseAutoFocus"];
+  touchDrag?: boolean;
 }) {
   return (
     <Menu.Root {...props}>
-      <Menu.Trigger asChild onKeyDown={openFromKeyboard}>
+      <Menu.Trigger
+        asChild
+        onKeyDown={openFromKeyboard}
+        onPointerDown={touchDrag ? keepTouchForDrag : undefined}
+        onContextMenu={touchDrag ? keepTouchForDrag : undefined}
+      >
         {trigger}
       </Menu.Trigger>
       <Menu.Portal>
@@ -46,8 +60,27 @@ export function ContextMenu({
   );
 }
 
-export function ContextMenuItem(props: ComponentProps<typeof Menu.Item>) {
-  return <Menu.Item className={itemClass} {...props} />;
+export function ContextMenuItem({
+  variant,
+  className,
+  ...props
+}: ComponentProps<typeof Menu.Item> & { variant?: "default" | "destructive" }) {
+  return (
+    <Menu.Item
+      data-variant={variant}
+      className={cn(
+        itemClass,
+        variant === "destructive" &&
+          "text-destructive focus:bg-destructive-tint focus:text-destructive [&_svg]:text-destructive",
+        className
+      )}
+      {...props}
+    />
+  );
+}
+
+export function ContextMenuSeparator() {
+  return <Menu.Separator className="bg-border -mx-1 my-1 h-px" />;
 }
 
 export function ContextMenuSub({ label, children }: { label: ReactNode; children: ReactNode }) {

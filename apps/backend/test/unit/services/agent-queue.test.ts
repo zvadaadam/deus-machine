@@ -65,6 +65,10 @@ import { subscribe } from "../../../src/services/streams";
 import { addConnection, closeAll } from "../../../src/services/ws.service";
 import { createDeusHost, queueView } from "../../../src/services/assistants/host";
 import * as workspaceInit from "../../../src/services/workspace-init.service";
+import {
+  archiveRepoWorkspaces,
+  reviewRepoRemoval,
+} from "../../../src/services/workspace-archive.service";
 import { answerMcp, operatorHost } from "../../../src/services/assistants/operator";
 import * as access from "../../../src/services/assistants/access";
 import * as settings from "../../../src/services/settings.service";
@@ -3526,6 +3530,17 @@ describe("messages held for a local chat", () => {
     expect(await ids()).toEqual(["person"]);
   });
 
+  it("protects a paused message when a project archive was already offered", async () => {
+    expect(reviewRepoRemoval("r", true).open).toHaveLength(1);
+    await sendInOrder("working", "unsent");
+    await stopped("working");
+    end("working", "cancelled");
+    expect(() => reviewRepoRemoval("r", true)).toThrow("queued messages");
+    await expect(archiveRepoWorkspaces("r", ["w"])).rejects.toThrow("queued messages");
+    expect(await ids()).toEqual(["unsent"]);
+    expect(db.prepare("SELECT state FROM workspaces WHERE id = 'w'").pluck().get()).toBe("ready");
+  });
+
   it.each(["archive", "hide", "delete"])(
     "discards waiting messages and in-flight steer replies on %s",
     async (action) => {
@@ -6158,6 +6173,15 @@ describe("continuing a chat after a usage limit", () => {
       expect(starts()).toHaveLength(on ? 3 : 2);
     }
   );
+
+  it("keeps a scheduled continuation until the person cancels it before a project archive", async () => {
+    preference(true);
+    await limited();
+    await expect(archiveRepoWorkspaces("r", ["w"])).rejects.toThrow("scheduled to continue");
+    expect((await queue()).limit?.continues).toBe(true);
+    await choose(false);
+    expect(reviewRepoRemoval("r", true).open).toHaveLength(1);
+  });
 
   it.each(["cancel", "person", "operator", "resume", "stop", "archive", "hide", "delete"] as const)(
     "clears the scheduled attempt on %s",

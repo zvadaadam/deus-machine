@@ -1,15 +1,19 @@
 import { stat } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import type { Origin } from "@zvada/agent-server/protocol";
 import {
   encodeOrigin,
   getSessionsByWorkspaceId,
   getWorkspaceForMiddleware,
   getWorkspaceRaw,
+  type WorkspaceRow,
 } from "../db";
 import { getDatabase } from "../lib/database";
-import { NotFoundError, ValidationError } from "../lib/errors";
+import { ConflictError, NotFoundError, ValidationError } from "../lib/errors";
 import { computeWorkspacePath } from "../middleware/workspace-loader";
 import { closeBrowserSession } from "./agent";
+import { holdingTurn } from "./agent/chat-turn";
+import { queuedMessages } from "./agent/queue";
 import {
   pauseCloudWorkspace,
   wakeCloudWorkspaceWithFeedback,
@@ -18,6 +22,7 @@ import {
   changeWorkspaceState,
   markArchived,
   markRestored,
+  repoRemoval,
   retireWorkspaceAttempt,
   rollbackCloudRestore,
 } from "./workspace-lifecycle";
@@ -53,25 +58,70 @@ export function archiveWorkspace(
 
     check?.();
     if (!markArchived(workspace, encodeOrigin(by))) return;
-    const done = retireWorkspaceAttempt(workspaceId);
-    const closedBrowsers =
-      workspace.kind !== "cloud"
-        ? Promise.allSettled(
-            getSessionsByWorkspaceId(getDatabase(), workspaceId).map((session) =>
-              closeBrowserSession(session.id)
-            )
-          )
-        : Promise.resolve();
+    // The individual archive has committed even if the workflow update fails.
     try {
-      const stopped = stopWorkspaceSetup(workspaceId);
       autoProgressStatus(workspaceId, "done", { force: true });
-      await stopped;
-      await closedBrowsers;
     } finally {
-      if (workspace.kind !== "cloud") await done;
-      invalidate(["workspaces"]);
+      await finishArchive([workspace]);
     }
   });
+}
+
+export function reviewRepoRemoval(repoId: string, includeOpen = false) {
+  const review = repoRemoval(repoId, holdingTurn, includeOpen);
+  // An idle chat can still have a paused send. Archiving discards its queue.
+  for (const { id } of review.chats) {
+    const queue = queuedMessages(id);
+    if (queue.items.length)
+      throw new ConflictError(
+        "Send or remove the queued messages in this project before archiving."
+      );
+    if (queue.limit?.continues)
+      throw new ConflictError(
+        "A chat is scheduled to continue. Cancel it or wait for it to finish."
+      );
+  }
+  return review;
+}
+
+export function archiveRepoWorkspaces(repoId: string, workspaceIds: string[]): Promise<void> {
+  return changeWorkspaceState(workspaceIds, async () => {
+    // Nothing can start between the eligibility check and the last archive.
+    const archived = getDatabase()
+      .transaction(() => {
+        const { open } = reviewRepoRemoval(repoId, true);
+        const currentIds = open.map(({ id }) => id);
+        if (!isDeepStrictEqual(currentIds, workspaceIds)) {
+          throw new ConflictError("The open workspaces changed. Review the project again.");
+        }
+        for (const workspace of open) {
+          markArchived(workspace, null);
+          autoProgressStatus(workspace.id, "done", { force: true });
+        }
+        return open;
+      })
+      .immediate();
+    await finishArchive(archived);
+  });
+}
+
+async function finishArchive(workspaces: Pick<WorkspaceRow, "id" | "kind">[]) {
+  try {
+    await Promise.all(
+      workspaces.map(async ({ id, kind }) => {
+        const done = retireWorkspaceAttempt(id);
+        if (kind === "cloud") return stopWorkspaceSetup(id);
+        const closed = Promise.allSettled(
+          getSessionsByWorkspaceId(getDatabase(), id).map((session) =>
+            closeBrowserSession(session.id)
+          )
+        );
+        await Promise.all([stopWorkspaceSetup(id), done, closed]);
+      })
+    );
+  } finally {
+    invalidate(["workspaces"]);
+  }
 }
 
 export function wakeWorkspace(workspaceId: string) {

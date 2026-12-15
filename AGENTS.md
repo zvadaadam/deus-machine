@@ -295,12 +295,16 @@ project with no folder never reaches git or the filesystem: its branches come fr
 GitHub (`repoBranches`, through `services/github-remote.ts`, whose API base
 `DEUS_GITHUB_API_URL` overrides), a local workspace on it is refused in words, and in
 the composer its Cloud switch is on and locked ("<name> is not on this Mac").
-Windows follow the live `repos` list. The app can remove an empty project or one with only archived local
-workspaces once their chats settle. When all are archived and one is cloud, hovering over or tapping Remove
-explains why the project must stay.
+Windows follow the live `repos` list. Right-clicking a project header and choosing Remove project
+opens the same dialog as its trash button. For open local workspaces, `archiveRepoWorkspaces`
+rechecks the reviewed list, setup and chats, then archives the group in one transaction. Running
+chats, queued messages and scheduled continuations block the archive. The dialog reads the project
+again before offering Remove. Cancelling leaves the group archived. For a project with any cloud workspaces,
+hovering over or tapping Remove explains why the project must stay.
 The confirmation says when the project's folder is gone.
 After rechecking the recorded path and counts, `workspace-lifecycle.ts` unlinks local automations and deletes
-the project, its workspaces, chats and boards. The folder, checkouts and Git branches stay on disk.
+the project, its archived workspaces, chats, boards and published artifacts (including versions
+and comments). The folder, checkouts and Git branches stay on disk.
 Startup also clears automation links before deleting empty-named projects with no workspaces.
 
 A workspace is created in one place: Home, whose composer sends the first

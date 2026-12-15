@@ -1,10 +1,4 @@
-import {
-  createElement,
-  useRef,
-  type KeyboardEvent,
-  type RefCallback,
-  type SyntheticEvent,
-} from "react";
+import { createElement, useRef, type KeyboardEvent, type RefCallback } from "react";
 import { Link, MessageSquare, Pencil, X } from "lucide-react";
 import { getAgentLogo } from "@/assets/agents";
 import { ContextMenu, ContextMenuItem } from "@/components/ui/context-menu";
@@ -18,11 +12,6 @@ import { BotTile } from "@/features/bots/BotTile";
 import { chatTabLabel, getChatTabSessionId, type ChatTab } from "./types";
 
 const AGENT_ICON_SIZE = "h-3.5 w-3.5";
-
-function keepTouchForDrag(event: SyntheticEvent) {
-  if ("pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch")
-    event.preventDefault();
-}
 
 interface SessionTabProps {
   workspaceId: string;
@@ -98,6 +87,7 @@ export function SessionTab({
   if (!sessionId) return pill;
   return (
     <ContextMenu
+      touchDrag
       onOpenChange={(open) => {
         if (open) openingDialogRef.current = false;
       }}
@@ -107,11 +97,7 @@ export function SessionTab({
           event.preventDefault();
         }
       }}
-      trigger={
-        <div onPointerDown={keepTouchForDrag} onContextMenu={keepTouchForDrag}>
-          {pill}
-        </div>
-      }
+      trigger={<div>{pill}</div>}
     >
       {!isActive && (
         <ContextMenuItem onSelect={onSelect}>

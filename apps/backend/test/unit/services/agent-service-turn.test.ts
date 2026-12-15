@@ -101,6 +101,7 @@ describe("agentService.startTurn", () => {
     expect(apps).toHaveBeenCalledOnce();
     await run(api.archiveWorkspace, { workspaceId: "w" });
     const confirmed = await run(api.repoRemoval, { repoId: "r" });
+    if (confirmed.step !== "remove") throw new Error("Expected an archived project");
     await run(api.removeRepo, { repoId: "r", confirmed });
     expect(await run(api.session, { sessionId: SESSION })).toBeNull();
 
