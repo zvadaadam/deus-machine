@@ -1,5 +1,10 @@
 import { sessionTools } from "../../../src/services/session-tools";
-import { _heldNews, _resetWake, turnWatch } from "../../../src/services/boards/coordinator-wake";
+import {
+  _heldNews,
+  _resetWake,
+  restoreCoordinatorReports,
+  turnWatch,
+} from "../../../src/services/boards/coordinator-wake";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventGapError, WireRequestError } from "@zvada/agent-server/client";
@@ -2987,6 +2992,33 @@ describe("messages held for a local chat", () => {
   const receipt = (board: string, seq: number) =>
     withReceipts([boardStore.getPost(board, seq)])[0]!.delivery;
 
+  it("only clears the answered board question when the coordinator receives the answer", async () => {
+    db.exec("UPDATE workspaces SET role='coordinator'");
+    const board = boardStore.createBoard(sessionId, "Recordings").id;
+    const bot = { kind: "bot" } as const;
+    const thread = boardStore.savePost(board, { body: "@you Which cover?" }, bot).post.seq;
+    const answerTo = boardStore.savePost(board, { body: "@you Autoplay?", thread }, bot).post.seq;
+    const questions = () => boardStore.channelPage(board)!.questions.map((q) => q.seq);
+    await send("busy");
+    const id = crypto.randomUUID();
+    const { seq } = postBoardMessage(board, id, { thread, answerTo, body: "Play on click" });
+    expect(receipt(board, seq)).toBe("waiting");
+    expect(questions()).toEqual([thread, answerTo]);
+    await remove(id);
+    end("busy");
+    expect(receipt(board, seq)).toBe("not_delivered");
+    expect(questions()).toEqual([thread, answerTo]);
+    await retryBoardMessage(board, seq);
+    expect(engine.startTurn.mock.lastCall![0].input).toBe(
+      "From #recordings · thread 1 · answer to #2 “@you Autoplay?”\n\nPlay on click"
+    );
+    expect(receipt(board, seq)).toBe("delivered");
+    expect(questions()).toEqual([thread]);
+    expect(boardStore.listBoards()[0]?.waiting).toBe(1);
+    expect(boardStore.threadPage(board, thread).replies[0]?.awaiting).toBeUndefined();
+    expect(boardStore.getBoard(board).last_seq).toBe(seq);
+  });
+
   it("delivers to a newly opened coordinator chat and puts its title on the receipt", async () => {
     db.exec("UPDATE workspaces SET role='coordinator'");
     const board = boardStore.createBoard(sessionId, "Desk").id;
@@ -3218,8 +3250,11 @@ describe("messages held for a local chat", () => {
   it("shows waiting through app setup and requires text from the person's echo", async () => {
     db.exec("UPDATE workspaces SET role='coordinator'");
     const board = boardStore.createBoard(sessionId, "Setup").id;
+    const { seq } = boardStore.savePost(board, { body: "@you What next?" }, { kind: "bot" }).post;
     const release = holdAppSetup();
     const { seq: postSeq } = postBoardMessage(board, crypto.randomUUID(), {
+      thread: seq,
+      answerTo: seq,
       body: "Checking setup",
     });
     const { id } = boardStore.getPost(board, postSeq);
@@ -3231,11 +3266,13 @@ describe("messages held for a local chat", () => {
       id
     );
     expect(status()).toBe("waiting");
+    expect(boardStore.channelPage(board)!.board.waiting).toBe(1);
     const part = { id: id + "-text", type: "text", text: "Checking setup" };
     db.prepare(
       "INSERT INTO parts (id,message_id,session_id,type,data) VALUES (?,?,?,'text',?)"
     ).run(part.id, echoMessageId(id), sessionId, JSON.stringify(part));
     expect(status()).toBe("delivered");
+    expect(boardStore.channelPage(board)!.board.waiting).toBe(0);
     release();
     await vi.waitFor(() => expect(starts()).toContain(id));
   });
@@ -3817,6 +3854,120 @@ describe("a coordinator hears from the workspaces it started", () => {
     expect(text).toMatch(
       /read_session any of them for the rest, e\.g\. read_session "piece-1:1"\.$/
     );
+    expect(_heldNews(lead)).toEqual([]);
+  });
+
+  const persistedReports = () => db.prepare("SELECT * FROM coordinator_reports").all();
+
+  it("recovers one paused digest, keeps the newest result, and clears it on a stored echo", async () => {
+    await busyLead("before-restart");
+    for (const [worker, id] of [
+      ["p1", "first"],
+      ["p2", "second"],
+      ["p1", "newest"],
+    ] as const) {
+      await brief(worker, id);
+      as(worker, () => {
+        reply(id, `report ${id}`);
+        end(id);
+      });
+    }
+    await settle();
+    expect(persistedReports()).toHaveLength(2);
+    _resetWake();
+    endLead("before-restart");
+    restoreCoordinatorReports();
+    await settle();
+    expect(leadStarts()).toHaveLength(1);
+    expect(queuedMessages(lead)).toMatchObject({
+      paused: "stopped",
+      items: [{ held: true, ownTurn: true, origin: { sessionId: "p2" } }],
+    });
+    const text = queuedMessages(lead).items[0]!.text;
+    expect(text).toContain("report newest");
+    expect(text).toContain("report second");
+    expect(text).not.toContain("report first");
+    expect(await resumeQueuedMessages(lead, fromAssistant)).toEqual({ outcome: "person_only" });
+    await resumeQueuedMessages(lead);
+    const wake = leadStarts()[1]!;
+    expect(persistedReports()).toHaveLength(2);
+    as(lead, () => {
+      emit({ type: "turn.started", sessionId, turnId: wake.turnId!, timestamp: seq });
+      echo(wake.turnId!, undefined, wake.input, wake.origin);
+      end(wake.turnId!);
+    });
+    expect(persistedReports()).toHaveLength(0);
+    // Simulate a quit after persistence but before the queue observed the same echo.
+    db.prepare("INSERT INTO coordinator_reports VALUES ('lead','p1',?,?)").run(
+      JSON.stringify({ turnId: "newest", asked: false }),
+      wake.turnId
+    );
+    restoreCoordinatorReports();
+    await settle();
+    expect(persistedReports()).toHaveLength(0);
+    expect(queuedMessages(lead).items).toHaveLength(0);
+  });
+
+  it("does not restore expired prompts or a report dismissed by the person", async () => {
+    await busyLead("L");
+    await brief("p1", "a1");
+    as("p1", () => question("a1"));
+    await brief("p2", "a2");
+    as("p2", () => end("a2"));
+    await settle();
+    _resetWake();
+    endLead("L");
+    restoreCoordinatorReports();
+    await settle();
+    const [item] = queuedMessages(lead).items;
+    expect(item!.text).toContain('"piece-2:1" finished');
+    expect(item!.text).not.toContain("piece-1:1");
+    await run(api.removeQueuedMessage, { sessionId: lead, id: item!.id });
+    restoreCoordinatorReports();
+    await settle();
+    expect(queuedMessages(lead).items).toHaveLength(0);
+    expect(persistedReports()).toHaveLength(0);
+  });
+
+  it("drops a recovered queue entry on archive even if the coordinator is restored", async () => {
+    await busyLead("L");
+    await brief("p1", "a1");
+    as("p1", () => end("a1"));
+    await settle();
+    _resetWake();
+    endLead("L");
+    restoreCoordinatorReports();
+    await settle();
+    expect(queuedMessages(lead).items).toHaveLength(1);
+    db.exec("UPDATE workspaces SET state = 'archived' WHERE id = 'c'");
+    invalidate(["workspaces"]);
+    expect(persistedReports()).toHaveLength(0);
+    db.exec("UPDATE workspaces SET state = 'ready' WHERE id = 'c'");
+    restoreCoordinatorReports();
+    await settle();
+    expect(queuedMessages(lead).items).toHaveLength(0);
+    expect(leadStarts()).toHaveLength(1);
+  });
+
+  it("rechecks the same worker after a slow read so an old report cannot start a turn", async () => {
+    await brief("p1", "older");
+    const host = operatorHost();
+    const list = host.list.bind(host);
+    const reads = Promise.withResolvers<void>();
+    vi.spyOn(host, "list").mockImplementationOnce(async (...args) => {
+      await reads.promise;
+      return list(...args);
+    });
+    as("p1", () => end("older"));
+    await settle();
+    await brief("p1", "newer");
+    as("p1", () => {
+      reply("newer", "current result");
+      end("newer");
+    });
+    reads.resolve();
+    await vi.waitFor(() => expect(leadStarts()).toHaveLength(1));
+    expect(wakeText()).toContain("current result");
     expect(_heldNews(lead)).toEqual([]);
   });
 

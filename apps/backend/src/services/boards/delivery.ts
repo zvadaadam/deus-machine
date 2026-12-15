@@ -39,12 +39,19 @@ onInvalidate((resources, ctx) => {
   if (ctx?.sessionIds?.length) {
     if (resources.some((r) => r === "queuedMessages" || r === "session" || r === "sessions")) {
       const boardIds = store.boardsForDeliveryChats(ctx.sessionIds);
-      if (boardIds.length) invalidate(["boardChannel", "boardThread"], { boardIds });
+      if (boardIds.length) invalidate(["boards", "boardChannel", "boardThread"], { boardIds });
     }
   } else if (resources.includes("workspaces") || resources.includes("sessions")) {
     invalidate(["boards", "boardChannel", "boardThread"]);
   }
 });
+
+export function undeliveredStatus(post: Pick<BoardPost, "id" | "delivery_session_id">) {
+  return readingImages.has(post.id) ||
+    (post.delivery_session_id && isSendPending(post.delivery_session_id, post.id))
+    ? "waiting"
+    : "not_delivered";
+}
 
 /** Read the exact initial echoes for this page in one query, even across a change of recipient. */
 export function withReceipts<T extends BoardPost>(posts: T[]): BoardRow<T>[] {
@@ -58,12 +65,9 @@ export function withReceipts<T extends BoardPost>(posts: T[]): BoardRow<T>[] {
   );
   return posts.map((post) => {
     if (post.author_kind !== "person") return post;
-    const waiting =
-      readingImages.has(post.id) ||
-      (post.delivery_session_id && isSendPending(post.delivery_session_id, post.id));
     return {
       ...post,
-      delivery: received.has(post.id) ? "delivered" : waiting ? "waiting" : "not_delivered",
+      delivery: received.has(post.id) ? "delivered" : undeliveredStatus(post),
     };
   });
 }
@@ -129,9 +133,11 @@ async function deliver(boardId: string, post: BoardPost, retry = false) {
       throw new ConflictError(
         "The coordinator chat is in Plan mode, so it can read but not answer on the board. Turn Plan off there with /plan, send a message in the chat, then choose Send again."
       );
-    const root = post.thread_seq && store.getPost(boardId, post.thread_seq);
-    const excerpt = root && root.body.replace(/\s+/gu, " ").slice(0, 72).trimEnd();
-    const thread = `thread ${post.thread_seq ?? post.seq}${excerpt ? ` “${excerpt}”` : ""}`;
+    const target = post.answer_to ?? post.thread_seq;
+    const context = target && store.getPost(boardId, target);
+    const excerpt = context && context.body.replace(/\s+/gu, " ").slice(0, 72).trimEnd();
+    const question = post.answer_to ? ` · answer to #${post.answer_to}` : "";
+    const thread = `thread ${post.thread_seq ?? post.seq}${question}${excerpt ? ` “${excerpt}”` : ""}`;
     let deliveredBody = post.body;
     if (textAttachments.length > 0) {
       const workspace = getWorkspaceForMiddleware(getDatabase(), board.workspace_id);

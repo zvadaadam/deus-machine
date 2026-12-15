@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { boardOptions } from "@/features/board/options";
+import { boardOptions } from "@shared/board-options";
 
 it.each([
   ["1. One\n2. Two", ["One", "Two"]],

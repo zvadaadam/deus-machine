@@ -74,7 +74,13 @@ function HeaderReceipt({ board, post }: { board: Board; post: BoardRow }) {
   );
 }
 
-function FailedDeliveryCallout({ board, post }: { board: Board; post: BoardRow }) {
+export function FailedDeliveryCallout({
+  board,
+  post,
+}: {
+  board: Board;
+  post: Pick<BoardRow, "seq" | "delivery_refusal">;
+}) {
   const runtime = useRuntimeClient();
   const retry = useMutation({
     mutationFn: () => runtime.call(api.retryBoardMessage, { boardId: board.id, seq: post.seq }),

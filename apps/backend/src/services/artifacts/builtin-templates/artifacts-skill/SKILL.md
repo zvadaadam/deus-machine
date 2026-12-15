@@ -21,6 +21,10 @@ An artifact is an HTML page you write in `.context/artifacts/<name>/index.html` 
    ```
    Keep the words around it short: the page does the explaining.
 
+For board posts, put the outcome and any question in the post itself. Keep `@you` and the numbered choices together outside the artifact so the person can answer on a phone. Use the artifact for the evidence behind the decision.
+
+Check the inline card at a narrow phone width as well as full size. Keep the main result visible, let long labels wrap and make every control usable by touch and keyboard. Put wide tables in their own scrolling region.
+
 To change an artifact, edit its files and publish the same `directory` again. Each publish is a new version (`v1`, `v2`, …) the person can switch between.
 
 ## Data: `data.json` and the `deus` module

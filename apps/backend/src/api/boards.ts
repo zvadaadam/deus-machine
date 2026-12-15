@@ -4,6 +4,7 @@ import {
   postBoardAttachments,
   postBoardMessage,
   retryBoardMessage,
+  undeliveredStatus,
   withReceipts,
 } from "../services/boards/delivery";
 import * as store from "../services/boards/store";
@@ -13,7 +14,17 @@ export default [
   handle(api.boards, store.listBoards),
   handle(api.boardChannel, ({ boardId, before }) => {
     const page = store.channelPage(boardId, before);
-    return page && { board: page.board, posts: withReceipts(page.posts) };
+    if (!page) return null;
+    const { board, posts, questions } = page;
+    board.questions = questions.map(({ answer, ...question }) => {
+      if (!answer) return question;
+      const { seq, delivery_refusal } = answer;
+      return {
+        ...question,
+        answer: { seq, delivery_refusal, delivery: undeliveredStatus(answer) },
+      };
+    });
+    return { board, posts: withReceipts(posts) };
   }),
   handle(api.boardThread, ({ boardId, thread, before }) => {
     const page = store.threadPage(boardId, thread, before);

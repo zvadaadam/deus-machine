@@ -34,6 +34,7 @@ export const postBoardMessage = write({
   input: board
     .extend({
       ...boardPostFields.shape,
+      answerTo: sequence.optional(),
       body: z.string().trim().max(8000),
       postId: z.uuid(),
       images: z.array(boardImageUpload).max(BOARD_ATTACHMENT_LIMIT).optional(),

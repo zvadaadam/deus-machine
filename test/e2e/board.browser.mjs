@@ -109,6 +109,12 @@ async function backendProcess() {
         workspace,
       });
     } else if (input === "Publish the checklist history") {
+      yield call("post_to_board", {
+        thread: 1,
+        body: "@you Which build should we review?\n1. Desktop\n2. Mobile",
+      });
+      for (let i = 1; i <= 41; i++)
+        yield call("post_to_board", { thread: 1, body: "Review update " + i });
       for (let i = 1; i <= historySize; i++)
         yield call("post_to_board", { body: "Checklist item " + i });
     } else if (input === "Publish the latest update") {
@@ -270,7 +276,7 @@ async function run() {
     vite = await createServer({
       configFile: path.join(root, "apps/web/vite.config.ts"),
       logLevel: "error",
-      cacheDir: path.join(root, ".context/board-vite"),
+      cacheDir: path.join(root, ".context/tmp/board-vite"),
       define: { "import.meta.env.VITE_BACKEND_PORT": JSON.stringify(String(port)) },
       server: {
         host: "127.0.0.1",
@@ -1274,6 +1280,16 @@ async function run() {
       .getByText(/release captain/)
       .waitFor();
     const phoneThread = phone.getByRole("complementary", { name: "Thread" });
+    const oneWorkspace = { name: "1 workspace", exact: true };
+    const phoneDetails = phone.getByRole("dialog", { name: "Board details" });
+    await phone.setViewportSize({ width: 320, height: 675 });
+    await phoneThread.getByRole("button", { name: "1 question", exact: true }).waitFor();
+    await phoneThread.getByRole("button", oneWorkspace).tap();
+    await phoneDetails
+      .getByRole("button", { name: /Mobile verification.*1 question waiting/ })
+      .waitFor();
+    await dismiss(phone, phoneDetails);
+    await phone.setViewportSize({ width: 390, height: 844 });
     await phoneThread.getByRole("button", combined).tap();
     await rootRow
       .getByRole("button", { name: "Thumbs up, 1 reaction · Coordinator", pressed: false })
@@ -1389,7 +1405,6 @@ async function run() {
       })
     );
     await phoneTitle.tap();
-    const phoneDetails = phone.getByRole("dialog", { name: "Board details" });
     await phoneDetails.getByRole("link", { name: "Release room", exact: true }).waitFor();
     await dismiss(phone, phoneDetails);
     // This phone has never selected a workspace in the fixture's cloud organization.
@@ -1421,6 +1436,35 @@ async function run() {
     await page.reload();
     await feed.getByText(`Checklist item ${historySize}`, { exact: true }).waitFor();
     assert.equal(await feed.locator("article[data-seq]").count(), 40);
+    // Both the thread and the questions in it have fallen off their latest pages.
+    const questions = page.getByRole("button", { name: "2 questions", exact: true });
+    await questions.click();
+    await page.getByRole("menuitem", { name: /Which build/ }).click();
+    const build = thread.locator("article[data-seq]").filter({ hasText: "Which build" });
+    await build.getByRole("button", { name: "1 Desktop" }).waitFor();
+    assert.ok(await build.evaluate((row) => row === document.activeElement));
+    await reply.fill("Could I see the change first?");
+    await reply.press("Enter");
+    await thread.getByText("Could I see the change first?").waitFor();
+    await questions.click();
+    await page.getByRole("menuitem", { name: /Which build/ }).click();
+    await build.getByRole("button", { name: "Other answer" }).click();
+    const written = page.getByRole("textbox", { name: "Your answer…" });
+    await written.fill("Both builds");
+    await written.press("Enter");
+    await build.getByText("Both builds").waitFor();
+    await thread.getByRole("button", { name: "Back to latest" }).click();
+    await thread
+      .getByRole("button", { name: "Go to question, Which build should we review?" })
+      .click();
+    await thread.locator("article[data-seq]:focus").getByText("Both builds").waitFor();
+    await page.getByRole("button", { name: "1 question", exact: true }).click();
+    await thread
+      .locator("article:focus")
+      .getByRole("button", { name: "Write an answer" })
+      .waitFor();
+    await thread.getByRole("button", { name: "Close thread" }).click();
+    await idle();
     await feed.getByRole("button", { name: "Load earlier" }).click();
     await feed.getByText("Checklist item 40", { exact: true }).waitFor();
     assert.deepEqual(
@@ -1499,8 +1543,11 @@ async function run() {
     const nameBox = () => waitingRow.getByText("release-handoff", { exact: true }).boundingBox();
     // The workspace count opens the same details to keep, and so do a click and Enter on the name.
     const details = page.getByRole("dialog", { name: "Board details" });
-    await page.getByRole("button", { name: "1 workspace", exact: true }).click();
-    await details.getByRole("button", { name: /Mobile verification Working/ }).waitFor();
+    const workspaces = page.getByRole("button", oneWorkspace);
+    await workspaces.click();
+    await details
+      .getByRole("button", { name: /Mobile verification.*1 question waiting.*Working/ })
+      .waitFor();
     await details.getByText("1 question", { exact: true }).waitFor();
     await dismiss(page, details);
     // A click on the name keeps its hover card where it is, with no second entrance.
@@ -1518,6 +1565,15 @@ async function run() {
     assert.ok(await title.evaluate((el) => el === document.activeElement));
     await decision.hover();
     await decision.getByRole("button", { name: "Reply in thread" }).click();
+    // Both actions stay accessible in the smallest resizable channel.
+    await page.setViewportSize({ width: 1216, height: 900 });
+    await divider.press("Home");
+    await until(async () => (await channelWidth()) < 250, 4000, "narrow board channel");
+    await workspaces.click();
+    await details.getByRole("button", { name: /Mobile verification/ }).waitFor();
+    await dismiss(page, details);
+    await page.getByRole("button", { name: "1 question", exact: true }).click();
+    await thread.locator("article[data-seq='1']:focus").waitFor();
     // The Boards section re-expands after the coordinator's restore above; measure once it has settled.
     let beforeAnswer;
     await until(
@@ -1535,8 +1591,13 @@ async function run() {
     await decision.getByRole("list").waitFor();
     assert.equal(await pick.count(), 0);
     await thread.getByRole("list").first().waitFor();
+    await workspaces.click();
+    await details.getByRole("button", { name: /Mobile verification Working/ }).waitFor();
+    assert.equal(await details.getByText("Waiting on you").count(), 0);
+    await dismiss(page, details);
     await thread.getByRole("button", { name: "Close thread" }).click();
     assert.deepEqual(await nameBox(), beforeAnswer);
+    await page.setViewportSize({ width: 1440, height: 900 });
     const decisionThread = await host.read("boardThread", { boardId: handoffBoard.id, thread: 1 });
     assert.deepEqual(
       decisionThread.replies.map((post) => post.body),

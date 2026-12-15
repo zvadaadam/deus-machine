@@ -3,7 +3,7 @@
 // replaces the older), and delivers it as one message when that chat is free: at
 // once when it is idle, else at a release. Every end and every question wakes it,
 // even one a wait already showed. A refused delivery keeps its news for the next
-// release; a hidden or archived coordinator's is dropped. Nothing is persisted.
+// release. Only ended turns survive a restart. An open prompt dies with its engine.
 import {
   quote,
   quoted,
@@ -14,18 +14,18 @@ import {
   type ViewTurn,
 } from "@zvada/agent-server/operator";
 import type { Origin } from "@zvada/agent-server/protocol";
-import { getSessionRaw } from "../../db";
+import { getSessionRaw, STORED_ECHO, turnRanAs } from "../../db";
 import { getDatabase } from "../../lib/database";
 import { holdingTurn, type Released, type TurnWatch } from "../agent/chat-turn";
 import { enqueueMessage, limitHoldOf } from "../agent/queue";
 import { agentDelivery, type NextAgentMessage } from "../agent/agent-delivery";
-import { closingWords, clip } from "../assistants/closing-words";
+import { closingWords, closingWordsOf, clip } from "../assistants/closing-words";
 import { onInvalidate } from "../query-engine";
 import { limitNote } from "../assistants/host";
 import { operatorHost } from "../assistants/operator";
 import { coordinatorState } from "./coordinator";
 
-type News = { turnId: string; asked: boolean } & Omit<Released, "ended">;
+type News = { turnId: string; asked: boolean; restored?: true } & Omit<Released, "ended">;
 /** By coordinator chat, then by worker chat. */
 const held = new Map<string, Map<string, News>>();
 const delivery = agentDelivery("CoordinatorWake", flush);
@@ -41,6 +41,38 @@ function starterOf(worker: string): string | undefined {
   return origin.kind === "session" && open(origin.sessionId) ? origin.sessionId : undefined;
 }
 
+function drop(coordinator: string) {
+  held.delete(coordinator);
+  getDatabase()
+    .prepare("DELETE FROM coordinator_reports WHERE coordinator_id = ?")
+    .run(coordinator);
+}
+
+/** Once at startup, after interrupted turns have settled. A crash can split the stored echo
+ * from the queue's cleanup. A retry may have run under a different id. */
+export function restoreCoordinatorReports() {
+  const db = getDatabase();
+  db.prepare(
+    `DELETE FROM coordinator_reports AS r WHERE r.delivery_turn_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM messages m WHERE m.session_id = r.coordinator_id AND ${STORED_ECHO}
+    AND m.turn_id = COALESCE((SELECT turn_id ${turnRanAs("r.coordinator_id", "r.delivery_turn_id")}), r.delivery_turn_id)
+  )`
+  ).run();
+  const reports = db
+    .prepare<
+      [],
+      { coordinator: string; worker: string; news: string }
+    >("SELECT coordinator_id AS coordinator, worker_id AS worker, news FROM coordinator_reports ORDER BY rowid")
+    .all();
+  for (const { coordinator, worker, news } of reports) {
+    const group = held.get(coordinator) ?? new Map<string, News>();
+    group.set(worker, { ...(JSON.parse(news) as News), restored: true });
+    held.set(coordinator, group);
+  }
+  if (held.size) watchClosing();
+  for (const coordinator of held.keys()) schedule(coordinator);
+}
+
 function hold(worker: string, entry: News, stoppedBy?: Origin) {
   const coordinator = starterOf(worker);
   if (!coordinator) return;
@@ -48,8 +80,23 @@ function hold(worker: string, entry: News, stoppedBy?: Origin) {
   // Keep arrival order: a newer state moves to the end.
   news.delete(worker);
   // What the coordinator stopped is not news to it.
-  if (!(stoppedBy?.kind === "session" && stoppedBy.sessionId === coordinator))
-    news.set(worker, entry);
+  const stopped = stoppedBy?.kind === "session" && stoppedBy.sessionId === coordinator;
+  if (!stopped) news.set(worker, entry);
+  const db = getDatabase();
+  if (stopped || entry.asked) {
+    db.prepare("DELETE FROM coordinator_reports WHERE coordinator_id = ? AND worker_id = ?").run(
+      coordinator,
+      worker
+    );
+  } else {
+    db.prepare(
+      "INSERT OR REPLACE INTO coordinator_reports (coordinator_id, worker_id, news) VALUES (?, ?, ?)"
+    ).run(
+      coordinator,
+      worker,
+      JSON.stringify({ ...entry, error: entry.error && clip(entry.error) })
+    );
+  }
   if (news.size) {
     held.set(coordinator, news);
     watchClosing();
@@ -64,7 +111,7 @@ function watchClosing() {
   unwatch ??= onInvalidate((resources, ctx) => {
     if (ctx?.sessionIds?.length) return;
     if (!resources.includes("workspaces") && !resources.includes("sessions")) return;
-    for (const coordinator of [...held.keys()]) if (!open(coordinator)) held.delete(coordinator);
+    for (const coordinator of [...held.keys()]) if (!open(coordinator)) drop(coordinator);
     if (!held.size) {
       unwatch?.();
       unwatch = undefined;
@@ -89,15 +136,33 @@ export const turnWatch: TurnWatch = {
   },
 };
 
+/** Keep the report until its own turn's echo, even if the first attempt fails. An
+ * older delivery must never clear a worker's newer result. */
+function trackReports(coordinator: string, workers: string[], id: string) {
+  const db = getDatabase();
+  db.prepare(
+    `UPDATE coordinator_reports SET delivery_turn_id = ? WHERE coordinator_id = ?
+     AND worker_id IN (SELECT value FROM json_each(?))`
+  ).run(id, coordinator, JSON.stringify(workers));
+  return () => {
+    db.prepare(
+      "DELETE FROM coordinator_reports WHERE coordinator_id = ? AND delivery_turn_id = ?"
+    ).run(coordinator, id);
+  };
+}
+
 async function flush(coordinator: string, next: () => NextAgentMessage) {
   const news = held.get(coordinator);
   if (!news) return;
-  if (!open(coordinator)) return void held.delete(coordinator);
+  if (!open(coordinator)) return drop(coordinator);
   if (holdingTurn(coordinator)) return;
   // The read is the coordinator chat's own, made for the turn it is about to take.
-  const { turnId, permissionMode, settings, caller } = next();
   const carried = [...news];
-  const lines = await describe(caller, carried);
+  const lines = await describe(next().caller, carried);
+  // A turn may have ended, been stopped by the lead or changed while we read its chat.
+  if (held.get(coordinator) !== news || holdingTurn(coordinator)) return;
+  if (!open(coordinator)) return drop(coordinator);
+  if (carried.some(([worker, entry]) => news.get(worker) !== entry)) return schedule(coordinator);
   const done = () => {
     for (const [worker, entry] of carried) if (news.get(worker) === entry) news.delete(worker);
     if (!news.size && held.get(coordinator) === news) held.delete(coordinator);
@@ -116,9 +181,24 @@ async function flush(coordinator: string, next: () => NextAgentMessage) {
         : [`read_session any of them for the rest, e.g. read_session ${named}.`]),
   ].join("\n");
   // An agent's message: it joins a standing hold, and counts against the agents' five.
+  const { turnId, permissionMode, settings } = next();
+  const reports = carried.filter(([, entry]) => !entry.asked).map(([worker]) => worker);
   await enqueueMessage(
-    { sessionId: coordinator, turnId, content, ...settings, permissionMode },
-    { kind: "session", sessionId: first.worker }
+    {
+      sessionId: coordinator,
+      turnId,
+      content,
+      ownTurn: reports.length ? true : undefined,
+      ...settings,
+      permissionMode,
+    },
+    { kind: "session", sessionId: first.worker },
+    reports.length
+      ? {
+          restored: carried.some(([, entry]) => entry.restored),
+          track: (id) => trackReports(coordinator, reports, id),
+        }
+      : undefined
   );
   done();
 }
@@ -164,7 +244,7 @@ async function describe(caller: SessionCaller, carried: [string, News][]) {
     const after = turn && startedBy(turn, caller.sessionId, refs);
     let text = `${ref} ${state}${after ? ` (in a turn started by a message from ${after})` : ""}.`;
     if (error) text += `\n  Error:\n${quote(clip(error))}`;
-    const words = !asked && turn && closingWords(turn.messages);
+    const words = !asked && (turn ? closingWords(turn.messages) : closingWordsOf(worker, turnId));
     if (words) text += `\n  Closing words:\n${quote(clip(words))}`;
     lines.push({ worker, ref, text });
   }

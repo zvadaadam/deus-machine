@@ -13,6 +13,7 @@ import { SCHEMA_SQL } from "@shared/schema";
 import boardsApi from "../../../src/api/boards";
 import { createChat } from "../../../src/db";
 import { ValidationError } from "../../../src/lib/errors";
+import { questionCandidates } from "../../../src/services/boards/questions";
 import { boardSource } from "../../../src/services/boards/tools";
 import * as store from "../../../src/services/boards/store";
 import { operations } from "../../helpers";
@@ -42,6 +43,16 @@ beforeEach(() => {
 afterEach(() => db.close());
 
 const src = path.resolve(import.meta.dirname, "../../../src");
+
+it("looks for questions without reading every post on the board", () => {
+  const plan = db
+    .prepare<
+      [string],
+      { detail: string }
+    >(`EXPLAIN QUERY PLAN SELECT ${questionCandidates("q.board_id = ?")}`)
+    .all("board");
+  expect(plan.some((step) => step.detail.includes("idx_board_questions"))).toBe(true);
+});
 
 it("keeps a single writer for the board tables", () => {
   const writes =
@@ -387,7 +398,7 @@ it("counts distinct subjects across roots and replies and retains the words when
   expect(store.channelPage(id)).toBeNull();
 });
 
-it("counts exactly the marked posts until a person replies after them in the same thread", () => {
+it("keeps each question open through comments and preserves the old count for legacy replies", () => {
   const { id } = store.createBoard("s", "Release");
   const bot = { kind: "bot" } as const;
   const post = (body: string, thread?: number) =>
@@ -416,10 +427,59 @@ it("counts exactly the marked posts until a person replies after them in the sam
   check([root]);
   const followUp = post("One more for @you", root);
   check([root, followUp]);
-  reply(root);
+  const comment = reply(root);
+  check([root, followUp]);
+  // Existing databases have NULL on replies sent before explicit answers.
+  db.prepare("UPDATE board_messages SET answer_to = NULL WHERE id = ?").run(comment.post.id);
   check([]);
   const latest = post("And &#64;you?", root);
   check([latest]);
+});
+
+it("accepts one answer per question, validates the board and thread, and keeps retries idempotent", async () => {
+  const { id } = store.createBoard("s", "Release");
+  const bot = { kind: "bot" } as const;
+  const thread = store.savePost(id, { body: "A status update" }, bot).post.seq;
+  const answerTo = store.savePost(id, { body: "@you What size?", thread }, bot).post.seq;
+  const other = store.savePost(id, { body: "@you Which format?\n\n1. PDF\n2. Web" }, bot).post.seq;
+  expect(store.threadPage(id, other).root.answer_choices).toEqual(["1. PDF", "2. Web"]);
+  const person = { kind: "person", postId: crypto.randomUUID() } as const;
+  const input = { body: "Compact", thread, answerTo };
+  const second = store.createBoard("s", "Another board");
+  store.savePost(second.id, { body: "Same thread number" }, bot);
+  expect(() => store.savePost(second.id, input, person)).toThrow(/question/);
+  for (const invalid of [
+    { thread: other },
+    { thread: undefined },
+    { answerTo: thread },
+    { answerTo: 99 },
+  ]) {
+    expect(() => store.savePost(id, { ...input, ...invalid }, person)).toThrow(/question/);
+  }
+  expect(() => store.savePost(id, input, bot)).toThrow(/question/);
+  const answer = store.savePost(id, input, person);
+  expect(answer.post.answer_to).toBe(answerTo);
+  expect(store.threadPage(id, thread).replies.at(-1)).toMatchObject({
+    answer_to: answerTo,
+    question_title: "What size?",
+    body: "Compact",
+  });
+  expect(store.savePost(id, input, person).created).toBe(false);
+  expect(() => store.savePost(id, { ...input, answerTo: other }, person)).toThrow(
+    /different message/
+  );
+  expect(() => store.savePost(id, input, { ...person, postId: crypto.randomUUID() })).toThrow(
+    /question/
+  );
+  expect(store.getBoard(id).last_seq).toBe(4);
+  const read = await call("s", "read_board", { board: id });
+  const result = read.content[0];
+  expect(result?.type === "text" && JSON.parse(result.text).questions).toEqual(
+    expect.arrayContaining([
+      { seq: answerTo, thread, title: "What size?", answer_seq: answer.post.seq },
+      { seq: other, thread: other, title: "Which format?" },
+    ])
+  );
 });
 
 it("recognizes workspace AVIF and MP4 attachments by their major brand", async () => {

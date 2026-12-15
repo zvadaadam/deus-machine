@@ -20,7 +20,10 @@ import {
   setPreviewBlockedBackendPort,
 } from "./services/preview";
 import { sessionTools } from "./services/session-tools";
-import { turnWatch as coordinatorWatch } from "./services/boards/coordinator-wake";
+import {
+  restoreCoordinatorReports,
+  turnWatch as coordinatorWatch,
+} from "./services/boards/coordinator-wake";
 import { botSettings, startBots, turnWatch as botWatch } from "./services/bots";
 import { watchAll } from "./services/agent/chat-turn";
 import * as agentService from "./services/agent";
@@ -147,6 +150,7 @@ async function onListening(port: number): Promise<void> {
     turnWatch: watchAll(coordinatorWatch, botWatch),
   });
   // After interrupted chats are settled: chats still owed their bots' answers get them.
+  restoreCoordinatorReports();
   startBots();
 
   // CRITICAL: Machine-readable port output for Electron main process and dev.
