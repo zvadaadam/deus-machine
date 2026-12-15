@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { utf8ByteLength, type PastedTextKind } from "./pasted-text";
 
+export const BOARD_BODY_LIMIT = 8000;
 export const BOARD_PAGE_SIZE = 40;
 export const boardPostFields = z.object({
   thread: z.number().int().positive().optional(),
-  body: z.string().trim().min(1).max(8000),
+  body: z.string().trim().min(1).max(BOARD_BODY_LIMIT),
 });
 export type BoardPostInput = z.infer<typeof boardPostFields> & { answerTo?: number };
 

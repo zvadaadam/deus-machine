@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="deus-embed-aspect" content="4:3" />
+    <title>Release checks timeline</title>
+    <style>
+      main {
+        max-width: 900px;
+        margin-inline: auto;
+        padding: clamp(18px, 4vw, 40px);
+      }
+      p {
+        margin: 6px 0 0;
+        color: var(--text-secondary);
+        max-width: 64ch;
+      }
+
+      main {
+        --label: clamp(100px, 21vw, 172px);
+        font-variant-numeric: tabular-nums;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      #elapsed {
+        font-size: 15px;
+        letter-spacing: -0.014em;
+        font-weight: 550;
+      }
+      #axis {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr) 0;
+        margin: 26px 0 6px var(--label);
+        color: var(--text-secondary);
+        font-size: 11px;
+      }
+      #axis span {
+        width: max-content;
+        transform: translateX(-50%);
+      }
+      #axis span:first-child {
+        transform: none;
+      }
+      #axis span:last-child {
+        transform: translateX(-100%);
+      }
+      #tasks {
+        border-block: 1px solid var(--border);
+      }
+      button {
+        padding: 0;
+        display: grid;
+        grid-template-columns: var(--label) minmax(0, 1fr);
+        align-items: stretch;
+        width: 100%;
+        text-align: left;
+        background: none;
+        border: 0;
+        cursor: pointer;
+      }
+      button + button {
+        border-top: 1px solid var(--border-subtle);
+      }
+      .name {
+        display: flex;
+        align-items: center;
+        font-size: 13px;
+        font-weight: 500;
+        overflow-wrap: anywhere;
+        padding-block: 12px;
+        padding-right: 10px;
+        gap: 8px;
+        line-height: 1.35;
+      }
+      .name:before {
+        content: "";
+        flex: none;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--muted-foreground);
+      }
+      .track {
+        position: relative;
+        min-height: 48px;
+        background: repeating-linear-gradient(
+          to right,
+          var(--border-subtle) 0 1px,
+          transparent 1px 25%
+        );
+        border-right: 1px solid var(--border-subtle);
+      }
+      .bar {
+        position: absolute;
+        top: 50%;
+        transform: translateY(-50%);
+        height: 18px;
+        border-radius: 4px;
+        min-width: 2px;
+        background: color-mix(in oklab, var(--text-secondary) 32%, var(--background));
+        transition: background var(--tempo-fast) var(--tempo-ease);
+      }
+      button:hover .bar {
+        background: color-mix(in oklab, var(--text-secondary) 55%, var(--background));
+      }
+      button[aria-pressed="true"] .bar,
+      button[aria-pressed="true"] .name:before {
+        background: var(--primary);
+      }
+      section {
+        margin-top: 20px;
+      }
+      .detail {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      h2 {
+        font-size: 15px;
+      }
+      #interval {
+        color: var(--text-secondary);
+        font-size: 12px;
+      }
+      @media (max-width: 480px) {
+        .name {
+          font-size: 12px;
+        }
+        #axis {
+          margin-top: 20px;
+        }
+      }
+      @media (max-height: 420px) {
+        main {
+          padding-block: 14px;
+        }
+        #axis {
+          margin-top: 12px;
+        }
+        .track {
+          min-height: 38px;
+        }
+        section {
+          margin-top: 12px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .bar {
+          transition: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Release checks</h1>
+        <span id="elapsed"></span>
+      </header>
+      <p>Desktop and web ran together. The final review waited for both.</p>
+      <div id="axis" aria-hidden="true"></div>
+      <div id="tasks" role="group" aria-label="Run timeline"></div>
+      <section aria-live="polite">
+        <div class="detail">
+          <h2></h2>
+          <span id="interval"></span>
+        </div>
+        <p id="outcome"></p>
+      </section>
+    </main>
+    <script>
+      const unit = "min";
+      const tasks = [
+        {
+          name: "Build",
+          start: 0,
+          end: 4,
+          outcome: "The build produced the same release candidate for both test runs.",
+        },
+        {
+          name: "Web",
+          start: 4,
+          end: 12,
+          outcome: "The web checks finished first. All 16 browser tests passed.",
+        },
+        {
+          name: "Desktop",
+          start: 4,
+          end: 20,
+          outcome:
+            "The desktop run took eight minutes longer than web. Packaging accounted for six of them.",
+        },
+        {
+          name: "Review",
+          start: 20,
+          end: 24,
+          outcome: "The reviewer checked both reports and cleared the release candidate.",
+        },
+      ];
+      const duration = Math.max(...tasks.map((task) => task.end));
+      document.getElementById("elapsed").textContent = duration + " " + unit + " elapsed";
+      const axis = document.getElementById("axis");
+      for (let i = 0; i <= 4; i++) {
+        const tick = document.createElement("span");
+        tick.textContent = Number(((duration * i) / 4).toFixed(2)) + (i === 4 ? " " + unit : "");
+        axis.append(tick);
+      }
+      const rows = document.getElementById("tasks");
+      function select(task, button) {
+        for (const row of rows.children) row.setAttribute("aria-pressed", String(row === button));
+        document.querySelector("h2").textContent = task.name;
+        document.getElementById("interval").textContent =
+          task.start +
+          "–" +
+          task.end +
+          " " +
+          unit +
+          " · " +
+          Number((task.end - task.start).toFixed(2)) +
+          " " +
+          unit +
+          " total";
+        document.getElementById("outcome").textContent = task.outcome;
+      }
+      for (const task of tasks) {
+        const row = document.createElement("button");
+        row.setAttribute(
+          "aria-label",
+          task.name + ", " + task.start + " to " + task.end + " " + unit
+        );
+        const name = document.createElement("span");
+        name.className = "name";
+        name.textContent = task.name;
+        const track = document.createElement("span");
+        track.className = "track";
+        const bar = document.createElement("span");
+        bar.className = "bar";
+        bar.style.left = (task.start / duration) * 100 + "%";
+        bar.style.width = ((task.end - task.start) / duration) * 100 + "%";
+        track.append(bar);
+        row.append(name, track);
+        rows.append(row);
+        row.addEventListener("click", () => select(task, row));
+      }
+      const longest = tasks.reduce((a, b) => (a.end - a.start >= b.end - b.start ? a : b));
+      select(longest, rows.children[tasks.indexOf(longest)]);
+    </script>
+  </body>
+</html>

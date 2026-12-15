@@ -4,162 +4,216 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="deus-embed-aspect" content="4:3" />
-    <title>Verification Audit Report</title>
+    <title>Release review</title>
     <style>
-      * {
-        box-sizing: border-box;
+      main {
+        padding: clamp(18px, 4vw, 40px);
+        max-width: 900px;
+        margin-inline: auto;
       }
-      body {
-        margin: 0;
-        padding: 28px 32px;
-        font-size: 13.5px;
+      p {
+        margin: 6px 0 0;
+        color: var(--text-secondary);
       }
-      .wrap {
-        max-width: 980px;
-        margin: 0 auto;
+      .bar,
+      .filters,
+      summary {
         display: flex;
-        flex-direction: column;
-        gap: 18px;
-      }
-      h1 {
-        margin: 0;
-        font-size: 22px;
-        font-weight: 650;
-        letter-spacing: -0.02em;
-      }
-      .sub {
-        margin: 4px 0 0;
-        font-size: 13px;
-        color: var(--muted-foreground);
+        gap: 8px;
+        align-items: center;
       }
       .bar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
         flex-wrap: wrap;
+        justify-content: space-between;
+        margin-block: 24px 12px;
       }
       .filters {
-        display: flex;
-        gap: 6px;
-        flex-wrap: wrap;
+        gap: 4px;
       }
-      .chip {
-        padding: 5px 11px;
-        border-radius: 999px;
-        border: 1px solid var(--border);
-        background: var(--card);
-        color: var(--muted-foreground);
+      input,
+      button {
         font-size: 12px;
+        padding: 7px 10px;
+        border-radius: var(--radius);
+      }
+      input {
+        background: var(--card);
+        border: 1px solid var(--border);
+        min-width: 0;
+      }
+      button {
+        background: transparent;
+        color: var(--text-secondary);
+        border: 0;
         cursor: pointer;
+        font-variant-numeric: tabular-nums;
       }
-      .chip.active {
-        color: var(--foreground);
-        border-color: var(--primary);
-        background: color-mix(in oklab, var(--primary) 14%, var(--card));
+      button:hover {
+        background: var(--accent);
       }
-      input[type="search"] {
-        padding: 6px 11px;
-        border-radius: var(--radius);
-        border: 1px solid var(--border);
-        background: var(--card);
-        min-width: 220px;
-        font-size: 12.5px;
+      button[aria-pressed="true"] {
+        color: var(--background);
+        background: var(--foreground);
       }
-      .list {
-        background: var(--card);
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        overflow: hidden;
+      .count {
+        margin-left: 6px;
+        opacity: 0.74;
+        font-size: 11px;
       }
-      .item {
-        display: grid;
-        grid-template-columns: 60px minmax(0, 1fr) auto;
-        align-items: center;
+      details {
+        border-top: 1px solid var(--border-subtle);
+      }
+      summary {
+        list-style: none;
+        padding-block: 14px;
         gap: 12px;
-        padding: 12px 16px;
-        border-bottom: 1px solid var(--border);
+        cursor: pointer;
+        font-weight: 500;
       }
-      .item:last-child {
-        border-bottom: 0;
-      }
-      .item.hidden {
+      summary::-webkit-details-marker {
         display: none;
       }
-      .sev {
-        text-align: center;
-        font: 650 11px/1.4 var(--font-mono);
-        padding: 2px 8px;
-        border-radius: 5px;
-        border: 1px solid var(--border);
+      summary::after {
+        content: "";
+        width: 6px;
+        height: 6px;
+        border: solid var(--text-secondary);
+        border-width: 0 1.5px 1.5px 0;
+        transform: rotate(-45deg);
+        margin-right: 4px;
+        flex-shrink: 0;
       }
-      .sev.p0 {
-        color: var(--destructive);
-        border-color: color-mix(in oklab, var(--destructive) 45%, transparent);
-      }
-      .sev.p1 {
-        color: var(--warning);
-        border-color: color-mix(in oklab, var(--warning) 45%, transparent);
+      details[open] summary::after {
+        transform: rotate(45deg);
       }
       .area {
+        margin-left: auto;
         font-size: 12px;
-        color: var(--muted-foreground);
+        color: var(--text-secondary);
+        font-weight: 400;
+      }
+      .sev {
+        background: color-mix(in oklab, var(--tone) 12%, transparent);
+        color: color-mix(in oklab, var(--tone) 68%, var(--foreground));
+        font-weight: 600;
+        font-size: 11px;
+        border-radius: 6px;
+        padding: 3px 0;
+        min-width: 32px;
+        text-align: center;
+      }
+      [data-sev="P0"] {
+        --tone: var(--destructive);
+      }
+      [data-sev="P1"] {
+        --tone: var(--warning);
+      }
+      [data-sev="P2"] {
+        --tone: var(--muted-foreground);
+      }
+      details p {
+        margin: -4px 18px 16px 44px;
+        max-width: 62ch;
+      }
+      @media (max-width: 490px) {
+        input {
+          width: 100%;
+        }
+        .area {
+          display: none;
+        }
+        summary::after {
+          margin-left: auto;
+        }
+      }
+      @media (pointer: coarse) {
+        button,
+        input {
+          min-height: 44px;
+        }
+        input {
+          font-size: 16px;
+        }
       }
     </style>
   </head>
   <body>
-    <div class="wrap">
-      <header>
-        <h1>Verification Audit Report</h1>
-        <p class="sub">Filter findings by severity or search across areas</p>
-      </header>
+    <main>
+      <h1>Release review</h1>
+      <p>One blocker remains before we can ship the new checkout.</p>
       <div class="bar">
-        <div class="filters">
-          <button class="chip active" data-filter="all">All (3)</button>
-          <button class="chip" data-filter="P0">P0 (1)</button>
-          <button class="chip" data-filter="P1">P1 (2)</button>
+        <div class="filters" role="group" aria-label="Severity">
+          <button data-filter="all" aria-pressed="true">All</button>
+          <button data-filter="P0" aria-pressed="false">P0</button>
+          <button data-filter="P1" aria-pressed="false">P1</button>
+          <button data-filter="P2" aria-pressed="false">P2</button>
         </div>
-        <input id="q" type="search" placeholder="Filter findings…" aria-label="Filter findings" />
+        <input id="q" type="search" placeholder="Find an issue…" aria-label="Filter findings" />
       </div>
-      <section class="list">
-        <div class="item" data-sev="P0">
-          <span class="sev p0">P0</span
-          ><span>Session renewal allows stale token after rotation</span
-          ><span class="area">Auth</span>
-        </div>
-        <div class="item" data-sev="P1">
-          <span class="sev p1">P1</span><span>Retry backoff resets on reconnect</span
-          ><span class="area">Transport</span>
-        </div>
-        <div class="item" data-sev="P1">
-          <span class="sev p1">P1</span><span>Long titles clip in compact header</span
-          ><span class="area">UI</span>
-        </div>
-      </section>
-    </div>
-    <script type="module">
-      let active = "all";
-      const items = [...document.querySelectorAll(".item")];
-      const q = document.getElementById("q");
-      function apply() {
-        const term = q.value.trim().toLowerCase();
-        items.forEach((el) => {
-          const ok =
-            (active === "all" || el.dataset.sev === active) &&
-            (!term || el.textContent.toLowerCase().includes(term));
-          el.classList.toggle("hidden", !ok);
+      <details data-sev="P0" open>
+        <summary>
+          <span class="sev">P0</span>Retry creates a second order<span class="area">Checkout</span>
+        </summary>
+        <p>
+          Disconnect after payment and tap Retry. The same receipt appears twice in order history.
+          Reuse the order ID until the server confirms the payment.
+        </p>
+      </details>
+      <details data-sev="P1">
+        <summary>
+          <span class="sev">P1</span>Address resets after sign-in<span class="area">Account</span>
+        </summary>
+        <p>
+          Enter a shipping address as a guest, then sign in. Keep the entered address unless the
+          customer picks a saved address.
+        </p>
+      </details>
+      <details data-sev="P1">
+        <summary>
+          <span class="sev">P1</span>Discount disappears on refresh<span class="area">Pricing</span>
+        </summary>
+        <p>
+          Apply a discount and reload the order summary. Restore the code from the cart and check
+          the new total.
+        </p>
+      </details>
+      <details data-sev="P2">
+        <summary>
+          <span class="sev">P2</span>Long names clip on phones<span class="area">Mobile</span>
+        </summary>
+        <p>
+          At 390px the product name overlaps the price. Let the name wrap and reserve space for the
+          amount.
+        </p>
+      </details>
+      <p role="status" hidden>No findings match these filters.</p>
+    </main>
+    <script>
+      const search = document.querySelector("#q");
+      const rows = [...document.querySelectorAll("details")];
+      const buttons = document.querySelectorAll("[data-filter]");
+      function filter() {
+        const severity = document.querySelector('[aria-pressed="true"]').dataset.filter;
+        const term = search.value.trim().toLowerCase();
+        for (const row of rows) {
+          row.hidden =
+            (severity !== "all" && severity !== row.dataset.sev) ||
+            !row.textContent.toLowerCase().includes(term);
+        }
+        document.querySelector('[role="status"]').hidden = rows.some((row) => !row.hidden);
+      }
+      for (const button of buttons) {
+        const key = button.dataset.filter;
+        const count = document.createElement("span");
+        count.className = "count";
+        count.textContent = rows.filter((row) => key === "all" || row.dataset.sev === key).length;
+        button.append(count);
+        button.addEventListener("click", () => {
+          for (const item of buttons) item.setAttribute("aria-pressed", String(item === button));
+          filter();
         });
       }
-      document.querySelectorAll(".chip").forEach((btn) =>
-        btn.addEventListener("click", () => {
-          active = btn.dataset.filter;
-          document
-            .querySelectorAll(".chip")
-            .forEach((c) => c.classList.toggle("active", c === btn));
-          apply();
-        })
-      );
-      q.addEventListener("input", apply);
+      search.addEventListener("input", filter);
     </script>
   </body>
 </html>

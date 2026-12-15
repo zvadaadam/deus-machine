@@ -1,8 +1,8 @@
 ---
 id: sequence-diagram
 name: sequence-diagram
-description: One Mermaid sequence diagram of messages between components with numbered steps and notes.
-builtinVersion: 1
+description: Trace messages between components in a Mermaid sequence diagram.
+builtinVersion: 2
 ---
 
 # Sequence Diagram

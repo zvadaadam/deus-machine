@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   Download,
+  Ellipsis,
+  Layers,
   Loader2,
   Maximize2,
   MessageSquarePlus,
@@ -22,7 +24,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { cn } from "@/shared/lib/utils";
-import { useWorkspaceLayoutStore } from "@/features/workspace/store";
+import { formatArtifactDate } from "../lib/formatArtifactDate";
+import { useArtifactDraft } from "../lib/artifactDraft";
 import {
   useAddArtifactComment,
   useArtifactComments,
@@ -174,9 +177,7 @@ function ArtifactViewerModalBody({
   const deleteComment = useDeleteArtifactComment();
   const deleteArtifact = useDeleteArtifact();
 
-  const targetSessionId = useWorkspaceLayoutStore((s) =>
-    detail?.workspaceId ? (s.layouts[detail.workspaceId]?.activeChatTabSessionId ?? null) : null
-  );
+  const draft = useArtifactDraft(detail?.workspaceId, onClose);
 
   const title = versionData?.title ?? detail?.title ?? "Artifact";
   const versions = detail?.versions ?? [];
@@ -234,9 +235,12 @@ function ArtifactViewerModalBody({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* Header chrome */}
-      <div className="border-border bg-bg-surface/80 flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3.5">
+      <div className="border-border-subtle bg-bg-surface flex min-h-12 shrink-0 items-center justify-between gap-1 border-b pr-1.5 pl-3 sm:gap-2 sm:pr-2.5 sm:pl-4">
         <div className="flex min-w-0 items-center gap-2">
-          <Title className="text-foreground truncate text-sm font-medium">{title}</Title>
+          <Layers className="text-text-secondary hidden size-4 shrink-0 md:block" aria-hidden />
+          <Title title={title} className="text-foreground min-w-0 truncate text-base font-medium">
+            {title}
+          </Title>
 
           {/* Version picker dropdown */}
           {versions.length > 0 && (
@@ -245,32 +249,29 @@ function ArtifactViewerModalBody({
                 <Button
                   variant="ghost"
                   size="xs"
-                  className="text-muted-foreground hover:text-foreground h-6 gap-1 px-1.5 font-mono text-[11px]"
+                  className="text-text-secondary hover:text-foreground shrink-0 gap-1 px-1.5 text-sm tabular-nums pointer-coarse:h-11"
                 >
                   <span>
-                    {effectiveVersion === detail?.latestVersion
+                    {!mobile && effectiveVersion === detail?.latestVersion
                       ? `Latest (v${effectiveVersion})`
                       : `v${effectiveVersion}`}
                   </span>
                   <ChevronDown className="h-3 w-3 opacity-70" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-52">
+              <DropdownMenuContent align="start" className="w-64">
                 {versions.map((ver) => (
                   <DropdownMenuItem
                     key={ver.version}
                     onClick={() => setSelectedVersion(ver.version)}
-                    className="flex items-center justify-between gap-2 text-xs"
+                    className="flex items-center justify-between gap-2 text-sm tabular-nums pointer-coarse:min-h-11"
                   >
-                    <span className="font-mono">
+                    <span className="font-medium">
                       v{ver.version}
                       {ver.version === detail?.latestVersion ? " (Latest)" : ""}
                     </span>
-                    <span className="text-muted-foreground text-[11px]">
-                      {new Date(ver.createdAtMs).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
+                    <span className="text-text-secondary">
+                      {formatArtifactDate(ver.createdAtMs)}
                     </span>
                   </DropdownMenuItem>
                 ))}
@@ -279,68 +280,74 @@ function ArtifactViewerModalBody({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          <ArtifactErrorsButton
-            errors={shownErrors}
-            workspaceId={detail?.workspaceId}
-            title={title}
-            directory={detail?.directory}
-            version={effectiveVersion}
-          />
-          <Button
-            variant={commentMode ? "default" : "ghost"}
-            size="xs"
-            className={cn(
-              "gap-1.5 text-xs",
-              !commentMode && "text-muted-foreground hover:text-foreground"
-            )}
-            onClick={() => setCommentMode((prev) => !prev)}
-            title="Annotate & comment directly into chat (C)"
-          >
-            <MessageSquarePlus className="h-3.5 w-3.5" />
-            {!mobile && <span>Comment</span>}
-            {comments.length > 0 && (
-              <span
+        <div className="flex shrink-0 items-center sm:gap-1">
+          {!confirmDelete && (
+            <>
+              <ArtifactErrorsButton
+                errors={shownErrors}
+                closeViewer={onClose}
+                workspaceId={detail?.workspaceId}
+                title={title}
+                directory={detail?.directory}
+                version={effectiveVersion}
+              />
+              <Button
+                variant={commentMode ? "default" : "ghost"}
+                size="xs"
                 className={cn(
-                  "rounded-full px-1.5 font-mono text-[10px] leading-4",
-                  commentMode
-                    ? "bg-primary-foreground/20 text-primary-foreground"
-                    : "bg-muted text-foreground"
+                  "gap-1.5 text-sm pointer-coarse:h-11",
+                  mobile && "w-11 px-0",
+                  !commentMode && "text-muted-foreground hover:text-foreground"
                 )}
+                onClick={() => setCommentMode((prev) => !prev)}
+                title="Annotate the page (C)"
+                aria-label="Comment"
+                aria-pressed={commentMode}
               >
-                {comments.length}
-              </span>
-            )}
-          </Button>
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                {!mobile && <span>Comment</span>}
+                {!mobile && comments.length > 0 && (
+                  <span
+                    className={cn(
+                      "rounded-full px-1.5 text-xs leading-4 tabular-nums",
+                      commentMode
+                        ? "bg-primary-foreground/20 text-primary-foreground"
+                        : "bg-muted text-foreground"
+                    )}
+                  >
+                    {comments.length}
+                  </span>
+                )}
+              </Button>
 
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            className="text-muted-foreground hover:text-foreground"
-            onClick={handleDownload}
-            disabled={!versionData?.html}
-            title="Download standalone HTML"
-            aria-label="Download standalone HTML"
-          >
-            <Download className="h-3.5 w-3.5" />
-          </Button>
-
-          {!confirmDelete ? (
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className="text-muted-foreground hover:text-destructive"
-              onClick={() => setConfirmDelete(true)}
-              title="Delete artifact"
-              aria-label="Delete artifact"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </Button>
-          ) : (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label="Artifact actions"
+                    className="text-text-secondary pointer-coarse:size-11"
+                  >
+                    <Ellipsis className="size-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem disabled={!versionHtml} onSelect={handleDownload}>
+                    <Download /> Download HTML
+                  </DropdownMenuItem>
+                  <DropdownMenuItem variant="destructive" onSelect={() => setConfirmDelete(true)}>
+                    <Trash2 /> Delete artifact…
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          )}
+          {confirmDelete && (
             <div className="flex items-center gap-1">
               <Button
                 variant="ghost"
                 size="xs"
+                autoFocus
                 onClick={() => setConfirmDelete(false)}
                 disabled={deleteArtifact.isPending}
               >
@@ -360,16 +367,16 @@ function ArtifactViewerModalBody({
                   }
                 }}
               >
-                Delete
+                Delete artifact
               </Button>
             </div>
           )}
 
-          {!mobile && (
+          {!mobile && !confirmDelete && (
             <Button
               variant="ghost"
               size="icon-xs"
-              className="text-muted-foreground hover:text-foreground"
+              className="text-text-secondary hover:text-foreground pointer-coarse:size-11"
               onClick={() => setFullscreen((f) => !f)}
               title={fullscreen ? "Exit fullscreen" : "Expand"}
               aria-label={fullscreen ? "Exit fullscreen" : "Expand"}
@@ -385,7 +392,7 @@ function ArtifactViewerModalBody({
           <Button
             variant="ghost"
             size="icon-xs"
-            className="text-muted-foreground hover:text-foreground"
+            className="text-text-secondary hover:text-foreground pointer-coarse:size-11"
             onClick={onClose}
             title="Close (Esc)"
             aria-label="Close"
@@ -420,7 +427,7 @@ function ArtifactViewerModalBody({
               artifactTitle={title}
               artifactDirectory={detail?.directory ?? "artifact"}
               version={effectiveVersion}
-              targetSessionId={targetSessionId}
+              draftTarget={draft}
               iframeEl={iframeEl}
               comments={comments}
               active={commentMode}

@@ -32,7 +32,7 @@ export function ArtifactCommentCard({ comment, onRemove }: ArtifactCommentCardPr
       onRemove={onRemove}
       removeAriaLabel={`Remove artifact feedback #${comment.number}`}
     >
-      <span className="text-2xs font-mono font-semibold text-orange-500">#{comment.number}</span>
+      <span className="text-2xs text-primary font-mono font-semibold">#{comment.number}</span>
       <span className="text-foreground/60 max-w-[100px] truncate text-xs">{comment.title}</span>
       <span className="text-foreground/85 max-w-[140px] truncate text-xs">{preview}</span>
     </MentionChip>

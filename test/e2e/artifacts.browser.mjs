@@ -7,7 +7,9 @@
 //   4. ArtifactViewerModal switches v2 -> v1 -> v2
 //   5. Comment Mode Shift+click multi-select -> Comment (2) -> composer chip -> sent pill
 //   6. A page that throws: its card counts the error, and Fix puts it in the chat's draft
-//   7. Settings -> Artifacts lists all 8 built-ins, creates custom template, & @-mentions it
+//   7. The mobile gallery returns to the active chat with its draft intact
+//   8. Settings -> Artifacts lists all built-ins, creates custom template, & @-mentions it
+//   9. Board fixes and comments stay in the originating channel or thread
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
 import { once } from "node:events";
@@ -17,6 +19,9 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { chromium } from "playwright";
 import { createServer } from "vite";
+import { BUILTIN_ARTIFACT_TEMPLATES } from "../../apps/backend/src/services/artifacts/builtin-templates/manifest.generated.ts";
+import { buildPreparedArtifactHtml } from "../../shared/artifacts/srcdoc.ts";
+import { fallbackArtifactTheme } from "../../shared/artifacts/theme.ts";
 import { DEUS_TOOLS_SERVER } from "../../shared/mcp-servers.ts";
 import { SCHEMA_SQL } from "../../shared/schema.ts";
 import { LOOPBACK_WEB_ORIGINS } from "../../shared/web-origins.ts";
@@ -149,6 +154,75 @@ async function backendFixture() {
   process.send(getServerPort());
 }
 
+// Exercise the examples in the same nested sandbox as the web viewer.
+async function checkTemplateInteractions(browser) {
+  const page = await browser.newPage({ viewport: { width: 360, height: 740 }, hasTouch: true });
+  page.setDefaultTimeout(5000);
+  const example = async (id) => {
+    const { html } = BUILTIN_ARTIFACT_TEMPLATES.find((t) => t.id === id);
+    const srcdoc = buildPreparedArtifactHtml({
+      html,
+      title: id,
+      theme: fallbackArtifactTheme("light"),
+      interactive: true,
+      forSrcDoc: true,
+      thumbnail: false,
+      disableScripts: false,
+    });
+    await page.setContent(
+      '<body style="margin:0"><iframe sandbox="allow-scripts" style="border:0;width:100vw;height:100dvh"></iframe></body>'
+    );
+    await page.locator("iframe").evaluate((frame, source) => {
+      frame.srcdoc = source;
+    }, srcdoc);
+    const inner = page.frameLocator("iframe").frameLocator("#deus-artifact");
+    const title = inner.getByRole("heading", { level: 1 });
+    await title.waitFor();
+    assert.ok(
+      await title.evaluate(
+        () => document.documentElement.scrollWidth <= document.documentElement.clientWidth
+      ),
+      id + " overflows on mobile"
+    );
+    return inner;
+  };
+  const split = await example("before-after");
+  await split.getByRole("button", { name: "After", exact: true }).tap();
+  const slider = split.getByRole("slider");
+  assert.equal(await slider.inputValue(), "0");
+  await slider.press("ArrowRight");
+  assert.equal(await slider.getAttribute("aria-valuetext"), "1% before, 99% after");
+  await page.setViewportSize({ width: 360, height: 202 });
+  assert.ok(
+    await split.locator("p").evaluate((caption) => {
+      return caption.getBoundingClientRect().bottom <= document.documentElement.clientHeight;
+    }),
+    "The 16:9 chat preview should show the caption without scrolling"
+  );
+  await page.setViewportSize({ width: 360, height: 740 });
+
+  const tour = await example("walkthrough");
+  await tour.getByRole("button", { name: "Next step" }).tap();
+  await tour.getByText("Describe the change").waitFor();
+  await tour.getByRole("button", { name: "Next step" }).press("ArrowRight");
+  await tour.getByText("Review the draft").waitFor();
+
+  const catalog = await example("catalog");
+  await catalog.getByRole("combobox").selectOption("Type");
+  await catalog.getByRole("searchbox").fill("path");
+  assert.equal(await catalog.locator("details:visible").count(), 1);
+  await catalog.getByText("Monospace", { exact: true }).tap();
+  await catalog.getByText("var(--font-mono)", { exact: true }).waitFor();
+  await catalog.getByRole("searchbox").fill("nothing matches");
+  await catalog.getByRole("button", { name: "Clear filters" }).tap();
+  assert.equal(await catalog.locator("details:visible").count(), 6);
+
+  const timeline = await example("timeline");
+  await timeline.getByRole("button", { name: /^Web,/ }).tap();
+  await timeline.getByText("4–12 min · 8 min total").waitFor();
+  await page.close();
+}
+
 async function run() {
   const dir = await mkdtemp(path.join(tmpdir(), "deus-artifacts-e2e-"));
   const repo = path.join(dir, "project");
@@ -191,6 +265,7 @@ async function run() {
     path.join(dir, "preferences.json"),
     JSON.stringify({
       onboarding_completed: true,
+      coordinator_workspaces: true,
       remote_access_enabled: false,
       chat_view: "bubbles",
     })
@@ -229,7 +304,7 @@ async function run() {
     vite = await createServer({
       configFile: path.join(root, "apps/web/vite.config.ts"),
       logLevel: "error",
-      cacheDir: path.join(root, ".context/artifacts-e2e-vite"),
+      cacheDir: path.join(root, ".context/tmp/artifacts-e2e-vite"),
       define: { "import.meta.env.VITE_BACKEND_PORT": JSON.stringify(String(port)) },
       server: {
         host: "127.0.0.1",
@@ -243,6 +318,7 @@ async function run() {
     const base = vite.resolvedUrls.local[0];
 
     browser = await chromium.launch({ headless: true });
+    await checkTemplateInteractions(browser);
     const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },
       colorScheme: "dark",
@@ -339,6 +415,13 @@ async function run() {
       await page.waitForTimeout(100);
     }
 
+    // The toolbar grows when the first selection adds Comment and Clear.
+    // Drag it to the edge first so a stale offset would clip the controls.
+    const grip = await toolbar.locator("svg").first().boundingBox();
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(1439, 1, { steps: 4 });
+    await page.mouse.up();
     await page.keyboard.down("Shift");
     await page.mouse.click(passCenter.x, passCenter.y);
     await page.mouse.click(
@@ -349,6 +432,16 @@ async function run() {
 
     const commentTwoBtn = toolbar.getByRole("button", { name: "Comment (2)" });
     await commentTwoBtn.waitFor();
+    await page.waitForFunction(
+      (bar) => {
+        const rect = bar.getBoundingClientRect();
+        const bounds = bar.parentElement.getBoundingClientRect();
+        return (
+          rect.right <= bounds.right && rect.right > bounds.right - 20 && rect.top >= bounds.top
+        );
+      },
+      await toolbar.elementHandle()
+    );
     await commentTwoBtn.click();
 
     const draftInput = modal.getByPlaceholder(/Describe what to change/i);
@@ -364,7 +457,11 @@ async function run() {
     await modal.getByRole("button", { name: /^Comment/ }).focus();
     await page.keyboard.press("Escape");
     await toolbar.waitFor({ state: "detached" });
-    assert.equal(await modal.isVisible(), true, "First Escape should exit Comment Mode, not close modal");
+    assert.equal(
+      await modal.isVisible(),
+      true,
+      "First Escape should exit Comment Mode, not close modal"
+    );
     await page.keyboard.press("Escape");
     await modal.waitFor({ state: "detached" });
 
@@ -425,10 +522,24 @@ async function run() {
       .first();
     await brokenGridCard.getByRole("button", { name: "Fix 1 error" }).waitFor();
 
-    // 8. Settings -> Artifacts: verify all 8 built-ins + custom template CRUD + editor fixes + @-mention
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("Control+,");
-    await page.getByRole("button", { name: "Artifacts", exact: true }).click();
+    // A mobile workspace can reach the same gallery and return to the visible draft.
+    await composer.fill("Keep my note.");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("tab", { name: "Artifacts", exact: true }).click();
+    const gallery = page.locator("#mobile-panel-artifacts");
+    await gallery.getByRole("button", { name: /^Broken Chart/ }).click();
+    await modal.getByRole("button", { name: "Fix 1 error" }).click();
+    await modal.waitFor({ state: "detached" });
+    await composer.waitFor();
+    assert.match(await composer.inputValue(), /^Keep my note\.\n\nThe artifact "Broken Chart"/);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await brokenGridCard.waitFor();
+
+    // 8. Settings -> Artifacts: verify all built-ins + custom template CRUD + editor fixes + @-mention
+    await page
+      .getByRole("tabpanel")
+      .getByRole("button", { name: "Templates", exact: true })
+      .click();
     for (const id of [
       "diagram",
       "sequence-diagram",
@@ -438,9 +549,30 @@ async function run() {
       "comparison",
       "audit",
       "slideshow",
+      "before-after",
+      "catalog",
+      "timeline",
+      "walkthrough",
     ]) {
       await page.getByText(`@${id}`, { exact: true }).waitFor();
     }
+
+    const search = page.getByRole("searchbox", { name: "Search templates" });
+    await search.fill("@walkthrough");
+    await page.getByText("@walkthrough", { exact: true }).waitFor();
+    assert.equal(await page.getByText("@timeline", { exact: true }).count(), 0);
+    await page.getByRole("button", { name: "Edit @walkthrough template" }).click();
+    const walkthroughEditor = page.getByRole("dialog");
+    const preview = walkthroughEditor.frameLocator("iframe").frameLocator("#deus-artifact");
+    await preview.getByRole("button", { name: "Next step" }).click();
+    await preview.getByText("Describe the change").waitFor();
+    await page.keyboard.press("Escape");
+    await walkthroughEditor.locator("#tpl-html:focus").waitFor();
+    await walkthroughEditor.getByRole("button", { name: "Cancel" }).click();
+    await walkthroughEditor.waitFor({ state: "detached" });
+    await search.fill("nonsense-with-no-results");
+    await page.getByRole("button", { name: "Clear search" }).click();
+    await page.getByText("@timeline", { exact: true }).waitFor();
 
     await page.getByRole("button", { name: "New template" }).click();
     const tplDialog = page.getByRole("dialog");
@@ -456,7 +588,11 @@ async function run() {
     await editDialog.getByRole("heading", { name: "Edit @release-brief" }).waitFor();
     await editDialog.getByRole("button", { name: "Hide preview" }).click();
     const hasTwoCols = await editDialog.locator(".md\\:grid-cols-2").count();
-    assert.equal(hasTwoCols, 0, "Hiding preview must expand the editor to a single full-width column");
+    assert.equal(
+      hasTwoCols,
+      0,
+      "Hiding preview must expand the editor to a single full-width column"
+    );
     await editDialog.locator("#tpl-desc").fill("Unsaved dirty draft that must not stick");
     await editDialog.getByRole("button", { name: "Cancel" }).click();
     await editDialog.waitFor({ state: "detached" });
@@ -489,6 +625,82 @@ async function run() {
     await deleteCard.getByRole("button", { name: "Delete release-brief" }).click();
     await deleteCard.getByRole("button", { name: "Delete", exact: true }).click();
     await page.getByText("@release-brief", { exact: true }).waitFor({ state: "detached" });
+
+    // Display the same published card in the channel and its thread at once.
+    const boardId = crypto.randomUUID();
+    const seed = new Database(database);
+    try {
+      const artifact = seed.prepare(
+        "SELECT id FROM artifacts WHERE workspace_id = ? AND directory = ?"
+      );
+      const broken = artifact.get(workspaceId, "broken-chart");
+      const metrics = artifact.get(workspaceId, "release-metrics");
+      seed.prepare("UPDATE workspaces SET role = 'coordinator' WHERE id = ?").run(workspaceId);
+      seed
+        .prepare(
+          "INSERT INTO boards (id, name, workspace_id, delivery_session_id, last_seq) VALUES (?, 'release-desk', ?, ?, 1)"
+        )
+        .run(boardId, workspaceId, sessionId);
+      seed
+        .prepare(
+          "INSERT INTO board_messages (id, board_id, seq, author_kind, about_workspace_id, body, last_seq) VALUES (?, ?, 1, 'bot', ?, ?, 1)"
+        )
+        .run(
+          crypto.randomUUID(),
+          boardId,
+          workspaceId,
+          `@you Which metric should we show?\n\n<artifact id="${metrics.id}" version="2"></artifact>\n\n<artifact id="${broken.id}" version="1"></artifact>`
+        );
+    } finally {
+      seed.close();
+    }
+
+    const boardUrl = `${base}s/local/b/${boardId}?thread=1`;
+    const checkThread = async (target) => {
+      await target.goto(boardUrl);
+      const thread = target.getByRole("complementary", { name: "Thread" });
+      const reply = thread.getByRole("textbox", { name: "Reply…" });
+      const channel = target.getByRole("textbox", { name: "Message #release-desk" });
+      await channel.fill("Channel draft");
+      await reply.fill("Thread draft");
+      // Answering a question has its own draft even when the question started the thread.
+      const writeAnswer = thread.getByRole("button", { name: "Write an answer" });
+      const answer = target.getByRole("textbox", { name: "Your answer…" });
+      await writeAnswer.click();
+      await answer.fill("Answer draft");
+      await target.keyboard.press("Escape");
+      await answer.waitFor({ state: "detached" });
+      await thread.getByRole("button", { name: "Broken Chart", exact: true }).click();
+      const viewer = target.getByRole("dialog");
+      await viewer.getByRole("button", { name: "Fix 1 error" }).click();
+      await viewer.waitFor({ state: "detached" });
+      assert.match(await reply.inputValue(), /^Thread draft\n\nThe artifact "Broken Chart"/);
+      assert.equal(await channel.inputValue(), "Channel draft");
+      await thread.getByRole("button", { name: "Release Metrics", exact: true }).click();
+      await viewer.getByRole("button", { name: /^Comment/ }).click();
+      await viewer.getByTitle("Tighten spacing and add p99").click();
+      await viewer.getByTitle("Attach to reply again").click();
+      await viewer.waitFor({ state: "detached" });
+      const replyAfterFix = await reply.inputValue();
+      assert.ok(replyAfterFix.includes(".context/artifacts/release-metrics/index.html"));
+      assert.match(
+        replyAfterFix,
+        /Release Metrics \(v2\), comment #1[\s\S]+Tighten spacing and add p99$/
+      );
+      assert.equal(await channel.inputValue(), "Channel draft");
+      await target
+        .getByRole("region", { name: "Channel messages" })
+        .getByRole("button", { name: "Fix 1 error" })
+        .click();
+      assert.match(await channel.inputValue(), /^Channel draft\n\nThe artifact "Broken Chart"/);
+      assert.equal(await reply.inputValue(), replyAfterFix);
+      await writeAnswer.click();
+      assert.equal(await answer.inputValue(), "Answer draft");
+    };
+    await checkThread(page);
+    const fresh = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await checkThread(fresh);
+    await fresh.close();
 
     passed = true;
     console.log("Artifacts journey passed");

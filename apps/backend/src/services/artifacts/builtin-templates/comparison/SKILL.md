@@ -1,8 +1,8 @@
 ---
 id: comparison
 name: comparison
-description: Side-by-side design or architecture options with a recommended pick and trade-off table.
-builtinVersion: 1
+description: Compare options and explain which one you recommend.
+builtinVersion: 2
 ---
 
 # Comparison

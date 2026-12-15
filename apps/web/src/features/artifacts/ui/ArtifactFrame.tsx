@@ -46,11 +46,7 @@ export interface ArtifactFrameProps {
    * `.html` previews).
    */
   offlineOnly?: boolean;
-  /**
-   * Renders the iframe at 200% × 200% and scales it down to 50% so desktop
-   * layouts fill preview cards edge-to-edge cleanly without ResizeObserver
-   * layout jitter.
-   */
+  /** Fit a wide layout in the gallery, keeping in-chat previews large enough to read. */
   scaled?: boolean;
   /** Enable pointer/keyboard interaction + DOM annotation inspector bridge. */
   interactive?: boolean;
@@ -418,7 +414,11 @@ export function ArtifactFrame({
           scrolling={nonInteractive ? "no" : undefined}
           className={cn(
             "bg-background absolute top-0 left-0 border-0",
-            scaled ? "h-[200%] w-[200%] origin-top-left scale-50" : "h-full w-full",
+            scaled
+              ? thumbnail
+                ? "h-[200%] w-[200%] origin-top-left scale-50"
+                : "h-[125%] w-[125%] origin-top-left scale-[0.8]"
+              : "h-full w-full",
             nonInteractive && "pointer-events-none select-none"
           )}
         />

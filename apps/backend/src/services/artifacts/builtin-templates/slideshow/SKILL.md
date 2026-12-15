@@ -1,8 +1,8 @@
 ---
 id: slideshow
 name: slideshow
-description: A 16:9 interactive slide deck with keyboard and click navigation for walking through a proposal or doc.
-builtinVersion: 1
+description: Present a 16:9 deck with keyboard or click navigation.
+builtinVersion: 2
 ---
 
 # Slideshow

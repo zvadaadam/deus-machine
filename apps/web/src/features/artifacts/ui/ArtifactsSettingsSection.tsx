@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useInView } from "framer-motion";
 import {
   Copy,
   Download,
@@ -7,13 +8,13 @@ import {
   Pencil,
   Plus,
   RotateCcw,
-  Sparkles,
+  Layers,
+  Search,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { ArtifactTemplateSummary } from "@shared/artifacts";
 import { getErrorMessage } from "@shared/lib/errors";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -38,6 +39,7 @@ import {
   useSetArtifactTemplateEnabled,
 } from "../api/artifacts.queries";
 import { downloadBakedArtifactHtml, useArtifactTheme } from "../lib/themeSnapshot";
+import { formatArtifactDate } from "../lib/formatArtifactDate";
 import { ArtifactFrame } from "./ArtifactFrame";
 
 const NEW_TEMPLATE_STARTER_HTML = `<!doctype html>
@@ -46,31 +48,51 @@ const NEW_TEMPLATE_STARTER_HTML = `<!doctype html>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="deus-embed-aspect" content="16:9" />
-    <title>Custom Artifact</title>
+    <title>Project update</title>
     <style>
-      body {
-        margin: 0;
-        padding: 28px;
-        background: var(--background);
-        color: var(--foreground);
-        font-family: var(--font-sans);
-      }
-      .card {
-        background: var(--card);
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        padding: 20px;
-      }
+      main { max-width: 65ch; margin-inline: auto; padding: clamp(20px, 5vw, 48px); }
+      p { color: var(--text-secondary); }
     </style>
   </head>
   <body>
-    <main class="card">
-      <h1>Custom Artifact</h1>
-      <p style="color: var(--muted-foreground)">Replace this with your layout and interactive controls.</p>
+    <main>
+      <h1>Project update</h1>
+      <p>Summarize what changed and what needs attention.</p>
     </main>
   </body>
 </html>
 `;
+
+// Mount with the selected version immediately. Only typing waits for a pause.
+function TemplatePreview({
+  html,
+  title,
+  onEscape,
+}: {
+  html: string;
+  title: string;
+  onEscape: () => void;
+}) {
+  const [preview, setPreview] = useState(html);
+  useEffect(() => {
+    if (html === preview) return;
+    const timeout = window.setTimeout(() => setPreview(html), 250);
+    return () => window.clearTimeout(timeout);
+  }, [html, preview]);
+  return (
+    <ArtifactFrame
+      html={preview}
+      title={title}
+      pageKey="tpl-edit"
+      version={1}
+      interactive
+      onShortcutKey={({ key }) => {
+        if (key === "Escape") onEscape();
+      }}
+      className="h-full w-full"
+    />
+  );
+}
 
 function TemplateCard({
   template,
@@ -88,26 +110,12 @@ function TemplateCard({
   onToggleEnabled: (id: string, enabled: boolean) => void;
 }) {
   const cardRef = useRef<HTMLDivElement | null>(null);
-  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+  const visible = useInView(cardRef, {
+    once: true,
+    margin: "160px",
+    initial: typeof IntersectionObserver === "undefined",
+  });
   const [confirmDelete, setConfirmDelete] = useState(false);
-
-  useEffect(() => {
-    const el = cardRef.current;
-    if (!el || visible || typeof IntersectionObserver === "undefined") {
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setVisible(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: "160px" }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [visible]);
 
   const { data: detail } = useArtifactTemplateDetail(visible ? template.id : null);
 
@@ -115,7 +123,7 @@ function TemplateCard({
     <div
       ref={cardRef}
       className={cn(
-        "border-border bg-bg-surface flex flex-col overflow-hidden rounded-xl border transition-opacity",
+        "border-border-default bg-bg-surface hover:border-border-strong @container flex min-w-0 flex-col overflow-hidden rounded-xl border shadow-xs transition-[border-color,opacity]",
         !template.enabled && "opacity-70"
       )}
     >
@@ -124,7 +132,7 @@ function TemplateCard({
         type="button"
         onClick={() => onEdit(template.id)}
         aria-label={`Edit @${template.id} template`}
-        className="bg-background border-border/60 relative aspect-[16/10] w-full overflow-hidden border-b text-left"
+        className="control-interaction bg-background border-border-subtle relative aspect-[4/3] w-full overflow-hidden border-b text-left focus-visible:ring-inset @min-[300px]:aspect-video"
       >
         {detail?.html ? (
           <ArtifactFrame
@@ -139,7 +147,7 @@ function TemplateCard({
           />
         ) : (
           <div className="text-muted-foreground/40 flex h-full w-full items-center justify-center">
-            <Sparkles className="h-5 w-5" />
+            <Layers className="h-5 w-5" />
           </div>
         )}
       </button>
@@ -148,17 +156,16 @@ function TemplateCard({
       <div className="flex flex-1 flex-col gap-2.5 p-3.5">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
-            <div className="text-foreground truncate font-mono text-xs font-medium">
+            <div
+              title={`@${template.id}`}
+              className="text-foreground truncate text-base font-medium"
+            >
               @{template.id}
             </div>
-            <div className="mt-1 flex items-center gap-1.5">
-              <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
-                {template.source === "builtin" ? "Built-in" : "Custom"}
-              </Badge>
-              <span className="text-muted-foreground font-mono text-[10px]">
-                v{template.version}
-              </span>
-            </div>
+            <span className="text-text-tertiary text-xs tabular-nums">
+              {template.source === "builtin" ? "Built-in" : "Custom"} · v{template.version}
+              {template.hasBuiltinUpdate && " · Update available"}
+            </span>
           </div>
           <Switch
             checked={template.enabled}
@@ -166,11 +173,14 @@ function TemplateCard({
             aria-label={`Enable ${template.id} template`}
           />
         </div>
-        <p className="text-muted-foreground line-clamp-2 text-xs leading-relaxed">
+        <p
+          title={template.description}
+          className="text-text-secondary line-clamp-3 text-sm text-pretty"
+        >
           {template.description}
         </p>
 
-        <div className="mt-auto flex items-center gap-1 pt-1">
+        <div className="mt-auto flex flex-wrap items-center gap-1 pt-1">
           <Button
             variant="secondary"
             size="xs"
@@ -262,6 +272,7 @@ function TemplateEditorDialog({
   const [description, setDescription] = useState("");
   const [instructions, setInstructions] = useState("");
   const [html, setHtml] = useState(NEW_TEMPLATE_STARTER_HTML);
+  const htmlEditor = useRef<HTMLTextAreaElement>(null);
   const [syncedKey, setSyncedKey] = useState<string | null>(null);
   const [lastTemplateId, setLastTemplateId] = useState<string | null>(templateId);
   const [showPreview, setShowPreview] = useState(true);
@@ -324,16 +335,16 @@ function TemplateEditorDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex h-[min(90dvh,56rem)] w-[min(94vw,76rem)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none">
-        <DialogHeader className="border-border flex flex-row items-center justify-between border-b px-5 py-3.5">
-          <DialogTitle className="flex items-center gap-2 text-sm font-medium">
-            <span>
+        <DialogHeader className="border-border-subtle flex flex-row flex-wrap items-center justify-between gap-y-2 border-b py-3 pr-11 pl-4">
+          <DialogTitle className="flex min-w-0 items-center gap-2 text-base font-medium">
+            <span className="truncate">
               {isNew ? "New artifact template" : `Edit @${displayTemplateId ?? "template"}`}
             </span>
             {detail && (
               <span className="text-muted-foreground font-mono text-xs">v{detail.version}</span>
             )}
           </DialogTitle>
-          <div className="flex items-center gap-1.5 pr-6">
+          <div className="flex flex-wrap items-center gap-1.5">
             {detail && detail.versions.length > 1 && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -359,7 +370,7 @@ function TemplateEditorDialog({
                       }}
                       className="text-xs"
                     >
-                      Restore v{v.version} — {new Date(v.createdAtMs).toLocaleDateString()}
+                      Restore v{v.version} · {formatArtifactDate(v.createdAtMs)}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
@@ -399,11 +410,11 @@ function TemplateEditorDialog({
         ) : (
           <div
             className={cn(
-              "grid min-h-0 flex-1 grid-cols-1 divide-y",
+              "grid min-h-0 flex-1 grid-cols-1 divide-y overflow-y-auto",
               showPreview && "md:grid-cols-2 md:divide-x md:divide-y-0"
             )}
           >
-            <div className="flex min-h-0 flex-col gap-3 overflow-y-auto p-5">
+            <div className="flex min-h-fit min-w-0 flex-col gap-3 p-5 md:min-h-0 md:overflow-y-auto">
               {isNew && (
                 <div className="space-y-1.5">
                   <Label htmlFor="tpl-id" className="text-xs">
@@ -451,6 +462,7 @@ function TemplateEditorDialog({
                 </Label>
                 <Textarea
                   id="tpl-html"
+                  ref={htmlEditor}
                   value={html}
                   onChange={(e) => setHtml(e.target.value)}
                   className="min-h-[240px] flex-1 resize-none font-mono text-[11px] leading-relaxed"
@@ -460,13 +472,11 @@ function TemplateEditorDialog({
 
             {showPreview && (
               <div className="bg-background relative min-h-[280px]">
-                <ArtifactFrame
+                <TemplatePreview
+                  key={syncedKey}
                   html={html}
                   title={isNew ? newId || "Preview" : (templateId ?? "Preview")}
-                  pageKey={`tpl-edit-${templateId ?? "new"}`}
-                  version={1}
-                  interactive={false}
-                  className="h-full w-full"
+                  onEscape={() => htmlEditor.current?.focus()}
                 />
               </div>
             )}
@@ -496,6 +506,11 @@ export function ArtifactsSettingsSection() {
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [creatingNew, setCreatingNew] = useState(false);
+  const [search, setSearch] = useState("");
+  const query = search.trim().replace(/^@/, "").toLowerCase();
+  const matches = templates.filter(
+    (template) => template.id.includes(query) || template.description.toLowerCase().includes(query)
+  );
 
   const handleDuplicate = async (tpl: ArtifactTemplateSummary) => {
     const base = `${tpl.id}-copy`;
@@ -536,19 +551,33 @@ export function ArtifactsSettingsSection() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <h2 className="text-foreground text-base font-medium">Artifacts &amp; Templates</h2>
-          <p className="text-muted-foreground max-w-2xl text-xs leading-relaxed">
-            Reusable HTML templates agents can follow when creating interactive diagrams, product
-            mockups, dashboards, audits, or slide decks. Reference any enabled template in chat with{" "}
-            <span className="text-foreground font-mono">@template-name</span>.
-          </p>
+      <div className="space-y-1">
+        <h2 className="text-foreground text-lg font-medium">Artifact templates</h2>
+        <p className="text-text-secondary max-w-[60ch] text-base text-pretty">
+          Type <span className="text-foreground font-medium">@</span> in chat to start from an
+          enabled template.
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-40 flex-1">
+          <Search
+            aria-hidden
+            className="text-text-muted pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2"
+          />
+          <Input
+            type="search"
+            aria-label="Search templates"
+            placeholder="Search templates…"
+            className="h-8 pl-8 pointer-coarse:h-11 pointer-coarse:text-[16px]"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
         </div>
         <Button
           size="sm"
-          className="gap-1.5"
+          className="gap-1.5 pointer-coarse:h-11"
           onClick={() => {
+            setSearch("");
             setEditingId(null);
             setCreatingNew(true);
           }}
@@ -563,9 +592,19 @@ export function ArtifactsSettingsSection() {
           <Loader2 className="h-4 w-4 animate-spin" />
           <span>Loading templates…</span>
         </div>
+      ) : matches.length === 0 && query ? (
+        <div
+          role="status"
+          className="text-text-secondary flex h-40 flex-col items-center justify-center gap-2"
+        >
+          No matching templates
+          <Button size="sm" variant="ghost" onClick={() => setSearch("")}>
+            Clear search
+          </Button>
+        </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {templates.map((tpl) => (
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,242px),1fr))] gap-4">
+          {matches.map((tpl) => (
             <TemplateCard
               key={tpl.id}
               template={tpl}

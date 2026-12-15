@@ -490,7 +490,7 @@ Agents read the guide `builtin-templates/artifacts-skill/SKILL.md`, which each t
 After changing the guide or a template, `bun run sync:artifact-templates` regenerates `manifest.generated.ts`.
 The page runs with `sandbox="allow-scripts"` and the CSP in `shared/artifacts/sandbox-policy.ts`: on the desktop through `deus-artifact://` (`apps/desktop/main/artifact-protocol.ts`), on the web inside a second srcdoc shell.
 With no origin of its own, its storage, cookies, forms, dialogs and clipboard fail. `PublishArtifact` warns about all but the clipboard (`shared/artifacts/compile.ts`).
-The page reports its errors to its card (`shared/artifacts/bridge-scripts.ts`). Fix adds them to the draft of the workspace's open chat, where comments go too.
+The page reports its errors to its card (`shared/artifacts/bridge-scripts.ts`). Fix and comment attachments go to the open chat's draft. On a board they go to the channel or thread that opened the page. A phone can open the gallery from the Artifacts tab and returns to chat to review the draft.
 Nothing shares an artifact: it leaves Deus only as a downloaded file.
 
 ### Bots (Experimental)

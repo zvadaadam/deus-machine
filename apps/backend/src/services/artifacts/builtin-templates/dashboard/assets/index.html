@@ -4,183 +4,262 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="deus-embed-aspect" content="16:9" />
-    <title>Release Readiness Dashboard</title>
+    <title>Release readiness</title>
     <style>
-      * {
-        box-sizing: border-box;
-      }
-      body {
-        margin: 0;
-        padding: 28px 32px;
-        font-size: 13.5px;
-      }
-      .wrap {
-        max-width: 980px;
-        margin: 0 auto;
-        display: flex;
-        flex-direction: column;
-        gap: 20px;
-      }
-      header {
-        display: flex;
-        align-items: flex-end;
-        justify-content: space-between;
-        gap: 16px;
-        flex-wrap: wrap;
-      }
-      h1 {
-        margin: 0;
-        font-size: 22px;
-        font-weight: 650;
-        letter-spacing: -0.02em;
-      }
-      .sub {
-        margin: 4px 0 0;
-        font-size: 13px;
-        color: var(--muted-foreground);
-      }
-      .tabs {
-        display: flex;
-        gap: 6px;
-      }
-      .tab {
-        padding: 6px 12px;
-        border-radius: var(--radius);
-        border: 1px solid var(--border);
-        background: var(--card);
-        color: var(--muted-foreground);
-        font-size: 12px;
-        font-weight: 550;
-        cursor: pointer;
-      }
-      .tab[aria-selected="true"] {
-        color: var(--foreground);
-        border-color: var(--primary);
-        background: color-mix(in oklab, var(--primary) 14%, var(--card));
-      }
-      .kpis {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-        gap: 12px;
-      }
-      .kpi {
-        background: var(--card);
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        padding: 16px;
-      }
-      .kpi-label {
-        font-size: 12px;
-        color: var(--muted-foreground);
-      }
-      .kpi-value {
-        font-size: 26px;
-        font-weight: 700;
-        letter-spacing: -0.02em;
-        margin-top: 4px;
+      main {
+        max-width: 900px;
+        margin: auto;
+        padding: clamp(18px, 4vw, 40px);
         font-variant-numeric: tabular-nums;
       }
-      .kpi-delta {
-        font-size: 11.5px;
-        margin-top: 4px;
-        font-family: var(--font-mono);
-      }
-      .good {
-        color: var(--success);
-      }
-      .warn {
-        color: var(--warning);
-      }
-      .panel {
-        background: var(--card);
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        overflow: hidden;
-      }
-      .row {
+      header,
+      .section,
+      .result {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 12px;
-        padding: 12px 16px;
-        border-bottom: 1px solid var(--border);
       }
-      .row:last-child {
-        border-bottom: 0;
+      p {
+        margin: 6px 0 0;
+        color: var(--text-secondary);
       }
-      .pill {
-        padding: 2px 8px;
-        border-radius: 999px;
-        font: 600 11px/1.4 var(--font-mono);
-        border: 1px solid var(--border);
+      .status {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        white-space: nowrap;
       }
-      .pill.pass {
-        color: var(--success);
-        border-color: color-mix(in oklab, var(--success) 40%, transparent);
+      .status::before {
+        content: "";
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--success);
+        box-shadow: 0 0 0 3px color-mix(in oklab, var(--success) 12%, transparent);
       }
-      .hidden {
-        display: none;
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        margin: 24px 0;
+        padding-block: 18px;
+        border-block: 1px solid var(--border);
+      }
+      .metric {
+        padding-inline: clamp(12px, 3vw, 26px);
+      }
+      .metric:first-child {
+        padding-left: 0;
+      }
+      .metric:last-child {
+        padding-right: 0;
+      }
+      .metric + .metric {
+        border-left: 1px solid var(--border);
+      }
+      dt,
+      small,
+      time {
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+      dd {
+        margin: 4px 0;
+        font-size: clamp(20px, 3.6vw, 32px);
+        line-height: 1.15;
+        font-weight: 550;
+        letter-spacing: -0.022em;
+      }
+      dd span {
+        color: var(--muted-foreground);
+        font-size: 0.72em;
+        font-weight: 400;
+      }
+      h2 {
+        font-size: 15px;
+        letter-spacing: -0.014em;
+      }
+      .switch {
+        display: flex;
+        padding: 3px;
+        background: var(--muted);
+        border-radius: var(--radius);
+      }
+      button {
+        background: transparent;
+        color: var(--text-secondary);
+        font-size: 12px;
+        font-weight: 500;
+        border: 0;
+        border-radius: calc(var(--radius) - 2px);
+        padding: 4px 11px;
+        cursor: pointer;
+      }
+      button:hover {
+        color: var(--foreground);
+      }
+      button[aria-pressed="true"] {
+        background: var(--card);
+        color: var(--foreground);
+        box-shadow: 0 1px 2px var(--border);
+      }
+      .distribution {
+        height: 8px;
+        display: flex;
+        gap: 3px;
+        margin: 16px 0 8px;
+      }
+      .distribution i {
+        background: var(--series);
+        border-radius: 2px;
+        flex: var(--count);
+      }
+      .result {
+        padding-block: 11px;
+      }
+      .result + .result {
+        border-top: 1px solid var(--border-subtle);
+      }
+      .name {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      .name::before {
+        content: "";
+        width: 8px;
+        height: 8px;
+        border-radius: 2px;
+        background: var(--series);
+      }
+      .backend {
+        --series: var(--primary);
+        --count: 24;
+      }
+      .web {
+        --series: color-mix(in oklab, var(--foreground) 70%, var(--background));
+        --count: 16;
+      }
+      .desktop {
+        --series: color-mix(in oklab, var(--foreground) 35%, var(--background));
+        --count: 8;
+      }
+      @media (max-width: 460px) {
+        header {
+          align-items: flex-start;
+          flex-direction: column-reverse;
+        }
+        .metrics {
+          padding-block: 14px;
+          margin: 18px 0;
+        }
+        .metric {
+          padding-inline: 8px;
+        }
+        dd {
+          white-space: nowrap;
+        }
+        .result {
+          gap: 8px;
+        }
+      }
+      @media (max-height: 420px) {
+        main {
+          padding-block: 14px;
+        }
+        .metrics {
+          margin: 12px 0;
+          padding-block: 10px;
+        }
+        .result {
+          padding-block: 5px;
+        }
+        .distribution {
+          margin: 10px 0 4px;
+        }
+      }
+      @media (pointer: coarse) {
+        button {
+          min-height: 44px;
+        }
       }
     </style>
   </head>
   <body>
-    <div class="wrap">
+    <main>
       <header>
         <div>
-          <h1>Release Readiness Summary</h1>
-          <p class="sub">All verification gates green across desktop, web, and backend</p>
+          <h1>Release readiness</h1>
+          <p>All checks passed on build 284.</p>
         </div>
-        <div class="tabs" role="tablist">
-          <button class="tab" role="tab" aria-selected="true" data-panel="overview">
-            Overview
-          </button>
-          <button class="tab" role="tab" aria-selected="false" data-panel="details">Details</button>
-        </div>
+        <span class="status">Ready to ship</span>
       </header>
-      <section class="kpis">
-        <div class="kpi">
-          <div class="kpi-label">Checks Passing</div>
-          <div class="kpi-value">48 / 48</div>
-          <div class="kpi-delta good">+6 new tests</div>
+      <dl class="metrics">
+        <div class="metric">
+          <dt>Passed</dt>
+          <dd>48 <span>/ 48</span></dd>
+          <small>6 new checks</small>
         </div>
-        <div class="kpi">
-          <div class="kpi-label">Open Blockers</div>
-          <div class="kpi-value">0</div>
-          <div class="kpi-delta good">ready to ship</div>
+        <div class="metric">
+          <dt>Blockers</dt>
+          <dd>0</dd>
+          <small>2 resolved</small>
         </div>
-        <div class="kpi">
-          <div class="kpi-label">Bundle Delta</div>
-          <div class="kpi-value">+14 KB</div>
-          <div class="kpi-delta warn">gzipped</div>
+        <div class="metric">
+          <dt>Run time</dt>
+          <dd>3<span>m</span> 24<span>s</span></dd>
+          <small>18s faster</small>
+        </div>
+      </dl>
+      <div class="section">
+        <h2>Verification</h2>
+        <div class="switch" role="group" aria-label="Verification breakdown">
+          <button aria-pressed="true" aria-controls="checks">Checks</button>
+          <button aria-pressed="false" aria-controls="history">History</button>
+        </div>
+      </div>
+      <section id="checks" aria-label="Checks by platform">
+        <div class="distribution" aria-hidden="true">
+          <i class="backend"></i><i class="web"></i><i class="desktop"></i>
+        </div>
+        <div class="result">
+          <span class="name backend">Backend</span><span>24 passed</span
+          ><time datetime="PT1M42S">1m 42s</time>
+        </div>
+        <div class="result">
+          <span class="name web">Web</span><span>16 passed</span
+          ><time datetime="PT1M8S">1m 08s</time>
+        </div>
+        <div class="result">
+          <span class="name desktop">Desktop</span><span>8 passed</span
+          ><time datetime="PT34S">0m 34s</time>
         </div>
       </section>
-      <section id="panel-overview" class="panel">
-        <div class="row"><span>Typecheck &amp; lint</span><span class="pill pass">PASS</span></div>
-        <div class="row">
-          <span>Backend unit &amp; DB schema tests</span><span class="pill pass">PASS</span>
+      <section id="history" aria-label="Recent builds" hidden>
+        <div class="result">
+          <span>Build 284</span><span>48 of 48 passed</span><time datetime="PT3M24S">3m 24s</time>
         </div>
-        <div class="row">
-          <span>Desktop IPC surface &amp; sandbox checks</span><span class="pill pass">PASS</span>
+        <div class="result">
+          <span>Build 283</span><span>40 of 42 passed</span><time datetime="PT3M42S">3m 42s</time>
         </div>
-      </section>
-      <section id="panel-details" class="panel hidden">
-        <div class="row">
-          <span>Electron protocol isolation</span><span class="sub">Verified out-of-process</span>
-        </div>
-        <div class="row">
-          <span>Standalone HTML download</span><span class="sub">Standalone verified</span>
+        <div class="result">
+          <span>Build 282</span><span>39 of 42 passed</span><time datetime="PT3M49S">3m 49s</time>
         </div>
       </section>
-    </div>
-    <script type="module">
-      const tabs = [...document.querySelectorAll('.tab[role="tab"]')];
-      function activate(tab) {
-        tabs.forEach((t) => t.setAttribute("aria-selected", String(t === tab)));
-        document.querySelectorAll("section.panel").forEach((p) => {
-          p.classList.toggle("hidden", p.id !== "panel-" + tab.dataset.panel);
+    </main>
+    <script>
+      const buttons = document.querySelectorAll("button[aria-controls]");
+      for (const button of buttons) {
+        button.addEventListener("click", () => {
+          for (const option of buttons) {
+            option.setAttribute("aria-pressed", String(option === button));
+            document.getElementById(option.getAttribute("aria-controls")).hidden =
+              option !== button;
+          }
         });
       }
-      tabs.forEach((t) => t.addEventListener("click", () => activate(t)));
     </script>
   </body>
 </html>

@@ -1,6 +1,6 @@
 /** Assistant Markdown and the user’s text, inspection references and diff comments. */
 import { useMemo } from "react";
-import { Sparkles } from "lucide-react";
+import { Layers } from "lucide-react";
 import { splitMarkdownArtifactEmbeds } from "@shared/artifacts";
 import { isBoardDeliveryText } from "@shared/boards";
 import { bubbleClass, type BubbleJoins } from "../bubble";
@@ -100,7 +100,7 @@ export function TextBlock({
                     bubble && "ml-1"
                   )}
                 >
-                  <Sparkles className="h-3 w-3 opacity-60" />
+                  <Layers className="h-3 w-3 opacity-60" />
                   <span>Artifact unavailable</span>
                 </div>
               );
@@ -110,7 +110,7 @@ export function TextBlock({
                 key={`artifact-${seg.id}-${seg.version ?? "latest"}-${index}`}
                 artifactId={seg.id}
                 version={seg.version}
-                className={cn("my-0", bubble && "ml-1")}
+                className="my-0"
               />
             );
           }

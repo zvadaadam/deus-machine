@@ -36,18 +36,9 @@
       }
       .chrome-title h1 {
         margin: 0;
-        font-size: 13.5px;
+        font-size: 15px;
         font-weight: 600;
         letter-spacing: -0.01em;
-      }
-      .pill {
-        padding: 1px 6px;
-        border-radius: 3px;
-        background: var(--muted);
-        color: var(--muted-foreground);
-        font: 500 10px/1.4 var(--font-mono);
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
       }
       .controls {
         display: flex;
@@ -59,25 +50,25 @@
         display: inline-flex;
         padding: 2px;
         border: 1px solid var(--border);
-        border-radius: 6px;
+        border-radius: var(--radius);
         background: var(--muted);
       }
       .seg button {
         border: 0;
         border-radius: 4px;
-        padding: 3px 9px;
+        padding: 5px 10px;
         background: transparent;
-        color: var(--muted-foreground);
-        font: 500 11.5px/1.4 var(--font-sans);
+        color: var(--text-secondary);
+        font: 500 12px/1.4 var(--font-sans);
         cursor: pointer;
         transition:
-          background 120ms ease,
-          color 120ms ease;
+          background-color var(--tempo-fast) var(--tempo-ease),
+          color var(--tempo-fast) var(--tempo-ease);
       }
       .seg button[aria-pressed="true"] {
         background: var(--background);
         color: var(--foreground);
-        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+        box-shadow: 0 1px 2px var(--border);
       }
 
       .stage-wrap {
@@ -87,7 +78,7 @@
         display: flex;
         justify-content: center;
         align-items: flex-start;
-        padding: 20px;
+        padding: clamp(10px, 3vw, 24px);
       }
       .frame {
         width: 100%;
@@ -97,8 +88,8 @@
         border: 1px solid var(--border);
         border-radius: 10px;
         overflow: hidden;
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08);
-        transition: max-width 220ms cubic-bezier(0.23, 1, 0.32, 1);
+        box-shadow: 0 1px 3px var(--border);
+        transition: max-width var(--tempo-moderate) var(--tempo-ease);
       }
       .frame[data-viewport="tablet"] {
         max-width: 720px;
@@ -117,22 +108,22 @@
       }
       .app-head h2 {
         margin: 0;
-        font-size: 16px;
-        font-weight: 650;
+        font-size: 18px;
+        font-weight: 600;
         letter-spacing: -0.015em;
       }
       .app-head p {
         margin: 2px 0 0;
         font-size: 12px;
-        color: var(--muted-foreground);
+        color: var(--text-secondary);
       }
       .btn-primary {
         border: 0;
-        border-radius: 6px;
+        border-radius: var(--radius);
         padding: 7px 12px;
-        background: var(--primary);
-        color: var(--primary-foreground);
-        font: 550 12px/1 var(--font-sans);
+        background: var(--foreground);
+        color: var(--background);
+        font: 500 12px/1.5 var(--font-sans);
         cursor: pointer;
         white-space: nowrap;
       }
@@ -141,7 +132,7 @@
       }
       .btn-ghost {
         border: 1px solid var(--border);
-        border-radius: 6px;
+        border-radius: var(--radius);
         padding: 5px 10px;
         background: var(--card);
         color: var(--foreground);
@@ -168,16 +159,16 @@
         max-width: 300px;
         padding: 6px 10px;
         border: 1px solid var(--border);
-        border-radius: 6px;
+        border-radius: var(--radius);
         background: var(--background);
         color: var(--foreground);
-        font-size: 12.5px;
+        font-size: 13px;
       }
       .stats {
         display: flex;
         gap: 14px;
-        font: 11.5px/1 var(--font-mono);
-        color: var(--muted-foreground);
+        font-size: 12px;
+        color: var(--text-secondary);
         font-variant-numeric: tabular-nums;
       }
 
@@ -205,6 +196,7 @@
         min-width: 0;
       }
       .check {
+        padding: 0;
         width: 16px;
         height: 16px;
         flex: none;
@@ -222,26 +214,25 @@
         border-color: var(--primary);
       }
       .item-title {
-        font-weight: 550;
+        font-weight: 500;
         overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        overflow-wrap: anywhere;
       }
       .item.is-done .item-title {
         text-decoration: line-through;
-        color: var(--muted-foreground);
+        color: var(--text-secondary);
       }
       .item-meta {
         font: 11.5px/1.3 var(--font-mono);
-        color: var(--muted-foreground);
+        color: var(--text-secondary);
       }
       .tag {
         flex: none;
         padding: 2px 7px;
         border-radius: 999px;
         border: 1px solid var(--border);
-        font: 550 10.5px/1.3 var(--font-mono);
-        color: var(--muted-foreground);
+        font-size: 12px;
+        color: var(--text-secondary);
       }
       .tag.live {
         color: var(--success);
@@ -263,8 +254,8 @@
       .state-panel p {
         margin: 0;
         max-width: 320px;
-        font-size: 12.5px;
-        color: var(--muted-foreground);
+        font-size: 13px;
+        color: var(--text-secondary);
       }
       .skeleton-row {
         display: flex;
@@ -292,7 +283,7 @@
         justify-content: space-between;
         gap: 12px;
         font-size: 12px;
-        color: var(--muted-foreground);
+        color: var(--text-secondary);
       }
       footer code {
         font-family: var(--font-mono);
@@ -304,13 +295,44 @@
           transition: none;
         }
       }
+      @media (max-width: 520px) {
+        .chrome {
+          gap: 8px;
+        }
+        .controls {
+          gap: 6px;
+        }
+        .app-head {
+          flex-wrap: wrap;
+        }
+        .seg button {
+          padding-inline: 8px;
+        }
+      }
+      @media (pointer: coarse) {
+        .search {
+          font-size: 16px;
+        }
+        .seg button,
+        .btn-primary,
+        .btn-ghost {
+          min-height: 44px;
+        }
+        .check {
+          position: relative;
+        }
+        .check::after {
+          content: "";
+          position: absolute;
+          inset: -14px;
+        }
+      }
     </style>
   </head>
   <body>
     <header class="chrome">
       <div class="chrome-title">
-        <h1>Release Checklist Prototype</h1>
-        <span class="pill">UI Prototype</span>
+        <h1>Release checklist</h1>
       </div>
       <div class="controls">
         <div class="seg" role="group" aria-label="UI state">
@@ -331,10 +353,8 @@
       <section class="frame" data-auto="frame" data-viewport="desktop">
         <div class="app-head">
           <div>
-            <h2>Launch Gate · v2.4</h2>
-            <p>
-              Click tasks to toggle status, filter live, or switch viewport and edge states above.
-            </p>
+            <h2>Version 2.4</h2>
+            <p>Review the remaining checks before release.</p>
           </div>
           <button type="button" class="btn-primary" data-auto="add">+ Add check</button>
         </div>
@@ -370,52 +390,47 @@
 
         <div data-view="empty" class="state-panel hidden">
           <h3>No launch checks yet</h3>
-          <p>
-            Create your first verification gate to track desktop, web, and mobile readiness before
-            shipping.
-          </p>
-          <button type="button" class="btn-primary" data-auto="seed">Seed sample checks</button>
+          <p>Add the first thing you want to test before release.</p>
+          <button type="button" class="btn-primary" data-auto="seed">Use sample checks</button>
         </div>
 
         <div data-view="error" class="state-panel hidden">
           <h3>Could not load release checks</h3>
-          <p>
-            The local runtime disconnected while fetching workspace status. Retry once the
-            connection recovers.
-          </p>
+          <p>Deus lost the connection. Try again when you’re back online.</p>
           <button type="button" class="btn-ghost" data-auto="retry">Try again</button>
         </div>
       </section>
     </main>
 
     <footer>
-      <span
-        >Interactive mockup · toggle tasks or press <code>C</code> in Deus to pin visual feedback on
-        any element.</span
-      >
+      <span>Press <code>C</code> in Deus to leave a comment.</span>
       <span data-auto="vp-label">Desktop · 960px max</span>
     </footer>
 
     <script type="module">
       const auto = (k) => document.querySelector(`[data-auto="${k}"]`);
       const items = [
-        { id: 1, title: "Process-isolated sandbox protocol verified", tag: "Desktop", done: true },
+        { id: 1, title: "Open a page in the sandbox", tag: "Desktop", done: true },
         {
           id: 2,
-          title: "Artifact CSP blocks external fetches",
+          title: "Check that external requests fail",
           tag: "Security",
           done: true,
         },
         {
           id: 3,
-          title: "Mobile drawer handles safe-area insets cleanly",
+          title: "Check the drawer on a phone",
           tag: "Mobile",
           done: false,
         },
-        { id: 4, title: "Keyboard navigation works across all controls", tag: "A11y", done: false },
+        { id: 4, title: "Test keyboard navigation", tag: "Accessibility", done: false },
       ];
       let nextId = 5;
       let query = "";
+
+      function updateStats() {
+        auto("stats").textContent = `${items.filter((i) => i.done).length}/${items.length} done`;
+      }
 
       function renderList() {
         const list = auto("list");
@@ -425,8 +440,7 @@
             item.title.toLowerCase().includes(query) ||
             item.tag.toLowerCase().includes(query)
         );
-        const doneCount = items.filter((i) => i.done).length;
-        auto("stats").textContent = `${doneCount}/${items.length} done`;
+        updateStats();
         list.replaceChildren();
         for (const item of filtered) {
           const row = document.createElement("div");
@@ -442,7 +456,11 @@
           check.textContent = item.done ? "✓" : "";
           check.addEventListener("click", () => {
             item.done = !item.done;
-            renderList();
+            check.setAttribute("aria-checked", String(item.done));
+            check.textContent = item.done ? "✓" : "";
+            row.classList.toggle("is-done", item.done);
+            tag.classList.toggle("live", item.done);
+            updateStats();
           });
           const title = document.createElement("span");
           title.className = "item-title";

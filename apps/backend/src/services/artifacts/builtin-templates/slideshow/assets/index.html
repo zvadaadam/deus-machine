@@ -22,7 +22,7 @@
         min-height: 0;
         display: grid;
         place-items: center;
-        padding: 20px;
+        padding: clamp(8px, 2.5vw, 24px);
         container-type: size;
       }
       .deck {
@@ -39,27 +39,34 @@
         border: 1px solid var(--border);
         border-radius: var(--radius);
         background: var(--background);
-        font-size: clamp(11px, 1.9cqw, 22px);
+        font-size: min(1.9cqw, 3.38cqh, 22px);
+        overflow-y: auto;
       }
       .slide.is-active {
         display: flex;
       }
       .eyebrow {
-        align-self: flex-start;
-        margin: 0 0 0.9em;
-        padding: 0.2em 0.55em;
-        border-radius: 3px;
-        background: var(--muted);
-        color: var(--muted-foreground);
-        font: 500 0.6em/1.4 var(--font-mono);
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
+        margin: 0 0 1.2em;
+        font-weight: 500;
+        font-size: 0.8em;
+        color: var(--text-secondary);
+        display: flex;
+        align-items: center;
+        gap: 0.55em;
+      }
+      .eyebrow::before {
+        content: "";
+        width: 1.4em;
+        height: 0.22em;
+        background: var(--primary);
+        border-radius: 2px;
       }
       .slide h1 {
         margin: auto 0 0.4em;
-        font-size: 2.5em;
+        font-size: 2.7em;
+        max-width: 20ch;
         line-height: 1.08;
-        font-weight: 650;
+        font-weight: 600;
         letter-spacing: -0.025em;
       }
       .slide h2 {
@@ -71,7 +78,7 @@
       }
       .lede {
         margin: 0;
-        color: var(--muted-foreground);
+        color: var(--text-secondary);
         font-size: 1.05em;
         max-width: 40em;
       }
@@ -79,7 +86,7 @@
         margin: auto 0 0;
         padding-top: 1.1em;
         border-top: 1px solid var(--border);
-        color: var(--muted-foreground);
+        color: var(--text-secondary);
         font-size: 0.75em;
       }
       .points {
@@ -118,7 +125,8 @@
         align-items: center;
         justify-content: center;
         padding: 0 20px 16px;
-        font: 12px/1 var(--font-mono);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
       }
       nav > button,
       nav > span,
@@ -148,15 +156,30 @@
         display: grid;
         place-items: center;
         padding: 0 12px;
-        color: var(--muted-foreground);
+        color: var(--text-secondary);
       }
       .dots {
         display: flex;
         align-items: center;
-        gap: 6px;
-        padding: 0 12px;
+        gap: 0;
+        padding: 0 8px;
+        max-width: 48vw;
+        overflow-x: auto;
       }
       .dots button {
+        position: relative;
+        flex: none;
+        width: 18px;
+        height: 100%;
+        background: transparent;
+        padding: 0;
+        border: 0;
+        cursor: pointer;
+        display: grid;
+        place-items: center;
+      }
+      .dots button::before {
+        content: "";
         width: 6px;
         height: 6px;
         padding: 0;
@@ -165,8 +188,35 @@
         background: var(--border);
         cursor: pointer;
       }
-      .dots button[aria-current="true"] {
-        background: var(--foreground);
+      .dots button[aria-current="true"]::before {
+        background: var(--primary);
+      }
+      @media (pointer: coarse) {
+        nav > button,
+        nav > span,
+        nav > .dots {
+          height: 44px;
+        }
+        nav > button {
+          width: 44px;
+        }
+        .dots button {
+          width: 32px;
+        }
+      }
+      @media (max-width: 600px) and (orientation: portrait) {
+        .deck {
+          width: 100%;
+          height: 100%;
+          aspect-ratio: auto;
+        }
+        .slide {
+          font-size: 15px;
+          padding: 8% 7%;
+        }
+        .slide h1 {
+          font-size: 2.2em;
+        }
       }
     </style>
   </head>
@@ -175,43 +225,29 @@
       <div class="deck" data-auto="deck">
         <section class="slide">
           <p class="eyebrow">Design proposal</p>
-          <h1>Interactive Artifacts for Deus Machine</h1>
-          <p class="lede">
-            Process-isolated previews, inline chat embeds, visual annotations, and one-file
-            downloads.
-          </p>
-          <p class="byline">Use ← / → keys or click below to navigate</p>
+          <h1>Review a working page right in chat</h1>
+          <p class="lede">Try a new layout, point to a detail and ask for the next version.</p>
+          <p class="byline">Deus Machine · Artifacts</p>
         </section>
         <section class="slide">
-          <p class="eyebrow">Problem</p>
-          <h2>Long prose &amp; static screenshots slow decisions down</h2>
+          <p class="eyebrow">Review</p>
+          <h2>Show where the change belongs</h2>
           <ul class="points">
-            <li>
-              Complex flows, UI prototypes, and comparisons deserve real interactive surfaces.
-            </li>
-            <li>
-              Reviewers need to point straight at elements and sketch feedback back into chat.
-            </li>
-            <li>A page should travel as one file that opens in any browser.</li>
+            <li>Open an interactive page from a chat or board.</li>
+            <li>Select the element or sketch over the part you want to change.</li>
+            <li>Review your feedback in the draft before sending it.</li>
           </ul>
-          <p class="callout">
-            One self-contained HTML artifact powers inline chat, full-screen review, and the
-            downloaded file.
-          </p>
+          <p class="callout">The comment stays with the version you reviewed.</p>
         </section>
         <section class="slide">
-          <p class="eyebrow">Rollout</p>
-          <h2>Shipped cleanly across Desktop, Web, and Mobile</h2>
+          <p class="eyebrow">Handoff</p>
+          <h2>Keep a copy of the decision</h2>
           <ul class="points">
-            <li>
-              <b>Publish tool</b>: versioned snapshots with static CSP &amp; contract warnings.
-            </li>
-            <li>
-              <b>Annotations</b>: click elements or sketch strokes straight into the composer.
-            </li>
-            <li><b>Download</b>: one standalone HTML file with the theme baked in.</li>
+            <li>Switch versions to review the change.</li>
+            <li>Download the one you want to keep as an HTML file.</li>
+            <li>Open it in a browser with the same theme.</li>
           </ul>
-          <p class="byline">End of deck</p>
+          <p class="byline">Deus Machine · Artifacts</p>
         </section>
       </div>
     </main>

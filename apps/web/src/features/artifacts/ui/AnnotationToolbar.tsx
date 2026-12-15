@@ -1,4 +1,4 @@
-import { useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   Check,
   Eraser,
@@ -31,6 +31,18 @@ interface AnnotationToolbarProps {
   onExit: () => void;
 }
 
+function clampOffset(
+  offset: { x: number; y: number },
+  container: HTMLDivElement,
+  toolbar: HTMLDivElement
+) {
+  const maxX = Math.max(0, (container.clientWidth - toolbar.offsetWidth) / 2 - 8);
+  const maxUp = Math.max(0, container.clientHeight - toolbar.offsetHeight - 24);
+  const x = Math.round(Math.max(-maxX, Math.min(maxX, offset.x)));
+  const y = Math.round(Math.max(-maxUp, Math.min(0, offset.y)));
+  return x === offset.x && y === offset.y ? offset : { x, y };
+}
+
 /** Draggable floating Comment Mode pill toolbar. */
 export function AnnotationToolbar({
   containerRef,
@@ -49,6 +61,7 @@ export function AnnotationToolbar({
 }: AnnotationToolbarProps) {
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -56,6 +69,19 @@ export function AnnotationToolbar({
     origX: number;
     origY: number;
   } | null>(null);
+
+  // Selecting elements can wrap the controls onto another row after a drag.
+  useEffect(() => {
+    const toolbar = toolbarRef.current;
+    const container = containerRef.current;
+    if (!toolbar || !container) return;
+    const observer = new ResizeObserver(() => {
+      setOffset((current) => clampOffset(current, container, toolbar));
+    });
+    observer.observe(toolbar);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [containerRef]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
@@ -74,12 +100,18 @@ export function AnnotationToolbar({
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
-    const container = containerRef.current?.getBoundingClientRect();
-    const maxX = container ? Math.max(80, container.width / 2 - 140) : 400;
-    const maxUp = container ? Math.max(80, container.height - 80) : 500;
-    const nextX = Math.max(-maxX, Math.min(maxX, drag.origX + (e.clientX - drag.startX)));
-    const nextY = Math.max(-maxUp, Math.min(0, drag.origY + (e.clientY - drag.startY)));
-    setOffset({ x: Math.round(nextX), y: Math.round(nextY) });
+    const container = containerRef.current;
+    if (!container) return;
+    setOffset(
+      clampOffset(
+        {
+          x: drag.origX + e.clientX - drag.startX,
+          y: drag.origY + e.clientY - drag.startY,
+        },
+        container,
+        e.currentTarget
+      )
+    );
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -93,10 +125,11 @@ export function AnnotationToolbar({
 
   return (
     <div
+      ref={toolbarRef}
       role="toolbar"
       aria-label="Add comments"
       className={cn(
-        "pointer-events-auto absolute bottom-4 left-1/2 z-30 select-none",
+        "pointer-events-auto absolute bottom-4 left-1/2 z-30 w-max max-w-[calc(100%-1rem)] touch-none select-none",
         dragging ? "cursor-grabbing" : "cursor-grab"
       )}
       style={{
@@ -107,28 +140,28 @@ export function AnnotationToolbar({
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
     >
-      <div className="border-border bg-popover/95 flex items-center gap-1 rounded-full border px-2 py-1.5 shadow-xl backdrop-blur-md">
-        <GripVertical className="text-muted-foreground/60 ml-0.5 h-3.5 w-3.5 shrink-0" />
+      <div className="border-border bg-popover flex flex-wrap items-center justify-center gap-1 rounded-2xl border px-1.5 py-1 shadow-lg">
+        <GripVertical className="text-muted-foreground/60 ml-0.5 hidden h-3.5 w-3.5 shrink-0 sm:block" />
 
         <Button
           size="xs"
           variant={tool === "select" && !paused ? "secondary" : "ghost"}
-          className="h-7 gap-1.5 rounded-full px-2.5 text-xs"
+          className="h-7 gap-1.5 rounded-lg px-2.5 text-sm pointer-coarse:min-h-11"
           onClick={() => onSelectTool("select")}
           title="Click element to comment · Shift+click to select multiple · ↑/↓ walks hierarchy"
         >
           <MousePointer2 className="h-3.5 w-3.5" />
-          <span>Select</span>
+          <span className="max-sm:sr-only">Select</span>
         </Button>
         <Button
           size="xs"
           variant={tool === "draw" && !paused ? "secondary" : "ghost"}
-          className="h-7 gap-1.5 rounded-full px-2.5 text-xs"
+          className="h-7 gap-1.5 rounded-lg px-2.5 text-sm pointer-coarse:min-h-11"
           onClick={() => onSelectTool("draw")}
           title="Draw freehand highlight"
         >
           <Pencil className="h-3.5 w-3.5" />
-          <span>Draw</span>
+          <span className="max-sm:sr-only">Draw</span>
         </Button>
 
         {selectedCount > 0 && (
@@ -137,7 +170,7 @@ export function AnnotationToolbar({
             <Button
               size="xs"
               variant="secondary"
-              className="h-7 gap-1.5 rounded-full px-2.5 text-xs text-orange-500"
+              className="text-primary h-7 gap-1.5 rounded-lg px-2.5 text-sm pointer-coarse:min-h-11"
               onClick={onCommentSelection}
               title="Comment on selected elements (Enter)"
             >
@@ -146,7 +179,7 @@ export function AnnotationToolbar({
             <Button
               size="icon-xs"
               variant="ghost"
-              className="h-7 w-7 rounded-full"
+              className="size-7 rounded-lg pointer-coarse:size-11"
               onClick={onClearSelection}
               title="Clear element selection (Esc)"
               aria-label="Clear element selection"
@@ -161,7 +194,7 @@ export function AnnotationToolbar({
         <Button
           size="icon-xs"
           variant={paused ? "secondary" : "ghost"}
-          className="h-7 w-7 rounded-full"
+          className="size-7 rounded-lg pointer-coarse:size-11"
           onClick={onTogglePause}
           title={paused ? "Resume annotating (P)" : "Interact with page (P)"}
         >
@@ -170,7 +203,7 @@ export function AnnotationToolbar({
         <Button
           size="icon-xs"
           variant="ghost"
-          className="h-7 w-7 rounded-full"
+          className="size-7 rounded-lg pointer-coarse:size-11"
           onClick={onToggleMarks}
           title={showMarks ? "Hide markers (H)" : "Show markers (H)"}
         >
@@ -179,7 +212,7 @@ export function AnnotationToolbar({
         <Button
           size="icon-xs"
           variant="ghost"
-          className="h-7 w-7 rounded-full"
+          className="size-7 rounded-lg pointer-coarse:size-11"
           disabled={commentsCount === 0}
           onClick={onClearAll}
           title="Clear all markers (X)"
@@ -193,11 +226,11 @@ export function AnnotationToolbar({
         <Button
           size="xs"
           variant="default"
-          className="h-7 gap-1 rounded-full px-3 text-xs"
+          className="h-7 gap-1 rounded-lg px-3 text-sm pointer-coarse:min-h-11"
           onClick={onExit}
         >
           <Check className="h-3.5 w-3.5" />
-          <span>Done</span>
+          <span className="max-sm:sr-only">Done</span>
         </Button>
       </div>
     </div>

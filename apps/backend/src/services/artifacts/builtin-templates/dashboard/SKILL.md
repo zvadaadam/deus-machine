@@ -1,14 +1,14 @@
 ---
 id: dashboard
 name: dashboard
-description: A release readiness or metrics dashboard with KPI tiles, tabbed sections, and status pills.
-builtinVersion: 1
+description: Show release checks, a breakdown by platform and recent results.
+builtinVersion: 2
 ---
 
 # Dashboard
 
 Summarizes verification matrices, live metrics, or multi-workspace rollups.
 
-- Put the headline outcome and 3–4 KPI tiles in the top fold with `tabular-nums`.
-- Keep tabbed views scannable with crisp status pills and zero visual clutter.
+- Lead with the outcome, then three numbers with units and short comparisons.
+- Keep the bar proportional to the row counts. Update the `--count` values and row labels together. Use History only when you have real earlier runs.
 - When backed by large or dynamic datasets, place JSON in `data.json` and read it via `import { artifact } from "deus"`.

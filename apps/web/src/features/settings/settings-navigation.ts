@@ -8,7 +8,7 @@ import {
   Globe,
   Settings2,
   Smartphone,
-  Sparkles,
+  Layers,
   UserCircle,
 } from "lucide-react";
 import { GitHubIcon } from "@/shared/components/icons/GitHubIcon";
@@ -70,7 +70,7 @@ export const settingsNavigation: SettingsNavigationItem[] = [
   {
     id: "artifacts",
     label: "Artifacts",
-    icon: Sparkles,
+    icon: Layers,
     keywords: ["templates", "html", "diagram", "slides", "mockup", "dashboard"],
   },
   {

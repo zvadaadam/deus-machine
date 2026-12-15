@@ -4,160 +4,129 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="deus-embed-aspect" content="4:3" />
-    <title>Architecture Options Comparison</title>
+    <title>Choosing a sync strategy</title>
     <style>
-      * {
-        box-sizing: border-box;
+      main {
+        max-width: 920px;
+        padding: clamp(18px, 4vw, 40px);
+        margin-inline: auto;
       }
-      body {
-        margin: 0;
-        padding: 28px 32px;
-        font-size: 13.5px;
-      }
-      .wrap {
-        max-width: 980px;
-        margin: 0 auto;
-        display: flex;
-        flex-direction: column;
-        gap: 20px;
-      }
-      h1 {
-        margin: 0;
-        font-size: 22px;
-        font-weight: 650;
-        letter-spacing: -0.02em;
-      }
-      .sub {
-        margin: 4px 0 0;
-        font-size: 13px;
-        color: var(--muted-foreground);
+      p {
+        margin: 6px 0 0;
+        color: var(--text-secondary);
+        max-width: 64ch;
       }
       .grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-        gap: 14px;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+        gap: 12px;
+        margin: 24px 0;
       }
-      .card {
-        background: var(--card);
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
+      article {
         padding: 18px;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
+        border-radius: calc(var(--radius) + 2px);
+        border: 1px solid var(--border);
       }
-      .card.rec {
-        border-color: var(--primary);
-        background: color-mix(in oklab, var(--primary) 7%, var(--card));
+      .rec {
+        border-color: color-mix(in oklab, var(--primary) 62%, var(--border));
+        background: color-mix(in oklab, var(--primary) 6%, var(--card));
       }
       .head {
         display: flex;
         align-items: center;
-        justify-content: space-between;
         gap: 8px;
-      }
-      .title {
-        font-size: 15px;
-        font-weight: 650;
+        flex-wrap: wrap;
       }
       .badge {
-        padding: 2px 8px;
-        border-radius: 999px;
-        font-size: 11px;
-        font-weight: 600;
-        background: color-mix(in oklab, var(--primary) 16%, transparent);
-        color: var(--primary);
-      }
-      .card p {
-        margin: 0;
-        font-size: 13px;
-        color: var(--muted-foreground);
-      }
-      ul {
-        margin: 0;
-        padding-left: 16px;
-        display: grid;
+        display: inline-flex;
         gap: 5px;
-        font-size: 13px;
+        align-items: center;
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+      .badge::before {
+        content: "";
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--primary);
       }
       table {
         width: 100%;
-        background: var(--card);
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        overflow: hidden;
-        font-size: 13px;
+        table-layout: fixed;
       }
       th,
       td {
+        padding: 12px 8px;
         text-align: left;
-        padding: 11px 14px;
-        border-bottom: 1px solid var(--border);
+        vertical-align: top;
+        overflow-wrap: anywhere;
       }
       th {
-        font-size: 11px;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-        color: var(--muted-foreground);
+        font-weight: 500;
       }
-      tr:last-child td {
-        border-bottom: 0;
+      th:first-child {
+        width: 24%;
+        padding-left: 0;
+      }
+      thead th {
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+      tbody tr {
+        border-top: 1px solid var(--border-subtle);
+      }
+      td {
+        font-variant-numeric: tabular-nums;
       }
     </style>
   </head>
   <body>
-    <div class="wrap">
-      <header>
-        <h1>Design Options Comparison</h1>
-        <p class="sub">Side-by-side trade-offs to align before implementation</p>
-      </header>
+    <main>
+      <h1>Choosing a sync strategy</h1>
+      <p>Use a live connection for chat. A daily report can wait for a refresh.</p>
       <section class="grid">
         <article class="card rec">
           <div class="head">
-            <span class="title">Option A · Process-Isolated Protocol</span
-            ><span class="badge">Recommended</span>
+            <h3>Live updates</h3>
+            <span class="badge">Recommended</span>
           </div>
-          <p>Custom scheme with stub redirect guarantees an isolated OS renderer process.</p>
-          <ul>
-            <li>Zero main-window freeze risk under heavy JS</li>
-            <li>Same static HTML downloads as one standalone file</li>
-          </ul>
+          <p>Deliver messages as they arrive. Keep a cursor so a returning reader can catch up.</p>
         </article>
         <article class="card">
-          <div class="head"><span class="title">Option B · Same-Process srcDoc</span></div>
-          <p>Simpler wiring, but shares the main UI thread with untrusted page code.</p>
-          <ul>
-            <li>Heavy diagrams or loops jank the host window</li>
-            <li>Needs double-frame wrappers to block navigation</li>
-          </ul>
+          <div class="head"><h3>Periodic refresh</h3></div>
+          <p>
+            Check for new messages on a timer. Simple to build, but readers can miss an update
+            between checks.
+          </p>
         </article>
       </section>
       <table>
         <thead>
           <tr>
-            <th>Criterion</th>
-            <th>Option A</th>
-            <th>Option B</th>
+            <th>Criteria</th>
+            <th>Live updates</th>
+            <th>Periodic refresh</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td>Isolation</td>
-            <td>Dedicated Chromium process</td>
-            <td>Shared renderer process</td>
+            <th>Delay</th>
+            <td>On arrival</td>
+            <td>Up to 30 seconds</td>
           </tr>
           <tr>
-            <td>Standalone download</td>
-            <td>Identical static HTML bundle</td>
-            <td>Requires separate serializer</td>
+            <th>Idle cost</th>
+            <td>One open connection</td>
+            <td>120 requests per hour</td>
           </tr>
           <tr>
-            <td>Mobile / Web fallback</td>
-            <td>Clean fallback when non-Electron</td>
-            <td>Native</td>
+            <th>Recovery</th>
+            <td>Resume from cursor</td>
+            <td>Read the latest snapshot</td>
           </tr>
         </tbody>
       </table>
-    </div>
+    </main>
   </body>
 </html>

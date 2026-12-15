@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { SCHEMA_SQL } from "@shared/schema";
+import { ARTIFACT_TEMPLATES_SUFFIX, SCHEMA_SQL } from "@shared/schema";
 import { compileArtifactSource } from "@shared/artifacts";
 import {
   BUILTIN_ARTIFACT_SKILL_MD,
@@ -336,6 +336,36 @@ describe("backend artifacts store, comments, local share, templates & agent RPC"
     ).rejects.toThrow(/built-in/i);
   });
 
+  it("keeps an existing custom template when an update introduces the same id", async () => {
+    const id = "timeline";
+    const version = {
+      version: 1,
+      description: "My history",
+      instructions: "List releases.",
+      html: "<h1>My releases</h1>",
+      createdAtMs: 1,
+    };
+    const dir = mocks.dbFile + ARTIFACT_TEMPLATES_SUFFIX;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "manifest.json"),
+      JSON.stringify({
+        overrides: { [id]: { id, source: "custom", versions: [version], updatedAtMs: 1 } },
+      })
+    );
+    expect(await getArtifactTemplateDetail(id)).toMatchObject({
+      source: "custom",
+      html: version.html,
+      builtinVersion: null,
+    });
+    expect(buildSystemPromptAppend(false, workspaceDir)).toContain("timeline: My history");
+    await expect(resetArtifactTemplateToBuiltin(id)).rejects.toThrow(/not a built-in/);
+    const edited = await saveArtifactTemplate({ ...version, id, html: "<h1>New release</h1>" });
+    expect(edited).toMatchObject({ source: "custom", version: 2 });
+    await deleteArtifactTemplate(id);
+    expect(await getArtifactTemplateDetail(id)).toMatchObject({ source: "builtin" });
+  });
+
   it("keeps built-in template folders & the artifacts guide in sync with manifest.generated.ts and free of lint warnings", () => {
     const templatesRoot = path.resolve(
       __dirname,
@@ -349,7 +379,7 @@ describe("backend artifacts store, comments, local share, templates & agent RPC"
 
     // System prompt for an arbitrary external user repo materializes and references the real absolute SKILL.md path
     const prompt = buildSystemPromptAppend(false, "/tmp/unrelated-user-project");
-    const expectedSkillPath = path.join(mocks.dbFile + ".artifact-templates", "SKILL.md");
+    const expectedSkillPath = path.join(mocks.dbFile + ARTIFACT_TEMPLATES_SUFFIX, "SKILL.md");
     expect(fs.existsSync(expectedSkillPath)).toBe(true);
     expect(prompt).toContain(expectedSkillPath);
     const guide = fs.readFileSync(expectedSkillPath, "utf8");
@@ -368,6 +398,10 @@ describe("backend artifacts store, comments, local share, templates & agent RPC"
         "comparison",
         "audit",
         "slideshow",
+        "before-after",
+        "catalog",
+        "timeline",
+        "walkthrough",
       ])
     );
 

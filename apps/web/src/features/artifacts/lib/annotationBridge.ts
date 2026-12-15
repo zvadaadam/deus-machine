@@ -268,9 +268,11 @@ export async function buildAnnotatedScreenshotFile(input: {
     ctx.scale(scaleX, scaleY);
     ctx.translate(-cropX, -cropY);
 
+    const theme = getComputedStyle(document.documentElement);
+    const accent = theme.getPropertyValue("--primary").trim();
     if (input.mark.kind === "element" && rects.length > 0) {
-      ctx.fillStyle = "rgba(249, 115, 22, 0.14)";
-      ctx.strokeStyle = "#f97316";
+      ctx.fillStyle = `color-mix(in oklab, ${accent} 14%, transparent)`;
+      ctx.strokeStyle = accent;
       ctx.lineWidth = 2.5;
       for (const r of rects) {
         ctx.beginPath();
@@ -280,9 +282,9 @@ export async function buildAnnotatedScreenshotFile(input: {
       }
 
       const primary = rects[0];
-      drawPinBadge(ctx, primary.x + primary.width - 2, primary.y + 2, input.pinNumber);
+      drawPinBadge(ctx, primary.x + primary.width - 2, primary.y + 2, input.pinNumber, theme);
     } else if (input.mark.kind === "stroke" && input.mark.pagePoints.length > 1) {
-      ctx.strokeStyle = "#f97316";
+      ctx.strokeStyle = accent;
       ctx.lineWidth = 3.5;
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
@@ -294,7 +296,7 @@ export async function buildAnnotatedScreenshotFile(input: {
       }
       ctx.stroke();
 
-      drawPinBadge(ctx, first.x, first.y, input.pinNumber);
+      drawPinBadge(ctx, first.x, first.y, input.pinNumber, theme);
     }
 
     ctx.restore();
@@ -317,18 +319,24 @@ export async function buildAnnotatedScreenshotFile(input: {
   }
 }
 
-function drawPinBadge(ctx: CanvasRenderingContext2D, x: number, y: number, num: number): void {
+function drawPinBadge(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  num: number,
+  theme: CSSStyleDeclaration
+): void {
   const radius = 11;
-  ctx.fillStyle = "#f97316";
+  ctx.fillStyle = theme.getPropertyValue("--primary").trim();
   ctx.beginPath();
   ctx.arc(x, y, radius, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = "#ffffff";
+  ctx.strokeStyle = theme.getPropertyValue("--background").trim();
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "600 11px -apple-system, BlinkMacSystemFont, sans-serif";
+  ctx.fillStyle = theme.getPropertyValue("--primary-foreground").trim();
+  ctx.font = `600 11px ${theme.fontFamily}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(String(num), x, y + 0.5);

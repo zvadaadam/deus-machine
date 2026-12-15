@@ -82,7 +82,10 @@ export function ensureArtifactSkillFileSync(): string | null {
   }
 }
 
-function findBuiltin(id: string): BuiltinArtifactTemplate | undefined {
+function findBuiltin(id: string, manifest: TemplatesManifest): BuiltinArtifactTemplate | undefined {
+  // A new release may ship an id someone already owns. Their version stays
+  // editable and deletable. Removing it reveals the built-in underneath.
+  if (manifest.overrides[id]?.source === "custom") return undefined;
   return BUILTIN_ARTIFACT_TEMPLATES.find((t) => t.id === id);
 }
 
@@ -187,7 +190,7 @@ export async function listArtifactTemplates(options?: {
 
   const items: ArtifactTemplateSummary[] = [];
   for (const id of ids) {
-    const builtin = findBuiltin(id);
+    const builtin = findBuiltin(id, manifest);
     const override = manifest.overrides[id];
     if (!builtin && !override) continue;
     const summary = buildSummary(id, builtin, override, disabledSet);
@@ -211,7 +214,7 @@ export function listArtifactTemplatesSync(options?: {
 
   const items: ArtifactTemplateSummary[] = [];
   for (const id of ids) {
-    const builtin = findBuiltin(id);
+    const builtin = findBuiltin(id, manifest);
     const override = manifest.overrides[id];
     if (!builtin && !override) continue;
     const summary = buildSummary(id, builtin, override, disabledSet);
@@ -234,7 +237,7 @@ export function getEnabledArtifactTemplateBriefSync(
 
   const manifest = readManifestSync();
   if (manifest.disabled.includes(id)) return null;
-  const builtin = findBuiltin(id);
+  const builtin = findBuiltin(id, manifest);
   const override = manifest.overrides[id];
   if (!builtin && !override) return null;
   const latest = override?.versions.at(-1);
@@ -253,7 +256,7 @@ export async function getArtifactTemplateDetail(
   const id = validateTemplateId(rawId);
   const manifest = await loadManifest();
   const disabledSet = new Set(manifest.disabled);
-  const builtin = findBuiltin(id);
+  const builtin = findBuiltin(id, manifest);
   const override = manifest.overrides[id];
 
   if (!builtin && !override) {
@@ -316,7 +319,7 @@ export async function setArtifactTemplateEnabled(
 ): Promise<ArtifactTemplateSummary> {
   const id = validateTemplateId(rawId);
   const manifest = await loadManifest();
-  const builtin = findBuiltin(id);
+  const builtin = findBuiltin(id, manifest);
   const override = manifest.overrides[id];
   if (!builtin && !override) {
     throw new NotFoundError(`Artifact template "${id}" not found.`);
@@ -351,7 +354,7 @@ export async function saveArtifactTemplate(params: {
   }
 
   const manifest = await loadManifest();
-  const builtin = findBuiltin(id);
+  const builtin = findBuiltin(id, manifest);
   const existing = manifest.overrides[id];
   const nowMs = Date.now();
 
@@ -412,7 +415,7 @@ export async function duplicateArtifactTemplate(
   const source = await getArtifactTemplateDetail(rawSourceId);
   const newId = validateTemplateId(rawNewId);
   const manifest = await loadManifest();
-  if (findBuiltin(newId) || manifest.overrides[newId]) {
+  if (findBuiltin(newId, manifest) || manifest.overrides[newId]) {
     throw new ValidationError(`Template "${newId}" already exists.`);
   }
   return saveArtifactTemplate({
@@ -440,11 +443,11 @@ export async function resetArtifactTemplateToBuiltin(
   rawId: string
 ): Promise<ArtifactTemplateSummary> {
   const id = validateTemplateId(rawId);
-  const builtin = findBuiltin(id);
+  const manifest = await loadManifest();
+  const builtin = findBuiltin(id, manifest);
   if (!builtin) {
     throw new ValidationError(`"${id}" is not a built-in template.`);
   }
-  const manifest = await loadManifest();
   delete manifest.overrides[id];
   await saveManifest(manifest);
   await writeExportedTemplateHtml(id, builtin.html);
@@ -454,12 +457,12 @@ export async function resetArtifactTemplateToBuiltin(
 
 export async function deleteArtifactTemplate(rawId: string): Promise<{ deleted: boolean }> {
   const id = validateTemplateId(rawId);
-  if (findBuiltin(id)) {
+  const manifest = await loadManifest();
+  if (findBuiltin(id, manifest)) {
     throw new ValidationError(
       "Built-in templates can't be deleted. Disable them in Settings → Artifacts instead."
     );
   }
-  const manifest = await loadManifest();
   const existed = Boolean(manifest.overrides[id]);
   delete manifest.overrides[id];
   manifest.disabled = manifest.disabled.filter((item) => item !== id);

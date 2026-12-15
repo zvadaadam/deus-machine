@@ -45,7 +45,7 @@ function buildArtifactsSection(): string {
   const templates = listArtifactTemplatesSync({ enabledOnly: true });
   const guide = ensureArtifactSkillFileSync();
   const readGuide = guide
-    ? ` Read the guide at \`${guide}\` before you write one: it covers data, libraries, the theme and what the page's sandbox blocks.`
+    ? ` Read the guide at \`${guide}\` before you write one: it covers template selection, data, styling, sandbox limits and reuse.`
     : "";
   const templateList =
     templates.length > 0
@@ -55,7 +55,7 @@ function buildArtifactsSection(): string {
   return `
 # Artifacts
 
-An artifact is an HTML page Deus shows inline in chats and on boards: a diagram, report, prototype, dashboard, comparison or slide deck. Make one when the person asks for it or mentions a template with \`@\`, or when a page would explain your work better than words. In short: write \`.context/artifacts/<name>/index.html\`, call \`PublishArtifact\` with \`directory: "<name>"\`, and put the \`embed\` it returns on its own line in your reply.${readGuide}${templateList}
+An artifact is an HTML page Deus shows inline in chats and on boards. Make one when the person asks for it or mentions a template with \`@\`, or when a page would explain your work better than words. Write \`.context/artifacts/<name>/index.html\`, call \`PublishArtifact\` with \`directory: "<name>"\`, and put the \`embed\` it returns on its own line in your reply.${readGuide}${templateList}
 `;
 }
 

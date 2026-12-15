@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="deus-embed-aspect" content="4:3" />
+    <title>Deus design tokens</title>
+    <style>
+      main {
+        max-width: 900px;
+        margin-inline: auto;
+        padding: clamp(18px, 4vw, 40px);
+      }
+      p {
+        margin: 6px 0 0;
+        color: var(--text-secondary);
+        max-width: 64ch;
+      }
+
+      header,
+      .tools,
+      summary .label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      header {
+        margin-bottom: 20px;
+        flex-wrap: wrap;
+      }
+      output {
+        font-variant-numeric: tabular-nums;
+        color: var(--text-secondary);
+        font-size: 12px;
+      }
+      .tools {
+        gap: 8px;
+        margin-bottom: 16px;
+      }
+      input,
+      select {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: calc(var(--radius) - 2px);
+        padding: 8px 10px;
+        min-width: 0;
+      }
+      input {
+        flex: 1;
+      }
+      select {
+        max-width: 48%;
+        cursor: pointer;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+        align-items: start;
+        gap: 12px;
+      }
+      details {
+        border-radius: var(--radius);
+        border: 1px solid var(--border);
+        background: var(--card);
+        min-width: 0;
+        overflow: hidden;
+      }
+      details[open] {
+        border-color: color-mix(in oklab, var(--primary) 60%, var(--border));
+      }
+      summary {
+        list-style: none;
+        padding: 10px;
+        cursor: pointer;
+      }
+      summary:focus-visible {
+        outline-offset: -2px;
+        border-radius: var(--radius);
+      }
+      summary::-webkit-details-marker {
+        display: none;
+      }
+      .sample {
+        background: var(--swatch, var(--background));
+        border-radius: calc(var(--radius) - 3px);
+        display: grid;
+        place-items: center;
+        min-height: 80px;
+        text-align: center;
+        padding: 8px;
+      }
+      .label {
+        padding: 10px 3px 1px;
+        font-weight: 500;
+        overflow-wrap: anywhere;
+      }
+      .label:after {
+        content: "";
+        width: 6px;
+        height: 6px;
+        border-bottom: 1.5px solid var(--text-secondary);
+        border-right: 1.5px solid var(--text-secondary);
+        transform: rotate(45deg);
+        margin: 0 3px 4px;
+        flex: none;
+      }
+      details[open] .label:after {
+        transform: rotate(225deg);
+        margin-bottom: 0;
+      }
+      details p {
+        margin: 0;
+        padding: 0 13px 12px;
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+      code {
+        font-size: 12px;
+      }
+      button {
+        color: var(--foreground);
+        font-weight: 500;
+        cursor: pointer;
+        background: none;
+        border: 0;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      #empty {
+        text-align: center;
+        margin: 32px auto;
+      }
+      @media (max-width: 540px) {
+        .grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 8px;
+        }
+        summary {
+          padding: 8px;
+        }
+        .sample {
+          min-height: 68px;
+        }
+        .label {
+          font-size: 12px;
+        }
+      }
+      @media (max-width: 340px) {
+        .grid {
+          grid-template-columns: 1fr;
+        }
+      }
+      @media (pointer: coarse) {
+        input,
+        select,
+        button {
+          min-height: 44px;
+          font-size: 16px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Deus design tokens</h1>
+        <output aria-live="polite"></output>
+      </header>
+      <div class="tools">
+        <input type="search" aria-label="Search catalog" placeholder="Search tokens…" />
+        <select aria-label="Category">
+          <option value="">All categories</option>
+        </select>
+      </div>
+      <div class="grid">
+        <details data-group="Color">
+          <summary>
+            <span class="sample" style="--swatch: var(--primary)"></span
+            ><span class="label">Primary</span>
+          </summary>
+          <p>
+            Highlight a selected item or the main series on a chart with
+            <code>var(--primary)</code>.
+          </p>
+        </details>
+        <details data-group="Color">
+          <summary>
+            <span class="sample" style="--swatch: var(--success)"></span
+            ><span class="label">Success</span>
+          </summary>
+          <p>Use <code>var(--success)</code> beside a clear result such as “Passed”.</p>
+        </details>
+        <details data-group="Color">
+          <summary>
+            <span class="sample" style="--swatch: var(--warning)"></span
+            ><span class="label">Warning</span>
+          </summary>
+          <p>Use <code>var(--warning)</code> to draw attention to a check that needs review.</p>
+        </details>
+        <details data-group="Type">
+          <summary>
+            <span class="sample" style="font-size: 24px; letter-spacing: -0.022em; font-weight: 600"
+              >Aa</span
+            ><span class="label">Heading</span>
+          </summary>
+          <p>Use a single <code>h1</code> as the page title. Deus sets it at 24px.</p>
+        </details>
+        <details data-group="Type">
+          <summary>
+            <span
+              class="sample"
+              style="font-variant-numeric: tabular-nums; font-weight: 500; font-size: 18px"
+              >01:24</span
+            ><span class="label">Tabular figures</span>
+          </summary>
+          <p>Align changing numbers with <code>font-variant-numeric: tabular-nums</code>.</p>
+        </details>
+        <details data-group="Type">
+          <summary>
+            <span class="sample"><code>index.html</code></span
+            ><span class="label">Monospace</span>
+          </summary>
+          <p>Use <code>var(--font-mono)</code> for file paths and code.</p>
+        </details>
+      </div>
+      <p id="empty" hidden>No matches. <button>Clear filters</button></p>
+    </main>
+    <script>
+      const entries = [...document.querySelectorAll("details")];
+      const search = document.querySelector("input");
+      const category = document.querySelector("select");
+      const empty = document.getElementById("empty");
+      for (const group of new Set(entries.map((entry) => entry.dataset.group)))
+        category.add(new Option(group, group));
+      function filter() {
+        const term = search.value.toLowerCase().trim();
+        let total = 0;
+        for (const entry of entries) {
+          const group = entry.dataset.group;
+          entry.hidden =
+            (category.value !== "" && category.value !== group) ||
+            !(group + " " + entry.textContent).toLowerCase().includes(term);
+          if (!entry.hidden) total++;
+        }
+        document.querySelector("output").textContent = total + " of " + entries.length;
+        empty.hidden = total > 0;
+      }
+      search.addEventListener("input", filter);
+      category.addEventListener("change", filter);
+      empty.querySelector("button").addEventListener("click", () => {
+        search.value = "";
+        category.value = "";
+        filter();
+        search.focus();
+      });
+      filter();
+    </script>
+  </body>
+</html>
