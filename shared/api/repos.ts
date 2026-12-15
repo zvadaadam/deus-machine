@@ -121,15 +121,25 @@ const removalConfirmation = z.object({
     archivedWorkspaces: z.int().nonnegative(),
     chats: z.int().nonnegative(),
     automations: z.int().nonnegative(),
+    artifacts: z.int().nonnegative().default(0),
   }),
 });
 export type RepoRemovalConfirmation = z.infer<typeof removalConfirmation>;
 
-/** What the confirmation shows, or the reason this project must stay. */
+/** Only clients offering a separate archive step can ask for open workspaces. */
 export const repoRemoval = read({
   name: "repoRemoval",
-  input: repoId,
-  output: out<RepoRemovalConfirmation & { folderExists: boolean }>(),
+  input: repoId.extend({ includeOpen: z.boolean().optional() }),
+  output: out<
+    | { step: "archive"; workspaceIds: string[] }
+    | (RepoRemovalConfirmation & { step: "remove"; folderExists: boolean })
+  >(),
+});
+
+export const archiveRepoWorkspaces = write({
+  name: "archiveRepoWorkspaces",
+  input: repoId.extend({ workspaceIds: z.array(z.string().min(1)).min(1) }),
+  output: out<void>(),
 });
 
 export const removeRepo = write({

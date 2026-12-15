@@ -254,8 +254,9 @@ export function deleteFailedWorkspace(workspaceId: string): void {
 }
 
 type HoldingTurn = (sessionId: string) => { turnId: string } | undefined;
+type ArchiveTarget = Pick<WorkspaceRow, "id" | "kind" | "provider_workspace_id">;
 
-export function repoRemoval(repoId: string, holdingTurn: HoldingTurn) {
+export function repoRemoval(repoId: string, holdingTurn: HoldingTurn, includeOpen = false) {
   const db = getDatabase();
   const row = db
     .prepare<
@@ -266,25 +267,47 @@ export function repoRemoval(repoId: string, holdingTurn: HoldingTurn) {
         remaining: number;
         cloud: number;
         automations: number;
+        artifacts: number;
       }
     >(
       `SELECT r.root_path AS rootPath,
               COUNT(w.id) FILTER (WHERE w.state = 'archived') AS archivedWorkspaces,
               COUNT(w.id) FILTER (WHERE w.state != 'archived') AS remaining,
               COUNT(w.id) FILTER (WHERE w.kind = 'cloud') AS cloud,
-              (SELECT COUNT(*) FROM automations WHERE repository_id = r.id) AS automations
+              (SELECT COUNT(*) FROM automations WHERE repository_id = r.id) AS automations,
+              (SELECT COUNT(*) FROM artifacts a JOIN workspaces aw ON aw.id = a.workspace_id
+                WHERE aw.repository_id = r.id) AS artifacts
          FROM repositories r LEFT JOIN workspaces w ON w.repository_id = r.id
         WHERE r.id = ? GROUP BY r.id`
     )
     .get(repoId);
   if (!row) throw new NotFoundError("Project not found.");
-  const { rootPath, archivedWorkspaces, remaining, cloud, automations } = row;
+  const { rootPath, archivedWorkspaces, remaining, cloud, automations, artifacts } = row;
   if (cloud) throw new ConflictError(CLOUD_PROJECT_REMOVAL_REASON);
-  if (remaining) {
+  if (remaining && !includeOpen) {
     throw new ConflictError(
       remaining === 1
         ? "Archive the remaining workspace first."
         : `Archive the remaining ${remaining} workspaces first.`
+    );
+  }
+  // Removal always requires a fresh confirmation after the separate archive step.
+  const open = remaining
+    ? db
+        .prepare<[string], ArchiveTarget & { starting: number; recoverable: number }>(
+          `SELECT id, kind, provider_workspace_id,
+                  (state = 'initializing' OR setup_status = 'running') AS starting,
+                  (${START_RECOVERABLE("workspaces")}) AS recoverable
+             FROM workspaces WHERE repository_id = ? AND state != 'archived' ORDER BY id`
+        )
+        .all(repoId)
+    : [];
+  if (open.some((w) => w.starting)) {
+    throw new ConflictError("Wait for workspace setup to finish before removing this project.");
+  }
+  if (open.some((w) => w.recoverable)) {
+    throw new ConflictError(
+      "Retry or delete the failed workspace start before removing this project."
     );
   }
   const chats = db
@@ -295,11 +318,17 @@ export function repoRemoval(repoId: string, holdingTurn: HoldingTurn) {
     .all(repoId);
   if (chats.some(({ id }) => holdingTurn(id))) {
     throw new ConflictError(
-      "A chat in an archived workspace is still working. Restore the workspace and stop it, or wait for it to finish."
+      remaining
+        ? "A chat in this project is still active. Stop it or wait for it to finish."
+        : "A chat in an archived workspace is still working. Restore the workspace and stop it, or wait for it to finish."
     );
   }
   return {
-    confirmation: { rootPath, counts: { archivedWorkspaces, chats: chats.length, automations } },
+    confirmation: {
+      rootPath,
+      counts: { archivedWorkspaces, chats: chats.length, automations, artifacts },
+    },
+    open,
     chats,
   };
 }
@@ -314,7 +343,7 @@ function unlinkAndDeleteProject(repoId: string): void {
          OR session_id IN (SELECT id FROM sessions WHERE workspace_id IN removed_workspaces)`
   ).run(repoId);
   db.prepare("UPDATE automations SET repository_id = NULL WHERE repository_id = ?").run(repoId);
-  // The project owns its workspaces, which own their chats and boards.
+  // Workspaces own their chats, boards and published artifacts.
   db.prepare("DELETE FROM repositories WHERE id = ?").run(repoId);
 }
 
@@ -337,6 +366,7 @@ export function removeRepo(
     .immediate();
   for (const { id } of removedChats) resetSubscribers(sessionEvents, { sessionId: id });
   invalidate([...WORKSPACE_RESOURCES, "repos", "automations", "automationRuns"]);
+  if (confirmed.counts.artifacts) invalidate(["artifacts", "artifactDetail", "artifactComments"]);
 }
 
 export function deleteEmptyUnnamedProjects(): void {
@@ -589,16 +619,19 @@ export function rollbackSendWake(workspaceId: string, asleepStage: "paused" | "s
   return true;
 }
 
-// State changes for each workspace run in the order they are requested.
+// A group joins each workspace's queue together, before waiting for any of them.
 const changes = new Map<string, Promise<unknown>>();
 
-export function changeWorkspaceState<T>(workspaceId: string, change: () => Promise<T>): Promise<T> {
-  const previous = changes.get(workspaceId) ?? Promise.resolve();
-  const next = previous.catch(() => {}).then(change);
-  changes.set(workspaceId, next);
+export function changeWorkspaceState<T>(
+  workspaceId: string | string[],
+  change: () => Promise<T>
+): Promise<T> {
+  const ids = typeof workspaceId === "string" ? [workspaceId] : workspaceId;
+  const next = Promise.allSettled(ids.map((id) => changes.get(id))).then(change);
+  for (const id of ids) changes.set(id, next);
   void next
     .finally(() => {
-      if (changes.get(workspaceId) === next) changes.delete(workspaceId);
+      for (const id of ids) if (changes.get(id) === next) changes.delete(id);
     })
     .catch(() => {});
   return next;
@@ -608,10 +641,7 @@ export const CLOUD_STILL_STARTING =
   "This cloud workspace is still starting. Archive it once it is ready.";
 
 /** archiveWorkspace publishes after the confirmed pause, archive, local effects and checkout cleanup. */
-export function markArchived(
-  workspace: Pick<WorkspaceRow, "id" | "kind" | "provider_workspace_id">,
-  archivedBy: string | null
-) {
+export function markArchived(workspace: ArchiveTarget, archivedBy: string | null) {
   const { id, kind, provider_workspace_id } = workspace;
   if (kind === "cloud" && attempts.has(id) && !provider_workspace_id)
     throw new ConflictError(CLOUD_STILL_STARTING);

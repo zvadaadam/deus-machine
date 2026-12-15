@@ -10,8 +10,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
 import { api } from "@shared/api";
 import { CLOUD_PROJECT_REMOVAL_REASON } from "@shared/types/repository";
+import { Dialog } from "@/components/ui/dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { RemoveProjectDialog } from "@/features/sidebar/ui/RemoveProjectDialog";
+import {
+  RemoveProjectButton,
+  RemoveProjectDialog,
+} from "@/features/sidebar/ui/RemoveProjectDialog";
 
 const touch = { open: false, button: new EventTarget() };
 function show(open: boolean) {
@@ -52,11 +56,15 @@ it("opens the cloud project's refusal on tap and offers only Cancel", async ({
     queryKey: [api.repoRemoval.name, "orbit"],
     queryFn: () => Promise.reject(new Error(CLOUD_PROJECT_REMOVAL_REASON)),
   });
-  const dialog = createElement(RemoveProjectDialog, {
-    repoId: "orbit",
-    name: "Orbit",
-    disabledReason: CLOUD_PROJECT_REMOVAL_REASON,
-  });
+  const dialog = createElement(
+    Dialog,
+    null,
+    createElement(RemoveProjectButton, {
+      name: "Orbit",
+      disabledReason: CLOUD_PROJECT_REMOVAL_REASON,
+    }),
+    createElement(RemoveProjectDialog, { repoId: "orbit", name: "Orbit" })
+  );
   const render = () =>
     renderToStaticMarkup(
       createElement(
@@ -87,24 +95,22 @@ it("describes a present or missing folder and keeps Remove available", ({ onTest
   const dialog = createElement(
     QueryClientProvider,
     { client },
-    createElement(
-      TooltipProvider,
-      null,
-      createElement(RemoveProjectDialog, { repoId: "r", name: "Orbit" })
-    )
+    createElement(Dialog, null, createElement(RemoveProjectDialog, { repoId: "r", name: "Orbit" }))
   );
   for (const [folderExists, text] of [
     [false, "Deus can’t find the project folder at /projects/orbit."],
     [true, "The folder /projects/orbit, its checkouts and its Git branches stay on disk."],
   ] as const) {
     client.setQueryData([api.repoRemoval.name, "r"], {
+      step: "remove",
       rootPath: "/projects/orbit",
       folderExists,
-      counts: { archivedWorkspaces: 0, chats: 0, automations: 0 },
+      counts: { archivedWorkspaces: 1, chats: 1, automations: 0, artifacts: 2 },
     });
     const html = renderToStaticMarkup(dialog);
     expect(html).toContain(text);
     expect(html.includes("stay on disk")).toBe(folderExists);
+    expect(html).toContain("2 published artifacts, including version history and comments");
     expect(html).toContain(">Remove</button>");
   }
   client.clear();

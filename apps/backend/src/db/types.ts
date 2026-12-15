@@ -40,7 +40,6 @@ export interface RepositoryRow {
 export interface RepositoryWithCountsRow extends RepositoryRow {
   cloud_count: number;
   archived_count: number;
-  total_count: number;
 }
 
 // ─── workspaces ──────────────────────────────────────────────

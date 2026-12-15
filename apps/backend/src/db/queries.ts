@@ -502,8 +502,7 @@ export function getAllRepositories(db: Database.Database): RepositoryWithCountsR
       `
     SELECT r.*,
            COUNT(CASE WHEN w.kind = 'cloud' THEN 1 END) as cloud_count,
-           COUNT(CASE WHEN w.state = 'archived' THEN 1 END) as archived_count,
-           COUNT(w.id) as total_count
+           COUNT(CASE WHEN w.state = 'archived' THEN 1 END) as archived_count
     FROM repositories r
     LEFT JOIN workspaces w ON w.repository_id = r.id
     GROUP BY r.id
