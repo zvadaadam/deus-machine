@@ -2,6 +2,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BOARD_ATTACHMENT_LIMIT, BOARD_BODY_LIMIT } from "@shared/boards";
 import { RuntimeClient } from "@/platform/ws/runtime-client";
 import { queryClient, setActiveQueryClient } from "@/shared/api/queryClient";
 import { queryKeys } from "@/shared/api/queryKeys";
@@ -66,6 +67,29 @@ describe("draft storage", () => {
   beforeEach(() => {
     storage = memoryStorage();
     vi.stubGlobal("sessionStorage", storage);
+  });
+
+  it("reserves room for the full artifact note and its screenshot before changing a board draft", () => {
+    const target = composerTarget("board:desk:3", store);
+    const current = () => store.getState().pendingContent[target.id];
+    const image = { ...screenshot, id: "annotation" };
+    const draft = "x".repeat(BOARD_BODY_LIMIT);
+    actions.setDraft(target, draft);
+    for (let i = 0; i < BOARD_ATTACHMENT_LIMIT - 1; i++) actions.addPastedText(target, "notes");
+    const before = current();
+    expect(actions.addBoardFeedback(target, "Note", image)).toMatch(/items per post/);
+    expect(current()).toBe(before);
+    expect(actions.addBoardFeedback(target, "Fix")).toBeUndefined();
+    const full = current();
+    expect(full.draft).toBe(draft);
+    expect(full.pastedTexts.at(-1)?.content).toBe("Fix");
+    expect(actions.addBoardFeedback(target, "Another fix")).toMatch(/items per post/);
+    expect(current()).toBe(full);
+    actions.removePastedText(target, full.pastedTexts[0].id);
+    actions.removePastedText(target, full.pastedTexts[1].id);
+    expect(actions.addBoardFeedback(target, "Note", image)).toBeUndefined();
+    expect(current().imageAttachments).toEqual([image]);
+    expect(current().pastedTexts.at(-1)?.content).toBe("Note");
   });
 
   it("keeps a board submission id with its draft and reconciles the accepted prefix once", () => {

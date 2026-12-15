@@ -1,4 +1,4 @@
-import { useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   Check,
   Eraser,
@@ -31,6 +31,18 @@ interface AnnotationToolbarProps {
   onExit: () => void;
 }
 
+function clampOffset(
+  offset: { x: number; y: number },
+  container: HTMLDivElement,
+  toolbar: HTMLDivElement
+) {
+  const maxX = Math.max(0, (container.clientWidth - toolbar.offsetWidth) / 2 - 8);
+  const maxUp = Math.max(0, container.clientHeight - toolbar.offsetHeight - 24);
+  const x = Math.round(Math.max(-maxX, Math.min(maxX, offset.x)));
+  const y = Math.round(Math.max(-maxUp, Math.min(0, offset.y)));
+  return x === offset.x && y === offset.y ? offset : { x, y };
+}
+
 /** Draggable floating Comment Mode pill toolbar. */
 export function AnnotationToolbar({
   containerRef,
@@ -49,6 +61,7 @@ export function AnnotationToolbar({
 }: AnnotationToolbarProps) {
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -56,6 +69,19 @@ export function AnnotationToolbar({
     origX: number;
     origY: number;
   } | null>(null);
+
+  // Selecting elements can wrap the controls onto another row after a drag.
+  useEffect(() => {
+    const toolbar = toolbarRef.current;
+    const container = containerRef.current;
+    if (!toolbar || !container) return;
+    const observer = new ResizeObserver(() => {
+      setOffset((current) => clampOffset(current, container, toolbar));
+    });
+    observer.observe(toolbar);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [containerRef]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
@@ -74,16 +100,18 @@ export function AnnotationToolbar({
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
-    const container = containerRef.current?.getBoundingClientRect();
-    const maxX = container
-      ? Math.max(0, (container.width - e.currentTarget.offsetWidth) / 2 - 8)
-      : 400;
-    const maxUp = container
-      ? Math.max(0, container.height - e.currentTarget.offsetHeight - 24)
-      : 500;
-    const nextX = Math.max(-maxX, Math.min(maxX, drag.origX + (e.clientX - drag.startX)));
-    const nextY = Math.max(-maxUp, Math.min(0, drag.origY + (e.clientY - drag.startY)));
-    setOffset({ x: Math.round(nextX), y: Math.round(nextY) });
+    const container = containerRef.current;
+    if (!container) return;
+    setOffset(
+      clampOffset(
+        {
+          x: drag.origX + e.clientX - drag.startX,
+          y: drag.origY + e.clientY - drag.startY,
+        },
+        container,
+        e.currentTarget
+      )
+    );
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -97,6 +125,7 @@ export function AnnotationToolbar({
 
   return (
     <div
+      ref={toolbarRef}
       role="toolbar"
       aria-label="Add comments"
       className={cn(

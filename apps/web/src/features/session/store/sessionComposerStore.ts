@@ -1,5 +1,7 @@
 /** Drafts and notes survive reload under the runtime's host and account, while pictures, pasted cards and oversized text stay in memory. */
 import { uuidv7 } from "@shared/lib/uuid";
+import { BOARD_BODY_LIMIT, boardAttachmentIssue } from "@shared/boards";
+import { utf8ByteLength } from "@shared/pasted-text";
 import { createStore } from "zustand";
 import { z } from "zod";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -293,6 +295,27 @@ export const sessionComposerActions = {
     edit(key, (c) => {
       c.draft = appendText(c.draft, text);
     }),
+  // An annotation can need two attachment slots. Check the latest draft after
+  // reading its screenshot, then add the entire note or leave the draft alone.
+  addBoardFeedback(key: Target, text: string, image?: ImageAttachment) {
+    let issue: string | undefined;
+    edit(key, (c) => {
+      const next = appendText(c.draft, text);
+      const paste = next.length > BOARD_BODY_LIMIT;
+      if (paste || image) {
+        const images = c.imageAttachments.map((item) => item.file.size);
+        const texts = c.pastedTexts.map((item) => utf8ByteLength(item.content));
+        if (image) images.push(image.file.size);
+        if (paste) texts.push(utf8ByteLength(text));
+        issue = boardAttachmentIssue(images, texts);
+        if (issue) return;
+      }
+      if (paste) c.pastedTexts.push({ id: crypto.randomUUID(), content: text });
+      else c.draft = next;
+      if (image) c.imageAttachments.push(image);
+    });
+    return issue;
+  },
   pickModel(target: Target, model: string, thinkingLevel: ThinkingLevel) {
     const { store, id } = resolve(target);
     if (!store.getState().composers[id]) {

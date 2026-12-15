@@ -1,6 +1,8 @@
 import { createContext, useContext, useMemo } from "react";
-import { BOARD_BODY_LIMIT } from "@shared/boards";
+import { toast } from "sonner";
+import { processImageFiles } from "@/features/session/lib/imageAttachments";
 import {
+  attachImageFiles,
   composerTarget,
   sessionComposerActions,
   type ComposerTarget,
@@ -33,7 +35,7 @@ function boardComment(comment: ArtifactCommentReference) {
 export interface ArtifactDraft {
   label: DraftSurface["kind"];
   composer: ComposerTarget | null;
-  add: (feedback: string | ArtifactCommentReference) => void;
+  add: (feedback: string | ArtifactCommentReference, screenshot?: File) => Promise<boolean>;
   readOnly: boolean;
 }
 
@@ -47,21 +49,25 @@ export function useArtifactDraft(workspaceId?: string, closeViewer?: () => void)
   return useMemo(() => {
     const target = id ? composerTarget(id) : null;
     const label = surface?.kind ?? "chat";
-    function add(feedback: string | ArtifactCommentReference) {
-      if (!target) return;
-      if (!board && typeof feedback !== "string") {
-        sessionComposerActions.addArtifactComment(target, feedback);
-      } else {
+    async function add(feedback: string | ArtifactCommentReference, screenshot?: File) {
+      if (!target) return false;
+      if (board) {
         const text = typeof feedback === "string" ? feedback : boardComment(feedback);
-        const draft = board ? (target.store.getState().pendingContent[target.id]?.draft ?? "") : "";
-        if (board && draft.length + (draft.trim() ? 2 : 0) + text.length > BOARD_BODY_LIMIT) {
-          sessionComposerActions.addPastedText(target, text);
-        } else {
-          sessionComposerActions.appendDraft(target, text);
+        const [image] = screenshot ? await processImageFiles([screenshot]) : [];
+        const issue = sessionComposerActions.addBoardFeedback(target, text, image);
+        if (issue) {
+          toast.error("Couldn’t attach feedback", { description: issue });
+          return false;
         }
+      } else if (typeof feedback === "string") {
+        sessionComposerActions.appendDraft(target, feedback);
+      } else {
+        if (screenshot) await attachImageFiles(target, [screenshot]);
+        sessionComposerActions.addArtifactComment(target, feedback);
       }
       if (surface) closeViewer?.();
       if (surface?.kind === "chat") surface.reveal();
+      return true;
     }
     return { label, composer: target, add, readOnly: !!board && !target };
   }, [board, closeViewer, id, surface]);

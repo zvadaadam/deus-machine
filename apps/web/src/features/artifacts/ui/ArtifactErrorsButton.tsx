@@ -41,7 +41,7 @@ function FixButton({ errors, workspaceId, className, closeViewer, ...page }: Err
   const draft = useArtifactDraft(workspaceId, closeViewer);
   const count = errors.length === 1 ? "1 error" : `${errors.length} errors`;
 
-  const fix = () => {
+  const fix = async () => {
     if (!draft.composer) {
       toast.info(
         draft.readOnly
@@ -50,8 +50,9 @@ function FixButton({ errors, workspaceId, className, closeViewer, ...page }: Err
       );
       return;
     }
-    draft.add(artifactErrorsMessage({ ...page, errors }));
-    toast.success(`Added the errors to your ${draft.label} draft`);
+    if (await draft.add(artifactErrorsMessage({ ...page, errors }))) {
+      toast.success(`Added the errors to your ${draft.label} draft`);
+    }
   };
 
   return (

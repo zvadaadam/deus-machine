@@ -4,7 +4,6 @@ import { match } from "ts-pattern";
 import type { ArtifactComment, ArtifactCommentMark, ArtifactCommentPoint } from "@shared/artifacts";
 import { native } from "@/platform/native";
 import { cn } from "@/shared/lib/utils";
-import { attachImageFiles } from "@/features/session/store/sessionComposerStore";
 import type { ArtifactDraft } from "../lib/artifactDraft";
 import {
   ArtifactAnnotationBridge,
@@ -494,6 +493,7 @@ export function ArtifactAnnotationOverlay({
         return;
       }
 
+      let screenshot: File | null = null;
       const iframeRect = iframeEl?.getBoundingClientRect();
       if (iframeRect && iframeRect.width > 10 && iframeRect.height > 10) {
         const captured = await native.artifacts.captureRegion({
@@ -513,7 +513,7 @@ export function ArtifactAnnotationOverlay({
                   })),
                 }
               : input.comment.mark;
-          const file = await buildAnnotatedScreenshotFile({
+          screenshot = await buildAnnotatedScreenshotFile({
             captureDataUrl: captured.dataUrl,
             viewportWidth: iframeRect.width,
             viewportHeight: iframeRect.height,
@@ -522,24 +522,25 @@ export function ArtifactAnnotationOverlay({
             pinNumber: input.comment.number,
             artifactTitle,
           });
-          if (file) {
-            await attachImageFiles(draftTarget.composer, [file]);
-          }
         }
       }
 
-      draftTarget.add({
-        artifactId,
-        directory: artifactDirectory,
-        title: artifactTitle,
-        version,
-        number: input.comment.number,
-        kind: input.comment.mark.kind,
-        selectors: input.comment.mark.kind === "element" ? input.comment.mark.selectors : [],
-        elementText: input.elementText,
-        text: input.comment.comment ?? "",
-      });
-      toast.success(`Feedback #${input.comment.number} added to your ${draftTarget.label} draft`);
+      const added = await draftTarget.add(
+        {
+          artifactId,
+          directory: artifactDirectory,
+          title: artifactTitle,
+          version,
+          number: input.comment.number,
+          kind: input.comment.mark.kind,
+          selectors: input.comment.mark.kind === "element" ? input.comment.mark.selectors : [],
+          elementText: input.elementText,
+          text: input.comment.comment ?? "",
+        },
+        screenshot ?? undefined
+      );
+      if (added)
+        toast.success(`Feedback #${input.comment.number} added to your ${draftTarget.label} draft`);
     },
     [
       artifactDirectory,

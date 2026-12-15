@@ -415,6 +415,13 @@ async function run() {
       await page.waitForTimeout(100);
     }
 
+    // The toolbar grows when the first selection adds Comment and Clear.
+    // Drag it to the edge first so a stale offset would clip the controls.
+    const grip = await toolbar.locator("svg").first().boundingBox();
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(1439, 1, { steps: 4 });
+    await page.mouse.up();
     await page.keyboard.down("Shift");
     await page.mouse.click(passCenter.x, passCenter.y);
     await page.mouse.click(
@@ -425,6 +432,16 @@ async function run() {
 
     const commentTwoBtn = toolbar.getByRole("button", { name: "Comment (2)" });
     await commentTwoBtn.waitFor();
+    await page.waitForFunction(
+      (bar) => {
+        const rect = bar.getBoundingClientRect();
+        const bounds = bar.parentElement.getBoundingClientRect();
+        return (
+          rect.right <= bounds.right && rect.right > bounds.right - 20 && rect.top >= bounds.top
+        );
+      },
+      await toolbar.elementHandle()
+    );
     await commentTwoBtn.click();
 
     const draftInput = modal.getByPlaceholder(/Describe what to change/i);
