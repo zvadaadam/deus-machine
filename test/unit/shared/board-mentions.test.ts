@@ -3,14 +3,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import Database from "better-sqlite3";
-import { mentionCandidateSql } from "../../../apps/backend/src/services/boards/questions";
 import { afterAll, expect, it } from "vitest";
-import { mentionsPerson } from "@shared/board-mentions";
+import { boardQuestionTitle } from "@shared/board-mentions";
+import { mentionCandidateSql } from "@shared/schema";
 import { boardMentions } from "../../../apps/web/src/features/board/mentions";
 
 const db = new Database(":memory:");
 const prefilter = db.prepare<[string], { candidate: number }>(
-  `SELECT ${mentionCandidateSql} AS candidate FROM (SELECT ? AS body) q`
+  `SELECT ${mentionCandidateSql("q.body")} AS candidate FROM (SELECT ? AS body) q`
 );
 afterAll(() => db.close());
 
@@ -43,5 +43,14 @@ it.each([
   );
   expect(Boolean(prefilter.get(body)?.candidate)).toBe(candidate);
   expect(html.includes("@Ada")).toBe(expected);
-  expect(mentionsPerson(body)).toBe(expected);
+  expect(boardQuestionTitle(body) !== undefined).toBe(expected);
+});
+
+it.each([
+  ["**Draft ready**\n@You, use **blue** or [red](theme.md)?\n1. Blue\n2. Red", "use blue or red?"],
+  ["Keep `@you` literal\n\n&#64;you — ship `v2`?", "ship v2?"],
+  ["@you\n\nWhich cover?", "Which cover?"],
+  ["@you", ""],
+])("labels a question with the line asking it in %j", (body, title) => {
+  expect(boardQuestionTitle(body)).toBe(title);
 });

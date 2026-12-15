@@ -6,7 +6,7 @@ import type { BoardDetail, BoardRow, BoardThread } from "@shared/boards";
 import { api } from "@shared/api";
 import { BoardRows } from "@/features/board/BoardMessage";
 import { BoardOptions } from "@/features/board/BoardOptions";
-import { boardOptions } from "@/features/board/options";
+import { boardOptions } from "@shared/board-options";
 import { boardThreadSeenKey } from "@/features/board/queries";
 import {
   MAX_SEEN_BOARD_THREADS,
@@ -269,6 +269,7 @@ describe("BoardOptions seen tracking", () => {
         expect.objectContaining({
           boardId: board.id,
           thread: 4,
+          answerTo: 4,
           body: "1. Ask the release captain",
         })
       )

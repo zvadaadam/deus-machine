@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, X } from "lucide-react";
-import type { BoardDetail } from "@shared/boards";
+import type { BoardDetail, BoardQuestion } from "@shared/boards";
 import { getErrorMessage } from "@shared/lib/errors";
 import { SidebarInset } from "@/components/ui/sidebar";
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from "@/components/ui/resizable";
@@ -13,7 +13,8 @@ import { cn } from "@/shared/lib/utils";
 import { openBoard, type BoardLink } from "./address";
 import { BoardFileViewer } from "./BoardFileViewer";
 import { BoardWorkspaceProvider } from "./WorkspaceChip";
-import { BoardHeader } from "./BoardHeader";
+import { BoardHeader, BoardWorkspaceMenu } from "./BoardHeader";
+import { BoardQuestions } from "./BoardQuestions";
 import { BoardComposer } from "./BoardComposer";
 import { CopyThreadLinkButton } from "./CopyThreadLink";
 import { BoardRows, replyCount } from "./BoardMessage";
@@ -36,16 +37,23 @@ function LoadingRows({ label }: { label: string }) {
   );
 }
 
+type JumpTarget = Pick<BoardQuestion, "thread" | "seq">;
+type Jump = JumpTarget & { done: () => void };
+
 function ThreadPane({
   board,
   profile,
   thread,
   mobile,
+  jump,
+  onJump,
 }: {
   board: BoardDetail;
   profile: SidebarProfile;
   thread: number;
   mobile: boolean;
+  jump?: Jump;
+  onJump: (target: JumpTarget) => void;
 }) {
   const [before, page] = useState<number>();
   const latest = useCallback(() => page(undefined), []);
@@ -54,14 +62,14 @@ function ThreadPane({
   const threadSeenKey = boardThreadSeenKey(seenScope, board.id, thread);
   const latestReplySeq = data ? Math.max(data.root.seq, data.replies.at(-1)?.seq ?? 0) : undefined;
   useEffect(() => {
-    if (latestReplySeq === undefined || before) return;
+    if (latestReplySeq === undefined || before || jump) return;
     const seen = () => {
       if (!document.hidden) useUnreadStore.getState().seeBoardThread(threadSeenKey, latestReplySeq);
     };
     seen();
     document.addEventListener("visibilitychange", seen);
     return () => document.removeEventListener("visibilitychange", seen);
-  }, [threadSeenKey, latestReplySeq, before]);
+  }, [threadSeenKey, latestReplySeq, before, jump]);
   return (
     <aside
       aria-label="Thread"
@@ -70,21 +78,31 @@ function ThreadPane({
         !mobile && "border-border-subtle border-l"
       )}
     >
-      <header className="border-border-subtle flex h-11 shrink-0 items-center gap-2 border-b px-4">
+      <header className="border-border-subtle @container flex h-11 shrink-0 items-center gap-1 border-b px-2 md:gap-2 md:px-4">
         {mobile && (
           <button
             type="button"
             aria-label="Back to channel"
-            className="hover:bg-control-hover -ml-3 grid size-8 place-items-center rounded-md pointer-coarse:size-11"
+            className="hover:bg-control-hover -ml-1 grid size-8 shrink-0 place-items-center rounded-md md:-ml-3 pointer-coarse:size-11"
             onClick={() => openBoard(board.id)}
           >
             <ArrowLeft size={16} />
           </button>
         )}
         <h2 className="text-foreground text-base font-semibold">Thread</h2>
-        <span className="text-text-muted text-xs tabular-nums">#{thread}</span>
-        <div className="ml-auto flex items-center gap-1">
-          <CopyThreadLinkButton boardId={board.id} thread={thread} variant="header" />
+        <span className="text-text-muted min-w-0 truncate text-xs tabular-nums">#{thread}</span>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {mobile && (
+            <>
+              <BoardWorkspaceMenu board={board} />
+              <BoardQuestions board={board} onJump={onJump} />
+            </>
+          )}
+          <CopyThreadLinkButton
+            boardId={board.id}
+            thread={thread}
+            variant={mobile ? "icon" : "header"}
+          />
           {!mobile && (
             <button
               type="button"
@@ -101,6 +119,7 @@ function ThreadPane({
         <>
           <BoardScroll
             label="Thread messages"
+            jump={jump}
             posts={data.replies}
             before={before}
             page={page}
@@ -115,6 +134,7 @@ function ThreadPane({
               board={board}
               profile={profile}
               posts={data.replies}
+              onQuestion={(seq) => onJump({ thread, seq })}
               seenScope={seenScope}
               previousDate={data.root.created_at}
             />
@@ -141,6 +161,11 @@ function Channel({
   const [before, page] = useState<number>();
   const latest = useCallback(() => page(undefined), []);
   const { data, error } = useBoardChannel({ boardId, before });
+  const [jump, setJump] = useState<Jump>();
+  const jumpTo = ({ thread, seq }: JumpTarget) => {
+    setJump({ thread, seq, done: () => setJump(undefined) });
+    openBoard(boardId, thread);
+  };
   const covered = compact && !!thread;
   const seenScope = useBoardSeenScope();
   const seenKey = seenScope + boardId;
@@ -160,7 +185,7 @@ function Channel({
       if (
         event.key === "Escape" &&
         !event.defaultPrevented &&
-        !document.querySelector('[role="dialog"]')
+        !document.querySelector('[role="dialog"], [role="menu"]')
       )
         openBoard(boardId);
     };
@@ -176,11 +201,19 @@ function Channel({
     );
   const { board, posts } = data;
   const threadPane = thread && (
-    <ThreadPane key={thread} board={board} profile={profile} thread={thread} mobile={compact} />
+    <ThreadPane
+      key={thread}
+      board={board}
+      profile={profile}
+      thread={thread}
+      mobile={compact}
+      jump={jump?.thread === thread ? jump : undefined}
+      onJump={jumpTo}
+    />
   );
   const channel = (
     <main className={cn("mx-auto flex h-full w-full min-w-0 flex-col", !thread && "max-w-[880px]")}>
-      <BoardHeader board={board} />
+      <BoardHeader board={board} onJump={jumpTo} />
       <BoardFileViewer board={board} />
       <BoardScroll
         label="Channel messages"

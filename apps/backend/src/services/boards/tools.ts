@@ -102,7 +102,7 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
     ),
     tool(
       "read_board",
-      "Read threads by latest activity, messages in one thread, or a pasted text attachment by ID. For the next page pass the returned cursor as after (or next_offset as offset for attachments).",
+      "Read threads by latest activity and their open questions, messages in one thread, or a pasted text attachment by ID. An answer_seq is saved but has not reached the coordinator. For the next page pass the returned cursor as after (or next_offset as offset for attachments).",
       {
         board: boardArg,
         thread: boardPostFields.shape.thread,
@@ -150,12 +150,13 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
           return result({
             board: id,
             name,
-            messages: posts.map(({ seq, body, author_kind, reactions, attachments }) => {
+            messages: posts.map(({ seq, body, author_kind, answer_to, reactions, attachments }) => {
               const textFiles = attachments?.filter(isTextAttachment);
               return {
                 seq,
                 body,
                 author: author_kind,
+                ...(answer_to && { answer_to }),
                 reactions,
                 ...(textFiles?.length
                   ? {
@@ -174,9 +175,19 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
           });
         }
         const roots = store.readThreads(id, after);
+        const questions = store.questionsForThreads(
+          id,
+          roots.map((root) => root.seq)
+        );
         return result({
           board: id,
           name,
+          questions: [...questions.values()].map(({ seq, thread, title, answer }) => ({
+            seq,
+            thread,
+            title,
+            ...(answer && { answer_seq: answer.seq }),
+          })),
           threads: roots.map(({ seq, body, reply_count, last_line, reactions }) => ({
             thread: seq,
             body: body.slice(0, 200),

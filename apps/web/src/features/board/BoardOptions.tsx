@@ -7,7 +7,7 @@ import { getErrorMessage } from "@shared/lib/errors";
 import { Button } from "@/components/ui/button";
 import { useUnreadStore } from "@/features/session/store/unreadStore";
 import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
-import type { boardOptions } from "./options";
+import type { boardOptions } from "@shared/board-options";
 import { boardThreadSeenKey } from "./queries";
 
 export function BoardOptions({
@@ -35,6 +35,7 @@ export function BoardOptions({
       runtime.call(api.postBoardMessage, {
         boardId,
         thread: threadSeq,
+        answerTo: post.seq,
         postId: uuidv7(),
         body,
       }),

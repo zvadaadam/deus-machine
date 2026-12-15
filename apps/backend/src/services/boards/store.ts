@@ -1,4 +1,6 @@
 import type { StagedAttachment } from "./attachments";
+import { boardQuestionTitle } from "@shared/board-mentions";
+import { boardOptions } from "@shared/board-options";
 import {
   BOARD_PAGE_SIZE,
   boardReadOnlyReason,
@@ -23,7 +25,7 @@ type BoardFields = Omit<Board, "waiting">;
 
 const boardCandidates = `(SELECT ${questionCandidates("q.board_id = b.id")}) AS candidates`;
 
-function markAwaiting(posts: BoardPost[], awaiting: ReadonlySet<number>) {
+function markAwaiting(posts: BoardPost[], awaiting: ReturnType<typeof awaitingQuestions>) {
   for (const post of posts) {
     if (awaiting.has(post.seq)) post.awaiting = true;
   }
@@ -91,7 +93,7 @@ export function channelPage(id: string, before?: number) {
   };
   const posts = withAttachments(readChannel(id, before).reverse());
   markAwaiting(posts, awaiting);
-  return { board, posts };
+  return { board, posts, questions: [...awaiting.values()].sort((a, b) => a.seq - b.seq) };
 }
 
 function writableBoard(id: string) {
@@ -195,8 +197,10 @@ export function setReaction(board: string, seq: number, reaction: BoardReaction,
   return { seq };
 }
 
-const postFields = `m.id, m.seq, m.thread_seq, m.author_kind, m.about_workspace_id,
+const postFields = `m.id, m.seq, m.thread_seq, NULLIF(m.answer_to, 0) AS answer_to, m.author_kind, m.about_workspace_id,
   m.body, m.created_at, m.reply_count, m.delivery_session_id, m.delivery_refusal,
+  (SELECT substr(a.body, 1, 200) FROM board_messages a
+   WHERE a.board_id = m.board_id AND a.answer_to = m.seq AND a.answer_to > 0) AS answer_preview,
   (SELECT json_group_array(json_object('emoji', r.emoji, 'author_kind', r.author_kind))
    FROM board_message_reactions r WHERE r.message_id = m.id) AS reactions,
   ${deliveryChatFields}, s.is_hidden AS delivery_hidden`;
@@ -280,7 +284,7 @@ export function savePost(
   files: StagedAttachment[] = []
 ) {
   const db = getDatabase();
-  const { body, thread } = input;
+  const { body, thread, answerTo } = input;
   const result = db.transaction(() => {
     if (by.kind === "person") {
       const existing = db
@@ -295,6 +299,7 @@ export function savePost(
           existing.board_id !== boardId ||
           post.author_kind !== "person" ||
           post.body !== body ||
+          post.answer_to !== (answerTo ?? null) ||
           !sameAttachments(post, files) ||
           post.thread_seq !== (thread ?? null)
         )
@@ -305,18 +310,30 @@ export function savePost(
     const board = writableBoard(boardId);
     const recipient = by.kind === "person" ? board.delivery_session_id : null;
     if (thread) rootPost(boardId, thread);
+    if (answerTo !== undefined) {
+      const { candidates } = db
+        .prepare<
+          [string, number],
+          { candidates: string }
+        >(`SELECT ${questionCandidates("q.board_id = ? AND q.seq = ?")}`)
+        .get(boardId, answerTo)!;
+      const question = awaitingQuestions(candidates).get(answerTo);
+      if (by.kind !== "person" || !question || question.thread !== thread || question.answer)
+        throw new ConflictError("This question is no longer waiting for an answer in this thread.");
+    }
     const seq = board.last_seq + 1;
     db.prepare("UPDATE boards SET last_seq = ? WHERE id = ?").run(seq, boardId);
     const postId = by.kind === "person" ? by.postId : uuidv7();
     db.prepare(
-      `INSERT INTO board_messages (id, board_id, seq, thread_seq, author_kind,
+      `INSERT INTO board_messages (id, board_id, seq, thread_seq, answer_to, author_kind,
       about_workspace_id, body, last_seq, delivery_session_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       postId,
       boardId,
       seq,
       thread ?? null,
+      by.kind === "person" && thread ? (answerTo ?? 0) : null,
       by.kind,
       by.kind === "bot" ? (by.aboutWorkspaceId ?? null) : null,
       body,
@@ -348,6 +365,16 @@ export function savePost(
   return result;
 }
 
+/** A coordinator can see questions buried between a thread's first and last message. */
+export function questionsForThreads(board: string, threads: number[]) {
+  const { candidates } = getDatabase()
+    .prepare<[string, string], { candidates: string }>(
+      `SELECT ${questionCandidates("q.board_id = ? AND COALESCE(q.thread_seq, q.seq) IN (SELECT value FROM json_each(?))")}`
+    )
+    .get(board, JSON.stringify(threads))!;
+  return awaitingQuestions(candidates);
+}
+
 export function readThread(board: string, thread: number, after = 0) {
   rootPost(board, thread);
   return getDatabase()
@@ -362,21 +389,33 @@ export function readThread(board: string, thread: number, after = 0) {
 /** The window reads the newest replies, then pages back. The agent reads forward from its cursor. */
 export function threadPage(board: string, thread: number, before?: number) {
   const root = rootPost(board, thread);
+  // An answer can be many pages away from the question it quotes.
   const replies = getDatabase()
-    .prepare<[string, number, number, number], StoredPost<BoardPost>>(
-      `SELECT ${postFields} FROM ${posts} WHERE m.board_id = ? AND m.thread_seq = ?
+    .prepare<
+      [string, number, number, number],
+      StoredPost<BoardPost> & { question_body: string | null }
+    >(
+      `SELECT ${postFields}, q.body AS question_body FROM ${posts}
+     LEFT JOIN board_messages q ON q.board_id = m.board_id AND q.seq = m.answer_to
+     WHERE m.board_id = ? AND m.thread_seq = ?
      AND m.seq < ? ORDER BY m.seq DESC LIMIT ?`
     )
     .all(board, thread, before ?? Number.MAX_SAFE_INTEGER, BOARD_PAGE_SIZE + 1)
-    .map(withReactions<BoardPost>);
+    .map(({ question_body, ...row }) => {
+      if (question_body)
+        row.question_title = boardQuestionTitle(question_body) || `Question #${row.answer_to}`;
+      return withReactions<BoardPost>(row);
+    });
   const hasEarlier = replies.length > BOARD_PAGE_SIZE;
   if (hasEarlier) replies.pop();
-  const { candidates } = getDatabase()
-    .prepare<[string, number, number], { candidates: string }>(
-      `SELECT ${questionCandidates("q.board_id = ? AND (q.seq = ? OR q.thread_seq = ?)")}`
-    )
-    .get(board, thread, thread)!;
-  markAwaiting([root, ...replies], awaitingQuestions(candidates));
+  const awaiting = questionsForThreads(board, [thread]);
+  const page = [root, ...replies];
+  markAwaiting(page, awaiting);
+  for (const post of page) {
+    if (!post.awaiting || awaiting.get(post.seq)?.answer) continue;
+    const choices = boardOptions(post.body)?.options;
+    if (choices) post.answer_choices = choices.map(({ number, text }) => `${number}. ${text}`);
+  }
   return { root, replies: withAttachments(replies.reverse()), hasEarlier };
 }
 

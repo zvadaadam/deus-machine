@@ -5,9 +5,10 @@
  * All statements are idempotent (IF NOT EXISTS).
  *
  * Tables: repositories, workspaces, sessions, messages, turns, parts, compactions,
- *         bot_asks, boards, board_messages, board_attachments, board_message_reactions, paired_devices, assistants, automations, automation_runs,
- *         extension_installations, integration_connections
- * Indexes: 25
+ *         bot_asks, coordinator_reports, boards, board_messages, board_attachments,
+ *         board_message_reactions, paired_devices, assistants, automations, automation_runs,
+ *         extension_installations, integration_connections, artifacts, artifact_versions, artifact_comments
+ * Indexes: 29
  * Triggers: 11 (2 valid project rows, 4 auto-update updated_at, 2 denormalized message_count + auto-seq, 1 chat number, 2 turn end order)
  *
  * The agent-facing tables (messages, turns, parts, compactions) store the
@@ -55,8 +56,15 @@ export const ADDITIVE_COLUMNS: Record<string, Record<string, string>> = {
   },
   turns: { cancelled_by: "TEXT", end_seq: "INTEGER", requested_turn_id: "TEXT" },
   messages: { origin: "TEXT", steer_id: "TEXT" },
+  board_messages: { answer_to: "INTEGER" },
   board_attachments: { size_bytes: "INTEGER", line_count: "INTEGER", text_kind: "TEXT" },
 };
+
+// Keep the query and its partial index identical. Markdown can encode @ as
+// &commat; or use numeric references anywhere in @you.
+export function mentionCandidateSql(body: "body" | "q.body") {
+  return `(${body} LIKE '%@you%' OR ${body} LIKE '%&#%' OR ${body} LIKE '%&commat;%')`;
+}
 
 export const SCHEMA_SQL = `
   -- Repositories tracked by the app (id = UUID7, embeds created_at). root_path is
@@ -163,6 +171,16 @@ export const SCHEMA_SQL = `
     UNIQUE (asker_session_id, asker_turn_id, bot_session_id)
   );
 
+  -- The latest worker outcome for a coordinator, until its delivery is read or dismissed.
+  -- Removing the worker's project must not lose the outcome.
+  CREATE TABLE IF NOT EXISTS coordinator_reports (
+    coordinator_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    worker_id TEXT NOT NULL,
+    news TEXT NOT NULL,
+    delivery_turn_id TEXT,
+    PRIMARY KEY (coordinator_id, worker_id)
+  );
+
   -- A board belongs to its workspace. Its UUID7 carries its creation time.
   CREATE TABLE IF NOT EXISTS boards (
     id TEXT PRIMARY KEY NOT NULL,
@@ -181,6 +199,8 @@ export const SCHEMA_SQL = `
     -- Unlike messages.seq (a trigger), savePost assigns seq in its transaction: a root needs it at insert.
     seq INTEGER NOT NULL CHECK (seq > 0),
     thread_seq INTEGER,
+    -- Person replies name the question's sequence, or 0 for a comment. Older replies have NULL.
+    answer_to INTEGER,
     author_kind TEXT NOT NULL CHECK (author_kind IN ('person', 'bot')),
     about_workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
     body TEXT NOT NULL,
@@ -198,6 +218,9 @@ export const SCHEMA_SQL = `
     CHECK (author_kind = 'person' OR (delivery_session_id IS NULL AND delivery_refusal IS NULL))
   );
   CREATE INDEX IF NOT EXISTS idx_board_replies ON board_messages(board_id, thread_seq, seq);
+  CREATE INDEX IF NOT EXISTS idx_board_questions ON board_messages(board_id, COALESCE(thread_seq, seq))
+    WHERE author_kind = 'bot' AND ${mentionCandidateSql("body")};
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_board_answers ON board_messages(board_id, answer_to) WHERE answer_to > 0;
 
   CREATE TABLE IF NOT EXISTS board_attachments (
     id TEXT PRIMARY KEY NOT NULL,

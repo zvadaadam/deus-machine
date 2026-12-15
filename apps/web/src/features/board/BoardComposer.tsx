@@ -42,15 +42,21 @@ const MAX_LENGTH = 8000;
 export function BoardComposer({
   board,
   thread,
+  answerTo,
   posts,
   onPosted,
 }: {
   board: BoardDetail;
   thread?: number;
+  answerTo?: number;
   posts: readonly BoardPost[];
   onPosted: () => void;
 }) {
-  const composerId = thread ? `board:${board.id}:${thread}` : `board:${board.id}`;
+  const composerId = answerTo
+    ? `board:${board.id}:answer:${answerTo}`
+    : thread
+      ? `board:${board.id}:${thread}`
+      : `board:${board.id}`;
   const {
     draft,
     setDraft,
@@ -99,7 +105,12 @@ export function BoardComposer({
     return (
       <p className="text-text-muted px-4 py-3 text-sm">{boardReadOnlyReason[board.read_only]}</p>
     );
-  const label = thread ? "Reply…" : "Message #" + channelName(board.name);
+  const label = answerTo
+    ? "Your answer…"
+    : thread
+      ? "Reply…"
+      : "Message #" + channelName(board.name);
+  const commenting = !answerTo && board.questions?.some((q) => q.thread === thread);
   const hasContent = !!draft.trim() || imageAttachments.length > 0 || pastedTexts.length > 0;
   const imageSizes = imageAttachments.map((image) => image.file.size);
   const textSizes = pastedTexts.map((paste) => utf8ByteLength(paste.content));
@@ -154,6 +165,7 @@ export function BoardComposer({
       send.mutate({
         boardId: board.id,
         thread,
+        answerTo,
         postId: beginSubmission(draft),
         body: draft,
         ...(imageAttachments.length > 0 && {
@@ -173,7 +185,7 @@ export function BoardComposer({
   };
   return (
     <form
-      aria-label={thread ? "Reply to thread" : "Channel message"}
+      aria-label={answerTo ? "Answer question" : thread ? "Reply to thread" : "Channel message"}
       className="shrink-0 px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:px-4"
       onSubmit={(event) => {
         event.preventDefault();
@@ -242,7 +254,7 @@ export function BoardComposer({
           <InputGroupTextarea
             {...mention.textareaProps}
             aria-label={label}
-            placeholder={label}
+            placeholder={commenting ? "Add a comment…" : label}
             rows={2}
             maxLength={MAX_LENGTH}
             value={draft}
@@ -311,7 +323,7 @@ export function BoardComposer({
             <ComposerSendButton
               hasContent={hasContent}
               type="submit"
-              aria-label={thread ? "Send reply" : "Send message"}
+              aria-label={answerTo ? "Send answer" : thread ? "Send reply" : "Send message"}
               disabled={!canSend}
             />
           </InputGroupAddon>
