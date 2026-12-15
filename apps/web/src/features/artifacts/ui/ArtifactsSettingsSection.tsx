@@ -64,7 +64,15 @@ const NEW_TEMPLATE_STARTER_HTML = `<!doctype html>
 `;
 
 // Mount with the selected version immediately. Only typing waits for a pause.
-function TemplatePreview({ html, title }: { html: string; title: string }) {
+function TemplatePreview({
+  html,
+  title,
+  onEscape,
+}: {
+  html: string;
+  title: string;
+  onEscape: () => void;
+}) {
   const [preview, setPreview] = useState(html);
   useEffect(() => {
     if (html === preview) return;
@@ -77,7 +85,10 @@ function TemplatePreview({ html, title }: { html: string; title: string }) {
       title={title}
       pageKey="tpl-edit"
       version={1}
-      interactive={false}
+      interactive
+      onShortcutKey={({ key }) => {
+        if (key === "Escape") onEscape();
+      }}
       className="h-full w-full"
     />
   );
@@ -261,6 +272,7 @@ function TemplateEditorDialog({
   const [description, setDescription] = useState("");
   const [instructions, setInstructions] = useState("");
   const [html, setHtml] = useState(NEW_TEMPLATE_STARTER_HTML);
+  const htmlEditor = useRef<HTMLTextAreaElement>(null);
   const [syncedKey, setSyncedKey] = useState<string | null>(null);
   const [lastTemplateId, setLastTemplateId] = useState<string | null>(templateId);
   const [showPreview, setShowPreview] = useState(true);
@@ -450,6 +462,7 @@ function TemplateEditorDialog({
                 </Label>
                 <Textarea
                   id="tpl-html"
+                  ref={htmlEditor}
                   value={html}
                   onChange={(e) => setHtml(e.target.value)}
                   className="min-h-[240px] flex-1 resize-none font-mono text-[11px] leading-relaxed"
@@ -463,6 +476,7 @@ function TemplateEditorDialog({
                   key={syncedKey}
                   html={html}
                   title={isNew ? newId || "Preview" : (templateId ?? "Preview")}
+                  onEscape={() => htmlEditor.current?.focus()}
                 />
               </div>
             )}

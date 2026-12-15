@@ -544,6 +544,15 @@ async function run() {
     await search.fill("@walkthrough");
     await page.getByText("@walkthrough", { exact: true }).waitFor();
     assert.equal(await page.getByText("@timeline", { exact: true }).count(), 0);
+    await page.getByRole("button", { name: "Edit @walkthrough template" }).click();
+    const walkthroughEditor = page.getByRole("dialog");
+    const preview = walkthroughEditor.frameLocator("iframe").frameLocator("#deus-artifact");
+    await preview.getByRole("button", { name: "Next step" }).click();
+    await preview.getByText("Describe the change").waitFor();
+    await page.keyboard.press("Escape");
+    await walkthroughEditor.locator("#tpl-html:focus").waitFor();
+    await walkthroughEditor.getByRole("button", { name: "Cancel" }).click();
+    await walkthroughEditor.waitFor({ state: "detached" });
     await search.fill("nonsense-with-no-results");
     await page.getByRole("button", { name: "Clear search" }).click();
     await page.getByText("@timeline", { exact: true }).waitFor();
