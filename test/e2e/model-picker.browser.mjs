@@ -266,6 +266,15 @@ try {
   assert.deepEqual(await pickArgs(), ["codex-app-server:gpt-5.5"]);
   assert.equal(await state("model"), "codex-app-server:gpt-5.5");
   await chat.open();
+  await row("GPT-6.3-Astra").click();
+  await chat.closed();
+  assert.equal(await state("model"), "codex-app-server:gpt-6.3-astra");
+  await chat.open();
+  await effort("Persistent").click();
+  await chat.closed();
+  await chat.named("Select model, currently GPT-6.3-Astra, thinking Persistent");
+  assert.equal(await state("level"), "persistent");
+  await chat.open();
   await tab(agents, "Claude Code").click();
   await row("Haiku 4.5").click();
   await chat.closed();
