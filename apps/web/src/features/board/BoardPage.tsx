@@ -14,7 +14,8 @@ import { openBoard, type BoardLink } from "./address";
 import { BoardFileViewer } from "./BoardFileViewer";
 import { BoardWorkspaceProvider } from "./WorkspaceChip";
 import { BoardHeader } from "./BoardHeader";
-import { BoardComposer } from "./BoardComposer";
+import { ArtifactDraftContext } from "@/features/artifacts/lib/artifactDraft";
+import { BoardComposer, boardComposerId } from "./BoardComposer";
 import { CopyThreadLinkButton } from "./CopyThreadLink";
 import { BoardRows, replyCount } from "./BoardMessage";
 import { BoardScroll } from "./BoardScroll";
@@ -99,26 +100,38 @@ function ThreadPane({
       </header>
       {data ? (
         <>
-          <BoardScroll
-            label="Thread messages"
-            posts={data.replies}
-            before={before}
-            page={page}
-            earlier={data.hasEarlier ? data.replies[0]?.seq : undefined}
+          <ArtifactDraftContext.Provider
+            value={{
+              kind: "reply",
+              composerId: board.read_only ? null : boardComposerId(board.id, thread),
+            }}
           >
-            <BoardRows board={board} profile={profile} posts={[data.root]} seenScope={seenScope} />
-            <p className="text-text-muted px-4 pt-4 text-xs font-medium">
-              {replyCount(data.root.reply_count)}
-            </p>
-            <BoardRows
-              key={before ?? "latest"}
-              board={board}
-              profile={profile}
+            <BoardScroll
+              label="Thread messages"
               posts={data.replies}
-              seenScope={seenScope}
-              previousDate={data.root.created_at}
-            />
-          </BoardScroll>
+              before={before}
+              page={page}
+              earlier={data.hasEarlier ? data.replies[0]?.seq : undefined}
+            >
+              <BoardRows
+                board={board}
+                profile={profile}
+                posts={[data.root]}
+                seenScope={seenScope}
+              />
+              <p className="text-text-muted px-4 pt-4 text-xs font-medium">
+                {replyCount(data.root.reply_count)}
+              </p>
+              <BoardRows
+                key={before ?? "latest"}
+                board={board}
+                profile={profile}
+                posts={data.replies}
+                seenScope={seenScope}
+                previousDate={data.root.created_at}
+              />
+            </BoardScroll>
+          </ArtifactDraftContext.Provider>
           <BoardComposer board={board} thread={thread} posts={data.replies} onPosted={latest} />
         </>
       ) : error ? (
@@ -182,28 +195,32 @@ function Channel({
     <main className={cn("mx-auto flex h-full w-full min-w-0 flex-col", !thread && "max-w-[880px]")}>
       <BoardHeader board={board} />
       <BoardFileViewer board={board} />
-      <BoardScroll
-        label="Channel messages"
-        posts={posts}
-        before={before}
-        page={page}
-        earlier={posts[0] && posts[0].seq > 1 ? posts[0].seq : undefined}
+      <ArtifactDraftContext.Provider
+        value={{ kind: "channel", composerId: board.read_only ? null : boardComposerId(board.id) }}
       >
-        {!posts.length && (
-          <p className="text-text-muted px-4 py-3 text-sm">
-            No posts yet. The coordinator posts here when it starts or finishes work.
-          </p>
-        )}
-        <BoardRows
-          key={before ?? "latest"}
-          board={board}
-          profile={profile}
+        <BoardScroll
+          label="Channel messages"
           posts={posts}
-          channel
-          selected={thread}
-          seenScope={seenScope}
-        />
-      </BoardScroll>
+          before={before}
+          page={page}
+          earlier={posts[0] && posts[0].seq > 1 ? posts[0].seq : undefined}
+        >
+          {!posts.length && (
+            <p className="text-text-muted px-4 py-3 text-sm">
+              No posts yet. The coordinator posts here when it starts or finishes work.
+            </p>
+          )}
+          <BoardRows
+            key={before ?? "latest"}
+            board={board}
+            profile={profile}
+            posts={posts}
+            channel
+            selected={thread}
+            seenScope={seenScope}
+          />
+        </BoardScroll>
+      </ArtifactDraftContext.Provider>
       <BoardComposer board={board} posts={posts} onPosted={latest} />
     </main>
   );

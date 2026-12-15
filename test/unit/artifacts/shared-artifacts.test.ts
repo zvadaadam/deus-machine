@@ -59,6 +59,17 @@ describe("shared/artifacts", () => {
     expect(compiled.warnings.some((w) => w.includes("--background"))).toBe(true);
   });
 
+  it("uses native type in downloads without fetching fonts or overriding custom themes", () => {
+    const theme = fallbackArtifactTheme("dark");
+    const html = "<!doctype html><html><head></head><body><h1>Overview</h1></body></html>";
+    const page = bakeStaticArtifactHtml({ html, theme });
+    expect(page).toContain("--font-sans: -apple-system");
+    expect(page).toContain("--font-mono: ui-monospace");
+    expect(page).not.toContain("fonts.googleapis.com");
+    const custom = html.replace("<head>", '<head><meta name="deus-theme" content="none">');
+    expect(bakeStaticArtifactHtml({ html: custom, theme })).not.toContain("--font-sans:");
+  });
+
   it("warns about what the sandbox blocks: storage, dialogs and forms", () => {
     const warningsFor = (body: string) =>
       compileArtifactSource({ directory: "probe", html: `<!doctype html><title>t</title>${body}` })

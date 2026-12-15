@@ -15,6 +15,7 @@ import { useRef, useEffect, useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "@shared/api";
 import {
+  BOARD_BODY_LIMIT as MAX_LENGTH,
   boardAttachmentIssue,
   boardImageUpload,
   boardReadOnlyReason,
@@ -37,7 +38,9 @@ import { isImeComposing } from "@/shared/lib/keyboard";
 import { cn } from "@/shared/lib/utils";
 import { useWorkspaceMention, WorkspaceMentionList } from "./WorkspaceMention";
 
-const MAX_LENGTH = 8000;
+export function boardComposerId(id: string, thread?: number) {
+  return thread ? `board:${id}:${thread}` : `board:${id}`;
+}
 
 export function BoardComposer({
   board,
@@ -50,7 +53,7 @@ export function BoardComposer({
   posts: readonly BoardPost[];
   onPosted: () => void;
 }) {
-  const composerId = thread ? `board:${board.id}:${thread}` : `board:${board.id}`;
+  const composerId = boardComposerId(board.id, thread);
   const {
     draft,
     setDraft,

@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="deus-embed-aspect" content="16:9" />
-    <title>Workspace Load Performance</title>
+    <title>Workspace load performance</title>
     <style>
       * {
         box-sizing: border-box;
@@ -20,51 +20,43 @@
         font-variant-numeric: tabular-nums;
       }
       .better {
-        color: var(--git-green);
+        color: color-mix(in oklab, var(--git-green) 65%, var(--foreground));
       }
       .worse {
-        color: var(--git-red);
+        color: color-mix(in oklab, var(--git-red) 65%, var(--foreground));
       }
       .badge {
-        display: inline-block;
-        padding: 1px 6px;
-        border-radius: 3px;
-        background: var(--muted);
-        color: var(--muted-foreground);
-        font: 500 9.5px/1.4 var(--font-mono);
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        vertical-align: 2px;
+        display: inline-flex;
+        align-items: center;
+        font-size: 11px;
+        font-weight: 500;
+        border-radius: 6px;
+        padding: 2px 6px;
       }
       .badge.good {
         background: color-mix(in oklab, var(--git-green) 15%, transparent);
-        color: var(--git-green);
+        color: color-mix(in oklab, var(--git-green) 65%, var(--foreground));
       }
       .badge.bad {
         background: color-mix(in oklab, var(--git-red) 15%, transparent);
-        color: var(--git-red);
+        color: color-mix(in oklab, var(--git-red) 65%, var(--foreground));
       }
 
       .page {
         max-width: 1060px;
         margin: 0 auto;
-        padding: 24px 28px 36px;
-      }
-      h1 {
-        margin: 0;
-        font-size: 20px;
-        font-weight: 650;
-        letter-spacing: -0.02em;
+        padding: clamp(18px, 4vw, 40px);
       }
       .sub {
-        margin: 4px 0 0;
-        color: var(--muted-foreground);
-        font: 12px/1.5 var(--font-mono);
+        margin: 6px 0 22px;
+        color: var(--text-secondary);
+        font-size: 13px;
       }
 
       .grid {
         display: grid;
-        margin-top: 14px;
+        margin-top: 16px;
+        grid-template-columns: minmax(0, 1fr);
         border: 1px solid var(--border);
         border-radius: var(--radius);
         background: var(--card);
@@ -75,23 +67,24 @@
         align-items: center;
         justify-content: space-between;
         gap: 12px;
-        min-height: 34px;
-        padding: 0 12px;
-        background: var(--muted);
+        min-height: 40px;
+        flex-wrap: wrap;
+        padding: 8px 14px;
         border-bottom: 1px solid var(--border);
         font-size: 12px;
       }
       .grid-head h2 {
         margin: 0;
-        font-size: 12px;
-        font-weight: 550;
+        font-size: 13px;
+        font-weight: 500;
+        letter-spacing: -0.011em;
       }
       .legend {
         display: flex;
         flex-wrap: wrap;
         gap: 12px;
-        color: var(--muted-foreground);
-        font: 11px/1 var(--font-mono);
+        color: var(--text-secondary);
+        font-size: 12px;
       }
       .swatch {
         display: inline-block;
@@ -101,7 +94,7 @@
         margin-right: 5px;
       }
       .swatch.base {
-        background: color-mix(in oklab, var(--muted-foreground) 45%, transparent);
+        background: color-mix(in oklab, var(--text-secondary) 45%, transparent);
       }
       .swatch.head-c {
         background: var(--primary);
@@ -118,24 +111,26 @@
       }
       .tile-top {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
       }
       .tile .label {
-        font: 11.5px/1.4 var(--font-mono);
-        color: var(--muted-foreground);
+        font-size: 12px;
+        color: var(--text-secondary);
       }
       .tile .value {
         margin-top: 10px;
-        font: 600 22px/1.1 var(--font-mono);
+        font: 550 24px/1.15 var(--font-sans);
         letter-spacing: -0.02em;
         font-variant-numeric: tabular-nums;
       }
       .tile .delta {
         margin-top: 6px;
-        color: var(--muted-foreground);
-        font: 11px/1.4 var(--font-mono);
+        color: var(--text-secondary);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
       }
 
       .bars {
@@ -150,7 +145,7 @@
         align-items: center;
       }
       .bar-row .name {
-        font: 12px/1.3 var(--font-mono);
+        font-size: 13px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -165,7 +160,7 @@
         border-radius: 2px;
       }
       .bar.base {
-        background: color-mix(in oklab, var(--muted-foreground) 40%, transparent);
+        background: color-mix(in oklab, var(--text-secondary) 40%, transparent);
       }
       .bar.head {
         background: var(--primary);
@@ -174,8 +169,10 @@
         position: absolute;
         left: calc(100% + 6px);
         top: -3px;
-        color: var(--muted-foreground);
-        font: 11px/16px var(--font-mono);
+        color: var(--text-secondary);
+        font-size: 12px;
+        line-height: 16px;
+        font-variant-numeric: tabular-nums;
         white-space: nowrap;
       }
       .axis {
@@ -183,8 +180,8 @@
         grid-template-columns: 160px minmax(0, 1fr);
         gap: 12px;
         padding: 0 14px 10px;
-        color: var(--muted-foreground);
-        font: 11px/1 var(--font-mono);
+        color: var(--text-secondary);
+        font-size: 12px;
       }
       .axis div {
         display: flex;
@@ -207,18 +204,18 @@
         border-radius: 3px;
         background: transparent;
         color: var(--foreground);
-        font: 11.5px/1.4 var(--font-mono);
+        font-size: 12px;
         cursor: pointer;
       }
       .crumbs button:hover {
         background: var(--accent);
       }
       .crumbs button:last-child {
-        color: var(--muted-foreground);
+        color: var(--text-secondary);
         cursor: default;
       }
       .crumbs span {
-        color: var(--muted-foreground);
+        color: var(--text-secondary);
         font: 11.5px var(--font-mono);
       }
       .flame {
@@ -239,10 +236,7 @@
         font: 11px/calc(var(--row) - 1px) var(--font-mono);
         color: var(--foreground);
         cursor: pointer;
-        transition:
-          left 200ms cubic-bezier(0.23, 1, 0.32, 1),
-          width 200ms cubic-bezier(0.23, 1, 0.32, 1),
-          filter 120ms ease;
+        transition: filter var(--tempo-fast) var(--tempo-ease);
       }
       .frame:hover {
         filter: brightness(0.92);
@@ -258,7 +252,7 @@
       }
       .frame[data-cat="react"],
       .swatch.react {
-        background: color-mix(in oklab, var(--muted-foreground) 24%, var(--background));
+        background: color-mix(in oklab, var(--text-secondary) 24%, var(--background));
       }
       .frame[data-cat="io"],
       .swatch.io {
@@ -270,7 +264,7 @@
       }
       .frame.is-hot {
         box-shadow: inset 0 0 0 1.5px var(--primary);
-        font-weight: 550;
+        font-weight: 500;
       }
       .frame.is-dim {
         opacity: 0.35;
@@ -291,7 +285,7 @@
         background: var(--popover);
         color: var(--popover-foreground);
         font-size: 12px;
-        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.16);
+        box-shadow: 0 4px 12px var(--border);
       }
       .tip[hidden] {
         display: none;
@@ -302,7 +296,7 @@
         font-weight: 600;
       }
       .tip span {
-        color: var(--muted-foreground);
+        color: var(--text-secondary);
         font: 11px var(--font-mono);
       }
 
@@ -328,15 +322,15 @@
       thead th {
         background: var(--muted);
         font-size: 11.5px;
-        font-weight: 550;
+        font-weight: 500;
         border-bottom: 1px solid var(--border);
-        color: var(--muted-foreground);
+        color: var(--text-secondary);
       }
       tbody tr + tr td {
         border-top: 1px solid var(--border);
       }
       td {
-        font: 12px var(--font-mono);
+        font-size: 13px;
         font-variant-numeric: tabular-nums;
       }
 
@@ -357,8 +351,8 @@
       }
       .notes .n {
         border-right: 1px solid var(--border);
-        color: var(--muted-foreground);
-        font: 12px/1.5 var(--font-mono);
+        color: var(--text-secondary);
+        font-size: 13px;
         text-align: center;
         padding: 8px 0;
       }
@@ -376,6 +370,30 @@
         .bar-row,
         .axis {
           grid-template-columns: 110px minmax(0, 1fr);
+        }
+      }
+      @media (max-width: 480px) {
+        .tile {
+          padding: 12px;
+        }
+        .tile-top {
+          gap: 4px;
+        }
+        .bar-row,
+        .axis {
+          grid-template-columns: 110px minmax(0, 1fr);
+          gap: 8px;
+        }
+        .bar-row .name {
+          font-size: 12px;
+          white-space: normal;
+          overflow-wrap: anywhere;
+        }
+        .frame {
+          font-size: 11px;
+        }
+        .grid-head {
+          gap: 6px;
         }
       }
     </style>
@@ -431,7 +449,7 @@
 
       <div class="grid">
         <div class="grid-head">
-          <h2>Flame graph · click any frame to zoom</h2>
+          <h2>Flame graph</h2>
           <div class="legend">
             <span><span class="swatch app"></span>App</span>
             <span><span class="swatch react"></span>React</span>
@@ -524,19 +542,21 @@
       </script>
 
       <div class="grid">
-        <table>
-          <thead>
-            <tr>
-              <th>Metric</th>
-              <th>Base p50</th>
-              <th>Change p50</th>
-              <th>Base p95</th>
-              <th>Change p95</th>
-              <th>Δ p50</th>
-            </tr>
-          </thead>
-          <tbody data-auto="table"></tbody>
-        </table>
+        <div style="overflow-x: auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Metric</th>
+                <th>Base p50</th>
+                <th>Change p50</th>
+                <th>Base p95</th>
+                <th>Change p95</th>
+                <th>Δ p50</th>
+              </tr>
+            </thead>
+            <tbody data-auto="table"></tbody>
+          </table>
+        </div>
       </div>
 
       <div class="grid">

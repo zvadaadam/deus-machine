@@ -1,8 +1,8 @@
 ---
 id: performance
 name: performance
-description: A before/after performance report with summary tiles, per-phase bars, an interactive zoomable flame graph, and a metrics table.
-builtinVersion: 1
+description: Compare two runs with timing bars and a flame graph.
+builtinVersion: 2
 ---
 
 # Performance Report

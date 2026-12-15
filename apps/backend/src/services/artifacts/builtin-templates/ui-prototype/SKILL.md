@@ -1,8 +1,8 @@
 ---
 id: ui-prototype
 name: ui-prototype
-description: An interactive UI or website prototype with desktop/mobile viewport toggles, live state tabs, and interactive controls.
-builtinVersion: 1
+description: Try different screen sizes and states in an interactive prototype.
+builtinVersion: 2
 ---
 
 # UI Prototype

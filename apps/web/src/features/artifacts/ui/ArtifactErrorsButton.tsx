@@ -1,8 +1,7 @@
 import { TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { sessionComposerActions } from "@/features/session/store/sessionComposerStore";
-import { workspaceLayoutActions } from "@/features/workspace/store";
+import { useArtifactDraft } from "../lib/artifactDraft";
 import { cn } from "@/shared/lib/utils";
 
 interface ArtifactPage {
@@ -11,7 +10,7 @@ interface ArtifactPage {
   version: number;
 }
 
-/** What Fix adds to the chat's draft: where the page is and each error it reported. */
+/** What Fix adds to the draft: where the page is and each error it reported. */
 function artifactErrorsMessage({
   title,
   directory,
@@ -27,29 +26,32 @@ function artifactErrorsMessage({
   ].join("\n");
 }
 
-/**
- * The errors a page reported while shown, and Fix: it adds them to the draft of the
- * open chat in the artifact's workspace, the chat comments go to.
- */
-export function ArtifactErrorsButton({
-  errors,
-  workspaceId,
-  className,
-  ...page
-}: ArtifactPage & { errors: string[]; workspaceId?: string; className?: string }) {
-  if (errors.length === 0) return null;
+interface ErrorButtonProps extends ArtifactPage {
+  errors: string[];
+  workspaceId?: string;
+  className?: string;
+  closeViewer?: () => void;
+}
+
+export function ArtifactErrorsButton(props: ErrorButtonProps) {
+  return props.errors.length ? <FixButton {...props} /> : null;
+}
+
+function FixButton({ errors, workspaceId, className, closeViewer, ...page }: ErrorButtonProps) {
+  const draft = useArtifactDraft(workspaceId, closeViewer);
   const count = errors.length === 1 ? "1 error" : `${errors.length} errors`;
 
   const fix = () => {
-    const sessionId = workspaceId
-      ? workspaceLayoutActions.getLayout(workspaceId).activeChatTabSessionId
-      : null;
-    if (!sessionId) {
-      toast.info("Open a chat in this workspace to send it the errors");
+    if (!draft.composer) {
+      toast.info(
+        draft.readOnly
+          ? "This board is read-only"
+          : "Open a chat in this workspace to send it the errors"
+      );
       return;
     }
-    sessionComposerActions.appendDraft(sessionId, artifactErrorsMessage({ ...page, errors }));
-    toast.success("Added the errors to the chat's draft");
+    draft.add(artifactErrorsMessage({ ...page, errors }));
+    toast.success(`Added the errors to your ${draft.label} draft`);
   };
 
   return (
@@ -57,7 +59,7 @@ export function ArtifactErrorsButton({
       variant="ghost"
       size="xs"
       className={cn(
-        "text-destructive hover:text-destructive h-6 gap-1 px-1.5 text-[11px]",
+        "text-destructive hover:text-destructive gap-1 px-1.5 text-xs pointer-coarse:h-11",
         className
       )}
       aria-label={`Fix ${count}`}
@@ -65,8 +67,7 @@ export function ArtifactErrorsButton({
       onClick={fix}
     >
       <TriangleAlert className="h-3 w-3" aria-hidden="true" />
-      {count}
-      <span aria-hidden="true">·</span>
+      <span className="hidden sm:inline">{count} ·</span>
       Fix
     </Button>
   );

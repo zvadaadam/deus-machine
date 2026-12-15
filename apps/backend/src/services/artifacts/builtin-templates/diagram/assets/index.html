@@ -4,13 +4,13 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="deus-embed-aspect" content="16:9" />
-    <title>System Architecture Flowchart</title>
+    <title>How an artifact reaches chat</title>
     <style>
       :root {
         --dot: color-mix(in oklab, var(--foreground) 12%, transparent);
-        --canvas: color-mix(in oklab, var(--muted) 70%, var(--background));
-        --new: var(--git-green);
-        --new-fill: color-mix(in oklab, var(--git-green) 12%, var(--background));
+        --canvas: color-mix(in oklab, var(--card) 50%, var(--background));
+        --new: var(--primary);
+        --new-fill: color-mix(in oklab, var(--primary) 12%, var(--background));
       }
       * {
         box-sizing: border-box;
@@ -28,29 +28,27 @@
         display: flex;
         align-items: center;
         gap: 10px;
-        min-height: 44px;
+        min-height: 48px;
         padding: 0 16px;
         border-bottom: 1px solid var(--border);
       }
-      .badge {
-        padding: 1px 6px;
-        border-radius: 3px;
-        background: var(--muted);
-        color: var(--muted-foreground);
-        font: 500 10px/1.4 var(--font-mono);
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-      }
       h1 {
-        margin: 0;
         font-size: 15px;
-        font-weight: 600;
-        letter-spacing: -0.01em;
+        line-height: 1.35;
+        letter-spacing: -0.014em;
       }
       .context {
         margin-left: auto;
-        color: var(--muted-foreground);
-        font: 12px/1 var(--font-mono);
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+      @media (max-width: 580px) {
+        header {
+          padding-block: 10px;
+        }
+        .context {
+          display: none;
+        }
       }
       .canvas {
         --gs: 16px;
@@ -87,7 +85,7 @@
         padding: 24px;
         display: grid;
         place-items: center;
-        color: var(--muted-foreground);
+        color: var(--text-secondary);
         white-space: pre-wrap;
       }
       .status[hidden] {
@@ -118,7 +116,7 @@
         border: 0;
         background: transparent;
         color: var(--foreground);
-        font: 500 12px/1 var(--font-mono);
+        font: 500 12px/1 var(--font-sans);
         cursor: pointer;
       }
       .controls button + button {
@@ -129,6 +127,8 @@
         color: var(--accent-foreground);
       }
       footer {
+        max-height: 32dvh;
+        overflow-y: auto;
         flex: none;
         display: grid;
         grid-template-columns: minmax(0, 1fr) 190px;
@@ -144,10 +144,9 @@
       .cell-label {
         display: block;
         margin-bottom: 4px;
-        color: var(--muted-foreground);
-        font: 500 10px/1.4 var(--font-mono);
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
+        color: var(--text-secondary);
+        font-size: 12px;
+        font-weight: 500;
       }
       .notes {
         margin: 0;
@@ -166,7 +165,7 @@
         content: counter(n);
         position: absolute;
         left: 0;
-        color: var(--muted-foreground);
+        color: var(--text-secondary);
         font: 12px/1.6 var(--font-mono);
       }
       .meta {
@@ -178,7 +177,7 @@
         font-size: 12px;
       }
       .meta dt {
-        color: var(--muted-foreground);
+        color: var(--text-secondary);
       }
       .meta dd {
         margin: 0;
@@ -198,8 +197,8 @@
         stroke-width: 1px !important;
       }
       .viewport .node rect {
-        rx: 4px;
-        ry: 4px;
+        rx: 8px;
+        ry: 8px;
       }
       .viewport .node.new :is(rect, polygon, path, circle) {
         stroke: var(--new) !important;
@@ -209,7 +208,7 @@
       .viewport .edgeLabel,
       .viewport .edgeLabel p {
         font-size: 12px;
-        color: var(--muted-foreground) !important;
+        color: var(--text-secondary) !important;
         background: var(--canvas) !important;
       }
       @media (max-width: 480px) {
@@ -221,13 +220,23 @@
           border-top: 1px solid var(--border);
         }
       }
+      @media (max-height: 340px) {
+        footer {
+          max-height: 25dvh;
+        }
+      }
+      @media (pointer: coarse) {
+        .controls button {
+          min-width: 44px;
+          min-height: 44px;
+        }
+      }
     </style>
   </head>
   <body>
     <header>
-      <h1>How requests move through the pipeline</h1>
-      <span class="badge">Flowchart</span>
-      <span class="context">app/backend · main</span>
+      <h1>How an artifact reaches chat</h1>
+      <span class="context">PublishArtifact</span>
     </header>
     <div class="canvas" data-auto="canvas">
       <div class="viewport" data-auto="viewport">
@@ -235,7 +244,7 @@
 flowchart LR
   client[Web / Desktop UI] -->|WS q:mutate| api[Backend API]
   api -->|compile + lint| store[(SQLite + Blobs)]
-  api -->|broadcast| sub[Live Subscribers]
+  api -->|notify| sub[Subscribers]
   api -.->|download| file[Standalone HTML]
   class store,file new
 </pre
@@ -252,13 +261,8 @@ flowchart LR
       <div>
         <span class="cell-label">Notes</span>
         <ol class="notes">
-          <li>
-            Compiled snapshots are deduplicated by SHA-256 digest so retries never mint duplicate
-            versions.
-          </li>
-          <li>
-            Pages run sandboxed with no origin of their own, no app access and no network calls.
-          </li>
+          <li>Deus checks the page’s hash to avoid saving the same version twice.</li>
+          <li>The sandbox keeps the page separate from your chat and files.</li>
         </ol>
       </div>
       <dl class="meta">
@@ -283,7 +287,7 @@ flowchart LR
         probe.style.color = `var(${name})`;
         const color = getComputedStyle(probe).color;
         probe.remove();
-        swatch.fillStyle = rootStyle.backgroundColor || "#0d0d0f";
+        swatch.fillStyle = rootStyle.backgroundColor;
         swatch.fillRect(0, 0, 1, 1);
         swatch.fillStyle = color;
         swatch.fillRect(0, 0, 1, 1);
@@ -295,9 +299,10 @@ flowchart LR
         touched = false;
       const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
       function apply(animate) {
-        viewport.style.transition = animate
-          ? "transform 200ms cubic-bezier(0.23, 1, 0.32, 1)"
-          : "none";
+        viewport.style.transition =
+          animate && !matchMedia("(prefers-reduced-motion: reduce)").matches
+            ? "transform var(--tempo-moderate) var(--tempo-ease)"
+            : "none";
         viewport.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`;
         canvas.style.setProperty("--gs", `${16 * view.k}px`);
         canvas.style.setProperty("--gx", `${view.x}px`);
@@ -320,7 +325,7 @@ flowchart LR
         if (!w || !h) return;
         const cw = canvas.clientWidth,
           ch = canvas.clientHeight,
-          pad = 40;
+          pad = Math.min(32, cw * 0.045, ch * 0.1);
         const k = clamp(Math.min((cw - pad * 2) / w, (ch - pad * 2) / h), 0.25, 1.45);
         view = { x: (cw - w * k) / 2, y: (ch - h * k) / 2, k };
         apply(animate);

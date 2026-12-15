@@ -375,8 +375,6 @@ async function run() {
     await writeFile(path.join(workDir, "main.cjs"), ELECTRON_MAIN_SOURCE, "utf8");
 
     // 1. Packaged app://deus origin — single inline artifact + security probes + forbidden direct /page skip.
-    // `offlineOnly: true` with `forSrcDoc: false` omits the public Google Fonts stylesheet while keeping
-    // Electron's real `deus-artifact://` response CSP and intentional `connect-src` probe active.
     const singlePrepared = buildPreparedArtifactHtml({
       html: SINGLE_ARTIFACT_HTML,
       title: "Single Artifact",
@@ -384,7 +382,6 @@ async function run() {
       interactive: true,
       thumbnail: false,
       disableScripts: false,
-      offlineOnly: true,
       forSrcDoc: false,
     });
     const single = await runScenario(workDir, "single-app", {
@@ -461,7 +458,7 @@ async function run() {
     // 2. Packaged app://deus + dev http://127.0.0.1 origins — 8 simultaneous built-in templates (Settings -> Artifacts)
     const templateEntries = BUILTIN_ARTIFACT_TEMPLATES.map((tpl) => ({
       pageId: `tpl-${tpl.id}`,
-      version: 1,
+      version: tpl.builtinVersion,
       html: buildPreparedArtifactHtml({
         html: tpl.html,
         title: tpl.id,
@@ -469,7 +466,6 @@ async function run() {
         interactive: false,
         thumbnail: true,
         disableScripts: false,
-        offlineOnly: true,
         forSrcDoc: false,
       }),
     }));

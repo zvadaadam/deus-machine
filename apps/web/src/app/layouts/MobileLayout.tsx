@@ -2,7 +2,7 @@
  * MobileLayout -- single-panel mobile layout with bottom tab bar.
  *
  * Replaces the desktop ResizablePanelGroup on screens < 768px.
- * Chat opens first. The tab bar shows Code and any available Device panel.
+ * Chat opens first. The tab bar also offers Code, Artifacts and available live panels.
  */
 
 import { lazy, Suspense, useState, useCallback, useEffect, useMemo } from "react";
@@ -13,6 +13,8 @@ import { REVIEW_CODE } from "@/features/session/lib/sessionPrompts";
 import { sessionComposerActions } from "@/features/session/store/sessionComposerStore";
 import { workspaceLayoutActions } from "@/features/workspace/store";
 import { useFileChanges } from "@/features/workspace";
+import { ArtifactsTabView } from "@/features/artifacts";
+import { ArtifactDraftContext } from "@/features/artifacts/lib/artifactDraft";
 import { ChangesView } from "@/features/workspace/ui/ChangesView";
 import { CloudSandboxGate } from "@/features/workspace/ui/CloudSandboxGate";
 import { CloudDevicePanel } from "@/features/device/cloud";
@@ -216,6 +218,21 @@ export function MobileLayout({
             onReview={handleInsertReviewPrompt}
             compact
           />
+        </div>
+      )}
+
+      {!chatOnly && tab === "artifacts" && (
+        <div
+          id="mobile-panel-artifacts"
+          className="min-h-0 flex-1"
+          role="tabpanel"
+          aria-labelledby="mobile-tab-artifacts"
+        >
+          <ArtifactDraftContext.Provider
+            value={{ kind: "chat", reveal: () => setActiveTab("chat") }}
+          >
+            <ArtifactsTabView key={workspace.id} workspaceId={workspace.id} />
+          </ArtifactDraftContext.Provider>
         </div>
       )}
 

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronRight, Download, Layers, Loader2, MessageSquarePlus, Sparkles } from "lucide-react";
+import { ChevronRight, Download, Layers, Loader2, MessageSquarePlus } from "lucide-react";
 import type { ArtifactEmbedAspect } from "@shared/artifacts";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/shared/lib/utils";
@@ -22,13 +22,6 @@ const ASPECT_CLASS: Record<ArtifactEmbedAspect, string> = {
   "1:1": "aspect-square max-h-[520px]",
 };
 
-/**
- * Conductor-style inline chat & board artifact embed card:
- * - Edge-to-edge non-scroll-trapping live preview on top
- * - Calm 32px footer bar below where clicking anywhere on the card opens the full modal
- * - Compact hover-accessible quick actions (Comment, Download) floating above the hit target
- * - The page's errors, when it reports any, with Fix
- */
 export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEmbedCardProps) {
   const theme = useArtifactTheme();
   const [modalOpen, setModalOpen] = useState(false);
@@ -57,7 +50,7 @@ export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEm
           className
         )}
       >
-        <Sparkles className="h-3 w-3 opacity-60" />
+        <Layers className="h-3 w-3 opacity-60" />
         <span>Artifact unavailable</span>
       </div>
     );
@@ -68,7 +61,7 @@ export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEm
       <div
         data-no-thread-open="true"
         className={cn(
-          "group/artifact border-border bg-bg-surface has-[button:focus-visible]:ring-ring relative my-3 w-full overflow-hidden rounded-xl border shadow-xs transition-colors has-[button:focus-visible]:ring-1",
+          "group/artifact border-border-default bg-bg-surface hover:border-border-strong @container relative isolate my-3 w-full overflow-hidden rounded-xl border shadow-xs transition-colors",
           className
         )}
       >
@@ -93,9 +86,9 @@ export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEm
           )}
         </div>
 
-        {/* Calm 32px footer bar */}
-        <div className="border-border/80 group-hover/artifact:bg-accent/40 flex h-8 items-center gap-2 border-t px-3 transition-colors">
-          <Layers className="text-muted-foreground h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        {/* The title button stretches across the preview. Keep the actions above it. */}
+        <div className="border-border-subtle group-hover/artifact:bg-control-hover flex min-h-10 items-center gap-1.5 border-t pr-1.5 pl-3 transition-colors pointer-coarse:min-h-12">
+          <Layers className="text-text-tertiary h-4 w-4 shrink-0" aria-hidden="true" />
           <button
             type="button"
             onClick={() => {
@@ -103,7 +96,8 @@ export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEm
               setOpenInCommentMode(false);
               setModalOpen(true);
             }}
-            className="text-foreground min-w-0 flex-1 truncate text-left text-xs font-medium outline-none after:absolute after:inset-0"
+            title={title}
+            className="text-foreground focus-visible:after:ring-ring min-w-0 flex-1 truncate text-left text-base font-medium outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-inset"
           >
             {title}
           </button>
@@ -116,7 +110,7 @@ export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEm
             version={displayVersion}
             className="relative z-10 shrink-0"
           />
-          <span className="bg-muted text-muted-foreground pointer-events-none relative z-10 shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px]">
+          <span className="text-text-tertiary pointer-events-none relative z-10 shrink-0 text-sm tabular-nums">
             v{displayVersion}
           </span>
           {hasNewerVersion && (
@@ -127,17 +121,17 @@ export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEm
                 setOpenInCommentMode(false);
                 setModalOpen(true);
               }}
-              className="text-primary relative z-10 shrink-0 cursor-pointer text-[10px] font-medium outline-none hover:underline focus-visible:underline"
+              className="control-interaction bg-control-surface hover:bg-control-surface-hover relative z-10 shrink-0 rounded-md px-2 py-1 text-xs font-medium tabular-nums"
             >
               v{detail!.latestVersion} available
             </button>
           )}
 
-          <div className="relative z-10 flex shrink-0 items-center gap-0.5">
+          <div className="relative z-10 flex shrink-0 items-center gap-0.5 @max-[320px]:hidden">
             <Button
               variant="ghost"
               size="icon-xs"
-              className="text-muted-foreground hover:text-foreground"
+              className="text-text-secondary hover:text-foreground pointer-coarse:size-11"
               title="Add comments"
               aria-label="Add comments"
               onClick={() => {
@@ -151,7 +145,7 @@ export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEm
             <Button
               variant="ghost"
               size="icon-xs"
-              className="text-muted-foreground hover:text-foreground"
+              className="text-text-secondary hover:text-foreground pointer-coarse:size-11"
               title="Download standalone HTML"
               aria-label="Download standalone HTML"
               disabled={!versionData?.html}
@@ -168,7 +162,7 @@ export function ArtifactEmbedCard({ artifactId, version, className }: ArtifactEm
               <Download className="h-3.5 w-3.5" />
             </Button>
             <ChevronRight
-              className="text-muted-foreground group-hover/artifact:text-foreground h-3.5 w-3.5 shrink-0 transition-colors"
+              className="text-muted-foreground group-hover/artifact:text-foreground mr-1 h-3.5 w-3.5 shrink-0 transition-colors pointer-coarse:hidden"
               aria-hidden="true"
             />
           </div>

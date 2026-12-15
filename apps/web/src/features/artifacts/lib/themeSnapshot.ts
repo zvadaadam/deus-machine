@@ -9,7 +9,7 @@ import {
 import { useTheme } from "@/shared/theme/ThemeProvider";
 
 function sanitizeCssValue(value: string): string | null {
-  const trimmed = value.trim();
+  const trimmed = value.trim().replace(/\s+/g, " ");
   if (!trimmed || /[<>;{}\r\n]/.test(trimmed)) return null;
   return trimmed;
 }
@@ -27,19 +27,28 @@ const DEUS_CSS_VAR_SOURCES: Array<{ name: ArtifactThemeVarName; candidates: stri
   { name: "secondary-foreground", candidates: ["--secondary-foreground", "--foreground"] },
   { name: "muted", candidates: ["--muted", "--bg-muted"] },
   { name: "muted-foreground", candidates: ["--muted-foreground", "--text-muted"] },
+  { name: "text-secondary", candidates: ["--text-secondary", "--secondary-foreground"] },
+  { name: "border-subtle", candidates: ["--border-subtle", "--border"] },
+  { name: "faint", candidates: ["--text-subtle"] },
   { name: "accent", candidates: ["--accent", "--bg-raised"] },
   { name: "accent-foreground", candidates: ["--accent-foreground", "--foreground"] },
   { name: "destructive", candidates: ["--destructive"] },
   { name: "destructive-foreground", candidates: ["--destructive-foreground"] },
   { name: "success", candidates: ["--success", "--status-done"] },
+  { name: "success-foreground", candidates: ["--success-foreground"] },
   { name: "warning", candidates: ["--warning"] },
+  { name: "warning-foreground", candidates: ["--warning-foreground"] },
   { name: "info", candidates: ["--info"] },
+  { name: "info-foreground", candidates: ["--info-foreground"] },
   { name: "border", candidates: ["--border", "--border-subtle"] },
   { name: "input", candidates: ["--input", "--border"] },
   { name: "ring", candidates: ["--ring", "--primary"] },
+  { name: "tempo-fast", candidates: ["--tempo-fast"] },
+  { name: "tempo-moderate", candidates: ["--tempo-moderate"] },
+  { name: "tempo-ease", candidates: ["--tempo-ease"] },
   { name: "font-sans", candidates: ["--font-sans"] },
   { name: "font-mono", candidates: ["--font-mono"] },
-  { name: "radius", candidates: ["--radius"] },
+  { name: "radius", candidates: ["--radius", "--radius-lg-base"] },
   { name: "git-green", candidates: ["--status-done", "--success"] },
   { name: "git-red", candidates: ["--destructive"] },
   { name: "git-yellow", candidates: ["--warning"] },

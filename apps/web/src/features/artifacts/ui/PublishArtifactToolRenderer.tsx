@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, ExternalLink, Layers, Loader2, Sparkles } from "lucide-react";
+import { AlertTriangle, ExternalLink, Layers, Loader2 } from "lucide-react";
 import type { ToolRendererProps } from "@/features/session/ui/chat-types";
 import { extractText } from "@/features/session/ui/tools/renderers/shared";
 import { DefaultToolRenderer } from "@/features/session/ui/tools/renderers/DefaultToolRenderer";
@@ -67,11 +67,9 @@ export function PublishArtifactToolRenderer(props: ToolRendererProps) {
           onClick={() => setModalOpen(true)}
           className="border-border bg-bg-surface hover:border-foreground/25 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors"
         >
-          <Sparkles className="text-primary h-3.5 w-3.5" />
+          <Layers className="text-primary h-3.5 w-3.5" />
           <span className="text-foreground font-medium">{label}</span>
-          <span className="bg-muted text-muted-foreground rounded px-1 py-0.5 font-mono text-[10px]">
-            v{parsed.version}
-          </span>
+          <span className="text-text-tertiary text-xs tabular-nums">v{parsed.version}</span>
           <ExternalLink className="text-muted-foreground h-3 w-3" />
         </button>
 

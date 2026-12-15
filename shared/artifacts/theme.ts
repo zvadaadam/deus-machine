@@ -34,6 +34,8 @@ export const ARTIFACT_THEME_VAR_NAMES = [
   "secondary-foreground",
   "muted",
   "muted-foreground",
+  "text-secondary",
+  "border-subtle",
   "accent",
   "accent-foreground",
   "faint",
@@ -60,6 +62,9 @@ export const ARTIFACT_THEME_VAR_NAMES = [
   "chart-3",
   "chart-4",
   "chart-5",
+  "tempo-fast",
+  "tempo-moderate",
+  "tempo-ease",
   "font-sans",
   "font-mono",
   "radius",
@@ -77,8 +82,14 @@ export type ArtifactThemeVarName = (typeof ARTIFACT_THEME_VAR_NAMES)[number];
 export const ARTIFACT_THEME_VAR_SET = new Set<string>(ARTIFACT_THEME_VAR_NAMES);
 
 const DEFAULT_FONTS = {
-  sans: `"Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif`,
-  mono: `"Geist Mono", ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace`,
+  sans: `-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif`,
+  mono: `ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace`,
+};
+
+const DEFAULT_TEMPO = {
+  "tempo-fast": "80ms",
+  "tempo-moderate": "160ms",
+  "tempo-ease": "cubic-bezier(0.165, 0.84, 0.44, 1)",
 };
 
 const FALLBACK_THEME_VARS: Record<ArtifactColorScheme, Record<ArtifactThemeVarName, string>> = {
@@ -95,6 +106,8 @@ const FALLBACK_THEME_VARS: Record<ArtifactColorScheme, Record<ArtifactThemeVarNa
     "secondary-foreground": "#e4e4e7",
     muted: "#1a1a1f",
     "muted-foreground": "#9ca3af",
+    "text-secondary": "var(--secondary-foreground)",
+    "border-subtle": "var(--border)",
     accent: "#222228",
     "accent-foreground": "#f3f4f6",
     faint: "#52525b",
@@ -121,6 +134,7 @@ const FALLBACK_THEME_VARS: Record<ArtifactColorScheme, Record<ArtifactThemeVarNa
     "chart-3": "#fbbf24",
     "chart-4": "#c084fc",
     "chart-5": "#f472b6",
+    ...DEFAULT_TEMPO,
     "font-sans": DEFAULT_FONTS.sans,
     "font-mono": DEFAULT_FONTS.mono,
     radius: "8px",
@@ -144,6 +158,8 @@ const FALLBACK_THEME_VARS: Record<ArtifactColorScheme, Record<ArtifactThemeVarNa
     "secondary-foreground": "#3f3f46",
     muted: "#e8e8e6",
     "muted-foreground": "#71717a",
+    "text-secondary": "var(--secondary-foreground)",
+    "border-subtle": "var(--border)",
     accent: "#efefed",
     "accent-foreground": "#18181b",
     faint: "#a1a1aa",
@@ -170,6 +186,7 @@ const FALLBACK_THEME_VARS: Record<ArtifactColorScheme, Record<ArtifactThemeVarNa
     "chart-3": "#d97706",
     "chart-4": "#9333ea",
     "chart-5": "#e11d48",
+    ...DEFAULT_TEMPO,
     "font-sans": DEFAULT_FONTS.sans,
     "font-mono": DEFAULT_FONTS.mono,
     radius: "8px",
@@ -181,9 +198,6 @@ const FALLBACK_THEME_VARS: Record<ArtifactColorScheme, Record<ArtifactThemeVarNa
     "deus-accent": "#2563eb",
   },
 };
-
-export const GEIST_FONTS_STYLESHEET =
-  "https://fonts.googleapis.com/css2?family=Geist:wght@100..900&family=Geist+Mono:wght@100..900&display=swap";
 
 function sanitizeCssValue(value: string, fallback: string): string {
   const trimmed = value.trim();
@@ -222,8 +236,14 @@ function buildRootRule(theme: ArtifactThemeSnapshot): string {
 const BASE_ARTIFACT_STYLES = [
   `:where(*, *::before, *::after) { box-sizing: border-box; }`,
   `:where(html) { background: var(--background); color: var(--foreground); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }`,
-  `:where(body) { margin: 0; background: var(--background); color: var(--foreground); line-height: 1.55; }`,
-  `:where(code, kbd, pre, samp) { font-family: var(--font-mono); }`,
+  `:where(body) { margin: 0; background: var(--background); color: var(--foreground); font-size: 13px; line-height: 1.5; letter-spacing: -0.011em; font-optical-sizing: auto; }`,
+  `:where(h1, h2, h3) { margin: 0; font-weight: 600; text-wrap: balance; }`,
+  `:where(h1) { font-size: 24px; line-height: 1.15; letter-spacing: -0.022em; }`,
+  `:where(h2) { font-size: 18px; line-height: 1.25; letter-spacing: -0.018em; }`,
+  `:where(h3) { font-size: 15px; line-height: 1.35; letter-spacing: -0.014em; }`,
+  `:where(p) { text-wrap: pretty; }`,
+  `:where(:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; }`,
+  `:where(code, kbd, pre, samp) { font-family: var(--font-mono); letter-spacing: normal; }`,
   `:where(a) { color: var(--primary); text-underline-offset: 2px; }`,
   `:where(img, svg, video, canvas) { max-width: 100%; }`,
   `:where(table) { border-collapse: collapse; font-variant-numeric: tabular-nums; }`,
@@ -233,27 +253,23 @@ const BASE_ARTIFACT_STYLES = [
 
 export function buildArtifactThemeSnippet(
   theme: ArtifactThemeSnapshot,
-  options?: { includeFonts?: boolean; thumbnail?: boolean }
+  options?: { thumbnail?: boolean }
 ): string {
-  const includeFonts = options?.includeFonts !== false;
   const thumbnailCss = options?.thumbnail
     ? "\nhtml, body { overflow: hidden !important; pointer-events: none !important; user-select: none !important; }"
     : "";
   const css = `${buildRootRule(theme)}\n${BASE_ARTIFACT_STYLES}${thumbnailCss}`;
-  const fontLink = includeFonts ? `<link rel="stylesheet" href="${GEIST_FONTS_STYLESHEET}">` : "";
-  return `${fontLink}<style id="${ARTIFACT_THEME_STYLE_ID}">${escapeStyleContent(css)}</style>`;
+  return `<style id="${ARTIFACT_THEME_STYLE_ID}">${escapeStyleContent(css)}</style>`;
 }
 
 /** Injects Deus's theme variables and base styles unless `<meta name="deus-theme" content="none">`. */
 export function withArtifactTheme({
   html,
   theme,
-  includeFonts = true,
   thumbnail = false,
 }: {
   html: string;
   theme: ArtifactThemeSnapshot;
-  includeFonts?: boolean;
   thumbnail?: boolean;
 }): string {
   const sanitized = sanitizeArtifactHtml(html, theme.colorScheme);
@@ -266,7 +282,7 @@ export function withArtifactTheme({
   }
   return insertAtHeadStart({
     html: sanitized,
-    snippet: buildArtifactThemeSnippet(theme, { includeFonts, thumbnail }),
+    snippet: buildArtifactThemeSnippet(theme, { thumbnail }),
   });
 }
 
@@ -281,11 +297,9 @@ export function withArtifactTheme({
 export function bakeStaticArtifactHtml({
   html,
   theme,
-  includeFonts = true,
 }: {
   html: string;
   theme: ArtifactThemeSnapshot;
-  includeFonts?: boolean;
 }): string {
-  return withArtifactLibrary(withArtifactTheme({ html, theme, includeFonts }));
+  return withArtifactLibrary(withArtifactTheme({ html, theme }));
 }

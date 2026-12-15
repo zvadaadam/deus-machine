@@ -5,7 +5,7 @@ description: Make an artifact, an HTML page Deus shows inline in chats and on bo
 
 # Deus artifacts
 
-An artifact is an HTML page you write in `.context/artifacts/<name>/index.html` and publish with `PublishArtifact`. The `embed` tag it returns, put in a reply or a board post, shows the page inline. The person can use it there, open it full size and switch between its versions, mark parts of it to send comments to the chat, and download it as one standalone `.html` file.
+An artifact is an HTML page you write in `.context/artifacts/<name>/index.html` and publish with `PublishArtifact`. The `embed` tag it returns, put in a reply or a board post, shows the page inline. The person can use it there, open it full size and switch between its versions, mark parts of it to add feedback to their chat or board draft, and download it as one standalone `.html` file.
 
 ## Workflow
 
@@ -50,12 +50,19 @@ Deus sets its theme's CSS variables on `:root` and `data-theme="dark"` or `"ligh
 - Text and borders: `--foreground`, `--muted-foreground`, `--secondary-foreground`, `--accent-foreground`, `--faint`, `--border`, `--input`, `--ring`
 - Brand and status: `--primary`, `--primary-foreground`, `--destructive`, `--destructive-foreground`, `--success`, `--warning`, `--info`, `--chart-1` to `--chart-5`, `--git-green`, `--git-red`, `--git-yellow`
 - Type and radius: `--font-sans`, `--font-mono`, `--radius`
+- Motion: `--tempo-fast` for controls, `--tempo-moderate` for panels and `--tempo-ease` for easing. Honor `prefers-reduced-motion`.
 
 A mockup with its own complete palette, such as a brand's website, can opt out:
 
 ```html
 <meta name="deus-theme" content="none" />
 ```
+
+### Make it feel like Deus
+
+Start with the outcome in a short sentence-case heading. Use the native type the page already inherits. Deus sets body text at 13px, with 24, 18 and 15px headings. Keep prose near 65 characters per line. Use 12px for supporting detail and tabular digits for changing numbers. Save monospace for code and paths.
+Group related values with spacing and thin `--border-subtle` dividers. Use `--text-secondary` for descriptions, `--primary` for a selected control or the key data series and status colors for outcomes. Avoid nested cards and decorative badges.
+Make the first view meaningful in the chat preview. Let controls wrap and columns stack on a phone. Keep the whole page within the viewport width, with horizontal scrolling inside wide tables or diagrams only.
 
 ## The card's shape
 

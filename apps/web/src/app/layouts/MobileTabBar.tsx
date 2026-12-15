@@ -1,7 +1,7 @@
 /**
  * MobileTabBar -- bottom navigation for mobile web layout.
  *
- * Chat and Code share the bar with Preview (relayed local workspaces) and
+ * Chat, Code and Artifacts share the bar with Preview (relayed local workspaces) and
  * Device on supported local and cloud workspaces.
  * Code shows the number of changed files. Preview lights a dot when a dev server
  * runs in this workspace (green) or the agent showed a page (primary).
@@ -10,10 +10,10 @@
  */
 
 import { useRef, type KeyboardEvent } from "react";
-import { MessageSquare, GitBranch, Globe, Smartphone } from "lucide-react";
+import { MessageSquare, GitBranch, Globe, Layers, Smartphone } from "lucide-react";
 import { cn } from "@/shared/lib/utils";
 
-export type MobileTab = "chat" | "code" | "preview" | "device";
+export type MobileTab = "chat" | "code" | "artifacts" | "preview" | "device";
 
 interface MobileTabBarProps {
   activeTab: MobileTab;
@@ -32,6 +32,7 @@ interface MobileTabBarProps {
 const BASE_TABS: Array<{ id: MobileTab; label: string; icon: typeof MessageSquare }> = [
   { id: "chat", label: "Chat", icon: MessageSquare },
   { id: "code", label: "Code", icon: GitBranch },
+  { id: "artifacts", label: "Artifacts", icon: Layers },
 ];
 const PREVIEW_TAB = { id: "preview" as const, label: "Preview", icon: Globe };
 const DEVICE_TAB = { id: "device" as const, label: "Device", icon: Smartphone };
@@ -95,7 +96,7 @@ export function MobileTabBar({
             tabIndex={isActive ? 0 : -1}
             onClick={() => onTabChange(tab.id)}
             className={cn(
-              "relative flex flex-1 touch-manipulation flex-col items-center justify-center gap-0.5 transition-colors",
+              "relative flex min-h-11 flex-1 touch-manipulation flex-col items-center justify-center gap-0.5 transition-colors",
               isActive ? "text-foreground" : "text-text-muted"
             )}
           >
@@ -125,7 +126,7 @@ export function MobileTabBar({
                 />
               )}
             </div>
-            <span className="text-[10px] font-medium">{tab.label}</span>
+            <span className="text-xs font-medium">{tab.label}</span>
           </button>
         );
       })}

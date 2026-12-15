@@ -1,8 +1,8 @@
 ---
 id: diagram
 name: diagram
-description: One Mermaid flowchart on a dotted canvas you can pan and zoom, with concise notes.
-builtinVersion: 1
+description: Explore a Mermaid flowchart with pan, zoom and notes.
+builtinVersion: 2
 ---
 
 # Diagram

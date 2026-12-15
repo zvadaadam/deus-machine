@@ -94,7 +94,6 @@ export function buildPreparedArtifactHtml(input: {
   const themed = withArtifactTheme({
     html: input.html,
     theme: input.theme,
-    includeFonts: !input.disableScripts && !offlineOnly,
     thumbnail: input.thumbnail,
   });
 

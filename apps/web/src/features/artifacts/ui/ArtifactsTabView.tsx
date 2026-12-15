@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { Layers, Loader2, Sparkles, Trash2 } from "lucide-react";
+import { useRef, useState } from "react";
+import { useInView } from "framer-motion";
+import { Layers, LayoutGrid, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import type { ArtifactSummary } from "@shared/artifacts";
 import { getErrorMessage } from "@shared/lib/errors";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/shared/lib/utils";
+import { uiActions } from "@/shared/stores/uiStore";
+import { formatArtifactDate } from "../lib/formatArtifactDate";
 import {
   useArtifactVersionHtml,
   useDeleteArtifact,
@@ -18,15 +20,9 @@ interface ArtifactsTabViewProps {
   workspaceId: string;
 }
 
-function formatRelative(ms: number): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSec < 60) return "just now";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
+function browseTemplates() {
+  uiActions.setActiveSettingsSection("artifacts");
+  uiActions.openSettings();
 }
 
 function ArtifactGridCard({
@@ -41,27 +37,13 @@ function ArtifactGridCard({
   onDelete: (artifact: ArtifactSummary) => void;
 }) {
   const cardRef = useRef<HTMLDivElement | null>(null);
-  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+  const visible = useInView(cardRef, {
+    once: true,
+    margin: "160px",
+    initial: typeof IntersectionObserver === "undefined",
+  });
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [pageErrors, setPageErrors] = useState<string[]>([]);
-
-  useEffect(() => {
-    const el = cardRef.current;
-    if (!el || visible || typeof IntersectionObserver === "undefined") {
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setVisible(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: "160px" }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [visible]);
 
   const { data: versionData } = useArtifactVersionHtml(
     visible ? artifact.id : null,
@@ -71,10 +53,10 @@ function ArtifactGridCard({
   return (
     <div
       ref={cardRef}
-      className="group border-border bg-bg-surface hover:border-foreground/25 relative flex flex-col overflow-hidden rounded-xl border text-left transition-colors"
+      className="group border-border-default bg-bg-surface hover:border-border-strong @container relative isolate flex min-w-0 flex-col overflow-hidden rounded-xl border text-left shadow-xs transition-colors"
     >
       {/* Edge-to-edge 2x scaled live preview */}
-      <div className="bg-background border-border/60 relative aspect-[16/10] w-full overflow-hidden border-b">
+      <div className="bg-background border-border-subtle relative aspect-[4/3] w-full overflow-hidden border-b @min-[300px]:aspect-video">
         {versionData?.html ? (
           <ArtifactFrame
             html={versionData.html}
@@ -89,7 +71,7 @@ function ArtifactGridCard({
           />
         ) : (
           <div className="text-muted-foreground/50 flex h-full w-full items-center justify-center">
-            <Sparkles className="h-5 w-5" />
+            <Layers className="h-5 w-5" />
           </div>
         )}
       </div>
@@ -99,34 +81,38 @@ function ArtifactGridCard({
         <button
           type="button"
           onClick={() => onOpen(artifact)}
-          className="min-w-0 flex-1 text-left outline-none after:absolute after:inset-0"
+          title={artifact.title}
+          className="focus-visible:after:ring-ring min-w-0 flex-1 text-left outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-inset"
         >
-          <div className="text-foreground group-hover:text-primary truncate text-xs font-medium transition-colors">
-            {artifact.title}
-          </div>
-          <div className="text-muted-foreground mt-0.5 flex items-center gap-1.5 text-[11px]">
-            <span className="truncate font-mono">{artifact.directory}</span>
-            <span>·</span>
-            <span className="shrink-0">{formatRelative(artifact.publishedAtMs)}</span>
+          <div className="text-foreground truncate text-base font-medium">{artifact.title}</div>
+          <div
+            title={artifact.directory}
+            className="text-text-tertiary mt-0.5 flex items-center gap-1.5 text-sm tabular-nums"
+          >
+            <span>v{artifact.latestVersion}</span>
+            <span aria-hidden>·</span>
+            <time className="truncate" dateTime={new Date(artifact.publishedAtMs).toISOString()}>
+              {formatArtifactDate(artifact.publishedAtMs)}
+            </time>
+            <span className="sr-only">{artifact.directory}</span>
           </div>
         </button>
         <div className="relative z-10 flex shrink-0 items-center gap-1">
-          <ArtifactErrorsButton
-            errors={pageErrors}
-            workspaceId={workspaceId}
-            title={artifact.title}
-            directory={artifact.directory}
-            version={artifact.latestVersion}
-          />
-          <span className="bg-muted text-muted-foreground pointer-events-none rounded px-1.5 py-0.5 font-mono text-[10px]">
-            v{artifact.latestVersion}
-          </span>
+          {!confirmDelete && (
+            <ArtifactErrorsButton
+              errors={pageErrors}
+              workspaceId={workspaceId}
+              title={artifact.title}
+              directory={artifact.directory}
+              version={artifact.latestVersion}
+            />
+          )}
           {confirmDelete ? (
             <div className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
               <Button
                 variant="destructive"
                 size="xs"
-                className="h-5 px-1.5 text-[10px]"
+                className="px-2 pointer-coarse:h-11"
                 onClick={() => {
                   setConfirmDelete(false);
                   onDelete(artifact);
@@ -137,7 +123,7 @@ function ArtifactGridCard({
               <Button
                 variant="ghost"
                 size="xs"
-                className="h-5 px-1 text-[10px]"
+                className="px-2 pointer-coarse:h-11"
                 onClick={() => setConfirmDelete(false)}
               >
                 Cancel
@@ -147,7 +133,7 @@ function ArtifactGridCard({
             <Button
               variant="ghost"
               size="icon-xs"
-              className="text-muted-foreground hover:text-destructive opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+              className="text-muted-foreground hover:text-destructive opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-100"
               title="Delete artifact"
               aria-label={`Delete ${artifact.title}`}
               onClick={(e) => {
@@ -165,7 +151,7 @@ function ArtifactGridCard({
 }
 
 export function ArtifactsTabView({ workspaceId }: ArtifactsTabViewProps) {
-  const { data: artifacts = [], isLoading } = useWorkspaceArtifacts(workspaceId);
+  const { data: artifacts = [], isLoading, isError, refetch } = useWorkspaceArtifacts(workspaceId);
   const deleteArtifact = useDeleteArtifact();
   const [activeArtifact, setActiveArtifact] = useState<ArtifactSummary | null>(null);
 
@@ -180,36 +166,59 @@ export function ArtifactsTabView({ workspaceId }: ArtifactsTabViewProps) {
 
   return (
     <div className="bg-background flex h-full min-h-0 flex-col">
-      <div className="border-border flex h-10 shrink-0 items-center justify-between border-b px-3.5">
-        <div className="flex items-center gap-2">
-          <Layers className="text-muted-foreground h-3.5 w-3.5" />
-          <span className="text-foreground text-xs font-medium">Artifacts</span>
-          {artifacts.length > 0 && (
-            <span className="bg-muted text-muted-foreground rounded-full px-1.5 py-0.5 font-mono text-[10px]">
-              {artifacts.length}
-            </span>
-          )}
-        </div>
-      </div>
+      <header className="border-border-subtle flex min-h-11 shrink-0 items-center gap-2 border-b px-4">
+        <Layers className="text-text-secondary size-4" aria-hidden />
+        <h2 className="text-base font-medium">Artifacts</h2>
+        {artifacts.length > 0 && (
+          <>
+            <span className="text-text-tertiary text-sm tabular-nums">{artifacts.length}</span>
+            <Button
+              className="ml-auto gap-1.5 pointer-coarse:h-11"
+              size="xs"
+              variant="ghost"
+              onClick={browseTemplates}
+            >
+              <LayoutGrid className="size-3.5" /> Templates
+            </Button>
+          </>
+        )}
+      </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3.5">
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {isLoading ? (
-          <div className="text-muted-foreground flex h-40 items-center justify-center gap-2 text-xs">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            <span>Loading artifacts…</span>
+          <div
+            role="status"
+            className="text-text-secondary flex h-full items-center justify-center gap-2 text-sm"
+          >
+            <Loader2 className="size-4 animate-spin" /> Loading artifacts…
+          </div>
+        ) : isError ? (
+          <div role="alert" className="flex h-full flex-col items-center justify-center gap-3">
+            <p>Couldn’t load artifacts.</p>
+            <Button size="sm" variant="secondary" onClick={() => void refetch()}>
+              Try again
+            </Button>
           </div>
         ) : artifacts.length === 0 ? (
-          <div className="border-border/70 bg-bg-surface/40 mx-auto mt-10 flex max-w-sm flex-col items-center rounded-xl border border-dashed px-6 py-8 text-center">
-            <Sparkles className="text-muted-foreground/70 mb-2.5 h-6 w-6" />
-            <h3 className="text-foreground text-sm font-medium">No artifacts yet</h3>
-            <p className="text-muted-foreground mt-1 text-xs leading-relaxed">
-              Ask any agent to build an interactive diagram, UI mockup, dashboard, comparison, or
-              slide deck — or type <span className="text-foreground font-mono">@</span> in chat to
-              pick a template.
+          <div className="mx-auto flex min-h-full max-w-[32ch] flex-col items-center justify-center py-8 text-center">
+            <div className="border-border-subtle bg-card text-text-secondary mb-4 grid size-11 place-items-center rounded-xl border shadow-xs">
+              <Layers className="size-5" aria-hidden />
+            </div>
+            <h3 className="text-foreground text-lg font-medium text-balance">No artifacts yet</h3>
+            <p className="text-text-secondary mt-1.5 text-base text-pretty">
+              Ask for a diagram, dashboard or prototype in chat. Type @ to choose a template.
             </p>
+            <Button
+              className="mt-4 pointer-coarse:h-11"
+              variant="secondary"
+              size="sm"
+              onClick={browseTemplates}
+            >
+              Browse templates
+            </Button>
           </div>
         ) : (
-          <div className={cn("grid gap-3", "grid-cols-[repeat(auto-fill,minmax(240px,1fr))]")}>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,240px),1fr))] gap-3">
             {artifacts.map((artifact) => (
               <ArtifactGridCard
                 key={artifact.id}

@@ -1,8 +1,8 @@
 ---
 id: audit
 name: audit
-description: A filterable, searchable findings inventory for QA sweeps, security audits, or bug triage.
-builtinVersion: 1
+description: Filter findings by severity and open each one to see a fix.
+builtinVersion: 2
 ---
 
 # Audit Report

@@ -351,6 +351,7 @@ export function MessageInput({
     chat: useSession(sessionId).data,
   });
   const { data: artifactTemplates } = useArtifactTemplates(true, !isCloudDirectWebMode());
+  const mentionHint = artifactTemplates?.length ? "@ files & templates" : "@ files";
   const fileMention = useFileMention({
     bots: bots.offered,
     artifactTemplates,
@@ -594,8 +595,8 @@ export function MessageInput({
               (isCloudDirectWebMode()
                 ? "Ask a follow-up…"
                 : isClaudeAgent && (agentConfig.where !== "cloud" || cloudSlashItems.length > 0)
-                  ? "Ask a follow-up… (@ files, / skills)"
-                  : "Ask a follow-up… (@ files)")
+                  ? `Ask a follow-up… (${mentionHint}, / skills)`
+                  : `Ask a follow-up… (${mentionHint})`)
             }
             disabled={sending}
             onKeyDown={handleKeyDown}

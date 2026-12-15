@@ -4,10 +4,8 @@ import { match } from "ts-pattern";
 import type { ArtifactComment, ArtifactCommentMark, ArtifactCommentPoint } from "@shared/artifacts";
 import { native } from "@/platform/native";
 import { cn } from "@/shared/lib/utils";
-import {
-  attachImageFiles,
-  sessionComposerActions,
-} from "@/features/session/store/sessionComposerStore";
+import { attachImageFiles } from "@/features/session/store/sessionComposerStore";
+import type { ArtifactDraft } from "../lib/artifactDraft";
 import {
   ArtifactAnnotationBridge,
   buildAnnotatedScreenshotFile,
@@ -30,7 +28,7 @@ interface ArtifactAnnotationOverlayProps {
   artifactTitle: string;
   artifactDirectory: string;
   version: number;
-  targetSessionId: string | null;
+  draftTarget: ArtifactDraft;
   iframeEl: HTMLIFrameElement | null;
   comments: ArtifactComment[];
   active: boolean;
@@ -46,7 +44,7 @@ export function ArtifactAnnotationOverlay({
   artifactTitle,
   artifactDirectory,
   version,
-  targetSessionId,
+  draftTarget,
   iframeEl,
   comments,
   active,
@@ -278,14 +276,8 @@ export function ArtifactAnnotationOverlay({
           mark,
           targetRects: rects,
           elementText: combinedText || undefined,
-          anchorX: Math.min(
-            lastRect.x + lastRect.width,
-            (overlayRef.current?.clientWidth ?? 600) - 290
-          ),
-          anchorY: Math.min(
-            lastRect.y + lastRect.height + 8,
-            (overlayRef.current?.clientHeight ?? 500) - 180
-          ),
+          anchorX: lastRect.x + lastRect.width,
+          anchorY: lastRect.y + lastRect.height + 8,
         },
       });
     },
@@ -483,11 +475,8 @@ export function ArtifactAnnotationOverlay({
         draft: {
           mark: { kind: "stroke", pagePoints },
           targetRects: [viewportBounds],
-          anchorX: Math.min(Math.max(12, last.x), (overlayRef.current?.clientWidth ?? 600) - 290),
-          anchorY: Math.min(
-            Math.max(12, last.y + 8),
-            (overlayRef.current?.clientHeight ?? 500) - 180
-          ),
+          anchorX: last.x,
+          anchorY: last.y + 8,
         },
       });
     },
@@ -500,8 +489,8 @@ export function ArtifactAnnotationOverlay({
       targetRects: AnnotationRect[];
       elementText?: string;
     }) => {
-      if (!targetSessionId) {
-        toast.info("Comment saved on artifact (no active chat open to attach to)");
+      if (!draftTarget.composer) {
+        toast.info("Comment saved on the artifact");
         return;
       }
 
@@ -534,12 +523,12 @@ export function ArtifactAnnotationOverlay({
             artifactTitle,
           });
           if (file) {
-            await attachImageFiles(targetSessionId, [file]);
+            await attachImageFiles(draftTarget.composer, [file]);
           }
         }
       }
 
-      sessionComposerActions.addArtifactComment(targetSessionId, {
+      draftTarget.add({
         artifactId,
         directory: artifactDirectory,
         title: artifactTitle,
@@ -550,7 +539,7 @@ export function ArtifactAnnotationOverlay({
         elementText: input.elementText,
         text: input.comment.comment ?? "",
       });
-      toast.success(`Feedback #${input.comment.number} attached to chat`);
+      toast.success(`Feedback #${input.comment.number} added to your ${draftTarget.label} draft`);
     },
     [
       artifactDirectory,
@@ -559,7 +548,7 @@ export function ArtifactAnnotationOverlay({
       iframeEl,
       scrollOffset.x,
       scrollOffset.y,
-      targetSessionId,
+      draftTarget,
       version,
     ]
   );
@@ -630,16 +619,18 @@ export function ArtifactAnnotationOverlay({
       ref={overlayRef}
       className={cn(
         "pointer-events-none absolute inset-0 z-20 overflow-hidden",
-        capturesPointer && "pointer-events-auto cursor-crosshair"
+        capturesPointer && "pointer-events-auto cursor-crosshair",
+        (phase.kind === "readyToDraw" || phase.kind === "drawing") && "touch-none"
       )}
       onPointerMove={handlePointerMove}
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUp}
+      onPointerCancel={() => dispatch({ type: "cancelStroke" })}
     >
       {/* Hover highlight while selecting */}
       {active && phase.kind === "selecting" && hoveredElement && (
         <div
-          className="tempo-fast pointer-events-none absolute rounded-md border-2 border-orange-500 bg-orange-500/10 transition-[left,top,width,height]"
+          className="tempo-fast border-primary bg-primary/10 pointer-events-none absolute rounded-md border-2 transition-[left,top,width,height]"
           style={{
             left: hoveredElement.visibleBounds.x,
             top: hoveredElement.visibleBounds.y,
@@ -647,7 +638,7 @@ export function ArtifactAnnotationOverlay({
             height: hoveredElement.visibleBounds.height,
           }}
         >
-          <span className="absolute -top-5 left-0 rounded bg-orange-500 px-1.5 py-0.5 font-mono text-[10px] leading-none text-white shadow-sm">
+          <span className="bg-primary text-primary-foreground absolute -top-5 left-0 rounded px-1.5 py-0.5 font-mono text-[10px] leading-none shadow-sm">
             &lt;{hoveredElement.tag}&gt;
           </span>
         </div>
@@ -659,7 +650,7 @@ export function ArtifactAnnotationOverlay({
         selectedElements.map((el, index) => (
           <div
             key={el.id}
-            className="pointer-events-none absolute rounded-md border-2 border-orange-500 bg-orange-500/15"
+            className="border-primary bg-primary/15 pointer-events-none absolute rounded-md border-2"
             style={{
               left: el.visibleBounds.x,
               top: el.visibleBounds.y,
@@ -667,7 +658,7 @@ export function ArtifactAnnotationOverlay({
               height: el.visibleBounds.height,
             }}
           >
-            <span className="absolute -top-2.5 -right-2.5 flex h-4.5 w-4.5 items-center justify-center rounded-full border border-white bg-orange-500 font-mono text-[10px] font-semibold text-white shadow-sm">
+            <span className="border-background bg-primary text-primary-foreground absolute -top-2.5 -right-2.5 flex h-4.5 w-4.5 items-center justify-center rounded-full border font-mono text-[10px] font-semibold shadow-sm">
               {index + 1}
             </span>
           </div>
@@ -679,7 +670,7 @@ export function ArtifactAnnotationOverlay({
         phase.draft.targetRects.map((rect, idx) => (
           <div
             key={idx}
-            className="pointer-events-none absolute rounded-md border-2 border-orange-500 bg-orange-500/15"
+            className="border-primary bg-primary/15 pointer-events-none absolute rounded-md border-2"
             style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
           />
         ))}
@@ -688,7 +679,7 @@ export function ArtifactAnnotationOverlay({
       {openCommentRects.map((rect, idx) => (
         <div
           key={`open-${idx}`}
-          className="pointer-events-none absolute rounded-md border-2 border-orange-500/80 bg-orange-500/10"
+          className="border-primary/80 bg-primary/10 pointer-events-none absolute rounded-md border-2"
           style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
         />
       ))}
@@ -702,7 +693,7 @@ export function ArtifactAnnotationOverlay({
                 key={comment.id}
                 d={pointsToSvgPath(comment.mark.pagePoints, scrollOffset.x, scrollOffset.y)}
                 fill="none"
-                stroke="#f97316"
+                stroke="var(--primary)"
                 strokeWidth={3}
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -714,7 +705,7 @@ export function ArtifactAnnotationOverlay({
           <path
             d={pointsToSvgPath(phase.draft.mark.pagePoints, scrollOffset.x, scrollOffset.y)}
             fill="none"
-            stroke="#f97316"
+            stroke="var(--primary)"
             strokeWidth={3.5}
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -724,7 +715,7 @@ export function ArtifactAnnotationOverlay({
           <path
             d={pointsToSvgPath(phase.points, 0, 0)}
             fill="none"
-            stroke="#f97316"
+            stroke="var(--primary)"
             strokeWidth={3.5}
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -741,6 +732,7 @@ export function ArtifactAnnotationOverlay({
           return (
             <AnnotationPinPopover
               key={comment.id}
+              destination={draftTarget.composer ? draftTarget.label : null}
               comment={comment}
               x={pos.x}
               y={pos.y}
@@ -761,6 +753,7 @@ export function ArtifactAnnotationOverlay({
       {/* Floating composer for newly picked/drawn draft */}
       {phase.kind === "composing" && (
         <AnnotationDraftPopover
+          destination={draftTarget.composer ? draftTarget.label : null}
           draft={phase.draft}
           text={phase.text}
           submitting={phase.submitting}
