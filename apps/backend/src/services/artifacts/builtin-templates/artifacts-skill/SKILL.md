@@ -28,13 +28,15 @@ Use an explicitly mentioned template. Otherwise choose the smallest page that an
    - `data.json` (at most 1 MB): the page's data.
    - `theme.css` (at most 256 KB): the page's own styles.
    - `tokens.css` (at most 256 KB): the page's own custom properties. Don't redefine Deus's theme variables there.
-3. **Check the page.** Replace every sample name and number. Verify the initial view at chat width and on a phone. Try the main interaction, keyboard controls and empty results. Keep buttons reachable and text legible in both themes.
+3. **Check the page.** Replace every sample name and number. Check the inline card at a narrow phone width and the full page in both themes. Keep the main result visible, let long labels wrap and put wide tables in their own scrolling region. Test the controls with touch and keyboard, including empty results.
 4. **Call `PublishArtifact`** with `directory: "<name>"`, and `template` and `templateVersion` when you started from a template. Fix every warning it returns and publish again. Publishing unchanged files makes no new version.
 5. **Put the `embed` it returns on its own line** in your reply or in `post_to_board`'s `body`:
    ```html
    <artifact id="01960000-0000-7000-8000-000000000000" version="1"></artifact>
    ```
    Keep the words around it short: the page does the explaining.
+
+For board posts, put the outcome and any question in the post itself. Keep `@you` and the numbered choices together outside the artifact so the person can answer on a phone. Use the artifact for the evidence behind the decision.
 
 For a revision, edit the original files and publish the same directory again. If feedback names a version, check which version the person saw. Use their excerpt, selector or sketch to locate the change. Earlier published versions stay available in the viewer.
 

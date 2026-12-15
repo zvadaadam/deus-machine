@@ -5,7 +5,6 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as api from "@shared/api/repos";
-import type { OutputOf } from "@shared/api/op";
 import { sessionEvents } from "@shared/api/sessions";
 import { SCHEMA_SQL } from "@shared/schema";
 import { CLOUD_PROJECT_REMOVAL_REASON } from "@shared/types/repository";
@@ -15,11 +14,16 @@ import { groupWorkspacesByRepo } from "../../../src/lib/workspace-grouping";
 import { admitTurn, claimTurn, forgetChatTurns } from "../../../src/services/agent/chat-turn";
 import { createAgentEventHandler } from "../../../src/services/agent/event-handler";
 import { _reset, dropConnection, subscribe } from "../../../src/services/streams";
-import { deleteEmptyUnnamedProjects } from "../../../src/services/workspace-lifecycle";
+import {
+  changeWorkspaceState,
+  deleteEmptyUnnamedProjects,
+} from "../../../src/services/workspace-lifecycle";
 import { operations } from "../../helpers";
 
 let db: Database.Database;
 const invalidate = vi.hoisted(() => vi.fn());
+const closeBrowserSession = vi.hoisted(() => vi.fn());
+vi.mock("../../../src/services/agent", () => ({ closeBrowserSession }));
 let events: ReturnType<typeof createAgentEventHandler>;
 const frames: { type: string; id: string; seq: number }[] = [];
 vi.mock("../../../src/lib/database", () => ({
@@ -35,8 +39,15 @@ vi.mock("../../../src/services/ws.service", () => ({
 }));
 
 const call = operations(handlers);
-const preview = (repoId: string) => call(api.repoRemoval, { repoId });
-const remove = (repoId: string, confirmed: OutputOf<typeof api.repoRemoval>) =>
+async function preview(repoId: string) {
+  const result = await call(api.repoRemoval, { repoId });
+  if (result.step !== "remove") throw new Error("Expected a removal confirmation");
+  return result;
+}
+const review = (repoId: string) => call(api.repoRemoval, { repoId, includeOpen: true });
+const archive = (repoId: string, workspaceIds: string[]) =>
+  call(api.archiveRepoWorkspaces, { repoId, workspaceIds });
+const remove = (repoId: string, confirmed: api.RepoRemovalConfirmation) =>
   call(api.removeRepo, { repoId, confirmed });
 
 function finishTurn(sessionId: string) {
@@ -49,6 +60,7 @@ function finishTurn(sessionId: string) {
 
 beforeEach(() => {
   invalidate.mockClear();
+  closeBrowserSession.mockClear();
   frames.length = 0;
   _reset();
   forgetChatTurns();
@@ -91,12 +103,12 @@ it("removes only this project's archived history and local automation links, kee
       ('run-c', 'a', 'platform-c', 'two', NULL), ('run-d', 'a', 'platform-d', NULL, 'second');
   `);
 
-  const counts = { archivedWorkspaces: 2, chats: 3, automations: 1 };
+  const counts = { archivedWorkspaces: 2, chats: 3, automations: 1, artifacts: 0 };
   expect(groupWorkspacesByRepo([], getAllRepositories(db))).toContainEqual(
     expect.objectContaining({ repo_id: "removed", removal: "offered" })
   );
   const confirmed = await preview("removed");
-  expect(confirmed).toEqual({ rootPath: root, folderExists: true, counts });
+  expect(confirmed).toEqual({ step: "remove", rootPath: root, folderExists: true, counts });
   await remove("removed", confirmed);
 
   expect(db.prepare("SELECT id FROM repositories").pluck().all()).toEqual(["kept"]);
@@ -142,12 +154,105 @@ it("removes only this project's archived history and local automation links, kee
 it("removes a project with no workspaces or folder, and reports a missing project", async () => {
   db.exec("INSERT INTO repositories (id, name) VALUES ('r', 'remote')");
   expect(groupWorkspacesByRepo([], getAllRepositories(db))[0].removal).toBe("offered");
-  const counts = { archivedWorkspaces: 0, chats: 0, automations: 0 };
+  const counts = { archivedWorkspaces: 0, chats: 0, automations: 0, artifacts: 0 };
   const confirmed = await preview("r");
-  expect(confirmed).toEqual({ rootPath: null, folderExists: false, counts });
+  expect(confirmed).toEqual({ step: "remove", rootPath: null, folderExists: false, counts });
   await remove("r", confirmed);
   await expect(preview("r")).rejects.toMatchObject({ statusCode: 404 });
   await expect(remove("r", confirmed)).rejects.toMatchObject({ statusCode: 404 });
+});
+
+it("offers only this project's open local workspaces for archive and still requires a new confirmation", async () => {
+  db.exec(`
+    INSERT INTO repositories (id, name) VALUES ('r', 'Project'), ('other', 'Other');
+    INSERT INTO workspaces (id, repository_id, slug, state) VALUES
+      ('a', 'r', 'one', 'error'), ('b', 'r', 'two', 'ready'),
+      ('c', 'r', 'old', 'archived'), ('d', 'other', 'other', 'ready');
+    INSERT INTO sessions (id, workspace_id) VALUES ('chat', 'a');
+  `);
+  expect(await review("r")).toEqual({ step: "archive", workspaceIds: ["a", "b"] });
+  await expect(preview("r")).rejects.toThrow("Archive the remaining 2 workspaces first.");
+  await archive("r", ["a", "b"]);
+  expect(closeBrowserSession).toHaveBeenCalledExactlyOnceWith("chat");
+  expect(invalidate).toHaveBeenCalledExactlyOnceWith(["workspaces"]);
+  expect(
+    db
+      .prepare("SELECT id FROM workspaces WHERE state='archived' AND status='done' ORDER BY id")
+      .pluck()
+      .all()
+  ).toEqual(["a", "b"]);
+  const after = await preview("r");
+  expect(after.counts).toEqual({ archivedWorkspaces: 3, chats: 1, automations: 0, artifacts: 0 });
+  await remove("r", after);
+  expect(db.prepare("SELECT id FROM workspaces").pluck().all()).toEqual(["d"]);
+});
+
+it("rechecks the whole group after earlier workspace operations and rolls back a failed archive", async () => {
+  db.exec(`
+    INSERT INTO repositories (id, name) VALUES ('r', 'Project');
+    INSERT INTO workspaces (id, repository_id, slug, state) VALUES
+      ('a', 'r', 'one', 'ready'), ('b', 'r', 'two', 'ready');
+    INSERT INTO sessions (id, workspace_id) VALUES ('chat', 'b');
+  `);
+  expect(await review("r")).toEqual({ step: "archive", workspaceIds: ["a", "b"] });
+  await expect(archive("r", ["a"])).rejects.toThrow("open workspaces changed");
+  await expect(archive("r", ["a", "other"])).rejects.toThrow("open workspaces changed");
+  const previous = changeWorkspaceState("b", async () => {
+    claimTurn("chat", "turn");
+  });
+  await expect(archive("r", ["a", "b"])).rejects.toThrow("still active");
+  await previous;
+  finishTurn("chat");
+  invalidate.mockClear();
+  db.exec(`CREATE TRIGGER fail_second BEFORE UPDATE OF status ON workspaces
+    WHEN NEW.id = 'b' BEGIN SELECT RAISE(ABORT, 'second archive failed'); END;`);
+  await expect(archive("r", ["a", "b"])).rejects.toThrow("second archive failed");
+  expect(await review("r")).toEqual({ step: "archive", workspaceIds: ["a", "b"] });
+  expect(closeBrowserSession).not.toHaveBeenCalled();
+  expect(invalidate).not.toHaveBeenCalled();
+});
+
+it("reconfirms a newly published artifact and removes its versions and comments", async () => {
+  db.exec(`
+    INSERT INTO repositories (id, name) VALUES ('r', 'Project');
+    INSERT INTO workspaces (id, repository_id, slug, state) VALUES ('w', 'r', 'one', 'archived');
+  `);
+  const original = await preview("r");
+  db.exec(`
+    INSERT INTO artifacts (id, workspace_id, directory, title, created_at_ms, updated_at_ms)
+      VALUES ('a', 'w', 'test', 'Demo', 1, 1);
+    INSERT INTO artifact_versions (artifact_id, version, title, digest, size_bytes, created_at_ms)
+      VALUES ('a', 1, 'Demo', 'abc', 123, 1);
+    INSERT INTO artifact_comments (id, artifact_id, version, number, comment, mark_json, created_at_ms, updated_at_ms)
+      VALUES ('c', 'a', 1, 1, 'Feedback', '{}', 1, 1);
+  `);
+  await expect(remove("r", original)).rejects.toThrow("This project changed");
+  const current = await preview("r");
+  expect(current.counts.artifacts).toBe(1);
+  await remove("r", current);
+  for (const table of ["artifacts", "artifact_versions", "artifact_comments"])
+    expect(db.prepare(`SELECT COUNT(*) FROM ${table}`).pluck().get()).toBe(0);
+  expect(invalidate).toHaveBeenCalledWith(["artifacts", "artifactDetail", "artifactComments"]);
+});
+
+it("does not offer bulk archive with an active chat, unfinished setup, failed start or cloud workspace", async () => {
+  db.exec(`
+    INSERT INTO repositories (id, name) VALUES ('r', 'Project');
+    INSERT INTO workspaces (id, repository_id, slug, state) VALUES
+      ('a', 'r', 'one', 'ready'), ('b', 'r', 'two', 'initializing');
+    INSERT INTO sessions (id, workspace_id, is_hidden) VALUES ('chat', 'a', 1);
+  `);
+  await expect(review("r")).rejects.toThrow("Wait for workspace setup");
+  db.exec("UPDATE workspaces SET state = 'error' WHERE id = 'b'");
+  await expect(review("r")).rejects.toThrow("failed workspace start");
+  db.exec("UPDATE workspaces SET state = 'ready', setup_status = 'running' WHERE id = 'b'");
+  await expect(review("r")).rejects.toThrow("Wait for workspace setup");
+  db.exec("UPDATE workspaces SET setup_status = 'none' WHERE id = 'b'");
+  claimTurn("chat", "turn");
+  await expect(review("r")).rejects.toThrow("A chat in this project is still active");
+  db.exec("UPDATE workspaces SET state = 'archived', kind = 'cloud' WHERE id = 'b'");
+  await expect(review("r")).rejects.toThrow(CLOUD_PROJECT_REMOVAL_REASON);
+  expect(invalidate).not.toHaveBeenCalled();
 });
 
 it("checks a missing local folder when the removal confirmation opens", async ({
@@ -176,7 +281,7 @@ it.each([
     "INSERT INTO workspaces (id, repository_id, slug, state, kind) VALUES ('w', 'r', 'w', ?, ?)"
   ).run(state, kind);
   expect(groupWorkspacesByRepo([], getAllRepositories(db))[0].removal).toBe(
-    state === "archived" ? "cloud" : undefined
+    kind === "cloud" ? "cloud" : "offered"
   );
   await expect(preview("r")).rejects.toThrow(reason);
   await expect(remove("r", confirmed)).rejects.toThrow(reason);

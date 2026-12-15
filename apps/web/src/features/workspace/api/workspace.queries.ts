@@ -17,7 +17,7 @@ import type { InputOf } from "@shared/api/op";
 import { toast } from "sonner";
 import { getErrorMessage } from "@shared/lib/errors";
 import { native } from "@/platform";
-import { call } from "@/platform/ws";
+import { call, getRuntimeClient, runtimeForQueryClient } from "@/platform/ws";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { useQuerySubscription } from "@/shared/hooks/useQuerySubscription";
 import type { RepoGroup, DiffStats, Workspace } from "../types";
@@ -26,6 +26,7 @@ import { mergeWorkspaceDelta } from "../lib/workspace.utils";
 import { diffStatsToAsk, isWorkspaceWorking } from "../lib/diffStats";
 import { track } from "@/platform/analytics";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
+import { useWorkspaceStore } from "../store/workspaceStore";
 
 // Include errors so a failed start stays visible with its reason.
 // Optimistic writes must use this state in their query key to reach the cache the sidebar renders.
@@ -37,8 +38,8 @@ export function useWorkspacesByRepo(state: string = SIDEBAR_WORKSPACE_STATE) {
   const queryKey = queryKeys.workspaces.byRepo(state);
   const pending = useMutationState({
     filters: { mutationKey: removeWorkspaceKey, status: "pending" },
-    select: (mutation) => mutation.state.variables,
-  });
+    select: (mutation) => mutation.state.variables as string | string[],
+  }).flat();
   const pendingProjects = useMutationState({
     filters: { mutationKey: [api.removeRepo.name], status: "pending" },
     select: (mutation) => (mutation.state.variables as InputOf<typeof api.removeRepo>).repoId,
@@ -355,6 +356,27 @@ function useRemoveWorkspace(action: typeof api.archiveWorkspace | typeof api.del
 
 export function useArchiveWorkspace() {
   return useRemoveWorkspace(api.archiveWorkspace);
+}
+
+export function useArchiveRepoWorkspaces(repoId: string) {
+  const cache = useQueryClient();
+  const runtime = runtimeForQueryClient(cache);
+  return useMutation({
+    mutationKey: removeWorkspaceKey,
+    mutationFn: (workspaceIds: string[]) =>
+      (runtime ?? { call }).call(api.archiveRepoWorkspaces, { repoId, workspaceIds }),
+    retry: false,
+    onSuccess: (_, ids) => {
+      if (runtime && runtime !== getRuntimeClient()) return;
+      const { selectedWorkspaceId, selectWorkspace } = useWorkspaceStore.getState();
+      if (selectedWorkspaceId && ids.includes(selectedWorkspaceId)) selectWorkspace(null);
+      for (const id of ids) track("workspace_archived", { workspace_id: id });
+      void cache.invalidateQueries({ queryKey: queryKeys.workspaces.archived.all });
+    },
+    onError: (error) => toast.error(getErrorMessage(error)),
+    // Review fresh totals after success or a concurrent change on another window.
+    onSettled: () => cache.invalidateQueries({ queryKey: [api.repoRemoval.name, repoId] }),
+  });
 }
 
 export function useDeleteFailedWorkspace() {

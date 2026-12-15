@@ -295,12 +295,16 @@ project with no folder never reaches git or the filesystem: its branches come fr
 GitHub (`repoBranches`, through `services/github-remote.ts`, whose API base
 `DEUS_GITHUB_API_URL` overrides), a local workspace on it is refused in words, and in
 the composer its Cloud switch is on and locked ("<name> is not on this Mac").
-Windows follow the live `repos` list. The app can remove an empty project or one with only archived local
-workspaces once their chats settle. When all are archived and one is cloud, hovering over or tapping Remove
-explains why the project must stay.
+Windows follow the live `repos` list. Right-clicking a project header and choosing Remove project
+opens the same dialog as its trash button. For open local workspaces, `archiveRepoWorkspaces`
+rechecks the reviewed list, setup and chats, then archives the group in one transaction. Running
+chats, queued messages and scheduled continuations block the archive. The dialog reads the project
+again before offering Remove. Cancelling leaves the group archived. For a project with any cloud workspaces,
+hovering over or tapping Remove explains why the project must stay.
 The confirmation says when the project's folder is gone.
 After rechecking the recorded path and counts, `workspace-lifecycle.ts` unlinks local automations and deletes
-the project, its workspaces, chats and boards. The folder, checkouts and Git branches stay on disk.
+the project, its archived workspaces, chats, boards and published artifacts (including versions
+and comments). The folder, checkouts and Git branches stay on disk.
 Startup also clears automation links before deleting empty-named projects with no workspaces.
 
 A workspace is created in one place: Home, whose composer sends the first
@@ -460,14 +464,16 @@ Settings → Experimental → Coordinator workspaces (`coordinator_workspaces`, 
 Each chat pins its tools in `sessions.board_tools` before its agent conversation starts.
 A fresh chat in a coordinator workspace gets `create_board`, `read_board`, `post_to_board` and `react_to_board`
 from `services/boards/tools.ts`. The workspace owns its boards across chats.
+Each `read_board` thread listing includes its open questions. An `answer_seq` identifies a saved answer still awaiting delivery.
 
 A person’s post ID is the turn ID that delivers it. `preserveTurnId` keeps it through the queue.
 The receipt is waiting while queued or sending, delivered after the initial user echo, or not delivered with “Send again”.
 The channel and open thread follow the live `boardChannel` and `boardThread` reads.
 The person and the coordinator can react to any message on a writable board. Reactions update these reads without advancing the board sequence or delivering a turn.
-The host counts coordinator posts that mention `@you` in prose until the person replies later in the same thread.
+The host counts coordinator posts that mention `@you` in prose. The board header jumps to the exact post, offering a menu when several are waiting.
+An answer links back to one question (`answer_to`) and closes it when the coordinator receives it. New comments (`0`) leave questions open. Older replies (`NULL`) keep their original thread-wide behavior.
 On a writable board, the last valid consecutive run of single-line numbered options (preferring one after `@you`) on a waiting post lets the person answer in one tap.
-Workspace chips carry the sidebar’s live status marks.
+Workspace chips carry the sidebar’s live status marks. The workspace count stays available beside questions, including in compact threads. Each workspace row counts its own questions by the post's explicit subject.
 Hovering the board’s name shows its coordinator, the chat your messages go to, the questions waiting on you and each workspace with its state; clicking the name or the workspace count keeps that card open.
 A file chip opens the working file in the post’s subject workspace, or in the board’s workspace when the post has no subject.
 A pasted image or a coordinator's `post_to_board.attachments` file gets a snapshot in `<database>.board-media/`.
@@ -714,7 +720,7 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   workspace, each turn there that ends or asks becomes news for it: finished, failed, stopped
   (and by whom), at a usage limit (its reset and whether it continues), or waiting on a
   question. A turn the coordinator stopped is not news. `services/boards/coordinator-wake.ts`
-  holds the news in memory, one entry per workspace, the newest state winning. It goes as one
+  holds the newest state per worker chat. It goes as one
   message in Deus's words when the coordinator is idle, else at a release. That message carries
   each workspace's closing words or error, quoted, and is queued as the first workspace's
   agent message (`enqueueMessage`), with the chat's recorded model, thinking and mode. A held
@@ -722,7 +728,10 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   every question wakes it, even one a wait already showed, and an ended turn always gets a
   line. The agent service reports releases and prompts through the `TurnWatch` registered at
   startup (`chat-turn.ts`); a watcher's failure never stops either.
-  Nothing survives a quit, and a hidden or archived coordinator's news is dropped.
+  Pending outcomes survive a quit in `coordinator_reports` until the coordinator receives its
+  message or the person removes it. At startup Deus checks stored echoes including queue retries
+  and restores the remaining outcomes in one paused message per coordinator for the person to
+  resume or dismiss. Live prompts expire with the engine. Hiding or archiving a coordinator drops its news.
 
 Admission is checked when a socket opens (no leases), and the relay can still read
 `q:` frames: end-to-end encryption is separate work. `DEUS_RELAY_URL` points the
@@ -994,7 +1003,7 @@ The backend adds the loopback names to both `NO_PROXY` and `no_proxy` for itself
 
 ## Database
 
-Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 21 tables in `shared/schema.ts` are `repositories`, `workspaces`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `bot_asks`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards`, `board_messages`, `board_attachments`, `board_message_reactions`, `artifacts`, `artifact_versions` and `artifact_comments`.
+Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 22 tables in `shared/schema.ts` are `repositories`, `workspaces`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `bot_asks`, `coordinator_reports`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards`, `board_messages`, `board_attachments`, `board_message_reactions`, `artifacts`, `artifact_versions` and `artifact_comments`.
 
 - The backend source and a checkout's `deus start` default to `.deus-dev/deus.db`. The dev desktop and `dev:web` pass a nonempty `DATABASE_PATH` through as written. Relative paths start in the backend's working directory. When that path matches the installed default in a legacy `DEUS_PACKAGED=1` shell, the dev launcher or source backend drops the override and logs why. The packaged runtime sets its installed default before loading the backend. The dev desktop keeps its Electron profile in `.deus-dev`, so each new worktree starts signed out.
 - Before it uses the database, each backend takes a SQLite write lock on the `.owner` sidecar. It waits up to twenty seconds so the previous backend can drain a stuck turn and stop its agent processes after a force-quit. The OS releases the lock on exit, including a crash.

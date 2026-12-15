@@ -7,7 +7,7 @@ export const boardPostFields = z.object({
   thread: z.number().int().positive().optional(),
   body: z.string().trim().min(1).max(BOARD_BODY_LIMIT),
 });
-export type BoardPostInput = z.infer<typeof boardPostFields>;
+export type BoardPostInput = z.infer<typeof boardPostFields> & { answerTo?: number };
 
 export const boardReadOnlyReason = { archived: "The coordinator workspace is archived." } as const;
 
@@ -27,6 +27,16 @@ export interface Board {
 
 export interface BoardDetail extends Board {
   workspaces: Record<string, { name: string; archived: boolean }>;
+  questions?: BoardQuestion[];
+}
+
+export interface BoardQuestion {
+  seq: number;
+  thread: number;
+  title: string;
+  about_workspace_id: string | null;
+  created_at: string;
+  answer?: Pick<BoardPost, "seq" | "delivery_refusal"> & { delivery: "waiting" | "not_delivered" };
 }
 
 export interface BoardAttachment {
@@ -170,6 +180,11 @@ export interface BoardPost {
   id: string;
   seq: number;
   thread_seq: number | null;
+  answer_to?: number | null;
+  question_title?: string;
+  /** Ready-to-send labels for native clients on the thread page. */
+  answer_choices?: string[];
+  answer_preview?: string | null;
   author_kind: "person" | "bot";
   about_workspace_id: string | null;
   body: string;

@@ -8,7 +8,7 @@ import {
   WorkspaceGitIcon,
   WorkspaceAttention,
 } from "@/features/sidebar/ui/WorkspaceGitIcon";
-import { GitBranch } from "lucide-react";
+import { GitBranch, MessageCircleQuestion } from "lucide-react";
 import { LabelPill } from "@/components/ui/label-pill";
 import { linkToWorkspace } from "@/features/workspace/lib/workspaceAddress";
 import { showWorkspace } from "@/features/workspace/lib/openWorkspace";
@@ -49,12 +49,14 @@ export function BoardWorkspaceRow({
   workspaceId,
   name,
   archived,
+  questions,
   className,
   ...props
 }: {
   workspaceId: string;
   name: string;
   archived: boolean;
+  questions?: number;
 } & ComponentProps<"button">) {
   const { icon, label } = useWorkspaceMark(archived ? null : workspaceId);
   return (
@@ -70,6 +72,15 @@ export function BoardWorkspaceRow({
     >
       {icon}
       <span className="min-w-0 truncate">{name}</span>
+      {questions && (
+        <span
+          role="img"
+          aria-label={`${questions} ${questions === 1 ? "question" : "questions"} waiting`}
+          className="text-warning inline-flex shrink-0 items-center gap-1 text-xs tabular-nums"
+        >
+          <MessageCircleQuestion aria-hidden size={13} /> {questions}
+        </span>
+      )}
       <span className="text-text-muted ml-auto shrink-0 text-xs">
         {archived ? "Archived" : label}
       </span>

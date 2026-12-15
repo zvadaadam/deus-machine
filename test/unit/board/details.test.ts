@@ -64,6 +64,26 @@ it("counts the questions waiting on you only when there are any", () => {
   expect(details({ waiting: 0, workspaces: {} }).text).not.toMatch(/Waiting on you|Workspaces/);
 });
 
+it("keeps all linked workspaces and marks only those named by open questions", () => {
+  const question = {
+    thread: 1,
+    title: "Which build?",
+    about_workspace_id: "mobile",
+    created_at: "2026-03-01",
+  };
+  const { html, text } = details({
+    waiting: 3,
+    questions: [
+      { ...question, seq: 1 },
+      { ...question, seq: 2 },
+      { ...question, seq: 3, about_workspace_id: null },
+    ],
+  });
+  expect(text).toContain("|Waiting on you|3 questions|");
+  expect(html).toContain('aria-label="2 questions waiting"');
+  expect(text).toContain("|Old branch|Archived|");
+});
+
 it("offers Rename only when a handler is provided and the board is writable", () => {
   expect(details({}, vi.fn()).text).toContain("|Rename|");
   expect(details({ read_only: "archived" }, vi.fn()).text).not.toContain("|Rename|");

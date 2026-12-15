@@ -2,7 +2,7 @@
 // Run: node --import tsx test/e2e/workspace-list.browser.mjs (Node SQLite ABI).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -515,6 +515,88 @@ test("Enter on the sidebar Archive button archives the workspace", async (t) => 
   const project = page.getByLabel("Toggle local workspaces", { exact: true });
   assert.equal(await project.getAttribute("aria-expanded"), "true");
   assert.equal((await backend.read("workspace", { workspaceId: ws.id })).state, "archived");
+});
+
+test("remove a project from its header and review the archived workspaces before deleting", async (t) => {
+  const project = await makeProject("orchard");
+  const first = await start(project, "First draft");
+  const second = await start(project, "Review");
+  const note = path.join(first.workspace_path, "notes.txt");
+  await writeFile(note, "keep me");
+  const page = await tab(t, "desktop");
+  await page.goto(`${baseUrl}/w/${first.id}`);
+  const header = page.getByRole("button", { name: "Toggle orchard workspaces" });
+  const item = page.getByRole("menuitem", { name: "Remove project" });
+  const dialog = page.getByRole("dialog", { name: "Remove orchard from Deus?" });
+  const archive = dialog.getByRole("button", { name: "Archive workspaces" });
+  const remove = dialog.getByRole("button", { name: "Remove", exact: true });
+
+  await header.click({ button: "right" });
+  await item.click();
+  await archive.waitFor();
+  await dialog.getByText(/stay archived if you cancel removal/).waitFor();
+  assert.equal(await remove.count(), 0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await dialog.waitFor({ state: "detached" });
+  assert.equal(await header.getAttribute("aria-expanded"), "true");
+  assert.equal((await backend.read("workspace", { workspaceId: first.id })).state, "ready");
+
+  await header.focus();
+  await page.keyboard.press("Shift+F10");
+  await item.focus();
+  await page.keyboard.press("Enter");
+  await archive.click();
+  await dialog.getByText(/2 archived workspaces and 2 chats/).waitFor();
+  for (const ws of [first, second])
+    assert.equal((await backend.read("workspace", { workspaceId: ws.id })).state, "archived");
+  await remove.click();
+  await header.waitFor({ state: "detached" });
+  await until(async () => !(await backend.read("repos")).some((repo) => repo.id === project.id));
+  assert.equal(await readFile(note, "utf8"), "keep me");
+  await page.reload();
+  await page.getByRole("button", { name: "Toggle local workspaces" }).waitFor();
+  assert.equal(await header.count(), 0);
+});
+
+test("a stale project archive leaves all workspaces open and refreshes the count", async (t) => {
+  const project = await makeProject("citrus");
+  const first = await start(project, "First");
+  const page = await tab(t, "desktop");
+  await page.goto(baseUrl);
+  const header = page.getByRole("button", { name: "Toggle citrus workspaces" });
+  await header.hover();
+  await page.getByRole("button", { name: "Remove citrus from Deus" }).click();
+  const dialog = page.getByRole("dialog", { name: "Remove citrus from Deus?" });
+  const archive = dialog.getByRole("button", { name: "Archive workspace", exact: true });
+  await archive.waitFor();
+  const second = await start(project, "Another window");
+  await archive.click();
+  await dialog.getByText(/Archive the 2 open local workspaces/).waitFor();
+  for (const ws of [first, second])
+    assert.equal((await backend.read("workspace", { workspaceId: ws.id })).state, "ready");
+  await dialog.getByRole("button", { name: "Archive workspaces" }).click();
+  await dialog.getByText(/2 archived workspaces and 2 chats/).waitFor();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await dialog.waitFor({ state: "detached" });
+  await header.waitFor();
+  for (const ws of [first, second])
+    assert.equal((await backend.read("workspace", { workspaceId: ws.id })).state, "archived");
+});
+
+test("a project can be removed by touch from a collapsed header", async (t) => {
+  const project = await makeProject("orchid");
+  const page = await tab(t, "phone");
+  await page.goto(baseUrl);
+  await page.getByRole("button", { name: "Expand sidebar" }).tap();
+  const header = page.getByRole("button", { name: "Toggle orchid workspaces" });
+  await header.tap();
+  assert.equal(await header.getAttribute("aria-expanded"), "false");
+  await page.getByRole("button", { name: "Remove orchid from Deus" }).tap();
+  const dialog = page.getByRole("dialog", { name: "Remove orchid from Deus?" });
+  await dialog.getByText(/no workspaces or chats/).waitFor();
+  await dialog.getByRole("button", { name: "Remove", exact: true }).tap();
+  await header.waitFor({ state: "detached" });
+  await until(async () => !(await backend.read("repos")).some((repo) => repo.id === project.id));
 });
 
 test("a detached HEAD with a remote still offers Create PR", async (t) => {

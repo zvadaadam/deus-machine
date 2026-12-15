@@ -36,7 +36,8 @@ import { githubInstallUrl } from "@shared/lib/github";
 import { readProjectFile, writeProjectFile } from "../services/project-environment.service";
 import { invalidate } from "../services/query-engine";
 import { holdingTurn } from "../services/agent/chat-turn";
-import { removeRepo, repoRemoval } from "../services/workspace-lifecycle";
+import { removeRepo } from "../services/workspace-lifecycle";
+import { archiveRepoWorkspaces, reviewRepoRemoval } from "../services/workspace-archive.service";
 import { listRecentProjects } from "../services/recent-projects.service";
 import { publish } from "../services/streams";
 import { handle } from "./registry";
@@ -558,16 +559,20 @@ export default [
   handle(api.inspectRepo, ({ root_path }) => inspectRepository(root_path)),
 
   handle(api.addRepo, ({ root_path }) => addRepository(root_path)),
-  handle(api.repoRemoval, async ({ repoId }) => {
-    const { confirmation } = repoRemoval(repoId, holdingTurn);
+  handle(api.repoRemoval, async ({ repoId, includeOpen }) => {
+    const { confirmation, open } = reviewRepoRemoval(repoId, includeOpen);
+    if (open.length) return { step: "archive" as const, workspaceIds: open.map(({ id }) => id) };
     const folderExists =
       !!confirmation.rootPath &&
       (await fs.promises.stat(confirmation.rootPath).then(
         (stat) => stat.isDirectory(),
         () => false
       ));
-    return { ...confirmation, folderExists };
+    return { step: "remove" as const, ...confirmation, folderExists };
   }),
+  handle(api.archiveRepoWorkspaces, ({ repoId, workspaceIds }) =>
+    archiveRepoWorkspaces(repoId, workspaceIds)
+  ),
   handle(api.removeRepo, ({ repoId, confirmed }) => {
     removeRepo(repoId, confirmed, holdingTurn);
     pruneBoardAttachments();

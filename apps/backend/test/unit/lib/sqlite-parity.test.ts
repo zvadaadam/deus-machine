@@ -278,6 +278,26 @@ describe(`the backend's database (${engine})`, () => {
     expect(store.sessionExists("deleted-session")).toBe(false);
   });
 
+  it("recognizes a coordinator report delivered by the newest queue retry on startup", async () => {
+    const { getDatabase } = await import("../../../src/lib/database");
+    const { restoreCoordinatorReports } =
+      await import("../../../src/services/boards/coordinator-wake");
+    const database = getDatabase();
+    database.exec(`
+      INSERT INTO coordinator_reports (coordinator_id, worker_id, news, delivery_turn_id)
+        VALUES ('session-1', 'worker', '{"turnId":"done","asked":false}', 'queued');
+      INSERT INTO turns (session_id, turn_id, requested_turn_id, started_at) VALUES
+        ('session-1', 'queued', NULL, 3), ('session-1', 'first', 'queued', 1),
+        ('session-1', 'latest', 'queued', 2);
+      INSERT INTO messages (id, session_id, role, turn_id)
+        VALUES ('echo', 'session-1', 'user', 'latest');
+      INSERT INTO parts (id, message_id, session_id, type, data)
+        VALUES ('text', 'echo', 'session-1', 'text', '{"text":"Worker finished"}');
+    `);
+    restoreCoordinatorReports();
+    expect(database.prepare("SELECT worker_id FROM coordinator_reports").all()).toEqual([]);
+  });
+
   it("reuses its connection and can start after the owner releases the sidecar", async () => {
     const database = await import("../../../src/lib/database");
     expect(database.initDatabase()).toBe(database.getDatabase());

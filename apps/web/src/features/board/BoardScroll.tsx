@@ -8,6 +8,7 @@ export function BoardScroll({
   posts,
   earlier,
   before,
+  jump,
   page,
   children,
 }: {
@@ -15,6 +16,7 @@ export function BoardScroll({
   posts: readonly BoardPost[];
   earlier?: number;
   before?: number;
+  jump?: { seq: number; done: () => void };
   page: (before?: number) => void;
   children: ReactNode;
 }) {
@@ -47,6 +49,23 @@ export function BoardScroll({
       handleScrollToBottomClick();
     }
   }, [before, preserveScrollPosition, handleScrollToBottomClick]);
+  useLayoutEffect(() => {
+    if (!jump) return;
+    const pane = container.current;
+    const row = pane?.querySelector<HTMLElement>(`article[data-seq="${jump.seq}"]`);
+    if (!row && before !== jump.seq + 1) {
+      // The board counts older replies too. Read the page ending at this question directly.
+      page(jump.seq + 1);
+      return;
+    }
+    if (row && pane) {
+      preserveScrollPosition(() => {
+        row.scrollIntoView({ block: row.offsetHeight > pane.clientHeight ? "start" : "center" });
+        row.focus({ preventScroll: true });
+      });
+    }
+    jump.done();
+  }, [jump, before, page, preserveScrollPosition]);
   return (
     // Its own layer: the jump button stays under the composer's @ list, which overlaps the feed.
     <div className="relative isolate min-h-0 flex-1">

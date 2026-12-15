@@ -1,14 +1,15 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, CornerUpLeft } from "lucide-react";
 import {
   postFileWorkspace,
   type BoardDetail,
   type BoardRow,
   type BoardThread,
 } from "@shared/boards";
-import { boardOptions } from "./options";
+import { boardOptions } from "@shared/board-options";
 import { BoardReactions } from "./BoardReactions";
 import { BoardOptions } from "./BoardOptions";
+import { AnswerReceipt, WriteAnswer } from "./BoardQuestions";
 import { usePostFiles, type BoardArtifact } from "./postFiles";
 import { BoardArtifacts } from "./BoardArtifacts";
 import { BoardMedia } from "./BoardMedia";
@@ -33,7 +34,12 @@ const emptySeen: Record<string, number> = {};
 export const replyCount = (count: number) => count + (count === 1 ? " reply" : " replies");
 
 type BoardMessageRow = BoardRow | BoardRow<BoardThread>;
-type MessageProps = { board: BoardDetail; profile: SidebarProfile; post: BoardMessageRow };
+type MessageProps = {
+  board: BoardDetail;
+  profile: SidebarProfile;
+  post: BoardMessageRow;
+  onQuestion?: (seq: number) => void;
+};
 
 export function BoardRows({
   board,
@@ -41,6 +47,7 @@ export function BoardRows({
   posts,
   channel,
   selected,
+  onQuestion,
   seenScope = "",
   previousDate,
 }: Omit<MessageProps, "post"> & {
@@ -92,6 +99,12 @@ export function BoardRows({
           post={post}
           channel={channel}
           selected={isSelected}
+          onQuestion={onQuestion}
+          questionInView={
+            !board.read_only &&
+            !!post.answer_to &&
+            (post.thread_seq === post.answer_to || posts.some((p) => p.seq === post.answer_to))
+          }
           seenScope={seenScope}
           entering={post.seq > initialSeq}
         >
@@ -148,6 +161,8 @@ function BoardMessage({
   post,
   channel,
   selected,
+  onQuestion,
+  questionInView,
   seenScope,
   entering,
   children,
@@ -155,6 +170,7 @@ function BoardMessage({
   channel?: boolean;
   entering: boolean;
   selected?: boolean;
+  questionInView: boolean;
   seenScope?: string;
   children?: ReactNode;
 }) {
@@ -170,9 +186,25 @@ function BoardMessage({
     [coordinator, person, board.workspaces]
   );
   const subject = post.about_workspace_id && board.workspaces[post.about_workspace_id];
+  const answerTo = post.answer_to;
+  const question =
+    post.awaiting && !board.read_only
+      ? board.questions?.find((q) => q.seq === post.seq)
+      : undefined;
+  // Either live read can arrive first. Never offer a second answer while they catch up.
+  // Older hosts have only the post's awaiting flag.
+  const canAnswer =
+    post.awaiting &&
+    !board.read_only &&
+    post.answer_preview == null &&
+    (board.questions === undefined || (question && !question.answer));
+  const isQuestion = !!question || post.answer_preview != null;
+  // The selected thread already shows this receipt. Wait for both live reads before
+  // treating a preview with no delivery status as a confirmed answer.
+  const showReceipt = !selected && (!post.awaiting || question?.answer);
   const choices = useMemo(
-    () => (post.awaiting && !board.read_only ? boardOptions(post.body) : null),
-    [post.awaiting, post.body, board.read_only]
+    () => (canAnswer ? boardOptions(post.body) : null),
+    [canAnswer, post.body]
   );
   const workspaceId = postFileWorkspace(post, board);
   const files = usePostFiles(post, workspaceId);
@@ -204,6 +236,7 @@ function BoardMessage({
     <article
       data-message={post.id}
       data-seq={post.seq}
+      tabIndex={isQuestion ? -1 : undefined}
       onClick={
         channel
           ? (event) => {
@@ -215,7 +248,9 @@ function BoardMessage({
         "group relative grid grid-cols-[32px_minmax(0,1fr)] items-start gap-x-3 px-3 py-3 transition-colors md:px-4",
         channel && !selected && "cursor-pointer",
         entering && "chat-item-enter",
-        selected ? "bg-bg-raised" : "hover:bg-bg-raised/50"
+        selected ? "bg-bg-raised" : "hover:bg-bg-raised/50",
+        isQuestion &&
+          "focus:bg-warning/5 focus-visible:ring-warning/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset"
       )}
     >
       <BoardAvatar kind={post.author_kind} board={board} profile={profile} />
@@ -244,6 +279,17 @@ function BoardMessage({
             {!coordinator && <BoardReceipt board={board} post={post} placement="header" />}
           </span>
         </div>
+        {answerTo && post.question_title && onQuestion && (
+          <button
+            type="button"
+            aria-label={`Go to question, ${post.question_title}`}
+            onClick={() => onQuestion(answerTo)}
+            className="text-text-secondary hover:text-foreground mb-1 flex max-w-full items-center gap-1.5 rounded-sm text-left text-xs hover:underline pointer-coarse:min-h-11"
+          >
+            <CornerUpLeft aria-hidden size={12} className="shrink-0" />
+            <span className="truncate">{post.question_title}</span>
+          </button>
+        )}
         {choices ? (
           <>
             {markdown(choices.before)}
@@ -261,7 +307,15 @@ function BoardMessage({
           active={activeArtifact}
           select={setActiveArtifact}
         />
-        {!coordinator && <BoardReceipt board={board} post={post} placement="body" />}
+        {canAnswer && question && (
+          <WriteAnswer board={board} question={question} hasOptions={!!choices} />
+        )}
+        {showReceipt && post.answer_preview != null && (
+          <AnswerReceipt board={board} answer={question?.answer} preview={post.answer_preview} />
+        )}
+        {!coordinator && !questionInView && (
+          <BoardReceipt board={board} post={post} placement="body" />
+        )}
         <BoardReactions
           board={board}
           post={post}

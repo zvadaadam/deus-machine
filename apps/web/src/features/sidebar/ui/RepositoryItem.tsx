@@ -1,10 +1,12 @@
 import { Collapse } from "@/components/ui/collapse";
-import type { ComponentPropsWithRef } from "react";
+import { useState, type ComponentPropsWithRef } from "react";
 import { offersNewFromBranch } from "../lib/location";
-import { Plus, ChevronRight, ChevronDown, GitPullRequest } from "lucide-react";
+import { Plus, ChevronRight, ChevronDown, GitPullRequest, Trash2 } from "lucide-react";
 import { AnimatePresence } from "framer-motion";
 import { SidebarMenuItem } from "@/components/ui/sidebar";
 import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { ContextMenu, ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
+import { Dialog } from "@/components/ui/dialog";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { cn } from "@/shared/lib/utils";
 import { CLOUD_PROJECT_REMOVAL_REASON } from "@shared/types/repository";
@@ -18,7 +20,7 @@ import type { Workspace, DiffStats, RepoGroup } from "@/shared/types";
 import type { WorkspaceStatus } from "@shared/enums";
 import { WorkspaceItem } from "./WorkspaceItem";
 import { ArchivedWorkspaces } from "./ArchivedWorkspaces";
-import { RemoveProjectDialog } from "./RemoveProjectDialog";
+import { RemoveProjectButton, RemoveProjectDialog } from "./RemoveProjectDialog";
 
 import { SidebarRow, SidebarRowMain, SidebarRowIconSlot, SidebarRowRight } from "./SidebarRow";
 import { DeusRepositoryBanner } from "./DeusRepositoryBanner";
@@ -53,106 +55,142 @@ export function RepositoryItem({
     ? getCleanRepoName(repository.repo_name, { preserveOwner: true })
     : cleanRepoName;
   const repoTitle = getRepoDisplayTitle(repository, repoName);
-  // Web-direct can't create workspaces (no Mac backend) — the hover actions
-  // would only open a picker with nothing in it.
-  const canCreate = !isCloudDirectWebMode();
+  const canManageProject = !isCloudDirectWebMode();
+  const [removalOpen, setRemovalOpen] = useState(false);
+  const createFromBranch = offersNewFromBranch(place.location, repository)
+    ? onNewWorkspaceFromGitHub
+    : undefined;
+  const projectName = repoName || "this project";
+  const removalReason = repository.removal === "cloud" ? CLOUD_PROJECT_REMOVAL_REASON : undefined;
 
   // Detect the deus repo by clean name
   const isDeus = cleanRepoName === "deus";
   const workspaceCount = repository.workspaces.filter((w) => w.state !== "archived").length;
 
-  return (
-    <Collapsible open={!isCollapsed} onOpenChange={() => onToggleCollapse()}>
-      <SidebarMenuItem
-        data-state={isCollapsed ? "closed" : "open"}
-        className="group/repository-item relative"
+  const header = (
+    <SidebarMenuItem
+      data-state={isCollapsed ? "closed" : "open"}
+      className="group/repository-item relative"
+    >
+      <CollapsibleTrigger
+        asChild
+        onKeyDown={({ key, target, currentTarget, repeat }) => {
+          if (key !== "Enter" || target !== currentTarget || repeat) return;
+          if (!dragHandle["aria-pressed"]) currentTarget.click();
+        }}
       >
-        <CollapsibleTrigger
-          asChild
-          onKeyDown={({ key, target, currentTarget, repeat }) => {
-            if (key !== "Enter" || target !== currentTarget || repeat) return;
-            if (!dragHandle["aria-pressed"]) currentTarget.click();
-          }}
+        <SidebarRow
+          {...dragHandle}
+          variant="repo"
+          aria-label={`Toggle ${repoName} workspaces`}
+          className="cursor-grab"
         >
-          <SidebarRow
-            {...dragHandle}
-            variant="repo"
-            aria-label={`Toggle ${repoName} workspaces`}
-            className="cursor-grab"
-          >
-            <SidebarRowMain className="gap-1.5">
-              <span
-                title={repoTitle}
-                className="text-text-muted truncate text-xs font-medium tracking-tighter uppercase"
-              >
-                {repoName}
-              </span>
-              <div className="relative flex h-4 w-4 shrink-0 items-center justify-center">
-                {workspaceCount > 0 && (
-                  <span className="text-text-disabled text-xs tabular-nums transition-opacity group-focus-within/repository-item:opacity-0 group-hover/repository-item:opacity-0">
-                    {workspaceCount}
-                  </span>
+          <SidebarRowMain className="gap-1.5">
+            <span
+              title={repoTitle}
+              className="text-text-muted truncate text-xs font-medium tracking-tighter uppercase"
+            >
+              {repoName}
+            </span>
+            <div className="relative flex h-4 w-4 shrink-0 items-center justify-center">
+              {workspaceCount > 0 && (
+                <span className="text-text-disabled text-xs tabular-nums transition-opacity group-focus-within/repository-item:opacity-0 group-hover/repository-item:opacity-0">
+                  {workspaceCount}
+                </span>
+              )}
+              <ChevronRight
+                className={cn(
+                  "absolute inset-0 m-auto h-3.5 w-3.5",
+                  "text-text-muted opacity-0 transition-[transform,opacity] group-focus-within/repository-item:opacity-100 group-hover/repository-item:opacity-100",
+                  !isCollapsed && "rotate-90"
                 )}
-                <ChevronRight
-                  className={cn(
-                    "absolute inset-0 m-auto h-3.5 w-3.5",
-                    "text-text-muted opacity-0 transition-[transform,opacity] group-focus-within/repository-item:opacity-100 group-hover/repository-item:opacity-100",
-                    !isCollapsed && "rotate-90"
-                  )}
-                />
-              </div>
-            </SidebarRowMain>
-            {sidebarExpanded && canCreate && (
-              <SidebarRowRight className="gap-2 opacity-0 transition-opacity group-focus-within/repository-item:opacity-100 group-hover/repository-item:opacity-100">
-                {repository.removal && (
-                  <RemoveProjectDialog
-                    repoId={repository.repo_id}
-                    name={repoName || "this project"}
-                    disabledReason={
-                      repository.removal === "cloud" ? CLOUD_PROJECT_REMOVAL_REASON : undefined
-                    }
-                  />
-                )}
-                {/* A workspace on a pull request or branch is a local one. */}
-                {offersNewFromBranch(place.location, repository) && onNewWorkspaceFromGitHub && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        aria-label={`New workspace from PR or branch in ${repoName}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onNewWorkspaceFromGitHub(repository.repo_id);
-                        }}
-                        className="text-text-muted hover:text-text-tertiary cursor-pointer [&_*]:cursor-pointer"
-                      >
-                        <GitPullRequest className="h-4 w-4" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom">New from PR or branch</TooltipContent>
-                  </Tooltip>
-                )}
+              />
+            </div>
+          </SidebarRowMain>
+          {sidebarExpanded && canManageProject && (
+            <SidebarRowRight className="gap-2 opacity-0 transition-opacity group-focus-within/repository-item:opacity-100 group-hover/repository-item:opacity-100 pointer-coarse:opacity-100">
+              {repository.removal && (
+                <RemoveProjectButton name={projectName} disabledReason={removalReason} />
+              )}
+              {createFromBranch && (
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
                       type="button"
-                      aria-label={`New workspace in ${repoName}`}
+                      aria-label={`New workspace from PR or branch in ${repoName}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onNewWorkspace(repository.repo_id);
+                        createFromBranch(repository.repo_id);
                       }}
                       className="text-text-muted hover:text-text-tertiary cursor-pointer [&_*]:cursor-pointer"
                     >
-                      <Plus className="h-4 w-4" />
+                      <GitPullRequest className="h-4 w-4" />
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent side="bottom">New workspace</TooltipContent>
+                  <TooltipContent side="bottom">New from PR or branch</TooltipContent>
                 </Tooltip>
-              </SidebarRowRight>
+              )}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={`New workspace in ${repoName}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onNewWorkspace(repository.repo_id);
+                    }}
+                    className="text-text-muted hover:text-text-tertiary cursor-pointer [&_*]:cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">New workspace</TooltipContent>
+              </Tooltip>
+            </SidebarRowRight>
+          )}
+        </SidebarRow>
+      </CollapsibleTrigger>
+    </SidebarMenuItem>
+  );
+  return (
+    <Collapsible open={!isCollapsed} onOpenChange={() => onToggleCollapse()}>
+      {canManageProject && repository.removal ? (
+        <Dialog open={removalOpen} onOpenChange={setRemovalOpen}>
+          <ContextMenu
+            trigger={header}
+            touchDrag
+            onCloseAutoFocus={(event) => {
+              if (removalOpen) event.preventDefault();
+            }}
+          >
+            <ContextMenuItem onSelect={() => onNewWorkspace(repository.repo_id)}>
+              <Plus />
+              New workspace
+            </ContextMenuItem>
+            {createFromBranch && (
+              <ContextMenuItem onSelect={() => createFromBranch(repository.repo_id)}>
+                <GitPullRequest />
+                New from PR or branch
+              </ContextMenuItem>
             )}
-          </SidebarRow>
-        </CollapsibleTrigger>
-      </SidebarMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              variant={removalReason ? "default" : "destructive"}
+              className={removalReason ? "text-text-disabled" : undefined}
+              aria-disabled={removalReason ? true : undefined}
+              aria-description={removalReason}
+              title={removalReason}
+              onSelect={() => setRemovalOpen(true)}
+            >
+              <Trash2 />
+              Remove project
+            </ContextMenuItem>
+          </ContextMenu>
+          <RemoveProjectDialog name={projectName} repoId={repository.repo_id} />
+        </Dialog>
+      ) : (
+        header
+      )}
       <AnimatePresence initial={false}>
         {!isCollapsed && (
           <Collapse key="workspace-list" className="min-w-0 pt-1 pb-2">

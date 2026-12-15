@@ -54,7 +54,15 @@ type LocalChat = Pick<
 >;
 type SteerReceipt = "acknowledged" | "read" | "queued" | "refused" | "unconfirmed";
 type Placement = "front" | "in_place";
+interface QueueOptions {
+  /** Restore an interrupted send under the person's Resume control. */
+  restored?: boolean;
+  /** Record the actual row id, including a duplicate's. Clear the record on echo or dismissal. */
+  track?: (id: string) => () => void;
+}
+
 type Row = {
+  consumed?: () => void;
   message: Message;
   origin?: Origin;
   text: string;
@@ -203,10 +211,16 @@ function queueFor(sessionId: string): Queue {
       )
       .all(JSON.stringify([...queues.keys()]));
     if (!gone.length) return;
-    for (const { id } of gone) queues.delete(id);
+    for (const { id } of gone) discardQueue(id);
     notify(gone.map(({ id }) => id));
   });
   return q;
+}
+
+function discardQueue(id: string) {
+  const queue = queues.get(id);
+  queues.delete(id);
+  for (const row of queue?.items ?? []) row.consumed?.();
 }
 
 function checkQueueRoute(chat: LocalChat, input: Input) {
@@ -282,7 +296,7 @@ async function drain(q: Queue | undefined, retryBusy = false) {
   if (head?.state !== "waiting") return;
   if (q.busyOn && (!q.hold || head.sentAs)) return;
   if (!localChat(q.sessionId)) {
-    queues.delete(q.sessionId);
+    discardQueue(q.sessionId);
     notify([q.sessionId]);
     return;
   }
@@ -338,7 +352,13 @@ function appendRow(q: Queue, item: Row) {
   return at + 1;
 }
 
-function append(message: Message, origin: Origin | undefined, chat: LocalChat, start = true) {
+function append(
+  message: Message,
+  origin: Origin | undefined,
+  chat: LocalChat,
+  start = true,
+  options?: QueueOptions
+) {
   checkQueueRoute(chat, message);
   const q = queueFor(message.sessionId);
   const sender = agentOrigin(origin);
@@ -351,18 +371,23 @@ function append(message: Message, origin: Origin | undefined, chat: LocalChat, s
         sameOrigin(item.origin, sender) &&
         item.message.content === message.content
     );
+  const row =
+    duplicate || newRow(q, message, origin, !!(message.preserveTurnId || message.ownTurn));
+  if (options?.track) row.consumed = options.track(row.message.turnId);
   if (duplicate) return q.items.indexOf(duplicate) + 1;
-  const position = appendRow(
-    q,
-    newRow(q, message, origin, !!(message.preserveTurnId || message.ownTurn))
-  );
+  if (options?.restored) {
+    recordStop(q);
+    row.held = true;
+    row.reason = "Deus restarted before this update was delivered.";
+  }
+  const position = appendRow(q, row);
   changed(q);
   if (start) void drain(q);
   return position;
 }
 
 /** The operator commits a row at its access check. Only the drain starts it. */
-export async function enqueueMessage(message: Message, origin: Origin) {
+export async function enqueueMessage(message: Message, origin: Origin, options?: QueueOptions) {
   const { sessionId, turnId } = message;
   const queued = alreadyQueued(message, origin);
   if (queued) return { position: queued.position };
@@ -370,7 +395,7 @@ export async function enqueueMessage(message: Message, origin: Origin) {
   if (previous) return previous.then(() => ({}));
   const chat = localChat(sessionId);
   if (!chat) throw new NotFoundError("That chat is gone.");
-  return { position: append(message, origin, chat) };
+  return { position: append(message, origin, chat, true, options) };
 }
 
 export function isSendPending(sessionId: string, turnId: string) {
@@ -601,6 +626,7 @@ export function removeQueuedMessage(sessionId: string, id: string) {
   const item = waitingRow(q, id);
   if (!q || !item) return { removed: false };
   q.items.splice(q.items.indexOf(item), 1);
+  item.consumed?.();
   changed(q);
   return { removed: true };
 }
@@ -735,6 +761,7 @@ export function userEcho(sessionId: string, turnId: string, steerId?: string) {
   );
   if (index < 0) return;
   const item = q.items.splice(index, 1)[0]!;
+  item.consumed?.();
   if (steerId !== undefined) {
     item.steer?.live?.answer.resolve("read");
     delete item.steer;

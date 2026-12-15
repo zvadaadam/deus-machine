@@ -632,7 +632,7 @@ async function run() {
           crypto.randomUUID(),
           boardId,
           workspaceId,
-          `Review this chart.\n\n<artifact id="${metrics.id}" version="2"></artifact>\n\n<artifact id="${broken.id}" version="1"></artifact>`
+          `@you Which metric should we show?\n\n<artifact id="${metrics.id}" version="2"></artifact>\n\n<artifact id="${broken.id}" version="1"></artifact>`
         );
     } finally {
       seed.close();
@@ -646,6 +646,13 @@ async function run() {
       const channel = target.getByRole("textbox", { name: "Message #release-desk" });
       await channel.fill("Channel draft");
       await reply.fill("Thread draft");
+      // Answering a question has its own draft even when the question started the thread.
+      const writeAnswer = thread.getByRole("button", { name: "Write an answer" });
+      const answer = target.getByRole("textbox", { name: "Your answer…" });
+      await writeAnswer.click();
+      await answer.fill("Answer draft");
+      await target.keyboard.press("Escape");
+      await answer.waitFor({ state: "detached" });
       await thread.getByRole("button", { name: "Broken Chart", exact: true }).click();
       const viewer = target.getByRole("dialog");
       await viewer.getByRole("button", { name: "Fix 1 error" }).click();
@@ -670,6 +677,8 @@ async function run() {
         .click();
       assert.match(await channel.inputValue(), /^Channel draft\n\nThe artifact "Broken Chart"/);
       assert.equal(await reply.inputValue(), replyAfterFix);
+      await writeAnswer.click();
+      assert.equal(await answer.inputValue(), "Answer draft");
     };
     await checkThread(page);
     const fresh = await browser.newPage({ viewport: { width: 1440, height: 900 } });

@@ -21,6 +21,10 @@ function Fact({ term, children }: { term: string; children: ReactNode }) {
 /** The board's details: one content for hovering its name and for opening it. */
 export function BoardDetails({ board, onRename }: { board: BoardDetail; onRename?: () => void }) {
   const workspaces = Object.entries(board.workspaces);
+  const waiting = new Map<string, number>();
+  for (const { about_workspace_id: id } of board.questions ?? []) {
+    if (id) waiting.set(id, (waiting.get(id) ?? 0) + 1);
+  }
   return (
     <>
       <div className="mb-2 flex items-center gap-2">
@@ -73,7 +77,12 @@ export function BoardDetails({ board, onRename }: { board: BoardDetail; onRename
           <div className="relative isolate -mx-2">
             <Glide rows="button:enabled" className="bg-control-hover rounded-lg" />
             {workspaces.map(([id, workspace]) => (
-              <BoardWorkspaceRow key={id} workspaceId={id} {...workspace} />
+              <BoardWorkspaceRow
+                key={id}
+                workspaceId={id}
+                {...workspace}
+                questions={waiting.get(id)}
+              />
             ))}
           </div>
         </div>
