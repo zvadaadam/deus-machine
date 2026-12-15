@@ -41,14 +41,14 @@ export function getTurn(
 
 /**
  * SQL, after a `SELECT`, for the stored turn a queued id ran as: its newest retry under the id it
- * stood in for, else the turn with that id. `session` and `id` are SQL expressions (`?` reads `id`
- * three times).
+ * stood in for, else the turn with that id. Keep outer columns in WHERE. The SQLite shipped
+ * with older Macs cannot resolve them in a subquery's ORDER BY.
  */
 export const turnRanAs = (session: string, id: string) =>
-  `FROM turns WHERE session_id = ${session} AND (turn_id = ${id} OR requested_turn_id = ${id})
-   ORDER BY CASE WHEN requested_turn_id = ${id} THEN 0 ELSE 1 END,
-            COALESCE(started_at, ended_at, 0) DESC, turn_id DESC
-   LIMIT 1`;
+  `FROM turns WHERE session_id = ${session} AND turn_id = COALESCE((
+     SELECT turn_id FROM turns WHERE session_id = ${session} AND requested_turn_id = ${id}
+     ORDER BY COALESCE(started_at, ended_at, 0) DESC, turn_id DESC LIMIT 1
+   ), ${id})`;
 
 /** Resolve a stored turn id by its engine id or the original id a queued retry stood in for. */
 export function findTurnId(
@@ -61,7 +61,7 @@ export function findTurnId(
       [string, string, string, string],
       { turn_id: string }
     >(`SELECT turn_id ${turnRanAs("?", "?")}`)
-    .get(sessionId, turnId, turnId, turnId);
+    .get(sessionId, sessionId, turnId, turnId);
   return row?.turn_id;
 }
 
