@@ -1,8 +1,8 @@
 // Node 22: node --import tsx test/e2e/artifact-protocol.desktop.mjs
 // Real Electron regression test for the process-isolated `deus-artifact://` protocol:
 //   1. Packaged `app://deus` origin — single inline artifact (chat/board) with `import { artifact } from "deus"`
-//   2. Packaged `app://deus` origin — 8 simultaneous built-in templates (Settings -> Artifacts)
-//   3. Dev `http://127.0.0.1:<port>` origin — 8 simultaneous artifacts
+//   2. Packaged `app://deus` origin — all built-in templates simultaneously (Settings -> Artifacts)
+//   3. Dev `http://127.0.0.1:<port>` origin — all built-in templates simultaneously
 //   4. Security boundaries: separate OS renderer processes, opaque origin ("null"),
 //      preload isolation (host sees `electronAPI`, artifact does not), blocked direct `/page` skip,
 //      blocked external & cross-artifact navigations, and blocked parent DOM / localStorage / fetch access.
@@ -455,7 +455,7 @@ async function run() {
       `Expected cross-artifact navigation to be blocked, got ${JSON.stringify(single.blockedNavs)}`
     );
 
-    // 2. Packaged app://deus + dev http://127.0.0.1 origins — 8 simultaneous built-in templates (Settings -> Artifacts)
+    // 2. Packaged app://deus + dev http://127.0.0.1 origins — all built-in templates simultaneously (Settings -> Artifacts)
     const templateEntries = BUILTIN_ARTIFACT_TEMPLATES.map((tpl) => ({
       pageId: `tpl-${tpl.id}`,
       version: tpl.builtinVersion,
@@ -469,7 +469,8 @@ async function run() {
         forSrcDoc: false,
       }),
     }));
-    assert.equal(templateEntries.length, 8, "Expected 8 built-in artifact templates");
+    const count = templateEntries.length;
+    assert.ok(count > 0, "Expected built-in artifact templates");
     const expectedTemplateKeys = templateEntries.map((entry) => entry.pageId).sort();
 
     for (const hostMode of ["app", "http"]) {
@@ -510,14 +511,14 @@ async function run() {
       const readyCount = multi.messages.filter((m) => m.type === "deus:artifact-ready").length;
       assert.equal(
         readyCount,
-        8,
-        `Expected 8 deus:artifact-ready events in ${hostMode}, got ${readyCount}`
+        count,
+        `Expected ${count} deus:artifact-ready events in ${hostMode}, got ${readyCount}`
       );
       const loadedPages = multi.childFrames.filter((f) => f.url.endsWith("/page"));
       assert.equal(
         loadedPages.length,
-        8,
-        `Expected all 8 template /page frames in ${hostMode}, got ${loadedPages.length}`
+        count,
+        `Expected all ${count} template /page frames in ${hostMode}, got ${loadedPages.length}`
       );
       for (const frame of loadedPages) {
         assert.notEqual(
@@ -528,8 +529,8 @@ async function run() {
       }
       assert.equal(
         new Set(loadedPages.map((f) => f.processId)).size,
-        8,
-        `Expected 8 distinct isolated processes in ${hostMode}`
+        count,
+        `Expected ${count} distinct isolated processes in ${hostMode}`
       );
     }
 
@@ -622,7 +623,7 @@ setInterval(() => {
     );
 
     console.log(
-      "Electron artifact-protocol regression test passed (app://deus + http dev, 1 + 8 templates, security checks, srcDoc fallback)"
+      `Electron artifact-protocol regression test passed (app://deus + http dev, 1 + ${count} templates, security checks, srcDoc fallback)`
     );
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => {});

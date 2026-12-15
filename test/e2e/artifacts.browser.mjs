@@ -8,7 +8,7 @@
 //   5. Comment Mode Shift+click multi-select -> Comment (2) -> composer chip -> sent pill
 //   6. A page that throws: its card counts the error, and Fix puts it in the chat's draft
 //   7. The mobile gallery returns to the active chat with its draft intact
-//   8. Settings -> Artifacts lists all 8 built-ins, creates custom template, & @-mentions it
+//   8. Settings -> Artifacts lists all built-ins, creates custom template, & @-mentions it
 //   9. Board fixes and comments stay in the originating channel or thread
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
@@ -19,6 +19,9 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { chromium } from "playwright";
 import { createServer } from "vite";
+import { BUILTIN_ARTIFACT_TEMPLATES } from "../../apps/backend/src/services/artifacts/builtin-templates/manifest.generated.ts";
+import { buildPreparedArtifactHtml } from "../../shared/artifacts/srcdoc.ts";
+import { fallbackArtifactTheme } from "../../shared/artifacts/theme.ts";
 import { DEUS_TOOLS_SERVER } from "../../shared/mcp-servers.ts";
 import { SCHEMA_SQL } from "../../shared/schema.ts";
 import { LOOPBACK_WEB_ORIGINS } from "../../shared/web-origins.ts";
@@ -151,6 +154,75 @@ async function backendFixture() {
   process.send(getServerPort());
 }
 
+// Exercise the examples in the same nested sandbox as the web viewer.
+async function checkTemplateInteractions(browser) {
+  const page = await browser.newPage({ viewport: { width: 360, height: 740 }, hasTouch: true });
+  page.setDefaultTimeout(5000);
+  const example = async (id) => {
+    const { html } = BUILTIN_ARTIFACT_TEMPLATES.find((t) => t.id === id);
+    const srcdoc = buildPreparedArtifactHtml({
+      html,
+      title: id,
+      theme: fallbackArtifactTheme("light"),
+      interactive: true,
+      forSrcDoc: true,
+      thumbnail: false,
+      disableScripts: false,
+    });
+    await page.setContent(
+      '<body style="margin:0"><iframe sandbox="allow-scripts" style="border:0;width:100vw;height:100dvh"></iframe></body>'
+    );
+    await page.locator("iframe").evaluate((frame, source) => {
+      frame.srcdoc = source;
+    }, srcdoc);
+    const inner = page.frameLocator("iframe").frameLocator("#deus-artifact");
+    const title = inner.getByRole("heading", { level: 1 });
+    await title.waitFor();
+    assert.ok(
+      await title.evaluate(
+        () => document.documentElement.scrollWidth <= document.documentElement.clientWidth
+      ),
+      id + " overflows on mobile"
+    );
+    return inner;
+  };
+  const split = await example("before-after");
+  await split.getByRole("button", { name: "After", exact: true }).tap();
+  const slider = split.getByRole("slider");
+  assert.equal(await slider.inputValue(), "0");
+  await slider.press("ArrowRight");
+  assert.equal(await slider.getAttribute("aria-valuetext"), "1% before, 99% after");
+  await page.setViewportSize({ width: 360, height: 202 });
+  assert.ok(
+    await split.locator("p").evaluate((caption) => {
+      return caption.getBoundingClientRect().bottom <= document.documentElement.clientHeight;
+    }),
+    "The 16:9 chat preview should show the caption without scrolling"
+  );
+  await page.setViewportSize({ width: 360, height: 740 });
+
+  const tour = await example("walkthrough");
+  await tour.getByRole("button", { name: "Next step" }).tap();
+  await tour.getByText("Describe the change").waitFor();
+  await tour.getByRole("button", { name: "Next step" }).press("ArrowRight");
+  await tour.getByText("Review the draft").waitFor();
+
+  const catalog = await example("catalog");
+  await catalog.getByRole("combobox").selectOption("Type");
+  await catalog.getByRole("searchbox").fill("path");
+  assert.equal(await catalog.locator("details:visible").count(), 1);
+  await catalog.getByText("Monospace", { exact: true }).tap();
+  await catalog.getByText("var(--font-mono)", { exact: true }).waitFor();
+  await catalog.getByRole("searchbox").fill("nothing matches");
+  await catalog.getByRole("button", { name: "Clear filters" }).tap();
+  assert.equal(await catalog.locator("details:visible").count(), 6);
+
+  const timeline = await example("timeline");
+  await timeline.getByRole("button", { name: /^Web,/ }).tap();
+  await timeline.getByText("4–12 min · 8 min total").waitFor();
+  await page.close();
+}
+
 async function run() {
   const dir = await mkdtemp(path.join(tmpdir(), "deus-artifacts-e2e-"));
   const repo = path.join(dir, "project");
@@ -246,6 +318,7 @@ async function run() {
     const base = vite.resolvedUrls.local[0];
 
     browser = await chromium.launch({ headless: true });
+    await checkTemplateInteractions(browser);
     const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },
       colorScheme: "dark",
@@ -445,7 +518,7 @@ async function run() {
     await page.setViewportSize({ width: 1440, height: 900 });
     await brokenGridCard.waitFor();
 
-    // 8. Settings -> Artifacts: verify all 8 built-ins + custom template CRUD + editor fixes + @-mention
+    // 8. Settings -> Artifacts: verify all built-ins + custom template CRUD + editor fixes + @-mention
     await page
       .getByRole("tabpanel")
       .getByRole("button", { name: "Templates", exact: true })
@@ -459,9 +532,21 @@ async function run() {
       "comparison",
       "audit",
       "slideshow",
+      "before-after",
+      "catalog",
+      "timeline",
+      "walkthrough",
     ]) {
       await page.getByText(`@${id}`, { exact: true }).waitFor();
     }
+
+    const search = page.getByRole("searchbox", { name: "Search templates" });
+    await search.fill("@walkthrough");
+    await page.getByText("@walkthrough", { exact: true }).waitFor();
+    assert.equal(await page.getByText("@timeline", { exact: true }).count(), 0);
+    await search.fill("nonsense-with-no-results");
+    await page.getByRole("button", { name: "Clear search" }).click();
+    await page.getByText("@timeline", { exact: true }).waitFor();
 
     await page.getByRole("button", { name: "New template" }).click();
     const tplDialog = page.getByRole("dialog");

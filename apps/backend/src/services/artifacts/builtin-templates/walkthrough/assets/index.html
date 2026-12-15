@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="deus-embed-aspect" content="4:3" />
+    <title>Leave feedback on a chart</title>
+    <style>
+      main {
+        max-width: 900px;
+        margin-inline: auto;
+        padding: clamp(18px, 4vw, 40px);
+      }
+      p {
+        margin: 6px 0 0;
+        color: var(--text-secondary);
+        max-width: 64ch;
+      }
+
+      header,
+      nav,
+      .line {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      header {
+        flex-wrap: wrap;
+        justify-content: space-between;
+        margin-bottom: 20px;
+        gap: 12px;
+      }
+      button {
+        border: 1px solid var(--border);
+        background: var(--card);
+        border-radius: calc(var(--radius) - 2px);
+        cursor: pointer;
+        width: 32px;
+        height: 30px;
+        display: grid;
+        place-items: center;
+      }
+      button:hover:enabled {
+        background: var(--accent);
+      }
+      button:disabled {
+        opacity: 0.42;
+        cursor: default;
+      }
+      output {
+        color: var(--text-secondary);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        margin-right: 4px;
+      }
+      .stage {
+        display: grid;
+        place-items: center;
+        min-height: clamp(200px, 33vw, 320px);
+        padding: 24px 12px;
+        border: 1px solid var(--border);
+        border-radius: calc(var(--radius) + 2px);
+        background:
+          radial-gradient(var(--border) 0.8px, transparent 1px) 0 0/14px 14px,
+          color-mix(in oklab, var(--card) 50%, transparent);
+      }
+      .stage img {
+        display: block;
+        max-height: 52vh;
+        object-fit: contain;
+      }
+      .panel {
+        max-width: 355px;
+        width: 100%;
+        padding: 16px;
+        border: 1px solid var(--border);
+        background: var(--popover);
+        border-radius: var(--radius);
+        box-shadow: 0 6px 24px var(--border);
+        position: relative;
+      }
+      .panel p {
+        margin: 0 0 10px;
+        font-size: 12px;
+      }
+      .value {
+        font-size: 24px;
+        line-height: 1.2;
+        font-weight: 550;
+        letter-spacing: -0.02em;
+        font-variant-numeric: tabular-nums;
+      }
+      .bars {
+        display: flex;
+        gap: 2%;
+        align-items: end;
+        height: 64px;
+        margin-top: 12px;
+      }
+      .bars i {
+        height: var(--h);
+        flex: 1;
+        background: color-mix(in oklab, var(--text-secondary) 42%, transparent);
+        border-radius: 3px 3px 0 0;
+      }
+      .bars .peak {
+        background: var(--primary);
+        position: relative;
+        outline: 1px solid var(--primary);
+        outline-offset: 3px;
+      }
+      .peak svg {
+        position: absolute;
+        top: 24px;
+        left: 45%;
+        filter: drop-shadow(0 1px 2px var(--border));
+      }
+      .line {
+        font-weight: 500;
+        flex-wrap: wrap;
+      }
+      .pin {
+        font-size: 11px;
+        display: grid;
+        place-items: center;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        background: var(--primary);
+        color: var(--primary-foreground);
+      }
+      .note {
+        margin: 14px 0;
+        border: 1px solid var(--primary);
+        border-radius: 6px;
+        padding: 10px;
+        overflow-wrap: anywhere;
+      }
+      .action {
+        margin-left: auto;
+        width: max-content;
+        background: var(--foreground);
+        color: var(--background);
+        padding: 5px 10px;
+        border-radius: 6px;
+        font-size: 12px;
+        font-weight: 500;
+      }
+      .chip {
+        background: color-mix(in oklab, var(--primary) 12%, transparent);
+        padding: 6px 9px;
+        border-radius: 6px;
+        font-size: 12px;
+        line-height: 1.5;
+        margin-bottom: 16px;
+      }
+      h2 {
+        margin-top: 20px;
+      }
+      @media (max-height: 420px) {
+        main {
+          padding-block: 14px;
+        }
+        header {
+          margin-bottom: 12px;
+        }
+        .stage {
+          min-height: 160px;
+          padding-block: 12px;
+        }
+        h2 {
+          font-size: 15px;
+          margin-top: 12px;
+        }
+        .panel {
+          padding: 12px;
+        }
+        .bars {
+          height: 52px;
+        }
+      }
+      @media (pointer: coarse) {
+        button {
+          height: 44px;
+          width: 44px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Leave feedback on a chart</h1>
+        <nav aria-label="Walkthrough">
+          <output aria-label="Step"></output>
+          <button id="prev" aria-label="Previous step">
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M10 3 5 8l5 5" />
+            </svg>
+          </button>
+          <button id="next" aria-label="Next step">
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m6 3 5 5-5 5" />
+            </svg>
+          </button>
+        </nav>
+      </header>
+      <div aria-live="polite">
+        <article>
+          <div class="stage">
+            <div class="panel">
+              <p>Slowest request</p>
+              <div class="value">628 ms</div>
+              <div class="bars" aria-hidden="true">
+                <i style="--h: 20%"></i><i style="--h: 38%"></i><i style="--h: 32%"></i
+                ><i style="--h: 50%"></i><i style="--h: 40%"></i><i style="--h: 47%"></i
+                ><i style="--h: 62%"></i>
+                <i class="peak" style="--h: 100%"
+                  ><svg width="20" height="24" viewBox="0 0 20 24">
+                    <path
+                      d="M2 2l16 11-7 1-3 7Z"
+                      stroke="var(--background)"
+                      stroke-width="2"
+                      fill="var(--foreground)"
+                      stroke-linejoin="round"
+                    /></svg
+                ></i>
+                <i style="--h: 48%"></i><i style="--h: 41%"></i><i style="--h: 30%"></i
+                ><i style="--h: 42%"></i>
+              </div>
+            </div>
+          </div>
+          <h2>Pick a bar</h2>
+          <p>Open the artifact, choose Comment and select the request you want to discuss.</p>
+        </article>
+        <article hidden>
+          <div class="stage">
+            <div class="panel">
+              <div class="line"><span class="pin">1</span>Comment on element</div>
+              <div class="note">Label this peak so I can see the value on my phone.</div>
+              <div class="action">Attach to chat</div>
+            </div>
+          </div>
+          <h2>Describe the change</h2>
+          <p>Say what would make the chart easier to read, then choose Attach to chat.</p>
+        </article>
+        <article hidden>
+          <div class="stage">
+            <div class="panel">
+              <div class="chip">
+                <div class="line"><span class="pin">1</span>Request times</div>
+                Label this peak so I can see the value on my phone.
+              </div>
+              <p>Ask a follow-up…</p>
+              <div class="action">Send</div>
+            </div>
+          </div>
+          <h2>Review the draft</h2>
+          <p>
+            Close the viewer. The pinned comment is in your draft. Add any context before you send
+            it.
+          </p>
+        </article>
+      </div>
+    </main>
+    <script>
+      const steps = [...document.querySelectorAll("article")];
+      const prev = document.getElementById("prev");
+      const next = document.getElementById("next");
+      let current = 0;
+      function select(index) {
+        current = Math.max(0, Math.min(index, steps.length - 1));
+        steps.forEach((step, i) => (step.hidden = i !== current));
+        document.querySelector("output").textContent = current + 1 + " / " + steps.length;
+        prev.disabled = current === 0;
+        next.disabled = current === steps.length - 1;
+      }
+      prev.addEventListener("click", () => select(current - 1));
+      next.addEventListener("click", () => select(current + 1));
+      document.addEventListener("keydown", (event) => {
+        if (event.altKey || event.metaKey || event.ctrlKey) return;
+        if (event.key === "ArrowLeft") select(current - 1);
+        if (event.key === "ArrowRight") select(current + 1);
+      });
+      select(0);
+    </script>
+  </body>
+</html>

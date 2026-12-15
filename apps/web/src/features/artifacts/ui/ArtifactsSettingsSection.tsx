@@ -9,6 +9,7 @@ import {
   Plus,
   RotateCcw,
   Layers,
+  Search,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -491,6 +492,11 @@ export function ArtifactsSettingsSection() {
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [creatingNew, setCreatingNew] = useState(false);
+  const [search, setSearch] = useState("");
+  const query = search.trim().replace(/^@/, "").toLowerCase();
+  const matches = templates.filter(
+    (template) => template.id.includes(query) || template.description.toLowerCase().includes(query)
+  );
 
   const handleDuplicate = async (tpl: ArtifactTemplateSummary) => {
     const base = `${tpl.id}-copy`;
@@ -531,18 +537,33 @@ export function ArtifactsSettingsSection() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <h2 className="text-foreground text-lg font-medium">Artifact templates</h2>
-          <p className="text-text-secondary max-w-[60ch] text-base text-pretty">
-            Type <span className="text-foreground font-medium">@</span> in chat to start from an
-            enabled template.
-          </p>
+      <div className="space-y-1">
+        <h2 className="text-foreground text-lg font-medium">Artifact templates</h2>
+        <p className="text-text-secondary max-w-[60ch] text-base text-pretty">
+          Type <span className="text-foreground font-medium">@</span> in chat to start from an
+          enabled template.
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-40 flex-1">
+          <Search
+            aria-hidden
+            className="text-text-muted pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2"
+          />
+          <Input
+            type="search"
+            aria-label="Search templates"
+            placeholder="Search templates…"
+            className="h-8 pl-8 pointer-coarse:h-11 pointer-coarse:text-[16px]"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
         </div>
         <Button
           size="sm"
-          className="gap-1.5"
+          className="gap-1.5 pointer-coarse:h-11"
           onClick={() => {
+            setSearch("");
             setEditingId(null);
             setCreatingNew(true);
           }}
@@ -557,9 +578,19 @@ export function ArtifactsSettingsSection() {
           <Loader2 className="h-4 w-4 animate-spin" />
           <span>Loading templates…</span>
         </div>
+      ) : matches.length === 0 && query ? (
+        <div
+          role="status"
+          className="text-text-secondary flex h-40 flex-col items-center justify-center gap-2"
+        >
+          No matching templates
+          <Button size="sm" variant="ghost" onClick={() => setSearch("")}>
+            Clear search
+          </Button>
+        </div>
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,242px),1fr))] gap-4">
-          {templates.map((tpl) => (
+          {matches.map((tpl) => (
             <TemplateCard
               key={tpl.id}
               template={tpl}

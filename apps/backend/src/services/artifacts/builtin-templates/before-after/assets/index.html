@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="deus-embed-aspect" content="16:9" />
+    <title>Spotting a latency spike</title>
+    <style>
+      main {
+        display: flex;
+        flex-direction: column;
+        max-height: 100dvh;
+        max-width: 900px;
+        margin-inline: auto;
+        padding: clamp(18px, 4vw, 40px);
+      }
+      p {
+        margin: 0;
+        color: var(--text-secondary);
+        max-width: 64ch;
+      }
+
+      header,
+      .switch {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      header {
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 14px;
+      }
+      .switch {
+        background: var(--muted);
+        gap: 2px;
+        padding: 3px;
+        border-radius: var(--radius);
+      }
+      button {
+        border: 0;
+        border-radius: calc(var(--radius) - 2px);
+        padding: 5px 12px;
+        background: transparent;
+        color: var(--text-secondary);
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      button[aria-pressed="true"] {
+        color: var(--foreground);
+        background: var(--card);
+        box-shadow: 0 1px 2px var(--border);
+      }
+      button:hover {
+        color: var(--foreground);
+      }
+      .stage {
+        --split: 50%;
+        isolation: isolate;
+        position: relative;
+        margin: 22px 0 14px;
+        aspect-ratio: 5 / 2;
+        min-height: 100px;
+        border-radius: calc(var(--radius) + 2px);
+        overflow: hidden;
+        border: 1px solid var(--border);
+      }
+      figure {
+        margin: 0;
+        position: absolute;
+        inset: 0;
+        background: var(--card);
+      }
+      figure > img,
+      figure > svg {
+        width: 100%;
+        height: 100%;
+        display: block;
+        object-fit: contain;
+      }
+      .before {
+        clip-path: inset(0 calc(100% - var(--split)) 0 0);
+        color: var(--text-secondary);
+      }
+      .after {
+        color: var(--primary);
+      }
+      figcaption {
+        position: absolute;
+        top: 12px;
+        left: 14px;
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+      .after figcaption {
+        left: auto;
+        right: 14px;
+      }
+      .peak {
+        position: absolute;
+        left: 68%;
+        top: 16%;
+        transform: translate(-50%, -50%);
+        background: var(--foreground);
+        color: var(--background);
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 1.2;
+        padding: 3px 8px;
+        border-radius: 6px;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+      .divider {
+        position: absolute;
+        inset-block: 0;
+        left: var(--split);
+        width: 1px;
+        background: var(--foreground);
+        pointer-events: none;
+      }
+      .grip {
+        position: absolute;
+        top: 50%;
+        left: clamp(18px, var(--split), 100% - 18px);
+        transform: translate(-50%, -50%);
+        padding: 7px;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        color: var(--background);
+        background: var(--foreground);
+        box-shadow: 0 2px 6px var(--border);
+        pointer-events: none;
+      }
+      input {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        opacity: 0;
+        cursor: ew-resize;
+        touch-action: pan-y;
+      }
+      input:focus-visible ~ .grip {
+        outline: 2px solid var(--ring);
+        outline-offset: 3px;
+      }
+      @media (max-width: 540px) {
+        .stage {
+          aspect-ratio: 3 / 2;
+        }
+        .peak {
+          top: 19%;
+        }
+        figcaption {
+          top: 8px;
+          left: 10px;
+        }
+        .after figcaption {
+          right: 10px;
+        }
+      }
+      @media (max-height: 320px) {
+        main {
+          padding: 8px 14px;
+        }
+        header {
+          gap: 4px;
+        }
+        h1 {
+          flex: 1;
+          font-size: 15px;
+        }
+        button {
+          padding-inline: 6px;
+        }
+        .stage {
+          margin: 8px 0;
+        }
+        .peak {
+          top: 14%;
+        }
+      }
+      @media (pointer: coarse) {
+        button {
+          min-height: 44px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Spotting a latency spike</h1>
+        <div class="switch" role="group" aria-label="View">
+          <button data-split="100" aria-pressed="false">Before</button>
+          <button data-split="50" aria-pressed="true">Split</button>
+          <button data-split="0" aria-pressed="false">After</button>
+        </div>
+      </header>
+      <div class="stage">
+        <figure class="after">
+          <svg
+            viewBox="0 0 640 240"
+            preserveAspectRatio="none"
+            role="img"
+            aria-label="Response time chart with a labeled peak"
+          >
+            <defs>
+              <linearGradient id="tint" x2="0" y2="1">
+                <stop stop-color="currentColor" stop-opacity=".36" />
+                <stop offset="1" stop-color="currentColor" stop-opacity="0" />
+              </linearGradient>
+              <path
+                id="grid"
+                d="M0 60H640 M0 110H640 M0 160H640 M0 210H640"
+                fill="none"
+                stroke="var(--border)"
+                stroke-dasharray="3 4"
+              />
+              <path
+                id="line"
+                d="M-4 174L26 158 54 164 83 126 116 147 142 144 174 163 204 148 229 161 258 145 288 145 318 127 342 140 370 126 394 132 415 110 435 70 454 104 487 123 517 108 542 131 568 136 593 118 618 138 644 127V245H-4Z"
+              />
+            </defs>
+            <use href="#grid" />
+            <use
+              href="#line"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.5"
+              stroke-linejoin="round"
+            />
+            <use href="#line" fill="url(#tint)" />
+            <path d="M435 70V210" stroke="currentColor" stroke-dasharray="4 4" />
+            <circle
+              cx="435"
+              cy="70"
+              r="5"
+              stroke="var(--card)"
+              stroke-width="2"
+              fill="currentColor"
+            /></svg
+          ><span class="peak">628 ms</span>
+          <figcaption>After</figcaption>
+        </figure>
+        <figure class="before">
+          <svg
+            viewBox="0 0 640 240"
+            preserveAspectRatio="none"
+            role="img"
+            aria-label="The same chart without the peak value"
+          >
+            <use href="#grid" />
+            <use
+              href="#line"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.5"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <figcaption>Before</figcaption>
+        </figure>
+        <input
+          type="range"
+          min="0"
+          max="100"
+          value="50"
+          aria-label="Amount of the original design visible"
+        />
+        <span class="divider"></span>
+        <span class="grip"
+          ><svg
+            width="18"
+            height="18"
+            viewBox="0 0 18 18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M6 5 2 9l4 4m6-8 4 4-4 4" /></svg
+        ></span>
+      </div>
+      <p>Drag the divider to see the peak time.</p>
+    </main>
+    <script>
+      const range = document.querySelector("input");
+      const buttons = document.querySelectorAll("[data-split]");
+      function show(value) {
+        range.value = value;
+        range.parentElement.style.setProperty("--split", value + "%");
+        range.setAttribute("aria-valuetext", value + "% before, " + (100 - value) + "% after");
+        const mode = value === 0 || value === 100 ? value : 50;
+        for (const button of buttons)
+          button.setAttribute("aria-pressed", String(Number(button.dataset.split) === mode));
+      }
+      range.addEventListener("input", () => show(range.valueAsNumber));
+      for (const button of buttons)
+        button.addEventListener("click", () => show(Number(button.dataset.split)));
+      show(range.valueAsNumber);
+    </script>
+  </body>
+</html>
