@@ -143,8 +143,9 @@ export function shouldAnimateTurn(
     tracker.prevFirstSeq !== undefined && firstSeq !== undefined && firstSeq < tracker.prevFirstSeq;
   const suppressingInitial = tracker.firstTurnsRender && tracker.initialLoaded;
   return (
-    (!suppressingInitial && !prependedOlder && turnIndex > tracker.maxAnimatedIndex) ||
-    tracker.animatedIndices.has(turnIndex)
+    !prependedOlder &&
+    ((!suppressingInitial && turnIndex > tracker.maxAnimatedIndex) ||
+      tracker.animatedIndices.has(turnIndex))
   );
 }
 

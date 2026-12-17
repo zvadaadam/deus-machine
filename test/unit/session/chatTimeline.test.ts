@@ -986,9 +986,12 @@ describe("EntranceTracker", () => {
     expect(commitEntrance(tracker, false, 3, 0)).toEqual([2]);
   });
 
-  it("suppresses entrance animations when older messages are prepended", () => {
+  it("suppresses entrance animations when older messages are prepended, even for indices mid-animation", () => {
     const tracker = createEntranceTracker(false, 2, 10);
     expect(commitEntrance(tracker, false, 2, 10)).toEqual([]);
+    expect(commitEntrance(tracker, false, 3, 10)).toEqual([2]);
+    expect(tracker.animatedIndices.has(2)).toBe(true);
+    expect(shouldAnimateTurn(tracker, 2, 5)).toBe(false);
     expect(shouldAnimateTurn(tracker, 6, 5)).toBe(false);
     expect(commitEntrance(tracker, false, 7, 5)).toEqual([]);
     expect(tracker.maxAnimatedIndex).toBe(6);

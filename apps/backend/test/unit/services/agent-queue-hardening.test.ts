@@ -535,4 +535,22 @@ describe("queue and steering hardening", () => {
 
     expect(queuedMessages(sessionId)).toEqual({ paused: null, items: [] });
   });
+
+  it("isolates throwing coalesced consumed callbacks so every remaining tracker still runs", async () => {
+    await send("active");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const secondConsumed = vi.fn();
+    await enqueueMessage({ ...msg("c1", "Same"), turnId: "c1" }, fromChat, {
+      track: () => () => {
+        throw new Error("tracker failed");
+      },
+    });
+    await enqueueMessage({ ...msg("c2", "Same"), turnId: "c2" }, fromChat, {
+      track: () => secondConsumed,
+    });
+
+    await run(api.removeQueuedMessage, { sessionId, id: "c1" });
+    expect(secondConsumed).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledOnce();
+  });
 });

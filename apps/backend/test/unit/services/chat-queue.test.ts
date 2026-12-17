@@ -47,7 +47,7 @@ describe("ChatQueue pure state machine", () => {
     ]);
   });
 
-  it("coalesces identical agent messages while keeping preserveTurnId rows distinct and chaining trackers", () => {
+  it("coalesces identical compatible agent messages, isolates ownTurn/preserveTurnId, and returns cleanup hooks separately", () => {
     const q = new ChatQueue("s1");
     const firstConsumed = vi.fn();
     const secondConsumed = vi.fn();
@@ -59,21 +59,27 @@ describe("ChatQueue pure state machine", () => {
       q.enqueue(msg("r2", "Update"), summary("Update"), fromChat, { track: () => secondConsumed })
     ).toEqual({ position: 1, inserted: false });
 
+    // An ownTurn request never coalesces onto a steerable waiting row with identical text.
+    expect(
+      q.enqueue(msg("own-1", "Update", { ownTurn: true }), summary("Update"), fromChat)
+    ).toEqual({ position: 2, inserted: true });
+
     // PreserveTurnId rows never coalesce even with identical text & sender.
     expect(
       q.enqueue(msg("ask-1", "Update", { preserveTurnId: true }), summary("Update"), fromChat)
-    ).toEqual({ position: 2, inserted: true });
+    ).toEqual({ position: 3, inserted: true });
     expect(
       q.enqueue(msg("ask-2", "Update", { preserveTurnId: true }), summary("Update"), fromChat)
-    ).toEqual({ position: 3, inserted: true });
+    ).toEqual({ position: 4, inserted: true });
 
-    expect(q.snapshot().items.map((r) => r.id)).toEqual(["r1", "ask-1", "ask-2"]);
+    expect(q.snapshot().items.map((r) => r.id)).toEqual(["r1", "own-1", "ask-1", "ask-2"]);
     const removed = q.removeWaiting("r1");
     expect(removed.removed).toBe(true);
-    // Core never invokes application callbacks inside state transitions; shell runs the returned hook.
+    // Core returns each coalesced hook separately so the shell isolates exceptions per callback.
     expect(firstConsumed).not.toHaveBeenCalled();
     expect(secondConsumed).not.toHaveBeenCalled();
-    removed.consumed?.();
+    expect(removed.consumed).toEqual([firstConsumed, secondConsumed]);
+    for (const hook of removed.consumed) hook();
     expect(firstConsumed).toHaveBeenCalledOnce();
     expect(secondConsumed).toHaveBeenCalledOnce();
   });
@@ -160,7 +166,7 @@ describe("ChatQueue pure state machine", () => {
     expect(q.returnHead("P1", true)).toEqual({
       returned: true,
       reasonUpdated: false,
-      consumed: undefined,
+      consumed: [],
     });
     expect(q.beginSend(q.nextReady()!, () => "unused")).toEqual({
       turnId: "P1",
@@ -171,7 +177,7 @@ describe("ChatQueue pure state machine", () => {
     expect(q.returnHead("P1", false, "Boom")).toEqual({
       returned: true,
       reasonUpdated: false,
-      consumed: undefined,
+      consumed: [],
     });
     expect(q.snapshot().items[0]).toMatchObject({ id: "P1", state: "waiting", reason: "Boom" });
     expect(q.beginSend(q.nextReady()!, () => "P1-retry")).toEqual({
@@ -187,7 +193,7 @@ describe("ChatQueue pure state machine", () => {
     expect(q.returnHead("ASK", false, "Failed")).toEqual({
       returned: true,
       reasonUpdated: false,
-      consumed: undefined,
+      consumed: [],
     });
     expect(q.hasTurn("ASK")).toBe(false);
   });
@@ -229,11 +235,11 @@ describe("ChatQueue pure state machine", () => {
     });
 
     const consumed = q.consumeEcho("T1", "S1");
-    expect(consumed).toEqual({ matched: true, withdrawTurnId: undefined, consumed: undefined });
+    expect(consumed).toEqual({ matched: true, withdrawTurnId: undefined, consumed: [] });
     await expect(live.answer.promise).resolves.toBe("read");
 
     // Late deterministic rejection arriving after echo must NOT match item.phase === live.
-    expect(q.rollbackSteer(item, live)).toEqual({ rolledBack: false });
+    expect(q.rollbackSteer(item, live)).toEqual({ rolledBack: false, consumed: [] });
     expect(q.length).toBe(0);
   });
 
@@ -243,7 +249,7 @@ describe("ChatQueue pure state machine", () => {
     q.insertFreshSteer(item, "T1", false);
     const live = q.beginSteer(item, "T1", "front", "S1");
 
-    expect(q.recoverSteers("T1")).toEqual({ kept: ["S1"], consumed: undefined });
+    expect(q.recoverSteers("T1")).toEqual({ kept: ["S1"], consumed: [] });
     await expect(live.answer.promise).resolves.toBe("queued");
     expect(item.ownTurn).toBe(true);
     expect(item.steerRef).toEqual({ id: "S1", turnId: "T1" });
@@ -254,7 +260,7 @@ describe("ChatQueue pure state machine", () => {
     expect(q.consumeEcho("T1", "S1")).toEqual({
       matched: true,
       withdrawTurnId: "S1",
-      consumed: undefined,
+      consumed: [],
     });
     expect(q.length).toBe(0);
   });

@@ -55,7 +55,7 @@ export type LiveSteer = {
 export type RowPhase = { state: "waiting" } | { state: "sending"; turnId: string } | LiveSteer;
 
 export interface QueueRow {
-  consumed?: () => void;
+  consumed?: ConsumedHook[];
   readonly message: QueuedMessage;
   readonly origin?: Origin;
   readonly text: string;
@@ -343,6 +343,7 @@ export class ChatQueue {
         (item) =>
           item.phase.state === "waiting" &&
           !item.message.preserveTurnId &&
+          item.ownTurn === Boolean(message.ownTurn) &&
           sameSender(item.origin, sender) &&
           item.message.content === message.content
       );
@@ -351,13 +352,7 @@ export class ChatQueue {
       this.createRow(message, summary, origin, !!(message.preserveTurnId || message.ownTurn));
     if (options?.track) {
       const next = options.track(row.message.turnId);
-      const prior = row.consumed;
-      row.consumed = prior
-        ? () => {
-            prior();
-            next();
-          }
-        : next;
+      row.consumed = row.consumed ? [...row.consumed, next] : [next];
     }
     if (duplicate) return { position: this.items.indexOf(duplicate) + 1, inserted: false };
     if (options?.restored) {
@@ -423,23 +418,23 @@ export class ChatQueue {
     return true;
   }
 
-  remove(row: QueueRow): { removed: boolean; consumed?: ConsumedHook } {
+  remove(row: QueueRow): { removed: boolean; consumed: ConsumedHook[] } {
     const index = this.items.indexOf(row);
-    if (index < 0) return { removed: false };
+    if (index < 0) return { removed: false, consumed: [] };
     this.items.splice(index, 1);
-    const { consumed } = row;
+    const consumed = row.consumed ?? [];
     row.consumed = undefined;
     return { removed: true, consumed };
   }
 
-  removeWaiting(id: string): { removed: boolean; consumed?: ConsumedHook } {
+  removeWaiting(id: string): { removed: boolean; consumed: ConsumedHook[] } {
     const item = this.waitingRow(id);
-    return item ? this.remove(item) : { removed: false };
+    return item ? this.remove(item) : { removed: false, consumed: [] };
   }
 
-  removeBySentTurn(turnId: string): { removed: boolean; consumed?: ConsumedHook } {
+  removeBySentTurn(turnId: string): { removed: boolean; consumed: ConsumedHook[] } {
     const item = this.items.find((row) => row.sentAs?.turnId === turnId);
-    return item ? this.remove(item) : { removed: false };
+    return item ? this.remove(item) : { removed: false, consumed: [] };
   }
 
   nextReady(): QueueRow | undefined {
@@ -471,9 +466,9 @@ export class ChatQueue {
     turnId: string,
     reuse = false,
     reason?: string
-  ): { returned: boolean; reasonUpdated: boolean; consumed?: ConsumedHook } {
+  ): { returned: boolean; reasonUpdated: boolean; consumed: ConsumedHook[] } {
     const head = this.items.find((item) => item.sentAs?.turnId === turnId);
-    if (!head?.sentAs) return { returned: false, reasonUpdated: false };
+    if (!head?.sentAs) return { returned: false, reasonUpdated: false, consumed: [] };
     let reasonUpdated = false;
     if (reason) {
       head.reason = reason;
@@ -481,10 +476,9 @@ export class ChatQueue {
     }
     // A busy reply keeps its retry id even if Stop already returned the head.
     if (head.phase.state === "sending") head.phase = { state: "waiting" };
-    else if (!reuse) return { returned: false, reasonUpdated };
+    else if (!reuse) return { returned: false, reasonUpdated, consumed: [] };
     // The sender retries a missing exact receipt. The queue must never run it under a new id.
-    let consumed: ConsumedHook | undefined;
-    if (!reuse && head.message.preserveTurnId) consumed = this.remove(head).consumed;
+    const consumed = !reuse && head.message.preserveTurnId ? this.remove(head).consumed : [];
     head.sentAs.reuse = reuse;
     return { returned: true, reasonUpdated, consumed };
   }
@@ -503,15 +497,18 @@ export class ChatQueue {
     return true;
   }
 
-  rollbackSteer(item: QueueRow, live: LiveSteer): { rolledBack: boolean; consumed?: ConsumedHook } {
-    if (item.phase !== live) return { rolledBack: false };
+  rollbackSteer(
+    item: QueueRow,
+    live: LiveSteer
+  ): { rolledBack: boolean; consumed: ConsumedHook[] } {
+    if (item.phase !== live) return { rolledBack: false, consumed: [] };
     delete item.steerRef;
     item.phase = { state: "waiting" };
-    const consumed = item.ownTurn ? this.remove(item).consumed : undefined;
+    const consumed = item.ownTurn ? this.remove(item).consumed : [];
     return { rolledBack: true, consumed };
   }
 
-  recoverSteers(turnId: string, missingHead = false): { kept: string[]; consumed?: ConsumedHook } {
+  recoverSteers(turnId: string, missingHead = false): { kept: string[]; consumed: ConsumedHook[] } {
     const kept: string[] = [];
     const front: QueueRow[] = [];
     for (const item of this.items) {
@@ -524,20 +521,20 @@ export class ChatQueue {
       kept.push(id);
     }
     if (front.length) this.putFirst(front);
-    const consumed = missingHead ? this.returnHead(turnId).consumed : undefined;
+    const consumed = missingHead ? this.returnHead(turnId).consumed : [];
     return { kept, consumed };
   }
 
   consumeEcho(
     turnId: string,
     steerId?: string
-  ): { matched: boolean; withdrawTurnId?: string; consumed?: ConsumedHook } {
+  ): { matched: boolean; withdrawTurnId?: string; consumed: ConsumedHook[] } {
     const item = this.items.find(({ sentAs, steerRef }) =>
       steerId === undefined
         ? sentAs?.turnId === turnId
         : steerRef?.id === steerId && steerRef.turnId === turnId
     );
-    if (!item) return { matched: false };
+    if (!item) return { matched: false, consumed: [] };
     const priorPhase = item.phase;
     const { consumed } = this.remove(item);
     let withdrawTurnId: string | undefined;
@@ -573,8 +570,8 @@ export class ChatQueue {
   discard(): ConsumedHook[] {
     const hooks: ConsumedHook[] = [];
     for (const row of this.items) {
-      if (row.consumed) {
-        hooks.push(row.consumed);
+      if (row.consumed?.length) {
+        hooks.push(...row.consumed);
         row.consumed = undefined;
       }
     }

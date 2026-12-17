@@ -67,9 +67,8 @@ let unwatch: (() => void) | undefined;
 let clock: NodeJS.Timeout | undefined;
 let generation = 0;
 
-function runConsumed(...hooks: Array<ConsumedHook | undefined>) {
+function runConsumed(hooks: readonly ConsumedHook[]) {
   for (const hook of hooks) {
-    if (!hook) continue;
     try {
       hook();
     } catch (error) {
@@ -174,7 +173,7 @@ function queueFor(sessionId: string): ChatQueue {
 function discardQueue(id: string) {
   const queue = queues.get(id);
   queues.delete(id);
-  if (queue) runConsumed(...queue.discard());
+  if (queue) runConsumed(queue.discard());
 }
 
 /** Tear down in-memory queue state and timers on engine shutdown without deleting durable trackers. */
@@ -662,7 +661,7 @@ export function onTurnNotice(id: string, event: TurnNotice) {
     runConsumed(recovered.consumed);
   }
   const missingHead = gone && turnId !== undefined ? q.returnHead(turnId) : undefined;
-  runConsumed(missingHead?.consumed);
+  if (missingHead) runConsumed(missingHead.consumed);
   const missingEcho = missingHead?.returned === true;
   if (event.type === "interrupted") q.interrupt(turnId, event.cause, event.by);
   else if (event.held && event.limit) {
