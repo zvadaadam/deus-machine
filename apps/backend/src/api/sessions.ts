@@ -125,7 +125,7 @@ export default [
   handle(api.sendMessage, queue.sendOrQueue),
   handle(api.queuedMessages, ({ sessionId }) => queue.queuedMessages(sessionId)),
   handle(api.queuedMessage, ({ sessionId, id }) => queue.queuedMessage(sessionId, id)),
-  handle(api.steerMessage, (input) => queue.steerMessage(input).then(emptyReply)),
+  handle(api.steerMessage, (input) => queue.steerMessage(input)),
   handle(api.steerQueuedMessage, ({ sessionId, id, turnId }) =>
     queue.steerQueuedMessage(sessionId, id, turnId, "front").then(steerOutcome)
   ),

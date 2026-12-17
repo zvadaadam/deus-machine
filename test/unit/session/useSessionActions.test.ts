@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
   connect: vi.fn(),
   isConnected: vi.fn(),
   error: vi.fn(),
+  info: vi.fn(),
   track: vi.fn(),
 }));
 
@@ -33,6 +34,7 @@ const state = vi.hoisted(() => ({
 vi.mock("react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react")>()),
   useCallback: <T>(callback: T) => callback,
+  useRef: <T>(initial: T) => ({ current: initial }),
 }));
 vi.mock("@tanstack/react-query", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-query")>();
@@ -55,7 +57,7 @@ vi.mock("@/platform/ws", () => ({
   connect: state.connect,
   isConnected: state.isConnected,
 }));
-vi.mock("sonner", () => ({ toast: { error: state.error } }));
+vi.mock("sonner", () => ({ toast: { error: state.error, info: state.info } }));
 vi.mock("@/features/connection", () => ({ emitSendAttemptFailed: vi.fn() }));
 vi.mock("@/platform/analytics", () => ({ track: state.track }));
 
@@ -259,9 +261,14 @@ describe("prompt delivery", () => {
     }
   );
 
-  it.each(["steered", "queued", "sent"])(
-    "accepts a steer answered %s without predicting a bubble",
-    async (outcome) => {
+  it.each([
+    ["steered", null],
+    ["sent", null],
+    ["queued", "Couldn't steer the current turn — queued to send next"],
+    ["unconfirmed", "Sent — waiting for confirmation"],
+  ] as const)(
+    "accepts a steer answered %s without predicting a bubble and surfaces honest feedback",
+    async (outcome, message) => {
       const model = "claude-code:opus";
       const content = JSON.stringify([{ type: "image", data: "AAAA", mimeType: "image/png" }]);
       sessionComposerActions.seedIfAbsent(SESSION, emptyComposer(model, "high"));
@@ -281,12 +288,32 @@ describe("prompt delivery", () => {
         expect(
           state.queryClient!.getQueryData(queryKeys.sessions.messages(SESSION))
         ).toBeUndefined();
+        expect(state.info.mock.calls).toEqual(message ? [[message]] : []);
         expect(state.error).not.toHaveBeenCalled();
       } finally {
         sessionComposerActions.discard(SESSION);
       }
     }
   );
+
+  it("blocks a synchronous rapid second send before React re-renders isPending", async () => {
+    const model = "claude-code:opus";
+    sessionComposerActions.seedIfAbsent(SESSION, emptyComposer(model, "high"));
+    const pending = Promise.withResolvers<{ turnId: string; queued: boolean }>();
+    state.call.mockReturnValueOnce(pending.promise);
+    try {
+      const actions = useSessionActions({ sessionId: SESSION, model, workspaceKind: "worktree" });
+      const first = actions.sendMessage("Send once");
+      const second = actions.sendMessage("Send once");
+      expect(await second).toBe(false);
+      await vi.waitFor(() => expect(state.call).toHaveBeenCalledOnce());
+      pending.resolve({ turnId: "t1", queued: false });
+      expect(await first).toBe(true);
+      expect(state.call).toHaveBeenCalledOnce();
+    } finally {
+      sessionComposerActions.discard(SESSION);
+    }
+  });
 
   it("sends with the newly picked agent even when the previous model had Plan on", async () => {
     sessionComposerActions.seedIfAbsent(SESSION, emptyComposer("claude-code:opus", "high"));

@@ -103,33 +103,39 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it.each([
-  ["steering", "Waiting to be read"],
-  ["sending", "Sending"],
-] as const)("shows the host's %s row first with its status and no actions", (state, status) => {
-  const waiting = { ...item, text: "", images: 1 };
-  const html = render({
-    paused: null,
-    items: [{ id: "head", text: "Change direction", images: 2, state }, waiting],
-  });
-  expect(subscribe.mock.calls.filter(([op]) => op === api.queuedMessages)).toEqual([
-    [api.queuedMessages, { queryKey, params: { sessionId } }],
-  ]);
-  expect(html).toContain('aria-label="Queued messages"');
-  expect(html).not.toContain(">Queued<");
-  expect(html).toMatch(
-    new RegExp(
-      `Change direction.*aria-label="2 images".*>${status}<.*>1 image<.*aria-label="Send to current turn"`,
-      "s"
-    )
-  );
-  expect(button.mock.calls.map(([p]) => p["aria-label"] ?? p.children)).toEqual([
-    "Reorder queued message 1",
-    "Edit queued message",
-    "Remove queued message",
-    "Send to current turn",
-  ]);
-});
+it.each(["steering", "sending"] as const)(
+  "omits %s rows from the queue tray so they render in the chat transcript instead",
+  (state) => {
+    const waiting = { ...item, text: "", images: 1 };
+    const html = render({
+      paused: null,
+      items: [{ id: "head", text: "Change direction", images: 2, state }, waiting],
+    });
+    expect(subscribe.mock.calls.filter(([op]) => op === api.queuedMessages)).toEqual([
+      [api.queuedMessages, { queryKey, params: { sessionId } }],
+    ]);
+    expect(html).toContain('aria-label="Queued messages"');
+    expect(html).not.toContain(">Queued<");
+    expect(html).not.toContain("Change direction");
+    expect(html).not.toContain("Waiting to be read");
+    expect(html).not.toContain(">Sending<");
+    expect(html).toContain(">1 image<");
+    expect(html).toContain('aria-label="Send to current turn"');
+    expect(button.mock.calls.map(([p]) => p["aria-label"] ?? p.children)).toEqual([
+      "Reorder queued message 1",
+      "Edit queued message",
+      "Remove queued message",
+      "Send to current turn",
+    ]);
+
+    const onlyInFlight = render({
+      paused: null,
+      items: [{ id: "head", text: "Change direction", images: 2, state }],
+    });
+    expect(onlyInFlight).not.toContain("data-queued-row");
+    expect(onlyInFlight).not.toContain("Change direction");
+  }
+);
 
 it.each([
   ["1 image", 1],
@@ -182,12 +188,13 @@ it.each([
 });
 
 it.each(["stopped", "failed", "limit"] as const)(
-  "shows a %s pause only while the queue has rows",
+  "shows a %s pause only while the queue tray has waiting rows",
   (paused) => {
     const empty = render({ paused, items: [] });
     expect(empty).not.toMatch(/Queue paused|>Resume</);
-    for (const state of ["waiting", "sending"] as const) {
-      expect(render({ paused, items: [{ ...item, state }] })).toContain(">Resume<");
+    expect(render({ paused, items: [{ ...item, state: "waiting" }] })).toContain(">Resume<");
+    for (const state of ["sending", "steering"] as const) {
+      expect(render({ paused, items: [{ ...item, state }] })).not.toMatch(/Queue paused|>Resume</);
     }
   }
 );
@@ -262,6 +269,11 @@ it.each([true, false, "lost reply"] as const)(
     expect(client.getQueryData(queryKey)).toEqual(emptyQueue);
     expect(draft()).toMatchObject(restored);
     expect(error.mock.calls).toEqual(result === "lost reply" ? [["Connection lost"]] : []);
+    expect(info.mock.calls).toEqual(
+      result === false
+        ? [["That message already left the queue — a copy was placed in the composer"]]
+        : []
+    );
   }
 );
 
@@ -421,7 +433,20 @@ it("omits steer and ownTurn controls on held waiting rows even when canSteer is 
   expect(html).not.toContain('aria-label="Send to current turn"');
   expect(html).not.toContain('aria-label="Move to front"');
   expect(html).not.toContain(">Next<");
+  expect(html).not.toContain(">Paused<");
   expect(html).toContain(">Resume<");
+});
+
+it("marks held rows as Paused when mixed with newly queued unheld rows", () => {
+  const html = render({
+    paused: "stopped",
+    items: [
+      { ...item, id: "fresh", text: "Fresh follow-up" },
+      { ...item, id: "older", text: "Older held item", held: true },
+    ],
+  });
+  expect(html).toContain(">Paused<");
+  expect(html).toContain('aria-label="Send to current turn"');
 });
 
 it("stops an ask whose waiting row is removed in a bot's chat, and removes any other row", async () => {

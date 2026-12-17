@@ -65,7 +65,12 @@ export function TextBlock({
   // The person's own words stay as typed; a board post delivered here is Markdown the coordinator wrote for.
   if (role === "user" && !isBoardDeliveryText(text)) {
     return (
-      <p className="text-foreground text-base font-normal wrap-anywhere whitespace-pre-wrap">
+      <p
+        className={cn(
+          "text-base font-normal wrap-anywhere whitespace-pre-wrap",
+          muted ? "text-text-secondary" : "text-foreground"
+        )}
+      >
         {referenceSegments.length
           ? referenceSegments.map((segment, i) => {
               if (segment.type === "text") return <span key={i}>{mentions(segment.text)}</span>;

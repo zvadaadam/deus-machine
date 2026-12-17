@@ -78,16 +78,15 @@ async function assertStatusFits(status) {
       const range = globalThis.document.createRange();
       range.selectNodeContents(el);
       const text = range.getBoundingClientRect();
-      const rail = el.parentElement.getBoundingClientRect();
-      const message = el.parentElement.previousElementSibling.getBoundingClientRect();
+      const container = el.closest("#chat-messages")?.getBoundingClientRect();
       return (
         range.getClientRects().length === 1 &&
-        message.right <= text.left &&
-        rail.left <= text.left &&
-        text.right <= rail.right
+        container !== undefined &&
+        container.left <= text.left &&
+        text.right <= container.right
       );
     }),
-    "The full status must fit on one line beside the message"
+    "The full status caption must fit on one line inside the chat"
   );
 }
 
@@ -445,10 +444,15 @@ async function run() {
     hold.delete("moveQueuedMessage");
     console.log("PASS a departing drop target becomes inert and the drop sends no write");
 
-    // A normal row steer is delivered once, including on a double click.
+    // A normal row steer is delivered once, including on a double click, and moves into chat as a subtle pending bubble.
     await send(extra);
     await steerRow(extra).dblclick();
-    await group.getByText("Waiting to be read").waitFor();
+    await transcript.getByText("Waiting to be read", { exact: true }).waitFor();
+    await transcript
+      .locator('[data-pending-state="steering"]')
+      .getByText(extra, { exact: true })
+      .waitFor();
+    assert.equal(await group.getByText("Waiting to be read").count(), 0);
     assert.deepEqual((await drive("state")).steers, [{ turnId, input: extra }]);
     await steerRow(B).hover();
     await page.getByRole("tooltip", { name: "Send to current turn" }).waitFor();
@@ -466,7 +470,9 @@ async function run() {
         await device.addInitScript(watchLayout);
         await device.goto(url);
       }
-      await assertStatusFits(device.getByText("Waiting to be read", { exact: true }));
+      await assertStatusFits(
+        device.locator("#chat-messages").getByText("Waiting to be read", { exact: true })
+      );
       for (const theme of ["light", "dark"]) {
         await device.evaluate(
           (dark) => globalThis.document.documentElement.classList.toggle("dark", dark),
@@ -483,6 +489,14 @@ async function run() {
       assert(box.width >= 44 && box.height >= 44, await button.getAttribute("aria-label"));
     }
     const touch = await phone.context().newCDPSession(phone);
+    // Queue one more waiting row so the 4-row phone tray overflows and can be scrolled by touch.
+    const overflowRow = await backend.write("sendMessage", {
+      sessionId,
+      content: "Check touch scroll overflow.",
+      model,
+      agentHarness: harness,
+    });
+    await phoneQueue.getByText("Check touch scroll overflow.", { exact: true }).waitFor();
     const bounds = await phoneQueue.boundingBox();
     const tip = { x: bounds.x + bounds.width / 3, y: bounds.y + bounds.height - 20 };
     await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [tip] });
@@ -492,7 +506,13 @@ async function run() {
     });
     await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await until(() => phoneQueue.evaluate((el) => el.scrollTop > 0));
+    await backend.write("removeQueuedMessage", { sessionId, id: overflowRow.turnId });
+    await shows([B, C, D]);
     await drive("read");
+    await transcript
+      .getByText("Waiting to be read", { exact: true })
+      .waitFor({ state: "detached" });
+    await transcript.getByText(extra, { exact: true }).waitFor();
 
     // Hold both original WebSocket frames until A has ended and B has started.
     hold.add("steerQueuedMessage");
@@ -510,17 +530,19 @@ async function run() {
       ]
     );
     await drive("end");
-    await assertStatusFits(group.getByText("Sending", { exact: true }));
+    await assertStatusFits(transcript.getByText("Sending", { exact: true }));
+    assert.equal(await group.getByText("Sending").count(), 0);
     await until(async () => (await drive("state")).starts.at(-1) === B);
-    await assertStatusFits(phoneQueue.getByText("Sending", { exact: true }));
+    await assertStatusFits(phone.locator("#chat-messages").getByText("Sending", { exact: true }));
     await phone.screenshot({ path: path.join(evidence, "queue-phone-sending.png") });
     await assertLayout(phone);
     await page.evaluate((text) => {
-      // The two surfaces subscribe separately. Sample actual paints until the bubble is visible.
+      // Sample actual paints while the sending bubble promotes in place to its committed echo.
       globalThis.handoff = new Promise((resolve, reject) => {
         let missing = 0;
+        let duplicates = 0;
         const timer = setTimeout(
-          () => reject(new Error("The queue row never became a bubble")),
+          () => reject(new Error("The sending bubble never promoted to its echo")),
           8000
         );
         function visible(element) {
@@ -538,15 +560,17 @@ async function run() {
           return bottom - top >= 4;
         }
         function sample() {
-          const findText = (selector) =>
-            [...globalThis.document.querySelectorAll(selector)].find(
-              (el) => el.textContent === text
-            );
-          if (visible(findText("#chat-messages [id^=message-content-]"))) {
+          const matches = [
+            ...globalThis.document.querySelectorAll("#chat-messages [id^=message-content-]"),
+          ].filter((el) => el.textContent === text);
+          if (matches.length > 1) duplicates++;
+          const bubble = matches[0];
+          const committed = bubble && !bubble.closest("[data-pending-state]");
+          if (committed && visible(bubble)) {
             clearTimeout(timer);
-            return resolve(missing);
+            return resolve({ missing, duplicates });
           }
-          if (!visible(findText('[aria-label="Queued messages"] span[title]'))) missing++;
+          if (!visible(bubble)) missing++;
           globalThis.requestAnimationFrame(sample);
         }
         sample();
@@ -554,15 +578,15 @@ async function run() {
     }, B);
     await drive("echo");
     await transcript.getByText(B, { exact: true }).waitFor();
-    assert.equal(
+    assert.deepEqual(
       await page.evaluate(() => globalThis.handoff),
-      0,
-      "A painted frame lost both row and bubble"
+      { missing: 0, duplicates: 0 },
+      "A painted frame lost or duplicated the bubble during pending-to-echo handoff"
     );
     assert.deepEqual(await release(), { outcome: "queued" });
     await shows([D, C]);
     assert.equal((await queue()).items.find((item) => item.text === D)?.state, "waiting");
-    assert.deepEqual(await release(), {});
+    assert.deepEqual(await release(), { outcome: "queued" });
     await shows([note, D, C]);
     assert.equal((await queue()).items.find((item) => item.text === note)?.state, "waiting");
     assert.deepEqual(await drive("state"), { starts: [A, B], steers: [{ turnId, input: extra }] });

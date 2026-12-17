@@ -1,18 +1,12 @@
 import { chatHasStarted } from "@shared/session";
-import { agentOrigin, inputToText, type Origin } from "@zvada/agent-server/protocol";
+import { knownHarness } from "@shared/harnesses";
+import { inputToText, type Origin } from "@zvada/agent-server/protocol";
 import type * as api from "@shared/api/sessions";
 import type { ParsedInputOf } from "@shared/api/op";
-import { knownHarness } from "@shared/harnesses";
 import { hasPastedTextTag } from "@shared/pasted-text";
 import { uuidv7 } from "@shared/lib/uuid";
-import {
-  encodeOrigin,
-  getSessionRaw,
-  getWorkspaceForMiddleware,
-  recentTurns,
-  sameOrigin,
-  type SessionRow,
-} from "../../db";
+import { match } from "ts-pattern";
+import { getSessionRaw, getWorkspaceForMiddleware, recentTurns, type SessionRow } from "../../db";
 import { getDatabase } from "../../lib/database";
 import { computeWorkspacePath } from "../../middleware/workspace-loader";
 import { materializeLocalChatPastedTexts } from "../pasted-text";
@@ -23,6 +17,7 @@ import {
   ConflictError,
   DifferentTurnMessageError,
   NotFoundError,
+  ValidationError,
 } from "../../lib/errors";
 import { invalidate, onInvalidate } from "../query-engine";
 import { getSetting } from "../settings.service";
@@ -40,9 +35,21 @@ import {
   sendMessage,
   withdrawSteerRetry,
 } from "./turns";
+import {
+  ChatQueue,
+  QueueLimitError,
+  type ConsumedHook,
+  type Placement,
+  type QueueOptions,
+  type QueueRow,
+  type QueuedMessage,
+  type RowSummary,
+  type SteerReceipt,
+} from "./chat-queue";
+
+export { QueueLimitError };
 
 type Input = ParsedInputOf<typeof api.sendMessage>;
-type Message = LocalSend & { turnId: string };
 type LocalChat = Pick<
   SessionRow,
   | "status"
@@ -52,103 +59,23 @@ type LocalChat = Pick<
   | "gateway_revision"
   | "error_category"
 >;
-type SteerReceipt = "acknowledged" | "read" | "queued" | "refused" | "unconfirmed";
-type Placement = "front" | "in_place";
-interface QueueOptions {
-  /** Restore an interrupted send under the person's Resume control. */
-  restored?: boolean;
-  /** Record the actual row id, including a duplicate's. Clear the record on echo or dismissal. */
-  track?: (id: string) => () => void;
-}
 
-type Row = {
-  consumed?: () => void;
-  message: Message;
-  origin?: Origin;
-  text: string;
-  images: number;
-  state: api.QueuedMessages["items"][number]["state"];
-  held: boolean;
-  reason?: string;
-  ownTurn: boolean;
-  sentAs?: { turnId: string; reuse: boolean };
-  steer?: {
-    id: string;
-    turnId: string;
-    live?: {
-      unread: Placement;
-      answer: ReturnType<typeof Promise.withResolvers<SteerReceipt>>;
-    };
-  };
-};
-
-type Hold =
-  | { reason: "stopped"; by?: Origin }
-  | { reason: "failed" }
-  | { reason: "limit"; turnId: string; limit: NonNullable<api.QueuedMessages["limit"]> };
-interface Queue {
-  sessionId: string;
-  items: Row[];
-  hold?: Hold;
-  answered?: string;
-  busyOn?: string;
-}
-
-/**
- * Stop marks every row present, as does an interruption or the holder's failed or cancelled end.
- * Only the end of the turn holding the chat can hold the queue, unless another end returns a row still waiting for its echo.
- * After a Stop or interruption, the turn takes no more steers and only its usage limit marks rows again.
- * A cancellation credits its first Stop, and one without a stopper leaves held rows for the person.
- * All marked rows share one hold, with the person's Stop taking priority and the first agent Stop replacing a failure or limit.
- * Only a limit can hold an empty queue, and a turn that was stopped or interrupted waits for the person's Continue at a usage limit.
- * A person's send follows the last unheld row or leads the waiting rows if all are held, while an agent or assistant joins a standing hold.
- * A fresh steer may enter another turn, and an agent’s fallback row joins the hold.
- * A held row may move but cannot steer into a turn or block an unheld row.
- * With no reset time only a person may retry the limit, with the waiting head or “Continue.”
- * Resume and clearing a limit both release every marked row, and agents may resume failures, agent Stops and limits after a reported reset.
- */
-function markRows(q: Queue, turnId?: string) {
-  if (turnId !== undefined) q.answered = turnId;
-  for (const row of q.items) row.held = true;
-}
-
-function recordStop(q: Queue, by?: Origin) {
-  const prior = q.hold;
-  if (prior?.reason !== "stopped" || by?.kind === "person" || (!by && agentOrigin(prior.by)))
-    q.hold = { reason: "stopped", by };
-}
-
-function interrupt(
-  q: Queue,
-  turnId: string | undefined,
-  cause: "cancelled" | "failure",
-  by?: Origin
-) {
-  if (!turnId || q.answered !== turnId) {
-    markRows(q, turnId);
-    if (cause === "failure") q.hold ??= { reason: "failed" };
-  }
-  if (cause === "cancelled") recordStop(q, by);
-}
-
-const MAX_QUEUED_MESSAGES = 20;
-const MAX_AGENT_MESSAGES = 5;
-
-export class QueueLimitError extends ConflictError {
-  constructor(readonly limit: "agents" | "total") {
-    super(
-      limit === "agents"
-        ? `This chat already has ${MAX_AGENT_MESSAGES} messages from agents waiting. Wait for the chat to take one.`
-        : `This chat already has ${MAX_QUEUED_MESSAGES} messages waiting. Remove one, or wait for the agent to take them.`
-    );
-    this.name = "QueueLimitError";
-  }
-}
-
-const queues = new Map<string, Queue>();
-let unwatch: (() => void) | undefined;
 const MINUTE = 60_000;
+
+const queues = new Map<string, ChatQueue>();
+let unwatch: (() => void) | undefined;
 let clock: NodeJS.Timeout | undefined;
+let generation = 0;
+
+function runConsumed(hooks: readonly ConsumedHook[]) {
+  for (const hook of hooks) {
+    try {
+      hook();
+    } catch (error) {
+      console.warn("[Queue] Consumed tracker hook failed:", error);
+    }
+  }
+}
 
 const OPEN_LOCAL = `FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
   WHERE w.kind = 'worktree' AND w.state != 'archived' AND s.is_hidden = 0`;
@@ -157,6 +84,35 @@ function localChat(id: string) {
   const sql = `SELECT s.status, s.agent_harness, s.message_count, s.last_user_message_at,
     s.gateway_revision, s.error_category ${OPEN_LOCAL} AND s.id = ?`;
   return getDatabase().prepare<[string], LocalChat>(sql).get(id);
+}
+
+function summarize(content: string): RowSummary {
+  const input = toEngineInput(content);
+  return {
+    text: inputToText(input),
+    images: typeof input === "string" ? 0 : input.filter((p) => p.type === "image").length,
+  };
+}
+
+function watchResets() {
+  clearTimeout(clock);
+  const due = Math.min(...Array.from(queues.values(), (q) => q.continueDueAt(MINUTE)));
+  clock = Number.isFinite(due)
+    ? setTimeout(checkResets, Math.min(MINUTE, Math.max(0, due - Date.now()))).unref()
+    : undefined;
+}
+
+function checkResets() {
+  const now = Date.now();
+  for (const q of queues.values()) {
+    const hold = q.currentHold;
+    if (hold?.reason === "limit" && q.continueDueAt(MINUTE) <= now) {
+      void continueLimited(q, hold.turnId).catch((error) =>
+        console.warn("[Queue] Could not continue the chat:", error)
+      );
+    }
+  }
+  watchResets();
 }
 
 function notify(sessionIds: string[]) {
@@ -168,26 +124,23 @@ function notify(sessionIds: string[]) {
   invalidate(["queuedMessages"], { sessionIds });
 }
 
-function changed(q: Queue) {
+function changed(q: ChatQueue) {
   if (queues.get(q.sessionId) !== q) return;
-  if (q.hold?.reason !== "limit" && !q.items.some((row) => row.held)) {
-    delete q.hold;
-    if (!q.items.length && (!q.answered || q.answered !== holdingTurn(q.sessionId)?.turnId))
-      queues.delete(q.sessionId);
+  if (!q.reconcile(holdingTurn(q.sessionId)?.turnId)) {
+    queues.delete(q.sessionId);
   }
   notify([q.sessionId]);
 }
 
-function clearHold(q: Queue) {
-  delete q.hold;
-  for (const row of q.items) row.held = false;
+function clearHold(q: ChatQueue) {
+  q.clearHold();
   changed(q);
 }
 
-function queueFor(sessionId: string): Queue {
+function queueFor(sessionId: string): ChatQueue {
   const existing = queues.get(sessionId);
   if (existing) return existing;
-  const q: Queue = { sessionId, items: [] };
+  const q = new ChatQueue(sessionId);
   queues.set(sessionId, q);
   // Archive, hide and delete publish a changed list. A turn's scoped updates
   // cannot remove a chat. Check all held queues in one read on list changes.
@@ -197,7 +150,7 @@ function queueFor(sessionId: string): Queue {
       for (const id of ctx.sessionIds) {
         const held = queues.get(id);
         if (
-          held?.hold?.reason === "limit" &&
+          held?.currentHold?.reason === "limit" &&
           (holdingTurn(id) || localChat(id)?.error_category !== "usage_limit")
         ) {
           clearHold(held);
@@ -220,7 +173,18 @@ function queueFor(sessionId: string): Queue {
 function discardQueue(id: string) {
   const queue = queues.get(id);
   queues.delete(id);
-  for (const row of queue?.items ?? []) row.consumed?.();
+  if (queue) runConsumed(queue.discard());
+}
+
+/** Tear down in-memory queue state and timers on engine shutdown without deleting durable trackers. */
+export function resetQueues() {
+  generation += 1;
+  clearTimeout(clock);
+  clock = undefined;
+  unwatch?.();
+  unwatch = undefined;
+  for (const queue of queues.values()) queue.reset();
+  queues.clear();
 }
 
 function checkQueueRoute(chat: LocalChat, input: Input) {
@@ -230,86 +194,34 @@ function checkQueueRoute(chat: LocalChat, input: Input) {
   requireChatRoute(input.sessionId, input.gatewayRevision);
 }
 
-function newRow(q: Queue, message: Message, origin: Origin | undefined, ownTurn: boolean): Row {
-  const sender = agentOrigin(origin);
-  if (sender && q.items.filter((item) => item.origin).length >= MAX_AGENT_MESSAGES)
-    throw new QueueLimitError("agents");
-  if (q.items.length >= MAX_QUEUED_MESSAGES) throw new QueueLimitError("total");
-  const input = toEngineInput(message.content);
-  return {
-    message,
-    ownTurn,
-    state: "waiting",
-    origin: sender,
-    held: !!sender && !!q.hold,
-    text: inputToText(input),
-    images: typeof input === "string" ? 0 : input.filter((p) => p.type === "image").length,
-  };
-}
-
 /** The usage-limit hold a turn left, while the queue still holds for that turn. */
 export function limitHoldOf(sessionId: string, turnId: string) {
-  const hold = queues.get(sessionId)?.hold;
-  return hold?.reason === "limit" && hold.turnId === turnId ? hold.limit : undefined;
+  return queues.get(sessionId)?.limitHoldFor(turnId);
 }
 
 export function queuedMessages(sessionId: string): api.QueuedMessages {
-  const q = queues.get(sessionId);
-  if (!q) return { paused: null, items: [] };
-  const { hold } = q;
-  const fenced = q.busyOn && q.items.some((row) => row.state === "waiting");
-  return {
-    paused: hold?.reason ?? (fenced ? "failed" : null),
-    ...(hold?.reason === "stopped" && hold.by && { stoppedBy: hold.by }),
-    ...(hold?.reason === "limit" && { limit: hold.limit }),
-    items: q.items.map(({ message, text, images, state, origin, reason, ownTurn, held }) => ({
-      id: message.turnId,
-      text,
-      images,
-      state,
-      ...(reason && { reason }),
-      ...(origin && { origin }),
-      ...(ownTurn && { ownTurn: true }),
-      ...(held && { held: true }),
-    })),
-  };
+  return queues.get(sessionId)?.snapshot() ?? { paused: null, items: [] };
 }
 
-function waitingRow(q: Queue | undefined, id: string) {
-  return q?.items.find((item) => item.message.turnId === id && item.state === "waiting");
-}
-
-function waitForWinner(q: Queue, { competingTurnId }: ChatBusyError) {
-  if (competingEnd(q.sessionId, competingTurnId)) return true;
-  q.busyOn = competingTurnId;
+function waitForWinner(q: ChatQueue, { competingTurnId }: ChatBusyError) {
+  if (competingTurnId && competingEnd(q.sessionId, competingTurnId)) return true;
+  q.markBusy(competingTurnId);
   return false;
 }
 
 // A busy head waits for the named end, engine-confirmed absence, or Resume.
-async function drain(q: Queue | undefined, retryBusy = false) {
+async function drain(q: ChatQueue | undefined, retryBusy = false) {
   if (!q) return;
-  if (retryBusy && q.busyOn) {
-    delete q.busyOn;
-    changed(q);
-  }
-  const head = q.items.find((item) => !item.held);
-  if (head?.state !== "waiting") return;
-  if (q.busyOn && (!q.hold || head.sentAs)) return;
+  if (retryBusy && q.clearBusy()) changed(q);
+  const head = q.nextReady();
+  if (!head) return;
   if (!localChat(q.sessionId)) {
     discardQueue(q.sessionId);
     notify([q.sessionId]);
     return;
   }
   if (holdingTurn(q.sessionId)) return;
-  if (head !== q.items[0]) q.items = [head, ...q.items.filter((row) => row !== head)];
-  const previous = head.sentAs;
-  let turnId = head.message.turnId;
-  if (previous) turnId = previous.reuse ? previous.turnId : uuidv7();
-  // A strict send can report an interruption before it returns its admission promise.
-  head.sentAs = { turnId, reuse: false };
-  head.state = "sending";
-  delete head.reason;
-  const requestedTurnId = turnId !== head.message.turnId ? head.message.turnId : undefined;
+  const { turnId, requestedTurnId } = q.beginSend(head, uuidv7);
   const admission = sendMessage({ ...head.message, turnId, requestedTurnId }, head.origin);
   changed(q);
   try {
@@ -323,8 +235,14 @@ async function drain(q: Queue | undefined, retryBusy = false) {
       : error instanceof AppError
         ? error.message
         : "Could not send this queued message.";
-    if (queues.get(q.sessionId) !== q || !returnHead(q, turnId, busy, reason)) return;
-    if (!busy) interrupt(q, turnId, "failure");
+    if (queues.get(q.sessionId) !== q) return;
+    const returned = q.returnHead(turnId, busy, reason);
+    runConsumed(returned.consumed);
+    if (!returned.returned) {
+      if (returned.reasonUpdated) changed(q);
+      return;
+    }
+    if (!busy) q.interrupt(turnId, "failure");
     // The competing turn may already have ended while this attempt held the head.
     const winnerEnded = busy && waitForWinner(q, error);
     changed(q);
@@ -332,28 +250,12 @@ async function drain(q: Queue | undefined, retryBusy = false) {
   }
 }
 
-function alreadyQueued({ sessionId, turnId, content }: Message, origin?: Origin) {
-  const items = queues.get(sessionId)?.items;
-  const index = items?.findIndex((row) => row.message.turnId === turnId) ?? -1;
-  const row = items?.[index];
-  if (!row) return;
-  if (row.message.content !== content || encodeOrigin(row.origin) !== encodeOrigin(origin))
-    throw new DifferentTurnMessageError();
-  return { row, position: index + 1 };
-}
-
-function appendRow(q: Queue, item: Row) {
-  if (item.held) return q.items.push(item);
-  let at = 0;
-  for (const [index, row] of q.items.entries()) {
-    if (!row.held || row.state === "sending") at = index + 1;
-  }
-  q.items.splice(at, 0, item);
-  return at + 1;
+function alreadyQueued({ sessionId, turnId, content }: QueuedMessage, origin?: Origin) {
+  return queues.get(sessionId)?.findDuplicate(turnId, content, origin);
 }
 
 function append(
-  message: Message,
+  message: QueuedMessage,
   origin: Origin | undefined,
   chat: LocalChat,
   start = true,
@@ -361,33 +263,19 @@ function append(
 ) {
   checkQueueRoute(chat, message);
   const q = queueFor(message.sessionId);
-  const sender = agentOrigin(origin);
-  // Once the matching row has run, retrying a lost answer can queue it again.
-  const duplicate =
-    sender &&
-    q.items.find(
-      (item) =>
-        item.state === "waiting" &&
-        sameOrigin(item.origin, sender) &&
-        item.message.content === message.content
-    );
-  const row =
-    duplicate || newRow(q, message, origin, !!(message.preserveTurnId || message.ownTurn));
-  if (options?.track) row.consumed = options.track(row.message.turnId);
-  if (duplicate) return q.items.indexOf(duplicate) + 1;
-  if (options?.restored) {
-    recordStop(q);
-    row.held = true;
-    row.reason = "Deus restarted before this update was delivered.";
-  }
-  const position = appendRow(q, row);
+  const { position, inserted } = q.enqueue(message, summarize(message.content), origin, options);
+  if (!inserted) return position;
   changed(q);
   if (start) void drain(q);
   return position;
 }
 
 /** The operator commits a row at its access check. Only the drain starts it. */
-export async function enqueueMessage(message: Message, origin: Origin, options?: QueueOptions) {
+export async function enqueueMessage(
+  message: QueuedMessage,
+  origin: Origin,
+  options?: QueueOptions
+) {
   const { sessionId, turnId } = message;
   const queued = alreadyQueued(message, origin);
   if (queued) return { position: queued.position };
@@ -403,7 +291,7 @@ export function isSendPending(sessionId: string, turnId: string) {
   return (
     holder?.turnId === turnId ||
     holder?.requestedTurnId === turnId ||
-    queues.get(sessionId)?.items.some((item) => item.message.turnId === turnId) === true
+    queues.get(sessionId)?.hasTurn(turnId) === true
   );
 }
 
@@ -415,7 +303,7 @@ export async function sendOrQueue(input: LocalSend) {
   const queued = { turnId: message.turnId, queued: true as const };
   if (alreadyQueued(message)) return queued;
   const queue = queues.get(sessionId);
-  const behind = queue?.items.some((item) => !item.held && item.state === "waiting");
+  const behind = queue?.hasUnheldWaiting() ?? false;
   const admission =
     behind || holdingTurn(sessionId) ? previousSend(message, message.turnId) : sendMessage(message);
   let start = !behind;
@@ -436,8 +324,8 @@ export async function sendOrQueue(input: LocalSend) {
 
 type SteerResult = { outcome: "steered" | "queued" | "sent" | "unconfirmed" };
 
-function canSteer(q: Queue, chat: LocalChat, turnId: string | undefined): turnId is string {
-  if (turnId === undefined || q.answered === turnId || chat.status === "error") return false;
+function canSteer(q: ChatQueue, chat: LocalChat, turnId: string | undefined): turnId is string {
+  if (turnId === undefined || q.isAnswered(turnId) || chat.status === "error") return false;
   const turn = holdingTurn(q.sessionId);
   return turn?.turnId === turnId && turn.phase !== "preparing";
 }
@@ -449,26 +337,19 @@ function waitingOnCard(chat: LocalChat, sessionId: string, turnId?: string) {
   if (chat.status === "needs_plan_response") return "plan";
 }
 
-/** Keep the sending head and earlier fresh steers ahead of a front-of-queue fallback. */
-function putFirst(q: Queue, items: Row[]) {
-  const rest = q.items.filter((row) => !items.includes(row));
-  const first = rest.findIndex(
-    (row) => row.state !== "sending" && !(row.ownTurn && row.state === "steering")
-  );
-  rest.splice(first < 0 ? rest.length : first, 0, ...items);
-  q.items = rest;
-}
-
 /** A receipt belongs to its named turn. The row stays in its slot while the wire answers. */
-function steerInto(q: Queue, item: Row, chat: LocalChat, turnId: string, unread: Placement) {
+function steerInto(
+  q: ChatQueue,
+  item: QueueRow,
+  chat: LocalChat,
+  turnId: string,
+  unread: Placement
+) {
   const id = item.ownTurn ? item.message.turnId : uuidv7();
-  const answer = Promise.withResolvers<SteerReceipt>();
-  const live = { unread, answer };
-  item.steer = { id, turnId, live };
-  item.state = "steering";
+  const live = q.beginSteer(item, turnId, unread, id);
   changed(q);
-  void admit().then(answer.resolve, answer.reject);
-  return answer.promise;
+  void admit().then(live.answer.resolve, live.answer.reject);
+  return live.answer.promise;
 
   async function admit(): Promise<SteerReceipt> {
     let delivered = item.message.content;
@@ -481,16 +362,22 @@ function steerInto(q: Queue, item: Row, chat: LocalChat, turnId: string, unread:
           workspace && workspace.kind !== "cloud" ? computeWorkspacePath(workspace) : undefined;
         delivered = await materializeLocalChatPastedTexts(delivered, cwd);
       } catch (error) {
-        if (item.steer?.live === live) {
-          delete item.steer;
-          item.state = "waiting";
-          if (item.ownTurn) {
-            const idx = q.items.indexOf(item);
-            if (idx >= 0) q.items.splice(idx, 1);
-          }
+        const rolled = q.rollbackSteer(item, live);
+        runConsumed(rolled.consumed);
+        if (rolled.rolledBack) changed(q);
+        throw error;
+      }
+      // The turn may have ended, opened a card, been stopped, or the chat archived while materializing pastes.
+      if (item.phase !== live) return live.answer.promise;
+      if (queues.get(q.sessionId) !== q) return "queued";
+      const current = localChat(q.sessionId);
+      const card = current ? waitingOnCard(current, q.sessionId, turnId) : undefined;
+      if (!current || card || !canSteer(q, current, turnId)) {
+        if (q.refuseSteer(item, live)) {
+          if (card && item.ownTurn) q.reappend(item);
           changed(q);
         }
-        throw error;
+        return card ?? "refused";
       }
     }
     const result = await steerTurn(chat.agent_harness, {
@@ -500,21 +387,24 @@ function steerInto(q: Queue, item: Row, chat: LocalChat, turnId: string, unread:
       input: toEngineInput(delivered),
       ...(item.origin && { origin: item.origin }),
     }).catch((error: unknown) => {
-      if (error instanceof DifferentTurnMessageError && item.steer?.live === live) {
-        delete item.steer;
-        item.state = "waiting";
-        if (item.ownTurn) q.items.splice(q.items.indexOf(item), 1);
-        changed(q);
-        throw error;
+      const deterministic =
+        error instanceof DifferentTurnMessageError ||
+        error instanceof AgentServerDisconnectedError ||
+        error instanceof ValidationError;
+      if (deterministic) {
+        const rolled = q.rollbackSteer(item, live);
+        runConsumed(rolled.consumed);
+        if (rolled.rolledBack) {
+          changed(q);
+          throw error;
+        }
       }
     });
-    if (item.steer?.live !== live) return answer.promise;
+    if (item.phase !== live) return live.answer.promise;
     if (queues.get(q.sessionId) !== q) return "queued";
     if (!result) return "unconfirmed";
     if (result.outcome === "steered") return "acknowledged";
-    delete item.steer.live;
-    item.state = "waiting";
-    changed(q);
+    if (q.refuseSteer(item, live)) changed(q);
     return "refused";
   }
 }
@@ -535,12 +425,11 @@ export async function steerMessage(
   if (steerId !== undefined) {
     const held = alreadyQueued(message, origin)?.row;
     if (held) {
-      const pending = held.steer;
-      if (held.ownTurn && pending && pending.turnId !== turnId)
+      if (held.ownTurn && held.steerRef && held.steerRef.turnId !== turnId)
         throw new DifferentTurnMessageError();
-      return freshOutcome(
-        pending?.id === steerId && pending.live ? await pending.live.answer.promise : "queued"
-      );
+      const live =
+        held.phase.state === "steering" && held.phase.id === steerId ? held.phase : undefined;
+      return freshOutcome(live ? await live.answer.promise : "queued");
     }
     const sent = previousSend(message, steerId, origin);
     if (sent) return sent.then(() => ({ outcome: "queued" }) as const);
@@ -558,14 +447,13 @@ export async function steerMessage(
   }
   checkQueueRoute(chat, input);
   const q = queueFor(sessionId);
-  const item = newRow(q, message, origin, true);
-  if (turnId !== undefined) item.steer = { id: message.turnId, turnId };
-  if (waitingOnCard(chat, sessionId, turnId)) {
-    appendRow(q, item);
+  const item = q.createRow(message, summarize(message.content), origin, true);
+  const onCard = Boolean(waitingOnCard(chat, sessionId, turnId));
+  q.insertFreshSteer(item, turnId, onCard);
+  if (onCard) {
     changed(q);
     return { outcome: "queued" };
   }
-  putFirst(q, [item]);
   if (canSteer(q, chat, turnId)) {
     const receipt = await steerInto(q, item, chat, turnId, "front");
     if (receipt !== "refused") return freshOutcome(receipt);
@@ -580,9 +468,9 @@ export async function steerQueuedMessage(
   fallback: Placement
 ) {
   const q = queues.get(sessionId);
-  const item = q?.items.find((row) => row.message.turnId === id);
-  if (!q || !item || item.state === "sending") return "gone";
-  if (item.steer?.live) return item.steer.live.answer.promise;
+  const item = q?.row(id);
+  if (!q || !item || item.phase.state === "sending") return "gone";
+  if (item.phase.state === "steering") return item.phase.answer.promise;
   const { ownTurn } = item;
   const chat = localChat(sessionId);
   if (!chat) return "gone";
@@ -595,100 +483,43 @@ export async function steerQueuedMessage(
     if (receipt !== "refused") return receipt;
     waiting = "refused";
   }
-  // The window arrow puts an untaken row first. An agent’s send_now keeps its place.
-  if (fallback === "front" && waitingRow(q, id) === item) {
-    putFirst(q, [item]);
+  // The window arrow puts an untaken row first. An agent's send_now keeps its place.
+  if (fallback === "front" && q.waitingRow(id) === item && !item.held) {
+    q.putFirst([item]);
     changed(q);
   }
   return (await drain(q))?.item === item ? "sent" : waiting;
 }
 
 export function queuedMessage(sessionId: string, id: string) {
-  const item = waitingRow(queues.get(sessionId), id);
+  const item = queues.get(sessionId)?.waitingRow(id);
   return { content: item?.message.content ?? null };
 }
 
 export function moveQueuedMessage(sessionId: string, id: string, before: string | null) {
   const q = queues.get(sessionId);
-  const item = waitingRow(q, id);
-  const next = before === null ? undefined : waitingRow(q, before);
-  if (!q || !item || (before !== null && !next)) return { moved: false };
-  const from = q.items.indexOf(item);
-  if (item === next || q.items[from + 1] === next) return { moved: false };
-  q.items.splice(from, 1);
-  q.items.splice(next ? q.items.indexOf(next) : q.items.length, 0, item);
+  if (!q?.move(id, before)) return { moved: false };
   changed(q);
   return { moved: true };
 }
 
 export function removeQueuedMessage(sessionId: string, id: string) {
   const q = queues.get(sessionId);
-  const item = waitingRow(q, id);
-  if (!q || !item) return { removed: false };
-  q.items.splice(q.items.indexOf(item), 1);
-  item.consumed?.();
+  if (!q) return { removed: false };
+  const result = q.removeWaiting(id);
+  runConsumed(result.consumed);
+  if (!result.removed) return { removed: false };
   changed(q);
   return { removed: true };
 }
 
-export async function resumeQueuedMessages(sessionId: string, by?: Origin) {
-  const q = queues.get(sessionId);
-  const hold = q?.hold;
-  const agent = agentOrigin(by);
-  const retry = !!q?.busyOn;
-  if (!q || (!hold && !retry)) return { outcome: "open" } as const;
-  if (agent && hold?.reason === "stopped" && !agentOrigin(hold.by))
-    return { outcome: "person_only" } as const;
-  if (agent && hold?.reason === "limit") {
-    if (hold.limit.resetsAt === undefined) return { outcome: "person_only" } as const;
-    if (hold.limit.resetsAt > Date.now()) return { outcome: "before_reset" } as const;
-  }
-  if (hold?.reason === "limit" && hold.limit.resetsAt === undefined && !q.items.length)
-    return { outcome: "resumed", turnId: (await continueLimited(q, hold.turnId))?.turnId } as const;
-  clearHold(q);
-  return { outcome: "resumed", turnId: (await drain(q, retry))?.turnId } as const;
-}
-
-export function continueAfterLimit(sessionId: string, on: boolean) {
-  const q = queues.get(sessionId);
-  if (q?.hold?.reason !== "limit" || q.hold.limit.resetsAt === undefined)
-    throw new ConflictError("This chat has no reported reset time.");
-  if (on && q.hold.limit.resetsAt <= Date.now())
-    return continueLimited(q, q.hold.turnId).then(() => ({}));
-  q.hold.limit.continues = on;
-  changed(q);
-  return {};
-}
-
-function continueAt(q: Queue) {
-  return q.hold?.reason === "limit" && q.hold.limit.continues
-    ? (q.hold.limit.resetsAt ?? Infinity) + MINUTE
-    : Infinity;
-}
-
-function watchResets() {
-  clearTimeout(clock);
-  const due = Math.min(...Array.from(queues.values(), continueAt));
-  clock = Number.isFinite(due)
-    ? setTimeout(checkResets, Math.min(MINUTE, Math.max(0, due - Date.now()))).unref()
-    : undefined;
-}
-
-function checkResets() {
-  const now = Date.now();
-  for (const q of queues.values()) {
-    if (q.hold?.reason === "limit" && continueAt(q) <= now)
-      void continueLimited(q, q.hold.turnId).catch((error) =>
-        console.warn("[Queue] Could not continue the chat:", error)
-      );
-  }
-  watchResets();
-}
-
-async function continueLimited(q: Queue, turnId: string) {
+async function continueLimited(q: ChatQueue, turnId: string) {
   const id = q.sessionId;
-  const hold = q.hold?.reason === "limit" && q.hold.turnId === turnId ? q.hold : undefined;
-  const heldRows = new Set(q.items.filter((row) => row.held));
+  const runGeneration = generation;
+  const currentHold = q.currentHold;
+  const hold =
+    currentHold?.reason === "limit" && currentHold.turnId === turnId ? currentHold : undefined;
+  const heldRows = q.heldRowsSnapshot();
   const chat = localChat(id);
   if (chat?.status !== "error" || chat.error_category !== "usage_limit" || holdingTurn(id)) {
     clearHold(q);
@@ -698,18 +529,19 @@ async function continueLimited(q: Queue, turnId: string) {
     clearHold(q);
     return;
   }
-  if (!q.items.length && !knownHarness(chat.agent_harness)) {
+  if (!q.length && !knownHarness(chat.agent_harness)) {
     clearHold(q);
     return;
   }
   const priorSession = getSessionRaw(getDatabase(), id);
   const stopBefore = setupStop(id);
   const restore = () => {
-    if (!hold || holdingTurn(id) || setupStop(id) !== stopBefore) return;
+    if (runGeneration !== generation || !hold || holdingTurn(id) || setupStop(id) !== stopBefore)
+      return;
     const current = localChat(id);
     if (!current || recentTurns(getDatabase(), id, 1)[0]?.turnId !== turnId) return;
     const existing = queues.get(id);
-    if (existing?.hold?.reason === "stopped") return;
+    if (existing?.currentHold?.reason === "stopped") return;
     if (priorSession && current.error_category !== "usage_limit") {
       persistSessionStatus(
         id,
@@ -720,17 +552,14 @@ async function continueLimited(q: Queue, turnId: string) {
       invalidate(["workspaces", "sessions", "session"], { sessionIds: [id] });
     }
     const target = existing ?? queueFor(id);
-    for (const row of heldRows) {
-      if (target.items.includes(row)) row.held = true;
-    }
-    target.hold = { ...hold, limit: { ...hold.limit, continues: false } };
+    target.restoreLimitHold(hold, heldRows);
     changed(target);
   };
   if (!isConnected()) {
     restore();
     throw new AgentServerDisconnectedError();
   }
-  if (q.items.length) {
+  if (q.length) {
     clearHold(q);
     const started = await drain(q, true);
     if (!started) restore();
@@ -743,7 +572,7 @@ async function continueLimited(q: Queue, turnId: string) {
       ...continuedSettings(id),
       permissionMode: continuedPermissionMode(id),
     });
-    if (q.hold === hold) clearHold(q);
+    if (q.currentHold === hold) clearHold(q);
     return started;
   } catch (error) {
     restore();
@@ -751,61 +580,55 @@ async function continueLimited(q: Queue, turnId: string) {
   }
 }
 
+export async function resumeQueuedMessages(sessionId: string, by?: Origin) {
+  const q = queues.get(sessionId);
+  if (!q) return { outcome: "open" } as const;
+  return match(q.checkResume(by, Date.now()))
+    .with({ action: "open" }, () => ({ outcome: "open" }) as const)
+    .with({ action: "person_only" }, () => ({ outcome: "person_only" }) as const)
+    .with({ action: "before_reset" }, () => ({ outcome: "before_reset" }) as const)
+    .with({ action: "continue_limit" }, async ({ turnId }) => ({
+      outcome: "resumed" as const,
+      turnId: (await continueLimited(q, turnId))?.turnId,
+    }))
+    .with({ action: "drain" }, async ({ retryBusy }) => {
+      clearHold(q);
+      return { outcome: "resumed" as const, turnId: (await drain(q, retryBusy))?.turnId };
+    })
+    .exhaustive();
+}
+
+export function continueAfterLimit(sessionId: string, on: boolean) {
+  const q = queues.get(sessionId);
+  const hold = q?.currentHold;
+  if (!q || hold?.reason !== "limit" || hold.limit.resetsAt === undefined)
+    throw new ConflictError("This chat has no reported reset time.");
+  if (on && hold.limit.resetsAt <= Date.now())
+    return continueLimited(q, hold.turnId).then(() => ({}));
+  q.setLimitContinues(on);
+  changed(q);
+  return {};
+}
+
 export function userEcho(sessionId: string, turnId: string, steerId?: string) {
   const q = queues.get(sessionId);
   if (!q) return;
-  const index = q.items.findIndex(({ sentAs, steer }) =>
-    steerId === undefined
-      ? sentAs?.turnId === turnId
-      : steer?.id === steerId && steer.turnId === turnId
-  );
-  if (index < 0) return;
-  const item = q.items.splice(index, 1)[0]!;
-  item.consumed?.();
-  if (steerId !== undefined) {
-    item.steer?.live?.answer.resolve("read");
-    delete item.steer;
-    if (item.state === "sending" && item.sentAs)
-      void withdrawSteerRetry(sessionId, item.sentAs.turnId).then((withdrawn) => {
-        if (withdrawn) void drain(q);
-      });
+  const { matched, withdrawTurnId, consumed } = q.consumeEcho(turnId, steerId);
+  runConsumed(consumed);
+  if (!matched) return;
+  if (withdrawTurnId) {
+    void withdrawSteerRetry(sessionId, withdrawTurnId).then((withdrawn) => {
+      if (withdrawn) void drain(q);
+    });
   }
   changed(q);
-}
-
-function returnHead(q: Queue, turnId: string, reuse = false, reason?: string) {
-  const head = q.items.find((item) => item.sentAs?.turnId === turnId);
-  if (!head?.sentAs) return false;
-  if (reason) {
-    head.reason = reason;
-    if (head.state === "waiting") changed(q); // Setup already returned this attempt.
-  }
-  // A busy reply keeps its retry id even if Stop already returned the head.
-  if (head.state === "sending") head.state = "waiting";
-  else if (!reuse) return false;
-  // The sender retries a missing exact receipt. The queue must never run it under a new id.
-  if (!reuse && head.message.preserveTurnId) q.items.splice(q.items.indexOf(head), 1);
-  head.sentAs.reuse = reuse;
-  return true;
 }
 
 export function recoverSteers(id: string, turnId: string, missingHead = false) {
   const q = queues.get(id);
   if (!q) return;
-  const kept: string[] = [];
-  const front: Row[] = [];
-  for (const item of q.items) {
-    const steer = item.steer;
-    if (steer?.turnId !== turnId || !steer.live) continue;
-    steer.live.answer.resolve("queued");
-    if (steer.live.unread === "front") front.push(item);
-    delete steer.live;
-    item.state = "waiting";
-    item.ownTurn = true;
-    kept.push(steer.id);
-  }
-  if (front.length) putFirst(q, front);
-  if (missingHead) returnHead(q, turnId);
+  const { kept, consumed } = q.recoverSteers(turnId, missingHead);
+  runConsumed(consumed);
   return kept;
 }
 
@@ -815,11 +638,10 @@ export function onTurnNotice(id: string, event: TurnNotice) {
   if (event.type === "deduplicated") {
     const q = queues.get(id);
     if (!q) return;
-    const index = q.items.findIndex((item) => item.sentAs?.turnId === event.turnId);
-    if (index >= 0) q.items.splice(index, 1);
-    const clearedBusy = q.busyOn === event.turnId;
-    if (clearedBusy) delete q.busyOn;
-    if (index >= 0 || clearedBusy) changed(q);
+    const removed = q.removeBySentTurn(event.turnId);
+    runConsumed(removed.consumed);
+    const clearedBusy = q.clearBusyFor(event.turnId);
+    if (removed.removed || clearedBusy) changed(q);
     void drain(q, clearedBusy);
     return;
   }
@@ -828,28 +650,27 @@ export function onTurnNotice(id: string, event: TurnNotice) {
   const q = queues.get(id) ?? (keepEmpty && localChat(id) ? queueFor(id) : undefined);
   if (!q) return;
   if (event.type === "stop") {
-    markRows(q, event.turnId);
-    recordStop(q, event.by);
+    q.stop(event.turnId, event.by);
     changed(q);
     return;
   }
   const gone = event.type === "end" || event.gone;
   const turnId = event.turnId;
-  if (gone && turnId) recoverSteers(id, turnId);
-  const missingEcho = gone && turnId !== undefined && returnHead(q, turnId);
-  if (event.type === "interrupted") interrupt(q, turnId, event.cause, event.by);
+  if (gone && turnId) {
+    const recovered = q.recoverSteers(turnId);
+    runConsumed(recovered.consumed);
+  }
+  const missingHead = gone && turnId !== undefined ? q.returnHead(turnId) : undefined;
+  if (missingHead) runConsumed(missingHead.consumed);
+  const missingEcho = missingHead?.returned === true;
+  if (event.type === "interrupted") q.interrupt(turnId, event.cause, event.by);
   else if (event.held && event.limit) {
-    const continues =
-      q.answered !== turnId &&
-      event.limit.resetsAt !== undefined &&
-      getSetting("continue_after_usage_limit") === true;
-    markRows(q, turnId);
-    q.hold ??= { reason: "limit", turnId: event.turnId, limit: { ...event.limit, continues } };
+    q.setLimitHold(event.turnId, event.limit, getSetting("continue_after_usage_limit") === true);
   } else if (event.held || missingEcho) {
-    if (event.cancelled) interrupt(q, turnId, "cancelled", event.by);
-    else if (missingEcho || event.outcome?.status === "error") interrupt(q, turnId, "failure");
+    if (event.cancelled) q.interrupt(turnId, "cancelled", event.by);
+    else if (missingEcho || event.outcome?.status === "error") q.interrupt(turnId, "failure");
   }
   changed(q);
-  const winnerEnded = event.type === "end" && q.busyOn === event.turnId;
+  const winnerEnded = event.type === "end" && q.matchesBusy(event.turnId);
   if (winnerEnded || (event.type === "end" ? event.outcome : gone)) void drain(q, winnerEnded);
 }

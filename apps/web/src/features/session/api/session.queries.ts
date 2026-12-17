@@ -5,6 +5,7 @@
 
 import { useQuery, useMutation, useIsMutating, useQueryClient } from "@tanstack/react-query";
 import { produce } from "immer";
+import { toast } from "sonner";
 import { api } from "@shared/api";
 import type { PaginatedMessages } from "@shared/types/session";
 import { queryKeys } from "@/shared/api/queryKeys";
@@ -69,13 +70,17 @@ export function useSession(sessionId: string | null) {
   });
 }
 
-export function useQueuedMessages(sessionId: string) {
+export function useQueuedMessages(sessionId: string, enabled = true) {
   const queryKey = queryKeys.sessions.queued(sessionId);
   const params = { sessionId };
-  useQuerySubscription(api.queuedMessages, { queryKey, params });
+  useQuerySubscription(
+    api.queuedMessages,
+    enabled ? { queryKey, params } : { queryKey, params, enabled }
+  );
   return useQuery({
     queryKey,
     queryFn: () => call(api.queuedMessages, params),
+    enabled,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
   });
@@ -94,7 +99,10 @@ export function useEditQueuedMessage(sessionId: string) {
       const { content } = await host.call(api.queuedMessage, params);
       if (content === null) return;
       await returnContentToComposer(sessionId, content, store);
-      await host.call(api.removeQueuedMessage, params);
+      const { removed } = await host.call(api.removeQueuedMessage, params);
+      if (!removed) {
+        toast.info("That message already left the queue — a copy was placed in the composer");
+      }
     },
   });
   return { edit, editing };
@@ -251,7 +259,8 @@ export function useSendMessage() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async ({ mode, turnId, ...input }: SendMessageVariables) => {
+    mutationFn: async (variables: SendMessageVariables) => {
+      const { mode, turnId: _turnId, ...input } = variables;
       const { sessionId, content, model, agentHarness, thinkingLevel } = input;
       // Mac-CLOSED direct lane: a live direct channel means this session streams
       // straight from agnt, so its prompt goes there too — no Mac backend to relay
@@ -262,9 +271,9 @@ export function useSendMessage() {
       // agnt resolves the org key at dispatch.
       const direct = getDirectSession(sessionId, queryClient);
       if (direct && input.gatewayRevision) throw new Error("Gateways run on this computer.");
-      if (direct && mode !== "steer") {
+      if (direct && variables.mode !== "steer") {
         if (!thinkingLevel) throw new Error("Choose a thinking level for this cloud chat.");
-        direct.sendMessage(content, turnId, { model, agentHarness, thinkingLevel });
+        direct.sendMessage(content, variables.turnId, { model, agentHarness, thinkingLevel });
         return;
       }
       // A direct session whose channel isn't registered yet (socket mid-connect,
@@ -280,8 +289,10 @@ export function useSendMessage() {
       // disposes this client; it cannot redirect the pending send to the new host.
       const backend = runtimeForQueryClient(queryClient) ?? { isConnected, connect, call };
       if (!backend.isConnected()) await backend.connect();
-      const op = mode === "steer" ? api.steerMessage : api.sendMessage;
-      return backend.call(op, { ...input, turnId });
+      if (mode === "steer") {
+        return backend.call(api.steerMessage, { ...input, turnId: variables.turnId });
+      }
+      return backend.call(api.sendMessage, { ...input, turnId: variables.turnId });
     },
 
     onMutate: async ({ sessionId, content, model, turnId, mode }) => {
@@ -319,7 +330,7 @@ export function useSendMessage() {
     },
 
     onSuccess: (result, { sessionId }, optimistic) => {
-      if (!result?.queued || !optimistic) return;
+      if (!result || !("queued" in result) || !result.queued || !optimistic) return;
       dropOptimisticMessage(queryClient, sessionId, optimistic.turnId);
     },
 
