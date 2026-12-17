@@ -445,6 +445,7 @@ it.each(["worktree", "cloud"] as const)("paints %s user messages on mount", (wor
     });
     expect(html).toContain('data-message-id="message-1"');
     expect(html).not.toContain("chat-item-enter");
+    expect(html).not.toContain("chat-user-enter");
   } finally {
     client.clear();
   }
@@ -674,4 +675,224 @@ it("shows the working indicator when an off-page turn starts after an ended assi
   } finally {
     client.clear();
   }
+});
+
+describe("in-chat pending steering and sending bubbles", () => {
+  it("renders steering and sending rows as subtle bubbles with captions and preserves key stability on echo", () => {
+    const client = new QueryClient();
+    const sessionId = messages[0].session_id;
+    const steerId = "s-live";
+    const steerMsgId = steerMessageId(steerId);
+    const activeMessages = [...messages, reply("turn-1", 1, "Working now")];
+    try {
+      client.setQueryData(queryKeys.sessions.queued(sessionId), {
+        paused: null,
+        items: [
+          {
+            id: "steer-row",
+            text: "Check the edge cases",
+            images: 2,
+            state: "steering",
+            messageId: steerMsgId,
+          },
+          {
+            id: "waiting-row",
+            text: "Stays in tray",
+            images: 0,
+            state: "waiting",
+          },
+        ],
+      });
+
+      const pendingHtml = renderChat(client, {
+        sessionId,
+        messages: activeMessages,
+        turns: [{ turnId: "turn-1", startedAt: 1 }],
+        loading: false,
+        sessionStatus: "working",
+        workspaceKind: "worktree",
+      });
+      const pendingVirtual = virtualization.mock.calls.at(-1)![0];
+      const pendingKeys = Array.from({ length: pendingVirtual.count }, (_, i) =>
+        pendingVirtual.getItemKey(i)
+      );
+      expect(pendingKeys.at(-1)).toBe(steerMsgId);
+      expect(pendingHtml).toContain(`data-message-id="${steerMsgId}"`);
+      expect(pendingHtml).toContain('data-pending-state="steering"');
+      expect(pendingHtml).toContain("bg-user-bubble-pending");
+      expect(pendingHtml).toContain("Check the edge cases");
+      expect(pendingHtml).toContain("2 images");
+      expect(pendingHtml).toContain(">Waiting to be read<");
+      expect(pendingHtml).not.toContain("Stays in tray");
+
+      // Once the steer echo lands (even before queuedMessages removes it), it promotes in place
+      // under the exact same virtualizer key without duplication.
+      const echoed: Message = {
+        ...messages[0],
+        id: steerMsgId,
+        turn_id: "turn-1",
+        seq: 2,
+        parts: createSteerEchoParts("Check the edge cases", steerId),
+      };
+      const committedHtml = renderChat(client, {
+        sessionId,
+        messages: [...activeMessages, echoed],
+        turns: [{ turnId: "turn-1", startedAt: 1 }],
+        loading: false,
+        sessionStatus: "working",
+        workspaceKind: "worktree",
+      });
+      const committedVirtual = virtualization.mock.calls.at(-1)![0];
+      const committedKeys = Array.from({ length: committedVirtual.count }, (_, i) =>
+        committedVirtual.getItemKey(i)
+      );
+      expect(committedKeys[pendingKeys.indexOf(steerMsgId)]).toBe(steerMsgId);
+      expect(committedHtml.match(/Check the edge cases/g)).toHaveLength(1);
+      expect(committedHtml).not.toContain('data-pending-state="steering"');
+      expect(committedHtml).not.toContain("Waiting to be read");
+      expect(committedHtml).toContain("from-user-bubble");
+    } finally {
+      client.clear();
+    }
+  });
+
+  it("renders a sending row in an empty local chat and ignores queued rows on cloud chats", () => {
+    const client = new QueryClient();
+    const sessionId = "sending-chat";
+    try {
+      client.setQueryData(queryKeys.sessions.queued(sessionId), {
+        paused: null,
+        items: [
+          {
+            id: "next-turn",
+            text: "Start the build",
+            images: 0,
+            state: "sending",
+            messageId: echoMessageId("next-turn"),
+          },
+        ],
+      });
+
+      const localHtml = renderChat(client, {
+        sessionId,
+        messages: [],
+        loading: false,
+        sessionStatus: "idle",
+        workspaceKind: "worktree",
+      });
+      expect(localHtml).toContain('data-pending-state="sending"');
+      expect(localHtml).toContain("chat-user-enter");
+      expect(localHtml).toContain("Start the build");
+      expect(localHtml).toContain(">Sending<");
+      expect(localHtml).not.toContain("What would you like to work on?");
+
+      const cloudHtml = renderChat(client, {
+        sessionId,
+        messages: [],
+        loading: false,
+        sessionStatus: "idle",
+        workspaceKind: "cloud",
+      });
+      expect(cloudHtml).not.toContain("Start the build");
+      expect(cloudHtml).not.toContain('data-pending-state="sending"');
+      expect(cloudHtml).toContain("What would you like to work on?");
+    } finally {
+      client.clear();
+    }
+  });
+
+  it("retains pending steer text and image pill across a parts:[] message.started frame after queue removal", () => {
+    const client = new QueryClient();
+    const sessionId = "steer-handoff-frame";
+    const steerId = "s-frame";
+    const steerMsgId = steerMessageId(steerId);
+    const activeMessages: Message[] = [
+      {
+        ...messages[0],
+        session_id: sessionId,
+        turn_id: "turn-1",
+        parts: createUserEchoParts("Initial prompt", "turn-1"),
+      },
+    ];
+    const emptyEcho: Message = {
+      ...messages[0],
+      id: steerMsgId,
+      session_id: sessionId,
+      turn_id: "turn-1",
+      seq: 2,
+      parts: [],
+    };
+    const fullEcho: Message = {
+      ...emptyEcho,
+      parts: createSteerEchoParts("Do not flash empty", steerId),
+    };
+
+    function FrameReplay({ through }: { through: number }) {
+      const [step, advance] = useState(0);
+      const element = Chat({
+        sessionId,
+        messages:
+          step === 0
+            ? activeMessages
+            : step === 1
+              ? [...activeMessages, emptyEcho]
+              : [...activeMessages, fullEcho],
+        turns: [{ turnId: "turn-1", startedAt: 1 }],
+        loading: false,
+        sessionStatus: "working",
+        workspaceKind: "worktree",
+      });
+      if (step < through) {
+        if (step === 0) {
+          // Step 1 simulates message.started clearing queuedMessages before message.part arrives.
+          client.setQueryData(queryKeys.sessions.queued(sessionId), { paused: null, items: [] });
+        }
+        advance(step + 1);
+      }
+      return element;
+    }
+
+    const renderStep = (through: number) => {
+      client.setQueryData(queryKeys.sessions.queued(sessionId), {
+        paused: null,
+        items: [
+          {
+            id: steerId,
+            text: "Do not flash empty",
+            images: 1,
+            state: "steering",
+            messageId: steerMsgId,
+          },
+        ],
+      });
+      virtualization.mockReturnValue({ width: 800, height: 900 });
+      return renderToStaticMarkup(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(SessionProvider, {
+            sessionId,
+            sessionStatus: "working",
+            subagentMessages: new Map(),
+            children: createElement(FrameReplay, { through }),
+          })
+        )
+      );
+    };
+
+    try {
+      const midFrame = renderStep(1);
+      expect(midFrame).toContain("Do not flash empty");
+      expect(midFrame).toContain("1 image");
+      expect(midFrame).toContain('data-pending-state="steering"');
+
+      const finalFrame = renderStep(2);
+      expect(finalFrame).toContain("Do not flash empty");
+      expect(finalFrame).not.toContain('data-pending-state="steering"');
+      expect(finalFrame).not.toContain("Waiting to be read");
+    } finally {
+      virtualization.mockReset();
+      client.clear();
+    }
+  });
 });

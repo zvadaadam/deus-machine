@@ -1461,7 +1461,7 @@ describe("messages held for a local chat", () => {
           : () => run(api.steerMessage, { ...message("follow-up"), turnId });
       end("A");
       await vi.waitFor(() => expect(wireTurnId()).toBe("B"));
-      await expect(request()).resolves.toEqual(source === "row" ? { outcome: "queued" } : {});
+      await expect(request()).resolves.toEqual({ outcome: "queued" });
       expect(engine.steerTurn).not.toHaveBeenCalled();
       expect((await queue()).items).toMatchObject([
         { text: "Message follow-up", state: "waiting" },
@@ -1650,7 +1650,13 @@ describe("messages held for a local chat", () => {
       const admit = holdAdmission();
       const resuming = resumeInWindow();
       const rows = [
-        { id: "head", text: "Message head", images: 0, state: "sending" },
+        {
+          id: "head",
+          text: "Message head",
+          images: 0,
+          state: "sending",
+          messageId: echoMessageId("head"),
+        },
         { id: "tail", text: "Message tail", images: 0, state: "waiting" },
       ];
       expect(starts()).toEqual(["first"]);
@@ -5648,7 +5654,10 @@ describe("operating another chat's queue", () => {
         error_message,
         error_category,
       });
-      expect(await queue()).toMatchObject({ paused: null, items: [waitingRow("R")] });
+      expect(await queue()).toMatchObject({
+        paused: started ? null : "failed",
+        items: [waitingRow("R")],
+      });
       if (started) {
         end("A");
         await vi.waitFor(() => expect(starts()).toEqual(["A", "R"]));

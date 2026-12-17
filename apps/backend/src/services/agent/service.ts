@@ -43,7 +43,7 @@ import {
   tellWatch,
   type TurnWatch,
 } from "./chat-turn";
-import { onTurnNotice, recoverSteers, userEcho } from "./queue";
+import { onTurnNotice, recoverSteers, resetQueues, userEcho } from "./queue";
 import { AgentLink } from "./client";
 import { LocalAgents } from "./local-agents";
 import { initCloudDriver, shutdownCloudDriver } from "./cloud/driver";
@@ -69,6 +69,7 @@ import {
   AgentServerDisconnectedError,
   DifferentTurnMessageError,
   NotFoundError,
+  ValidationError,
 } from "../../lib/errors";
 import { requireParam } from "../../lib/query-params";
 
@@ -207,6 +208,7 @@ export async function shutdown(): Promise<void> {
   events = null;
   await closing?.close();
   forgetChatTurns();
+  resetQueues();
 }
 
 // ---- Public API ----
@@ -291,6 +293,8 @@ export async function steerTurn(harness: string, params: TurnSteerParams) {
   } catch (error) {
     if (error instanceof WireRequestError && error.code === WIRE_ERROR_CODES.turnConflict)
       throw new DifferentTurnMessageError();
+    if (error instanceof WireRequestError && error.code === WIRE_ERROR_CODES.invalidParams)
+      throw new ValidationError(error.message || "Invalid steer message.");
     throw error;
   }
 }

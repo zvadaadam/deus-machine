@@ -137,14 +137,20 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
     effect: "read",
     run: async ({ session }, caller) => {
       const { items, senderName, hold } = queueView(caller, await otherQueue(caller, session));
-      const rows = items.map(({ id, text, images, state, origin }, i) => {
+      const rows = items.map(({ id, text, images, state, origin, held, ownTurn, reason }, i) => {
         const first = [...text.match(/^[^\n\r\v\f\u0085\u2028\u2029]{0,161}/u)![0]];
         if (first.length > 160) first.splice(159, 2, "…");
         const preview =
           first.length || !images
             ? quoted(first.join(""))
             : `${images} image${images === 1 ? "" : "s"}`;
-        return `${i + 1}. ${state} · from ${senderName(origin)} · ${preview} · message ${json(id)}`;
+        const meta = [
+          held && "held",
+          state === "waiting" && ownTurn && "own turn",
+          reason && reason,
+        ].filter(Boolean);
+        const suffix = meta.length ? ` · ${meta.join(" · ")}` : "";
+        return `${i + 1}. ${state} · from ${senderName(origin)} · ${preview} · message ${json(id)}${suffix}`;
       });
       return [
         rows.length ? rows.join("\n") : "The queue is empty.",
@@ -205,8 +211,10 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
         }
         const turnId = holdingTurn(sessionId)?.turnId;
         const outcome = await steerQueuedMessage(sessionId, message, turnId, "in_place");
-        if (outcome === "own_turn")
-          return `It waits for its own turn in its place.${hold ? ` The queue is ${hold}.` : ""}`;
+        if (outcome === "own_turn") {
+          const latestHold = queueView(caller, sessionId).hold;
+          return `It waits for its own turn in its place.${latestHold ? ` The queue is ${latestHold}.` : ""}`;
+        }
         if (outcome === "read" && turnId) return `Read in turn ${json(turnId)}.`;
         if (outcome === "unconfirmed")
           return "Delivery unconfirmed. It keeps its place in the queue.";

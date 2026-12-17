@@ -92,6 +92,8 @@ export type QueuedMessages = {
     reason?: string;
     images: number;
     state: "sending" | "steering" | "waiting";
+    /** The echo message ID once in flight (`echo-*` for sending, `steer-*` for steering). */
+    messageId?: string;
     origin?: Origin;
     ownTurn?: true;
     held?: true;
@@ -119,10 +121,12 @@ const steerTarget = {
   turnId: z.string().min(1).optional(),
 };
 
+export type SteerMessageOutcome = "steered" | "sent" | "queued" | "unconfirmed";
+
 export const steerMessage = write({
   name: "steerMessage",
   input: sendMessage.input.extend(steerTarget),
-  output: out<Record<string, never>>(),
+  output: out<{ outcome: SteerMessageOutcome }>(),
 });
 
 export type SteerQueuedOutcome =

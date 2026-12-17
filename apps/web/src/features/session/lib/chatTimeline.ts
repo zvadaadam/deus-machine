@@ -5,6 +5,8 @@ import {
   groupIntoTurns,
   type AgentActivity,
 } from "@zvada/agent-server/protocol/selectors";
+import { echoMessageId } from "@zvada/agent-server/protocol/factories";
+import type { QueuedMessages } from "@shared/api/sessions";
 import { isBotAnswers } from "@shared/bot-messages";
 import type { ConversationState } from "@shared/protocol-types";
 import { cn } from "@/shared/lib/utils";
@@ -14,10 +16,16 @@ import type { Compaction, Message, SessionTurn } from "../types";
 import type { CloudEnvEntry } from "../store/cloudEnvStore";
 import type { WorkspaceStart } from "@/features/workspace/lib/startState";
 
+export type PendingMessageState = "steering" | "sending";
+
 export type UserTurn = {
   type: "user";
   message: Message;
   messageIndex: number;
+  /** Present while an in-flight steer or sending queue row waits for its engine echo. */
+  pending?: PendingMessageState;
+  /** Image count carried on the queue summary before the echo's image parts arrive. */
+  pendingImages?: number;
 };
 
 export type AssistantTurnData = {
@@ -84,6 +92,110 @@ export interface ChatTimeline {
   awaitingReply: boolean;
 }
 
+export type PendingQueuedItem = Pick<
+  QueuedMessages["items"][number],
+  "id" | "text" | "images" | "state" | "origin" | "messageId"
+>;
+type ActivePendingItem = Omit<PendingQueuedItem, "state"> & { state: PendingMessageState };
+
+export function pendingMessageId(
+  row: Pick<PendingQueuedItem, "id" | "state" | "messageId">
+): string {
+  return row.messageId ?? (row.state === "sending" ? echoMessageId(row.id) : `pending:${row.id}`);
+}
+
+const EMPTY_PENDING_FALLBACKS: ReadonlyMap<string, PendingQueuedItem> = new Map();
+
+export interface EntranceTracker {
+  maxAnimatedIndex: number;
+  firstTurnsRender: boolean;
+  initialLoaded: boolean;
+  prevFirstSeq: number | undefined;
+  animatedIndices: Set<number>;
+}
+
+/**
+ * Counter-based entrance tracker for transcript turns: suppresses initial load
+ * (both cached and async `loading: true -> false`), skips older prepends, and
+ * clamps when ephemeral pending bubbles leave the timeline so subsequent turns
+ * still animate.
+ */
+export function createEntranceTracker(
+  loading: boolean,
+  initialMessageCount: number,
+  firstSeq: number | undefined
+): EntranceTracker {
+  return {
+    maxAnimatedIndex: -1,
+    firstTurnsRender: true,
+    initialLoaded: loading || initialMessageCount > 0,
+    prevFirstSeq: firstSeq,
+    animatedIndices: new Set(),
+  };
+}
+
+export function shouldAnimateTurn(
+  tracker: EntranceTracker,
+  turnIndex: number,
+  firstSeq: number | undefined
+): boolean {
+  const prependedOlder =
+    tracker.prevFirstSeq !== undefined && firstSeq !== undefined && firstSeq < tracker.prevFirstSeq;
+  const suppressingInitial = tracker.firstTurnsRender && tracker.initialLoaded;
+  return (
+    (!suppressingInitial && !prependedOlder && turnIndex > tracker.maxAnimatedIndex) ||
+    tracker.animatedIndices.has(turnIndex)
+  );
+}
+
+/** Commit one rendered timeline snapshot; returns newly animated indices to clear after moderate tempo. */
+export function commitEntrance(
+  tracker: EntranceTracker,
+  loading: boolean,
+  timelineLength: number,
+  firstSeq: number | undefined
+): number[] {
+  if (loading) return [];
+  const prevFirstSeq = tracker.prevFirstSeq;
+  tracker.prevFirstSeq = firstSeq;
+  const loadedOlder =
+    prevFirstSeq !== undefined && firstSeq !== undefined && firstSeq < prevFirstSeq;
+
+  if (tracker.firstTurnsRender) {
+    tracker.firstTurnsRender = false;
+    if (timelineLength === 0) {
+      tracker.initialLoaded = false;
+      return [];
+    }
+    if (tracker.initialLoaded) {
+      tracker.maxAnimatedIndex = timelineLength - 1;
+      return [];
+    }
+  }
+  const newMax = timelineLength - 1;
+  if (loadedOlder) {
+    if (newMax > tracker.maxAnimatedIndex) tracker.maxAnimatedIndex = newMax;
+    return [];
+  }
+  if (newMax < tracker.maxAnimatedIndex) {
+    tracker.maxAnimatedIndex = newMax;
+    for (const index of tracker.animatedIndices) {
+      if (index > newMax) tracker.animatedIndices.delete(index);
+    }
+    return [];
+  }
+  if (newMax > tracker.maxAnimatedIndex) {
+    const added: number[] = [];
+    for (let i = tracker.maxAnimatedIndex + 1; i <= newMax; i++) {
+      tracker.animatedIndices.add(i);
+      added.push(i);
+    }
+    tracker.maxAnimatedIndex = newMax;
+    return added;
+  }
+  return [];
+}
+
 /**
  * Rows → the timeline, in the four steps the component used to hold:
  * filter what renders, read it back as the engine's conversation, group it
@@ -95,7 +207,9 @@ export function buildChatTimeline(
   working: boolean,
   envEntries: readonly CloudEnvEntry[] = [],
   records: readonly SessionTurn[] = [],
-  start?: WorkspaceStart
+  start?: WorkspaceStart,
+  queuedItems: readonly PendingQueuedItem[] = [],
+  pendingFallbacks: ReadonlyMap<string, PendingQueuedItem> = EMPTY_PENDING_FALLBACKS
 ): ChatTimeline {
   const rendered = renderableMessages(messages);
   const conversation = conversationView(
@@ -107,12 +221,12 @@ export function buildChatTimeline(
   const openTurn = conversation.turns.find((turn) => turn.status === "active");
   const openTurnId = openTurn?.turnId;
   const grouped = groupTurns(conversation, rendered, records, openTurnId);
-  const items = insertCloudEnv(insertCompactions(grouped, compactions, openTurnId), envEntries);
+  const last = grouped.at(-1);
+  // insertCompactions / insertCloudEnv return `grouped` directly when empty; copy before mutating.
+  const items = [
+    ...insertCloudEnv(insertCompactions(grouped, compactions, openTurnId), envEntries),
+  ];
   // The message that asked for the workspace, then how the workspace started.
-  if (start) {
-    const asked = items[0]?.type === "user" ? 1 : 0;
-    items.splice(asked, 0, { type: "start", start });
-  }
   // Another chat's message that is Deus's answers text is the bots' answers line.
   for (const [i, item] of items.entries())
     if (
@@ -122,7 +236,108 @@ export function buildChatTimeline(
     )
       items[i] = { type: "botAnswers", message: item.message };
 
-  const last = grouped.at(-1);
+  const pendingById = new Map<string, ActivePendingItem>();
+  for (const [id, row] of pendingFallbacks) {
+    if (row.state === "waiting") continue;
+    if (row.origin?.kind === "session" && isBotAnswers(row.text)) continue;
+    pendingById.set(id, { ...row, state: row.state });
+  }
+  const activeQueued: Array<{ messageId: string; row: ActivePendingItem }> = [];
+  for (const row of queuedItems) {
+    if (row.state === "waiting") continue;
+    if (row.origin?.kind === "session" && isBotAnswers(row.text)) continue;
+    const activeRow: ActivePendingItem = { ...row, state: row.state };
+    const messageId = pendingMessageId(activeRow);
+    pendingById.set(messageId, activeRow);
+    activeQueued.push({ messageId, row: activeRow });
+  }
+
+  // Keep fallback text/images visible if `message.started` created a `parts: []` user echo
+  // before `message.part` arrived (avoids a 1-frame empty bubble flash during echo handoff).
+  if (pendingById.size > 0) {
+    for (const [i, item] of items.entries()) {
+      if (item.type !== "user" || (item.message.parts && item.message.parts.length > 0)) continue;
+      const fallback = pendingById.get(item.message.id);
+      if (!fallback) continue;
+      const sessionId = item.message.session_id;
+      items[i] = {
+        ...item,
+        pending: fallback.state,
+        ...(fallback.images > 0 && { pendingImages: fallback.images }),
+        message: {
+          ...item.message,
+          ...(fallback.origin && !item.message.origin && { origin: fallback.origin }),
+          parts: fallback.text
+            ? [
+                {
+                  id: `${item.message.id}-0`,
+                  sessionId,
+                  messageId: item.message.id,
+                  type: "text",
+                  text: fallback.text,
+                  state: "done",
+                },
+              ]
+            : [],
+        },
+      };
+    }
+  }
+
+  if (activeQueued.length > 0) {
+    const existingIds = new Set(messages.map((message) => message.id));
+    const sessionId = messages[0]?.session_id ?? "";
+    for (const { messageId, row } of activeQueued) {
+      if (existingIds.has(messageId)) continue;
+      existingIds.add(messageId);
+      const pendingTurn: UserTurn = {
+        type: "user",
+        messageIndex: -1,
+        pending: row.state,
+        ...(row.images > 0 && { pendingImages: row.images }),
+        message: {
+          id: messageId,
+          session_id: sessionId,
+          seq: 0,
+          role: "user",
+          turn_id: null,
+          ...(row.origin && { origin: row.origin }),
+          parts: row.text
+            ? [
+                {
+                  id: `${messageId}-0`,
+                  sessionId,
+                  messageId,
+                  type: "text",
+                  text: row.text,
+                  state: "done",
+                },
+              ]
+            : [],
+        },
+      };
+      // If `turn.started` already created an empty assistant placeholder for this sending turn,
+      // place the pending user bubble right before it so it never jumps when the echo lands.
+      const placeholderIndex =
+        row.state === "sending"
+          ? items.findIndex(
+              (item) =>
+                item.type === "assistant" &&
+                item.messages.length === 0 &&
+                !item.ended &&
+                echoMessageId(item.turnId) === messageId
+            )
+          : -1;
+      if (placeholderIndex >= 0) items.splice(placeholderIndex, 0, pendingTurn);
+      else items.push(pendingTurn);
+    }
+  }
+
+  if (start) {
+    const asked = items[0]?.type === "user" ? 1 : 0;
+    items.splice(asked, 0, { type: "start", start });
+  }
+
   // Show the trailing progress slot when there is no assistant row at the end, or when
   // an active turn started off-page (e.g. unrendered shell/subagent row) behind an ended reply.
   // When no open turn exists (e.g. turn.ended landed before sessionStatus flipped to idle),
@@ -324,7 +539,14 @@ function turnSpacingClasses(
   const bottomClass = (() => {
     if (turn.type === "compaction") return "pb-0";
     if (turn.type === "cloudEnv" || turn.type === "start") return "pb-0";
-    if (isUser) return nextTurn?.type === "user" ? TIGHT_PADDING_CLASS : USER_PADDING_CLASS;
+    if (isUser) {
+      if (nextTurn?.type === "user") {
+        if (turn.pending) return "pb-3";
+        if (nextTurn.pending) return "pb-2";
+        return TIGHT_PADDING_CLASS;
+      }
+      return USER_PADDING_CLASS;
+    }
     // Assistant turn
     if (nextTurn?.type === "user") return "pb-0";
     if (nextTurn) return TIGHT_PADDING_CLASS;

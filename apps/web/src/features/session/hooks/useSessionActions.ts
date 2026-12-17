@@ -5,8 +5,9 @@ import type { ModelDescriptor } from "@shared/models";
 import { gatewayEffort } from "@shared/gateways";
 import type { WorkspaceKind } from "@shared/enums";
 import { canPlan } from "@shared/harnesses";
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { toast } from "sonner";
+import { match } from "ts-pattern";
 import { newTurnId, useSendMessage, useStopSession } from "../api/session.queries";
 import { connect, isConnected } from "@/platform/ws";
 import { track } from "@/platform/analytics";
@@ -53,10 +54,11 @@ export function useSessionActions({
 }: UseSessionActionsProps): UseSessionActionsReturn {
   const sendMessageMutation = useSendMessage();
   const stopSessionMutation = useStopSession();
+  const sendingRef = useRef(false);
 
   const sendMessage = useCallback(
     async (customContent?: string, mode?: "steer") => {
-      if (sendMessageMutation.isPending) return false;
+      if (sendingRef.current || sendMessageMutation.isPending) return false;
 
       const composer = composerStore().getState().composers[sessionId];
       if (!composer || !model) return false;
@@ -64,10 +66,12 @@ export function useSessionActions({
       const content = customContent || composer.draft.trim();
       if (!content) return false;
 
+      sendingRef.current = true;
       const selection = turnSelection(model);
       const { agentHarness } = selection;
+      let result: Awaited<ReturnType<typeof sendMessageMutation.mutateAsync>>;
       try {
-        await sendMessageMutation.mutateAsync({
+        result = await sendMessageMutation.mutateAsync({
           ...(mode === "steer" ? { mode, turnId: steerTurnId } : { turnId: newTurnId() }),
           sessionId,
           content,
@@ -92,6 +96,16 @@ export function useSessionActions({
         toast.error(error instanceof Error ? error.message : "Failed to send message");
         // The toast is feedback, not delivery: the caller learns it failed.
         return false;
+      } finally {
+        sendingRef.current = false;
+      }
+
+      if (mode === "steer" && result && "outcome" in result) {
+        match(result.outcome)
+          .with("steered", "sent", () => {})
+          .with("queued", () => toast.info("Couldn't steer the current turn — queued to send next"))
+          .with("unconfirmed", () => toast.info("Sent — waiting for confirmation"))
+          .exhaustive();
       }
 
       try {

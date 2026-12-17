@@ -7,11 +7,15 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildChatTimeline,
+  commitEntrance,
   compactionLabel,
   compactionTokenLabel,
+  createEntranceTracker,
   insertCompactions,
+  shouldAnimateTurn,
   turnStopNotice,
   type AssistantTurnData,
+  type PendingQueuedItem,
   type Turn,
 } from "../../../apps/web/src/features/session/lib/chatTimeline";
 import { createOptimisticUserMessage } from "../../../apps/web/src/features/session/lib/optimisticMessage";
@@ -650,4 +654,343 @@ it("holds the active turn's completed compactions through a disconnect until suc
       "compaction:failed",
     ]);
   }
+});
+
+describe("pending in-chat steering and sending items", () => {
+  it("appends steering and sending rows as pending user turns and deduplicates once echoed", () => {
+    const prompt = message({
+      id: "echo-turn-1",
+      turn_id: "turn-1",
+      role: "user",
+      seq: 0,
+      parts: [
+        {
+          id: "echo-turn-1-0",
+          sessionId: "session-1",
+          messageId: "echo-turn-1",
+          type: "text",
+          text: "Initial task",
+          state: "done",
+        },
+      ],
+    });
+    const reply = message({
+      id: "reply-1",
+      turn_id: "turn-1",
+      role: "assistant",
+      seq: 1,
+      parts: [
+        {
+          id: "reply-1-0",
+          sessionId: "session-1",
+          messageId: "reply-1",
+          type: "text",
+          text: "Working on it",
+          state: "streaming",
+        },
+      ],
+    });
+
+    const queuedItems = [
+      {
+        id: "steer-row",
+        text: "Focus on tests",
+        images: 1,
+        state: "steering" as const,
+        messageId: "steer-s1",
+      },
+      {
+        id: "waiting-row",
+        text: "Stay in queue",
+        images: 0,
+        state: "waiting" as const,
+      },
+    ];
+
+    const pending = buildChatTimeline([prompt, reply], [], true, [], [], undefined, queuedItems);
+    expect(pending.items).toHaveLength(3);
+    const tail = pending.items[2];
+    expect(tail).toMatchObject({
+      type: "user",
+      pending: "steering",
+      pendingImages: 1,
+      message: {
+        id: "steer-s1",
+        role: "user",
+        parts: [{ type: "text", text: "Focus on tests" }],
+      },
+    });
+    expect(pending.awaitingReply).toBe(false);
+
+    // Once the engine echoes steer-s1, the pending entry deduplicates cleanly with no double row.
+    const steerEcho = message({
+      id: "steer-s1",
+      turn_id: "turn-1",
+      role: "user",
+      seq: 2,
+      parts: [
+        {
+          id: "steer-s1-0",
+          sessionId: "session-1",
+          messageId: "steer-s1",
+          type: "text",
+          text: "Focus on tests",
+          state: "done",
+        },
+      ],
+    });
+    const read = buildChatTimeline(
+      [prompt, reply, steerEcho],
+      [],
+      true,
+      [],
+      [],
+      undefined,
+      queuedItems
+    );
+    expect(read.items).toHaveLength(3);
+    expect(read.items[2]).toMatchObject({
+      type: "user",
+      message: { id: "steer-s1" },
+    });
+    expect(read.items[2]?.type === "user" && read.items[2].pending).toBeUndefined();
+    expect(read.awaitingReply).toBe(true);
+  });
+
+  it("places a sending row before its empty active assistant placeholder so it never jumps on echo", () => {
+    const firstUser = message({ id: "echo-turn-1", turn_id: "turn-1", role: "user", seq: 0 });
+    const firstReply = message({
+      id: "reply-1",
+      turn_id: "turn-1",
+      role: "assistant",
+      seq: 1,
+      parts: [
+        {
+          id: "reply-1-0",
+          sessionId: "session-1",
+          messageId: "reply-1",
+          type: "text",
+          text: "Done",
+          state: "done",
+        },
+      ],
+    });
+    const timeline = buildChatTimeline(
+      [firstUser, firstReply],
+      [],
+      true,
+      [],
+      [
+        { turnId: "turn-1", startedAt: 1, endedAt: 2, stopReason: "end_turn" },
+        { turnId: "turn-2", startedAt: 3 },
+      ],
+      undefined,
+      [
+        {
+          id: "turn-2",
+          text: "Next task",
+          images: 0,
+          state: "sending",
+          messageId: "echo-turn-2",
+        },
+      ]
+    );
+    expect(timeline.items.map((item) => item.type)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+    ]);
+    expect(timeline.items[2]).toMatchObject({
+      type: "user",
+      pending: "sending",
+      message: { id: "echo-turn-2" },
+    });
+    expect(timeline.items[3]).toMatchObject({
+      type: "assistant",
+      turnId: "turn-2",
+      isStreaming: true,
+    });
+  });
+
+  it("suppresses sending bot-answers rows so they never flash as a user bubble", () => {
+    const timeline = buildChatTimeline([], [], true, [], [], undefined, [
+      {
+        id: "bot-ans",
+        text: `${ANSWERS_HEADER}\n"Reviewer" answered.`,
+        images: 0,
+        state: "sending",
+        messageId: "echo-bot-ans",
+        origin: { kind: "session", sessionId: "bot-chat" },
+      },
+    ]);
+    expect(timeline.items).toEqual([]);
+  });
+
+  it("keeps fallback text and images on an incomplete user echo between message.started and message.part", () => {
+    const steerRow: PendingQueuedItem = {
+      id: "s1",
+      text: "Check the edge case",
+      images: 2,
+      state: "steering",
+      messageId: "steer-s1",
+    };
+    const prompt = message({
+      id: "m1",
+      turn_id: "turn-1",
+      role: "user",
+      seq: 0,
+      parts: [
+        {
+          id: "m1-0",
+          sessionId: "session-1",
+          messageId: "m1",
+          type: "text",
+          text: "Start",
+          state: "done",
+        },
+      ],
+    });
+    const emptyEcho = message({
+      id: "steer-s1",
+      turn_id: "turn-1",
+      role: "user",
+      seq: 2,
+      parts: [],
+    });
+    const duringHandoff = buildChatTimeline(
+      [prompt, emptyEcho],
+      [],
+      true,
+      [],
+      [{ turnId: "turn-1", startedAt: 1 }],
+      undefined,
+      [],
+      new Map([["steer-s1", steerRow]])
+    );
+    expect(duringHandoff.items[1]).toMatchObject({
+      type: "user",
+      pending: "steering",
+      pendingImages: 2,
+      message: {
+        id: "steer-s1",
+        parts: [{ type: "text", text: "Check the edge case" }],
+      },
+    });
+
+    const completedEcho = message({
+      ...emptyEcho,
+      parts: [
+        {
+          id: "steer-s1-0",
+          sessionId: "session-1",
+          messageId: "steer-s1",
+          type: "text",
+          text: "Check the edge case",
+          state: "done",
+        },
+      ],
+    });
+    const afterParts = buildChatTimeline(
+      [prompt, completedEcho],
+      [],
+      true,
+      [],
+      [{ turnId: "turn-1", startedAt: 1 }],
+      undefined,
+      [],
+      new Map([["steer-s1", steerRow]])
+    );
+    expect(afterParts.items[1]).toMatchObject({
+      type: "user",
+      message: { id: "steer-s1", parts: [{ type: "text", text: "Check the edge case" }] },
+    });
+    expect(afterParts.items[1]?.type === "user" && afterParts.items[1].pending).toBeUndefined();
+  });
+
+  it("keeps StartMarker after the first user bubble both while sending and after echo commits", () => {
+    const start = {
+      status: "ready" as const,
+      entries: [],
+      startedAt: 1,
+      endedAt: 2,
+    };
+    const whileSending = buildChatTimeline(
+      [],
+      [],
+      true,
+      [],
+      [{ turnId: "t1", startedAt: 1 }],
+      start,
+      [{ id: "t1", text: "Boot it", images: 0, state: "sending", messageId: "echo-t1" }]
+    );
+    expect(whileSending.items.map((item) => item.type)).toEqual(["user", "start", "assistant"]);
+
+    const afterEcho = buildChatTimeline(
+      [
+        message({
+          id: "echo-t1",
+          turn_id: "t1",
+          role: "user",
+          seq: 0,
+          parts: [
+            {
+              id: "echo-t1-0",
+              sessionId: "session-1",
+              messageId: "echo-t1",
+              type: "text",
+              text: "Boot it",
+              state: "done",
+            },
+          ],
+        }),
+      ],
+      [],
+      true,
+      [],
+      [{ turnId: "t1", startedAt: 1 }],
+      start,
+      []
+    );
+    expect(afterEcho.items.map((item) => item.type)).toEqual(["user", "start", "assistant"]);
+  });
+});
+
+describe("EntranceTracker", () => {
+  it("animates the first turn in a cold-loaded empty chat (loading: true -> false -> send)", () => {
+    const tracker = createEntranceTracker(true, 0, undefined);
+    expect(commitEntrance(tracker, true, 0, undefined)).toEqual([]);
+    expect(commitEntrance(tracker, false, 0, undefined)).toEqual([]);
+    expect(shouldAnimateTurn(tracker, 0, 0)).toBe(true);
+    expect(commitEntrance(tracker, false, 1, 0)).toEqual([0]);
+  });
+
+  it("suppresses initial mount animation for a cold-loaded historical chat, then animates new sends", () => {
+    const tracker = createEntranceTracker(true, 0, undefined);
+    expect(commitEntrance(tracker, true, 0, undefined)).toEqual([]);
+    expect(shouldAnimateTurn(tracker, 2, 0)).toBe(false);
+    expect(commitEntrance(tracker, false, 3, 0)).toEqual([]);
+    expect(shouldAnimateTurn(tracker, 3, 0)).toBe(true);
+    expect(commitEntrance(tracker, false, 4, 0)).toEqual([3]);
+  });
+
+  it("clamps maxAnimatedIndex when ephemeral pending bubbles leave so subsequent turns still animate", () => {
+    const tracker = createEntranceTracker(false, 2, 0);
+    expect(commitEntrance(tracker, false, 2, 0)).toEqual([]);
+    expect(shouldAnimateTurn(tracker, 2, 0)).toBe(true);
+    expect(commitEntrance(tracker, false, 3, 0)).toEqual([2]);
+    expect(commitEntrance(tracker, false, 2, 0)).toEqual([]);
+    expect(tracker.maxAnimatedIndex).toBe(1);
+    expect(tracker.animatedIndices.has(2)).toBe(false);
+    expect(shouldAnimateTurn(tracker, 2, 0)).toBe(true);
+    expect(commitEntrance(tracker, false, 3, 0)).toEqual([2]);
+  });
+
+  it("suppresses entrance animations when older messages are prepended", () => {
+    const tracker = createEntranceTracker(false, 2, 10);
+    expect(commitEntrance(tracker, false, 2, 10)).toEqual([]);
+    expect(shouldAnimateTurn(tracker, 6, 5)).toBe(false);
+    expect(commitEntrance(tracker, false, 7, 5)).toEqual([]);
+    expect(tracker.maxAnimatedIndex).toBe(6);
+  });
 });

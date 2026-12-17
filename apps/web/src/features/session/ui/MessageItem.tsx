@@ -22,11 +22,12 @@ import { PastedTextModal } from "./PastedTextModal";
 import { readAsk } from "@shared/bot-messages";
 
 import { cn } from "@/shared/lib/utils";
-import { Check, Copy, ChevronDown, ChevronUp } from "lucide-react";
+import { Check, Copy, ChevronDown, ChevronUp, Image } from "lucide-react";
 import { ActionButton } from "./ActionButton";
+import type { PendingMessageState } from "../lib/chatTimeline";
 import { useCopyToClipboard } from "@/shared/hooks";
 import { useMemo, memo, useState, useRef, useLayoutEffect } from "react";
-import { m, useReducedMotion } from "framer-motion";
+import { AnimatePresence, m, useReducedMotion } from "framer-motion";
 
 const COLLAPSE_MAX_HEIGHT = 144;
 /** Require enough overflow beyond COLLAPSE_MAX_HEIGHT so 1–3 extra lines are shown instead of hidden behind "Show more". */
@@ -39,6 +40,10 @@ interface MessageItemProps extends BubbleJoins {
   message: Message;
   /** The chat is a bot's: a message another chat's agent sent there may be an ask. */
   botChat?: boolean;
+  /** Renders a subtle in-flight surface and caption while waiting to be read or echoed. */
+  pending?: PendingMessageState;
+  /** Fallback image count shown on a pending bubble before the echo carries image parts. */
+  pendingImages?: number;
 }
 
 function MessagePastedTextModal({
@@ -87,6 +92,8 @@ function MessagePastedTextModal({
 export const MessageItem = memo(function MessageItem({
   message,
   botChat = false,
+  pending,
+  pendingImages = 0,
   previous,
   next,
 }: MessageItemProps) {
@@ -180,7 +187,7 @@ export const MessageItem = memo(function MessageItem({
     })();
   };
 
-  const copyAction = hasCopyableContent && (
+  const copyAction = !pending && hasCopyableContent && (
     <ActionButton
       icon={copied ? Check : Copy}
       label={copied ? "Copied" : "Copy"}
@@ -204,11 +211,31 @@ export const MessageItem = memo(function MessageItem({
           <div className={cn("shrink-0 pr-1.5", copyVisibility)}>{copyAction}</div>
         )}
         <div
+          data-pending-state={pending}
           className={cn(
             bubbleClass("user", { previous, next }),
-            "user-bubble bg-user-bubble from-user-bubble to-user-bubble-top ring-user-bubble-border relative min-w-0 bg-linear-to-t shadow-[inset_0_1px_0_var(--user-bubble-highlight),0_1px_2px_var(--user-bubble-shadow)] ring-1 ring-inset"
+            "user-bubble tempo-moderate relative min-w-0 ring-1 transition-[background-color,box-shadow,color] ring-inset motion-reduce:transition-none",
+            pending
+              ? "bg-user-bubble-pending ring-user-bubble-pending-border text-text-secondary"
+              : "bg-user-bubble from-user-bubble to-user-bubble-top ring-user-bubble-border bg-linear-to-t shadow-[inset_0_1px_0_var(--user-bubble-highlight),0_1px_2px_var(--user-bubble-shadow)]"
           )}
         >
+          {images.length === 0 && pendingImages > 0 && (
+            <div
+              role="img"
+              aria-label={`${pendingImages} ${pendingImages === 1 ? "image" : "images"}`}
+              className={cn(
+                "border-border-default bg-control-surface/60 text-text-secondary inline-flex w-fit items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs",
+                (pastedTexts.length > 0 || hasTextContent) && "mb-2"
+              )}
+            >
+              <Image aria-hidden="true" className="text-text-tertiary size-3.5 shrink-0" />
+              <span>
+                {pendingImages} {pendingImages === 1 ? "image" : "images"}
+              </span>
+            </div>
+          )}
+
           {images.length > 0 && (
             <div
               className={cn(
@@ -262,7 +289,12 @@ export const MessageItem = memo(function MessageItem({
               }
             >
               {texts.map((text, idx) => (
-                <TextBlock key={`${message.id}:text:${idx}`} block={text} role="user" />
+                <TextBlock
+                  key={`${message.id}:text:${idx}`}
+                  block={text}
+                  role="user"
+                  muted={Boolean(pending)}
+                />
               ))}
             </m.div>
           )}
@@ -290,6 +322,22 @@ export const MessageItem = memo(function MessageItem({
           )}
         </div>
       </div>
+
+      <AnimatePresence initial={false}>
+        {pending && (
+          <m.span
+            key="pending-status"
+            role="status"
+            initial={reduced ? false : { opacity: 0, y: 2 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: -2, transition: tempo.fast.exit }}
+            transition={reduced ? { type: false } : tempo.fast}
+            className="text-text-tertiary pr-1 text-xs whitespace-nowrap select-none"
+          >
+            {pending === "sending" ? "Sending" : "Waiting to be read"}
+          </m.span>
+        )}
+      </AnimatePresence>
 
       {ask && ask.conversation.length > 0 && (
         <AttachedConversation messageId={message.id} conversation={ask.conversation} />

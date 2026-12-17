@@ -4,7 +4,7 @@ import { BotIntro } from "@/features/bots/BotIntro";
 import { BotAnswersRow } from "@/features/bots/BotLines";
 import { ASKING_TOOL } from "../lib/assistantTurnContent";
 import { toolCardName } from "@shared/mcp-servers";
-import { useSession } from "../api/session.queries";
+import { useQueuedMessages, useSession } from "../api/session.queries";
 import { echoMessageId } from "@zvada/agent-server/protocol/factories";
 import { chatView } from "@/features/settings/lib/chatView";
 import { tempo } from "@/shared/lib/tempo";
@@ -31,7 +31,15 @@ import { CircularPixelGrid } from "./CircularPixelGrid";
 import { CloudEnvGroup, useCloudEnvEntries } from "./CloudEnvProgress";
 import { WorkspaceStartGroup } from "./WorkspaceStartGroup";
 import type { WorkspaceStart } from "@/features/workspace/lib/startState";
-import { buildChatTimeline, type ChatTimeline } from "../lib/chatTimeline";
+import {
+  buildChatTimeline,
+  commitEntrance,
+  createEntranceTracker,
+  pendingMessageId,
+  shouldAnimateTurn,
+  type ChatTimeline,
+  type PendingQueuedItem,
+} from "../lib/chatTimeline";
 import { SessionErrorCard } from "./SessionErrorCard";
 
 /** A chat whose bots read failed: no asks carried any of its messages. */
@@ -117,28 +125,63 @@ export function Chat({
   const working = sessionStatus === "working";
 
   // --- Message entrance animation tracking ---
-  // Counter-based: only the turn at index > maxAnimatedTurnIndex gets the
-  // entrance animation. Simpler than a Set, immune to unbounded growth,
-  // and prepended messages automatically skip animation (their indices
-  // are below the counter).
-  const maxAnimatedTurnIndex = useRef(-1);
-  // Pre-seed on first render with turns so initial load doesn't animate.
-  // Without this, the last historical turn always plays the entrance animation.
-  // Only seeds when conversation loaded with existing messages — new
-  // conversations (starting empty) should animate their first turn.
-  const isFirstTurnsRender = useRef(true);
-  const initialMessageCount = useRef(messages.length);
-  // Tracks which turns have started their entrance animation. Keeps the CSS
-  // class applied across re-renders so streaming updates don't interrupt the
-  // entrance animation mid-play (which causes visible jumps).
-  const animatedTurnsRef = useRef(new Set<number>());
+  // Single ref committed in useEffect so StrictMode double-renders read it purely.
+  const entranceRef = useRef(createEntranceTracker(loading, messages.length, messages[0]?.seq));
 
   // Cloud setup story — spliced into the timeline chronologically (after the
   // send that triggered it, before the reply). Empty for local workspaces.
   const cloudEnvEntries = useCloudEnvEntries(workspaceId);
-  const botId = useSession(sessionId).data?.bot_id;
+  const session = useSession(sessionId).data;
+  const botId = session?.bot_id;
   // A bot's chat opens on the bot, while Bots is on.
   const bot = useBots().find((each) => each.slug === botId);
+  const isCloud = (workspaceKind ?? session?.workspace_kind) === "cloud" || directWeb;
+  const queuedData = useQueuedMessages(sessionId, !isCloud).data;
+  const queuedItems = isCloud ? undefined : queuedData?.items;
+
+  // Retain pending text/images across the 1-frame window where `message.started` inserts a
+  // `parts: []` user echo and (for steers) `queuedMessages` clears before `message.part` arrives.
+  const [retainedPending, setRetainedPending] = useState<{
+    sessionId: string;
+    entries: ReadonlyMap<string, PendingQueuedItem>;
+  }>(() => ({ sessionId, entries: new Map() }));
+
+  const pendingFallbacks = useMemo(() => {
+    const next =
+      retainedPending.sessionId === sessionId
+        ? new Map(retainedPending.entries)
+        : new Map<string, PendingQueuedItem>();
+    const activeIds = new Set<string>();
+    if (queuedItems) {
+      for (const row of queuedItems) {
+        if (row.state === "waiting") continue;
+        const id = pendingMessageId(row);
+        activeIds.add(id);
+        next.set(id, row);
+      }
+    }
+    const emptyEchoIds = new Set(
+      messages
+        .filter(
+          (message) => message.role === "user" && (!message.parts || message.parts.length === 0)
+        )
+        .map((message) => message.id)
+    );
+    for (const id of next.keys()) {
+      if (!activeIds.has(id) && !emptyEchoIds.has(id)) next.delete(id);
+    }
+    return next;
+  }, [retainedPending, sessionId, queuedItems, messages]);
+
+  const pendingChanged =
+    retainedPending.sessionId !== sessionId ||
+    retainedPending.entries.size !== pendingFallbacks.size ||
+    Array.from(pendingFallbacks.entries()).some(
+      ([id, row]) => retainedPending.entries.get(id) !== row
+    );
+  if (pendingChanged) {
+    setRetainedPending({ sessionId, entries: pendingFallbacks });
+  }
 
   // Everything derived from the rows: which ones render, the turns they group
   // into, the compaction markers between them, each slot's padding, and what
@@ -151,8 +194,27 @@ export function Chat({
     openTurnId,
     awaitingReply,
   } = useMemo(
-    () => buildChatTimeline(messages, compactions, active, cloudEnvEntries, turns, workspaceStart),
-    [messages, compactions, active, cloudEnvEntries, turns, workspaceStart]
+    () =>
+      buildChatTimeline(
+        messages,
+        compactions,
+        active,
+        cloudEnvEntries,
+        turns,
+        workspaceStart,
+        queuedItems,
+        pendingFallbacks
+      ),
+    [
+      messages,
+      compactions,
+      active,
+      cloudEnvEntries,
+      turns,
+      workspaceStart,
+      queuedItems,
+      pendingFallbacks,
+    ]
   );
   // The chat's bot asks, followed only when its transcript has an asking call or an answers
   // message, whatever the setting: an answers line's chips, and each asking turn's "Asked" chips.
@@ -171,34 +233,20 @@ export function Chat({
   const asks = read === null ? NO_ASKS : read?.asks;
   const answers = useMemo(() => asksBy(asks, "answersTurnId"), [asks]);
   const asked = useMemo(() => asksBy(asks, "askerTurnId"), [asks]);
-  // Advance maxAnimatedTurnIndex after commit (useEffect runs once per commit,
-  // not twice in StrictMode). During render, shouldAnimate reads the ref purely.
-  // Without this separation, StrictMode double-render advances the counter on the
-  // first invocation, so the second invocation (which produces DOM) never applies
-  // the chat-item-enter CSS class.
+  const firstSeq = messages[0]?.seq;
+
+  // Commit after render (useEffect runs once per commit, not twice in StrictMode).
   useEffect(() => {
-    if (isFirstTurnsRender.current && timeline.length > 0) {
-      isFirstTurnsRender.current = false;
-      // Only suppress entrance animation for turns loaded from DB (existing
-      // conversation). New conversations (started empty) should animate their
-      // first turn — skipping the seed lets shouldAnimate fire naturally.
-      if (initialMessageCount.current > 0) {
-        maxAnimatedTurnIndex.current = timeline.length - 1;
-      }
-      return;
-    }
-    const newMax = timeline.length - 1;
-    if (newMax > maxAnimatedTurnIndex.current) {
-      // Mark this turn for animation. The Set ensures the CSS class persists
-      // across re-renders so the entrance isn't interrupted.
-      animatedTurnsRef.current.add(newMax);
-      maxAnimatedTurnIndex.current = newMax;
-      setTimeout(
-        () => animatedTurnsRef.current.delete(newMax),
-        (tempo.moderate.duration + tempo.step) * 1000
-      );
-    }
-  }, [timeline.length]);
+    const tracker = entranceRef.current;
+    const added = commitEntrance(tracker, loading, timeline.length, firstSeq);
+    if (added.length === 0) return;
+    setTimeout(
+      () => {
+        for (const index of added) tracker.animatedIndices.delete(index);
+      },
+      (tempo.moderate.duration + tempo.step) * 1000
+    );
+  }, [loading, timeline.length, firstSeq]);
 
   // ── Virtualizer ──────────────────────────────────────────────────────────
   // Only renders visible turns + overscan buffer. TanStack Virtual v3 uses
@@ -366,10 +414,7 @@ export function Chat({
                   // Safe during streaming because animations fire per-TURN (not per-
                   // message) — streaming adds messages to the existing turn without
                   // changing turns.length, so no spurious re-animations.
-                  const shouldAnimate =
-                    (turnIndex === timeline.length - 1 &&
-                      turnIndex > maxAnimatedTurnIndex.current) ||
-                    animatedTurnsRef.current.has(turnIndex);
+                  const shouldAnimate = shouldAnimateTurn(entranceRef.current, turnIndex, firstSeq);
 
                   // Markers (compaction, env story) are not messages — no id.
                   const messageId = match(turn)
@@ -400,18 +445,25 @@ export function Chat({
                         className={cn(
                           spacingClass,
                           "chat-turn-wrapper min-w-0",
-                          shouldAnimate && turn.type !== "user" && "chat-item-enter"
+                          shouldAnimate &&
+                            (turn.type === "user" ? "chat-user-enter" : "chat-item-enter")
                         )}
                       >
                         {match(turn)
-                          .with({ type: "user" }, (t) => (
-                            <MessageItem
-                              message={t.message}
-                              botChat={!!botId}
-                              previous={timeline[turnIndex - 1]?.type === "user"}
-                              next={timeline[turnIndex + 1]?.type === "user"}
-                            />
-                          ))
+                          .with({ type: "user" }, (t) => {
+                            const prev = timeline[turnIndex - 1];
+                            const next = timeline[turnIndex + 1];
+                            return (
+                              <MessageItem
+                                message={t.message}
+                                botChat={!!botId}
+                                pending={t.pending}
+                                pendingImages={t.pendingImages}
+                                previous={!t.pending && prev?.type === "user" && !prev.pending}
+                                next={!t.pending && next?.type === "user" && !next.pending}
+                              />
+                            );
+                          })
                           .with({ type: "assistant" }, (t) => (
                             <AssistantTurn
                               rowId={String(virtualItem.key)}

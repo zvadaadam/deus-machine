@@ -4,7 +4,7 @@
  * account (`PROVIDER_ACCOUNT_CATEGORY`) opens Settings → AI Providers and
  * offers no retry, since a retry cannot help until the account is fixed.
  */
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { match } from "ts-pattern";
 import { LogIn, MessageSquarePlus } from "lucide-react";
 import { toast } from "sonner";
@@ -26,12 +26,29 @@ import {
 } from "@/features/settings/lib/local-agent-login";
 import { LoginCodeForm } from "@/features/settings/ui/sections/LoginCodeForm";
 import { useQueuedMessages } from "../api/session.queries";
-import { hasLimitReset } from "../lib/queuedMessages";
+import { useLimitReset } from "../lib/queuedMessages";
 import { limitTime } from "@/shared/lib/formatters";
 
 function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "sessionId" | "message">) {
   const limit = useQueuedMessages(sessionId).data?.limit;
+  const hasReset = useLimitReset(limit?.resetsAt);
+  const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false);
+
   if (!limit) return message;
+
+  const run = (action: () => Promise<unknown>) => {
+    if (pendingRef.current) return;
+    pendingRef.current = true;
+    setPending(true);
+    return action()
+      .catch((error) => toast.error(getErrorMessage(error)))
+      .finally(() => {
+        pendingRef.current = false;
+        setPending(false);
+      });
+  };
+
   if (limit.resetsAt === undefined) {
     return (
       <>
@@ -43,32 +60,31 @@ function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "session
         <Button
           variant="outline"
           size="xs"
+          disabled={pending}
           className="mt-1.5 pointer-coarse:min-h-11"
-          onClick={() =>
-            call(api.resumeQueuedMessages, { sessionId }).catch((error) =>
-              toast.error(getErrorMessage(error))
-            )
-          }
+          onClick={() => void run(() => call(api.resumeQueuedMessages, { sessionId }))}
         >
           Try again
         </Button>
       </>
     );
   }
-  const hasReset = hasLimitReset(limit.resetsAt);
   const at = limitTime(limit.resetsAt + 60_000);
   const scheduled = limit.continues;
   const continueLabel = hasReset ? "Continue" : `Continue at ${at}`;
-  const toggle = () =>
-    call(api.continueAfterLimit, { sessionId, on: !scheduled }).catch((error) =>
-      toast.error(getErrorMessage(error))
-    );
+  const toggle = () => void run(() => call(api.continueAfterLimit, { sessionId, on: !scheduled }));
   return (
     <>
       {hasReset ? "Reset" : "Resets"} at {limitTime(limit.resetsAt)}.
       <span className="text-muted-foreground mt-1.5 flex flex-wrap items-center gap-2 text-xs">
         {scheduled && `Continues at ${at} while Deus stays open.`}
-        <Button variant="outline" size="xs" className="pointer-coarse:min-h-11" onClick={toggle}>
+        <Button
+          variant="outline"
+          size="xs"
+          disabled={pending}
+          className="pointer-coarse:min-h-11"
+          onClick={toggle}
+        >
           {scheduled ? "Cancel" : continueLabel}
         </Button>
       </span>

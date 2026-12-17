@@ -136,6 +136,8 @@
   --color-user-bubble: var(--user-bubble);
   --color-user-bubble-top: var(--user-bubble-top);
   --color-user-bubble-border: var(--user-bubble-border);
+  --color-user-bubble-pending: var(--user-bubble-pending);
+  --color-user-bubble-pending-border: var(--user-bubble-pending-border);
   --color-agent-bubble: var(--agent-bubble);
   --color-destructive-surface: var(--destructive-surface);
   --color-destructive-tint: var(--destructive-tint);
@@ -501,9 +503,21 @@
   animation: tool-shimmer 2s linear infinite;
 }
 
+@keyframes userBubbleEnter {
+  from {
+    opacity: 0;
+    transform: var(--tempo-transform, translateY(6px) scale(0.98));
+  }
+}
+
 .chat-item-enter {
   --enter-y: 8px;
   animation: fadeInUp var(--tempo-moderate) var(--tempo-ease) backwards;
+}
+
+.chat-user-enter {
+  transform-origin: bottom right;
+  animation: userBubbleEnter var(--tempo-moderate) var(--tempo-ease) backwards;
 }
 
 .tool-group-header-enter {
@@ -688,6 +702,8 @@
     var(--primary) 10%,
     color-mix(in oklch, var(--color-black) 5%, transparent)
   );
+  --user-bubble-pending: color-mix(in oklch, var(--primary) 5%, transparent);
+  --user-bubble-pending-border: color-mix(in oklch, var(--primary) 13%, var(--border-default));
   --agent-bubble: #efefed;
   --destructive-surface: var(--destructive);
   --destructive-tint: color-mix(in oklch, var(--destructive) 10%, transparent);
@@ -883,6 +899,8 @@
     color-mix(in oklch, var(--color-white) 9%, transparent)
   );
   --user-bubble-shadow: color-mix(in oklch, var(--color-black) 32%, transparent);
+  --user-bubble-pending: color-mix(in oklch, var(--primary) 6%, transparent);
+  --user-bubble-pending-border: color-mix(in oklch, var(--primary) 14%, var(--border-strong));
   --agent-bubble: color-mix(in oklch, var(--foreground) 3.5%, transparent);
   --destructive-surface: color-mix(in oklch, var(--destructive) 60%, transparent);
   --destructive-tint: color-mix(in oklch, var(--destructive) 20%, transparent);
