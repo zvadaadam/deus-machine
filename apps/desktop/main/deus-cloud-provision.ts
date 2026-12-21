@@ -478,7 +478,16 @@ export function provisionAtStartup(
     // The session is over, as at a sign-out: a key still being minted for it is
     // revoked, never stored or pushed.
     endLoginGeneration();
-    await revokeDeviceKeys(null).catch(() => {});
+    try {
+      await revokeDeviceKeys(null);
+      logMainProcess(
+        "[deus-cloud] session revoked — retired local device keys and cleared backend credentials"
+      );
+    } catch (error) {
+      logMainProcess(
+        `[deus-cloud] session revoked — failed to retire local credentials: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
     // The 401 can fire from ANY session read (a github-app status poll, a
     // credentials push) — announce, or renderers keep "signed in" until a
     // remount while the cloud lane is already gone.

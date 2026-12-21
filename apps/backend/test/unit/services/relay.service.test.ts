@@ -166,7 +166,11 @@ import {
   probeRelayTunnel,
   reconcileRelay,
 } from "../../../src/services/relay.service";
-import { _resetRelayLogForTest, getRecentRelayEvents } from "../../../src/services/relay-log";
+import {
+  _resetRelayLogForTest,
+  flushRelayLog,
+  getRecentRelayEvents,
+} from "../../../src/services/relay-log";
 import {
   _clearAll,
   generatePairCode,
@@ -1281,5 +1285,120 @@ describe("edge auto-response host keepalive (hostPing)", () => {
     expect(dropped).toMatchObject({ frameType: "data" });
     expect(dropped?.bytes).toBeGreaterThan(32 * 1024 * 1024 - 4096);
     expect(JSON.stringify(events)).not.toContain("SENSITIVE_PAYLOAD_");
+  });
+});
+
+describe("tunnel disconnect diagnostics (relay.jsonl)", () => {
+  it("records tunnel.disconnected with reason signed_out before clearing machineId and clients, and writes to relay.jsonl", async () => {
+    vi.useRealTimers();
+    const dir = await mkdtemp(path.join(tmpdir(), "deus-relay-disconnect-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const logPath = path.join(dir, "logs", "relay.jsonl");
+    _resetRelayLogForTest(logPath);
+
+    receive({ type: "client_connected", clientId: "phone", deviceToken: "t", accountId: "user_a" });
+    expect(getRelayStatus()).toMatchObject({ state: "connected", serverId: MACHINE, clients: 1 });
+
+    transport.session = null;
+    reconcileRelay();
+    // Repeated reconcile while already signed out must not emit a duplicate disconnect event.
+    reconcileRelay();
+    await flushRelayLog();
+
+    const disconnects = getRecentRelayEvents().filter((e) => e.event === "tunnel.disconnected");
+    expect(disconnects).toHaveLength(1);
+    expect(disconnects[0]).toMatchObject({
+      event: "tunnel.disconnected",
+      reason: "signed_out",
+      state: "connected",
+      machineId: MACHINE,
+      clients: 1,
+    });
+
+    const { readFile } = await import("node:fs/promises");
+    const lines = (await readFile(logPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const diskEvent = lines.find((line) => line.event === "tunnel.disconnected");
+    expect(diskEvent).toMatchObject({
+      event: "tunnel.disconnected",
+      reason: "signed_out",
+      machineId: MACHINE,
+      clients: 1,
+    });
+    expect(JSON.stringify(lines)).not.toContain("session-a");
+    expect(JSON.stringify(lines)).not.toContain("ticket-for-user_a");
+  });
+
+  it("records tunnel.disconnected with reason disabled when remote access is turned off", () => {
+    _resetRelayLogForTest(null);
+    receive({ type: "client_connected", clientId: "phone", deviceToken: "t", accountId: "user_a" });
+
+    transport.remoteAccess = false;
+    reconcileRelay();
+
+    const disconnects = getRecentRelayEvents().filter((e) => e.event === "tunnel.disconnected");
+    expect(disconnects).toHaveLength(1);
+    expect(disconnects[0]).toMatchObject({
+      event: "tunnel.disconnected",
+      reason: "disabled",
+      machineId: MACHINE,
+      clients: 1,
+    });
+  });
+
+  it("records tunnel.disconnected with reason account_changed when switching accounts", async () => {
+    _resetRelayLogForTest(null);
+    receive({ type: "client_connected", clientId: "phone", deviceToken: "t", accountId: "user_a" });
+
+    transport.session = {
+      cloudUrl: "https://cloud.test",
+      sessionToken: "session-b",
+      accountId: "user_b",
+    };
+    reconcileRelay();
+
+    const disconnects = getRecentRelayEvents().filter((e) => e.event === "tunnel.disconnected");
+    expect(disconnects).toHaveLength(1);
+    expect(disconnects[0]).toMatchObject({
+      event: "tunnel.disconnected",
+      reason: "account_changed",
+      machineId: MACHINE,
+      clients: 1,
+    });
+  });
+
+  it("records tunnel.disconnected with reason disconnect once on disconnectFromRelay()", () => {
+    _resetRelayLogForTest(null);
+    disconnectFromRelay();
+    disconnectFromRelay();
+
+    const disconnects = getRecentRelayEvents().filter((e) => e.event === "tunnel.disconnected");
+    expect(disconnects).toHaveLength(1);
+    expect(disconnects[0]).toMatchObject({
+      event: "tunnel.disconnected",
+      reason: "disconnect",
+      machineId: MACHINE,
+    });
+  });
+
+  it("records tunnel.disconnected with reason removed when the machine is removed", async () => {
+    _resetRelayLogForTest(null);
+    transport.obtainHostTicket.mockImplementationOnce(async () => {
+      transport.removed.add("user_a");
+      throw new MachineRemovedError();
+    });
+    tunnel().handlers.get("close")!(1006, "");
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const events = getRecentRelayEvents();
+    expect(events.map((e) => e.event)).toContain("machine.removed");
+    const disconnect = events.find((e) => e.event === "tunnel.disconnected");
+    expect(disconnect).toMatchObject({
+      event: "tunnel.disconnected",
+      reason: "removed",
+      machineId: MACHINE,
+    });
   });
 });

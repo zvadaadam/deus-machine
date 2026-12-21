@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell } from "electron";
+import { app, BrowserWindow, ipcMain, Notification, shell } from "electron";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { DeusCloudAuthResult, DeusCloudSessionStatus } from "../../../shared/types";
@@ -167,18 +167,18 @@ async function enrichWithCredentialStatus(
   };
 }
 
-/** Bring the Deus window to the front (post-sign-in, from the loopback server). */
+/** Bring the Deus window to the front (post-sign-in or notification click). */
 function focusMainWindow(): void {
   try {
-    app.focus({ steal: true });
+    app.focus?.({ steal: true });
     const [win] = BrowserWindow.getAllWindows();
-    if (win) {
+    if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore();
       win.show();
       win.focus();
     }
   } catch {
-    // Focus is a courtesy; never let it break a completed sign-in.
+    // Focus is a courtesy; never let it break a completed sign-in or notification click.
   }
 }
 
@@ -350,6 +350,9 @@ async function readSessionFile(): Promise<StoredDeusCloudSession | null> {
     try {
       decryptSessionToken(parsed.encryptedSessionToken);
     } catch {
+      logMainProcess(
+        "[deus-cloud] failed to decrypt stored session token; clearing corrupt session"
+      );
       await clearStoredSession();
       return null;
     }
@@ -364,6 +367,13 @@ async function readSessionFile(): Promise<StoredDeusCloudSession | null> {
 let refreshInFlight: Promise<StoredDeusCloudSession | null> | null = null;
 /** Set for the duration of sign-out; see the guard in refreshStoredSession. */
 let signOutInProgress = false;
+/**
+ * Non-zero while an explicit user-initiated `signOutDeusCloud()` is running
+ * (including its initial token read before `signOutInProgress` goes up), so an
+ * expired/401 session discovered during Sign Out never triggers a background
+ * "session expired" desktop notification.
+ */
+let explicitSignOutDepth = 0;
 /**
  * Floor on how often a NON-expired session may be renewed.
  *
@@ -536,9 +546,89 @@ export function setSessionRefreshedHandler(
  * out" in the UI with a fully authorized cloud lane underneath.
  */
 let onSessionRevoked: (() => void | Promise<void>) | null = null;
+let lastNotifiedRevocationKey: string | null = null;
+/** Keep a reference until closed so GC never drops the click listener. */
+let activeRevocationNotification: Notification | null = null;
 
 export function setSessionRevokedHandler(handler: () => void | Promise<void>): void {
   onSessionRevoked = handler;
+}
+
+const MAX_REFRESH_ERROR_DETAIL_LENGTH = 160;
+
+function sanitizeErrorFragment(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.replace(/\s+/gu, " ").trim();
+  if (!normalized) return null;
+  // Defense-in-depth: never echo JWTs or bearer-like tokens into main.log.
+  if (
+    /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/u.test(normalized) ||
+    /\bBearer\s+\S+/iu.test(normalized)
+  ) {
+    return null;
+  }
+  return normalized.length > MAX_REFRESH_ERROR_DETAIL_LENGTH
+    ? `${normalized.slice(0, MAX_REFRESH_ERROR_DETAIL_LENGTH)}…`
+    : normalized;
+}
+
+/** Extract a safe, secret-free error code/message from a 401 refresh JSON body. */
+async function readSafeRefreshErrorDetail(response: Response): Promise<string | null> {
+  try {
+    const body = (await response.json()) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") return null;
+    const nestedError =
+      body.error && typeof body.error === "object" ? (body.error as Record<string, unknown>) : null;
+    const code =
+      sanitizeErrorFragment(body.code) ??
+      sanitizeErrorFragment(body.error) ??
+      sanitizeErrorFragment(nestedError?.code);
+    const message =
+      sanitizeErrorFragment(body.message) ??
+      sanitizeErrorFragment(body.error_description) ??
+      sanitizeErrorFragment(nestedError?.message);
+    if (code && message && code !== message) {
+      return sanitizeErrorFragment(`${code}: ${message}`);
+    }
+    return code ?? message;
+  } catch {
+    return null;
+  }
+}
+
+function notifySessionRevoked(stored: StoredDeusCloudSession): void {
+  const key = `${getSessionFilePath()}::${stored.accountId}::${stored.createdAt}`;
+  if (lastNotifiedRevocationKey === key) return;
+  lastNotifiedRevocationKey = key;
+
+  try {
+    if (typeof Notification?.isSupported !== "function" || !Notification.isSupported()) {
+      return;
+    }
+    const notification = new Notification({
+      title: "Deus Cloud session expired",
+      body: "Remote access is paused until you sign back in to Deus Cloud.",
+    });
+    activeRevocationNotification = notification;
+    notification.on("click", () => {
+      focusMainWindow();
+    });
+    notification.on("close", () => {
+      if (activeRevocationNotification === notification) {
+        activeRevocationNotification = null;
+      }
+    });
+    notification.show();
+  } catch {
+    // Notifications are best-effort; never disrupt session cleanup or headless runs.
+  }
+}
+
+async function handleSessionRevoked(stored: StoredDeusCloudSession): Promise<void> {
+  if (explicitSignOutDepth === 0 && !signOutInProgress) {
+    notifySessionRevoked(stored);
+  }
+  await onSessionRevoked?.();
 }
 
 /** The replacement token deus-cloud attaches when it fails after rotating. */
@@ -561,6 +651,7 @@ async function refreshStoredSession(
   try {
     refreshToken = decryptSessionToken(stored.encryptedRefreshToken);
   } catch {
+    logMainProcess("[deus-cloud] failed to decrypt stored refresh token");
     return null;
   }
 
@@ -575,8 +666,12 @@ async function refreshStoredSession(
     // Revoked (post-refresh, 401 is never mere expiry) — the only honest
     // outcome is a FULL local sign-out: session AND device key, or the UI
     // reads signed-out while cloud sandboxes keep working.
+    const detail = await readSafeRefreshErrorDetail(response);
+    logMainProcess(
+      `[deus-cloud] session refresh rejected (401${detail ? `: ${detail}` : ""}); signing out locally`
+    );
     await clearStoredSession();
-    await onSessionRevoked?.();
+    await handleSessionRevoked(stored);
     return null;
   }
   if (!response.ok) {
@@ -664,8 +759,11 @@ async function readStoredSession(): Promise<StoredDeusCloudSession | null> {
     // sign-out as a revocation. Leaving the device key would keep the cloud
     // lane authorized under a UI that says signed out.
     if (expired) {
+      logMainProcess(
+        "[deus-cloud] stored session expired with no refresh token; signing out locally"
+      );
       await clearStoredSession();
-      await onSessionRevoked?.();
+      await handleSessionRevoked(stored);
       return null;
     }
     return stored;
@@ -712,6 +810,9 @@ export async function refreshDeusCloudSession(
     try {
       return decryptSessionToken(session.encryptedSessionToken);
     } catch {
+      logMainProcess(
+        "[deus-cloud] failed to decrypt stored session token; clearing corrupt session"
+      );
       await clearStoredSession();
       return null;
     }
@@ -719,8 +820,11 @@ export async function refreshDeusCloudSession(
 
   if (!stored.encryptedRefreshToken) {
     if (expired) {
+      logMainProcess(
+        "[deus-cloud] stored session expired with no refresh token; signing out locally"
+      );
       await clearStoredSession();
-      await onSessionRevoked?.();
+      await handleSessionRevoked(stored);
       return { token: null, refreshed: false };
     }
     return { token: await decryptCurrent(stored), refreshed: false };
@@ -772,6 +876,7 @@ async function writeSessionFile(session: StoredDeusCloudSession): Promise<void> 
   // immediately even if a refresh ran seconds before sign-out. For the
   // refresh caller this is a no-op — its .finally overwrites the floor.
   lastRefreshAt = 0;
+  lastNotifiedRevocationKey = null;
   await writeJsonFile(getSessionFilePath(), session);
 }
 
@@ -1008,28 +1113,35 @@ export async function getStoredDeusCloudSessionToken(): Promise<string | null> {
   try {
     return decryptSessionToken(session.encryptedSessionToken);
   } catch {
+    logMainProcess("[deus-cloud] failed to decrypt stored session token; clearing corrupt session");
     await clearStoredSession();
     return null;
   }
 }
 
 export async function signOutDeusCloud(): Promise<DeusCloudAuthResult> {
-  // Read the token BEFORE the flag goes up: refreshStoredSession's guard
-  // returns null while it is set, and an EXPIRED session (the common
-  // opened-after-a-day case) must refresh to yield a token at all — so
-  // reading inside would hand the revoke below nothing, deleting the key
-  // locally while leaving it alive on the platform forever.
-  const sessionToken = await getStoredDeusCloudSessionToken().catch(() => null);
-  signOutInProgress = true;
+  explicitSignOutDepth += 1;
   try {
-    return await performSignOut(sessionToken);
+    // Read the token BEFORE the flag goes up: refreshStoredSession's guard
+    // returns null while it is set, and an EXPIRED session (the common
+    // opened-after-a-day case) must refresh to yield a token at all — so
+    // reading inside would hand the revoke below nothing, deleting the key
+    // locally while leaving it alive on the platform forever.
+    const sessionToken = await getStoredDeusCloudSessionToken().catch(() => null);
+    signOutInProgress = true;
+    try {
+      return await performSignOut(sessionToken);
+    } finally {
+      signOutInProgress = false;
+    }
   } finally {
-    signOutInProgress = false;
+    explicitSignOutDepth -= 1;
   }
 }
 
 async function performSignOut(sessionToken: string | null): Promise<DeusCloudAuthResult> {
   loginGeneration += 1;
+  lastNotifiedRevocationKey = null;
   const pending = pendingLogin;
   if (pending) {
     finishPendingLogin(new Error("Deus Cloud sign-in was cancelled"), undefined, pending);
