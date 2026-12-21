@@ -1375,6 +1375,75 @@ describe("session revocation logging and desktop notification", () => {
     }
   });
 
+  it("persists an active session's rotated refresh token even when a pending replacement login is cancelled mid-refresh", async () => {
+    await writeSessionFile({
+      sessionToken: "session-active-1",
+      expiresInSeconds: 20 * 60 * 60,
+      refreshToken: "refresh-active-1",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    let resolveRefresh!: (response: Response) => void;
+    let refreshStarted!: () => void;
+    const inFlightRefresh = new Promise<void>((resolve) => (refreshStarted = resolve));
+
+    global.fetch = vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === "127.0.0.1") return originalFetch(input, init);
+      if (url.pathname === "/auth/desktop/refresh") {
+        refreshStarted();
+        return new Promise<Response>((resolve) => {
+          resolveRefresh = resolve;
+        });
+      }
+      if (url.pathname === "/auth/desktop/config") {
+        return Response.json({
+          authorization_endpoint: "https://api.workos.test/user_management/authorize",
+          client_id: "client_test",
+          provider: "authkit",
+          redirect_uri: "http://127.0.0.1:*/auth/callback",
+        });
+      }
+      throw new Error(`unexpected fetch: ${url.toString()}`);
+    }) as typeof fetch;
+
+    // 1. Start a refresh of the currently signed-in session.
+    const refresh = refreshDeusCloudSession({ force: true });
+    await inFlightRefresh;
+
+    // 2. Start a replacement login and cancel it while the refresh is still in flight.
+    const replacementLogin = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(1));
+    await cancelDeusCloudLogin();
+    await expect(replacementLogin).resolves.toMatchObject({ success: false, cancelled: true });
+
+    // 3. The active session's refresh completes with a rotated refresh token.
+    resolveRefresh(
+      Response.json({
+        session_token: "session-active-2",
+        token_type: "Bearer",
+        expires_in_seconds: 24 * 60 * 60,
+        account_id: "user_revoked",
+        refresh_token: "refresh-active-2",
+      })
+    );
+    await expect(refresh).resolves.toEqual({ token: "session-active-2", refreshed: true });
+
+    // Verify both the renewed session and rotated refresh token were persisted on disk.
+    await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({
+      signedIn: true,
+      accountId: "user_revoked",
+    });
+    await expect(getStoredDeusCloudSessionToken()).resolves.toBe("session-active-2");
+    const { readFile } = await import("node:fs/promises");
+    const persisted = JSON.parse(
+      await readFile(join(electronMocks.userDataDir, "deus-cloud-session.json"), "utf8")
+    ) as { encryptedRefreshToken?: string };
+    expect(Buffer.from(persisted.encryptedRefreshToken ?? "", "base64").toString("utf8")).toBe(
+      "refresh-active-2"
+    );
+  });
+
   it("logs retiring local credentials honestly when startup revocation clears or fails to clear backend", async () => {
     await writeSessionFile({
       sessionToken: "secret-session-jwt",
