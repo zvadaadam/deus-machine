@@ -151,7 +151,9 @@ export function reconcileRelay({ restart = false }: { restart?: boolean } = {}):
         ? "disabled"
         : !session
           ? "signed_out"
-          : "removed";
+          : hostAccount !== null && hostAccount !== session.accountId
+            ? "account_changed"
+            : "removed";
       resetTunnel(reason);
     }
   } else if (hostAccount !== session.accountId || !(tunnelWs || dial || reconnectTimer)) {
@@ -368,8 +370,10 @@ function resetTunnel(reason?: TunnelDisconnectReason): void {
     hostAccount !== null || tunnelWs !== null || dial !== null || reconnectTimer !== null;
   if (reason && hadTunnel) {
     const silenceMs = lastFrameAt > 0 ? Date.now() - lastFrameAt : undefined;
+    const outgoingState: RelayState =
+      registered && tunnelWs?.readyState === WebSocket.OPEN ? "connected" : "connecting";
     console.log(`[Relay] Tunnel disconnected (${reason})`);
-    logRelay("tunnel.disconnected", { reason, silenceMs });
+    logRelay("tunnel.disconnected", { state: outgoingState, reason, silenceMs });
   }
   fileHandles.clear();
   fileStreams?.disconnect();
@@ -909,14 +913,17 @@ function sendToRelay(frame: ServerFrame, socket = tunnelWs): void {
 
 function logRelay(
   event: string,
-  extra: Omit<RelayLogEvent, "ts" | "event" | "state" | "machineId" | "clients"> = {}
+  extra: Omit<RelayLogEvent, "ts" | "event" | "state" | "machineId" | "clients"> & {
+    state?: RelayState;
+  } = {}
 ): void {
+  const { state = currentRelayState().state, ...rest } = extra;
   recordRelayEvent({
     event,
-    state: currentRelayState().state,
+    state,
     machineId,
     clients: clientToConn.size,
-    ...extra,
+    ...rest,
   });
 }
 

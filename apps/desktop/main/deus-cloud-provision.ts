@@ -479,10 +479,16 @@ export function provisionAtStartup(
     // revoked, never stored or pushed.
     endLoginGeneration();
     try {
-      await revokeDeviceKeys(null);
-      logMainProcess(
-        "[deus-cloud] session revoked — retired local device keys and cleared backend credentials"
-      );
+      const { backendCleared } = await revokeDeviceKeys(null);
+      if (backendCleared) {
+        logMainProcess(
+          "[deus-cloud] session revoked — retired local device keys and cleared backend credentials"
+        );
+      } else {
+        logMainProcess(
+          "[deus-cloud] session revoked — retired local device keys (backend credential clear did not complete)"
+        );
+      }
     } catch (error) {
       logMainProcess(
         `[deus-cloud] session revoked — failed to retire local credentials: ${error instanceof Error ? error.message : String(error)}`
@@ -526,7 +532,9 @@ export function stopCloudProvisioning(): void {
  * token BEFORE the session file is cleared. The provisioning error belongs to
  * the account that left, so it goes too.
  */
-export async function revokeDeviceKeys(sessionToken: string | null): Promise<void> {
+export async function revokeDeviceKeys(
+  sessionToken: string | null
+): Promise<{ backendCleared: boolean }> {
   const keys = await listOrgKeys().catch(() => []);
   if (sessionToken) {
     await Promise.all(keys.map((key) => revokeOnPlatform(sessionToken, key)));
@@ -534,5 +542,6 @@ export async function revokeDeviceKeys(sessionToken: string | null): Promise<voi
   await deleteAllOrgKeys();
   setPlatformKeyError(null);
   listedDefaultOrgId = null;
-  await pushCloudCredentialsToBackend();
+  const backendCleared = await pushCloudCredentialsToBackend();
+  return { backendCleared };
 }

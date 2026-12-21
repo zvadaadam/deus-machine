@@ -1198,7 +1198,7 @@ describe("session revocation logging and desktop notification", () => {
     );
   }
 
-  it("logs a secret-free 401 refresh rejection, invokes revocation handler, and shows one clickable desktop notification", async () => {
+  it("logs only allowlisted 401 error codes (never free-form server text), invokes revocation handler, and shows one clickable desktop notification", async () => {
     await writeSessionFile({
       sessionToken: "secret-session-jwt",
       expiresInSeconds: 60,
@@ -1213,8 +1213,9 @@ describe("session revocation logging and desktop notification", () => {
       global.fetch = vi.fn(async () =>
         Response.json(
           {
-            error: "invalid_grant",
-            message: "Maximum session length exceeded",
+            error: "INVALID_GRANT",
+            message: "Maximum session length exceeded for opaque_tok_9876543210",
+            error_description: "secret_echo_xyz",
             refresh_token: "leaked-refresh-secret",
             session_token: "leaked-session-secret",
           },
@@ -1227,18 +1228,25 @@ describe("session revocation logging and desktop notification", () => {
 
       const logged = errorSpy.mock.calls.map((args) => String(args[0])).join("\n");
       expect(logged).toContain(
-        "[deus-cloud] session refresh rejected (401: invalid_grant: Maximum session length exceeded); signing out locally"
+        "[deus-cloud] session refresh rejected (401: invalid_grant); signing out locally"
       );
+      expect(logged).not.toContain("opaque_tok_9876543210");
+      expect(logged).not.toContain("secret_echo_xyz");
+      expect(logged).not.toContain("Maximum session length exceeded");
       expect(logged).not.toContain("secret-refresh-token");
       expect(logged).not.toContain("secret-session-jwt");
       expect(logged).not.toContain("leaked-refresh-secret");
       expect(logged).not.toContain("leaked-session-secret");
-      expect(getRecentMainProcessLines(20)).toContain("session refresh rejected (401");
+      expect(getRecentMainProcessLines(20)).toContain(
+        "session refresh rejected (401: invalid_grant)"
+      );
 
       expect(electronMocks.notifications).toHaveLength(1);
       const [note] = electronMocks.notifications;
-      expect(note.title).toMatch(/session expired/i);
-      expect(note.body).toMatch(/remote access/i);
+      expect(note.title).toBe("Deus Cloud session expired");
+      expect(note.body).toBe(
+        "Your Deus Cloud session expired. Sign back in to continue using Deus Cloud."
+      );
       expect(note.show).toHaveBeenCalledTimes(1);
 
       // Clicking the notification focuses and restores the main window.
@@ -1253,7 +1261,121 @@ describe("session revocation logging and desktop notification", () => {
     }
   });
 
-  it("logs retiring local credentials when startup revocation handler runs", async () => {
+  it("drops unknown 401 error codes so opaque server strings never reach main.log", async () => {
+    await writeSessionFile({
+      sessionToken: "secret-session-jwt",
+      expiresInSeconds: 60,
+      refreshToken: "secret-refresh-token",
+    });
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      global.fetch = vi.fn(async () =>
+        Response.json(
+          {
+            error: "rt_opaque_token_12345",
+            message: "echoed_secret_body",
+          },
+          { status: 401 }
+        )
+      ) as typeof fetch;
+
+      await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
+
+      const logged = errorSpy.mock.calls.map((args) => String(args[0])).join("\n");
+      expect(logged).toContain("[deus-cloud] session refresh rejected (401); signing out locally");
+      expect(logged).not.toContain("rt_opaque_token_12345");
+      expect(logged).not.toContain("echoed_secret_body");
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("ignores a stale 401 refresh that resolves after explicit sign-out and a replacement login", async () => {
+    await writeSessionFile({
+      sessionToken: "session-old",
+      expiresInSeconds: 20 * 60 * 60,
+      refreshToken: "refresh-old",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    const revoked = vi.fn();
+    setSessionRevokedHandler(revoked);
+
+    let resolveStaleRefresh!: (response: Response) => void;
+    let refreshStarted!: () => void;
+    const staleRefreshStarted = new Promise<void>((resolve) => (refreshStarted = resolve));
+
+    global.fetch = vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === "127.0.0.1") return originalFetch(input, init);
+      if (url.pathname === "/auth/desktop/refresh") {
+        refreshStarted();
+        return new Promise<Response>((resolve) => {
+          resolveStaleRefresh = resolve;
+        });
+      }
+      if (url.pathname === "/auth/desktop/config") {
+        return Response.json({
+          authorization_endpoint: "https://api.workos.test/user_management/authorize",
+          client_id: "client_test",
+          provider: "authkit",
+          redirect_uri: "http://127.0.0.1:*/auth/callback",
+        });
+      }
+      if (url.pathname === "/auth/desktop/exchange") {
+        return Response.json({
+          session_token: "session-replacement",
+          token_type: "Bearer",
+          expires_in_seconds: 24 * 60 * 60,
+          account_id: "user_replacement",
+          refresh_token: "refresh-replacement",
+        });
+      }
+      if (url.pathname === "/me") {
+        return Response.json({ account: { name: "Grace", email: "grace@example.com" } });
+      }
+      if (url.pathname === "/orgs") return Response.json({ items: [] });
+      throw new Error(`unexpected fetch: ${url.toString()}`);
+    }) as typeof fetch;
+
+    // 1. Start a forced refresh for the old session and hold it in flight.
+    const staleRefresh = refreshDeusCloudSession({ force: true });
+    await staleRefreshStarted;
+
+    // 2. Explicit sign-out followed by a brand-new sign-in.
+    await signOutDeusCloud();
+    const login = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(1));
+    const loginUrl = new URL(electronMocks.openExternal.mock.calls[0]?.[0] as string);
+    const callbackUrl = new URL(loginUrl.searchParams.get("redirect_uri") ?? "");
+    callbackUrl.searchParams.set("code", "workos-code");
+    callbackUrl.searchParams.set("state", loginUrl.searchParams.get("state") ?? "");
+    await originalFetch(callbackUrl);
+    await expect(login).resolves.toMatchObject({
+      success: true,
+      session: { signedIn: true, accountId: "user_replacement" },
+    });
+
+    // 3. Original refresh resolves 401 — must NOT delete the replacement session or notify.
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      resolveStaleRefresh(Response.json({ error: "invalid_grant" }, { status: 401 }));
+      await expect(staleRefresh).resolves.toEqual({ token: null, refreshed: false });
+
+      await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({
+        signedIn: true,
+        accountId: "user_replacement",
+      });
+      await expect(getStoredDeusCloudSessionToken()).resolves.toBe("session-replacement");
+      expect(revoked).not.toHaveBeenCalled();
+      expect(electronMocks.notifications).toHaveLength(0);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("logs retiring local credentials honestly when startup revocation clears or fails to clear backend", async () => {
     await writeSessionFile({
       sessionToken: "secret-session-jwt",
       expiresInSeconds: 60,
@@ -1265,6 +1387,7 @@ describe("session revocation logging and desktop notification", () => {
 
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
+      // Case 1: backend credential clear succeeds (200).
       global.fetch = vi.fn(async (input) => {
         const url = new URL(String(input));
         if (url.pathname === "/auth/desktop/refresh") {
@@ -1279,11 +1402,37 @@ describe("session revocation logging and desktop notification", () => {
       provisionAtStartup(async () => null, "https://cloud.test");
       await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
 
-      const logged = errorSpy.mock.calls.map((args) => String(args[0])).join("\n");
-      expect(logged).toContain("[deus-cloud] session refresh rejected (401); signing out locally");
-      expect(logged).toContain(
+      const okLogs = errorSpy.mock.calls.map((args) => String(args[0])).join("\n");
+      expect(okLogs).toContain("[deus-cloud] session refresh rejected (401); signing out locally");
+      expect(okLogs).toContain(
         "[deus-cloud] session revoked — retired local device keys and cleared backend credentials"
       );
+
+      // Case 2: backend credential clear fails (503) — must NOT claim backend was cleared.
+      errorSpy.mockClear();
+      await writeSessionFile({
+        sessionToken: "secret-session-jwt-2",
+        expiresInSeconds: 60,
+        refreshToken: "secret-refresh-token-2",
+      });
+      global.fetch = vi.fn(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/auth/desktop/refresh") {
+          return new Response(null, { status: 401 });
+        }
+        if (url.pathname === "/api/settings/cloud/credentials") {
+          return new Response(null, { status: 503 });
+        }
+        throw new Error(`unexpected fetch: ${url.toString()}`);
+      }) as typeof fetch;
+
+      await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
+
+      const failLogs = errorSpy.mock.calls.map((args) => String(args[0])).join("\n");
+      expect(failLogs).toContain(
+        "[deus-cloud] session revoked — retired local device keys (backend credential clear did not complete)"
+      );
+      expect(failLogs).not.toContain("cleared backend credentials");
     } finally {
       errorSpy.mockRestore();
     }

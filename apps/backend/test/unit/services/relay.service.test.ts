@@ -1331,7 +1331,7 @@ describe("tunnel disconnect diagnostics (relay.jsonl)", () => {
     expect(JSON.stringify(lines)).not.toContain("ticket-for-user_a");
   });
 
-  it("records tunnel.disconnected with reason disabled when remote access is turned off", () => {
+  it("records tunnel.disconnected with reason disabled and outgoing connected state when remote access is turned off", () => {
     _resetRelayLogForTest(null);
     receive({ type: "client_connected", clientId: "phone", deviceToken: "t", accountId: "user_a" });
 
@@ -1343,15 +1343,17 @@ describe("tunnel disconnect diagnostics (relay.jsonl)", () => {
     expect(disconnects[0]).toMatchObject({
       event: "tunnel.disconnected",
       reason: "disabled",
+      state: "connected",
       machineId: MACHINE,
       clients: 1,
     });
   });
 
-  it("records tunnel.disconnected with reason account_changed when switching accounts", async () => {
+  it("records tunnel.disconnected with reason account_changed when switching accounts, even if the incoming account's machine is removed", async () => {
     _resetRelayLogForTest(null);
     receive({ type: "client_connected", clientId: "phone", deviceToken: "t", accountId: "user_a" });
 
+    transport.removed.add("user_b");
     transport.session = {
       cloudUrl: "https://cloud.test",
       sessionToken: "session-b",
@@ -1364,8 +1366,33 @@ describe("tunnel disconnect diagnostics (relay.jsonl)", () => {
     expect(disconnects[0]).toMatchObject({
       event: "tunnel.disconnected",
       reason: "account_changed",
+      state: "connected",
       machineId: MACHINE,
       clients: 1,
+    });
+    expect(getRelayStatus().state).toBe("removed");
+  });
+
+  it("records outgoing connecting state when disabling an unregistered tunnel", async () => {
+    disconnectFromRelay();
+    transport.sockets.length = 0;
+    _resetRelayLogForTest(null);
+
+    reconcileRelay();
+    await vi.waitFor(() => expect(transport.sockets).toHaveLength(1));
+    // Open without receiving "registered" -> still connecting.
+    tunnel().handlers.get("open")!();
+
+    transport.remoteAccess = false;
+    reconcileRelay();
+
+    const disconnects = getRecentRelayEvents().filter((e) => e.event === "tunnel.disconnected");
+    expect(disconnects).toHaveLength(1);
+    expect(disconnects[0]).toMatchObject({
+      event: "tunnel.disconnected",
+      reason: "disabled",
+      state: "connecting",
+      machineId: MACHINE,
     });
   });
 
@@ -1379,6 +1406,7 @@ describe("tunnel disconnect diagnostics (relay.jsonl)", () => {
     expect(disconnects[0]).toMatchObject({
       event: "tunnel.disconnected",
       reason: "disconnect",
+      state: "connected",
       machineId: MACHINE,
     });
   });
@@ -1398,6 +1426,7 @@ describe("tunnel disconnect diagnostics (relay.jsonl)", () => {
     expect(disconnect).toMatchObject({
       event: "tunnel.disconnected",
       reason: "removed",
+      state: "connecting",
       machineId: MACHINE,
     });
   });
