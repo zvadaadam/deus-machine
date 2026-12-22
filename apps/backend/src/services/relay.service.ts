@@ -126,6 +126,13 @@ setProtocolHandlers({
 
 // ---- Public API ----
 
+type TunnelDisconnectReason =
+  | "signed_out"
+  | "disabled"
+  | "account_changed"
+  | "removed"
+  | "disconnect";
+
 /**
  * Bring the tunnel in line with Settings and the desktop's account: open it
  * when remote access is on and an account is signed in, replace it when the
@@ -139,10 +146,20 @@ export function reconcileRelay({ restart = false }: { restart?: boolean } = {}):
   if (session && restart) forgetRemovedMachine(session.accountId);
   if (!session || isMachineRemoved(session.accountId)) {
     closeAllLocalPreviews();
-    if (hostAccount !== null || tunnelWs || dial || reconnectTimer) resetTunnel();
+    if (hostAccount !== null || tunnelWs || dial || reconnectTimer) {
+      const reason: TunnelDisconnectReason = !enabled
+        ? "disabled"
+        : !session
+          ? "signed_out"
+          : hostAccount !== null && hostAccount !== session.accountId
+            ? "account_changed"
+            : "removed";
+      resetTunnel(reason);
+    }
   } else if (hostAccount !== session.accountId || !(tunnelWs || dial || reconnectTimer)) {
-    if (hostAccount && hostAccount !== session.accountId) closeAllLocalPreviews();
-    resetTunnel();
+    const accountChanged = hostAccount !== null && hostAccount !== session.accountId;
+    if (accountChanged) closeAllLocalPreviews();
+    resetTunnel(accountChanged ? "account_changed" : undefined);
     hostAccount = session.accountId;
     machineId = getMachineId(session.accountId);
     activeSessionToken = session.sessionToken;
@@ -164,7 +181,7 @@ export function reconcileRelay({ restart = false }: { restart?: boolean } = {}):
 
 export function disconnectFromRelay(): void {
   closeAllLocalPreviews();
-  resetTunnel();
+  resetTunnel("disconnect");
   invalidate(["relayStatus"]);
 }
 
@@ -348,7 +365,16 @@ function requestSessionRefresh(rejectedToken: string): void {
   process.stdout.write(`${sessionRefreshLine()}\n`);
 }
 
-function resetTunnel(): void {
+function resetTunnel(reason?: TunnelDisconnectReason): void {
+  const hadTunnel =
+    hostAccount !== null || tunnelWs !== null || dial !== null || reconnectTimer !== null;
+  if (reason && hadTunnel) {
+    const silenceMs = lastFrameAt > 0 ? Date.now() - lastFrameAt : undefined;
+    const outgoingState: RelayState =
+      registered && tunnelWs?.readyState === WebSocket.OPEN ? "connected" : "connecting";
+    console.log(`[Relay] Tunnel disconnected (${reason})`);
+    logRelay("tunnel.disconnected", { state: outgoingState, reason, silenceMs });
+  }
   fileHandles.clear();
   fileStreams?.disconnect();
   fileStreams = null;
@@ -443,7 +469,9 @@ async function openTunnel(): Promise<void> {
       // Removing a computer is a decision, not an outage: stay off, don't re-register.
       console.log("[Relay] This computer was removed from the account; remote access is off");
       logRelay("machine.removed");
-      disconnectFromRelay();
+      closeAllLocalPreviews();
+      resetTunnel("removed");
+      invalidate(["relayStatus"]);
       return;
     }
     if (err instanceof CloudRequestError && err.status === 401) {
@@ -885,14 +913,17 @@ function sendToRelay(frame: ServerFrame, socket = tunnelWs): void {
 
 function logRelay(
   event: string,
-  extra: Omit<RelayLogEvent, "ts" | "event" | "state" | "machineId" | "clients"> = {}
+  extra: Omit<RelayLogEvent, "ts" | "event" | "state" | "machineId" | "clients"> & {
+    state?: RelayState;
+  } = {}
 ): void {
+  const { state = currentRelayState().state, ...rest } = extra;
   recordRelayEvent({
     event,
-    state: currentRelayState().state,
+    state,
     machineId,
     clients: clientToConn.size,
-    ...extra,
+    ...rest,
   });
 }
 

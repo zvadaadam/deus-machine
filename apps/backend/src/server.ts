@@ -14,6 +14,7 @@ import {
 import { syncKeepAwake } from "./services/keep-awake.service";
 import { notifyDevicesChanged } from "./services/remote-auth.service";
 import { reconcileRelay, disconnectFromRelay } from "./services/relay.service";
+import { flushRelayLog } from "./services/relay-log";
 import {
   closeAllLocalPreviews,
   setLocalPreviewChangeListener,
@@ -219,6 +220,25 @@ process.on("unhandledRejection", (reason) => {
 });
 
 // Graceful shutdown
+const RELAY_LOG_FLUSH_TIMEOUT_MS = 1_000;
+
+async function flushRelayLogBestEffort(): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      flushRelayLog(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, RELAY_LOG_FLUSH_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } catch {
+    // Best-effort diagnostics flush; never block or fail process shutdown.
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 let shuttingDown = false;
 function shutdown() {
   if (shuttingDown) return;
@@ -228,7 +248,7 @@ function shutdown() {
   stopProcessGroups();
   const report = process.exitCode === 1 ? Sentry.close(2000) : undefined;
   void Promise.allSettled([agentService.shutdown(), deviceHub.shutdown(), report]).then(
-    ([engine, devices]) => {
+    async ([engine, devices]) => {
       try {
         try {
           if (engine.status === "rejected") {
@@ -245,6 +265,7 @@ function shutdown() {
           closeAllLocalPreviews();
           disconnectFromRelay();
           closeAllWsConnections();
+          await flushRelayLogBestEffort();
         } finally {
           closeDatabase();
         }

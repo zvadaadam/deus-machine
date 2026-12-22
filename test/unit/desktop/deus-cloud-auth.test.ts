@@ -5,6 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const electronMocks = vi.hoisted(() => ({
   openExternal: vi.fn(),
+  appFocus: vi.fn(),
+  windowMinimized: false,
+  windowRestore: vi.fn(),
+  windowShow: vi.fn(),
+  windowFocus: vi.fn(),
+  notificationsSupported: true,
+  failDecrypt: false,
+  notifications: [] as Array<{
+    title: string;
+    body: string;
+    show: ReturnType<typeof vi.fn>;
+    handlers: Map<string, () => void>;
+  }>,
   userDataDir: "",
   sentEvents: [] as Array<{ channel: string; payload: unknown }>,
 }));
@@ -54,12 +67,17 @@ vi.mock("electron", () => ({
       if (name !== "userData") throw new Error(`unexpected app path: ${name}`);
       return electronMocks.userDataDir;
     },
+    focus: electronMocks.appFocus,
     setAsDefaultProtocolClient: vi.fn(),
   },
   BrowserWindow: {
     getAllWindows: () => [
       {
         isDestroyed: () => false,
+        isMinimized: () => electronMocks.windowMinimized,
+        restore: electronMocks.windowRestore,
+        show: electronMocks.windowShow,
+        focus: electronMocks.windowFocus,
         webContents: {
           send: (channel: string, payload: unknown) => {
             electronMocks.sentEvents.push({ channel, payload });
@@ -71,10 +89,29 @@ vi.mock("electron", () => ({
   ipcMain: {
     handle: vi.fn(),
   },
+  Notification: class MockNotification {
+    static isSupported = () => electronMocks.notificationsSupported;
+    readonly title: string;
+    readonly body: string;
+    readonly show = vi.fn();
+    readonly handlers = new Map<string, () => void>();
+    constructor(opts: { title: string; body: string }) {
+      this.title = opts.title;
+      this.body = opts.body;
+      electronMocks.notifications.push(this);
+    }
+    on(event: string, listener: () => void) {
+      this.handlers.set(event, listener);
+      return this;
+    }
+  },
   safeStorage: {
     isEncryptionAvailable: () => true,
     encryptString: (value: string) => Buffer.from(value, "utf8"),
-    decryptString: (value: Buffer) => value.toString("utf8"),
+    decryptString: (value: Buffer) => {
+      if (electronMocks.failDecrypt) throw new Error("corrupt ciphertext");
+      return value.toString("utf8");
+    },
   },
   shell: {
     openExternal: electronMocks.openExternal,
@@ -87,6 +124,7 @@ import {
   getStoredDeusCloudSessionToken,
   refreshDeusCloudSession,
   setSessionRefreshedHandler,
+  setSessionRevokedHandler,
   signOutDeusCloud,
   startDeusCloudLogin,
   startSessionRefreshScheduler,
@@ -98,6 +136,7 @@ import {
   pushCloudCredentialsToBackend,
   setBackendAuthToken,
 } from "../../../apps/desktop/main/deus-cloud-provision";
+import { getRecentMainProcessLines } from "../../../apps/desktop/main/startup-diagnostics";
 
 const originalFetch = global.fetch;
 const originalEnv = { ...process.env };
@@ -105,6 +144,11 @@ const originalEnv = { ...process.env };
 beforeEach(async () => {
   vi.clearAllMocks();
   electronMocks.sentEvents = [];
+  electronMocks.notifications = [];
+  electronMocks.notificationsSupported = true;
+  electronMocks.windowMinimized = false;
+  electronMocks.failDecrypt = false;
+  setSessionRevokedHandler(() => {});
   fileReads.holdNextSessionRead = false;
   fileReads.held = null;
   fileReads.holdNextCredentialsRead = false;
@@ -1121,5 +1165,448 @@ describe("proactive background session refresh scheduler", () => {
       refreshed: true,
     });
     expect(pushedTokens).toEqual(["short-v2"]);
+  });
+});
+
+describe("session revocation logging and desktop notification", () => {
+  async function writeSessionFile(opts: {
+    sessionToken: string;
+    expiresInSeconds: number;
+    refreshToken?: string;
+    createdAt?: string;
+  }): Promise<void> {
+    // Clear module refresh-floor state from any previous test before writing directly to disk.
+    await signOutDeusCloud();
+    electronMocks.notifications = [];
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(
+      join(electronMocks.userDataDir, "deus-cloud-session.json"),
+      JSON.stringify({
+        version: 1,
+        accountId: "user_revoked",
+        accountName: "Ada",
+        tokenType: "Bearer",
+        expiresAt: new Date(Date.now() + opts.expiresInSeconds * 1000).toISOString(),
+        encryptedSessionToken: Buffer.from(opts.sessionToken, "utf8").toString("base64"),
+        ...(opts.refreshToken
+          ? { encryptedRefreshToken: Buffer.from(opts.refreshToken, "utf8").toString("base64") }
+          : {}),
+        cloudUrl: "https://cloud.test",
+        createdAt: opts.createdAt ?? new Date().toISOString(),
+      }),
+      "utf8"
+    );
+  }
+
+  it("logs only allowlisted 401 error codes (never free-form server text), invokes revocation handler, and shows one clickable desktop notification", async () => {
+    await writeSessionFile({
+      sessionToken: "secret-session-jwt",
+      expiresInSeconds: 60,
+      refreshToken: "secret-refresh-token",
+    });
+
+    const revoked = vi.fn();
+    setSessionRevokedHandler(revoked);
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      global.fetch = vi.fn(async () =>
+        Response.json(
+          {
+            error: "INVALID_GRANT",
+            message: "Maximum session length exceeded for opaque_tok_9876543210",
+            error_description: "secret_echo_xyz",
+            refresh_token: "leaked-refresh-secret",
+            session_token: "leaked-session-secret",
+          },
+          { status: 401 }
+        )
+      ) as typeof fetch;
+
+      await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
+      expect(revoked).toHaveBeenCalledTimes(1);
+
+      const logged = errorSpy.mock.calls.map((args) => String(args[0])).join("\n");
+      expect(logged).toContain(
+        "[deus-cloud] session refresh rejected (401: invalid_grant); signing out locally"
+      );
+      expect(logged).not.toContain("opaque_tok_9876543210");
+      expect(logged).not.toContain("secret_echo_xyz");
+      expect(logged).not.toContain("Maximum session length exceeded");
+      expect(logged).not.toContain("secret-refresh-token");
+      expect(logged).not.toContain("secret-session-jwt");
+      expect(logged).not.toContain("leaked-refresh-secret");
+      expect(logged).not.toContain("leaked-session-secret");
+      expect(getRecentMainProcessLines(20)).toContain(
+        "session refresh rejected (401: invalid_grant)"
+      );
+
+      expect(electronMocks.notifications).toHaveLength(1);
+      const [note] = electronMocks.notifications;
+      expect(note.title).toBe("Deus Cloud session expired");
+      expect(note.body).toBe(
+        "Your Deus Cloud session expired. Sign back in to continue using Deus Cloud."
+      );
+      expect(note.show).toHaveBeenCalledTimes(1);
+
+      // Clicking the notification focuses and restores the main window.
+      electronMocks.windowMinimized = true;
+      note.handlers.get("click")?.();
+      expect(electronMocks.appFocus).toHaveBeenCalledWith({ steal: true });
+      expect(electronMocks.windowRestore).toHaveBeenCalledTimes(1);
+      expect(electronMocks.windowShow).toHaveBeenCalledTimes(1);
+      expect(electronMocks.windowFocus).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("drops unknown 401 error codes so opaque server strings never reach main.log", async () => {
+    await writeSessionFile({
+      sessionToken: "secret-session-jwt",
+      expiresInSeconds: 60,
+      refreshToken: "secret-refresh-token",
+    });
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      global.fetch = vi.fn(async () =>
+        Response.json(
+          {
+            error: "rt_opaque_token_12345",
+            message: "echoed_secret_body",
+          },
+          { status: 401 }
+        )
+      ) as typeof fetch;
+
+      await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
+
+      const logged = errorSpy.mock.calls.map((args) => String(args[0])).join("\n");
+      expect(logged).toContain("[deus-cloud] session refresh rejected (401); signing out locally");
+      expect(logged).not.toContain("rt_opaque_token_12345");
+      expect(logged).not.toContain("echoed_secret_body");
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("ignores a stale 401 refresh that resolves after explicit sign-out and a replacement login", async () => {
+    await writeSessionFile({
+      sessionToken: "session-old",
+      expiresInSeconds: 20 * 60 * 60,
+      refreshToken: "refresh-old",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    const revoked = vi.fn();
+    setSessionRevokedHandler(revoked);
+
+    let resolveStaleRefresh!: (response: Response) => void;
+    let refreshStarted!: () => void;
+    const staleRefreshStarted = new Promise<void>((resolve) => (refreshStarted = resolve));
+
+    global.fetch = vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === "127.0.0.1") return originalFetch(input, init);
+      if (url.pathname === "/auth/desktop/refresh") {
+        refreshStarted();
+        return new Promise<Response>((resolve) => {
+          resolveStaleRefresh = resolve;
+        });
+      }
+      if (url.pathname === "/auth/desktop/config") {
+        return Response.json({
+          authorization_endpoint: "https://api.workos.test/user_management/authorize",
+          client_id: "client_test",
+          provider: "authkit",
+          redirect_uri: "http://127.0.0.1:*/auth/callback",
+        });
+      }
+      if (url.pathname === "/auth/desktop/exchange") {
+        return Response.json({
+          session_token: "session-replacement",
+          token_type: "Bearer",
+          expires_in_seconds: 24 * 60 * 60,
+          account_id: "user_replacement",
+          refresh_token: "refresh-replacement",
+        });
+      }
+      if (url.pathname === "/me") {
+        return Response.json({ account: { name: "Grace", email: "grace@example.com" } });
+      }
+      if (url.pathname === "/orgs") return Response.json({ items: [] });
+      throw new Error(`unexpected fetch: ${url.toString()}`);
+    }) as typeof fetch;
+
+    // 1. Start a forced refresh for the old session and hold it in flight.
+    const staleRefresh = refreshDeusCloudSession({ force: true });
+    await staleRefreshStarted;
+
+    // 2. Explicit sign-out followed by a brand-new sign-in.
+    await signOutDeusCloud();
+    const login = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(1));
+    const loginUrl = new URL(electronMocks.openExternal.mock.calls[0]?.[0] as string);
+    const callbackUrl = new URL(loginUrl.searchParams.get("redirect_uri") ?? "");
+    callbackUrl.searchParams.set("code", "workos-code");
+    callbackUrl.searchParams.set("state", loginUrl.searchParams.get("state") ?? "");
+    await originalFetch(callbackUrl);
+    await expect(login).resolves.toMatchObject({
+      success: true,
+      session: { signedIn: true, accountId: "user_replacement" },
+    });
+
+    // 3. Original refresh resolves 401 — must NOT delete the replacement session or notify.
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      resolveStaleRefresh(Response.json({ error: "invalid_grant" }, { status: 401 }));
+      await expect(staleRefresh).resolves.toEqual({ token: null, refreshed: false });
+
+      await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({
+        signedIn: true,
+        accountId: "user_replacement",
+      });
+      await expect(getStoredDeusCloudSessionToken()).resolves.toBe("session-replacement");
+      expect(revoked).not.toHaveBeenCalled();
+      expect(electronMocks.notifications).toHaveLength(0);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("persists an active session's rotated refresh token even when a pending replacement login is cancelled mid-refresh", async () => {
+    await writeSessionFile({
+      sessionToken: "session-active-1",
+      expiresInSeconds: 20 * 60 * 60,
+      refreshToken: "refresh-active-1",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    let resolveRefresh!: (response: Response) => void;
+    let refreshStarted!: () => void;
+    const inFlightRefresh = new Promise<void>((resolve) => (refreshStarted = resolve));
+
+    global.fetch = vi.fn(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === "127.0.0.1") return originalFetch(input, init);
+      if (url.pathname === "/auth/desktop/refresh") {
+        refreshStarted();
+        return new Promise<Response>((resolve) => {
+          resolveRefresh = resolve;
+        });
+      }
+      if (url.pathname === "/auth/desktop/config") {
+        return Response.json({
+          authorization_endpoint: "https://api.workos.test/user_management/authorize",
+          client_id: "client_test",
+          provider: "authkit",
+          redirect_uri: "http://127.0.0.1:*/auth/callback",
+        });
+      }
+      throw new Error(`unexpected fetch: ${url.toString()}`);
+    }) as typeof fetch;
+
+    // 1. Start a refresh of the currently signed-in session.
+    const refresh = refreshDeusCloudSession({ force: true });
+    await inFlightRefresh;
+
+    // 2. Start a replacement login and cancel it while the refresh is still in flight.
+    const replacementLogin = startDeusCloudLogin();
+    await vi.waitFor(() => expect(electronMocks.openExternal).toHaveBeenCalledTimes(1));
+    await cancelDeusCloudLogin();
+    await expect(replacementLogin).resolves.toMatchObject({ success: false, cancelled: true });
+
+    // 3. The active session's refresh completes with a rotated refresh token.
+    resolveRefresh(
+      Response.json({
+        session_token: "session-active-2",
+        token_type: "Bearer",
+        expires_in_seconds: 24 * 60 * 60,
+        account_id: "user_revoked",
+        refresh_token: "refresh-active-2",
+      })
+    );
+    await expect(refresh).resolves.toEqual({ token: "session-active-2", refreshed: true });
+
+    // Verify both the renewed session and rotated refresh token were persisted on disk.
+    await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({
+      signedIn: true,
+      accountId: "user_revoked",
+    });
+    await expect(getStoredDeusCloudSessionToken()).resolves.toBe("session-active-2");
+    const { readFile } = await import("node:fs/promises");
+    const persisted = JSON.parse(
+      await readFile(join(electronMocks.userDataDir, "deus-cloud-session.json"), "utf8")
+    ) as { encryptedRefreshToken?: string };
+    expect(Buffer.from(persisted.encryptedRefreshToken ?? "", "base64").toString("utf8")).toBe(
+      "refresh-active-2"
+    );
+  });
+
+  it("logs retiring local credentials honestly when startup revocation clears or fails to clear backend", async () => {
+    await writeSessionFile({
+      sessionToken: "secret-session-jwt",
+      expiresInSeconds: 60,
+      refreshToken: "secret-refresh-token",
+    });
+
+    process.env.DEUS_BACKEND_PORT = "51999";
+    setBackendAuthToken("local-token");
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // Case 1: backend credential clear succeeds (200).
+      global.fetch = vi.fn(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/auth/desktop/refresh") {
+          return new Response(null, { status: 401 });
+        }
+        if (url.pathname === "/api/settings/cloud/credentials") {
+          return Response.json({ ok: true });
+        }
+        throw new Error(`unexpected fetch: ${url.toString()}`);
+      }) as typeof fetch;
+
+      provisionAtStartup(async () => null, "https://cloud.test");
+      await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
+
+      const okLogs = errorSpy.mock.calls.map((args) => String(args[0])).join("\n");
+      expect(okLogs).toContain("[deus-cloud] session refresh rejected (401); signing out locally");
+      expect(okLogs).toContain(
+        "[deus-cloud] session revoked — retired local device keys and cleared backend credentials"
+      );
+
+      // Case 2: backend credential clear fails (503) — must NOT claim backend was cleared.
+      errorSpy.mockClear();
+      await writeSessionFile({
+        sessionToken: "secret-session-jwt-2",
+        expiresInSeconds: 60,
+        refreshToken: "secret-refresh-token-2",
+      });
+      global.fetch = vi.fn(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/auth/desktop/refresh") {
+          return new Response(null, { status: 401 });
+        }
+        if (url.pathname === "/api/settings/cloud/credentials") {
+          return new Response(null, { status: 503 });
+        }
+        throw new Error(`unexpected fetch: ${url.toString()}`);
+      }) as typeof fetch;
+
+      await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
+
+      const failLogs = errorSpy.mock.calls.map((args) => String(args[0])).join("\n");
+      expect(failLogs).toContain(
+        "[deus-cloud] session revoked — retired local device keys (backend credential clear did not complete)"
+      );
+      expect(failLogs).not.toContain("cleared backend credentials");
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("logs and deduplicates the desktop notification for an expired unrenewable session", async () => {
+    await writeSessionFile({
+      sessionToken: "legacy-session-token",
+      expiresInSeconds: -60,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    const revoked = vi.fn();
+    setSessionRevokedHandler(revoked);
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const [status, refreshResult] = await Promise.all([
+        getDeusCloudSessionStatus(),
+        refreshDeusCloudSession(),
+      ]);
+      expect(status).toMatchObject({ signedIn: false });
+      expect(refreshResult).toEqual({ token: null, refreshed: false });
+
+      const logged = errorSpy.mock.calls.map((args) => String(args[0])).join("\n");
+      expect(logged).toContain(
+        "[deus-cloud] stored session expired with no refresh token; signing out locally"
+      );
+      expect(logged).not.toContain("legacy-session-token");
+      // Concurrent reads of the same expired session notify at most once.
+      expect(electronMocks.notifications).toHaveLength(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("logs when decrypting a corrupt session token fails and clears the file", async () => {
+    await writeSessionFile({
+      sessionToken: "corrupt-token",
+      expiresInSeconds: 24 * 60 * 60,
+    });
+    electronMocks.failDecrypt = true;
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
+      const logged = errorSpy.mock.calls.map((args) => String(args[0])).join("\n");
+      expect(logged).toContain(
+        "[deus-cloud] failed to decrypt stored session token; clearing corrupt session"
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("does not show a desktop notification on explicit signOutDeusCloud, even if refresh returns 401", async () => {
+    // 1. Valid session explicit sign-out.
+    await writeSessionFile({
+      sessionToken: "valid-session",
+      expiresInSeconds: 24 * 60 * 60,
+      refreshToken: "valid-refresh",
+    });
+    await expect(signOutDeusCloud()).resolves.toMatchObject({
+      success: true,
+      session: { signedIn: false },
+    });
+    expect(electronMocks.notifications).toHaveLength(0);
+
+    // 2. Near-expiry session whose refresh 401s during explicit signOutDeusCloud.
+    await writeSessionFile({
+      sessionToken: "expiring-session",
+      expiresInSeconds: 60,
+      refreshToken: "revoked-refresh",
+    });
+    const fetch401 = vi.fn(async () => new Response(null, { status: 401 }));
+    global.fetch = fetch401 as typeof fetch;
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(signOutDeusCloud()).resolves.toMatchObject({
+        success: true,
+        session: { signedIn: false },
+      });
+      expect(fetch401).toHaveBeenCalledTimes(1);
+      expect(electronMocks.notifications).toHaveLength(0);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("skips creating a notification cleanly when Notification.isSupported() is false", async () => {
+    electronMocks.notificationsSupported = false;
+    await writeSessionFile({
+      sessionToken: "secret-session",
+      expiresInSeconds: 60,
+      refreshToken: "secret-refresh",
+    });
+    global.fetch = vi.fn(async () => new Response(null, { status: 401 })) as typeof fetch;
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
+      expect(electronMocks.notifications).toHaveLength(0);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });
