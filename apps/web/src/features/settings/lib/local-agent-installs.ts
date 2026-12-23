@@ -8,7 +8,7 @@ import { getAgentLabel } from "@/shared/agents";
 
 interface Install {
   finish(message?: string): void;
-  read?: Promise<AgentAuthAnswer>;
+  read?: Promise<AgentAuthAnswer | undefined>;
 }
 const requests = new WeakMap<QueryClient, Map<string, Install>>();
 
@@ -25,10 +25,10 @@ export function requestAgentInstall(client: QueryClient, harness: string) {
 }
 
 /** Check the installs pending at reset. A retry or fresh progress supersedes this read. */
-export async function reconcileAgentInstalls(client: QueryClient) {
+export async function reconcileAgentInstalls(client: QueryClient, snapshot?: Install["read"]) {
   const pending = requests.get(client);
-  if (!pending?.size) return;
-  const read = call(api.agentAuth);
+  if (!pending?.size) return snapshot;
+  const read = snapshot ?? call(api.agentAuth);
   for (const install of pending.values()) install.read = read;
   const answer = await read.catch(() => undefined);
   for (const cli of answer?.clis ?? []) {

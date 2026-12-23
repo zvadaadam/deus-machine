@@ -138,7 +138,9 @@ it("explains the recorded install failure without checking today's login or offe
     );
   const html = card("_install");
   expect(html).toContain("Couldn’t install Codex");
-  expect(html).toContain("Check your internet connection and send your message again.");
+  expect(html).toContain(
+    "Check your internet connection and free disk space, then send your message again."
+  );
   expect(html).toContain(">Details</summary>Registry refused the request");
   expect(html).not.toMatch(/Authentication Error|<button/);
   expect(card("network")).toContain("Connection Error");

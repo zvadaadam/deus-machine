@@ -192,7 +192,7 @@ export async function init({
   });
   localAgents = new LocalAgents(link.engine);
   // Let the server announce readiness before checking for installs.
-  setImmediate(prepareUsedClis, localAgents, Date.now());
+  setImmediate(prepareUsedClis, localAgents);
   console.log(
     `[AgentService] Engine started, agents: [${link
       .getAgents()
@@ -204,16 +204,16 @@ export async function init({
 // Preparing marks a build used. Match the engine's idle pruning window so old chats let it expire.
 const CLI_IDLE_MS = 14 * 86_400_000;
 
-function prepareUsedClis(agents: LocalAgents, startedAt: number): void {
+function prepareUsedClis(agents: LocalAgents): void {
   if (agents !== localAgents) return;
   try {
     const used = getDatabase()
-      .prepare<[string, string], { agent_harness: string }>(
+      .prepare<[string], { agent_harness: string }>(
         `SELECT DISTINCT s.agent_harness FROM sessions s
          JOIN workspaces w ON w.id = s.workspace_id
-         WHERE w.kind = 'worktree' AND s.last_user_message_at > ? AND s.last_user_message_at < ?`
+         WHERE w.kind = 'worktree' AND s.last_user_message_at > ?`
       )
-      .all(new Date(startedAt - CLI_IDLE_MS).toISOString(), new Date(startedAt).toISOString());
+      .all(new Date(Date.now() - CLI_IDLE_MS).toISOString());
     for (const harness of LOCAL_HARNESSES)
       if (used.some((row) => row.agent_harness === harness)) agents.prepareCli(harness);
   } catch (error) {

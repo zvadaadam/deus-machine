@@ -72,6 +72,30 @@ it.each([api.agentCliProgress, api.agentAuthChanges])(
   }
 );
 
+it.each(["a turn", "Settings"])(
+  "reads once after a reset during an install from %s and skips a reset once ready",
+  async (source) => {
+    const client = observe();
+    const key = queryKeys.settings.agentAuth;
+    const harness = "codex-app-server";
+    if (source === "Settings") await installLocalAgent(harness);
+    const ready: AgentAuthAnswer = { clis: [{ harness, state: "ready" }], auth: [], logins: [] };
+    client.setQueryData(key, { ...ready, clis: [{ harness, state: "installing" }] });
+    const close = new QueryObserver(client, { queryKey: key, enabled: false }).subscribe(() => {});
+    const [cli] = vi.mocked(useStream).mock.calls;
+    vi.mocked(call).mockClear().mockResolvedValueOnce(ready);
+    try {
+      await cli![3]!();
+      expect(call).toHaveBeenCalledExactlyOnceWith(api.agentAuth);
+      expect(client.getQueryData(key)).toEqual(ready);
+      await cli![3]!();
+      expect(call).toHaveBeenCalledOnce();
+    } finally {
+      close();
+    }
+  }
+);
+
 it("reads a cold cache once when install progress arrives, then follows the stream", async () => {
   const client = observe();
   const harness = "codex-app-server";

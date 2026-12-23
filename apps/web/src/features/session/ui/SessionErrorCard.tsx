@@ -150,7 +150,7 @@ export function SessionErrorCard({
   } else if (category === "_install") {
     description = (
       <>
-        Check your internet connection and send your message again.
+        Check your internet connection and free disk space, then send your message again.
         <ErrorDetails message={message} />
       </>
     );

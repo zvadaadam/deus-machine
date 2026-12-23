@@ -95,8 +95,8 @@ export function useAgentAuthEvents(): void {
     await queryClient.invalidateQueries(filters);
   };
   const readLoginAndModels = () => {
-    void readAgain(queryKeys.settings.agentAuth);
     void readAgain(queryKeys.settings.agentModels);
+    return readAgain(agentAuthQuery.queryKey);
   };
   useStream(
     api.agentCliProgress,
@@ -111,8 +111,17 @@ export function useAgentAuthEvents(): void {
       else if (!cached) void queryClient.prefetchQuery(agentAuthQuery);
     },
     () => {
-      readLoginAndModels();
-      return reconcileAgentInstalls(queryClient);
+      const refresh = readLoginAndModels();
+      const cached = queryClient.getQueryData<AgentAuthAnswer>(agentAuthQuery.queryKey);
+      if (!cached?.clis.some((cli) => cli.state === "installing"))
+        return reconcileAgentInstalls(queryClient);
+      // Chat follows the cache without fetching. Share the missed result with Settings.
+      const read = refresh.then(async () => {
+        await queryClient.prefetchQuery(agentAuthQuery);
+        const state = queryClient.getQueryState<AgentAuthAnswer>(agentAuthQuery.queryKey);
+        return state?.status === "success" ? state.data : undefined;
+      });
+      return reconcileAgentInstalls(queryClient, read);
     }
   );
   useStream(
