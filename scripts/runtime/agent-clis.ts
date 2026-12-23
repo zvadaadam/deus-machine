@@ -22,22 +22,22 @@ type LockedPackage = ReturnType<typeof readLockedPackage>;
 const runtimeDir = path.dirname(fileURLToPath(import.meta.url));
 const defaultProjectRoot = path.resolve(runtimeDir, "../..");
 
-const RIPGREP_VERSION = "15.2.0";
+const RIPGREP_VERSION = "16.0.0";
 const RIPGREP = [
   {
     runtimeKey: "darwin-arm64",
     ripgrepTarget: "aarch64-apple-darwin",
-    sha256: "3750b2e93f37e0c692657da574d7019a101c0084da05a790c83fd335bad973e4",
+    sha256: "5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1",
   },
   {
     runtimeKey: "darwin-x64",
     ripgrepTarget: "x86_64-apple-darwin",
-    sha256: "af7825fcc69a2afc7a7aea55fc9af90e26421d8f20fe59df32e233c0b8a231c1",
+    sha256: "aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa",
   },
   {
     runtimeKey: "linux-x64",
     ripgrepTarget: "x86_64-unknown-linux-musl",
-    sha256: "33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c",
+    sha256: "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0",
   },
 ] as const;
 
