@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync, spawn } = require("node:child_process");
-const WebSocket = require("ws");
+const { setTimeout: delay } = require("node:timers/promises");
 const { assertFirstUseClis } = require("../engine-ready.cjs");
 
 const PROJECT_ROOT = path.resolve(__dirname, "../../../..");
@@ -306,86 +306,48 @@ function stopChild(child, stopTimeoutMs = DEFAULT_STOP_TIMEOUT_MS) {
   });
 }
 
-/**
- * Ask a running backend one read over its socket, the way the app does. From
- * this computer the backend admits the socket as its own window.
- */
-function readFromBackend(port, resource, params = {}, timeoutMs = 30_000) {
-  return new Promise((resolve, reject) => {
-    const id = `${resource}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
-    let settled = false;
-    let sent = false;
-
-    const cleanup = () => {
-      clearTimeout(timeout);
-      ws.removeAllListeners();
-      try {
-        ws.close();
-      } catch {
-        // Best-effort cleanup.
-      }
-    };
-    const finish = (fn, value) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      fn(value);
-    };
-    const timeout = setTimeout(() => {
-      finish(reject, new Error(`Timed out waiting for q:response ${resource}`));
-    }, timeoutMs);
-    const send = () => {
-      if (sent) return;
-      sent = true;
-      ws.send(JSON.stringify({ type: "q:request", id, resource, params }));
-    };
-
-    ws.on("message", (data) => {
-      let message;
-      try {
-        message = JSON.parse(data.toString());
-      } catch {
-        return;
-      }
-      if (message.type === "connected") {
-        send();
-        return;
-      }
-      if (message.type === "ping") {
-        ws.send(JSON.stringify({ type: "pong" }));
-        return;
-      }
-      if (message.id !== id) return;
-      if (message.type === "q:response") {
-        finish(resolve, message.data);
-      } else if (message.type === "q:error") {
-        finish(reject, new Error(`q:request ${resource} rejected: ${message.message}`));
-      }
-    });
-    ws.on("open", () => {
-      // Localhost backends immediately send a connected frame, which triggers
-      // the request. Keep this handler only so websocket errors before open are
-      // clearly separated from a missing connected frame timeout.
-    });
-    ws.on("error", (error) => finish(reject, error));
-    ws.on("close", (code, reason) => {
-      if (!settled) {
-        finish(
-          reject,
-          new Error(`WebSocket closed before q:response ${resource}: ${code} ${reason}`)
-        );
-      }
-    });
-  });
+/** Verify both the native database and the engine in a fresh installation. */
+async function assertBackendReady(port, verify) {
+  const { connectBackend } = await import("../../../../test/e2e/lib/operations.mjs");
+  const backend = await connectBackend(`http://127.0.0.1:${port}`);
+  try {
+    const workspaces = await backend.read("workspaces");
+    assert(Array.isArray(workspaces), "Packaged backend did not return a workspace list");
+    const { clis } = await backend.read("agentAuth");
+    await assertFirstUseClis(clis);
+    await verify?.(backend);
+  } finally {
+    backend.close();
+  }
 }
 
-/** Verify both the native database and the engine in a fresh installation. */
-async function assertBackendReady(port) {
-  const workspaces = await readFromBackend(port, "workspaces", {}, 10_000);
-  assert(Array.isArray(workspaces), "Packaged backend did not return a workspace list");
-  const { clis } = await readFromBackend(port, "agentAuth");
-  await assertFirstUseClis(clis);
+/** Only the packaged backend installs. The checkout's engine can locate the result without downloading. */
+async function assertCodexInstall(backend, dataDir, binDir) {
+  const { CliProvisioner, DEFAULT_PINS } = await import("@zvada/agent-server/core");
+  const harness = "codex-app-server";
+  await backend.write("agentPrepareClis", { harness });
+  const deadline = Date.now() + 300_000;
+  for (;;) {
+    const { clis } = await backend.read("agentAuth");
+    const cli = clis.find((row) => row.harness === harness);
+    if (cli?.state === "ready" && cli.source === "cache" && cli.version === DEFAULT_PINS.codex)
+      break;
+    if (cli?.state !== "installing" || Date.now() >= deadline)
+      throw new Error(
+        `Expected Codex ${DEFAULT_PINS.codex} in the cache, got ${JSON.stringify(cli)}`
+      );
+    await delay(1_000);
+  }
+
+  const cache = new CliProvisioner({ mode: "pinned" }, { env: firstUseEnv(dataDir) });
+  const installed = await cache.status("codex");
+  assert(installed.state === "ready", "Codex is missing from the smoke's isolated cache");
+  const version = await runRuntimeCommand(installed.path, ["--version"], binDir);
+  assert(
+    version === `codex-cli ${DEFAULT_PINS.codex}`,
+    `Unexpected installed Codex version: ${version}`
+  );
+  console.log(`[runtime-smoke] packaged backend installed ${version}`);
 }
 
 function assertRuntimeSelfTest(selfTest, options) {
@@ -448,11 +410,11 @@ module.exports = {
   PROJECT_ROOT,
   assert,
   assertBackendReady,
+  assertCodexInstall,
   assertExecutable,
   assertHostRunnableArch,
   assertRuntimeSelfTest,
   packagedDesktopEnv,
-  readFromBackend,
   resolveDefaultAppPath,
   runRuntimeCommand,
   stopChild,

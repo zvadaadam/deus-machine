@@ -93,10 +93,12 @@ When debugging agent-server behavior (event shapes, turn admission, cancel seman
 - Deus keeps no list of models. A local picker reads this computer's CLIs for its login (`models/list` through `agentModels`). A cloud picker reads the platform (`cloudModels`). While a list is pending or the CLI is missing, the picker uses the engine's catalog. A read installs nothing. The picker asks again after installation. `shared/models.ts` selects the starting model and thinking level from those lists.
 
 **Claude Code and Codex** install on first use in the desktop app, the npm CLI and development.
-The engine owns the pins, downloads and cache. At startup the backend asks it to prepare each
-of these agents that has a local chat with a sent message (`services/agent/service.ts`).
+The engine owns the pins, downloads and cache. After startup the backend prepares each
+local agent, including Gemini, with an accepted send in the last 14 days (`services/agent/service.ts`).
 Onboarding and Settings → AI Providers can install one explicitly. A local turn waits for the
 same install and shows its progress through `agentCliProgress`. The cache stays off PATH.
+When the engine reports a failed install during a local turn, `services/agent/event-facts.ts`
+records `_install` on that chat. Recovery elsewhere leaves the explanation intact.
 See `docs/runtime-agent-cli-ownership.md` for the tools shipped with the app.
 
 **Gemini** runs locally through Antigravity's `agy`. The engine downloads its pinned CLI on first use.

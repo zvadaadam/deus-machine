@@ -7,7 +7,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   symlinkSync,
   rmSync,
   writeFileSync,
@@ -31,7 +30,7 @@ vi.mock("../../../scripts/runtime/lib/release-archive.mjs", () => ({
 }));
 
 const require = createRequire(import.meta.url);
-const { assertNoAgentClis } = require("../../../scripts/runtime/electron-builder-after-pack.cjs");
+const { assertPackagedBin } = require("../../../scripts/runtime/electron-builder-after-pack.cjs");
 const { FileMatcher, copyFiles } = require("app-builder-lib/out/fileMatcher.js");
 const roots: string[] = [];
 afterEach(() => {
@@ -77,14 +76,15 @@ describe("bundled tools", () => {
     "keeps agent CLIs out of dev and packaged PATH for $runtimeKey",
     async (target) => {
       const { root, binDir } = await stage(target);
-      assertNoAgentClis(binDir);
+      write(path.join(binDir, "deus-runtime"), "runtime", true);
+      write(path.join(binDir, "gh"), "gh", true);
+      assertPackagedBin(binDir);
       for (const name of ["claude", "codex", "codex-runtime"]) {
         write(
           path.join(binDir, name === "codex-runtime" ? "codex-runtime/bin/codex" : name),
           "must not ship"
         );
       }
-      expect(() => assertNoAgentClis(binDir)).toThrow("first use");
       const config = parse(
         readFileSync(new URL("../../../electron-builder.yml", import.meta.url), "utf8")
       );
@@ -110,13 +110,10 @@ describe("bundled tools", () => {
           )
       );
       rmSync(binDir, { recursive: true });
-      expect(readdirSync(path.join(packaged, "bin")).sort()).toEqual([
-        "agent-browser",
-        "agent-browser-bin",
-        "agent-device",
-        "agent-device-package",
-        "rg",
-      ]);
+      const bin = path.join(packaged, "bin");
+      assertPackagedBin(bin);
+      write(path.join(bin, "unexpected"), "");
+      expect(() => assertPackagedBin(bin)).toThrow("unexpected");
       expect(readFileSync(path.join(packaged, "bin/rg"), "utf8")).toBe("ripgrep");
       expect(readFileSync(path.join(packaged, "bin/agent-browser"), "utf8")).toContain(
         "DEUS_AGENT_BROWSER_SESSION"

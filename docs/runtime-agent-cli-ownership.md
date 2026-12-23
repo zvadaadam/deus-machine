@@ -5,16 +5,20 @@
 The desktop app, development and the npm CLI start the engine in pinned mode
 (`apps/agent-server/agents/core/engine.ts`). The engine owns the versions,
 checksums and cache for Claude Code, Codex and Gemini's `agy`. To change a pin,
-update `@zvada/agent-server`. An explicit CLI path overrides the pin.
+update `@zvada/agent-server`. Explicit CLI paths in the process environment
+override the pins. The login shell's profile cannot set `CLAUDE_CLI_PATH`
+or `CODEX_CLI_PATH` for the engine.
 
 Onboarding and Settings → AI Providers ask the engine to prepare the chosen
 agent. A first turn can start the same install. The chat and the provider row
 follow `agentCliProgress`. Reading the login or model list starts no download.
+The chat keeps its install error even when another chat later succeeds.
 
-After engine startup, `apps/backend/src/services/agent/service.ts` asks it to
-prepare Claude Code and Codex if they have a local chat with a sent message.
-This runs in the background so a changed pin can download before the next turn.
-Gemini waits for the person's choice.
+Once the backend is ready, `apps/backend/src/services/agent/service.ts` asks
+the engine to prepare each local agent with an accepted send in the last
+14 days, including Gemini. This runs in the background so a changed pin can
+download before the next turn. Preparing marks a build used, so older chats
+are excluded to let the engine prune idle builds.
 
 ## What ships
 
@@ -34,13 +38,15 @@ desktop runtime under `dist/runtime`. The desktop's `Resources/bin` contains
 by system folders. In `bun run dev` and `dev:web`, `prepare-dev-agent-clis.ts`
 stages the host's tools. The engine keeps that folder first and adds login
 shell paths (`apps/agent-server/agents/environment`). The engine cache stays
-off PATH. A terminal command like `claude` needs its own install on PATH.
+off PATH. Typing `claude` or `codex` in a Deus terminal or running it in an
+agent shell requires a separate install on PATH.
 
 ## What proves it
 
 | Check                                                         | What it verifies                                                                                                                                                                                            |
 | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| afterPack (`scripts/runtime/electron-builder-after-pack.cjs`) | Each target omits the agent CLIs. The shipped binaries and canvas match the target. The runtime links only system libraries.                                                                                |
+| afterPack (`scripts/runtime/electron-builder-after-pack.cjs`) | The bin folder contains exactly the listed tools. The shipped binaries and canvas match the target. The runtime links only system libraries.                                                                |
+| `release.yml` → `smoke:packaged-runtime -- --install-codex`   | On macOS and Linux the packaged backend installs Codex through `agentPrepareClis`. The smoke runs the cached executable with `--version` and checks the engine pin.                                         |
 | `smoke:packaged-runtime`                                      | The tools report versions, including agent-device's pin. The runtime opens a terminal, draws with canvas, uses SQLite and starts the backend. With an empty cache the engine reports first use at each pin. |
 | `smoke:packaged-desktop`                                      | The desktop starts the backend and opens a window with a fresh home.                                                                                                                                        |
 | afterSign (`scripts/runtime/electron-builder-after-sign.cjs`) | The runtime has its entitlements and 4 KB pages.                                                                                                                                                            |

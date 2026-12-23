@@ -310,7 +310,7 @@ jobs:
           hdiutil detach "$mount_dir" -quiet
           attached=0
 
-          bun run smoke:packaged-runtime -- --app "$copied_app"
+          bun run smoke:packaged-runtime -- --install-codex --app "$copied_app"
 
           bun run smoke:packaged-desktop -- \
             --app "$copied_app" \
@@ -363,7 +363,7 @@ jobs:
           set -euo pipefail
           test -f dist-electron/Deus-*.AppImage
           test -f dist-electron/deus_*_amd64.deb
-          bun run smoke:packaged-runtime -- --app dist-electron/linux-unpacked/resources
+          bun run smoke:packaged-runtime -- --install-codex --app dist-electron/linux-unpacked/resources
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v7

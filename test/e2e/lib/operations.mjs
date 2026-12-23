@@ -17,6 +17,7 @@ export async function connectBackend(url, { timeoutMs = 30_000, token } = {}) {
   let next = 0;
   let closed;
 
+  const handshake = setTimeout(() => socket.terminate(), timeoutMs);
   await new Promise((resolve, reject) => {
     socket.once("error", reject);
     socket.once("close", (code) => {
@@ -42,7 +43,7 @@ export async function connectBackend(url, { timeoutMs = 30_000, token } = {}) {
       else if (frame.type === "q:mutate_result" && frame.success) pending.resolve(frame.data);
       else pending.reject(new Error(frame.error ?? frame.message ?? `${pending.name} failed`));
     });
-  });
+  }).finally(() => clearTimeout(handshake));
 
   function ask(frame, name) {
     if (closed) return Promise.reject(closed);

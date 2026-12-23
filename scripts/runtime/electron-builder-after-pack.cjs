@@ -1,3 +1,4 @@
+const { deepStrictEqual } = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
@@ -26,12 +27,8 @@ const PROJECT_ROOT = path.resolve(__dirname, "../..");
 const BUNDLED_BINARIES = ["deus-runtime", "gh", "rg", "agent-browser-bin"];
 const BUNDLED_CLIS = [...BUNDLED_BINARIES, "agent-browser", "agent-device"];
 
-function assertNoAgentClis(binDir) {
-  for (const entry of fs.readdirSync(binDir)) {
-    if (["claude", "codex", "codex-runtime", "agy"].includes(entry)) {
-      throw new Error(`The engine installs ${entry} on first use. Remove it from the package.`);
-    }
-  }
+function assertPackagedBin(binDir) {
+  deepStrictEqual(fs.readdirSync(binDir).sort(), [...BUNDLED_CLIS, "agent-device-package"].sort());
 }
 
 function resourcesDirForContext(context) {
@@ -158,7 +155,7 @@ function verifyPackagedLayout(context) {
     }
   }
 
-  assertNoAgentClis(binDir);
+  assertPackagedBin(binDir);
 
   if (platform === "darwin") {
     const foreignLibraries = execFileSync("otool", ["-L", path.join(binDir, "deus-runtime")], {
@@ -182,6 +179,6 @@ module.exports = async function afterPack(context) {
 };
 
 module.exports.BUNDLED_CLIS = BUNDLED_CLIS;
-module.exports.assertNoAgentClis = assertNoAgentClis;
+module.exports.assertPackagedBin = assertPackagedBin;
 module.exports.pruneCanvasRuntimeBinaries = pruneCanvasRuntimeBinaries;
 module.exports.verifyPackagedLayout = verifyPackagedLayout;
