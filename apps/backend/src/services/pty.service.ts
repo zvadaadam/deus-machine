@@ -46,7 +46,7 @@ export function openPty(spec: PtySpec): Pty {
     return {
       write: (data) => unlessGone(() => proc.terminal?.write(data)),
       resize: (c, r) => unlessGone(() => proc.terminal?.resize(c, r)),
-      kill: () => proc.kill("SIGHUP"),
+      kill: () => unlessGone(() => proc.kill("SIGHUP")),
     };
   }
   const pty = (createRequire(import.meta.url)("node-pty") as typeof NodePty).spawn(command, args, {
@@ -61,7 +61,7 @@ export function openPty(spec: PtySpec): Pty {
   return {
     write: (data) => unlessGone(() => pty.write(data)),
     resize: (c, r) => unlessGone(() => pty.resize(c, r)),
-    kill: () => pty.kill(),
+    kill: () => unlessGone(() => pty.kill()),
   };
 }
 

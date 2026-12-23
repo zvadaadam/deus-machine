@@ -11,12 +11,15 @@
  *
  * Known limits. What xterm and its serializer do not say, a window that attaches does not get:
  * - tab stops the program moved, and the colours it saved together with the cursor;
- * - the line break still to come when the program stopped at the right edge while a scroll region
- *   is set, and the cursor it had saved when it stopped there while none is;
+ * - the line break still to come when the program stopped at the right edge with a scroll region or
+ *   origin mode (CSI ? 6 h) on, and the cursor it had saved when it stopped there with neither;
+ * - the cursor it saved above a region it set later, in origin mode;
  * - the address of a finished link (OSC 8), which it shows underlined;
  * - bold, where bold text directly follows dim text.
- * An accent that arrives just after a window did takes a cell of its own there. A sequence that
- * sets one colour and asks for another (OSC 4) sets it only for windows that attach later.
+ * What arrives in two parts with a window attaching in between can differ there: an accent takes a
+ * cell of its own, and of ESC, a control character and the rest of a sequence the rest is shown as
+ * text. A sequence that sets one colour and asks for another (OSC 4, 10, 11) sets it only for
+ * windows that attach later.
  */
 
 import serialize from "@xterm/addon-serialize";
@@ -132,9 +135,11 @@ export class TerminalScreen {
     const tail = TAIL.exec(text);
     this.tail = tail?.[0] ?? "";
     // Longer than anything a terminal shows (a picture in a format xterm does not draw): what came
-    // of it is dropped, and the rest passes unread.
+    // of it is dropped, but for the first half of its end, and the rest passes unread.
     if (tail && this.tail.length > TAIL_MAX)
-      this.tail = UNFINISHED[tail.slice(1).findIndex(Boolean)][1];
+      this.tail =
+        UNFINISHED[tail.slice(1).findIndex(Boolean)][1] +
+        (this.tail.endsWith("\x1b") ? "\x1b" : "");
     return this.draw(tail ? text.slice(0, tail.index) : text);
   }
 

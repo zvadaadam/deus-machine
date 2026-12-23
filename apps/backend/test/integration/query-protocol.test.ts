@@ -898,7 +898,7 @@ describe("q:mutate → q:mutate_result", () => {
           type: "q:mutate",
           id: "mut-gone-terminal",
           action: "writeTerminal",
-          params: { id: "gone", data: "\r" },
+          params: { id: crypto.randomUUID(), data: "\r" },
         },
         "q:mutate_result"
       );
@@ -944,11 +944,12 @@ describe("q:mutate → q:mutate_result", () => {
         ws.send(JSON.stringify({ type: "q:mutate", id: action, action, params }));
         return (await heard).map(({ type, data, success }) => ({ type, data, success }));
       };
-      expect(await change("openTerminal", { workspaceId: WS_ID, id: "order" })).toEqual([
-        { type: "q:snapshot", data: [{ id: "order", title: "Terminal 1" }] },
+      const id = crypto.randomUUID();
+      expect(await change("openTerminal", { workspaceId: WS_ID, id })).toEqual([
+        { type: "q:snapshot", data: [{ id, title: "Terminal 1" }] },
         { type: "q:mutate_result", success: true },
       ]);
-      expect(await change("closeTerminal", { id: "order" })).toEqual([
+      expect(await change("closeTerminal", { id })).toEqual([
         { type: "q:snapshot", data: [] },
         { type: "q:mutate_result", success: true },
       ]);

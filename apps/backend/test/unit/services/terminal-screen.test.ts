@@ -269,6 +269,25 @@ describe("a sequence longer than any a terminal shows", () => {
     }
   });
 
+  // Its two-character end arrives in two parts, on either side of the longest that is held back.
+  it.each(["\x1b]52;c;", "\x1bPq"])("ends where it does in xterm, cut in its end (%j)", (start) => {
+    const held = 64 * 1024 - start.length;
+    for (const length of [held - 2, held - 1, held, held + 1, held + 40_000]) {
+      const chunks = [`before ${start}${"z".repeat(length)}\x1b`, "\\after ", "\x1b[1mbold"];
+      const { print, screen } = open();
+      const [uncut, live, late] = [openWindow(), openWindow(), openWindow()];
+      for (const chunk of chunks) {
+        uncut.draw(chunk);
+        live.draw(print(chunk));
+      }
+      late.draw(screen.restate());
+      for (const window of [live, late])
+        expect(window.term.buffer.active.getLine(0)!.translateToString(true)).toBe(
+          uncut.term.buffer.active.getLine(0)!.translateToString(true)
+        );
+    }
+  });
+
   it("does not swallow our own words when its program ends", () => {
     const { print, screen } = open();
     print("before \x1bPq0123");

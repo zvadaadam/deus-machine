@@ -20,7 +20,7 @@ export interface SessionSocketOptions {
   onOpen?: () => void;
   /** A connection ended by itself, whether or not a retry brings it back. */
   onDrop?: () => void;
-  /** Terminal close: retries exhausted or close() called. */
+  /** The retries are used up. `close()` does not call it. */
   onDown?: (reason: string) => void;
 }
 

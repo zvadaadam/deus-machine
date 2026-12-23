@@ -1,7 +1,7 @@
 /** How long a terminal lives, what a window that comes to it is sent, and what is refused. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { terminalOutput, type TerminalOutput } from "@shared/api/terminal";
-import { TERMINAL_INPUT_MAX } from "@shared/terminal";
+import { TERMINAL_INPUT_MAX, TERMINAL_INPUT_PIECE } from "@shared/terminal";
 import type { PtySpec } from "../../../src/services/pty.service";
 
 interface Shell extends PtySpec {
@@ -63,12 +63,13 @@ const colors = {
   background: "#112233",
   cursor: "#445566",
 };
+const [t1, t2, t3] = [1, 2, 3].map((n) => `00000000-0000-4000-8000-00000000000${n}`);
 const show = (id: string, cols = 100, rows = 30) => showTerminal({ id, cols, rows, colors });
 const shell = () => mocks.shells.at(-1)!;
 const print = (text: string, from = shell()) => from.onData(new TextEncoder().encode(text));
 /** Let a shell that was asked for start. */
 const settle = () => vi.advanceTimersByTimeAsync(0);
-async function openShown(id = "t1", workspaceId = "w1", command?: string) {
+async function openShown(id = t1, workspaceId = "w1", command?: string) {
   openTerminal({ workspaceId, id, command });
   show(id);
   await settle();
@@ -82,19 +83,21 @@ function follow(id: string) {
   const frames: { type: string; data?: unknown }[] = [];
   mocks.frames.set(connection, frames);
   subscribe(connection, "s", terminalOutput, { id });
+  /** Everything it is sent, the acknowledgment by its name. */
+  const sent = () =>
+    frames.map(({ type, data }) => (type === "q:event" ? (data as TerminalOutput) : type));
   /** Everything a window draws: from its first screen on. */
   const events = () => {
-    const sent = frames
-      .filter(({ type }) => type === "q:event")
-      .map(({ data }) => data as TerminalOutput);
-    return sent.slice(sent.findIndex(({ type }) => type === "screen"));
+    const outputs = sent().filter((each) => typeof each !== "string");
+    const first = outputs.findIndex(({ type }) => type === "screen");
+    return first < 0 ? [] : outputs.slice(first);
   };
   const text = () =>
     events().reduce((shown, event) => {
       if (event.type === "screen") return event.data;
       return event.type === "data" ? shown + event.data : shown;
     }, "");
-  return { frames, events, text };
+  return { frames, sent, events, text };
 }
 
 beforeEach(() => {
@@ -126,15 +129,15 @@ afterEach(() => {
 
 describe("a terminal's life", () => {
   it("is listed once opened, and its shell starts when a window shows it, at that size", async () => {
-    openTerminal({ workspaceId: "w1", id: "t1" });
-    expect(listTerminals("w1")).toEqual([{ id: "t1", title: "Terminal 1" }]);
+    openTerminal({ workspaceId: "w1", id: t1 });
+    expect(listTerminals("w1")).toEqual([{ id: t1, title: "Terminal 1" }]);
     expect(mocks.invalidate).toHaveBeenCalledExactlyOnceWith(["terminals"], {
       workspaceIds: ["w1"],
     });
     await settle();
     expect(mocks.shells).toHaveLength(0);
 
-    show("t1", 120, 40);
+    show(t1, 120, 40);
     await settle();
     expect(shell()).toMatchObject({
       command: "/bin/person-shell",
@@ -152,9 +155,9 @@ describe("a terminal's life", () => {
     print("while nobody looks\r\n");
     await vi.advanceTimersByTimeAsync(60_000);
     expect(shell().killed).toBe(false);
-    const window = follow("t1");
+    const window = follow(t1);
     expect(window.text()).toContain("before\r\nwhile nobody looks");
-    show("t1");
+    show(t1);
     await settle();
     expect(mocks.shells).toHaveLength(1);
   });
@@ -163,19 +166,19 @@ describe("a terminal's life", () => {
     const closed = await openShown();
     mocks.invalidate.mockClear();
     mocks.invalidate.mockImplementationOnce(() => expect(listTerminals("w1")).toEqual([]));
-    closeTerminal("t1");
+    closeTerminal(t1);
     expect(mocks.invalidate).toHaveBeenCalledExactlyOnceWith(["terminals"], {
       workspaceIds: ["w1"],
     });
     expect(closed.killed).toBe(true);
     // Another window can have closed it first.
-    expect(() => closeTerminal("t1")).not.toThrow();
+    expect(() => closeTerminal(t1)).not.toThrow();
   });
 
   it("ends with its workspace, and only with its own", async () => {
-    const first = await openShown("t1", "w1");
-    const second = await openShown("t2", "w1");
-    const other = await openShown("t3", "w2");
+    const first = await openShown(t1, "w1");
+    const second = await openShown(t2, "w1");
+    const other = await openShown(t3, "w2");
     closeWorkspaceTerminals("w1");
     expect([first.killed, second.killed, other.killed]).toEqual([true, true, false]);
     expect(listTerminals("w1")).toEqual([]);
@@ -183,7 +186,7 @@ describe("a terminal's life", () => {
   });
 
   it("ends with Deus", async () => {
-    const shells = [await openShown("t1", "w1"), await openShown("t2", "w2")];
+    const shells = [await openShown(t1, "w1"), await openShown(t2, "w2")];
     closeAllTerminals();
     expect(shells.map(({ killed }) => killed)).toEqual([true, true]);
   });
@@ -210,10 +213,27 @@ describe("a terminal's life", () => {
     expect(kill).toHaveBeenCalledOnce();
   });
 
+  it("is not given a shell that ended before it was handed over", async () => {
+    mocks.workspaces.w1 = { kind: "cloud" };
+    const kill = vi.fn();
+    mocks.openCloudPty.mockImplementationOnce(async (_chat: string, spec: PtySpec) => {
+      spec.onExit(1);
+      return { write: vi.fn(), resize: vi.fn(), kill };
+    });
+    openTerminal({ workspaceId: "w1", id: t1 });
+    show(t1);
+    await settle();
+    expect(kill).toHaveBeenCalledOnce();
+    expect(follow(t1).text()).toContain("press Enter to restart");
+    writeTerminal({ id: t1, data: "\r" });
+    await settle();
+    expect(mocks.shells).toHaveLength(1);
+  });
+
   it("says nothing more once closed", async () => {
     const closed = await openShown();
-    const window = follow("t1");
-    closeTerminal("t1");
+    const window = follow(t1);
+    closeTerminal(t1);
     const sent = window.frames.length;
     print("late", closed);
     closed.onExit(0);
@@ -228,7 +248,7 @@ describe("a shell that ends", () => {
     print("last words\r\n");
     ended.onExit(0);
     expect(listTerminals("w1")).toHaveLength(1);
-    const text = follow("t1").text();
+    const text = follow(t1).text();
     expect(text).toContain("last words");
     expect(text).toContain("Session ended — press Enter to restart");
   });
@@ -237,14 +257,14 @@ describe("a shell that ends", () => {
     const ended = await openShown();
     print("last words\r\n");
     ended.onExit(0);
-    const window = follow("t1");
-    writeTerminal({ id: "t1", data: "abc" });
+    const window = follow(t1);
+    writeTerminal({ id: t1, data: "abc" });
     await settle();
     expect(mocks.shells).toHaveLength(1);
 
-    writeTerminal({ id: "t1", data: "\r" });
+    writeTerminal({ id: t1, data: "\r" });
     // Held down, or pressed in two windows.
-    writeTerminal({ id: "t1", data: "\r" });
+    writeTerminal({ id: t1, data: "\r" });
     await settle();
     expect(mocks.shells).toHaveLength(2);
     expect(shell()).toMatchObject({ cols: 100, rows: 30 });
@@ -253,35 +273,35 @@ describe("a shell that ends", () => {
     print("$ ");
     expect(window.text()).toContain("$ ");
     expect(window.text()).not.toContain("last words");
-    expect(follow("t1").text()).not.toContain("last words");
+    expect(follow(t1).text()).not.toContain("last words");
   });
 
   it("ignores the shell it had before", async () => {
     const ended = await openShown();
     ended.onExit(0);
-    writeTerminal({ id: "t1", data: "\r" });
+    writeTerminal({ id: t1, data: "\r" });
     await settle();
-    const window = follow("t1");
+    const window = follow(t1);
     print("late", ended);
     ended.onExit(1);
-    writeTerminal({ id: "t1", data: "ls" });
+    writeTerminal({ id: t1, data: "ls" });
     expect(shell().written).toEqual(["ls"]);
     expect(ended.written).toEqual([]);
     expect(window.events()).toHaveLength(1);
-    expect(follow("t1").text()).not.toMatch(/late|Session ended/);
+    expect(follow(t1).text()).not.toMatch(/late|Session ended/);
   });
 
   it("says why it could not start, and tries again on Enter", async () => {
     mocks.openPty.mockImplementationOnce(() => {
       throw new Error("no such shell");
     });
-    openTerminal({ workspaceId: "w1", id: "t1" });
-    show("t1");
+    openTerminal({ workspaceId: "w1", id: t1 });
+    show(t1);
     await settle();
-    const text = follow("t1").text();
+    const text = follow(t1).text();
     expect(text).toContain("Failed to start terminal: no such shell");
     expect(text).toContain("Press Enter to retry");
-    writeTerminal({ id: "t1", data: "\r" });
+    writeTerminal({ id: t1, data: "\r" });
     await settle();
     expect(mocks.shells).toHaveLength(1);
   });
@@ -289,12 +309,12 @@ describe("a shell that ends", () => {
 
 describe("a command to run", () => {
   it("is typed once, however often the terminal is shown", async () => {
-    const { written } = await openShown("t1", "w1", "bun run dev");
+    const { written } = await openShown(t1, "w1", "bun run dev");
     await vi.advanceTimersByTimeAsync(299);
     expect(written).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
     expect(written).toEqual(["bun run dev\n"]);
-    show("t1");
+    show(t1);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(written).toEqual(["bun run dev\n"]);
   });
@@ -303,49 +323,49 @@ describe("a command to run", () => {
     mocks.openPty.mockImplementationOnce(() => {
       throw new Error("not now");
     });
-    openTerminal({ workspaceId: "w1", id: "t1", command: "bun run dev" });
-    show("t1");
+    openTerminal({ workspaceId: "w1", id: t1, command: "bun run dev" });
+    show(t1);
     await vi.advanceTimersByTimeAsync(1_000);
-    writeTerminal({ id: "t1", data: "\r" });
+    writeTerminal({ id: t1, data: "\r" });
     await vi.advanceTimersByTimeAsync(300);
     expect(shell().written).toEqual(["bun run dev\n"]);
   });
 
   it("is not lost to a shell that ends before it could take it", async () => {
-    const early = await openShown("t1", "w1", "bun run dev");
+    const early = await openShown(t1, "w1", "bun run dev");
     await vi.advanceTimersByTimeAsync(100);
     early.onExit(1);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(early.written).toEqual([]);
-    writeTerminal({ id: "t1", data: "\r" });
+    writeTerminal({ id: t1, data: "\r" });
     await vi.advanceTimersByTimeAsync(300);
     expect(shell().written).toEqual(["bun run dev\n"]);
   });
 
   it("is not typed again after a restart", async () => {
-    const first = await openShown("t1", "w1", "bun run dev");
+    const first = await openShown(t1, "w1", "bun run dev");
     await vi.advanceTimersByTimeAsync(300);
     first.onExit(0);
-    writeTerminal({ id: "t1", data: "\r" });
+    writeTerminal({ id: t1, data: "\r" });
     await vi.advanceTimersByTimeAsync(1_000);
     expect(shell().written).toEqual([]);
   });
 
   it("is not typed into a terminal closed meanwhile", async () => {
-    const { written } = await openShown("t1", "w1", "bun run dev");
-    closeTerminal("t1");
+    const { written } = await openShown(t1, "w1", "bun run dev");
+    closeTerminal(t1);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(written).toEqual([]);
   });
 });
 
 describe("what is typed before the shell can take it", () => {
-  const type = (data: string) => writeTerminal({ id: "t1", data });
+  const type = (data: string) => writeTerminal({ id: t1, data });
 
   it("is kept, in order, and typed once it is up", async () => {
-    openTerminal({ workspaceId: "w1", id: "t1" });
+    openTerminal({ workspaceId: "w1", id: t1 });
     type("ec");
-    show("t1");
+    show(t1);
     type("ho ");
     await settle();
     type("hi\r");
@@ -353,8 +373,8 @@ describe("what is typed before the shell can take it", () => {
   });
 
   it("goes after the command", async () => {
-    openTerminal({ workspaceId: "w1", id: "t1", command: "bun run dev" });
-    show("t1");
+    openTerminal({ workspaceId: "w1", id: t1, command: "bun run dev" });
+    show(t1);
     type("y");
     await settle();
     type("es\r");
@@ -363,18 +383,43 @@ describe("what is typed before the shell can take it", () => {
     expect(shell().written).toEqual(["bun run dev\nyes\r", "more"]);
   });
 
-  it("is refused when it is more than one write may carry", () => {
-    openTerminal({ workspaceId: "w1", id: "t1" });
-    type("x".repeat(TERMINAL_INPUT_MAX));
-    expect(() => type("x")).toThrow("This terminal is still starting.");
+  it("is typed as a whole or not at all, in the pieces a window sends", async () => {
+    const refusal = "This terminal is still starting.";
+    openTerminal({ workspaceId: "w1", id: t1 });
+    show(t1);
+    type("echo ");
+    type("x".repeat(TERMINAL_INPUT_PIECE));
+    expect(() => type("x".repeat(TERMINAL_INPUT_PIECE))).toThrow(refusal);
+    // The end of the paste, which fits again, and whatever is typed after it.
+    expect(() => type("DONE\r")).toThrow(refusal);
+    expect(() => type("ls\r")).toThrow(refusal);
+    await settle();
+    expect(shell().written).toEqual([]);
+    type("ls\r");
+    expect(shell().written).toEqual(["ls\r"]);
+  });
+
+  it("is kept up to what one write may carry, for each start", async () => {
+    const most = "x".repeat(TERMINAL_INPUT_MAX);
+    const { onExit } = await openShown();
+    onExit(0);
+    type("\r");
+    type(most);
+    expect(() => type("x")).toThrow();
+    await settle();
+    shell().onExit(0);
+    type("\r");
+    type(most);
+    await settle();
+    expect(shell().written).toEqual([most]);
   });
 
   it("is not typed into the shell that a retry starts", async () => {
     mocks.openPty.mockImplementationOnce(() => {
       throw new Error("not now");
     });
-    openTerminal({ workspaceId: "w1", id: "t1" });
-    show("t1");
+    openTerminal({ workspaceId: "w1", id: t1 });
+    show(t1);
     type("rm -r build\r");
     await settle();
     type("\r");
@@ -407,9 +452,9 @@ describe("the shell's surroundings", () => {
 
   it("catches up with a size asked for while a cloud computer answered", async () => {
     mocks.workspaces.w1 = { kind: "cloud" };
-    openTerminal({ workspaceId: "w1", id: "t1" });
-    show("t1", 80, 24);
-    show("t1", 120, 40);
+    openTerminal({ workspaceId: "w1", id: t1 });
+    show(t1, 80, 24);
+    show(t1, 120, 40);
     await settle();
     expect(shell()).toMatchObject({ cols: 80, rows: 24, resized: ["120x40"] });
   });
@@ -422,24 +467,27 @@ describe("the shell's surroundings", () => {
 });
 
 describe("a window that comes to a terminal", () => {
-  it("is sent the screen, then the acknowledgment, then only what is printed next", async () => {
+  it("is sent what waited for the others, the screen that has it, then only what comes next", async () => {
     await openShown();
     print("one ");
-    const early = follow("t1");
-    expect(early.frames.map(({ type }) => type)).toEqual(["q:event", "q:subscribed"]);
+    const early = follow(t1);
     // The first is sent at once. The second still waits when the next window comes.
     print("two ");
     print("three ");
-    const late = follow("t1");
+    const late = follow(t1);
     print("four ");
     await vi.advanceTimersByTimeAsync(10);
     const screen = { type: "screen", cols: 100, rows: 30 };
-    expect(late.events()).toEqual([
-      { ...screen, data: expect.stringMatching(/one two three [^a-z]*/) },
+    // A window draws nothing before its first screen (`drawOutput`).
+    expect(late.sent()).toEqual([
+      { type: "data", data: "three " },
+      { ...screen, data: expect.stringContaining("one two three ") },
+      "q:subscribed",
       { type: "data", data: "four " },
     ]);
-    expect(early.events()).toEqual([
+    expect(early.sent()).toEqual([
       { ...screen, data: expect.not.stringContaining("two") },
+      "q:subscribed",
       { type: "data", data: "two " },
       { type: "data", data: "three " },
       { type: "data", data: "four " },
@@ -447,27 +495,27 @@ describe("a window that comes to a terminal", () => {
   });
 
   it("is sent nothing of a terminal that is closed", () => {
-    expect(follow("gone").frames.map(({ type }) => type)).toEqual(["q:subscribed"]);
+    expect(follow(t2).frames.map(({ type }) => type)).toEqual(["q:subscribed"]);
   });
 
   it("sets the size for all, and says it only when it is another", async () => {
     await openShown();
-    const window = follow("t1");
-    show("t1", 100, 30);
+    const window = follow(t1);
+    show(t1, 100, 30);
     expect(shell().resized).toEqual([]);
-    show("t1", 90, 20);
+    show(t1, 90, 20);
     expect(shell().resized).toEqual(["90x20"]);
     expect(window.events().slice(1)).toEqual([{ type: "size", cols: 90, rows: 20 }]);
-    expect(follow("t1").events()[0]).toMatchObject({ cols: 90, rows: 20 });
+    expect(follow(t1).events()[0]).toMatchObject({ cols: 90, rows: 20 });
   });
 
   it("leaves it to the backend to answer the program, in the colours last shown", async () => {
     const { written } = await openShown();
-    follow("t1");
-    follow("t1");
+    follow(t1);
+    follow(t1);
     print("\x1b[6n\x1b]11;?\x07");
     expect(written).toEqual(["\x1b[1;1R", "\x1b]11;rgb:1111/2222/3333\x1b\\"]);
-    showTerminal({ id: "t1", cols: 100, rows: 30, colors: { ...colors, background: "#ffffff" } });
+    showTerminal({ id: t1, cols: 100, rows: 30, colors: { ...colors, background: "#ffffff" } });
     print("\x1b]11;?\x07");
     expect(written[2]).toBe("\x1b]11;rgb:ffff/ffff/ffff\x1b\\");
   });
@@ -475,12 +523,12 @@ describe("a window that comes to a terminal", () => {
 
 describe("what is refused", () => {
   it("opens an id once in its workspace, and never in another", () => {
-    openTerminal({ workspaceId: "w1", id: "t1", title: "Dev server" });
+    openTerminal({ workspaceId: "w1", id: t1, title: "Dev server" });
     mocks.invalidate.mockClear();
-    openTerminal({ workspaceId: "w1", id: "t1", title: "Another" });
-    expect(listTerminals("w1")).toEqual([{ id: "t1", title: "Dev server" }]);
+    openTerminal({ workspaceId: "w1", id: t1, title: "Another" });
+    expect(listTerminals("w1")).toEqual([{ id: t1, title: "Dev server" }]);
     expect(mocks.invalidate).not.toHaveBeenCalled();
-    expect(() => openTerminal({ workspaceId: "w2", id: "t1" })).toThrow(
+    expect(() => openTerminal({ workspaceId: "w2", id: t1 })).toThrow(
       "This terminal belongs to another workspace."
     );
     expect(listTerminals("w2")).toEqual([]);
@@ -488,9 +536,9 @@ describe("what is refused", () => {
 
   it("opens none in a workspace that is archived or has not started", () => {
     mocks.workspaces.w1 = { state: "archived" };
-    expect(() => openTerminal({ workspaceId: "w1", id: "t1" })).toThrow("archived");
+    expect(() => openTerminal({ workspaceId: "w1", id: t1 })).toThrow("archived");
     mocks.workspaces.w1 = { state: "initializing", current_session_id: null };
-    expect(() => openTerminal({ workspaceId: "w1", id: "t1" })).toThrow("has not started yet");
+    expect(() => openTerminal({ workspaceId: "w1", id: t1 })).toThrow("has not started yet");
     expect(listTerminals("w1")).toEqual([]);
   });
 

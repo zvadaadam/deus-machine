@@ -10,7 +10,7 @@ import { stream } from "./stream";
 
 const workspaceId = z.string().min(1);
 /** Chosen by the window that opens the terminal, which then knows the tab the list brings it. */
-const id = z.string().min(1);
+const id = z.uuid();
 const color = z.string().regex(/^#[0-9a-f]{6}$/i);
 
 export interface TerminalInfo {
