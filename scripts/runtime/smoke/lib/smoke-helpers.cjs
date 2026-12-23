@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync, spawn } = require("node:child_process");
 const WebSocket = require("ws");
+const { assertFirstUseClis } = require("../engine-ready.cjs");
 
 const PROJECT_ROOT = path.resolve(__dirname, "../../../..");
 const DEFAULT_RUNTIME_TIMEOUT_MS = 45_000;
@@ -74,33 +75,22 @@ function runtimeEnv(binDir, extraEnv = {}) {
   return { ...env, ...extraEnv, DEUS_VAULT_NO_KEYCHAIN: "1" };
 }
 
+function firstUseEnv(root) {
+  return {
+    AGENT_SERVER_CACHE_DIR: path.join(root, "agent-cache"),
+    AGENT_SERVER_BUNDLE_DIR: "",
+    CLAUDE_CLI_PATH: "",
+    CODEX_CLI_PATH: "",
+    ANTIGRAVITY_CLI_PATH: "",
+  };
+}
+
 function packagedDesktopEnv(tempHome) {
   return runtimeEnv(null, {
+    ...firstUseEnv(tempHome),
     HOME: tempHome,
     PATH: PACKAGED_SYSTEM_PATHS.join(path.delimiter),
   });
-}
-
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function pathPattern(filePath) {
-  const paths = [filePath];
-  try {
-    paths.push(path.join(fs.realpathSync.native(path.dirname(filePath)), path.basename(filePath)));
-    paths.push(fs.realpathSync.native(filePath));
-  } catch {
-    // Keep the original spelling when the path is not present.
-  }
-  return `(?:${[...new Set(paths)].map(escapeRegExp).join("|")})`;
-}
-
-function bundledAgentCliPatterns(binDir) {
-  return [
-    new RegExp(`BUNDLED_CLI_PATH claude=${escapeRegExp(path.join(binDir, "claude"))}`),
-    new RegExp(`BUNDLED_CLI_PATH codex=${escapeRegExp(path.join(binDir, "codex"))}`),
-  ];
 }
 
 function formatRuntimeFailure(runtimeBin, args, reason, stdout, stderr) {
@@ -190,7 +180,7 @@ async function waitForRuntimePatterns(runtimeBin, args, binDir, patterns, option
   const child = spawn(runtimeBin, args, {
     cwd: path.dirname(runtimeBin),
     detached: process.platform !== "win32",
-    env: runtimeEnv(binDir),
+    env: runtimeEnv(binDir, firstUseEnv(options.dataDir)),
     stdio: ["ignore", "pipe", "pipe"],
   });
 
@@ -390,30 +380,12 @@ function readFromBackend(port, resource, params = {}, timeoutMs = 30_000) {
   });
 }
 
-/** The backend answers a read that goes through its database (the native SQLite module loaded). */
-async function assertBackendReadsDatabase(port, label = "Backend database read") {
-  let workspaces;
-  try {
-    workspaces = await readFromBackend(port, "workspaces", {}, 10_000);
-  } catch (error) {
-    throw new Error(`${label} failed: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (!Array.isArray(workspaces)) {
-    throw new Error(
-      `${label} returned a non-array payload: ${JSON.stringify(workspaces).slice(0, 500)}`
-    );
-  }
-}
-
-async function assertBackendReadsDatabaseFromOutput(output, options = {}) {
-  const pattern = options.pattern ?? /^\[BACKEND_PORT\](\d+)/m;
-  const match = output.match(pattern);
-  if (!match) {
-    throw new Error(
-      options.missingMessage ?? "Backend database check could not find [BACKEND_PORT]"
-    );
-  }
-  await assertBackendReadsDatabase(Number(match[1]), options.label);
+/** Verify both the native database and the engine in a fresh installation. */
+async function assertBackendReady(port) {
+  const workspaces = await readFromBackend(port, "workspaces", {}, 10_000);
+  assert(Array.isArray(workspaces), "Packaged backend did not return a workspace list");
+  const { clis } = await readFromBackend(port, "agentAuth");
+  await assertFirstUseClis(clis);
 }
 
 function assertRuntimeSelfTest(selfTest, options) {
@@ -475,14 +447,11 @@ function verifyGatekeeperAssessment(appPath) {
 module.exports = {
   PROJECT_ROOT,
   assert,
-  assertBackendReadsDatabase,
-  assertBackendReadsDatabaseFromOutput,
+  assertBackendReady,
   assertExecutable,
   assertHostRunnableArch,
   assertRuntimeSelfTest,
-  bundledAgentCliPatterns,
   packagedDesktopEnv,
-  pathPattern,
   readFromBackend,
   resolveDefaultAppPath,
   runRuntimeCommand,

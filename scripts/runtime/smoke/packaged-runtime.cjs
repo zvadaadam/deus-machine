@@ -5,11 +5,10 @@ const { BUNDLED_CLIS } = require("../electron-builder-after-pack.cjs");
 const { ENGINE_STARTED, assertEngineStarted } = require("./engine-ready.cjs");
 const {
   PROJECT_ROOT,
-  assertBackendReadsDatabaseFromOutput,
+  assertBackendReady,
   assertExecutable,
   assertHostRunnableArch,
   assertRuntimeSelfTest,
-  bundledAgentCliPatterns,
   readFromBackend,
   resolveDefaultAppPath,
   runRuntimeCommand,
@@ -69,12 +68,13 @@ async function smokeBackend(runtimeBin, binDir) {
       runtimeBin,
       ["backend", "--data-dir", dataDir],
       binDir,
-      [...bundledAgentCliPatterns(binDir), ENGINE_STARTED, /^\[BACKEND_PORT\]\d+/m],
+      [ENGINE_STARTED, /^\[BACKEND_PORT\]\d+/m],
       {
+        dataDir,
         obsoleteLabel: "Packaged runtime smoke",
         onReady: async (output) => {
           const port = readBackendPort(output);
-          await assertBackendReadsDatabaseFromOutput(output);
+          await assertBackendReady(port);
           assertEngineStarted(output);
           await smokeBackendCommands(port);
         },
@@ -84,7 +84,7 @@ async function smokeBackend(runtimeBin, binDir) {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
   console.log(
-    "[runtime-smoke] packaged runtime backend resolved bundled CLIs, started the agent engine, and read its database"
+    "[runtime-smoke] packaged runtime backend started the agent engine, and read its database"
   );
 }
 

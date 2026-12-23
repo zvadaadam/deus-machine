@@ -140,6 +140,24 @@ describe("getShellEnvironment", () => {
     }
   });
 
+  it("puts dev tools first on PATH without choosing the engine's CLIs", async () => {
+    vi.stubEnv("DEUS_BUNDLED_BIN_DIR", "/staged");
+    vi.stubEnv("DEUS_PACKAGED", undefined);
+    vi.stubEnv("CLAUDE_CLI_PATH", undefined);
+    vi.stubEnv("CODEX_CLI_PATH", "/custom/codex");
+    vi.stubEnv("PATH", "/usr/bin:/staged");
+    mockExecFileSync.mockReturnValue("_SHELL_ENV_DELIMITER_PATH=/extra/bin\n_SHELL_ENV_DELIMITER_");
+    try {
+      const { applyShellEnvironment } = await import("../agents/environment");
+      applyShellEnvironment();
+      expect(process.env.PATH).toBe("/staged:/usr/bin:/extra/bin");
+      expect(process.env.CLAUDE_CLI_PATH).toBeUndefined();
+      expect(process.env.CODEX_CLI_PATH).toBe("/custom/codex");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("gives the installed app the login shell's PATH after its own", async () => {
     const saved = { PATH: process.env.PATH, DEUS_PACKAGED: process.env.DEUS_PACKAGED };
     process.env.DEUS_PACKAGED = "1";

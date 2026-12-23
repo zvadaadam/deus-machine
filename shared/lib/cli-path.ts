@@ -47,10 +47,6 @@ function getBundledCliDirectoryCandidates(): string[] {
   return [...new Set(candidates)];
 }
 
-export function getBundledCliDirectory(): string | null {
-  return getBundledCliDirectoryCandidates()[0] ?? null;
-}
-
 export function resolveBundledCliPath(tool: string): string | null {
   return getBundledCliPathCandidates(tool).find(isExecutableFile) ?? null;
 }

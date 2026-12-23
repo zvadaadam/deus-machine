@@ -44,14 +44,13 @@ extraResources:
     filter: ["LICENSE", "NOTICE"]
 mac:
   category: public.app-category.developer-tools
-  # Ship vendor-signed CLIs as received. Keychain recognizes Codex by OpenAI's signature.
-  # Deus signs CLIs that arrive unsigned or ad hoc.
+  # Keep the GitHub CLI’s vendor signature.
   signIgnore:
-    - "/Contents/Resources/bin/(claude|codex|gh|rg)$"
-    - "/Contents/Resources/bin/codex-runtime/"
+    - "/Contents/Resources/bin/gh$"
   binaries:
     - "Contents/Resources/bin/deus-runtime"
     - "Contents/Resources/bin/agent-browser-bin"
+    - "Contents/Resources/bin/rg"
   extraResources:
     # The app file collector excludes bun.lock even under asarUnpack.
     - from: "resources/device-hub/bun.lock"
@@ -61,9 +60,6 @@ mac:
       filter:
         - "gh"
         - "deus-runtime"
-        - "codex"
-        - "codex-runtime/**/*"
-        - "claude"
         - "rg"
         - "agent-browser"
         - "agent-browser-bin"
@@ -100,9 +96,6 @@ linux:
       filter:
         - "gh"
         - "deus-runtime"
-        - "codex"
-        - "codex-runtime/**/*"
-        - "claude"
         - "rg"
         - "agent-browser"
         - "agent-browser-bin"

@@ -2,6 +2,7 @@
 
 export { getShellEnvironment } from "./shell-env";
 
+import { extendCliPath } from "@shared/lib/cli-path";
 import { getShellEnvironment } from "./shell-env";
 import { mergeProxyExclusions } from "../../../../shared/lib/child-env";
 
@@ -10,13 +11,11 @@ import { mergeProxyExclusions } from "../../../../shared/lib/child-env";
  * process.env wins on conflicts (same precedence the legacy per-turn env
  * builder used). The engine merges process.env into each subprocess, then
  * the native spawn hook strips backend settings and restores the user's shell
- * values for Node and Bun. The installed app's PATH (its bundled bin
- * folder, then the system folders) keeps
- * precedence, and the login shell's entries (Homebrew, nvm, bun, …) come
- * after, so the bundled CLIs still win (and are pinned through
- * CLAUDE_CLI_PATH / CODEX_CLI_PATH as well).
+ * values for Node and Bun. Packaged and dev launchers name the folder
+ * of bundled tools, which agents and terminals find first on PATH.
  */
 export function applyShellEnvironment(): void {
+  if (process.env.DEUS_BUNDLED_BIN_DIR) process.env.PATH = extendCliPath(process.env.PATH);
   const shell = getShellEnvironment();
   mergeProxyExclusions(process.env, shell.NO_PROXY, shell.no_proxy);
   for (const [key, value] of Object.entries(shell)) {

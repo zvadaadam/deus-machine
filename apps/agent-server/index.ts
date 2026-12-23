@@ -10,7 +10,6 @@ import {
   type TurnStartParams,
   type WireTransport,
 } from "@zvada/agent-server/protocol";
-import { adoptBundledClis } from "./agents/core/bundled-clis";
 import { createCheckpoint } from "./agents/core/checkpoint";
 import { getRuntime } from "./agents/core/engine";
 import { applyShellEnvironment } from "./agents/environment";
@@ -45,17 +44,15 @@ export async function closeBrowserSession(sessionId: string): Promise<void> {
 
 let server: AgentServer | null = null;
 
-/** The engine's runtime, its CLIs and environment settled first. */
+/** Settle the environment before the engine picks up CLI overrides. */
 function engineRuntime() {
-  adoptBundledClis();
   applyShellEnvironment();
   return getRuntime();
 }
 
 /**
  * Start the engine for `host`, the backend, and return the client's end of
- * its wire. Packaged and staged runtimes adopt the bundled CLIs before the
- * registry exists; every run folds the login shell's environment in after them.
+ * its wire.
  * `runtime` is for tests.
  */
 export function startEngine(
