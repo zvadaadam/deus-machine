@@ -19,6 +19,9 @@ export type ContentTab =
   | "browser"
   | "device";
 
+/** The tools a window opens by itself. A terminal is the backend's to open (`useOpenTerminal`). */
+export type ToolTab = Exclude<ContentTab, "terminal">;
+
 /** All tab kinds supported by the right-side browser-style tab bar. */
 export type WorkspaceTabKind = "new-tab" | ContentTab | "file";
 
@@ -28,8 +31,8 @@ export type WorkspaceTab =
   | { id: string; kind: "files" }
   | { id: string; kind: "artifacts" }
   | { id: string; kind: "file"; path: string }
-  /** A terminal the backend owns, by its id there. */
-  | { id: string; kind: "terminal"; title: string }
+  /** A terminal's place, by its id in the backend. Its title comes with the backend's list. */
+  | { id: string; kind: "terminal"; title?: string }
   | {
       id: string;
       kind: "browser";
@@ -104,9 +107,8 @@ export function createBrowserTabItem(
   };
 }
 
-/** A terminal's tab comes with the backend's list of terminals (`syncTerminalTabsState`). */
 export function createToolTab(
-  kind: Exclude<ContentTab, "terminal">,
+  kind: ToolTab,
   workspaceId?: string | null,
   options?: { url?: string; cloud?: boolean }
 ): WorkspaceTab {

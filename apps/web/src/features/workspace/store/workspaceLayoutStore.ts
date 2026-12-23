@@ -1,35 +1,30 @@
 /**
- * Per-workspace view, browser-style tabs, and file state. Of a terminal it keeps where its tab
- * sits; whether the terminal exists is the backend's to say (`syncTerminalTabs`).
+ * Per-workspace view, browser-style tabs, and file state. Of a terminal it keeps its tab's place.
+ * Which terminals there are, and their titles, the backend says (`useTerminals`).
  */
 
 import { create } from "zustand";
 import { createJSONStorage, devtools, persist, type StateStorage } from "zustand/middleware";
-import { toast } from "sonner";
-import { api } from "@shared/api";
-import type { TerminalInfo } from "@shared/api/terminal";
-import { getErrorMessage } from "@shared/lib/errors";
 import { isBlankUrl } from "@/features/browser/types";
 import { disposeBrowserTab, handoffBrowserTab } from "@/features/browser/browserTabLifecycle";
-import { call } from "@/platform/ws";
 import { normalizeWorkspaceRelativePath } from "@/features/workspace/lib/normalizeWorkspaceRelativePath";
 import {
   DEFAULT_NEW_TAB,
   DEFAULT_NEW_TAB_ID,
   type ContentTab,
+  type ToolTab,
   type WorkspaceTab,
 } from "@/features/workspace-tabs/types";
 import {
   addNewTabState,
   clearTabUnseenState,
   closeTabState,
-  focusTabState,
   openBrowserTabState,
   openFileTabState,
   openToolTabState,
   reorderTabState,
+  showTerminalTabState,
   showUrlInBrowserTabState,
-  syncTerminalTabsState,
   updateTabState,
 } from "@/features/workspace-tabs/lib/tabOperations";
 
@@ -70,8 +65,6 @@ export interface WorkspaceLayoutState {
   workspaceTabs: WorkspaceTab[];
   activeWorkspaceTabId: string | null;
   deviceChoice: { key: string; started: boolean } | null;
-  /** Terminals this window asked for that are not listed yet, and the launcher each replaces (ephemeral). */
-  openingTerminals: Record<string, string | null>;
   selectedFilePath: string | null;
   pendingFileNavigation: PendingFileNavigation | null;
   /** Expanded file paths in ChangesView (ephemeral — not persisted across reloads). */
@@ -93,7 +86,6 @@ export const defaultLayout: WorkspaceLayoutState = {
   workspaceTabs: [],
   activeWorkspaceTabId: null,
   deviceChoice: null,
-  openingTerminals: {},
   selectedFilePath: null,
   pendingFileNavigation: null,
   expandedDiffFiles: [],
@@ -131,7 +123,6 @@ export function stripEphemeralLayouts(
           expandedDiffFiles: [],
           diffComments: {},
           diffCommentDrafts: {},
-          openingTerminals: {},
         },
       ];
     })
@@ -437,7 +428,7 @@ export const workspaceLayoutActions = {
     });
   },
 
-  /** Close a tab, tearing down its native webview. A terminal is closed by `useTerminals`. */
+  /** Close a tab, tearing down its native webview. A terminal is ended by `useCloseTerminal`. */
   closeWorkspaceTab: (
     workspaceId: string,
     tabId: string,
@@ -479,46 +470,19 @@ export const workspaceLayoutActions = {
     }
   },
 
-  /** Open a terminal and reveal the panel. Its tab comes with the backend's list. */
-  openTerminalTab: (
+  /** Bring a terminal the backend has to the front. */
+  showTerminalTab: (
     workspaceId: string,
-    options?: { title?: string; command?: string; replaceTabId?: string }
+    id: string,
+    options?: { replaceTabId?: string; reveal?: boolean }
   ) => {
     const store = useWorkspaceLayoutStore.getState();
     const layout = store.getLayout(workspaceId);
-    const replaceTabId = options?.replaceTabId ?? null;
-    // A second click on a launcher whose terminal is on its way.
-    if (replaceTabId && Object.values(layout.openingTerminals).includes(replaceTabId)) return;
-    const id = crypto.randomUUID();
-    store.setLayout(workspaceId, {
-      openingTerminals: { ...layout.openingTerminals, [id]: replaceTabId },
-      panelMode: revealedMode(layout.panelMode),
-    });
-    call(api.openTerminal, {
-      workspaceId,
-      id,
-      title: options?.title,
-      command: options?.command,
-    }).catch((error) => {
-      const { [id]: _refused, ...openingTerminals } = store.getLayout(workspaceId).openingTerminals;
-      store.setLayout(workspaceId, { openingTerminals });
-      toast.error(getErrorMessage(error));
-    });
-  },
-
-  /** The backend's list of this workspace's terminals changed: so do their tabs. */
-  syncTerminalTabs: (workspaceId: string, terminals: readonly TerminalInfo[]) => {
-    const store = useWorkspaceLayoutStore.getState();
-    const { workspaceTabs, activeWorkspaceTabId, openingTerminals } = store.getLayout(workspaceId);
-    const next = syncTerminalTabsState(
-      { tabs: workspaceTabs, activeTabId: activeWorkspaceTabId, openingTerminals },
-      terminals
-    );
-    if (next.tabs === workspaceTabs) return;
+    const next = showTerminalTabState(currentTabState(layout), id, options?.replaceTabId);
     store.setLayout(workspaceId, {
       workspaceTabs: next.tabs,
       activeWorkspaceTabId: next.activeTabId,
-      openingTerminals: next.openingTerminals,
+      ...(options?.reveal !== false ? { panelMode: revealedMode(layout.panelMode) } : {}),
     });
   },
 
@@ -610,10 +574,10 @@ export const workspaceLayoutActions = {
     return next.tabId;
   },
 
-  /** Open a tool tab (singleton tools focus existing; terminal/local browser open or focus). */
+  /** Open a tool tab (singleton tools focus existing; local browser opens or focuses). */
   openToolTab: (
     workspaceId: string,
-    kind: ContentTab,
+    kind: ToolTab,
     options?: {
       reveal?: boolean;
       forceNew?: boolean;
@@ -624,15 +588,7 @@ export const workspaceLayoutActions = {
   ) => {
     const store = useWorkspaceLayoutStore.getState();
     const layout = store.getLayout(workspaceId);
-    const state = currentTabState(layout);
-    let next;
-    if (kind === "terminal") {
-      const open = !options?.forceNew && state.tabs.find((tab) => tab.kind === "terminal");
-      if (!open) return workspaceLayoutActions.openTerminalTab(workspaceId, options);
-      next = focusTabState(state, open.id, options?.replaceTabId);
-    } else {
-      next = openToolTabState(state, workspaceId, kind, options);
-    }
+    const next = openToolTabState(currentTabState(layout), workspaceId, kind, options);
     store.setLayout(workspaceId, {
       workspaceTabs: next.tabs,
       activeWorkspaceTabId: next.activeTabId,
@@ -642,12 +598,12 @@ export const workspaceLayoutActions = {
   },
 
   /** Background tab selection — does not reveal a hidden workspace panel. */
-  setActiveContentTab: (workspaceId: string, tab: ContentTab) => {
+  setActiveContentTab: (workspaceId: string, tab: ToolTab) => {
     workspaceLayoutActions.openToolTab(workspaceId, tab, { reveal: false });
   },
 
   /** Explicit tool navigation — reveals the workspace panel if hidden. */
-  openContentTab: (workspaceId: string, tab: ContentTab, options?: { cloud?: boolean }) => {
+  openContentTab: (workspaceId: string, tab: ToolTab, options?: { cloud?: boolean }) => {
     workspaceLayoutActions.openToolTab(workspaceId, tab, { reveal: true, cloud: options?.cloud });
   },
 

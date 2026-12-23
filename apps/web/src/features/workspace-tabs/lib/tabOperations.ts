@@ -5,14 +5,16 @@
  * makes every transition trivial to reason about, compose, and test.
  */
 
+import type { TerminalInfo } from "@shared/api/terminal";
 import { deriveTitleFromUrl, isBlankUrl } from "@/features/browser/types";
 import {
+  DEFAULT_NEW_TAB,
   DEFAULT_NEW_TAB_ID,
   createBrowserTabItem,
   createFileTab,
   createNewTab,
   createToolTab,
-  type ContentTab,
+  type ToolTab,
   type WorkspaceTab,
 } from "../types";
 
@@ -153,38 +155,34 @@ export function updateTabState<K extends WorkspaceTab["kind"]>(
   return changed ? nextTabs : null;
 }
 
-export interface TerminalTabsState extends TabListState {
-  /** Terminals this window asked for that are not listed yet, and the launcher each replaces. */
-  openingTerminals: Record<string, string | null>;
+/** Give each of the backend's terminals one tab: a new one comes last, one that is gone has none. */
+export function placeTerminals(
+  tabs: WorkspaceTab[],
+  terminals: readonly TerminalInfo[]
+): WorkspaceTab[] {
+  const isListed = (tab: WorkspaceTab) => terminals.some(({ id }) => id === tab.id);
+  const kept = tabs.filter((tab) => tab.kind !== "terminal" || isListed(tab));
+  const added = terminals.filter(({ id }) => !tabs.some((tab) => tab.id === id));
+  if (kept.length === tabs.length && !added.length) return tabs;
+  return [
+    ...(kept.length ? kept : [DEFAULT_NEW_TAB]),
+    ...added.map(({ id }) => ({ id, kind: "terminal" as const })),
+  ];
 }
 
-/**
- * Make the terminal tabs those of the backend's list, which alone says which terminals exist.
- * One this window opened takes the place it was opened in and comes to the front; any other is
- * added at the end and changes nothing on screen.
- */
-export function syncTerminalTabsState(
-  state: TerminalTabsState,
-  terminals: readonly { id: string; title: string }[]
-): TerminalTabsState {
-  let { tabs, activeTabId, openingTerminals } = state;
-  for (const tab of state.tabs) {
-    if (tab.kind !== "terminal" || terminals.some(({ id }) => id === tab.id)) continue;
-    ({ tabs, activeTabId } = closeTabState({ tabs, activeTabId }, tab.id));
-  }
-  for (const { id, title } of terminals) {
-    if (tabs.some((tab) => tab.id === id)) continue;
-    const tab: WorkspaceTab = { id, kind: "terminal", title };
-    if (id in openingTerminals) {
-      const { [id]: replaceTabId, ...rest } = openingTerminals;
-      openingTerminals = rest;
-      tabs = insertOrReplaceLauncher(tabs, tab, replaceTabId ?? undefined);
-      activeTabId = id;
-    } else {
-      tabs = [...(tabs.length > 0 ? tabs : [createNewTab()]), tab];
-    }
-  }
-  return { tabs, activeTabId, openingTerminals };
+/** Bring a terminal's tab to the front. A new one takes the place of the launcher it came from. */
+export function showTerminalTabState(
+  state: TabListState,
+  id: string,
+  replaceTabId?: string
+): TabMutationResult {
+  if (state.tabs.some((tab) => tab.id === id)) return focusTabState(state, id, replaceTabId);
+  const tab = { id, kind: "terminal" as const };
+  return {
+    tabs: insertOrReplaceLauncher(state.tabs, tab, replaceTabId),
+    activeTabId: id,
+    tabId: id,
+  };
 }
 
 /**
@@ -411,7 +409,7 @@ export function focusTabState(
 export function openToolTabState(
   state: TabListState,
   workspaceId: string,
-  kind: Exclude<ContentTab, "terminal">,
+  kind: ToolTab,
   options: {
     forceNew?: boolean;
     replaceTabId?: string;

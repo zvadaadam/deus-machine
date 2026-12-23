@@ -5,7 +5,8 @@ import {
   workspaceLayoutActions,
 } from "@/features/workspace/store/workspaceLayoutStore";
 import { DEFAULT_NEW_TAB_ID } from "@/features/workspace-tabs/types";
-import { api } from "@shared/api";
+import { getWorkspaceTabTitle } from "@/features/workspace-tabs/registry";
+import { placeTerminals } from "@/features/workspace-tabs/lib/tabOperations";
 
 const storage = vi.hoisted(() => {
   const storage = {
@@ -17,26 +18,17 @@ const storage = vi.hoisted(() => {
   return storage;
 });
 
-const { call, toast } = vi.hoisted(() => ({ call: vi.fn(), toast: { error: vi.fn() } }));
-vi.mock("@/platform/ws", () => ({ call }));
-vi.mock("sonner", () => ({ toast }));
-
-/** Open a terminal and let the backend list it, as it does before it acknowledges the write. */
-function openTerminal(workspaceId: string, options?: { title?: string; replaceTabId?: string }) {
-  workspaceLayoutActions.openTerminalTab(workspaceId, options);
-  const { id, title = "Terminal 1" } = call.mock.lastCall![1];
-  const listed = workspaceLayoutActions
-    .getLayout(workspaceId)
-    .workspaceTabs.filter((tab) => tab.kind === "terminal");
-  workspaceLayoutActions.syncTerminalTabs(workspaceId, [...listed, { id, title }]);
-  return id as string;
+/** The backend has a new terminal, and this window brings it to the front. */
+function openTerminal(workspaceId: string, replaceTabId?: string) {
+  const id = crypto.randomUUID();
+  workspaceLayoutActions.showTerminalTab(workspaceId, id, { replaceTabId });
+  return id;
 }
 
 describe("workspaceLayoutStore", () => {
   beforeEach(() => {
     workspaceLayoutActions.resetAll();
     vi.clearAllMocks();
-    call.mockResolvedValue(undefined);
   });
 
   afterAll(() => {
@@ -243,7 +235,7 @@ describe("workspaceLayoutStore", () => {
   });
 
   it("supports multiple terminal and browser tabs side-by-side while deduplicating singletons", () => {
-    const term1 = openTerminal("ws-multi", { title: "Dev server" });
+    const term1 = openTerminal("ws-multi");
     const term2 = openTerminal("ws-multi");
     const browser1 = workspaceLayoutActions.openBrowserTab("ws-multi", "http://localhost:1420");
     const browser2 = workspaceLayoutActions.openBrowserTab("ws-multi", "https://example.com");
@@ -288,7 +280,7 @@ describe("workspaceLayoutStore", () => {
     workspaceLayoutActions.openBrowserTab("first", "http://localhost:3000");
     workspaceLayoutActions.setSelectedFilePath("first", "README.md");
     workspaceLayoutActions.setChatTabState("first", ["claude", "codex"], "codex");
-    openTerminal("first", { title: "Dev server" });
+    openTerminal("first");
     workspaceLayoutActions.setPanelMode("second", "content");
     const before = workspaceLayoutActions.getLayout("first");
 
@@ -357,7 +349,7 @@ describe("workspaceLayoutStore", () => {
 
   it("restricts replaceTabId to launcher tabs so callers cannot overwrite live tabs", () => {
     const browserId = workspaceLayoutActions.openBrowserTab("ws-guard", "https://example.com");
-    const termId = openTerminal("ws-guard", { title: "Shell", replaceTabId: browserId });
+    const termId = openTerminal("ws-guard", browserId);
     const fileId = workspaceLayoutActions.openFileTab("ws-guard", "README.md", {
       replaceTabId: termId,
     });
@@ -438,122 +430,71 @@ describe("workspaceLayoutStore", () => {
 
   describe("terminals", () => {
     const layoutOf = (workspaceId: string) => workspaceLayoutActions.getLayout(workspaceId);
-    const names = (workspaceId: string) =>
-      layoutOf(workspaceId).workspaceTabs.map((tab) =>
-        tab.kind === "terminal" ? tab.title : tab.kind
-      );
-    const sync = workspaceLayoutActions.syncTerminalTabs;
+    /** What a window shows while the backend has these terminals, the tab in front starred. */
+    function shown(...ids: string[]) {
+      const { workspaceTabs, activeWorkspaceTabId } = layoutOf("w");
+      const listed = ids.map((id) => ({ id, title: "" }));
+      const { tabs, activeTabId } = resolveWorkspaceTabs({
+        workspaceTabs: placeTerminals(workspaceTabs, listed),
+        activeWorkspaceTabId,
+      });
+      return tabs.map((tab) => {
+        const name = tab.kind === "terminal" ? tab.id : getWorkspaceTabTitle(tab);
+        return tab.id === activeTabId ? `${name}*` : name;
+      });
+    }
 
-    it("asks the backend for one, and shows its tab in the launcher's place once it is listed", () => {
-      const files = workspaceLayoutActions.openToolTab("w", "files")!;
+    it("take the launcher's place and come to the front", () => {
+      workspaceLayoutActions.openToolTab("w", "files");
       const launcher = workspaceLayoutActions.addNewTab("w");
-      workspaceLayoutActions.selectWorkspaceTab("w", files);
-      workspaceLayoutActions.openToolTab("w", "changes");
+      workspaceLayoutActions.openFileTab("w", "a.ts");
       workspaceLayoutActions.setPanelMode("w", "chat");
-      workspaceLayoutActions.openToolTab("w", "terminal", {
-        forceNew: true,
-        replaceTabId: launcher,
-      });
-      // A second click before the backend answers.
-      workspaceLayoutActions.openToolTab("w", "terminal", {
-        forceNew: true,
-        replaceTabId: launcher,
-      });
-      expect(call).toHaveBeenCalledExactlyOnceWith(api.openTerminal, {
-        workspaceId: "w",
-        id: expect.any(String),
-      });
-      expect(names("w")).toEqual(["files", "new-tab", "changes"]);
+      workspaceLayoutActions.showTerminalTab("w", "one", { replaceTabId: launcher, reveal: false });
+      expect(shown("one")).toEqual(["Files", "one*", "a.ts"]);
+      expect(layoutOf("w").panelMode).toBe("chat");
+
+      // One that has its place keeps it, and the launcher it was asked from goes.
+      const another = workspaceLayoutActions.addNewTab("w");
+      workspaceLayoutActions.setPanelMode("w", "chat");
+      workspaceLayoutActions.showTerminalTab("w", "one", { replaceTabId: another });
+      expect(shown("one")).toEqual(["Files", "one*", "a.ts"]);
       expect(layoutOf("w").panelMode).toBe("split");
-
-      const { id } = call.mock.lastCall![1];
-      // A list from before the open says nothing about it.
-      sync("w", []);
-      expect(names("w")).toEqual(["files", "new-tab", "changes"]);
-      sync("w", [{ id, title: "Terminal 1" }]);
-      expect(names("w")).toEqual(["files", "Terminal 1", "changes"]);
-      expect(layoutOf("w").activeWorkspaceTabId).toBe(id);
-      expect(layoutOf("w").openingTerminals).toEqual({});
     });
 
-    it("hands a task's name and command over", () => {
-      workspaceLayoutActions.openTerminalTab("w", { title: "Run app", command: "bun run dev" });
-      expect(call.mock.lastCall![1]).toMatchObject({ title: "Run app", command: "bun run dev" });
-    });
-
-    it("focuses the terminal that is open unless another is asked for", () => {
-      const id = openTerminal("w");
+    it("come last when another window opened them, and take nobody there", () => {
+      expect(shown("one")).toEqual(["New tab*", "one"]);
       workspaceLayoutActions.openToolTab("w", "files");
-      call.mockClear();
-      expect(workspaceLayoutActions.openToolTab("w", "terminal")).toBe(id);
-      expect(layoutOf("w").activeWorkspaceTabId).toBe(id);
-      expect(call).not.toHaveBeenCalled();
+      expect(shown("one", "two")).toEqual(["Files*", "one", "two"]);
     });
 
-    it("says why one was refused, and leaves the launcher to try again", async () => {
-      call.mockRejectedValueOnce(new Error("50 terminals are open."));
+    it("have no tab once they are gone", () => {
+      workspaceLayoutActions.showTerminalTab("w", "one");
       workspaceLayoutActions.openToolTab("w", "files");
-      const launcher = workspaceLayoutActions.addNewTab("w");
-      const open = () =>
-        workspaceLayoutActions.openToolTab("w", "terminal", {
-          forceNew: true,
-          replaceTabId: launcher,
-        });
-      open();
-      await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith("50 terminals are open."));
-      expect(names("w")).toEqual(["files", "new-tab"]);
-      open();
-      expect(call).toHaveBeenCalledTimes(2);
+      workspaceLayoutActions.showTerminalTab("w", "two");
+      expect(shown("one", "two")).toEqual(["one", "Files", "two*"]);
+      expect(shown("one")).toEqual(["one*", "Files"]);
+      expect(shown()).toEqual(["Files*"]);
+      workspaceLayoutActions.closeWorkspaceTab("w", layoutOf("w").workspaceTabs[1].id);
+      expect(shown()).toEqual(["New tab*"]);
     });
 
-    it("adds one another window opened at the end, without taking the person there", () => {
-      const files = workspaceLayoutActions.openToolTab("w", "files");
-      sync("w", [{ id: "theirs", title: "Terminal 1" }]);
-      expect(names("w")).toEqual(["files", "Terminal 1"]);
-      expect(layoutOf("w").activeWorkspaceTabId).toBe(files);
-
-      // Where nothing is open the New Tab stays in front.
-      sync("empty", [{ id: "theirs", title: "Terminal 1" }]);
-      expect(names("empty")).toEqual(["new-tab", "Terminal 1"]);
-      expect(resolveWorkspaceTabs(layoutOf("empty")).activeTab.kind).toBe("new-tab");
+    it("leave the tabs as they are when nothing is new", () => {
+      workspaceLayoutActions.showTerminalTab("w", "one");
+      const { workspaceTabs } = layoutOf("w");
+      expect(placeTerminals(workspaceTabs, [{ id: "one", title: "" }])).toBe(workspaceTabs);
     });
 
-    it("drops the tab of one that is gone, and of no other", () => {
-      sync("w", [
-        { id: "a", title: "Terminal 1" },
-        { id: "b", title: "Terminal 2" },
-      ]);
+    it("keep their place across a reload", async () => {
       workspaceLayoutActions.openToolTab("w", "files");
-      workspaceLayoutActions.selectWorkspaceTab("w", "a");
-      sync("w", [{ id: "b", title: "Terminal 2" }]);
-      expect(names("w")).toEqual(["new-tab", "Terminal 2", "files"]);
-      expect(layoutOf("w").activeWorkspaceTabId).toBe("b");
-    });
-
-    it("changes nothing for a list that says nothing new", () => {
-      openTerminal("w");
-      const { layouts } = useWorkspaceLayoutStore.getState();
-      const listed = layoutOf("w").workspaceTabs.filter((tab) => tab.kind === "terminal");
-      sync("w", listed);
-      expect(useWorkspaceLayoutStore.getState().layouts).toBe(layouts);
-    });
-
-    it("keeps a tab's place across a reload, and forgets what was on its way", async () => {
-      workspaceLayoutActions.openToolTab("w", "files");
-      const id = openTerminal("w");
-      workspaceLayoutActions.openToolTab("w", "changes");
-      workspaceLayoutActions.openTerminalTab("w");
+      workspaceLayoutActions.showTerminalTab("w", "one");
       const saved = storage.setItem.mock.lastCall![1];
       workspaceLayoutActions.resetAll();
       storage.getItem.mockReturnValueOnce(saved);
       await useWorkspaceLayoutStore.persist.rehydrate();
-      expect(names("w")).toEqual(["files", "Terminal 1", "changes"]);
-      expect(layoutOf("w").openingTerminals).toEqual({});
-      sync("w", [{ id, title: "Terminal 1" }]);
-      expect(names("w")).toEqual(["files", "Terminal 1", "changes"]);
-      // After Deus itself restarted there are none.
-      sync("w", []);
-      expect(names("w")).toEqual(["files", "changes"]);
+      const { workspaceTabs } = layoutOf("w");
+      expect(workspaceTabs[1]).toEqual({ id: "one", kind: "terminal" });
+      expect(getWorkspaceTabTitle(workspaceTabs[1])).toBe("Terminal");
+      expect(shown("one")).toEqual(["Files", "one*"]);
     });
   });
 });

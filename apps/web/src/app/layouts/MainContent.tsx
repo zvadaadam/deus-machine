@@ -21,6 +21,7 @@ import {
   tabsFor,
   type ContentTab,
 } from "@/features/workspace-tabs";
+import { useOpenTerminal, useTerminals } from "@/features/terminal";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { PRActions } from "@/features/workspace/ui/PRActions";
 import { SidebarInset, useSidebar } from "@/components/ui";
@@ -175,21 +176,30 @@ export function MainContent({
   const watchedFolder = isReady && selectedWorkspace ? localFolder(selectedWorkspace) : null;
   const isWatched = useFileWatcher(watchedFolder ? selectedWorkspaceId : null);
 
+  const terminals = useTerminals(contentPaneAvailable ? selectedWorkspaceId : null);
+  const openTerminal = useOpenTerminal();
   const openTool = useCallback(
     (tool: ContentTab, replaceTabId?: string) => {
       if (!selectedWorkspaceId) return;
-      const singletonBrowser =
-        tool === "browser" && workspaceKind !== "cloud" && !capabilities.nativeBrowser;
-      workspaceLayoutActions.openToolTab(selectedWorkspaceId, tool, {
-        replaceTabId,
-        forceNew: !singletonBrowser && !!replaceTabId,
-        cloud: workspaceKind === "cloud",
-        singleton: singletonBrowser,
-      });
+      if (tool === "terminal") {
+        // A New Tab asks for another one. Any other button shows the one there is.
+        if (!replaceTabId && terminals?.length)
+          workspaceLayoutActions.showTerminalTab(selectedWorkspaceId, terminals[0].id);
+        else openTerminal({ workspaceId: selectedWorkspaceId }, { replaceTabId });
+      } else {
+        const singletonBrowser =
+          tool === "browser" && workspaceKind !== "cloud" && !capabilities.nativeBrowser;
+        workspaceLayoutActions.openToolTab(selectedWorkspaceId, tool, {
+          replaceTabId,
+          forceNew: !singletonBrowser && !!replaceTabId,
+          cloud: workspaceKind === "cloud",
+          singleton: singletonBrowser,
+        });
+      }
       const event = toolOpenedEvent[tool];
       if (event) track(event, { workspace_id: selectedWorkspaceId });
     },
-    [selectedWorkspaceId, workspaceKind]
+    [selectedWorkspaceId, workspaceKind, terminals, openTerminal]
   );
 
   usePanelShortcuts({
