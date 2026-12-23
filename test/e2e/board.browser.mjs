@@ -1563,14 +1563,30 @@ async function run() {
     await phone.getByRole("button", { name: "Back to channel" }).click();
     await phone.getByRole("button", { name: /2 replies.*Last reply/ }).waitFor();
     await phone.getByRole("button", { name: /2 replies/ }).click();
-    await phone.getByRole("complementary", { name: "Thread" }).waitFor();
+    // A reopened thread is a new pane. The one that is leaving may still be beside it.
+    const panes = phone.getByRole("complementary", { name: "Thread", includeHidden: true });
+    await panes.last().waitFor();
     await phone.goBack();
     // The channel is accessible while the outgoing thread still covers its header.
-    await phone.getByRole("complementary", { name: "Thread" }).waitFor({ state: "detached" });
     await phone.getByRole("region", { name: "Channel messages" }).waitFor();
-    await phone
-      .getByRole("complementary", { name: "Thread", includeHidden: true })
-      .waitFor({ state: "detached" });
+    await panes.first().waitFor({ state: "detached" });
+    // A thread reopened just as it finished leaving is a new pane, and Back still removes it.
+    await phone.getByRole("button", { name: /2 replies/ }).click();
+    await panes.waitFor();
+    await phone.evaluate(async () => {
+      const press = (label) =>
+        [...document.querySelectorAll("button")]
+          .find((el) => label.test(el.ariaLabel ?? el.textContent))
+          .click();
+      press(/^Back to channel$/);
+      await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
+      // The exit's time passes with no frame drawn, as on a busy phone.
+      for (const until = performance.now() + 300; performance.now() < until; );
+      press(/2 replies/);
+    });
+    await panes.last().waitFor();
+    await phone.goBack();
+    await panes.first().waitFor({ state: "detached" });
     if (process.env.DEUS_BOARD_SCREENSHOTS) {
       await phone.screenshot({
         style: ".tsqd-parent-container{visibility:hidden!important}",

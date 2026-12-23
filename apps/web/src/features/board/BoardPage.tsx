@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, X } from "lucide-react";
 import { channelName, type BoardDetail, type BoardQuestion } from "@shared/boards";
 import { getErrorMessage } from "@shared/lib/errors";
@@ -207,6 +207,32 @@ function ThreadPane({
   );
 }
 
+/**
+ * A pane that slides in over what is there, and away again. Every opening is a new pane:
+ * framer-motion 12 finishes an exit it is told to stop once that exit's time is up, and a pane
+ * brought back at that moment is never removed when it leaves again.
+ */
+function SlideOver({ open, children }: { open: boolean; children: ReactNode }) {
+  const [last, setLast] = useState({ open, count: 0 });
+  if (last.open !== open) setLast({ open, count: last.count + Number(open) });
+  return (
+    <AnimatePresence initial={false}>
+      {open && (
+        <m.div
+          key={last.count}
+          className="absolute inset-0 z-10"
+          initial={{ x: "100%" }}
+          animate={{ x: 0 }}
+          exit={{ x: "100%", transition: tempo.slow.exit }}
+          transition={tempo.slow}
+        >
+          {children}
+        </m.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
 type BoardPageProps = { address: BoardLink; profile: SidebarProfile };
 function Channel({
   address: { boardId, thread },
@@ -299,20 +325,9 @@ function Channel({
           />
         </div>
       )}
-      <AnimatePresence initial={false}>
-        {aboutOpen && (
-          <m.div
-            key="about"
-            className="absolute inset-0 z-10"
-            initial={{ x: "100%" }}
-            animate={{ x: 0 }}
-            exit={{ x: "100%", transition: tempo.slow.exit }}
-            transition={tempo.slow}
-          >
-            <BoardAbout board={board} overThread={!!thread} mobile={compact} onClose={closeAbout} />
-          </m.div>
-        )}
-      </AnimatePresence>
+      <SlideOver open={aboutOpen}>
+        <BoardAbout board={board} overThread={!!thread} mobile={compact} onClose={closeAbout} />
+      </SlideOver>
     </div>
   );
   const toggleAbout = aboutOpen ? closeAbout : openAbout;
@@ -369,20 +384,7 @@ function Channel({
         <div className="h-full min-h-0" {...(covered && { inert: "" })} aria-hidden={covered}>
           {channel}
         </div>
-        <AnimatePresence initial={false}>
-          {side && (
-            <m.div
-              key="side"
-              className="absolute inset-0 z-10"
-              initial={{ x: "100%" }}
-              animate={{ x: 0 }}
-              exit={{ x: "100%", transition: tempo.slow.exit }}
-              transition={tempo.slow}
-            >
-              {side}
-            </m.div>
-          )}
-        </AnimatePresence>
+        <SlideOver open={!!side}>{side}</SlideOver>
       </>
     );
   return (
