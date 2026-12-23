@@ -34,8 +34,11 @@ import {
 } from "./attachments";
 import * as store from "./store";
 
-/** Posts on their way to a chat. Until the chat has one, only this says it is not lost. */
-const delivering = new Set<string>();
+/**
+ * The newest attempt to send each post. Until the chat has the post, only `preparing` says it is not lost.
+ * A stopped attempt can settle after its retry began, so an attempt writes only while it is the newest.
+ */
+const attempts = new Map<string, { preparing: boolean }>();
 
 onInvalidate((resources, ctx) => {
   if (ctx?.sessionIds?.length) {
@@ -49,7 +52,7 @@ onInvalidate((resources, ctx) => {
 });
 
 export function undeliveredStatus(post: Pick<BoardPost, "id" | "delivery_session_id">) {
-  return delivering.has(post.id) ||
+  return attempts.get(post.id)?.preparing ||
     (post.delivery_session_id && isSendPending(post.delivery_session_id, post.id))
     ? "waiting"
     : "not_delivered";
@@ -117,10 +120,11 @@ async function deliveredTexts(workspaceId: string, attachments: BoardAttachment[
 }
 
 async function deliver(boardId: string, post: BoardPost, retry = false) {
-  if (delivering.has(post.id)) return { seq: post.seq };
+  if (attempts.get(post.id)?.preparing) return { seq: post.seq };
 
   let recipient = post.delivery_session_id;
-  delivering.add(post.id);
+  const attempt = { preparing: true };
+  attempts.set(post.id, attempt);
   try {
     const [images, texts] = post.attachments?.length
       ? await Promise.all([
@@ -159,17 +163,18 @@ async function deliver(boardId: string, post: BoardPost, retry = false) {
       permissionMode,
     });
     // The chat has it now, so a Stop there shows at once.
-    delivering.delete(post.id);
+    attempt.preparing = false;
     await sent;
   } catch (error) {
-    store.recordDelivery(
-      boardId,
-      post.seq,
-      recipient,
-      error instanceof Error ? error.message : "The chat could not receive this post."
-    );
+    if (attempts.get(post.id) === attempt)
+      store.recordDelivery(
+        boardId,
+        post.seq,
+        recipient,
+        error instanceof Error ? error.message : "The chat could not receive this post."
+      );
   } finally {
-    delivering.delete(post.id);
+    if (attempts.get(post.id) === attempt) attempts.delete(post.id);
   }
   invalidate(["boards", "boardChannel", "boardThread"], { boardIds: [boardId] });
   return { seq: post.seq };

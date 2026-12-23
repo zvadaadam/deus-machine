@@ -69,11 +69,20 @@ it("gives a read-only board's reason, with nothing to rename, write to or answer
   const { html, text } = about({
     read_only: "archived",
     coordinator_model: "claude-code:sonnet",
+    worker_models: ["claude-code:sonnet"],
     questions: [{ ...question, about_workspace_id: "mobile" }],
   });
   expect(text).toContain("The coordinator workspace is archived.");
   expect(text).not.toMatch(/Your messages go to|Rename|your next message|for each new worker/);
   expect(html).not.toMatch(/href=|question/);
+  // Its models can be read and not changed: every control sits in a disabled fieldset.
+  const models = html.match(/<fieldset disabled="".*?<\/fieldset>/g)!;
+  expect(models[0]).toContain('aria-label="Coordinator model, Sonnet');
+  expect(models[1]).toMatch(/role="group".*>Sonnet[^<]*<.*Add model/);
+  expect(html).not.toContain("inert");
+  expect(about({ coordinator_model: "claude-code:sonnet" }).html).not.toContain(
+    "<fieldset disabled"
+  );
 });
 
 it("keeps up to six workspaces in view, and past that the first few and those with a question", () => {

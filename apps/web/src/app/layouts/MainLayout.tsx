@@ -146,8 +146,9 @@ export function MainLayout() {
   const newBoard = board?.boardId === NEW_BOARD;
   const showAutomations = automationsOpen && automationsEnabled;
   const showCustomize = customizeOpen && customizeEnabled;
-  const creatingBoard =
-    newBoard && canCreateBoard && !settingsOpen && !showAutomations && !showCustomize;
+  // The form stays open under Settings, Automations and Customize, and keeps what was typed.
+  const boardForm = newBoard && canCreateBoard;
+  const creatingBoard = boardForm && !settingsOpen && !showAutomations && !showCustomize;
 
   // Close a gated view cleanly if its experimental toggle is turned off while open.
   useEffect(() => {
@@ -280,7 +281,7 @@ export function MainLayout() {
 
   // --- Extracted hooks ---
 
-  const repoActions = useRepoActions({ selectWorkspace, creatingBoard });
+  const repoActions = useRepoActions({ selectWorkspace, boardForm });
 
   // A workspace starts on Home: from the sidebar's row, or a project's "+"
   // (which hands Home that project).
@@ -522,8 +523,7 @@ export function MainLayout() {
         />
       )}
 
-      {/* Settings can cover the form, which keeps what was typed. */}
-      {newBoard && canCreateBoard && (
+      {boardForm && (
         <NewBoard
           hidden={!creatingBoard}
           added={repoActions.boardProject}

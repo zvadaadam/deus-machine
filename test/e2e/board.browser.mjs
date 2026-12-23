@@ -1694,6 +1694,26 @@ async function run() {
       .first()
       .waitFor();
     assert.equal(await about.getByRole("button", { name: "Rename" }).count(), 0);
+    // The saved models can still be read, by a screen reader too, and nothing changes them.
+    const savedModel = about.getByRole("button", { name: "Coordinator model, Sonnet" });
+    const savedWorkers = about.getByRole("group", { name: "Worker models" });
+    await savedWorkers.getByText("Sonnet", { exact: true }).waitFor();
+    assert.equal(await about.locator("[inert]").count(), 0);
+    for (const control of [savedModel, savedWorkers.getByRole("button", { name: "Add model" })]) {
+      assert.ok(await control.isDisabled());
+      const { x, y, width, height } = await control.boundingBox();
+      await page.mouse.click(x + width / 2, y + height / 2);
+      await page.mouse.click(x + 24, y + height / 2);
+      assert.equal(await control.getAttribute("aria-expanded"), "false");
+      assert.ok(await control.evaluate((el) => (el.focus(), el !== document.activeElement)));
+    }
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    if (process.env.DEUS_BOARD_SCREENSHOTS)
+      await page.screenshot({
+        style: ".tsqd-parent-container{visibility:hidden!important}",
+        path: path.join(process.env.DEUS_BOARD_SCREENSHOTS, "about-archived.png"),
+        animations: "disabled",
+      });
     await about.getByRole("button", { name: "Close" }).click();
     await feed.getByText("Final checklist update", { exact: true }).waitFor();
     assert.equal(await page.getByRole("form", { name: "Channel message" }).count(), 0);

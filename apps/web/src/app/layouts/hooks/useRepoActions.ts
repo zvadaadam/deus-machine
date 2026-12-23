@@ -32,11 +32,11 @@ import { useStartNewProject } from "./useStartNewProject";
 
 interface UseRepoActionsOptions {
   selectWorkspace: (id: string | null) => void;
-  /** The new board form is on screen. */
-  creatingBoard: boolean;
+  /** The new board form is open, on screen or under Settings. */
+  boardForm: boolean;
 }
 
-export function useRepoActions({ selectWorkspace, creatingBoard }: UseRepoActionsOptions) {
+export function useRepoActions({ selectWorkspace, boardForm }: UseRepoActionsOptions) {
   const createWorkspaceMutation = useCreateWorkspace();
   const addRepoMutation = useAddRepo();
   const expandRepo = useSidebarStore((s) => s.expandRepo);
@@ -58,16 +58,16 @@ export function useRepoActions({ selectWorkspace, creatingBoard }: UseRepoAction
   }
 
   // Read when an add finishes, which can be long after it began.
-  const creatingBoardRef = useRef(creatingBoard);
+  const boardFormRef = useRef(boardForm);
   useEffect(() => {
-    creatingBoardRef.current = creatingBoard;
-  }, [creatingBoard]);
+    boardFormRef.current = boardForm;
+  }, [boardForm]);
   const [boardProject, setBoardProject] = useState<Repository | null>(null);
 
   /** A project was added: choose it on the new board form, else show Home with it chosen. */
   function startIn(repo: Repository) {
     expandRepo(repo.id);
-    if (creatingBoardRef.current) {
+    if (boardFormRef.current) {
       setBoardProject(repo);
       return;
     }

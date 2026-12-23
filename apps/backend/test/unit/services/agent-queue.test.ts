@@ -42,6 +42,7 @@ import {
   retryBoardMessage,
 } from "../../../src/services/boards/delivery";
 import * as attachments from "../../../src/services/boards/attachments";
+import * as pastedText from "../../../src/services/pasted-text";
 import type { LoadedBoardTextAttachment } from "../../../src/services/boards/attachments";
 import * as cloud from "../../../src/services/agent/cloud/driver";
 import {
@@ -3522,6 +3523,61 @@ describe("messages held for a local chat", () => {
     expect(starts().filter((id) => id === post.id)).toHaveLength(1);
     expect(boardStore.readThread(board, seq)).toHaveLength(1);
   });
+
+  it.each(["before", "after"])(
+    "keeps a board post's newest attempt when a stopped one settles %s it is sent",
+    async (order) => {
+      db.exec("UPDATE workspaces SET role = 'coordinator'");
+      const board = insertBoard(db, sessionId, "Desk").id;
+      const id = crypto.randomUUID();
+      const paste = Promise.withResolvers<string>();
+      vi.spyOn(pastedText, "materializeLocalChatPastedTexts").mockReturnValueOnce(paste.promise);
+      const files = Promise.withResolvers<LoadedBoardTextAttachment[]>();
+      const reading = vi
+        .spyOn(attachments, "attachmentTextContents")
+        .mockResolvedValueOnce([])
+        .mockReturnValueOnce(files.promise);
+      vi.spyOn(attachments, "attachmentImageParts").mockResolvedValue([]);
+      const file = { id: "f", name: "log.txt", mimeType: "text/plain", digest: "d", path: "" };
+      vi.spyOn(attachments, "withAttachments").mockImplementationOnce(async (_, save) =>
+        save([file])
+      );
+      const body = '<pasted-text title="log">long</pasted-text>';
+      const { seq } = await postBoardAttachments(board, id, { body }, {});
+      await vi.waitFor(() =>
+        expect(pastedText.materializeLocalChatPastedTexts).toHaveBeenCalledOnce()
+      );
+      const stopping = stop();
+      expect(receipt(board, seq)).toBe("not_delivered");
+      const settleStopped = async () => {
+        paste.resolve(body);
+        await stopping;
+        await new Promise(setImmediate);
+      };
+
+      // The retry goes to the chat that replaced the stopped one.
+      db.prepare("UPDATE sessions SET is_hidden = 1 WHERE id = ?").run(sessionId);
+      db.exec("INSERT INTO sessions (id, workspace_id) VALUES ('replacement', 'w')");
+      sessionId = "replacement";
+      const retrying = retryBoardMessage(board, seq);
+      if (order === "before") {
+        await settleStopped();
+        expect(receipt(board, seq)).toBe("waiting");
+        expect(boardStore.getPost(board, seq).delivery_refusal).toBeNull();
+        await retryBoardMessage(board, seq);
+        expect(reading).toHaveBeenCalledTimes(2);
+      }
+      files.resolve([]);
+      await retrying;
+      if (order === "after") await settleStopped();
+      expect(withReceipts([boardStore.getPost(board, seq)])[0]).toMatchObject({
+        delivery: "delivered",
+        delivery_session_id: "replacement",
+        delivery_refusal: null,
+      });
+      expect(starts()).toEqual([id]);
+    }
+  );
 
   it.each([false, true])(
     "refuses a used post id with no echo before selecting a recipient (original hidden: %s)",

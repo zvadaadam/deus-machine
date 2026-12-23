@@ -108,8 +108,11 @@ export function BoardAbout({
   const [renaming, setRenaming] = useState(false);
   const lists = useBoardModelLists(board.workspace_id);
   const { coordinatorModel, workerModels, save } = useBoardModels(board);
-  // A board that takes no writes shows its models and changes none.
-  const closed = board.read_only ? { inert: "", className: "opacity-60" } : undefined;
+  // A board that takes no writes shows its models and changes none. Its buttons dim with it, not twice.
+  const models = {
+    disabled: !!board.read_only,
+    className: "min-w-0 disabled:opacity-60 [&_:disabled]:opacity-100",
+  };
   useEffect(() => panel.current?.focus({ preventScroll: true }), []);
 
   return (
@@ -199,7 +202,7 @@ export function BoardAbout({
           )}
         </section>
         <Workspaces board={board} />
-        <div {...closed}>
+        <fieldset {...models}>
           <Label htmlFor={id} className="mb-2">
             Coordinator model
           </Label>
@@ -225,9 +228,9 @@ export function BoardAbout({
                 : "This board follows its coordinator chat until you choose a model."}
             </p>
           )}
-        </div>
+        </fieldset>
         {coordinatorModel && (
-          <div {...closed}>
+          <fieldset {...models}>
             <p id={id + "workers"} className="mb-2 text-sm leading-none font-medium">
               Worker models
             </p>
@@ -243,7 +246,7 @@ export function BoardAbout({
                 The coordinator picks one for each new worker. Existing workers keep theirs.
               </p>
             )}
-          </div>
+          </fieldset>
         )}
       </div>
       <RenameDialog
