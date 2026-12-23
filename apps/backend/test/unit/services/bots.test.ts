@@ -245,6 +245,7 @@ beforeEach(async () => {
       respondPermission: vi.fn(),
       onAuthUpdated: () => () => {},
       onCliProgress: () => () => {},
+      prepareClis: async () => [],
     },
     getAgents: () => [{ type: "codex-app-server", capabilities: { images: true } }],
     isConnected: () => true,
