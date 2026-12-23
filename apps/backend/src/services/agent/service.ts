@@ -11,6 +11,7 @@
 
 import type { ThinkingLevel } from "@shared/protocol";
 import type { AgentHarness } from "@shared/enums";
+import { LOCAL_HARNESSES } from "@shared/harnesses";
 import { WireRequestError } from "@zvada/agent-server/client";
 import type { HostToolSource } from "@zvada/agent-server/core";
 import { echoMessageId, WIRE_ERROR_CODES } from "@zvada/agent-server/protocol";
@@ -190,6 +191,8 @@ export async function init({
     onTitle: ({ sessionId, title }) => handler.handleTitle(sessionId, title),
   });
   localAgents = new LocalAgents(link.engine);
+  // Let the server announce readiness before checking for installs.
+  setImmediate(prepareUsedClis, localAgents, Date.now());
   console.log(
     `[AgentService] Engine started, agents: [${link
       .getAgents()
@@ -198,21 +201,21 @@ export async function init({
   );
 }
 
-/** Empty tabs carry a default harness. Only an accepted local send chose one. */
-export function prepareUsedClis(): void {
-  if (!localAgents) return;
+// Preparing marks a build used. Match the engine's idle pruning window so old chats let it expire.
+const CLI_IDLE_MS = 14 * 86_400_000;
+
+function prepareUsedClis(agents: LocalAgents, startedAt: number): void {
+  if (agents !== localAgents) return;
   try {
     const used = getDatabase()
-      .prepare<[], { agent_harness: string }>(
+      .prepare<[string, string], { agent_harness: string }>(
         `SELECT DISTINCT s.agent_harness FROM sessions s
          JOIN workspaces w ON w.id = s.workspace_id
-         WHERE w.kind = 'worktree' AND s.last_user_message_at IS NOT NULL`
+         WHERE w.kind = 'worktree' AND s.last_user_message_at > ? AND s.last_user_message_at < ?`
       )
-      .all();
-    for (const { agent_harness } of used) {
-      if (agent_harness === "claude-code" || agent_harness === "codex-app-server")
-        localAgents.prepareCli(agent_harness);
-    }
+      .all(new Date(startedAt - CLI_IDLE_MS).toISOString(), new Date(startedAt).toISOString());
+    for (const harness of LOCAL_HARNESSES)
+      if (used.some((row) => row.agent_harness === harness)) agents.prepareCli(harness);
   } catch (error) {
     console.warn("[AgentService] Could not prepare local agents at startup:", error);
   }

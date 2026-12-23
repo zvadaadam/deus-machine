@@ -4,15 +4,7 @@
 // External code (server.ts, query-engine.ts) imports from "./agent"
 // and gets a unified public API without knowing the internal file layout.
 
-export {
-  init,
-  prepareUsedClis,
-  shutdown,
-  startTurn,
-  stopSession,
-  isConnected,
-  getLocalAgents,
-} from "./service";
+export { init, shutdown, startTurn, stopSession, isConnected, getLocalAgents } from "./service";
 
 export { closeBrowserSession } from "./client";
 
