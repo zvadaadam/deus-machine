@@ -11,7 +11,7 @@
 //   askUserQuestion      — agent asks structured questions with options (UI interaction needed)
 //   getDiff              — agent reads workspace diff (data fetch, auto-responds)
 //   diffComment          — agent posts comments on diff (stored, auto-responds success)
-//   getTerminalOutput    — agent reads terminal output (auto-responds from node-pty)
+//   getTerminalOutput    — agent reads terminal output (auto-responds that it is not available)
 //
 // Pending state is stored in a Map<sessionId, PendingRequest> so multiple concurrent
 // agent sessions can each have their own pending request simultaneously.

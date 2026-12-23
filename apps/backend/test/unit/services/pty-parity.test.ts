@@ -89,8 +89,30 @@ describe(`terminal parity (${engine})`, () => {
 
   it("ends an interactive shell when killed", async () => {
     const shell = open("/bin/sh", ["-i"]);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // The answer, not the echo of the question, is what says it is there.
+    shell.terminal.write('echo al""ive\r');
+    await until(() => shell.output().includes("alive"));
     shell.terminal.kill();
     await shell.exited;
+  });
+
+  it("takes whatever is asked of a process that is gone", async () => {
+    const { terminal, exited } = open("/bin/cat");
+    terminal.kill();
+    const ask = () => {
+      terminal.write("x");
+      terminal.resize(70, 20);
+      terminal.kill();
+    };
+    // From the moment it is killed until well after its exit is told.
+    const asking = setInterval(ask, 1);
+    try {
+      ask();
+      await exited;
+      ask();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+      clearInterval(asking);
+    }
   });
 });

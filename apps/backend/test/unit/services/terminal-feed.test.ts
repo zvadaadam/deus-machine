@@ -3,6 +3,7 @@ import type { TerminalOutput } from "@shared/api/terminal";
 
 const followers = vi.hoisted(() => new Set<(event: TerminalOutput) => void>());
 vi.mock("../../../src/services/streams", () => ({
+  isFollowed: () => followers.size > 0,
   publish: (_stream: unknown, _scope: unknown, event: TerminalOutput) =>
     followers.forEach((follower) => follower(event)),
 }));
@@ -16,15 +17,13 @@ function open() {
   let all = "";
   let next = 0;
   const batches: string[] = [];
-  const feed = new TerminalFeed(
-    "t",
-    () => ({ type: "screen", cols: 80, rows: 24, data: all }),
-    (text) => batches.push(text)
-  );
+  const makeScreen = vi.fn(() => ({ type: "screen" as const, cols: 80, rows: 24, data: all }));
+  const feed = new TerminalFeed("t", makeScreen, (text) => batches.push(text));
   return {
     feed,
     all: () => all,
     batches,
+    makeScreen,
     /** Print this many characters, none like those before them. */
     print(length: number) {
       let text = "";
@@ -35,13 +34,15 @@ function open() {
     attach() {
       const events: TerminalOutput[] = [];
       const window = { shown: "", events };
+      // As a window does, which follows before it is given the screen: it draws from there on.
       const draw = (event: TerminalOutput) => {
+        if (event.type !== "screen" && !events.length) return;
         events.push(event);
         if (event.type === "screen") window.shown = event.data;
         if (event.type === "data") window.shown += event.data;
       };
-      draw(feed.open());
       followers.add(draw);
+      draw(feed.open());
       return window;
     },
   };
@@ -83,6 +84,7 @@ describe("a terminal's feed", () => {
     const late = terminal.attach();
     expect(kinds(late.events)).toEqual(["screen"]);
     expect(kinds(early.events)).toEqual(["screen", "data", "data"]);
+    expect(early.shown).toBe(terminal.all());
     terminal.print(4);
     vi.advanceTimersByTime(10);
     expect(early.shown).toBe(terminal.all());
@@ -113,9 +115,9 @@ describe("a terminal's feed", () => {
     vi.advanceTimersByTime(60_000);
     expect(window.shown).toBe(terminal.all());
 
-    window.events.length = 0;
+    const calm = window.events.length;
     terminal.print(4);
-    expect(kinds(window.events)).toEqual(["data"]);
+    expect(kinds(window.events.slice(calm))).toEqual(["data"]);
     expect(window.shown).toBe(terminal.all());
   });
 
@@ -138,6 +140,24 @@ describe("a terminal's feed", () => {
     expect(windows.findIndex(({ shown }) => shown !== all)).toBe(-1);
     // What listens for a server's address hears it all, flood or not.
     expect(terminal.batches.join("")).toBe(all);
+  });
+
+  it("makes no screen while nobody looks, and has one for who comes in the middle", () => {
+    const terminal = open();
+    const flood = (ms: number) => {
+      for (let at = 0; at < ms; at += 10) {
+        terminal.print(20 * KB);
+        vi.advanceTimersByTime(10);
+      }
+    };
+    flood(2_000);
+    expect(terminal.makeScreen).not.toHaveBeenCalled();
+    const window = terminal.attach();
+    flood(1_500);
+    expect(terminal.makeScreen.mock.calls.length).toBeGreaterThan(1);
+    vi.advanceTimersByTime(60_000);
+    expect(window.shown).toBe(terminal.all());
+    expect(terminal.batches.join("")).toBe(terminal.all());
   });
 
   it("is silent once closed", () => {

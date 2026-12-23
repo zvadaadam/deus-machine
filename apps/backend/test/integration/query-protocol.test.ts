@@ -926,6 +926,37 @@ describe("q:mutate → q:mutate_result", () => {
     }
   });
 
+  it("tells who follows a workspace's terminals of a change before it answers the write", async () => {
+    const { ws } = await connectAndAuth();
+    try {
+      await sendAndReceive(
+        ws,
+        {
+          type: "q:subscribe",
+          id: "sub-terminals",
+          resource: "terminals",
+          params: { workspaceId: WS_ID },
+        },
+        "q:snapshot"
+      );
+      const change = async (action: string, params: object) => {
+        const heard = collectMessages(ws);
+        ws.send(JSON.stringify({ type: "q:mutate", id: action, action, params }));
+        return (await heard).map(({ type, data, success }) => ({ type, data, success }));
+      };
+      expect(await change("openTerminal", { workspaceId: WS_ID, id: "order" })).toEqual([
+        { type: "q:snapshot", data: [{ id: "order", title: "Terminal 1" }] },
+        { type: "q:mutate_result", success: true },
+      ]);
+      expect(await change("closeTerminal", { id: "order" })).toEqual([
+        { type: "q:snapshot", data: [] },
+        { type: "q:mutate_result", success: true },
+      ]);
+    } finally {
+      ws.close();
+    }
+  });
+
   it("refuses a write nothing answers, and a read sent as a write", async () => {
     const { ws } = await connectAndAuth();
     try {

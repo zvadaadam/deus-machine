@@ -180,6 +180,8 @@ export function unarchiveWorkspace(workspaceId: string): Promise<void> {
         }
       } catch (err) {
         rollbackCloudRestore(workspaceId);
+        // It was open to every window while the computer was being woken.
+        closeWorkspaceTerminals(workspaceId);
         throw err;
       }
     }

@@ -18,6 +18,15 @@
   // strips type-only imports at runtime, so it passed green while pointing at
   // a deleted file (shared/agent-events) and at columns renamed out of the
   // schema. The engine's own declarations (apps/agent-server/types) come with
-  // it: the backend runs it in process.
-  "include": ["src", "cli.ts", "bundle.ts", "test", "../../shared", "../agent-server/types"]
+  // it: the backend runs it in process. So does the packaged runtime's entry,
+  // which starts the backend and imports from it.
+  "include": [
+    "src",
+    "cli.ts",
+    "bundle.ts",
+    "test",
+    "../runtime",
+    "../../shared",
+    "../agent-server/types"
+  ]
 }

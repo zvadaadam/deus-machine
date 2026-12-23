@@ -140,6 +140,13 @@ export function publish<S extends AnyStream>(
   }
 }
 
+/** Whether an event under this scope has anyone to go to. */
+export function isFollowed<S extends AnyStream>(stream: S, scope: ScopeOf<S>): boolean {
+  return [...subscriptions.values()].some(
+    (sub) => sub.stream === stream.name && scopeMatches(sub.filter, scope)
+  );
+}
+
 /**
  * What `openWith` is asked for: one whole scope on a resumable stream (its
  * openings go under that scope's number); on any other stream, the keys the

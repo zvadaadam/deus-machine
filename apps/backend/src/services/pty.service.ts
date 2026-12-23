@@ -7,7 +7,10 @@
 import type * as NodePty from "node-pty";
 import { createRequire } from "node:module";
 
-/** A running terminal process, on this computer or a cloud one. */
+/**
+ * A terminal process, on this computer or a cloud one. It can be gone before `onExit` says so, and
+ * what is asked of it then does nothing: none of these ever throws.
+ */
 export interface Pty {
   write(data: string): void;
   resize(cols: number, rows: number): void;
@@ -41,8 +44,8 @@ export function openPty(spec: PtySpec): Pty {
       spec.onExit(code);
     });
     return {
-      write: (data) => proc.terminal?.write(data),
-      resize: (c, r) => proc.terminal?.resize(c, r),
+      write: (data) => unlessGone(() => proc.terminal?.write(data)),
+      resize: (c, r) => unlessGone(() => proc.terminal?.resize(c, r)),
       kill: () => proc.kill("SIGHUP"),
     };
   }
@@ -56,8 +59,16 @@ export function openPty(spec: PtySpec): Pty {
   pty.onData((data) => spec.onData(Buffer.from(data)));
   pty.onExit(({ exitCode }) => spec.onExit(exitCode));
   return {
-    write: (data) => pty.write(data),
-    resize: (c, r) => pty.resize(c, r),
+    write: (data) => unlessGone(() => pty.write(data)),
+    resize: (c, r) => unlessGone(() => pty.resize(c, r)),
     kill: () => pty.kill(),
   };
+}
+
+function unlessGone(act: () => void): void {
+  try {
+    act();
+  } catch {
+    // Both engines throw once the terminal is closed, and neither says beforehand that it is.
+  }
 }

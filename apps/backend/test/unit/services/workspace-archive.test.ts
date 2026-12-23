@@ -80,8 +80,8 @@ describe("workspace archive", () => {
   it("leaves archive incomplete and surfaces a failed cloud pause", async () => {
     mocks.pause.mockRejectedValue(new Error("provider unavailable"));
     await expect(archiveWorkspace("workspace")).rejects.toThrow("provider unavailable");
-    expect(mocks.run).not.toHaveBeenCalled();
-    expect(mocks.status).not.toHaveBeenCalled();
+    for (const effect of [mocks.run, mocks.status, mocks.closeTerminals])
+      expect(effect).not.toHaveBeenCalled();
   });
 
   it("skips the pause and local effects for an already archived computer", async () => {
@@ -142,8 +142,11 @@ describe("workspace unarchive", () => {
     mocks.wake.mockResolvedValueOnce({ ok: false, status: "paused" });
     await expect(unarchiveWorkspace("workspace")).rejects.toThrow("Could not wake");
     expect(mocks.run).toHaveBeenCalledTimes(2);
+    // One opened while it was being woken would run on in an archived workspace.
+    expect(mocks.closeTerminals).toHaveBeenCalledExactlyOnceWith("workspace");
     mocks.wake.mockResolvedValueOnce({ ok: false, status: "running" });
     await unarchiveWorkspace("workspace");
     expect(mocks.run).toHaveBeenCalledTimes(3);
+    expect(mocks.closeTerminals).toHaveBeenCalledOnce();
   });
 });

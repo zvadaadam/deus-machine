@@ -18,6 +18,8 @@ export interface SessionSocketOptions {
   token: string;
   onFrame: (frame: Record<string, unknown>) => void;
   onOpen?: () => void;
+  /** A connection ended by itself, whether or not a retry brings it back. */
+  onDrop?: () => void;
   /** Terminal close: retries exhausted or close() called. */
   onDown?: (reason: string) => void;
 }
@@ -97,6 +99,7 @@ export function connectSessionSocket(options: SessionSocketOptions): SessionSock
       clearTimeout(handshakeTimer);
       stopPing();
       if (closed) return;
+      options.onDrop?.();
       if (attempt >= MAX_RETRIES) {
         closed = true;
         const reason = `session socket down after ${MAX_RETRIES} retries`;

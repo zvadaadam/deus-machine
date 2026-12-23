@@ -10,7 +10,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { api } from "@shared/api";
 import { TERMINAL_INPUT_MAX, TERMINAL_MAX, TERMINAL_SCROLLBACK } from "@shared/terminal";
 import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
-import { drawOutput, leaveAnswersToBackend } from "../lib/attach";
+import { drawOutput, leaveAnswersToBackend, onInput } from "../lib/attach";
 import "@xterm/xterm/css/xterm.css";
 import "./Terminal.css";
 
@@ -107,7 +107,7 @@ export function Terminal({ id }: { id: string }) {
     xterm.open(container);
 
     // The last window to say so sets the size. One that says it only when its own pane changes,
-    // or when it comes to the front, never answers another window's size with its own.
+    // or when the person comes to it, never answers another window's size with its own.
     let settling: ReturnType<typeof setTimeout> | undefined;
     const show = () => {
       clearTimeout(settling);
@@ -125,11 +125,14 @@ export function Terminal({ id }: { id: string }) {
     const resizeObserver = new ResizeObserver(show);
     resizeObserver.observe(container);
     document.addEventListener("visibilitychange", show);
+    container.addEventListener("focusin", show);
 
-    const unfollow = runtime.follow(api.terminalOutput, { id }, drawOutput(xterm), {
+    const { draw, reset } = drawOutput(xterm);
+    const unfollow = runtime.follow(api.terminalOutput, { id }, draw, {
+      onReset: reset,
       onSubscribed: show,
     });
-    xterm.onData((input) => {
+    onInput(xterm, (input) => {
       for (const data of input.match(PIECES) ?? [])
         runtime.call(api.writeTerminal, { id, data }).catch((error) => {
           console.error("[Terminal] Input not delivered:", error);
@@ -140,6 +143,7 @@ export function Terminal({ id }: { id: string }) {
       clearTimeout(settling);
       resizeObserver.disconnect();
       document.removeEventListener("visibilitychange", show);
+      container.removeEventListener("focusin", show);
       unfollow();
       xterm.dispose();
     };

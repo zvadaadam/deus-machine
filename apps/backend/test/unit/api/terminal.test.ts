@@ -33,6 +33,7 @@ describe("the terminal operations", () => {
     expect(await run(api.terminals, { workspaceId: "w1" })).toEqual([
       { id: "t1", title: "Terminal 1" },
     ]);
+    expect(service.listTerminals).toHaveBeenCalledExactlyOnceWith("w1");
     const opened = { workspaceId: "w1", id: "t1", title: "Dev server", command: "bun run dev" };
     await run(api.openTerminal, opened);
     expect(service.openTerminal.mock.lastCall![0]).toEqual(opened);
@@ -53,7 +54,8 @@ describe("the terminal operations", () => {
 
   it("refuse a size no terminal has", async () => {
     for (const size of [
-      { cols: 0, rows: 24 },
+      { cols: 1, rows: 24 },
+      { cols: 80, rows: 0 },
       { cols: 80.5, rows: 24 },
       { cols: TERMINAL_MAX.cols + 1, rows: 24 },
       { cols: 80, rows: TERMINAL_MAX.rows + 1 },
@@ -75,7 +77,7 @@ describe("the terminal operations", () => {
   it("limit how much is typed at once", async () => {
     const data = "x".repeat(TERMINAL_INPUT_MAX);
     await run(api.writeTerminal, { id: "t1", data });
-    expect(service.writeTerminal).toHaveBeenCalledOnce();
+    expect(service.writeTerminal.mock.lastCall![0]).toEqual({ id: "t1", data });
     await expect(run(api.writeTerminal, { id: "t1", data: `${data}x` })).rejects.toMatchObject(
       refusal
     );

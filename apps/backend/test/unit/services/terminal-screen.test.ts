@@ -1,13 +1,12 @@
 /**
  * A window that attaches to a terminal in the middle of anything ends up with the screen of one
- * that was there from the start. `TerminalScreen` reads fields xterm does not offer, so this runs
- * on both engines the backend runs on (`bun run test:backend` and `bun run test:bun`) and fails
- * when an upgrade moves one.
+ * that was there from the start, and what a program asks is answered once. It runs on both engines
+ * the backend runs on (`bun run test:backend` and `bun run test:bun`).
  */
 import headless from "@xterm/headless";
 import { TERMINAL_SCROLLBACK } from "@shared/terminal";
 import { describe, expect, it } from "vitest";
-import { TerminalScreen } from "../../../src/services/terminal-screen";
+import { TerminalScreen, type Core } from "../../../src/services/terminal-screen";
 
 const SIZE = { cols: 40, rows: 10 };
 const COLORS = {
@@ -39,13 +38,8 @@ function openWindow(size = SIZE) {
     allowProposedApi: true,
     logLevel: "off",
   });
-  const core = (term as unknown as { _core: WindowCore })._core;
+  const core = (term as unknown as { _core: Core })._core;
   return { term, core, draw: (text: string) => core.writeSync(text) };
-}
-interface WindowCore {
-  writeSync(text: string): void;
-  coreService: { isCursorHidden: boolean };
-  coreMouseService: { activeEncoding: string };
 }
 
 /** All a person sees, and all that decides how the program is typed to. */
@@ -117,6 +111,54 @@ const ENTRIES = Array.from(PROGRAM).reduce(
   { at: 0, entries: [] as number[] }
 ).entries;
 
+/** What `typeof` says of each field, named one by one: a field added to `Core` is asked for here. */
+type Kinds<T> = {
+  [K in keyof T]: T[K] extends (...args: never[]) => unknown
+    ? "function"
+    : T[K] extends string
+      ? "string"
+      : T[K] extends number
+        ? "number"
+        : T[K] extends boolean
+          ? "boolean"
+          : T[K] extends unknown[]
+            ? "object"
+            : Kinds<T[K]>;
+};
+
+it("xterm still has every field the screen reads that xterm does not offer", () => {
+  const kinds: Kinds<Core> = {
+    writeSync: "function",
+    buffer: {
+      x: "number",
+      y: "number",
+      ybase: "number",
+      savedX: "number",
+      savedY: "number",
+      scrollTop: "number",
+      scrollBottom: "number",
+    },
+    coreService: { isCursorHidden: "boolean" },
+    coreMouseService: { activeEncoding: "string" },
+    _charsetService: { glevel: "number", _charsets: "object" },
+    _inputHandler: {
+      onColor: "function",
+      _curAttrData: { fg: "number", extended: { urlId: "number" } },
+    },
+    _oscLinkService: { getLinkData: "function" },
+  };
+  const found = (value: unknown, kind: unknown): unknown =>
+    typeof kind === "string"
+      ? typeof value
+      : Object.fromEntries(
+          Object.entries(kind as object).map(([field, inner]) => [
+            field,
+            found((value as Record<string, unknown> | undefined)?.[field], inner),
+          ])
+        );
+  expect(found(openWindow().core, kinds)).toEqual(kinds);
+});
+
 describe("a window that attaches", () => {
   const program = bytes(PROGRAM);
 
@@ -147,8 +189,28 @@ describe("a window that attaches", () => {
     }
   });
 
+  it.each([
+    ["as a link is", "", false],
+    ["because the program underlined it too", "\x1b[4m", true],
+  ])("in the middle of a link, has the rest of it underlined %s", (_, before, after) => {
+    const { print, screen } = open();
+    print(`${before}\x1b]8;;https://example.test\x1b\\li`);
+    const { term, core, draw } = openWindow();
+    draw(screen.restate());
+    const { urlId } = core._inputHandler._curAttrData.extended;
+    expect(core._oscLinkService.getLinkData(urlId)?.uri).toBe("https://example.test");
+    draw(print("nk\x1b]8;;\x1b\\ on"));
+    const cell = (x: number) => term.buffer.active.getLine(0)!.getCell(x)!;
+    expect(cell(3).getChars()).toBe("k");
+    expect(cell(3).isUnderline()).toBeTruthy();
+    expect(Boolean(cell(5).isUnderline())).toBe(after);
+  });
+
   it("is never sent part of a character or of a sequence", () => {
-    const text = "é你👩\x1b[31mred\x1b]0;title\x1b\\\x1bP$q q\x1b\\\x1b(0q\x1b(Bend";
+    const text =
+      "é你👩\x1b[31mred\x1b]0;title\x1b\\\x1bP$q q\x1b\\\x1b(0q\x1b(Bend" +
+      // The one-character spellings, and controls that a terminal obeys inside a sequence.
+      "\x9b32mred\x9d0;title\x07\x90$q q\x9c\x1b[3\b3\x7fmred";
     const all = bytes(text);
     for (let cut = 0; cut <= all.length; cut++) {
       const { screen } = open();
@@ -185,13 +247,15 @@ describe("a window that attaches", () => {
   });
 });
 
-describe("a string longer than any a terminal shows", () => {
+describe("a sequence longer than any a terminal shows", () => {
   const picture = "0123456789".repeat(20_000);
 
   it.each([
     ["a picture", `\x1bPq${picture}\x1b\\`],
     ["one that is cancelled", `\x1bPq${picture}\x18`],
     ["a clipboard", `\x1b]52;c;${picture}\x07`],
+    ["a clipboard, spelled shorter", `\x9d52;c;${picture}\x07`],
+    ["a number", `\x1b[${picture}m`],
   ])("%s passes unread, and what follows is drawn", (_, sequence) => {
     const { print, screen } = open();
     const all = `before ${sequence}after`;
@@ -208,9 +272,24 @@ describe("a string longer than any a terminal shows", () => {
   it("does not swallow our own words when its program ends", () => {
     const { print, screen } = open();
     print("before \x1bPq0123");
-    expect(screen.print("ended")).toBe("ended");
+    expect(screen.print("ended")).toMatch(/ended$/);
     expect(screen.restate()).toContain("before ended");
   });
+});
+
+it("our own words are readable, however the program was drawing when it ended", () => {
+  const { print, screen } = open();
+  const window = openWindow();
+  window.draw(print("a \x1b[8;31;7m\x1b(0\x1b[3;5r\x1b[?25l"));
+  window.draw(screen.print("\r\nqqq"));
+  const late = openWindow();
+  late.draw(screen.restate());
+  for (const { term, core } of [window, late]) {
+    const line = term.buffer.active.getLine(1)!;
+    expect(line.translateToString(true)).toBe("qqq");
+    expect(line.getCell(0)!.isAttributeDefault()).toBe(true);
+    expect(core.coreService.isCursorHidden).toBe(false);
+  }
 });
 
 describe("a screen too large to send", () => {

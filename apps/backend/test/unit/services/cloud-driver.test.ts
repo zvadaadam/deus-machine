@@ -30,6 +30,7 @@ const mockClose = vi.fn();
 let capturedOnFrame: ((frame: Record<string, unknown>) => void) | null = null;
 let capturedOnDown: ((reason: string) => void) | null = null;
 let capturedOnOpen: (() => void) | null = null;
+let capturedOnDrop: (() => void) | null = null;
 let connectCount = 0;
 let capturedToken = "";
 /** Toggled by the reconnect tests: a closed socket reads false. */
@@ -40,12 +41,14 @@ vi.mock("../../../src/services/agent/cloud/session-socket", () => ({
     token: string;
     onFrame: (frame: Record<string, unknown>) => void;
     onOpen?: () => void;
+    onDrop?: () => void;
     onDown?: (reason: string) => void;
   }) => {
     connectCount += 1;
     capturedToken = options.token;
     capturedOnFrame = options.onFrame;
     capturedOnOpen = options.onOpen ?? null;
+    capturedOnDrop = options.onDrop ?? null;
     capturedOnDown = options.onDown ?? null;
     return {
       ready: () => Promise.resolve(),
@@ -1756,16 +1759,41 @@ describe("cloud driver terminal channel", () => {
     expect(mockSend).not.toHaveBeenCalled();
   });
 
-  it("ends with the channel that carried it, and closing it then does not throw", async () => {
-    const { pty, heard } = await open();
+  const lost = "Lost the connection to the cloud computer";
+
+  it("ends when its channel drops, and a retry that succeeds does not bring it back", async () => {
+    const { pty, heard, print } = await open();
+    capturedOnDrop!();
+    expect(heard.ends).toEqual([lost]);
+    capturedOnOpen!();
+    mockSend.mockClear();
+    pty.write("x");
+    print("late");
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(heard).toEqual({ text: "", ends: [lost] });
+    await open();
+    expect(mockSend).toHaveBeenLastCalledWith(expect.objectContaining({ type: "pty.open" }));
+  });
+
+  it("ends once when the channel is then given up", async () => {
+    const { heard } = await open();
+    capturedOnDrop!();
+    capturedOnDown!("read ECONNRESET");
+    expect(heard.ends).toEqual([lost]);
+  });
+
+  it("never throws, whatever is asked of it while its channel is closing", async () => {
+    const { pty } = await open();
     socketOpen = false;
     mockSend.mockImplementation(() => {
-      throw new Error("socket is closed");
+      throw new Error("Cloud session socket is not connected");
     });
-    capturedOnDown!("read ECONNRESET");
-    expect(heard.ends).toEqual([expect.stringContaining("read ECONNRESET")]);
-    expect(() => pty.kill()).not.toThrow();
-    mockSend.mockReset();
+    try {
+      for (const ask of [() => pty.write("x"), () => pty.resize(90, 20), () => pty.kill()])
+        expect(ask).not.toThrow();
+    } finally {
+      mockSend.mockReset();
+    }
   });
 
   it("needs a chat, whose channel it runs over", async () => {

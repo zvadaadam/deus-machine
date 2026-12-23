@@ -109,6 +109,8 @@ interface CloudSession {
   /** In-flight request/response round-trips (diff, fs, simulator exec), keyed
    *  by requestId. requestIds are per-call UUIDs, so one map cannot cross-resolve. */
   pending: Map<string, PendingDiff>;
+  /** The terminals' shells this channel carries, by the id the platform knows each under. */
+  shells: Map<string, CloudShell>;
   /** Armed grace timer for a stopped/error state seen while a turn is live —
    *  see scheduleTurnKill. */
   pendingTurnKill: ReturnType<typeof setTimeout> | null;
@@ -142,7 +144,7 @@ export function initCloudDriver(eventHandler: AgentEventHandler): void {
     forgetElicitations();
     clearGithubTokenRefreshFlights();
     for (const s of sessions.values()) {
-      rejectPendingDiffs(s, "platform identity changed");
+      retireChannel(s, "platform identity changed");
       clearTurnKill(s);
       s.socket.close();
     }
@@ -161,20 +163,21 @@ export function initCloudDriver(eventHandler: AgentEventHandler): void {
   });
 }
 
-function rejectPendingDiffs(session: CloudSession, reason: string): void {
+/** End what waits on a channel that is going for good. */
+function retireChannel(session: CloudSession, reason: string): void {
   for (const pending of session.pending.values()) {
     clearTimeout(pending.timer);
     pending.reject(new Error(reason));
   }
   session.pending.clear();
-  // A terminal's shell ends with the channel that carries it: the cloud computer
-  // kills its side when the replacement socket opens. Say so, or the terminal
-  // would sit there taking keystrokes that go nowhere.
-  for (const [ptyId, pty] of cloudPtys) {
-    if (pty.deusSessionId !== session.deusSessionId) continue;
-    cloudPtys.delete(ptyId);
-    pty.onExit(reason);
-  }
+  endShells(session);
+}
+
+/** The cloud computer ends a channel's shells when the channel is replaced, a retry included. */
+function endShells(session: CloudSession): void {
+  const shells = [...session.shells.values()];
+  session.shells.clear();
+  for (const { onExit } of shells) onExit("Lost the connection to the cloud computer");
 }
 
 /** Resolve one requestId-correlated round-trip (diff, fs, simulator exec). */
@@ -194,7 +197,7 @@ export function shutdownCloudDriver(): void {
   forgetCloudSimulators();
   forgetCloudPreviewTemplates();
   for (const s of sessions.values()) {
-    rejectPendingDiffs(s, "cloud driver shutting down");
+    retireChannel(s, "cloud driver shutting down");
     clearTurnKill(s);
     s.socket.close();
   }
@@ -624,16 +627,16 @@ function dispatchFrame(session: CloudSession, frame: Record<string, unknown>): v
       const data = (frame.data ?? {}) as { ptyId?: string; data?: string };
       if (!data.ptyId || typeof data.data !== "string") return;
       // A frame can arrive after its terminal was closed.
-      cloudPtys.get(data.ptyId)?.onData(Buffer.from(data.data, "base64"));
+      session.shells.get(data.ptyId)?.onData(Buffer.from(data.data, "base64"));
       return;
     }
 
     case "pty.exit": {
       const data = (frame.data ?? {}) as { ptyId?: string; error?: string };
-      const pty = cloudPtys.get(data.ptyId ?? "");
-      if (!pty) return;
-      cloudPtys.delete(data.ptyId!);
-      pty.onExit(data.error);
+      const shell = session.shells.get(data.ptyId ?? "");
+      if (!shell) return;
+      session.shells.delete(data.ptyId!);
+      shell.onExit(data.error);
       return;
     }
 
@@ -910,10 +913,7 @@ async function connectCloudSession(deusSessionId: string): Promise<CloudSession>
   }
   if (existing) {
     clearTurnKill(existing);
-    // The replaced channel's in-flight reads AND its terminals die here —
-    // without this sweep a socket blip left cloud ptys as live cursors
-    // silently swallowing keystrokes (no exit ever emitted).
-    rejectPendingDiffs(existing, "session channel reconnecting");
+    retireChannel(existing, "session channel reconnecting");
     existing.socket.close();
   }
   sessions.delete(deusSessionId);
@@ -1007,6 +1007,7 @@ async function connectCloudSession(deusSessionId: string): Promise<CloudSession>
     providerSessionId: row.provider_session_id,
     seq: 0,
     pending: new Map(),
+    shells: new Map(),
     pendingTurnKill: null,
     outbox: [...(orphanedOutboxes.get(deusSessionId) ?? [])],
     identityGeneration: generationAtStart,
@@ -1019,6 +1020,7 @@ async function connectCloudSession(deusSessionId: string): Promise<CloudSession>
     token,
     onFrame: (frame) => dispatchFrame(session, frame),
     onOpen: () => flushOutbox(session),
+    onDrop: () => endShells(session),
     onDown: (reason) => {
       console.warn(`[CloudDriver] socket down session=${deusSessionId}: ${reason}`);
       // Queued answers outlive the socket that gave up: the next connect for
@@ -1029,7 +1031,7 @@ async function connectCloudSession(deusSessionId: string): Promise<CloudSession>
           ...session.outbox.splice(0),
         ]);
       }
-      rejectPendingDiffs(session, reason);
+      retireChannel(session, reason);
       // The armed kill (if any) must not fire against a torn-down session —
       // the reconnect's own snapshot re-evaluates the sandbox truthfully.
       clearTurnKill(session);
@@ -1298,35 +1300,32 @@ export async function requestCloudFs(
 }
 
 // ── Cloud terminals: a shell on the cloud computer, over its session's channel.
-interface CloudPty {
-  deusSessionId: string;
+interface CloudShell {
   onData(bytes: Uint8Array): void;
   /** The shell ended, or the channel that carried it did: the reason, when there is one. */
   onExit(reason?: string): void;
 }
-/** By the id the platform knows each under. */
-const cloudPtys = new Map<string, CloudPty>();
 
 export async function openCloudPty(
   deusSessionId: string | null,
-  { cols, rows, onData, onExit }: Omit<CloudPty, "deusSessionId"> & { cols: number; rows: number }
+  { cols, rows, ...shell }: CloudShell & { cols: number; rows: number }
 ): Promise<Pty> {
   if (!deusSessionId)
     throw new ConflictError("Cloud workspace has no active session for a terminal");
-  const session = await ensureCloudSession(deusSessionId);
+  const { socket, shells } = await ensureCloudSession(deusSessionId);
   const ptyId = crypto.randomUUID();
-  session.socket.send({ type: "pty.open", data: { ptyId, cols, rows } });
-  cloudPtys.set(ptyId, { deusSessionId, onData, onExit });
+  socket.send({ type: "pty.open", data: { ptyId, cols, rows } });
+  shells.set(ptyId, shell);
   const send = (type: string, data: Record<string, unknown> = {}) => {
-    if (cloudPtys.has(ptyId)) session.socket.send({ type, data: { ptyId, ...data } });
+    // A socket stops being open a moment before it says that it closed.
+    if (shells.has(ptyId) && socket.isOpen()) socket.send({ type, data: { ptyId, ...data } });
   };
   return {
     write: (data) => send("pty.input", { data: Buffer.from(data).toString("base64") }),
     resize: (c, r) => send("pty.resize", { cols: c, rows: r }),
     kill: () => {
-      // Without its channel the cloud computer has ended it already.
-      if (session.socket.isOpen()) send("pty.close");
-      cloudPtys.delete(ptyId);
+      send("pty.close");
+      shells.delete(ptyId);
     },
   };
 }

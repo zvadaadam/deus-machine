@@ -4,7 +4,7 @@
  */
 
 import { terminalOutput, type TerminalOutput } from "@shared/api/terminal";
-import { publish } from "./streams";
+import { isFollowed, publish } from "./streams";
 
 /** Output is sent at once, then gathered for this long (or this much) before more is sent. */
 const BATCH_MS = 10;
@@ -83,10 +83,14 @@ export class TerminalFeed {
     const { printed } = this;
     this.restating = undefined;
     if (!printed) return;
-    const screen = this.screen();
-    this.send(screen);
-    // A huge screen is sent less often, so that it costs no more than the output would.
-    const wait = Math.max(PERIOD_MS, (screen.data.length * PERIOD_MS) / PERIOD_CHARS);
+    let wait = PERIOD_MS;
+    // With nobody here it is not made: a window that comes gets one then.
+    if (isFollowed(terminalOutput, { id: this.id })) {
+      const screen = this.screen();
+      this.send(screen);
+      // A huge screen is sent less often, so that it costs no more than the output would.
+      wait = Math.max(wait, (screen.data.length * PERIOD_MS) / PERIOD_CHARS);
+    }
     this.beginPeriod(Date.now() + wait);
     if (printed > PERIOD_CHARS) this.restating = setTimeout(() => this.restate(), wait);
   }

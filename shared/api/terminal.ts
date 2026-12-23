@@ -57,7 +57,8 @@ export const showTerminal = write({
   name: "showTerminal",
   input: z.object({
     id,
-    cols: z.number().int().min(1).max(TERMINAL_MAX.cols),
+    /** xterm draws no terminal narrower than two columns. */
+    cols: z.number().int().min(2).max(TERMINAL_MAX.cols),
     rows: z.number().int().min(1).max(TERMINAL_MAX.rows),
     colors: terminalColors,
   }),
@@ -81,7 +82,7 @@ export const closeTerminal = write({
 export type TerminalOutput =
   /** The terminal as it stands, replacing everything before it. The first event a follower draws. */
   | { type: "screen"; cols: number; rows: number; data: string }
-  /** What it printed next, always whole characters and whole escape sequences. */
+  /** What it printed next. It never ends inside a character's bytes or an escape sequence. */
   | { type: "data"; data: string }
   | { type: "size"; cols: number; rows: number };
 

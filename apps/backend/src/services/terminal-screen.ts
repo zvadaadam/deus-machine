@@ -8,6 +8,15 @@
  * settings (DCS $ q), and colours (OSC 4, 10, 11, 12) from the window that last showed it.
  * Answered by nobody: window sizes (CSI t), the terminal's version (CSI > q), its termcap
  * (DCS + q) and the kitty keyboard (CSI ? u). A program takes silence as "not supported".
+ *
+ * Known limits. What xterm and its serializer do not say, a window that attaches does not get:
+ * - tab stops the program moved, and the colours it saved together with the cursor;
+ * - the line break still to come when the program stopped at the right edge while a scroll region
+ *   is set, and the cursor it had saved when it stopped there while none is;
+ * - the address of a finished link (OSC 8), which it shows underlined;
+ * - bold, where bold text directly follows dim text.
+ * An accent that arrives just after a window did takes a cell of its own there. A sequence that
+ * sets one colour and asks for another (OSC 4) sets it only for windows that attach later.
  */
 
 import serialize from "@xterm/addon-serialize";
@@ -25,10 +34,19 @@ const SCREEN_MAX = 8 * 1024 * 1024;
 /** The longest escape sequence held back while the rest of it is on its way. */
 const TAIL_MAX = 64 * 1024;
 
-/** An escape sequence whose end has not arrived. */
-const UNFINISHED =
-  // eslint-disable-next-line no-control-regex -- escape sequences are made of them
-  /\x1b(?:[ -/]*|\[[0-?]*[ -/]*|\][^\x07\x1b\x18\x1a\x9c]*\x1b?|[PX^_][^\x1b\x18\x1a\x9c]*\x1b?)$/;
+/**
+ * The kinds of escape sequence, up to where their end is missing. Beside each, a short one that
+ * ends where it does, to stand for one too long to hold back.
+ */
+/* eslint-disable no-control-regex -- escape sequences are made of them */
+const UNFINISHED: [RegExp, string][] = [
+  [/\x1b[\0-\x17\x19\x1c-/\x7f]*/, "\x1b"],
+  [/(?:\x1b\[|\x9b)[\0-\x17\x19\x1c-?\x7f]*/, "\x1b["],
+  [/(?:\x1b\]|\x9d)[^\x07\x18\x1a\x1b\x80-\x9f]*\x1b?/, "\x1b]x"],
+  [/(?:\x1b[PX^_]|[\x90\x98\x9e\x9f])[^\x18\x1a\x1b\x80-\x9f]*\x1b?/, "\x1b_"],
+];
+/* eslint-enable no-control-regex */
+const TAIL = new RegExp(`(?:${UNFINISHED.map(([{ source }]) => `(${source})`).join("|")})$`);
 
 /** In a font's line-drawing set, "q" is a horizontal line. */
 type Charset = Record<string, string> | undefined;
@@ -41,7 +59,7 @@ type ColorEvent = { type: 0 | 1 | 2; index?: number; color?: Rgb };
  * to the windows is always in the screen the next one gets, and the state its serializer leaves
  * out. `terminal-screen.test.ts` fails on both runtimes when an upgrade moves any of it.
  */
-interface Core {
+export interface Core {
   writeSync(data: string): void;
   buffer: {
     x: number;
@@ -111,24 +129,22 @@ export class TerminalScreen {
    */
   write(bytes: Uint8Array): string {
     const text = this.tail + this.decoder.decode(bytes, { stream: true });
-    const start = text.search(UNFINISHED);
-    this.tail = start < 0 ? "" : text.slice(start);
-    if (this.tail.length <= TAIL_MAX) return this.draw(start < 0 ? text : text.slice(0, start));
-    // Longer than anything a terminal shows (a picture in a format xterm does not draw): let the
-    // rest pass unread, as an unknown string that ends where this one does.
-    const isString = /^\x1b[\]PX^_]/.exec(this.tail); // eslint-disable-line no-control-regex
-    if (!isString) {
-      this.tail = "";
-      return this.draw(text);
-    }
-    this.tail = isString[0] === "\x1b]" ? "\x1b]x" : "\x1b_";
-    return this.draw(text.slice(0, start));
+    const tail = TAIL.exec(text);
+    this.tail = tail?.[0] ?? "";
+    // Longer than anything a terminal shows (a picture in a format xterm does not draw): what came
+    // of it is dropped, and the rest passes unread.
+    if (tail && this.tail.length > TAIL_MAX)
+      this.tail = UNFINISHED[tail.slice(1).findIndex(Boolean)][1];
+    return this.draw(tail ? text.slice(0, tail.index) : text);
   }
 
-  /** Print words of our own, after the program has ended: what it left unfinished never ends. */
+  /**
+   * Print words of our own, after the program has ended: what it left unfinished never ends, and
+   * a soft reset (DECSTR) undoes how it was drawing.
+   */
   print(text: string): string {
     this.tail = "";
-    return this.draw(text);
+    return this.draw(`\x1b[!p${text}`);
   }
 
   private draw(text: string): string {

@@ -17,6 +17,7 @@ import {
 import type { InputOf } from "@shared/api/op";
 import { getErrorMessage } from "@shared/lib/errors";
 import { personShell } from "@shared/lib/person-shell";
+import { TERMINAL_INPUT_MAX } from "@shared/terminal";
 import { ConflictError, NotFoundError } from "../lib/errors";
 import { loadWorkspace } from "../middleware/workspace-loader";
 import { openCloudPty } from "./agent/cloud/driver";
@@ -38,8 +39,10 @@ interface Terminal extends TerminalInfo {
   readonly workspaceId: string;
   /** Still to be typed, once, into the first shell that lasts. */
   command?: string;
+  /** What was written before the shell could take it. It goes after the command. */
+  held: string;
   shell: "not shown yet" | "starting" | "ended" | Pty;
-  /** Types the command when it fires. */
+  /** Set while the shell is up and the command waits: it types both when it fires. */
   typing?: ReturnType<typeof setTimeout>;
   screen: TerminalScreen;
   feed: TerminalFeed;
@@ -76,6 +79,7 @@ export function openTerminal(input: InputOf<typeof openTerminalOp>): void {
     workspaceId,
     title: title ?? nextTitle(workspaceId),
     command,
+    held: "",
     shell: "not shown yet",
     screen: newScreen(id, { cols: 80, rows: 24 }),
     feed: new TerminalFeed(
@@ -105,8 +109,12 @@ export function showTerminal(input: InputOf<typeof showTerminalOp>): void {
 
 export function writeTerminal({ id, data }: InputOf<typeof writeTerminalOp>): void {
   const terminal = find(id);
-  if (typeof terminal.shell === "object") terminal.shell.write(data);
-  else if (terminal.shell === "ended" && data.includes("\r")) restart(terminal);
+  const { shell, typing, held } = terminal;
+  if (shell === "ended") {
+    if (data.includes("\r")) restart(terminal);
+  } else if (typeof shell === "object" && !typing) shell.write(data);
+  else if (held.length + data.length <= TERMINAL_INPUT_MAX) terminal.held += data;
+  else throw new ConflictError("This terminal is still starting.");
 }
 
 export function closeTerminal(id: string): void {
@@ -137,9 +145,11 @@ function close(closing: Terminal[]): void {
 /** Start a shell in a terminal that runs none. */
 async function start(terminal: Terminal): Promise<void> {
   terminal.shell = "starting";
-  const isOpen = () => terminals.get(terminal.id) === terminal;
+  // Each start has its own screen: a shell that ended says nothing on the next one's.
+  const { screen } = terminal;
+  const isOpen = () => terminals.get(terminal.id) === terminal && terminal.screen === screen;
   const onData = (bytes: Uint8Array) => {
-    if (isOpen()) terminal.feed.print(terminal.screen.write(bytes));
+    if (isOpen()) terminal.feed.print(screen.write(bytes));
   };
   const onExit = (reason?: string) => {
     if (isOpen()) end(terminal, reason, "Session ended — press Enter to restart");
@@ -151,7 +161,7 @@ async function start(terminal: Terminal): Promise<void> {
         ? null
         : await environment(workspacePath, workspace.git_origin_url);
     if (!isOpen()) return;
-    const { cols, rows } = terminal.screen;
+    const { cols, rows } = screen;
     const shell = env
       ? openPty({
           command: personShell(),
@@ -167,10 +177,15 @@ async function start(terminal: Terminal): Promise<void> {
     if (!isOpen()) return shell.kill();
     terminal.shell = shell;
     // A window can have resized it while a cloud computer answered.
-    if (cols !== terminal.screen.cols || rows !== terminal.screen.rows)
-      shell.resize(terminal.screen.cols, terminal.screen.rows);
-    if (terminal.command)
-      terminal.typing = setTimeout(() => typeCommand(terminal), COMMAND_DELAY_MS);
+    if (cols !== screen.cols || rows !== screen.rows) shell.resize(screen.cols, screen.rows);
+    const type = () => {
+      const { command, held } = terminal;
+      terminal.command = terminal.typing = undefined;
+      terminal.held = "";
+      if (command || held) shell.write(`${command ? `${command}\n` : ""}${held}`);
+    };
+    if (terminal.command) terminal.typing = setTimeout(type, COMMAND_DELAY_MS);
+    else type();
   } catch (error) {
     if (!isOpen()) return;
     const reason = `Failed to start terminal: ${getErrorMessage(error)}`;
@@ -178,16 +193,11 @@ async function start(terminal: Terminal): Promise<void> {
   }
 }
 
-function typeCommand(terminal: Terminal): void {
-  const { command, shell } = terminal;
-  if (!command || typeof shell !== "object") return;
-  terminal.command = undefined;
-  shell.write(`${command}\n`);
-}
-
 /** Its shell is gone, or never came. It stays, and says so, until Enter or its tab is closed. */
 function end(terminal: Terminal, reason: string | undefined, next: string): void {
   clearTimeout(terminal.typing);
+  terminal.typing = undefined;
+  terminal.held = "";
   terminal.shell = "ended";
   const why = reason ? `\r\n\x1b[31m${reason}\x1b[0m` : "";
   terminal.feed.print(terminal.screen.print(`${why}\r\n\x1b[90m${next}\x1b[0m\r\n`));
