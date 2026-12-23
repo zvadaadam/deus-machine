@@ -21,12 +21,7 @@ export async function releaseArchive(url, destination, sha256, log) {
   if (existsSync(destination) && digest(readFileSync(destination)) === sha256) return destination;
 
   log(`Downloading ${basename(destination)}`);
-  const response = await fetch(url, { headers: { "User-Agent": "deus-runtime-build" } });
-  if (!response.ok) {
-    throw new Error(`Failed to download ${url}: ${response.status} ${response.statusText}`);
-  }
-
-  const bytes = Buffer.from(await response.arrayBuffer());
+  const bytes = await download(url);
   const actual = digest(bytes);
   if (actual !== sha256) {
     throw new Error(`Checksum mismatch for ${url}: expected ${sha256}, got ${actual}`);
