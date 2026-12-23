@@ -55,8 +55,16 @@ interface Core {
   coreService: { isCursorHidden: boolean };
   coreMouseService: { activeEncoding: string };
   _charsetService: { glevel: number; _charsets: Charset[] };
-  _inputHandler: { onColor(listener: (events: ColorEvent[]) => void): void };
+  _inputHandler: {
+    onColor(listener: (events: ColorEvent[]) => void): void;
+    /** What the next character is drawn with. */
+    _curAttrData: { fg: number; extended: { urlId: number } };
+  };
+  _oscLinkService: { getLinkData(urlId: number): { uri: string } | undefined };
 }
+
+/** The bit of `fg` that says a program underlined, as a link does without it. */
+const UNDERLINED = 0x10000000;
 
 export class TerminalScreen {
   private readonly term: headless.Terminal;
@@ -166,6 +174,10 @@ export class TerminalScreen {
     if (isLines(charsets._charsets[0])) state += "\x1b(0";
     if (isLines(charsets._charsets[1])) state += "\x1b)0";
     if (charsets.glevel === 1) state += "\x0e";
+    // The content ends in the middle of a link, which it underlined for want of a better word.
+    const { fg, extended } = this.core._inputHandler._curAttrData;
+    const link = this.core._oscLinkService.getLinkData(extended.urlId);
+    if (link) state += `${fg & UNDERLINED ? "" : "\x1b[24m"}\x1b]8;;${link.uri}\x1b\\`;
     // Said either way: a reset does not show a hidden cursor again.
     return `${state}\x1b[?25${coreService.isCursorHidden ? "l" : "h"}`;
   }

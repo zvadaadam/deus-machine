@@ -891,21 +891,21 @@ describe("q:mutate → q:mutate_result", () => {
     const { ws } = await connectAndAuth();
     captureException.mockClear();
     try {
-      // A keystroke for a terminal that has exited.
+      // A keystroke for a terminal that another window closed.
       const typed = await sendAndReceive(
         ws,
         {
           type: "q:mutate",
-          id: "mut-gone-pty",
-          action: "ptyWrite",
-          params: { id: "gone", data: [13] },
+          id: "mut-gone-terminal",
+          action: "writeTerminal",
+          params: { id: "gone", data: "\r" },
         },
         "q:mutate_result"
       );
       expect(typed).toMatchObject({
         success: false,
         status: 404,
-        error: "PTY instance not found: gone",
+        error: "This terminal is closed.",
       });
 
       const archived = await sendAndReceive(

@@ -117,7 +117,7 @@ describe("getShellEnvironment", () => {
     expect(Object.keys(env).length).toBe(0);
   });
 
-  it("uses SHELL env var or falls back to /bin/zsh", async () => {
+  it("asks the person's shell", async () => {
     const originalShell = process.env.SHELL;
     process.env.SHELL = "/bin/bash";
 

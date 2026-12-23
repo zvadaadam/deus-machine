@@ -7,11 +7,13 @@
  *   bun run test:backend   vitest on Node → node-pty
  *   bun run test:bun       bun test       → Bun.spawn({ terminal })
  *
- * It drives terminals only through `openTerminal`, the adapter the service uses.
+ * It drives terminals only through `openPty`, the adapter the terminals use.
  */
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
+import { TERMINAL_INPUT_MAX } from "@shared/terminal";
 import { describe, expect, it } from "vitest";
-import { openTerminal } from "../../../src/services/pty.service";
+import { openPty } from "../../../src/services/pty.service";
 
 const engine = process.versions.bun ? "Bun terminal" : "node-pty";
 
@@ -19,7 +21,7 @@ function open(command: string, args: string[] = []) {
   let output = "";
   let resolveExit!: (code: number | null) => void;
   const exited = new Promise<number | null>((resolve) => (resolveExit = resolve));
-  const terminal = openTerminal({
+  const terminal = openPty({
     command,
     args,
     cols: 80,
@@ -57,11 +59,25 @@ describe(`terminal parity (${engine})`, () => {
 
   it("carries what is typed to the program and its answer back", async () => {
     const cat = open("/bin/cat");
-    cat.terminal.write([...Buffer.from("round-trip\r")]);
+    cat.terminal.write("round-trip\r");
     // Once as the terminal echoes the typing, once as cat prints the line.
     await until(() => (cat.output().match(/round-trip/g) ?? []).length >= 2);
     cat.terminal.kill();
     await cat.exited;
+  });
+
+  it("carries a paste larger than the system's own buffer whole", async () => {
+    const paste = Array.from({ length: 200_000 }, (_, i) =>
+      String.fromCharCode(97 + ((i * 7 + (i >> 8)) % 26))
+    ).join("");
+    const script = `stty raw -echo; echo ready; head -c ${paste.length} | cksum; echo done`;
+    const reader = open("/bin/sh", ["-c", script]);
+    await until(() => reader.output().includes("ready"));
+    for (let at = 0; at < paste.length; at += TERMINAL_INPUT_MAX)
+      reader.terminal.write(paste.slice(at, at + TERMINAL_INPUT_MAX));
+    await until(() => reader.output().includes("done"));
+    const sum = execFileSync("cksum", { input: paste }).toString().trim();
+    expect(reader.output()).toContain(sum);
   });
 
   it("tells the program its new size", async () => {

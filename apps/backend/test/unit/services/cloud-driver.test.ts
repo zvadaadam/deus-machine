@@ -111,6 +111,7 @@ vi.mock("../../../src/services/query-engine", () => ({
 const mockPublish = vi.fn();
 vi.mock("../../../src/services/streams", () => ({
   publish: (...args: unknown[]) => mockPublish(...args),
+  openWith: vi.fn(),
 }));
 
 const mockRun = vi.fn((..._args: unknown[]) => ({ changes: 0, lastInsertRowid: 0 }));
@@ -156,6 +157,7 @@ import {
   startCloudTurn,
   cancelCloudTurn,
   requestCloudDiff,
+  openCloudPty,
   pushCloudSessionFacts,
   startCloudSimulator,
   stopCloudSimulator,
@@ -1693,6 +1695,83 @@ describe("cloud driver diff channel", () => {
     await vi.waitFor(() => expect(mockSend).toHaveBeenCalled());
     capturedOnDown!("gone");
     await expect(pending).rejects.toThrow(/gone/);
+  });
+});
+
+describe("cloud driver terminal channel", () => {
+  async function open() {
+    const heard = { text: "", ends: [] as (string | undefined)[] };
+    const pty = await openCloudPty("deus-session-1", {
+      cols: 80,
+      rows: 24,
+      onData: (bytes) => (heard.text += Buffer.from(bytes)),
+      onExit: (reason) => heard.ends.push(reason),
+    });
+    const { ptyId } = (mockSend.mock.lastCall![0] as { data: { ptyId: string } }).data;
+    const say = (type: string, data: Record<string, unknown> = {}) =>
+      capturedOnFrame!({ type, data: { ptyId, ...data } });
+    const print = (text: string) => say("pty.data", { data: Buffer.from(text).toString("base64") });
+    return { pty, ptyId, heard, say, print };
+  }
+
+  it("carries a shell's output, input and size, each to its own terminal", async () => {
+    const one = await open();
+    const two = await open();
+    expect(mockSend).toHaveBeenLastCalledWith({
+      type: "pty.open",
+      data: { ptyId: two.ptyId, cols: 80, rows: 24 },
+    });
+    one.print("one");
+    two.print("two");
+    expect([one.heard.text, two.heard.text]).toEqual(["one", "two"]);
+    one.pty.write("é\r");
+    expect(mockSend).toHaveBeenLastCalledWith({
+      type: "pty.input",
+      data: { ptyId: one.ptyId, data: Buffer.from("é\r").toString("base64") },
+    });
+    one.pty.resize(100, 30);
+    expect(mockSend).toHaveBeenLastCalledWith({
+      type: "pty.resize",
+      data: { ptyId: one.ptyId, cols: 100, rows: 30 },
+    });
+  });
+
+  it("ends the shell of a closed terminal, and hears no more of it", async () => {
+    const { pty, ptyId, heard, print, say } = await open();
+    pty.kill();
+    expect(mockSend).toHaveBeenLastCalledWith({ type: "pty.close", data: { ptyId } });
+    print("late");
+    say("pty.exit");
+    expect(heard).toEqual({ text: "", ends: [] });
+  });
+
+  it("says that the shell ended, once, and sends it nothing more", async () => {
+    const { pty, heard, say } = await open();
+    say("pty.exit", { error: "exited with 1" });
+    say("pty.exit");
+    expect(heard.ends).toEqual(["exited with 1"]);
+    mockSend.mockClear();
+    pty.write("x");
+    pty.resize(90, 20);
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it("ends with the channel that carried it, and closing it then does not throw", async () => {
+    const { pty, heard } = await open();
+    socketOpen = false;
+    mockSend.mockImplementation(() => {
+      throw new Error("socket is closed");
+    });
+    capturedOnDown!("read ECONNRESET");
+    expect(heard.ends).toEqual([expect.stringContaining("read ECONNRESET")]);
+    expect(() => pty.kill()).not.toThrow();
+    mockSend.mockReset();
+  });
+
+  it("needs a chat, whose channel it runs over", async () => {
+    await expect(
+      openCloudPty(null, { cols: 80, rows: 24, onData: vi.fn(), onExit: vi.fn() })
+    ).rejects.toThrow("Cloud workspace has no active session for a terminal");
   });
 });
 

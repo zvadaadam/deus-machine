@@ -1,0 +1,309 @@
+// Terminals belong to the backend: the real backend, shells and web app, in headless Chromium.
+// Run: node --import tsx test/e2e/terminals.browser.mjs (Node SQLite ABI).
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { chromium } from "playwright";
+import { createServer } from "vite";
+import { connectBackend } from "./lib/operations.mjs";
+import { createStack, freePort, pause, until } from "./remote-access/stack.mjs";
+
+const root = path.resolve(import.meta.dirname, "../..");
+const evidence = path.join(root, ".context/terminals");
+await mkdir(evidence, { recursive: true });
+const directory = await mkdtemp(path.join(evidence, "run-"));
+const stack = createStack({ root, directory });
+const fullScreen = path.join(root, "test/e2e/fixtures/full-screen.mjs");
+/** Prints its process id, then a numbered line ten times a second. */
+const counter = `sh -c 'echo pid=$$; i=0; while :; do i=$((i+1)); echo tick $i; sleep 0.1; done'`;
+let backend, server, browser, baseUrl, workspaces;
+const errors = [];
+
+before(async () => {
+  await writeFile(
+    path.join(directory, "preferences.json"),
+    JSON.stringify({ onboarding_completed: true, remote_access_enabled: false })
+  );
+  const host = await stack.host({
+    name: "backend",
+    database: path.join(directory, "deus.db"),
+    dir: directory,
+    env: {
+      DEUS_USER_DATA_DIR: directory,
+      // A bare shell: neither its prompt nor its start depends on the person's own setup.
+      SHELL: "/bin/bash",
+      HOME: directory,
+      BASH_SILENCE_DEPRECATION_WARNING: "1",
+    },
+  });
+  backend = await connectBackend(host.url);
+
+  const repo = path.join(directory, "project");
+  await mkdir(repo);
+  const git = (...args) => execFileSync("git", args, { cwd: repo, stdio: "pipe" });
+  git("init", "-b", "main");
+  const who = ["-c", "user.name=Test", "-c", "user.email=test@example.test"];
+  git(...who, "commit", "--allow-empty", "-m", "init");
+  const { id } = await backend.write("addRepo", { root_path: repo });
+  workspaces = await Promise.all(
+    Array.from({ length: 7 }, async (_, index) => {
+      const { workspaceId } = await backend.write("createWorkspace", {
+        repository_id: id,
+        pr_title: `Workspace ${index + 1}`,
+        source_branch: "main",
+      });
+      const ready = async () =>
+        (await backend.read("workspace", { workspaceId })).state === "ready";
+      await until(ready, 30_000, `workspace ${index + 1}`);
+      return workspaceId;
+    })
+  );
+
+  server = await createServer({
+    configFile: path.join(root, "apps/web/vite.config.ts"),
+    cacheDir: path.join(directory, "vite-cache"),
+    logLevel: "error",
+    define: { "import.meta.env.VITE_BACKEND_PORT": JSON.stringify(new URL(host.url).port) },
+    server: { host: "127.0.0.1", port: await freePort(), fs: { allow: [root] } },
+  });
+  await server.listen();
+  baseUrl = `${server.resolvedUrls.local[0]}s/local`;
+  browser = await chromium.launch();
+});
+
+after(async () => {
+  await browser?.close();
+  await server?.close();
+  backend?.close();
+  await stack.close();
+});
+
+/** A window of its own, whose connection the test can drop. */
+async function openWindow(t, width = 1440) {
+  const context = await browser.newContext({ viewport: { width, height: 900 } });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(30_000);
+  page.setDefaultNavigationTimeout(90_000);
+  page.on("pageerror", (error) => errors.push(error.stack));
+  await page.routeWebSocket(/\/ws$/, (socket) => {
+    socket.connectToServer();
+    page.dropConnection = () => socket.close({ code: 1012, reason: "Dropped by the test" });
+  });
+  return page;
+}
+
+const openWorkspace = (page, index) => page.goto(`${baseUrl}/w/${workspaces[index]}`);
+const strip = (page) => page.getByRole("tablist", { name: "Workspace tabs" });
+const tab = (page, name) => strip(page).getByRole("tab", { name, exact: true });
+const tabNames = (page) =>
+  strip(page)
+    .getByRole("tab")
+    .evaluateAll((tabs) => tabs.map((each) => each.getAttribute("aria-label")));
+
+async function openTool(page, name) {
+  const launcher = page.locator('[data-slot="new-tab-view"]');
+  await strip(page).waitFor();
+  if (!(await launcher.isVisible()))
+    await page.getByRole("button", { name: "New tab", exact: true }).click();
+  await launcher.getByRole("button", { name, exact: true }).click();
+}
+
+const PROMPT = /\$$/m;
+
+async function type(page, text) {
+  await page.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.type(text);
+}
+
+/** The rows on screen, as text. */
+const screen = (page) =>
+  page
+    .locator(".xterm-rows > div")
+    .evaluateAll((rows) => rows.map((row) => row.textContent.trimEnd()));
+/** The rows on screen with every cell's colours and style. */
+const drawn = (page) => page.locator(".xterm-rows").innerHTML();
+async function shows(page, pattern) {
+  let text;
+  const seen = async () => pattern.test((text = (await screen(page)).join("\n")));
+  await until(seen, 20_000).catch(() =>
+    assert.fail(`${pattern} never showed. On screen:\n${text}`)
+  );
+}
+
+const ticksOn = async (page) =>
+  (await screen(page)).flatMap((row) => /^tick (\d+)/.exec(row)?.[1] ?? []).map(Number);
+const latestTick = async (page) => (await ticksOn(page)).at(-1) ?? 0;
+const pidOn = async (page) => Number(/pid=(\d+)/.exec((await screen(page)).join("\n"))[1]);
+
+/** Read the whole terminal from its first line, page by page: every number once and in order. */
+async function countsWithoutGap(page) {
+  const viewport = page.locator(".xterm-viewport");
+  let next = 1;
+  for (let top = 0; ; ) {
+    await viewport.evaluate((element, y) => (element.scrollTop = y), top);
+    await pause(100);
+    const ticks = await ticksOn(page);
+    assert.deepEqual(
+      ticks,
+      ticks.map((_, index) => ticks[0] + index),
+      "the lines on one screen follow each other"
+    );
+    assert(ticks[0] <= next, `lines ${next} to ${ticks[0] - 1} are missing`);
+    next = ticks.at(-1) + 1;
+    const { scrollTop, clientHeight, scrollHeight } = await viewport.evaluate((element) => ({
+      scrollTop: element.scrollTop,
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+    }));
+    if (scrollTop + clientHeight >= scrollHeight - 1) return next - 1;
+    top = scrollTop + clientHeight / 2;
+  }
+}
+
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+const ended = (pid) => until(() => !isAlive(pid), 10_000, `process ${pid} to end`);
+
+test("a terminal runs on while its window is away", async (t) => {
+  const page = await openWindow(t);
+  await openWorkspace(page, 0);
+  await openTool(page, "Terminal");
+  await tab(page, "Terminal 1").waitFor();
+  await shows(page, PROMPT);
+  await type(page, `${counter}\n`);
+  await shows(page, /tick 5\b/);
+  const pid = await pidOn(page);
+
+  await t.test("a reload finds it still printing, with the earlier lines", async () => {
+    const before = await latestTick(page);
+    await page.reload();
+    await shows(page, new RegExp(`tick ${before + 20}\\b`));
+    assert.deepEqual(await tabNames(page), ["Terminal 1"]);
+    assert((await countsWithoutGap(page)) > before);
+    assert(isAlive(pid));
+  });
+
+  await t.test("a dropped connection loses and doubles nothing", async () => {
+    const before = await latestTick(page);
+    page.dropConnection();
+    await shows(page, new RegExp(`tick ${before + 40}\\b`));
+    await countsWithoutGap(page);
+    assert(isAlive(pid));
+  });
+
+  await t.test("six other workspaces later it is the same terminal", async () => {
+    const before = await latestTick(page);
+    for (let index = 1; index <= 6; index++) {
+      await page.locator(`[data-workspace-id="${workspaces[index]}"]`).click();
+      await page.waitForURL(new RegExp(workspaces[index]));
+      await openTool(page, "Terminal");
+      await shows(page, PROMPT);
+    }
+    assert(isAlive(pid));
+    await page.locator(`[data-workspace-id="${workspaces[0]}"]`).click();
+    await shows(page, new RegExp(`tick ${before + 20}\\b`));
+    await countsWithoutGap(page);
+    assert(isAlive(pid));
+  });
+
+  await t.test("closing its tab ends its process, in every window", async () => {
+    const other = await openWindow(t);
+    await openWorkspace(other, 0);
+    await tab(other, "Terminal 1").waitFor();
+    await tab(page, "Terminal 1").hover();
+    await page.getByRole("button", { name: "Close Terminal 1", exact: true }).click();
+    await ended(pid);
+    await tab(page, "Terminal 1").waitFor({ state: "detached" });
+    await tab(other, "Terminal 1").waitFor({ state: "detached" });
+    assert.deepEqual(await backend.read("terminals", { workspaceId: workspaces[0] }), []);
+  });
+});
+
+test("a full-screen program looks the same however a window comes to it", async (t) => {
+  const page = await openWindow(t);
+  await openWorkspace(page, 1);
+  await tab(page, "Terminal 1").click();
+  await shows(page, PROMPT);
+  await type(page, `exec '${process.execPath}' '${fullScreen}'\n`);
+  await shows(page, /resized 0 key none/);
+  const painted = await drawn(page);
+
+  await t.test("after another tab", async () => {
+    await openTool(page, "Files");
+    await page.locator(".xterm").waitFor({ state: "detached" });
+    await tab(page, "Terminal 1").click();
+    await shows(page, /resized 0 key none/);
+    assert.equal(await drawn(page), painted);
+  });
+
+  await t.test("after a reload", async () => {
+    await page.reload();
+    await shows(page, /resized 0 key none/);
+    assert.equal(await drawn(page), painted);
+    await page.screenshot({ path: path.join(evidence, "full-screen-after-reload.png") });
+  });
+
+  await t.test("in a second window, where typing shows in both", async () => {
+    const narrow = await openWindow(t, 1000);
+    await openWorkspace(narrow, 1);
+    await tab(narrow, "Terminal 1").click();
+    await shows(narrow, /resized 1 key none/);
+    await type(page, "a");
+    await shows(narrow, /key "a"/);
+    await type(narrow, "b");
+    await shows(page, /resized 1 key "b"/);
+
+    // Each question has one answer, though two windows show the terminal.
+    await type(page, "?");
+    await shows(page, /answers 1\+1\+1/);
+
+    // Both have shown it for a while: neither has answered the other's size with its own.
+    await pause(1_000);
+    assert.match((await screen(page)).join("\n"), /resized 1 key "\?"/);
+    assert.equal(await drawn(page), await drawn(narrow));
+
+    // The window whose pane changes sets the size.
+    await page.setViewportSize({ width: 1300, height: 900 });
+    await shows(narrow, /resized 2 /);
+    await pause(1_000);
+    assert.match((await screen(page)).join("\n"), /resized 2 /);
+  });
+});
+
+test("archiving a workspace ends its terminals", async (t) => {
+  const page = await openWindow(t);
+  await openWorkspace(page, 2);
+  await tab(page, "Terminal 1").click();
+  await shows(page, PROMPT);
+  await type(page, `${counter}\n`);
+  await shows(page, /tick 3\b/);
+  const pid = await pidOn(page);
+  await backend.write("archiveWorkspace", { workspaceId: workspaces[2] });
+  await ended(pid);
+});
+
+test("a shell that exits leaves its words, and Enter starts another", async (t) => {
+  const page = await openWindow(t);
+  await openWorkspace(page, 3);
+  await tab(page, "Terminal 1").click();
+  await shows(page, PROMPT);
+  await type(page, "echo last words; exit\n");
+  await shows(page, /last words\s[^]*Session ended — press Enter to restart/);
+  await page.reload();
+  await shows(page, /last words\s[^]*Session ended — press Enter to restart/);
+  await type(page, "\n");
+  await shows(page, /^\S+\$\s*$/);
+});
+
+test("no window reported an error", () => {
+  assert.deepEqual(errors, []);
+});
