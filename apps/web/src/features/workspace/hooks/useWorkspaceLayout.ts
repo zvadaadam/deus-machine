@@ -40,20 +40,17 @@ export function useWorkspaceTabsState(workspaceId: string | null) {
 
   const terminals = useTerminals(workspaceId);
   const closeTerminal = useCloseTerminal();
-  // Until the backend has said which terminals there are, their tabs are shown as they were left.
-  const placedTabs = useMemo(
-    () => (terminals ? placeTerminals(rawTabs, terminals) : rawTabs),
-    [rawTabs, terminals]
-  );
   const { tabs, activeTabId, activeTab } = useMemo(() => {
+    // Until the backend has said which terminals there are, their tabs are shown as they were left.
+    const placed = terminals ? placeTerminals(rawTabs, terminals) : rawTabs;
     const title = (id: string) => terminals?.find((terminal) => terminal.id === id)?.title;
     return resolveWorkspaceTabs({
-      workspaceTabs: placedTabs.map((tab) =>
+      workspaceTabs: placed.map((tab) =>
         tab.kind === "terminal" ? { ...tab, title: title(tab.id) } : tab
       ),
       activeWorkspaceTabId: rawActiveTabId,
     });
-  }, [placedTabs, terminals, rawActiveTabId]);
+  }, [rawTabs, terminals, rawActiveTabId]);
 
   /** What the person does to the tabs, they do to the ones on screen. */
   const change = useCallback(
@@ -76,11 +73,11 @@ export function useWorkspaceTabsState(workspaceId: string | null) {
   const closeTab = useCallback(
     (tabId: string, nextActiveTabId?: string) =>
       change((id) => {
-        if (placedTabs.some((tab) => tab.id === tabId && tab.kind === "terminal"))
+        if (tabs.some((tab) => tab.id === tabId && tab.kind === "terminal"))
           closeTerminal({ id: tabId });
         workspaceLayoutActions.closeWorkspaceTab(id, tabId, { nextActiveTabId });
       }),
-    [change, placedTabs, closeTerminal]
+    [change, tabs, closeTerminal]
   );
   const reorderTabs = useCallback(
     (draggedId: string, targetId: string) =>
