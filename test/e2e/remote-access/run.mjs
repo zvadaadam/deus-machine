@@ -288,9 +288,8 @@ try {
       rows: 24,
       colors: { ansi: Array(16).fill(grey), foreground: grey, background: grey, cursor: grey },
     });
-    await until(() => shown, 15_000, "the shell's prompt");
     await echo("before");
-    await until(() => shown.includes("before!"));
+    await until(() => shown.includes("before!"), 15_000, "the shell to start and answer");
     const cursor = slowCloud.log.at(-1).seq;
     slowCloud.blackhole = true;
     await rename(b, "While the phone sleeps");

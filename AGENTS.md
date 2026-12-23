@@ -284,31 +284,34 @@ subscriptions resume; a connected tunnel alone is not readiness.
 
 The backend owns a workspace's terminals and a window only shows them. Opening one
 adds it, and its shell starts when a window first shows it, at that window's size.
-It runs until its tab is closed in any window, its workspace is archived or Deus
-quits. Visiting another workspace, a reload and a dropped socket leave it running.
-Nothing is saved, so a backend that restarts has none. There can be 50 in all, ended
-ones included. One whose shell exits stays with its words until Enter starts a new
-shell in it.
+What is typed before the shell is up waits for it. The shell runs until the tab is
+closed in any window, the workspace is archived or Deus quits. Visiting another
+workspace, a reload and a dropped socket leave it running. Nothing is saved, so a
+backend that restarts has none. There can be 50 in all, ended ones included. One whose
+shell exits stays with its words until Enter starts a new shell in it. So does a cloud
+workspace's when this computer loses its connection to the cloud computer.
 
 Closing a terminal hangs up its shell, as closing any terminal window does. The one
 exception to "closed means ended" is a program that ignores the hang-up (`nohup`, a
 daemon): it goes on without a tab.
 
-The tab strip follows the `terminals` live read (`syncTerminalTabs`): each terminal
-listed has a tab and a tab whose terminal is gone goes too. So none runs without a way
-to see it and close it. The layout store keeps only where the tab stands.
+The `terminals` live read says which terminals there are and what they are called. The
+tab strip is drawn from it (`useWorkspaceTabsState`, `placeTerminals`): every terminal
+listed has a tab and no other does, so none runs without a way to see it and close it.
+The layout store keeps the tabs' order and the one in front. `features/terminal` opens
+and closes them (`useOpenTerminal`, `useCloseTerminal`).
 
 Everything a program prints also goes through a headless xterm in the backend
 (`terminal-screen.ts`). `terminalOutput` opens with that screen, so a window that
-attaches or reconnects shows the terminal as it stands. That screen is the one that
-answers a program's questions; windows stay silent (`leaveAnswersToBackend`), or two
-windows would answer twice. A program that prints faster than a window can draw is
-sent as its screen now and then (`terminal-feed.ts`). The window that last showed a
-terminal sets its size.
+attaches or reconnects shows the terminal as it stands, but for the few things that
+file lists as known limits. That screen is the one that answers a program's questions;
+windows stay silent (`leaveAnswersToBackend`), or two windows would answer twice. A
+program that prints faster than a window can draw is sent as its screen now and then
+(`terminal-feed.ts`). The window the person last came to sets a terminal's size.
 
 `terminal-screen.ts` is the only file that reads xterm's private fields, so
 `@xterm/headless` and `@xterm/addon-serialize` are pinned to exact versions. Its test
-fails on both runtimes when an upgrade moves one.
+names each field it reads and fails on both runtimes when an upgrade moves one.
 
 ### Starting a workspace (`services/workspace-init.service.ts`)
 

@@ -82,6 +82,7 @@ const server = await createServer({
       resolveId(id) {
         if (id.endsWith("/platform/ws") || id.endsWith("/platform/ws/query-protocol-client"))
           return "\0layout-ws";
+        if (id.endsWith("/platform/ws/useRuntimeClient")) return "\0layout-runtime";
         if (id.endsWith("config/api.config")) return "\0layout-api";
         if (id.endsWith("/platform/capabilities")) return "\0layout-capabilities";
       },
@@ -90,6 +91,8 @@ const server = await createServer({
           return `export const getBaseURL = async () => location.origin + "/api"; export const getBaseURLSync = () => location.origin + "/api"; export const getBackendUrl = async () => location.origin;`;
         if (id === "\0layout-capabilities")
           return `export * from ${JSON.stringify(path.join(root, "apps/web/src/platform/capabilities.ts"))}; export const capabilities = {nativeBrowser:true,browserProfileImport:false};`;
+        if (id === "\0layout-runtime")
+          return `import { call, follow } from "@/platform/ws"; const runtime = { call, follow }; export const useRuntimeClient = () => runtime;`;
         if (id === "\0layout-ws")
           return `
         export * from ${JSON.stringify(path.join(root, "apps/web/src/platform/ws/index.ts"))};
@@ -109,8 +112,8 @@ const server = await createServer({
             return;
           }
           if (op.name === "closeTerminal") {
-            const [closed] = terminals.splice(terminals.findIndex((t) => t.id === input.id), 1);
-            publishTerminals(closed.workspaceId);
+            const index = terminals.findIndex((t) => t.id === input.id);
+            if (index !== -1) publishTerminals(terminals.splice(index, 1)[0].workspaceId);
             return;
           }
           return op.kind === "read" ? sendRequest(op.name, input) : {};

@@ -110,7 +110,7 @@ Start the follow in shell A and leave it running. Its first line is the terminal
 lab device follow phone terminalOutput '{"id":"probe"}' --for 60
 ```
 
-The shell starts when a client first shows the terminal, in that client’s size and colors. Wait for its prompt in shell A before typing.
+The shell starts when a client first shows the terminal, in that client’s size and colors. What is typed before it is up waits for it.
 
 ```sh
 colors=$(bun -e 'const c = "#808080"; console.log(JSON.stringify({ ansi: Array(16).fill(c), foreground: c, background: c, cursor: c }))')
@@ -119,10 +119,10 @@ lab device call writer writeTerminal '{"id":"probe","data":"echo before\r"}'
 lab fault drop phone
 lab device call writer writeTerminal '{"id":"probe","data":"echo meanwhile\r"}'
 lab device wait phone online --timeout 30
-lab device call writer closeTerminal '{"id":"probe"}'
 ```
 
 Expect a reset on its own line, then a new `screen` holding both words. Only `sessionEvents` is resumable.
+Close the terminal once that screen is there: `lab device call writer closeTerminal '{"id":"probe"}'`.
 After a relay restart or dropped socket, expect each retained missed event once, in order. After a host restart, expect a reset and reread the chat.
 
 ## Add an assistant and call a tool

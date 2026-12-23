@@ -115,7 +115,8 @@ restoration and visibility, and embeds a scripted cloud device in the Device tab
 app. It checks that a terminal keeps its process and its lines through a reload, a
 dropped connection and six other workspaces; that a full-screen program returns cell
 for cell; that two windows show one terminal without answering a program twice or
-trading sizes; and that closing its tab or archiving its workspace ends the process.
+trading sizes; and that closing its tab, even before the window has heard which
+terminals there are, or archiving its workspace ends the process.
 
 ```sh
 bun run native:node

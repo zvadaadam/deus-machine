@@ -48,7 +48,7 @@ before(async () => {
   git(...who, "commit", "--allow-empty", "-m", "init");
   const { id } = await backend.write("addRepo", { root_path: repo });
   workspaces = await Promise.all(
-    Array.from({ length: 7 }, async (_, index) => {
+    Array.from({ length: 11 }, async (_, index) => {
       const { workspaceId } = await backend.write("createWorkspace", {
         repository_id: id,
         pr_title: `Workspace ${index + 1}`,
@@ -80,7 +80,7 @@ after(async () => {
   await stack.close();
 });
 
-/** A window of its own, whose connection the test can drop. */
+/** A window of its own, whose connection the test can drop, or hold back once the list is due. */
 async function openWindow(t, width = 1440) {
   const context = await browser.newContext({ viewport: { width, height: 900 } });
   t.after(() => context.close());
@@ -88,9 +88,33 @@ async function openWindow(t, width = 1440) {
   page.setDefaultTimeout(30_000);
   page.setDefaultNavigationTimeout(90_000);
   page.on("pageerror", (error) => errors.push(error.stack));
+  page.connections = 0;
   await page.routeWebSocket(/\/ws$/, (socket) => {
-    socket.connectToServer();
+    page.connections++;
+    const host = socket.connectToServer();
     page.dropConnection = () => socket.close({ code: 1012, reason: "Dropped by the test" });
+    let asked;
+    let held;
+    socket.onMessage((message) => {
+      const { type, id, resource } = JSON.parse(message);
+      if (page.holdsList && type === "q:request" && resource === "terminals") asked = id;
+      host.send(message);
+    });
+    // What comes after the list waits behind it, as it would on one slow connection.
+    host.onMessage((message) => {
+      const { type, id, resource } = JSON.parse(message);
+      if (page.holdsList && (resource === "terminals" || (type === "q:response" && id === asked)))
+        held ??= [];
+      if (held) held.push(message);
+      else socket.send(message);
+    });
+    page.release = () => {
+      const count = held.length;
+      page.holdsList = false;
+      for (const message of held) socket.send(message);
+      held = undefined;
+      return count;
+    };
   });
   return page;
 }
@@ -112,6 +136,14 @@ async function openTool(page, name) {
 }
 
 const PROMPT = /\$$/m;
+
+/** The workspace's first terminal, its shell ready for a command. */
+async function openTerminal(page, index) {
+  await openWorkspace(page, index);
+  await openTool(page, "Terminal");
+  await tab(page, "Terminal 1").waitFor();
+  await shows(page, PROMPT);
+}
 
 async function type(page, text) {
   await page.locator(".xterm-helper-textarea").focus();
@@ -175,10 +207,7 @@ const ended = (pid) => until(() => !isAlive(pid), 10_000, `process ${pid} to end
 
 test("a terminal runs on while its window is away", async (t) => {
   const page = await openWindow(t);
-  await openWorkspace(page, 0);
-  await openTool(page, "Terminal");
-  await tab(page, "Terminal 1").waitFor();
-  await shows(page, PROMPT);
+  await openTerminal(page, 0);
   await type(page, `${counter}\n`);
   await shows(page, /tick 5\b/);
   const pid = await pidOn(page);
@@ -194,8 +223,10 @@ test("a terminal runs on while its window is away", async (t) => {
 
   await t.test("a dropped connection loses and doubles nothing", async () => {
     const before = await latestTick(page);
+    const { connections } = page;
     page.dropConnection();
     await shows(page, new RegExp(`tick ${before + 40}\\b`));
+    assert(page.connections > connections, "the window connected again");
     await countsWithoutGap(page);
     assert(isAlive(pid));
   });
@@ -230,9 +261,7 @@ test("a terminal runs on while its window is away", async (t) => {
 
 test("a full-screen program looks the same however a window comes to it", async (t) => {
   const page = await openWindow(t);
-  await openWorkspace(page, 1);
-  await tab(page, "Terminal 1").click();
-  await shows(page, PROMPT);
+  await openTerminal(page, 7);
   await type(page, `exec '${process.execPath}' '${fullScreen}'\n`);
   await shows(page, /resized 0 key none/);
   const painted = await drawn(page);
@@ -254,7 +283,7 @@ test("a full-screen program looks the same however a window comes to it", async 
 
   await t.test("in a second window, where typing shows in both", async () => {
     const narrow = await openWindow(t, 1000);
-    await openWorkspace(narrow, 1);
+    await openWorkspace(narrow, 7);
     await tab(narrow, "Terminal 1").click();
     await shows(narrow, /resized 1 key none/);
     await type(page, "a");
@@ -281,27 +310,40 @@ test("a full-screen program looks the same however a window comes to it", async 
 
 test("archiving a workspace ends its terminals", async (t) => {
   const page = await openWindow(t);
-  await openWorkspace(page, 2);
-  await tab(page, "Terminal 1").click();
-  await shows(page, PROMPT);
+  await openTerminal(page, 8);
   await type(page, `${counter}\n`);
   await shows(page, /tick 3\b/);
   const pid = await pidOn(page);
-  await backend.write("archiveWorkspace", { workspaceId: workspaces[2] });
+  await backend.write("archiveWorkspace", { workspaceId: workspaces[8] });
   await ended(pid);
 });
 
 test("a shell that exits leaves its words, and Enter starts another", async (t) => {
   const page = await openWindow(t);
-  await openWorkspace(page, 3);
-  await tab(page, "Terminal 1").click();
-  await shows(page, PROMPT);
-  await type(page, "echo last words; exit\n");
+  await openTerminal(page, 9);
+  await type(page, 'echo "last" words; exit\n');
   await shows(page, /last words\s[^]*Session ended — press Enter to restart/);
   await page.reload();
   await shows(page, /last words\s[^]*Session ended — press Enter to restart/);
   await type(page, "\n");
   await shows(page, /^\S+\$\s*$/);
+});
+
+test("a restored tab closes its terminal before the window has heard which there are", async (t) => {
+  const page = await openWindow(t);
+  await openTerminal(page, 10);
+  await type(page, `${counter}\n`);
+  await shows(page, /tick 3\b/);
+  const pid = await pidOn(page);
+  page.holdsList = true;
+  await page.reload();
+  await tab(page, "Terminal").hover();
+  await page.getByRole("button", { name: "Close Terminal", exact: true }).click();
+  await ended(pid);
+  assert(page.release() > 0, "the list was held back");
+  await pause(1_000);
+  assert.deepEqual(await tabNames(page), ["New tab"]);
+  assert.deepEqual(await backend.read("terminals", { workspaceId: workspaces[10] }), []);
 });
 
 test("no window reported an error", () => {
