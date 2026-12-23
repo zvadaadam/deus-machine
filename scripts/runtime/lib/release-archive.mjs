@@ -4,6 +4,15 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 
+export async function download(url) {
+  const response = await fetch(url, { headers: { "User-Agent": "deus-runtime-build" } });
+  if (!response.ok) {
+    throw new Error(`Failed to download ${url}: ${response.status} ${response.statusText}`);
+  }
+
+  return Buffer.from(await response.arrayBuffer());
+}
+
 function digest(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }

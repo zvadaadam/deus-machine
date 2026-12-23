@@ -16,11 +16,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
-import {
-  AGENT_CLI_TARGETS,
-  prepareAgentClis,
-  stagedBinDir,
-} from "../../../scripts/runtime/agent-clis";
+import { stagedBinDir } from "../../../shared/lib/cli-path";
+import { AGENT_CLI_TARGETS, prepareAgentClis } from "../../../scripts/runtime/agent-clis";
 
 // Only the archive download is offline. Exercise tar and Electron's real resource copier.
 vi.mock("../../../scripts/runtime/lib/release-archive.mjs", () => ({
@@ -51,7 +48,7 @@ async function stage(target: (typeof AGENT_CLI_TARGETS)[number]) {
   roots.push(root);
   write(
     path.join(root, "bun.lock"),
-    `  "${target.agentBrowserPackage}": ["${target.agentBrowserPackage}@0.45.0", "", {}, "sha512-fixture"],\n` +
+    `  "${target.agentBrowser.pkg}": ["${target.agentBrowser.pkg}@0.45.0", "", {}, "sha512-fixture"],\n` +
       `  "agent-device": ["agent-device@0.21.39", "", {}, "sha512-fixture"],`
   );
   write(path.join(root, "node_modules", "agent-device", "bin", "agent-device.mjs"), "");
@@ -59,8 +56,8 @@ async function stage(target: (typeof AGENT_CLI_TARGETS)[number]) {
     path.join(
       root,
       "node_modules",
-      ...target.agentBrowserPackage.split("/"),
-      target.agentBrowserEntry
+      ...target.agentBrowser.pkg.split("/"),
+      target.agentBrowser.entry
     ),
     "agent-browser",
     true
@@ -291,15 +288,15 @@ describe("locked agent-browser launcher", () => {
     roots.push(root);
     write(
       path.join(root, "bun.lock"),
-      `  "${target.agentBrowserPackage}": ["${target.agentBrowserPackage}@0.45.0", "", {}, "sha512-fixture"],\n` +
+      `  "${target.agentBrowser.pkg}": ["${target.agentBrowser.pkg}@0.45.0", "", {}, "sha512-fixture"],\n` +
         `  "agent-device": ["agent-device@0.21.39", "", {}, "sha512-fixture"],`
     );
     write(path.join(root, "node_modules", "agent-device", "bin", "agent-device.mjs"), "");
     const nativeSource = path.join(
       root,
       "node_modules",
-      ...target.agentBrowserPackage.split("/"),
-      target.agentBrowserEntry
+      ...target.agentBrowser.pkg.split("/"),
+      target.agentBrowser.entry
     );
     write(nativeSource, "REAL_NATIVE_BINARY_BYTES", true);
 

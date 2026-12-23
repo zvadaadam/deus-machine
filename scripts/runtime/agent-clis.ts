@@ -9,13 +9,12 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { get } from "node:https";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { releaseArchive } from "./lib/release-archive.mjs";
 import { AGENT_BROWSER_PLATFORM_PACKAGES } from "../../shared/lib/agent-browser-platform";
-import { resolveRuntimeStagePaths } from "../../shared/runtime";
+import { stagedBinDir } from "../../shared/lib/cli-path";
+import { download, releaseArchive } from "./lib/release-archive.mjs";
 import { readLockedPackage, verifyIntegrity } from "./lib/locked-package.cjs";
 
 type LockedPackage = ReturnType<typeof readLockedPackage>;
@@ -23,13 +22,31 @@ type LockedPackage = ReturnType<typeof readLockedPackage>;
 const runtimeDir = path.dirname(fileURLToPath(import.meta.url));
 const defaultProjectRoot = path.resolve(runtimeDir, "../..");
 
-type BundledRuntimeKey = "darwin-arm64" | "darwin-x64" | "linux-x64";
+const RIPGREP_VERSION = "15.2.0";
+const RIPGREP = [
+  {
+    runtimeKey: "darwin-arm64",
+    ripgrepTarget: "aarch64-apple-darwin",
+    sha256: "3750b2e93f37e0c692657da574d7019a101c0084da05a790c83fd335bad973e4",
+  },
+  {
+    runtimeKey: "darwin-x64",
+    ripgrepTarget: "x86_64-apple-darwin",
+    sha256: "af7825fcc69a2afc7a7aea55fc9af90e26421d8f20fe59df32e233c0b8a231c1",
+  },
+  {
+    runtimeKey: "linux-x64",
+    ripgrepTarget: "x86_64-unknown-linux-musl",
+    sha256: "33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c",
+  },
+] as const;
 
-interface AgentCliTarget {
-  runtimeKey: BundledRuntimeKey;
-  agentBrowserPackage: (typeof AGENT_BROWSER_PLATFORM_PACKAGES)[BundledRuntimeKey]["pkg"];
-  agentBrowserEntry: (typeof AGENT_BROWSER_PLATFORM_PACKAGES)[BundledRuntimeKey]["entry"];
-}
+export const AGENT_CLI_TARGETS = RIPGREP.map((target) => ({
+  ...target,
+  agentBrowser: AGENT_BROWSER_PLATFORM_PACKAGES[target.runtimeKey],
+}));
+
+type AgentCliTarget = (typeof AGENT_CLI_TARGETS)[number];
 
 export interface PrepareAgentCliOptions {
   log?: (line: string) => void;
@@ -37,20 +54,8 @@ export interface PrepareAgentCliOptions {
   runtimeKeys?: readonly AgentCliTarget["runtimeKey"][];
 }
 
-export const AGENT_CLI_TARGETS: readonly AgentCliTarget[] = (
-  ["darwin-arm64", "darwin-x64", "linux-x64"] as const
-).map((runtimeKey) => ({
-  runtimeKey,
-  agentBrowserPackage: AGENT_BROWSER_PLATFORM_PACKAGES[runtimeKey].pkg,
-  agentBrowserEntry: AGENT_BROWSER_PLATFORM_PACKAGES[runtimeKey].entry,
-}));
-
 function relativeFromProjectRoot(projectRoot: string, targetPath: string): string {
   return path.relative(projectRoot, targetPath).split(path.sep).join("/");
-}
-
-export function stagedBinDir(projectRoot: string, runtimeKey: BundledRuntimeKey): string {
-  return path.join(resolveRuntimeStagePaths(projectRoot).electron.root, "bin", runtimeKey);
 }
 
 function nodeModulesPackagePath(projectRoot: string, packageName: string): string {
@@ -61,39 +66,12 @@ function nodeModulesPackagePath(projectRoot: string, packageName: string): strin
   return path.join(projectRoot, "node_modules", scope, name);
 }
 
-function fetchBuffer(url: string): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    get(url, (response) => {
-      if (
-        response.statusCode &&
-        response.statusCode >= 300 &&
-        response.statusCode < 400 &&
-        response.headers.location
-      ) {
-        response.resume();
-        fetchBuffer(response.headers.location).then(resolve, reject);
-        return;
-      }
-
-      if (response.statusCode !== 200) {
-        response.resume();
-        reject(new Error(`GET ${url} failed with HTTP ${response.statusCode}`));
-        return;
-      }
-
-      const chunks: Buffer[] = [];
-      response.on("data", (chunk: Buffer) => chunks.push(chunk));
-      response.on("end", () => resolve(Buffer.concat(chunks)));
-    }).on("error", reject);
-  });
-}
-
 async function extractPackageArtifact(
   lockedPackage: LockedPackage,
   log: (line: string) => void
 ): Promise<{ packageRoot: string; cleanup: () => void; sourceDescription: string }> {
   log(`Downloading ${lockedPackage.packageName}@${lockedPackage.version}`);
-  const tarball = await fetchBuffer(lockedPackage.url);
+  const tarball = await download(lockedPackage.url);
   verifyIntegrity(tarball, lockedPackage);
 
   const tempRoot = mkdtempSync(path.join(tmpdir(), "deus-agent-cli-"));
@@ -140,36 +118,19 @@ function copyExecutable(source: string, destination: string): void {
   chmodSync(destination, 0o755);
 }
 
-const RIPGREP_VERSION = "15.2.0";
-const RIPGREP = {
-  "darwin-arm64": {
-    target: "aarch64-apple-darwin",
-    sha256: "3750b2e93f37e0c692657da574d7019a101c0084da05a790c83fd335bad973e4",
-  },
-  "darwin-x64": {
-    target: "x86_64-apple-darwin",
-    sha256: "af7825fcc69a2afc7a7aea55fc9af90e26421d8f20fe59df32e233c0b8a231c1",
-  },
-  "linux-x64": {
-    target: "x86_64-unknown-linux-musl",
-    sha256: "33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c",
-  },
-};
-
 async function stageRipgrep(
   projectRoot: string,
-  runtimeKey: BundledRuntimeKey,
+  bin: string,
+  { ripgrepTarget, sha256 }: AgentCliTarget,
   log: (line: string) => void
 ) {
-  const { target, sha256 } = RIPGREP[runtimeKey];
-  const name = `ripgrep-${RIPGREP_VERSION}-${target}`;
+  const name = `ripgrep-${RIPGREP_VERSION}-${ripgrepTarget}`;
   const archive = await releaseArchive(
     `https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/${name}.tar.gz`,
     path.join(projectRoot, "dist", "cache", "rg", `${name}.tar.gz`),
     sha256,
     log
   );
-  const bin = stagedBinDir(projectRoot, runtimeKey);
   execFileSync("tar", ["-xzf", archive, "-C", bin, "--strip-components=1", `${name}/rg`]);
 }
 
@@ -351,18 +312,18 @@ export async function prepareAgentClis(options: PrepareAgentCliOptions = {}): Pr
     for (const name of ["claude", "codex", "codex-runtime", "rg"]) {
       rmSync(path.join(targetDir, name), { recursive: true, force: true });
     }
-    await stageRipgrep(projectRoot, target.runtimeKey, log);
+    await stageRipgrep(projectRoot, targetDir, target, log);
 
-    const lockedAgentBrowser = readLockedPackage(projectRoot, target.agentBrowserPackage);
+    const lockedAgentBrowser = readLockedPackage(projectRoot, target.agentBrowser.pkg);
     const agentBrowserPackage = await resolvePackageRoot(
       projectRoot,
       lockedAgentBrowser,
-      target.agentBrowserEntry,
+      target.agentBrowser.entry,
       log
     );
     try {
       copyExecutable(
-        path.join(agentBrowserPackage.packageRoot, target.agentBrowserEntry),
+        path.join(agentBrowserPackage.packageRoot, target.agentBrowser.entry),
         path.join(targetDir, "agent-browser-bin")
       );
       const launcher = path.join(targetDir, "agent-browser");

@@ -1,6 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { PACKAGED_SYSTEM_PATHS } from "../runtime";
+import { PACKAGED_SYSTEM_PATHS, resolveRuntimeStagePaths } from "../runtime";
 
 const CLI_TOOL_NAME_PATTERN = /^[a-zA-Z0-9._+-]+$/;
 
@@ -10,9 +10,9 @@ function getElectronResourcesPath(): string | null {
   );
 }
 
-function getRuntimeKey(): string | null {
+export function getHostRuntimeKey() {
   if (process.platform === "darwin" && (process.arch === "arm64" || process.arch === "x64")) {
-    return `darwin-${process.arch}`;
+    return `darwin-${process.arch}` as const;
   }
   if (process.platform === "linux" && process.arch === "x64") {
     return "linux-x64";
@@ -25,11 +25,13 @@ function isPackagedRuntime(): boolean {
   return process.env.DEUS_PACKAGED === "1";
 }
 
-export function getDevStagedCliDirectory(projectRoot = process.cwd()): string | null {
-  const runtimeKey = getRuntimeKey();
-  if (!runtimeKey) return null;
+export function stagedBinDir(projectRoot: string, runtimeKey: string): string {
+  return join(resolveRuntimeStagePaths(projectRoot).electron.root, "bin", runtimeKey);
+}
 
-  return join(projectRoot, "dist", "runtime", "electron", "bin", runtimeKey);
+export function getDevStagedCliDirectory(projectRoot = process.cwd()): string | null {
+  const runtimeKey = getHostRuntimeKey();
+  return runtimeKey && stagedBinDir(projectRoot, runtimeKey);
 }
 
 function getBundledCliDirectoryCandidates(): string[] {
