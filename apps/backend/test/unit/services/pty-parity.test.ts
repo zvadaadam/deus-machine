@@ -11,7 +11,6 @@
  */
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { TERMINAL_INPUT_MAX } from "@shared/terminal";
 import { describe, expect, it } from "vitest";
 import { openPty } from "../../../src/services/pty.service";
 
@@ -73,8 +72,7 @@ describe(`terminal parity (${engine})`, () => {
     const script = `stty raw -echo; echo ready; head -c ${paste.length} | cksum; echo done`;
     const reader = open("/bin/sh", ["-c", script]);
     await until(() => reader.output().includes("ready"));
-    for (let at = 0; at < paste.length; at += TERMINAL_INPUT_MAX)
-      reader.terminal.write(paste.slice(at, at + TERMINAL_INPUT_MAX));
+    reader.terminal.write(paste);
     await until(() => reader.output().includes("done"));
     const sum = execFileSync("cksum", { input: paste }).toString().trim();
     expect(reader.output()).toContain(sum);

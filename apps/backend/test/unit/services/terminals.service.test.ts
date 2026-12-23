@@ -1,7 +1,7 @@
 /** How long a terminal lives, what a window that comes to it is sent, and what is refused. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { terminalOutput, type TerminalOutput } from "@shared/api/terminal";
-import { TERMINAL_INPUT_MAX } from "@shared/terminal";
+import { TERMINAL_INPUT_MAX, TERMINAL_INPUT_PIECE } from "@shared/terminal";
 import type { PtySpec } from "../../../src/services/pty.service";
 
 interface Shell extends PtySpec {
@@ -383,29 +383,30 @@ describe("what is typed before the shell can take it", () => {
     expect(shell().written).toEqual(["bun run dev\nyes\r", "more"]);
   });
 
-  it("is still typed when more than is kept comes after it", async () => {
-    openTerminal({ workspaceId: "w1", id: t1 });
+  it("is typed whole when it is a long paste, in the pieces a window sends", async () => {
+    const paste = ["a", "b", "c"].map((letter) => letter.repeat(TERMINAL_INPUT_PIECE));
+    openTerminal({ workspaceId: "w1", id: t1, command: "bun run dev" });
     show(t1);
-    type("echo earlier\r");
-    expect(() => type("x".repeat(TERMINAL_INPUT_MAX))).toThrow("This terminal is still starting.");
-    type("echo later\r");
+    type(paste[0]);
+    // Its shell is up, and the command waits.
     await settle();
-    expect(shell().written).toEqual(["echo earlier\recho later\r"]);
+    type(paste[1]);
+    type(paste[2]);
+    type("\r");
+    expect(shell().written).toEqual([]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(shell().written.join("") === `bun run dev\n${paste.join("")}\r`).toBe(true);
   });
 
-  it("is kept up to what one write may carry, for each start", async () => {
-    const most = "x".repeat(TERMINAL_INPUT_MAX);
-    const { onExit } = await openShown();
-    onExit(0);
-    type("\r");
-    type(most);
-    expect(() => type("x")).toThrow();
+  it("is refused once there is more than is kept, and what was kept is typed", async () => {
+    const piece = "x".repeat(TERMINAL_INPUT_MAX);
+    const kept = (8 * 1024 * 1024) / TERMINAL_INPUT_MAX;
+    openTerminal({ workspaceId: "w1", id: t1 });
+    show(t1);
+    for (let count = 0; count < kept; count++) type(piece);
+    expect(() => type("x")).toThrow("This terminal is still starting.");
     await settle();
-    shell().onExit(0);
-    type("\r");
-    type(most);
-    await settle();
-    expect(shell().written).toEqual([most]);
+    expect(shell().written.join("") === piece.repeat(kept)).toBe(true);
   });
 
   it("is not typed into the shell that a retry starts", async () => {

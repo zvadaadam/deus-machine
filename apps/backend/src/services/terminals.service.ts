@@ -17,7 +17,6 @@ import {
 import type { InputOf } from "@shared/api/op";
 import { getErrorMessage } from "@shared/lib/errors";
 import { personShell } from "@shared/lib/person-shell";
-import { TERMINAL_INPUT_MAX } from "@shared/terminal";
 import { ConflictError, NotFoundError } from "../lib/errors";
 import { loadWorkspace } from "../middleware/workspace-loader";
 import { openCloudPty } from "./agent/cloud/driver";
@@ -34,6 +33,9 @@ export const MAX_TERMINALS = 50;
 
 /** A shell reads its profile before it takes a command. */
 const COMMAND_DELAY_MS = 300;
+
+/** Characters held for a starting shell: more than anyone pastes, and gone once it is up. */
+const HELD_MAX = 8 * 1024 * 1024;
 
 interface Terminal extends TerminalInfo {
   readonly workspaceId: string;
@@ -113,7 +115,7 @@ export function writeTerminal({ id, data }: InputOf<typeof writeTerminalOp>): vo
   if (shell === "ended") {
     if (data.includes("\r")) restart(terminal);
   } else if (typeof shell === "object" && !typing) shell.write(data);
-  else if (terminal.held.length + data.length <= TERMINAL_INPUT_MAX) terminal.held += data;
+  else if (terminal.held.length + data.length <= HELD_MAX) terminal.held += data;
   else throw new ConflictError("This terminal is still starting.");
 }
 
