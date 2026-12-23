@@ -1,3 +1,4 @@
+/* global getComputedStyle */
 // Terminals belong to the backend: the real backend, shells and web app, in headless Chromium.
 // Run: node --import tsx test/e2e/terminals.browser.mjs (Node SQLite ABI).
 import assert from "node:assert/strict";
@@ -93,18 +94,16 @@ async function openWindow(t, width = 1440) {
     page.connections++;
     const host = socket.connectToServer();
     page.dropConnection = () => socket.close({ code: 1012, reason: "Dropped by the test" });
-    let asked;
+    const lists = new Set();
     let held;
     socket.onMessage((message) => {
-      const { type, id, resource } = JSON.parse(message);
-      if (page.holdsList && type === "q:request" && resource === "terminals") asked = id;
+      const { id, resource } = JSON.parse(message);
+      if (resource === "terminals") lists.add(id);
       host.send(message);
     });
     // What comes after the list waits behind it, as it would on one slow connection.
     host.onMessage((message) => {
-      const { type, id, resource } = JSON.parse(message);
-      if (page.holdsList && (resource === "terminals" || (type === "q:response" && id === asked)))
-        held ??= [];
+      if (page.holdsList && lists.has(JSON.parse(message).id)) held ??= [];
       if (held) held.push(message);
       else socket.send(message);
     });
@@ -155,8 +154,16 @@ const screen = (page) =>
   page
     .locator(".xterm-rows > div")
     .evaluateAll((rows) => rows.map((row) => row.textContent.trimEnd()));
-/** The rows on screen with every cell's colours and style. */
-const drawn = (page) => page.locator(".xterm-rows").innerHTML();
+/** The rows on screen, each run of cells with its colours and style. */
+const drawn = (page) =>
+  page.locator(".xterm-rows > div").evaluateAll((rows) =>
+    rows.map((row) =>
+      Array.from(row.children, (cells) => {
+        const { color, backgroundColor, fontWeight, fontStyle } = getComputedStyle(cells);
+        return [cells.textContent, color, backgroundColor, fontWeight, fontStyle].join(" ");
+      })
+    )
+  );
 async function shows(page, pattern) {
   let text;
   const seen = async () => pattern.test((text = (await screen(page)).join("\n")));
@@ -175,15 +182,20 @@ async function countsWithoutGap(page) {
   const viewport = page.locator(".xterm-viewport");
   let next = 1;
   for (let top = 0; ; ) {
-    await viewport.evaluate((element, y) => (element.scrollTop = y), top);
-    await pause(100);
-    const ticks = await ticksOn(page);
+    let ticks;
+    const reached = async () => {
+      await viewport.evaluate((element, y) => (element.scrollTop = y), top);
+      await pause(100);
+      ticks = await ticksOn(page);
+      return ticks[0] <= next;
+    };
+    // More than once: a line printed in the same moment takes xterm back to the end.
+    await until(reached, 5_000, `line ${next}, which is missing`);
     assert.deepEqual(
       ticks,
       ticks.map((_, index) => ticks[0] + index),
       "the lines on one screen follow each other"
     );
-    assert(ticks[0] <= next, `lines ${next} to ${ticks[0] - 1} are missing`);
     next = ticks.at(-1) + 1;
     const { scrollTop, clientHeight, scrollHeight } = await viewport.evaluate((element) => ({
       scrollTop: element.scrollTop,
@@ -271,13 +283,13 @@ test("a full-screen program looks the same however a window comes to it", async 
     await page.locator(".xterm").waitFor({ state: "detached" });
     await tab(page, "Terminal 1").click();
     await shows(page, /resized 0 key none/);
-    assert.equal(await drawn(page), painted);
+    assert.deepEqual(await drawn(page), painted);
   });
 
   await t.test("after a reload", async () => {
     await page.reload();
     await shows(page, /resized 0 key none/);
-    assert.equal(await drawn(page), painted);
+    assert.deepEqual(await drawn(page), painted);
     await page.screenshot({ path: path.join(evidence, "full-screen-after-reload.png") });
   });
 
@@ -286,25 +298,25 @@ test("a full-screen program looks the same however a window comes to it", async 
     await openWorkspace(narrow, 7);
     await tab(narrow, "Terminal 1").click();
     await shows(narrow, /resized 1 key none/);
+    // The window the person comes to sets the size.
     await type(page, "a");
-    await shows(narrow, /key "a"/);
+    await shows(narrow, /resized 2 key "a"/);
     await type(narrow, "b");
-    await shows(page, /resized 1 key "b"/);
+    await shows(page, /resized 3 key "b"/);
 
-    // Each question has one answer, though two windows show the terminal.
+    // Each question has one answer, though two windows show the terminal. And both have shown it for
+    // a while: neither has answered the other's size with its own.
     await type(page, "?");
     await shows(page, /answers 1\+1\+1/);
-
-    // Both have shown it for a while: neither has answered the other's size with its own.
     await pause(1_000);
-    assert.match((await screen(page)).join("\n"), /resized 1 key "\?"/);
-    assert.equal(await drawn(page), await drawn(narrow));
+    assert.match((await screen(page)).join("\n"), /resized 3 key "\?" answers 1\+1\+1/);
+    assert.deepEqual(await drawn(page), await drawn(narrow));
 
-    // The window whose pane changes sets the size.
+    // So does the window whose pane changes.
     await page.setViewportSize({ width: 1300, height: 900 });
-    await shows(narrow, /resized 2 /);
+    await shows(narrow, /resized 4 /);
     await pause(1_000);
-    assert.match((await screen(page)).join("\n"), /resized 2 /);
+    assert.match((await screen(page)).join("\n"), /resized 4 /);
   });
 });
 

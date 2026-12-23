@@ -261,7 +261,7 @@ try {
       followEntries.push(entry);
       if (entry.event === "snapshot") snapshots.push(workspaceTitle(entry.data));
     });
-    const terminalId = { id: "follow-across-reconnect" };
+    const terminalId = { id: crypto.randomUUID() };
     const write = async (action, input) =>
       assert.equal((await b.runtime.sendMutate(action, input)).success, true);
     await write("openTerminal", { ...terminalId, workspaceId: hostDb.workspace });

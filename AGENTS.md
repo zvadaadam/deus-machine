@@ -171,7 +171,8 @@ missed, or a `q:reset` when the host no longer holds that far back (a restart
 included: a number never means two events, even across processes). A chat's
 stream then opens with any part still being typed, as it stands
 (`services/agent/open-parts.ts`), so a client that returns mid-reply shows the
-whole reply so far. A terminal's output opens with its screen in the same way. A transcript is read once (`messages`) and then changes on
+whole reply so far. A terminal's output opens with its screen in the same way: that is
+the first event a follower draws. A transcript is read once (`messages`) and then changes on
 a client in one way only: its chat's stream, folded into the page. The
 client package does this bookkeeping; a consumer supplies only `onReset`
 ("something may have been missed: read the state again"). So a reconnect does
@@ -307,7 +308,8 @@ attaches or reconnects shows the terminal as it stands, but for the few things t
 file lists as known limits. That screen is the one that answers a program's questions;
 windows stay silent (`leaveAnswersToBackend`), or two windows would answer twice. A
 program that prints faster than a window can draw is sent as its screen now and then
-(`terminal-feed.ts`). The window the person last came to sets a terminal's size.
+(`terminal-feed.ts`). The last `showTerminal` sets a terminal's size: a window sends one
+when it attaches, when its pane changes and when the person comes to it.
 
 `terminal-screen.ts` is the only file that reads xterm's private fields, so
 `@xterm/headless` and `@xterm/addon-serialize` are pinned to exact versions. Its test

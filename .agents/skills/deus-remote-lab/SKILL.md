@@ -98,31 +98,32 @@ Match each `snapshot`, `delta`, `event` or `reset` follow line to the `receive` 
 For a reset the client emits on return, that entry is the authentication reply. The follow ends with a separate count.
 
 To check an unnumbered stream, follow a terminal across a drop. A terminal opens in a workspace that has started, so this needs `lab up --host board`.
-In shell B, open one in the seeded workspace (`$ws_id` above).
+In shell B, open one in the seeded workspace (`$ws_id` above). Its id is a UUID of your choice.
 
 ```sh
-lab device call writer openTerminal "{\"workspaceId\":\"$ws_id\",\"id\":\"probe\"}"
+id=7a0b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d
+lab device call writer openTerminal "{\"workspaceId\":\"$ws_id\",\"id\":\"$id\"}"
 ```
 
 Start the follow in shell A and leave it running. Its first line is the terminal’s `screen`.
 
 ```sh
-lab device follow phone terminalOutput '{"id":"probe"}' --for 60
+lab device follow phone terminalOutput '{"id":"7a0b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d"}' --for 60
 ```
 
 The shell starts when a client first shows the terminal, in that client’s size and colors. What is typed before it is up waits for it.
 
 ```sh
 colors=$(bun -e 'const c = "#808080"; console.log(JSON.stringify({ ansi: Array(16).fill(c), foreground: c, background: c, cursor: c }))')
-lab device call writer showTerminal "{\"id\":\"probe\",\"cols\":80,\"rows\":24,\"colors\":$colors}"
-lab device call writer writeTerminal '{"id":"probe","data":"echo before\r"}'
+lab device call writer showTerminal "{\"id\":\"$id\",\"cols\":80,\"rows\":24,\"colors\":$colors}"
+lab device call writer writeTerminal "{\"id\":\"$id\",\"data\":\"echo before\\r\"}"
 lab fault drop phone
-lab device call writer writeTerminal '{"id":"probe","data":"echo meanwhile\r"}'
+lab device call writer writeTerminal "{\"id\":\"$id\",\"data\":\"echo meanwhile\\r\"}"
 lab device wait phone online --timeout 30
 ```
 
-Expect a reset on its own line, then a new `screen` holding both words. Only `sessionEvents` is resumable.
-Close the terminal once that screen is there: `lab device call writer closeTerminal '{"id":"probe"}'`.
+Expect a reset on its own line, then a new `screen` holding both words, or the last of them in the `data` after it. Only `sessionEvents` is resumable.
+Close the terminal once both words are there: `lab device call writer closeTerminal "{\"id\":\"$id\"}"`.
 After a relay restart or dropped socket, expect each retained missed event once, in order. After a host restart, expect a reset and reread the chat.
 
 ## Add an assistant and call a tool
