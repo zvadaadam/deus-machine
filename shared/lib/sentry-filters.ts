@@ -5,6 +5,8 @@ import { stripUrlFragments } from "./url-fragments";
 export function beforeBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb | null {
   const { category, data } = breadcrumb;
   if (category === "console" || category?.startsWith("ui.")) return null;
+  // Stored breadcrumbs also leave in the SDK's reports on itself, which skip `beforeSend`.
+  if (category === "navigation" && data) stripUrlFragments(data);
   if (data && (category === "fetch" || category === "xhr" || category === "http")) {
     return {
       ...breadcrumb,
@@ -24,6 +26,11 @@ export function beforeSend(event: ErrorEvent): ErrorEvent {
 }
 
 /** The rest of an address can name a person's file, hold a key, or be a whole picture (`data:`). */
-function schemeAndHost(url: string): string {
-  return url.replace(/^([a-z][\w+.-]*:)?(?:(\/\/)(?:[^/?#]*@)?([^/?#]*))?[^]*$/i, "$1$2$3");
+function schemeAndHost(address: string): string {
+  try {
+    const { protocol, host } = new URL(address);
+    return protocol === "http:" || protocol === "https:" ? `${protocol}//${host}` : protocol;
+  } catch {
+    return "";
+  }
 }

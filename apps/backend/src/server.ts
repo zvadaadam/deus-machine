@@ -55,6 +55,12 @@ Sentry.init({
   sendDefaultPii: false,
   // The name is the computer's, which is often its owner's.
   includeServerName: false,
+  integrations: [
+    // An incoming request can hold a local file path, a sign-in's query or a pairing code.
+    Sentry.requestDataIntegration({
+      include: { cookies: false, data: false, headers: false, query_string: false, url: false },
+    }),
+  ],
   beforeBreadcrumb,
   initialScope: { tags: { process: "backend" } },
 });
