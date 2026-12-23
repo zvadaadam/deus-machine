@@ -35,6 +35,7 @@ export const groups = {
     "node --import tsx test/e2e/queued-messages.browser.mjs",
     "node --import tsx test/e2e/board.browser.mjs",
     "node --import tsx test/e2e/artifacts.browser.mjs",
+    "node --import tsx test/e2e/terminals.browser.mjs",
     "node --import tsx test/e2e/usage-limit.browser.mjs",
     "bun run test:e2e:workspace-start",
   ],

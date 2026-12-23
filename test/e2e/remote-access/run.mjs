@@ -256,34 +256,47 @@ try {
     const followEntries = [],
       snapshots = [],
       terminal = [];
+    let shown = "";
     const live = slowCloud.follow("workspaces", {}, (entry) => {
       followEntries.push(entry);
       if (entry.event === "snapshot") snapshots.push(workspaceTitle(entry.data));
     });
     const terminalId = { id: "follow-across-reconnect" };
+    const write = async (action, input) =>
+      assert.equal((await b.runtime.sendMutate(action, input)).success, true);
+    await write("openTerminal", { ...terminalId, workspaceId: hostDb.workspace });
     const output = slowCloud.follow("terminalOutput", terminalId, (entry) => {
       followEntries.push(entry);
-      terminal.push(entry.event === "event" ? entry.data.type : entry.event);
+      const kind = entry.event === "event" ? entry.data.type : entry.event;
+      if (kind === "screen") shown = "";
+      if (kind === "screen" || kind === "data") shown += entry.data.data;
+      if (kind === "screen" || kind === "reset") terminal.push(kind);
     });
     const subscribedSince = (seq) =>
       slowCloud.state(seq).entries.some((e) => e.frame === "q:subscribed");
-    const echo = async () =>
-      assert.equal(
-        (await b.runtime.sendMutate("ptySpawn", { ...terminalId, command: "/bin/echo" })).success,
-        true
-      );
+    // The quotes keep the typed line from reading as the answer to it.
+    const echo = (word) => write("writeTerminal", { ...terminalId, data: `echo ${word}""!\r` });
+    const grey = "#808080";
     await until(() => snapshots.includes("Through the relay") && subscribedSince(0));
     const expired = await waitForRevocation;
     assert.equal(expired.exitCode, 2, "a timed-out wait can be observed again");
     assert.equal(expired.state, "online");
     assert.ok(expired.entries.some((e) => e.frame === "q:subscribe"));
-    await echo();
-    await until(() => terminal.includes("exit"));
+    await write("showTerminal", {
+      ...terminalId,
+      cols: 80,
+      rows: 24,
+      colors: { ansi: Array(16).fill(grey), foreground: grey, background: grey, cursor: grey },
+    });
+    await until(() => shown, 15_000, "the shell's prompt");
+    await echo("before");
+    await until(() => shown.includes("before!"));
     const cursor = slowCloud.log.at(-1).seq;
     slowCloud.blackhole = true;
     await rename(b, "While the phone sleeps");
     const silent = await slowCloud.wait("offline", AbortSignal.timeout(8_000));
     assert.equal(silent.state, "offline");
+    await echo("meanwhile");
     const during = slowCloud.state(cursor).entries;
     assert.deepEqual(slowCloud.state(cursor).entries, during, "reading never consumes entries");
     assert.equal(during[0].seq, cursor + 1);
@@ -295,12 +308,10 @@ try {
       15_000,
       "fresh snapshot and renewed stream subscription"
     );
-    await echo();
-    await until(() => terminal.filter((event) => event === "exit").length === 2);
-    assert.deepEqual(
-      terminal.filter((event) => event !== "data"),
-      ["exit", "reset", "exit"]
-    );
+    await until(() => shown.includes("meanwhile!"));
+    assert.ok(shown.includes("before!"), "the screen sent on return holds what came before");
+    assert.deepEqual(terminal, ["screen", "reset", "screen"]);
+    await write("closeTerminal", terminalId);
     for (const { seq, ms, event } of followEntries) {
       assert.deepEqual(
         slowCloud.log[seq - 1],
@@ -318,7 +329,7 @@ try {
     slowCloud.runtime.dispose();
     await rename(b, "Through the relay");
     check(
-      "A slow Deus Cloud only delays dialing. After a silent connection recovers, the workspace follow gets the new title and the terminal follow reports a reset before new output"
+      "A slow Deus Cloud only delays dialing. After a silent connection recovers, the workspace follow gets the new title and the terminal follow a reset, then the screen with what it missed"
     );
 
     // ---- 6. Slow authentication ----

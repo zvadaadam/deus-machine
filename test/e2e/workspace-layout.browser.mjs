@@ -94,7 +94,27 @@ const server = await createServer({
           return `
         export * from ${JSON.stringify(path.join(root, "apps/web/src/platform/ws/index.ts"))};
         const sendRequest = async (name, params) => {const r=await fetch("/api/query/"+name,{method:"POST",body:JSON.stringify(params)});if(!r.ok)throw new Error("Files temporarily unavailable");return r.json();};
-        export const call = async (op, input) => (op.kind === "read" ? sendRequest(op.name, input) : {});
+        // The terminals outlive a reload, as the backend's do; a change reaches the page as its list.
+        const terminals = JSON.parse(sessionStorage.getItem("fixture-terminals") ?? "[]");
+        const publishTerminals = (workspaceId) => {
+          sessionStorage.setItem("fixture-terminals", JSON.stringify(terminals));
+          window.client.setQueryData(["terminals", workspaceId], terminals.filter((t) => t.workspaceId === workspaceId));
+        };
+        export const call = async (op, input) => {
+          if (op.name === "terminals") return terminals.filter((t) => t.workspaceId === input.workspaceId);
+          if (op.name === "openTerminal") {
+            const number = terminals.filter((t) => t.workspaceId === input.workspaceId).length + 1;
+            terminals.push({ id: input.id, workspaceId: input.workspaceId, title: "Terminal " + number });
+            publishTerminals(input.workspaceId);
+            return;
+          }
+          if (op.name === "closeTerminal") {
+            const [closed] = terminals.splice(terminals.findIndex((t) => t.id === input.id), 1);
+            publishTerminals(closed.workspaceId);
+            return;
+          }
+          return op.kind === "read" ? sendRequest(op.name, input) : {};
+        };
         export const follow = () => () => {};
       `;
       },
@@ -637,7 +657,16 @@ try {
   await view("split");
   await page.keyboard.press("Control+Backslash");
   await view("content");
-  // View preferences survive reload; split widths and live terminal tabs do not.
+  // View preferences and the place of a terminal's tab survive a reload; split widths and a blank
+  // browser tab do not.
+  const tabKinds = () =>
+    page.evaluate(() =>
+      window
+        .layoutState()
+        .first.workspaceTabs.map((t) => t.kind)
+        .filter((kind) => kind !== "browser")
+    );
+  const placed = await tabKinds();
   await page.reload();
   await view("content");
   const saved = await page.evaluate(() =>
@@ -645,11 +674,8 @@ try {
   );
   assert.equal(saved.state.layouts.first.panelMode, "content");
   assert.equal(saved.state.layouts.second.panelMode, "split");
-  assert.equal(
-    saved.state.layouts.first.workspaceTabs.some((t) => t.kind === "terminal"),
-    false,
-    "live terminal tabs are never persisted"
-  );
+  assert.ok(placed.slice(0, -1).includes("terminal"), "another tab stands after the terminal's");
+  assert.deepEqual(await tabKinds(), placed, "a terminal's tab keeps its place");
   assert(!("chatPanelCollapsed" in saved.state.layouts.first));
   await page.keyboard.press("Control+Backslash");
   await view("split");
