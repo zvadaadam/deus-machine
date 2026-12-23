@@ -1,7 +1,7 @@
 import * as Sentry from "@sentry/react";
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { beforeBreadcrumb } from "@shared/lib/sentry-breadcrumb";
+import { beforeBreadcrumb, beforeSend } from "@shared/lib/sentry-filters";
 import { startAnalytics } from "@/platform/analytics";
 import App from "./App";
 import "../global.css";
@@ -18,6 +18,7 @@ Sentry.init({
   release: `deus@${__APP_VERSION__}`,
   sendDefaultPii: false,
   beforeBreadcrumb,
+  beforeSend,
   enabled: !import.meta.env.DEV,
 });
 

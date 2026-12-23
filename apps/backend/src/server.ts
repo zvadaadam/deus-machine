@@ -6,7 +6,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app";
 import { stopProcessGroups } from "@shared/lib/process-groups";
 import { allowAgentlessForEnv } from "@shared/lib/child-env";
-import { beforeBreadcrumb } from "@shared/lib/sentry-breadcrumb";
+import { beforeBreadcrumb } from "@shared/lib/sentry-filters";
 import {
   closeAll as closeAllWsConnections,
   onDeviceConnectionsChange,
@@ -53,6 +53,8 @@ Sentry.init({
   dsn: "https://7d01f9d51458e372a7e6f48649842653@o4510970844020736.ingest.us.sentry.io/4510971283898368",
   environment: process.env.NODE_ENV === "production" ? "production" : "development",
   sendDefaultPii: false,
+  // The name is the computer's, which is often its owner's.
+  includeServerName: false,
   beforeBreadcrumb,
   initialScope: { tags: { process: "backend" } },
 });
