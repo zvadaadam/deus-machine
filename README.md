@@ -69,9 +69,7 @@ Your code stays on your machine. You bring your own API key and pay Anthropic or
 
 ### 1. Install
 
-**Desktop app (recommended)** — download for [macOS](https://github.com/zvadaadam/deus-machine/releases/latest) from GitHub Releases.
-
-Linux packaged desktop builds are disabled until the native packaged runtime and bundled agent CLIs are staged and verified for Linux. Use the CLI or web app for Linux servers today.
+**Desktop app (recommended)** — download for [macOS or Linux](https://github.com/zvadaadam/deus-machine/releases/latest) from GitHub Releases.
 
 **CLI on any machine** — one command:
 
@@ -81,7 +79,7 @@ npx deus-machine
 
 ### 2. Connect your AI agent
 
-First launch walks you through setup. The packaged macOS app includes the native Claude and Codex agent CLIs it needs; bring an API key or provider login from [Anthropic](https://console.anthropic.com/) or [OpenAI](https://platform.openai.com/).
+Choose an agent during setup or in Settings → AI Providers. Deus downloads its CLI and walks you through sign-in. You can also install Claude Code or Codex by sending your first message.
 
 ### 3. Start building
 
