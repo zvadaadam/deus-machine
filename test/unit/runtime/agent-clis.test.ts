@@ -31,6 +31,7 @@ vi.mock("../../../scripts/runtime/lib/release-archive.mjs", () => ({
 }));
 
 const require = createRequire(import.meta.url);
+const { assertNoAgentClis } = require("../../../scripts/runtime/electron-builder-after-pack.cjs");
 const { FileMatcher, copyFiles } = require("app-builder-lib/out/fileMatcher.js");
 const roots: string[] = [];
 afterEach(() => {
@@ -76,13 +77,14 @@ describe("bundled tools", () => {
     "keeps agent CLIs out of dev and packaged PATH for $runtimeKey",
     async (target) => {
       const { root, binDir } = await stage(target);
+      assertNoAgentClis(binDir);
       for (const name of ["claude", "codex", "codex-runtime"]) {
-        expect(readdirSync(binDir)).not.toContain(name);
         write(
           path.join(binDir, name === "codex-runtime" ? "codex-runtime/bin/codex" : name),
           "must not ship"
         );
       }
+      expect(() => assertNoAgentClis(binDir)).toThrow("first use");
       const config = parse(
         readFileSync(new URL("../../../electron-builder.yml", import.meta.url), "utf8")
       );

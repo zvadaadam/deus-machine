@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { BUNDLED_CLIS } = require("../electron-builder-after-pack.cjs");
+const { assertNoAgentClis, BUNDLED_CLIS } = require("../electron-builder-after-pack.cjs");
 const { ENGINE_STARTED, assertEngineStarted } = require("./engine-ready.cjs");
 const {
   PROJECT_ROOT,
@@ -84,7 +84,7 @@ async function smokeBackend(runtimeBin, binDir) {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
   console.log(
-    "[runtime-smoke] packaged runtime backend started the agent engine, and read its database"
+    "[runtime-smoke] packaged runtime backend started the agent engine and read its database"
   );
 }
 
@@ -95,6 +95,7 @@ async function smokePackagedRuntime(options) {
     : appPath;
   const binDir = path.join(resourcesDir, "bin");
   const runtimeBin = path.join(binDir, "deus-runtime");
+  assertNoAgentClis(binDir);
   assertExecutable(runtimeBin, "packaged Deus runtime");
   assertHostRunnableArch(runtimeBin, "Packaged runtime");
 

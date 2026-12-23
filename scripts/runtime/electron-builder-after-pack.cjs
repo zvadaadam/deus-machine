@@ -26,6 +26,14 @@ const PROJECT_ROOT = path.resolve(__dirname, "../..");
 const BUNDLED_BINARIES = ["deus-runtime", "gh", "rg", "agent-browser-bin"];
 const BUNDLED_CLIS = [...BUNDLED_BINARIES, "agent-browser", "agent-device"];
 
+function assertNoAgentClis(binDir) {
+  for (const entry of fs.readdirSync(binDir)) {
+    if (["claude", "codex", "codex-runtime", "agy"].includes(entry)) {
+      throw new Error(`The engine installs ${entry} on first use. Remove it from the package.`);
+    }
+  }
+}
+
 function resourcesDirForContext(context) {
   const productName = context.packager?.appInfo?.productFilename ?? "Deus";
   if (context.electronPlatformName === "darwin") {
@@ -150,11 +158,7 @@ function verifyPackagedLayout(context) {
     }
   }
 
-  for (const entry of fs.readdirSync(binDir)) {
-    if (["claude", "codex", "codex-runtime", "agy"].includes(entry)) {
-      throw new Error(`The engine installs ${entry} on first use. Remove it from the package.`);
-    }
-  }
+  assertNoAgentClis(binDir);
 
   if (platform === "darwin") {
     const foreignLibraries = execFileSync("otool", ["-L", path.join(binDir, "deus-runtime")], {
@@ -178,5 +182,6 @@ module.exports = async function afterPack(context) {
 };
 
 module.exports.BUNDLED_CLIS = BUNDLED_CLIS;
+module.exports.assertNoAgentClis = assertNoAgentClis;
 module.exports.pruneCanvasRuntimeBinaries = pruneCanvasRuntimeBinaries;
 module.exports.verifyPackagedLayout = verifyPackagedLayout;

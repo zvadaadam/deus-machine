@@ -72,6 +72,24 @@ it.each([api.agentCliProgress, api.agentAuthChanges])(
   }
 );
 
+it("carries a download failure's category to the chat and clears it on retry", () => {
+  const client = observe();
+  const key = queryKeys.settings.agentAuth;
+  const harness = "codex-app-server";
+  client.setQueryData<AgentAuthAnswer>(key, {
+    clis: [{ harness, state: "missing" }],
+    auth: [],
+    logins: [],
+  });
+  const [cli] = vi.mocked(useStream).mock.calls;
+  const progress = { harness, version: "1", receivedBytes: 0 };
+  cli![2]({ ...progress, phase: "failed", category: "network" });
+  const row = () => client.getQueryData<AgentAuthAnswer>(key)?.clis[0];
+  expect(row()).toMatchObject({ state: "failed", category: "network" });
+  cli![2]({ ...progress, phase: "downloading" });
+  expect(row()?.category).toBeUndefined();
+});
+
 it("reads workspace models again when installation or sign-in finishes", async () => {
   const client = observe();
   const [cli, auth] = vi.mocked(useStream).mock.calls;
