@@ -10,8 +10,9 @@ override the pins. The login shell's profile cannot set `CLAUDE_CLI_PATH`
 or `CODEX_CLI_PATH` for the engine.
 
 Onboarding and Settings → AI Providers ask the engine to prepare the chosen
-agent. A first turn can start the same install. The chat and the provider row
-follow `agentCliProgress`. Reading the login or model list starts no download.
+agent. A first turn can start the same install. The chat shows progress above
+the message box while it waits. This row and the provider row follow
+`agentCliProgress`. Reading the login or model list starts no download.
 The chat keeps its install error even when another chat later succeeds.
 
 Once the backend is ready, `apps/backend/src/services/agent/service.ts` asks

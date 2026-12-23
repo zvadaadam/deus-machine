@@ -1,6 +1,4 @@
-import { agentReadiness } from "@shared/agent-readiness";
-import { getAgentLabel } from "@/shared/agents";
-import { useAgentAuth, useSettings } from "@/features/settings/api/settings.queries";
+import { useAgentInstall, useSettings } from "@/features/settings/api/settings.queries";
 import { asksBy, useBots, useChatBots } from "@/features/bots/api";
 import { BotIntro } from "@/features/bots/BotIntro";
 import { BotAnswersRow } from "@/features/bots/BotLines";
@@ -603,17 +601,13 @@ function WorkingIndicator({
   activity: ChatTimeline["activity"];
   startedAt: string | null;
 }) {
+  const install = useAgentInstall(harness);
   const { formattedDuration } = useWorkingDuration({
-    status: "working",
+    status: install ? null : "working",
     latestMessageSentAt: startedAt,
   });
-  // Only follow the shell's cache. Starting a turn must not check every login.
-  const { data } = useAgentAuth(false);
-  const agent = harness && data ? agentReadiness(data, harness) : undefined;
-  const installing =
-    harness && agent?.state === "unknown" && agent.status === "installing"
-      ? `Installing ${getAgentLabel(harness)}${agent.percent === undefined ? "…" : ` · ${agent.percent}%`}`
-      : undefined;
+  if (install) return null;
+  const duration = formattedDuration || "0.0s";
   const variant = match(activity)
     .with("thinking", () => "thinking" as const)
     .with("tool_running", () => "toolExecuting" as const)
@@ -626,12 +620,12 @@ function WorkingIndicator({
       transition={tempo.fast}
       role="status"
       aria-live="polite"
-      aria-label={installing ?? `Working for ${formattedDuration || "0.0s"}`}
+      aria-label={`Working for ${duration}`}
       className="flex items-center gap-2 px-2"
     >
       <CircularPixelGrid variant={variant} size={20} resolution={12} className="shrink-0" />
       <span className="text-foreground ml-1 font-mono text-xs tracking-tight tabular-nums opacity-50">
-        {installing ?? (formattedDuration || "0.0s")}
+        {duration}
       </span>
     </m.div>
   );

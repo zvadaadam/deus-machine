@@ -649,7 +649,7 @@ it("keeps a first-send refusal in an otherwise empty chat", () => {
   }
 });
 
-it("follows local install progress in the working line without starting a login check", () => {
+it("hides the working timer only while the composer shows this chat's install", () => {
   const client = new QueryClient();
   const harness = "codex-app-server";
   const render = (props: Partial<Parameters<typeof Chat>[0]> = {}) =>
@@ -668,9 +668,9 @@ it("follows local install progress in the working line without starting a login 
     client.setQueryData(queryKeys.settings.agentAuth, {
       clis: [{ harness, state: "installing", receivedBytes: 2, totalBytes: 5 }],
     });
-    expect(render()).toContain("Installing Codex · 40%");
-    expect(render({ workspaceKind: "cloud" })).not.toContain("Installing");
-    expect(render({ agentHarness: "claude-code" })).not.toContain("Installing");
+    expect(render()).not.toMatch(/Working for |Installing/);
+    expect(render({ workspaceKind: "cloud" })).toContain('aria-label="Working for ');
+    expect(render({ agentHarness: "claude-code" })).toContain('aria-label="Working for ');
     client.setQueryData(queryKeys.settings.agentAuth, {
       clis: [{ harness, state: "ready" }],
       auth: [],

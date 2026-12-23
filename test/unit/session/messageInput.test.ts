@@ -179,6 +179,53 @@ it("opens a chat from another build with its draft editable and Send disabled", 
   }
 });
 
+it("shows this local turn's install above the input without starting a login check", () => {
+  const harness = "codex-app-server";
+  const key = queryKeys.settings.agentAuth;
+  const show = (status: SessionStatus = "working", agent = harness) => {
+    client.setQueryData(queryKeys.sessions.detail("test"), { status, agent_harness: agent });
+    return renderInput({ workspaceKind: "worktree", sessionStatus: status });
+  };
+  expect(show()).not.toContain("Installing");
+  expect(client.getQueryCache().find({ queryKey: key })?.options).toMatchObject({ enabled: false });
+
+  const cli = { harness, state: "installing" };
+  client.setQueryData(key, { clis: [cli] });
+  expect(show()).toMatch(/role="status"[^>]*>Installing Codex<.*<textarea/);
+  expect(renderInput({ workspaceKind: "cloud", sessionStatus: "working" })).not.toContain(
+    "Installing"
+  );
+  expect(show("idle")).not.toContain("Installing");
+  expect(show("working", "claude-code")).not.toContain("Installing");
+});
+
+it("keeps the queue below the download and drops the percentage while verifying", () => {
+  const harness = "claude-code";
+  const key = queryKeys.settings.agentAuth;
+  const cli = { harness, state: "installing", totalBytes: 5 };
+  client.setQueryData(queryKeys.sessions.detail("test"), {
+    status: "working",
+    agent_harness: harness,
+  });
+  const show = () => renderInput({ workspaceKind: "worktree", sessionStatus: "working" });
+  client.setQueryData(queryKeys.sessions.queued("test"), {
+    items: [{ id: "next", text: "Review this", images: 0, state: "waiting" }],
+    paused: null,
+  });
+  client.setQueryData(key, { clis: [{ ...cli, receivedBytes: 2 }] });
+  expect(show()).toMatch(
+    /Installing Claude Code<\/span>.*>40%<.*Queued messages.*Review this.*<textarea/
+  );
+  client.setQueryData(key, { clis: [{ ...cli, receivedBytes: 5 }] });
+  const verifying = show();
+  expect(verifying).toContain("Installing Claude Code");
+  expect(verifying).not.toContain(">100%<");
+  client.setQueryData(key, { clis: [{ harness, state: "ready" }], auth: [] });
+  const ready = show();
+  expect(ready).not.toContain("Installing");
+  expect(ready).toContain("Review this");
+});
+
 describe("composer Stop availability", () => {
   it.each([
     ["working", true],
