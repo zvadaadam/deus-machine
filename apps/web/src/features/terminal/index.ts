@@ -1,2 +1,7 @@
 export { Terminal } from "./ui/Terminal";
-export { useCloseTerminal, useOpenTerminal, useTerminals } from "./hooks/useTerminals";
+export {
+  useCloseTerminal,
+  useOpenTerminal,
+  useTerminalButton,
+  useTerminals,
+} from "./hooks/useTerminals";

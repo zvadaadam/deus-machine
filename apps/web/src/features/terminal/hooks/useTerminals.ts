@@ -1,7 +1,7 @@
 /** Which terminals a workspace has, as the backend says, and the two writes that change it. */
 
 import { useCallback } from "react";
-import { useMutation, useMutationState, useQuery } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@shared/api";
 import type { InputOf } from "@shared/api/op";
@@ -42,27 +42,50 @@ export function useTerminals(workspaceId: string | null): TerminalInfo[] | undef
   }).data;
 }
 
+type NewTerminal = InputOf<typeof api.openTerminal>;
+
 /** Open a terminal. Its tab takes the launcher's place and comes to the front once there is one. */
 export function useOpenTerminal() {
   const runtime = useRuntimeClient();
-  const { mutateAsync, isPending } = useMutation({
+  const { mutateAsync } = useMutation({
     mutationKey: writing,
-    mutationFn: (terminal: InputOf<typeof api.openTerminal>) =>
-      runtime.call(api.openTerminal, terminal),
+    mutationFn: (terminal: NewTerminal) => runtime.call(api.openTerminal, terminal),
   });
   return useCallback(
-    (
-      terminal: Omit<InputOf<typeof api.openTerminal>, "id">,
-      tab?: { replaceTabId?: string; reveal?: boolean }
-    ) => {
-      // A second click on the launcher.
-      if (tab?.replaceTabId && isPending) return;
+    (terminal: Omit<NewTerminal, "id">, tab?: { replaceTabId?: string; reveal?: boolean }) => {
       const id = crypto.randomUUID();
       mutateAsync({ ...terminal, id })
         .then(() => workspaceLayoutActions.showTerminalTab(terminal.workspaceId, id, tab))
         .catch(refused);
     },
-    [mutateAsync, isPending]
+    [mutateAsync]
+  );
+}
+
+/**
+ * What a Terminal button does. In a New Tab it opens another one there. Elsewhere it shows the one
+ * there is, or opens the first, once the backend has said which it is to be.
+ */
+export function useTerminalButton(workspaceId: string | null): (launcherId?: string) => void {
+  const client = useQueryClient();
+  const terminals = useTerminals(workspaceId);
+  const openTerminal = useOpenTerminal();
+  return useCallback(
+    (launcherId) => {
+      if (!workspaceId || !(launcherId || terminals)) return;
+      if (!launcherId && terminals?.length)
+        return workspaceLayoutActions.showTerminalTab(workspaceId, terminals[0].id);
+      // The button, or another one, can be pressed again before either has rendered.
+      const isOpening = client.isMutating({
+        mutationKey: writing,
+        predicate: ({ state }) => {
+          const { workspaceId: where, command } = state.variables as Partial<NewTerminal>;
+          return where === workspaceId && !command;
+        },
+      });
+      if (!isOpening) openTerminal({ workspaceId }, { replaceTabId: launcherId });
+    },
+    [client, workspaceId, terminals, openTerminal]
   );
 }
 

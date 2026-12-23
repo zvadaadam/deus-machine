@@ -56,11 +56,7 @@ export function useWorkspaceTabsState(workspaceId: string | null) {
   const change = useCallback(
     (act: (workspaceId: string) => void) => {
       if (!workspaceId) return;
-      const { workspaceTabs } = workspaceLayoutActions.getLayout(workspaceId);
-      if (terminals)
-        workspaceLayoutActions.setLayout(workspaceId, {
-          workspaceTabs: placeTerminals(workspaceTabs, terminals),
-        });
+      if (terminals) workspaceLayoutActions.placeTerminals(workspaceId, terminals);
       act(workspaceId);
     },
     [workspaceId, terminals]

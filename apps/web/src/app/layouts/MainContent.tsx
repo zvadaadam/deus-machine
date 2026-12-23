@@ -21,7 +21,7 @@ import {
   tabsFor,
   type ContentTab,
 } from "@/features/workspace-tabs";
-import { useOpenTerminal, useTerminals } from "@/features/terminal";
+import { useTerminalButton } from "@/features/terminal";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { PRActions } from "@/features/workspace/ui/PRActions";
 import { SidebarInset, useSidebar } from "@/components/ui";
@@ -176,17 +176,12 @@ export function MainContent({
   const watchedFolder = isReady && selectedWorkspace ? localFolder(selectedWorkspace) : null;
   const isWatched = useFileWatcher(watchedFolder ? selectedWorkspaceId : null);
 
-  const terminals = useTerminals(contentPaneAvailable ? selectedWorkspaceId : null);
-  const openTerminal = useOpenTerminal();
+  const pressTerminalButton = useTerminalButton(contentPaneAvailable ? selectedWorkspaceId : null);
   const openTool = useCallback(
     (tool: ContentTab, replaceTabId?: string) => {
       if (!selectedWorkspaceId) return;
-      if (tool === "terminal") {
-        // A New Tab asks for another one. Any other button shows the one there is.
-        if (!replaceTabId && terminals?.length)
-          workspaceLayoutActions.showTerminalTab(selectedWorkspaceId, terminals[0].id);
-        else openTerminal({ workspaceId: selectedWorkspaceId }, { replaceTabId });
-      } else {
+      if (tool === "terminal") pressTerminalButton(replaceTabId);
+      else {
         const singletonBrowser =
           tool === "browser" && workspaceKind !== "cloud" && !capabilities.nativeBrowser;
         workspaceLayoutActions.openToolTab(selectedWorkspaceId, tool, {
@@ -199,7 +194,7 @@ export function MainContent({
       const event = toolOpenedEvent[tool];
       if (event) track(event, { workspace_id: selectedWorkspaceId });
     },
-    [selectedWorkspaceId, workspaceKind, terminals, openTerminal]
+    [selectedWorkspaceId, workspaceKind, pressTerminalButton]
   );
 
   usePanelShortcuts({

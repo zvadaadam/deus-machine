@@ -5,6 +5,7 @@
 
 import { create } from "zustand";
 import { createJSONStorage, devtools, persist, type StateStorage } from "zustand/middleware";
+import type { TerminalInfo } from "@shared/api/terminal";
 import { isBlankUrl } from "@/features/browser/types";
 import { disposeBrowserTab, handoffBrowserTab } from "@/features/browser/browserTabLifecycle";
 import { normalizeWorkspaceRelativePath } from "@/features/workspace/lib/normalizeWorkspaceRelativePath";
@@ -22,6 +23,7 @@ import {
   openBrowserTabState,
   openFileTabState,
   openToolTabState,
+  placeTerminals,
   reorderTabState,
   showTerminalTabState,
   showUrlInBrowserTabState,
@@ -468,6 +470,20 @@ export const workspaceLayoutActions = {
     if (nextTabs) {
       store.setLayout(workspaceId, { workspaceTabs: nextTabs });
     }
+  },
+
+  /** Save the tabs, and the one in front, as a window shows them beside these terminals. */
+  placeTerminals: (workspaceId: string, terminals: readonly TerminalInfo[]) => {
+    const { getLayout, setLayout } = useWorkspaceLayoutStore.getState();
+    const { workspaceTabs, activeWorkspaceTabId } = getLayout(workspaceId);
+    const shown = resolveWorkspaceTabs({
+      workspaceTabs: placeTerminals(workspaceTabs, terminals),
+      activeWorkspaceTabId,
+    });
+    setLayout(workspaceId, {
+      workspaceTabs: shown.tabs,
+      activeWorkspaceTabId: shown.activeTabId,
+    });
   },
 
   /** Bring a terminal the backend has to the front. */

@@ -93,8 +93,8 @@ describe("what this window sends the program", () => {
 
   it("is what is typed, and a change of focus after that", async () => {
     const { term, sent, write } = openBrowserWindow();
-    await write("\x1b[?1004h");
-    term.input("ls\r");
+    term.write("\x1b[?1004h", () => term.input("ls\r"));
+    await write("");
     // What xterm says when its text field gains or loses the focus.
     const { coreService } = (term as unknown as { _core: Core })._core;
     coreService.triggerDataEvent("\x1b[I");

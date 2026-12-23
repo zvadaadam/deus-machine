@@ -41,7 +41,8 @@ export function onInput(xterm: Pick<Terminal, "parser" | "onData">, send: (text:
     return false;
   });
   xterm.onData((text) => {
-    if (!drawing) send(text);
+    const isFocusReport = text === "\x1b[I" || text === "\x1b[O";
+    if (!(drawing && isFocusReport)) send(text);
   });
 }
 

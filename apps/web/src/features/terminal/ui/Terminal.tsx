@@ -8,7 +8,7 @@ import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { api } from "@shared/api";
-import { TERMINAL_INPUT_MAX, TERMINAL_MAX, TERMINAL_SCROLLBACK } from "@shared/terminal";
+import { TERMINAL_INPUT_PIECE, TERMINAL_MAX, TERMINAL_SCROLLBACK } from "@shared/terminal";
 import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
 import { drawOutput, leaveAnswersToBackend, onInput } from "../lib/attach";
 import "@xterm/xterm/css/xterm.css";
@@ -18,7 +18,7 @@ import "./Terminal.css";
 const SETTLE_MS = 100;
 
 /** Input in pieces the backend takes, never cutting a character in two. */
-const PIECES = new RegExp(`[^]{1,${TERMINAL_INPUT_MAX / 2}}`, "gu");
+const PIECES = new RegExp(`[^]{1,${TERMINAL_INPUT_PIECE}}`, "gu");
 
 // Tuned for light and dark backgrounds
 const lightTheme = {

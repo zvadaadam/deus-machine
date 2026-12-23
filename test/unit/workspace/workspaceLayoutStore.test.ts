@@ -478,6 +478,16 @@ describe("workspaceLayoutStore", () => {
       expect(shown()).toEqual(["New tab*"]);
     });
 
+    it("leave the view alone when the person moves a tab after the one in front was closed", () => {
+      const files = workspaceLayoutActions.openToolTab("w", "files")!;
+      const changes = workspaceLayoutActions.openToolTab("w", "changes")!;
+      workspaceLayoutActions.showTerminalTab("w", "one");
+      expect(shown()).toEqual(["Files*", "Changes"]);
+      workspaceLayoutActions.placeTerminals("w", []);
+      workspaceLayoutActions.reorderWorkspaceTabs("w", changes, files);
+      expect(shown()).toEqual(["Changes", "Files*"]);
+    });
+
     it("leave the tabs as they are when nothing is new", () => {
       workspaceLayoutActions.showTerminalTab("w", "one");
       const { workspaceTabs } = layoutOf("w");
