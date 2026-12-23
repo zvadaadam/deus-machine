@@ -63,10 +63,7 @@ export function QueueTray({
         {install && (
           <Collapse key="install" className="shrink-0">
             <div className="text-text-secondary flex min-h-8 items-center gap-2 px-4 text-xs">
-              <Loader2
-                aria-hidden
-                className="text-text-tertiary size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
-              />
+              <Loader2 aria-hidden className="text-text-tertiary size-3.5 shrink-0 animate-spin" />
               <span role="status" className="truncate">
                 Installing {install.label}
               </span>

@@ -57,12 +57,11 @@ export function useAgentInstall(harness: string | null) {
   return useQuery({
     ...agentAuthQuery,
     enabled: false,
-    subscribed: !!harness,
     select: (answer) => {
       if (!harness) return;
       const agent = agentReadiness(answer, harness);
-      if (agent.state === "unknown" && agent.status === "installing")
-        return { label: getAgentLabel(harness), percent: agent.percent };
+      if (agent.state !== "unknown" || agent.status !== "installing") return;
+      return { label: getAgentLabel(harness), percent: agent.percent };
     },
   }).data;
 }
