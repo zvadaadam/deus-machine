@@ -171,6 +171,8 @@ async function onListening(port: number): Promise<void> {
   console.log(`Database: ${DB_PATH}`);
   console.log("Server ready!\n");
 
+  setImmediate(agentService.prepareUsedClis);
+
   // Waits for the desktop's account session when it is not handed over yet.
   reconcileRelay();
   // A connected device can keep the Mac awake (the desktop holds the blocker).

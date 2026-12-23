@@ -189,33 +189,33 @@ export async function init({
     sessionTools: (id, own) => toolkit?.(id).compose(own) ?? own,
     onTitle: ({ sessionId, title }) => handler.handleTitle(sessionId, title),
   });
-  const agents = new LocalAgents(link.engine);
-  localAgents = agents;
-  setImmediate(() => {
-    if (localAgents !== agents) return;
-    // An empty tab carries a default harness. Only an accepted local send chose one.
-    try {
-      const used = getDatabase()
-        .prepare<[], { agent_harness: string }>(
-          `SELECT DISTINCT s.agent_harness FROM sessions s
-           JOIN workspaces w ON w.id = s.workspace_id
-           WHERE w.kind = 'worktree' AND s.last_user_message_at IS NOT NULL`
-        )
-        .all();
-      for (const { agent_harness } of used) {
-        if (agent_harness === "claude-code" || agent_harness === "codex-app-server")
-          agents.prepareCli(agent_harness);
-      }
-    } catch (error) {
-      console.warn("[AgentService] Could not prepare local agents at startup:", error);
-    }
-  });
+  localAgents = new LocalAgents(link.engine);
   console.log(
     `[AgentService] Engine started, agents: [${link
       .getAgents()
       .map((a) => a.type)
       .join(", ")}]`
   );
+}
+
+/** Empty tabs carry a default harness. Only an accepted local send chose one. */
+export function prepareUsedClis(): void {
+  if (!localAgents) return;
+  try {
+    const used = getDatabase()
+      .prepare<[], { agent_harness: string }>(
+        `SELECT DISTINCT s.agent_harness FROM sessions s
+         JOIN workspaces w ON w.id = s.workspace_id
+         WHERE w.kind = 'worktree' AND s.last_user_message_at IS NOT NULL`
+      )
+      .all();
+    for (const { agent_harness } of used) {
+      if (agent_harness === "claude-code" || agent_harness === "codex-app-server")
+        localAgents.prepareCli(agent_harness);
+    }
+  } catch (error) {
+    console.warn("[AgentService] Could not prepare local agents at startup:", error);
+  }
 }
 
 /** Stop the engine: turns under way are cancelled, the agent CLIs stopped. */

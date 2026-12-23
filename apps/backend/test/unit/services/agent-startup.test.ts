@@ -70,11 +70,9 @@ afterEach(async () => {
 });
 
 describe("starting the engine", () => {
-  it("prepares only agents used in local chats, once each and after startup", async () => {
-    const nextTick = () => new Promise<void>((resolve) => setImmediate(resolve));
-    await nextTick();
+  it("prepares only agents used in local chats, once each when the backend is ready", () => {
+    agentService.prepareUsedClis();
     expect(state.prepareClis).not.toHaveBeenCalled();
-    await agentService.shutdown();
     db.exec(`
       UPDATE sessions SET last_user_message_at = datetime('now') WHERE id = 'remote';
       INSERT INTO sessions (id, workspace_id, agent_harness, last_user_message_at) VALUES
@@ -82,19 +80,23 @@ describe("starting the engine", () => {
         ('b', 'local', 'codex-app-server', datetime('now')),
         ('c', 'local', 'gemini', datetime('now'));
     `);
-    await agentService.init();
-    expect(state.prepareClis).not.toHaveBeenCalled();
-    await nextTick();
+    agentService.prepareUsedClis();
     expect(state.prepareClis).toHaveBeenCalledExactlyOnceWith(["codex-app-server"]);
 
-    await agentService.shutdown();
     state.prepareClis.mockClear();
     db.exec("UPDATE sessions SET last_user_message_at = datetime('now') WHERE id = 'idle'");
-    await agentService.init();
-    await nextTick();
+    agentService.prepareUsedClis();
     expect(state.prepareClis).toHaveBeenCalledTimes(2);
     expect(state.prepareClis).toHaveBeenCalledWith(["claude-code"]);
     expect(state.prepareClis).toHaveBeenCalledWith(["codex-app-server"]);
+  });
+
+  it("skips preparation without a running engine", async () => {
+    db.exec("UPDATE sessions SET last_user_message_at = datetime('now')");
+    await agentService.shutdown();
+    await agentService.init({ agentless: true });
+    agentService.prepareUsedClis();
+    expect(state.prepareClis).not.toHaveBeenCalled();
   });
 
   it("settles local chats left working or waiting, and leaves cloud chats to the platform", () => {
