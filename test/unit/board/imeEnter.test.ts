@@ -44,6 +44,7 @@ const board: BoardDetail = {
   name: "Release",
   workspace_id: "lead",
   coordinator_name: "Lead",
+  project_name: "Studio",
   last_seq: 1,
   waiting: 0,
   delivery_session_id: "chat-1",

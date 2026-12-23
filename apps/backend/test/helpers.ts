@@ -1,6 +1,8 @@
+import type Database from "better-sqlite3";
 import type { Mock } from "vitest";
 import type { AnyOp, InputOf, OutputOf } from "@shared/api/op";
 import type { AnyStream, EventOf, ScopeOf } from "@shared/api/stream";
+import { uuidv7 } from "@shared/lib/uuid";
 import type { AssistantAccess } from "@shared/types/assistants";
 import { LOCAL_CALLER, Registry, type Caller, type Handler } from "../src/api/registry";
 import type { PublishOptions } from "../src/services/streams";
@@ -40,4 +42,14 @@ export function operations(handlers: Handler[], caller: Caller = LOCAL_CALLER) {
   const registry = new Registry(handlers);
   return <O extends AnyOp>(op: O, input?: InputOf<O>): Promise<OutputOf<O>> =>
     registry.run(op.name, op.kind, input, { caller }) as Promise<OutputOf<O>>;
+}
+
+/** An older board with no models, whose posts already go to this chat. */
+export function insertBoard(db: Database.Database, sessionId: string, name: string) {
+  const id = uuidv7();
+  db.prepare(
+    `INSERT INTO boards (id, name, workspace_id, delivery_session_id)
+     SELECT ?, ?, workspace_id, id FROM sessions WHERE id = ?`
+  ).run(id, name, sessionId);
+  return { id, name };
 }

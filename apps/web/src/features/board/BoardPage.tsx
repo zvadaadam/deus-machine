@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, X } from "lucide-react";
-import type { BoardDetail, BoardQuestion } from "@shared/boards";
+import { channelName, type BoardDetail, type BoardQuestion } from "@shared/boards";
 import { getErrorMessage } from "@shared/lib/errors";
 import { SidebarInset } from "@/components/ui/sidebar";
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from "@/components/ui/resizable";
@@ -11,12 +11,15 @@ import { tempo } from "@/shared/lib/tempo";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/shared/lib/utils";
 import { openBoard, type BoardLink } from "./address";
+import { BoardAvatar } from "./BoardAvatar";
 import { BoardFileViewer } from "./BoardFileViewer";
 import { BoardWorkspaceProvider } from "./WorkspaceChip";
-import { BoardHeader, BoardWorkspaceMenu } from "./BoardHeader";
+import { useBoardWorkspace } from "./workspaces";
+import { BoardAbout } from "./BoardAbout";
+import { BoardHeader } from "./BoardHeader";
 import { BoardQuestions } from "./BoardQuestions";
 import { ArtifactDraftContext } from "@/features/artifacts/lib/artifactDraft";
-import { BoardComposer, boardComposerId } from "./BoardComposer";
+import { BoardComposer, boardClosed, boardComposerId } from "./BoardComposer";
 import { CopyThreadLinkButton } from "./CopyThreadLink";
 import { BoardRows, replyCount } from "./BoardMessage";
 import { BoardScroll } from "./BoardScroll";
@@ -38,6 +41,47 @@ function LoadingRows({ label }: { label: string }) {
   );
 }
 
+/** An empty board made from "New board", its words beside the composer they point to. */
+function Welcome({ board }: { board: BoardDetail }) {
+  return (
+    <div className="mt-auto px-4 pt-6 pb-3">
+      <BoardAvatar kind="bot" board={board} className="size-10" />
+      <h2 className="text-foreground mt-3 text-2xl font-semibold wrap-anywhere">
+        Welcome to #{channelName(board.name)}
+      </h2>
+      {!boardClosed(board) && (
+        <p className="text-text-secondary mt-1.5 max-w-md text-base">
+          Describe the work here. Your coordinator starts a workspace for each task and posts
+          updates on this board.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Says that the chat the board delivers to is working. Its room stays, so nothing moves. */
+function CoordinatorWorking({ board }: { board: BoardDetail }) {
+  const working = useBoardWorkspace(board.workspace_id)?.chats?.some(
+    ({ id, status }) => id === board.delivery_session_id && status === "working"
+  );
+  return (
+    <p role="status" className="text-text-muted h-4 shrink-0 px-4 text-xs">
+      <AnimatePresence initial={false}>
+        {working && (
+          <m.span
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0, transition: tempo.fast.exit }}
+            transition={tempo.fast}
+          >
+            The coordinator is working…
+          </m.span>
+        )}
+      </AnimatePresence>
+    </p>
+  );
+}
+
 type JumpTarget = Pick<BoardQuestion, "thread" | "seq">;
 type Jump = JumpTarget & { done: () => void };
 
@@ -46,6 +90,7 @@ function ThreadPane({
   profile,
   thread,
   mobile,
+  covered,
   jump,
   onJump,
 }: {
@@ -53,6 +98,8 @@ function ThreadPane({
   profile: SidebarProfile;
   thread: number;
   mobile: boolean;
+  /** The board's panel lies over it: it keeps its place and marks nothing read. */
+  covered: boolean;
   jump?: Jump;
   onJump: (target: JumpTarget) => void;
 }) {
@@ -63,14 +110,14 @@ function ThreadPane({
   const threadSeenKey = boardThreadSeenKey(seenScope, board.id, thread);
   const latestReplySeq = data ? Math.max(data.root.seq, data.replies.at(-1)?.seq ?? 0) : undefined;
   useEffect(() => {
-    if (latestReplySeq === undefined || before || jump) return;
+    if (latestReplySeq === undefined || before || jump || covered) return;
     const seen = () => {
       if (!document.hidden) useUnreadStore.getState().seeBoardThread(threadSeenKey, latestReplySeq);
     };
     seen();
     document.addEventListener("visibilitychange", seen);
     return () => document.removeEventListener("visibilitychange", seen);
-  }, [threadSeenKey, latestReplySeq, before, jump]);
+  }, [threadSeenKey, latestReplySeq, before, jump, covered]);
   return (
     <aside
       aria-label="Thread"
@@ -93,12 +140,7 @@ function ThreadPane({
         <h2 className="text-foreground text-base font-semibold">Thread</h2>
         <span className="text-text-muted min-w-0 truncate text-xs tabular-nums">#{thread}</span>
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          {mobile && (
-            <>
-              <BoardWorkspaceMenu board={board} />
-              <BoardQuestions board={board} onJump={onJump} />
-            </>
-          )}
+          {mobile && <BoardQuestions board={board} onJump={onJump} />}
           <CopyThreadLinkButton
             boardId={board.id}
             thread={thread}
@@ -121,7 +163,7 @@ function ThreadPane({
           <ArtifactDraftContext.Provider
             value={{
               kind: "reply",
-              composerId: board.read_only ? null : boardComposerId(board.id, thread),
+              composerId: boardClosed(board) ? null : boardComposerId(board.id, thread),
             }}
           >
             <BoardScroll
@@ -175,11 +217,36 @@ function Channel({
   const latest = useCallback(() => page(undefined), []);
   const { data, error } = useBoardChannel({ boardId, before });
   const [jump, setJump] = useState<Jump>();
+  // The thread the board's panel was opened over, `null` for none, `undefined` while closed.
+  const [aboutOver, setAboutOver] = useState<number | null>();
+  const aboutOpen = aboutOver === (thread ?? null);
+  // Moving to another thread closes it for good: coming back must not bring it up again.
+  if (aboutOver !== undefined && !aboutOpen) setAboutOver(undefined);
+  const nameButton = useRef<HTMLButtonElement>(null);
+  const returnTo = useRef<Element | null>(null);
+  const openAbout = () => {
+    returnTo.current = document.activeElement;
+    setAboutOver(thread ?? null);
+  };
+  const closeAbout = useCallback(() => {
+    setAboutOver(undefined);
+    // What is underneath takes focus again only once nothing covers it.
+    requestAnimationFrame(() => {
+      const from = returnTo.current;
+      const back = from instanceof HTMLElement && from !== document.body && from.isConnected;
+      (back ? from : nameButton.current)?.focus({ preventScroll: true });
+    });
+  }, []);
+  // Asking for a thread always shows it, the one under the panel included.
+  const openThread = (seq: number) => {
+    setAboutOver(undefined);
+    openBoard(boardId, seq);
+  };
   const jumpTo = ({ thread, seq }: JumpTarget) => {
     setJump({ thread, seq, done: () => setJump(undefined) });
-    openBoard(boardId, thread);
+    openThread(thread);
   };
-  const covered = compact && !!thread;
+  const covered = compact && (!!thread || aboutOpen);
   const seenScope = useBoardSeenScope();
   const seenKey = seenScope + boardId;
   const lastSeq = data?.board.last_seq;
@@ -193,43 +260,77 @@ function Channel({
     return () => document.removeEventListener("visibilitychange", seen);
   }, [seenKey, lastSeq, before, covered]);
   useEffect(() => {
-    if (!thread) return;
+    if (!thread && !aboutOpen) return;
     const close = (event: KeyboardEvent) => {
       if (
-        event.key === "Escape" &&
-        !event.defaultPrevented &&
-        !document.querySelector('[role="dialog"], [role="menu"]')
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        document.querySelector('[role="dialog"], [role="menu"]')
       )
-        openBoard(boardId);
+        return;
+      if (aboutOpen) closeAbout();
+      else openBoard(boardId);
     };
     document.addEventListener("keydown", close);
     return () => document.removeEventListener("keydown", close);
-  }, [boardId, thread]);
+  }, [boardId, thread, aboutOpen, closeAbout]);
   if (data === undefined && !error) return <LoadingRows label="Loading board" />;
   if (!data)
     return (
       <p role="status" className="text-text-muted p-6 text-sm">
-        {error ? getErrorMessage(error) : "This board was removed with its project."}
+        {error ? getErrorMessage(error) : "This board no longer exists."}
       </p>
     );
   const { board, posts } = data;
-  const threadPane = thread && (
-    <ThreadPane
-      key={thread}
-      board={board}
-      profile={profile}
-      thread={thread}
-      mobile={compact}
-      jump={jump?.thread === thread ? jump : undefined}
-      onJump={jumpTo}
-    />
+  // One column: the thread, and the board's panel over it.
+  const side = (!!thread || aboutOpen) && (
+    <div className="relative h-full overflow-clip">
+      {thread && (
+        <div className="h-full" {...(aboutOpen && { inert: "" })}>
+          <ThreadPane
+            key={thread}
+            board={board}
+            profile={profile}
+            thread={thread}
+            mobile={compact}
+            covered={aboutOpen}
+            jump={jump?.thread === thread ? jump : undefined}
+            onJump={jumpTo}
+          />
+        </div>
+      )}
+      <AnimatePresence initial={false}>
+        {aboutOpen && (
+          <m.div
+            key="about"
+            className="absolute inset-0 z-10"
+            initial={{ x: "100%" }}
+            animate={{ x: 0 }}
+            exit={{ x: "100%", transition: tempo.slow.exit }}
+            transition={tempo.slow}
+          >
+            <BoardAbout board={board} overThread={!!thread} mobile={compact} onClose={closeAbout} />
+          </m.div>
+        )}
+      </AnimatePresence>
+    </div>
   );
+  const toggleAbout = aboutOpen ? closeAbout : openAbout;
   const channel = (
-    <main className={cn("mx-auto flex h-full w-full min-w-0 flex-col", !thread && "max-w-[880px]")}>
-      <BoardHeader board={board} onJump={jumpTo} />
+    <main className={cn("mx-auto flex h-full w-full min-w-0 flex-col", !side && "max-w-[880px]")}>
+      <BoardHeader
+        board={board}
+        onJump={jumpTo}
+        aboutOpen={aboutOpen}
+        onAbout={toggleAbout}
+        nameButton={nameButton}
+      />
       <BoardFileViewer board={board} />
       <ArtifactDraftContext.Provider
-        value={{ kind: "channel", composerId: board.read_only ? null : boardComposerId(board.id) }}
+        value={{
+          kind: "channel",
+          composerId: boardClosed(board) ? null : boardComposerId(board.id),
+        }}
       >
         <BoardScroll
           label="Channel messages"
@@ -238,22 +339,27 @@ function Channel({
           page={page}
           earlier={posts[0] && posts[0].seq > 1 ? posts[0].seq : undefined}
         >
-          {!posts.length && (
-            <p className="text-text-muted px-4 py-3 text-sm">
-              No posts yet. The coordinator posts here when it starts or finishes work.
-            </p>
-          )}
+          {!posts.length &&
+            (board.coordinator_model ? (
+              <Welcome board={board} />
+            ) : (
+              <p className="text-text-muted px-4 py-3 text-sm">
+                No posts yet. The coordinator posts here when it starts or finishes work.
+              </p>
+            ))}
           <BoardRows
             key={before ?? "latest"}
             board={board}
             profile={profile}
             posts={posts}
             channel
+            onThread={openThread}
             selected={thread}
             seenScope={seenScope}
           />
         </BoardScroll>
       </ArtifactDraftContext.Provider>
+      {!boardClosed(board) && <CoordinatorWorking board={board} />}
       <BoardComposer board={board} posts={posts} onPosted={latest} />
     </main>
   );
@@ -264,16 +370,16 @@ function Channel({
           {channel}
         </div>
         <AnimatePresence initial={false}>
-          {threadPane && (
+          {side && (
             <m.div
-              key="thread"
+              key="side"
               className="absolute inset-0 z-10"
               initial={{ x: "100%" }}
               animate={{ x: 0 }}
-              exit={{ x: "100%" }}
-              transition={tempo.slow.layout}
+              exit={{ x: "100%", transition: tempo.slow.exit }}
+              transition={tempo.slow}
             >
-              {threadPane}
+              {side}
             </m.div>
           )}
         </AnimatePresence>
@@ -284,10 +390,10 @@ function Channel({
       <ResizablePanel id="board-channel" order={1} defaultSize={55} minSize={25}>
         {channel}
       </ResizablePanel>
-      {threadPane && <ResizableHandle />}
-      {threadPane && (
+      {side && <ResizableHandle />}
+      {side && (
         <ResizablePanel id="board-thread" order={2} defaultSize={45} minSize={25}>
-          {threadPane}
+          {side}
         </ResizablePanel>
       )}
     </ResizablePanelGroup>

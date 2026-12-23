@@ -5,16 +5,16 @@ import { uuidv7 } from "@shared/lib/uuid";
 import { readPermissionMode } from "@shared/protocol";
 import { continuedPermissionMode, continuedSettings } from "./turn-settings";
 
-/** The message a flush may send: a new turn id, the chat's recorded settings and mode, and the chat as its own reader. */
+/** The message a flush may send: a new turn id, the chat's settings (on the model it names, if any) and mode, and the chat as its own reader. */
 export type NextAgentMessage = ReturnType<typeof nextAgentMessage>;
 
 /**
  * `flush(chat, next)` decides whether there is anything to say; `next()` mints the message it
- * sends, so every delivery continues the chat with its own settings.
+ * sends, so every delivery continues the chat with its own settings, or on the model it names.
  */
 export function agentDelivery(
   name: string,
-  flush: (chat: string, next: () => NextAgentMessage) => Promise<void>
+  flush: (chat: string, next: (model?: string) => NextAgentMessage) => Promise<void>
 ) {
   const scheduled = new Set<string>();
   const flushing = new Set<string>();
@@ -28,7 +28,7 @@ export function agentDelivery(
       // One flush at a time: a release during one only runs it again after, when its message holds the chat.
       if (flushing.has(chat)) return void again.add(chat);
       flushing.add(chat);
-      flush(chat, () => nextAgentMessage(chat))
+      flush(chat, (model) => nextAgentMessage(chat, model))
         .catch((error) => console.warn(`[${name}] Kept for the next release:`, error))
         .finally(() => {
           flushing.delete(chat);
@@ -44,10 +44,10 @@ export function agentDelivery(
   return { schedule, reset };
 }
 
-function nextAgentMessage(chat: string) {
+function nextAgentMessage(chat: string, model?: string) {
   const turnId = uuidv7();
   const permissionMode = continuedPermissionMode(chat);
-  const settings = continuedSettings(chat);
+  const settings = continuedSettings(chat, { model });
   const caller: SessionCaller = {
     kind: "session",
     sessionId: chat,

@@ -18,7 +18,6 @@ function card(part: Part): "keep" | "card" | undefined {
   )
     return "keep";
   if (name === "BrowserShow" && part.state.status === "completed") return "keep";
-  if (name === "create_board" && part.state.status === "completed") return "keep";
   if (name === "PublishArtifact") return "card";
   if (name === "recording_stop" || name === "recording_status") {
     if (part.state.status !== "completed") return name === "recording_stop" ? "card" : undefined;

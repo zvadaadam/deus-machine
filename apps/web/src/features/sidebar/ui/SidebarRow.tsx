@@ -16,11 +16,12 @@ interface SidebarRowProps extends React.ComponentProps<"div"> {
  * Active: bg-selection (warm white in light, elevated in dark)
  * Hover: 4% foreground overlay (barely visible, theme-agnostic)
  * Padding: repo=8px 12px, workspace/action=6px 12px (single-line rows, ~32px)
+ * Touch: a workspace row is 40px, with or without its Archive button
  * Workspace items use same left padding as repo — alignment comes from 20x20 icon wrappers.
  */
 const rowVariants: Record<SidebarRowVariant, string> = {
   repo: "py-2 px-3",
-  workspace: "py-1.5 px-3",
+  workspace: "py-1.5 px-3 pointer-coarse:min-h-10",
   action: "py-1.5 px-3",
 };
 

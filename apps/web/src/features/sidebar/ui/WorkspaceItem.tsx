@@ -1,15 +1,6 @@
 import React from "react";
 import { match } from "ts-pattern";
-import {
-  Archive,
-  Cloud,
-  CloudOff,
-  ClockFading,
-  FolderOpen,
-  Link,
-  Loader2,
-  Pencil,
-} from "lucide-react";
+import { Archive, Cloud, CloudOff, ClockFading, Loader2 } from "lucide-react";
 import NumberFlow from "@number-flow/react";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -23,20 +14,18 @@ import { useAutomationForWorkspace } from "@/features/automations";
 import { useUnreadStore } from "@/features/session/store/unreadStore";
 import { useWorkspaceLayoutStore } from "@/features/workspace/store/workspaceLayoutStore";
 import { prefetchWorkspace } from "@/features/workspace/api/prefetch";
-import { canRecoverStart } from "@/features/workspace/lib/startState";
+import { canArchive } from "@/features/workspace/lib/startState";
 import { workspaceRowStatus } from "../lib/status";
 import { getWorkspaceSecondaryText } from "../lib/utils";
 import { getWorkspaceDisplayName } from "@shared/lib/workspace-name";
 import type { WorkspaceItemProps } from "../model/types";
 import { SidebarRow } from "./SidebarRow";
-import { CoordinatorMark, MakeCoordinator } from "@/features/workspace/ui/CoordinatorRole";
+import { CoordinatorMark } from "@/features/workspace/ui/CoordinatorRole";
 import { WorkspaceGitIcon, WorkspaceAttention } from "./WorkspaceGitIcon";
 import { WorkspaceHoverCard } from "./WorkspaceHoverCard";
-import { WorkspaceStatusChoices } from "./WorkspaceStatusMenu";
-import { ContextMenu, ContextMenuItem, ContextMenuSub } from "@/components/ui/context-menu";
+import { useWorkspaceRowActions } from "./WorkspaceActions";
+import { WorkspaceMenu } from "./WorkspaceMenu";
 import { AnimatedTitle } from "@/components/ui/animated-title";
-import { copyWorkspaceLink } from "@/features/workspace/lib/workspaceAddress";
-import { WorkflowStatusIcon } from "./WorkflowStatusIcon";
 
 /** The same presence as the header and panels; only recoverable states offer wake. */
 function CloudLivenessIcon({ workspace }: { workspace: WorkspaceItemProps["workspace"] }) {
@@ -94,14 +83,11 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
   isActive,
   diffStats,
   onClick,
-  onArchive,
-  onRename,
-  onStatusChange,
-  hidePreview,
 }: WorkspaceItemProps) {
   const [menuOpen, setMenuOpen] = React.useState(false);
   const rowRef = React.useRef<HTMLDivElement>(null);
-  const openingDialogRef = React.useRef(false);
+  const actions = useWorkspaceRowActions();
+  const archive = actions && canArchive(workspace) ? actions.archive : null;
   // Provenance: automation-born workspaces carry a zap beside the name.
   const automation = useAutomationForWorkspace(workspace.id);
   const queryClient = useQueryClient();
@@ -135,15 +121,6 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
         : "Working..."
       : formatTimeAgo(workspace.updated_at));
   const icon = <WorkspaceGitIcon workspace={workspace} displayStatus={status} working={working} />;
-
-  const handleArchive = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    onArchive?.(workspace.id);
-  };
-
-  const canArchive =
-    !isInitializing && !canRecoverStart(workspace) && workspace.state !== "archived" && !!onArchive;
-  const canRename = !isCloudDirectWebMode() && workspace.state !== "archived" && !!onRename;
 
   const row = (
     <SidebarRow
@@ -210,7 +187,7 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
       <div
         className={cn(
           "flex shrink-0 items-center gap-1.5 text-xs transition-opacity",
-          canArchive && "group-hover/sidebar-row:opacity-0"
+          archive && "group-hover/sidebar-row:opacity-0"
         )}
       >
         {showDiff ? (
@@ -246,10 +223,13 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
       </div>
 
       {/* On touch, Archive has its own space beside the row's status. */}
-      {canArchive && (
+      {archive && (
         <button
           type="button"
-          onClick={handleArchive}
+          onClick={(e) => {
+            e.stopPropagation();
+            archive(workspace.id);
+          }}
           aria-label={`Archive workspace ${displayName}`}
           title="Archive workspace"
           className={cn(
@@ -267,7 +247,7 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
   const trigger = (
     <div className={cn(isInitializing && "animate-fade-in-up")}>
       <WorkspaceHoverCard
-        hidePreview={isInitializing || menuOpen || Boolean(hidePreview)}
+        hidePreview={isInitializing || menuOpen || !!actions?.renameOpen}
         isActive={isActive}
         workspace={workspace}
         displayStatus={status}
@@ -280,65 +260,13 @@ export const WorkspaceItem = React.memo(function WorkspaceItem({
     </div>
   );
   return (
-    <ContextMenu
+    <WorkspaceMenu
+      workspace={workspace}
+      isActive={isActive}
       trigger={trigger}
-      onOpenChange={(open) => {
-        setMenuOpen(open);
-        if (open) openingDialogRef.current = false;
-      }}
-      onCloseAutoFocus={(event) => {
-        if (openingDialogRef.current) {
-          openingDialogRef.current = false;
-          event.preventDefault();
-        }
-      }}
-    >
-      {!isActive && (
-        <ContextMenuItem onSelect={() => onClick(workspace)}>
-          <FolderOpen />
-          Open workspace
-        </ContextMenuItem>
-      )}
-      {canRename && (
-        <ContextMenuItem
-          onSelect={() => {
-            openingDialogRef.current = true;
-            onRename(workspace, rowRef.current);
-          }}
-        >
-          <Pencil />
-          Rename
-        </ContextMenuItem>
-      )}
-      <ContextMenuItem onSelect={() => copyWorkspaceLink({ workspaceId: workspace.id })}>
-        <Link />
-        Copy link
-      </ContextMenuItem>
-      <MakeCoordinator workspace={workspace} />
-      {onStatusChange && (
-        <ContextMenuSub
-          label={
-            <>
-              <span aria-hidden="true">
-                <WorkflowStatusIcon status={workspace.status} />
-              </span>
-              Set status
-            </>
-          }
-        >
-          <WorkspaceStatusChoices
-            Item={ContextMenuItem}
-            currentStatus={workspace.status}
-            onStatusChange={(status) => onStatusChange(workspace.id, status)}
-          />
-        </ContextMenuSub>
-      )}
-      {canArchive && (
-        <ContextMenuItem onSelect={() => onArchive(workspace.id)}>
-          <Archive />
-          Archive workspace
-        </ContextMenuItem>
-      )}
-    </ContextMenu>
+      rowRef={rowRef}
+      onOpenWorkspace={() => onClick(workspace)}
+      onOpenChange={setMenuOpen}
+    />
   );
 });

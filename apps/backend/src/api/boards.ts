@@ -1,4 +1,8 @@
 import * as api from "@shared/api/boards";
+import { uuidv7 } from "@shared/lib/uuid";
+import { parseModelValue } from "@shared/models";
+import { toTitle } from "@shared/title";
+import { createLocalWorkspace } from "../services/workspace-init.service";
 import { readBoardAttachmentText } from "../services/boards/attachments";
 import {
   postBoardAttachments,
@@ -12,6 +16,20 @@ import { handle } from "./registry";
 
 export default [
   handle(api.boards, store.listBoards),
+  handle(api.createBoard, async (input) => {
+    const id = uuidv7();
+    await createLocalWorkspace(
+      { repository_id: input.repoId },
+      {
+        role: "coordinator",
+        title: toTitle(input.name + " coordinator")!,
+        firstHarness: parseModelValue(input.coordinatorModel)!.harness,
+        onInsert: (workspace) => store.reserveBoard(id, workspace, input),
+      }
+    );
+    return { id };
+  }),
+  handle(api.updateBoardModels, store.updateBoardModels),
   handle(api.boardChannel, ({ boardId, before }) => {
     const page = store.channelPage(boardId, before);
     if (!page) return null;

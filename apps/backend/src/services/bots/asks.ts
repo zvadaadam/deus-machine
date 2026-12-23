@@ -208,7 +208,7 @@ export async function askBot(caller: SessionCaller, named: string, message: stri
         // The bot's turn keeps this id through the queue, so the row finds it.
         preserveTurnId: true,
         content,
-        ...continuedSettings(botChat, botSettings(botChat)?.model),
+        ...continuedSettings(botChat, { fallback: botSettings(botChat)?.model }),
       },
       { kind: "session", sessionId: caller.sessionId }
     );

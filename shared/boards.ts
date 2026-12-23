@@ -9,7 +9,11 @@ export const boardPostFields = z.object({
 });
 export type BoardPostInput = z.infer<typeof boardPostFields> & { answerTo?: number };
 
-export const boardReadOnlyReason = { archived: "The coordinator workspace is archived." } as const;
+export const boardReadOnlyReason = {
+  archived: "The coordinator workspace is archived.",
+  initializing: "Starting the coordinator workspace…",
+  error: "The coordinator workspace could not start.",
+} as const;
 
 export interface Board {
   id: string;
@@ -25,8 +29,17 @@ export interface Board {
   waiting: number;
 }
 
+/** A row of the board list, with the workspaces its coordinator started, in the order of `BoardDetail.workspaces`. */
+export interface BoardListItem extends Board {
+  workspace_ids: string[];
+}
+
 export interface BoardDetail extends Board {
-  workspaces: Record<string, { name: string; archived: boolean }>;
+  project_name: string;
+  /** Local modelValue strings. Older boards follow their chat until configured. */
+  coordinator_model?: string;
+  worker_models?: string[];
+  workspaces: Record<string, { name: string; archived: boolean; model?: string }>;
   questions?: BoardQuestion[];
 }
 
@@ -230,11 +243,11 @@ export function channelName(name: string) {
   return words ? words.join("-").toLowerCase() : name.trim();
 }
 
-/** What a board post delivered into a chat says: its channel and thread, a blank line, then the post. */
+/** What a board post delivered into a chat says. The second line is there because an agent answers where it is asked. */
 export function boardDeliveryText(channel: string, thread: string, body: string) {
-  return `From #${channel} · ${thread}\n\n${body}`;
+  return `From #${channel} · ${thread}\nThe person reads the board, not this chat. Answer there with post_to_board.\n\n${body}`;
 }
 
-/** Whether a chat message is a board post delivered by `boardDeliveryText`. */
+/** Whether a chat message is a board post delivered by `boardDeliveryText`. Older ones have no second line. */
 export const isBoardDeliveryText = (text: string) =>
-  /^From #[^\n]+ · thread \d+[^\n]*\n\n/u.test(text);
+  /^From #[^\n]+ · thread \d+[^\n]*\n(?:The person reads the board[^\n]*\n)?\n/u.test(text);

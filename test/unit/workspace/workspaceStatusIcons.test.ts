@@ -11,6 +11,7 @@ import {
   gitLifecycleLabel,
   workspaceGitTooltip,
 } from "@/features/sidebar/ui/WorkspaceGitIcon";
+import { WorkspaceActionsProvider } from "@/features/sidebar/ui/WorkspaceActions";
 import { WorkspaceItem } from "@/features/sidebar/ui/WorkspaceItem";
 import { WorkspaceHeader } from "@/features/workspace/ui/WorkspaceHeader";
 import type { Workspace } from "@shared/types/workspace";
@@ -245,13 +246,20 @@ describe("WorkspaceItem unread highlight, diff + attention dot & no click-interc
           createElement(
             TooltipProvider,
             null,
-            createElement(WorkspaceItem, {
-              workspace,
-              isActive: opts.isActive ?? false,
-              diffStats: opts.diffStats,
-              onClick: vi.fn(),
-              onStatusChange: vi.fn(),
-            })
+            createElement(
+              SidebarProvider,
+              null,
+              createElement(
+                WorkspaceActionsProvider,
+                null,
+                createElement(WorkspaceItem, {
+                  workspace,
+                  isActive: opts.isActive ?? false,
+                  diffStats: opts.diffStats,
+                  onClick: vi.fn(),
+                })
+              )
+            )
           )
         )
       );

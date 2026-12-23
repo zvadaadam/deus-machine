@@ -5,10 +5,10 @@
  * All statements are idempotent (IF NOT EXISTS).
  *
  * Tables: repositories, workspaces, sessions, messages, turns, parts, compactions,
- *         bot_asks, coordinator_reports, boards, board_messages, board_attachments,
+ *         bot_asks, coordinator_reports, boards, board_messages, board_workers, board_attachments,
  *         board_message_reactions, paired_devices, assistants, automations, automation_runs,
  *         extension_installations, integration_connections, artifacts, artifact_versions, artifact_comments
- * Indexes: 29
+ * Indexes: 31
  * Triggers: 11 (2 valid project rows, 4 auto-update updated_at, 2 denormalized message_count + auto-seq, 1 chat number, 2 turn end order)
  *
  * The agent-facing tables (messages, turns, parts, compactions) store the
@@ -44,6 +44,7 @@ export const ADDITIVE_COLUMNS: Record<string, Record<string, string>> = {
     role: workspaceRoleColumn,
     started_by: "TEXT",
     first_session_id: "TEXT",
+    first_harness: "TEXT",
     archived_by: "TEXT",
   },
   sessions: {
@@ -56,6 +57,7 @@ export const ADDITIVE_COLUMNS: Record<string, Record<string, string>> = {
   },
   turns: { cancelled_by: "TEXT", end_seq: "INTEGER", requested_turn_id: "TEXT" },
   messages: { origin: "TEXT", steer_id: "TEXT" },
+  boards: { coordinator_model: "TEXT", worker_models: "TEXT" },
   board_messages: { answer_to: "INTEGER" },
   board_attachments: { size_bytes: "INTEGER", line_count: "INTEGER", text_kind: "TEXT" },
 };
@@ -121,8 +123,10 @@ export const SCHEMA_SQL = `
     organization_id TEXT,
     -- Who started it, as the engine's origin (JSON); NULL is the person.
     started_by TEXT,
-    -- Its first chat's id, minted when the workspace is created, until that chat's row exists.
+    -- Its first chat's id, minted when the workspace is created and kept once that chat exists.
     first_session_id TEXT,
+    -- The reserved chat's harness survives a failed checkout and retry.
+    first_harness TEXT,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
@@ -187,6 +191,9 @@ export const SCHEMA_SQL = `
     name TEXT NOT NULL,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     delivery_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    -- Local picker values. Unconfigured boards keep following their delivery chat.
+    coordinator_model TEXT,
+    worker_models TEXT,
     -- The sequence counter and the newest post on the board.
     last_seq INTEGER NOT NULL DEFAULT 0
   );
@@ -221,6 +228,16 @@ export const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_board_questions ON board_messages(board_id, COALESCE(thread_seq, seq))
     WHERE author_kind = 'bot' AND ${mentionCandidateSql("body")};
   CREATE UNIQUE INDEX IF NOT EXISTS idx_board_answers ON board_messages(board_id, answer_to) WHERE answer_to > 0;
+  CREATE INDEX IF NOT EXISTS idx_board_subjects ON board_messages(board_id, about_workspace_id) WHERE about_workspace_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_board_receipts ON board_messages(delivery_session_id) WHERE delivery_session_id IS NOT NULL;
+
+  -- A worker belongs to the board that started it even before its first update.
+  CREATE TABLE IF NOT EXISTS board_workers (
+    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    PRIMARY KEY (board_id, workspace_id)
+  );
 
   CREATE TABLE IF NOT EXISTS board_attachments (
     id TEXT PRIMARY KEY NOT NULL,

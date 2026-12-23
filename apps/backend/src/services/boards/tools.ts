@@ -10,7 +10,6 @@ import {
   isTextAttachment,
 } from "@shared/boards";
 import { tool } from "@shared/host-tool";
-import { TitleSchema } from "@shared/title";
 import { AppError } from "../../lib/errors";
 import * as store from "./store";
 import { coordinatorState, pinBoardTools } from "./coordinator";
@@ -26,23 +25,6 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
   if (!pinBoardTools(sessionId) || coordinatorState(sessionId) !== "ready") return;
   const result = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
   const tools = [
-    tool(
-      "create_board",
-      "Create a named board in the person's sidebar. This chat receives its messages.",
-      { name: TitleSchema },
-      async ({ name }) => result(store.createBoard(sessionId, name))
-    ),
-    tool(
-      "rename_board",
-      "Rename a board in the person's sidebar. Omit board when this workspace has one board.",
-      { board: boardArg, name: TitleSchema },
-      async ({ board, name }, caller: SessionCaller) => {
-        const source = store.deliverySource(sessionId, caller.turnId);
-        const id = store.boardForChat(sessionId, board ?? source?.board);
-        const updated = store.renameBoard(id, name);
-        return result({ board: updated.id, name: updated.name });
-      }
-    ),
     tool(
       "post_to_board",
       'Post a channel message, or reply to a root by number. To include an interactive visual, call PublishArtifact and put its `<artifact id="..." version="..."></artifact>` tag in body.',
@@ -228,14 +210,7 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
           store.deliverySource(sessionId, caller.turnId);
         if (source && name === "read_board") return await run({ board: source.board, ...args });
         if (source && name === "post_to_board") {
-          if (args.new_thread === true) {
-            if (args.thread !== undefined)
-              throw new OperatorError(
-                "invalid_input",
-                "Pass either thread or new_thread, not both."
-              );
-            return await run({ board: source.board, ...args });
-          }
+          if (args.new_thread === true) return await run({ board: source.board, ...args });
           if (args.board !== undefined && args.board !== source.board && args.thread === undefined)
             throw refuse.unsupported("Name a thread when replying on a different board.");
           return await run({ ...source, ...args });

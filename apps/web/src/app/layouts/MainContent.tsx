@@ -76,8 +76,7 @@ interface MainContentProps {
     location?: "local" | "cloud",
     thinkingLevel?: ThinkingLevel,
     /** In the cloud, the organization it starts in; the backend's default when absent. */
-    organizationId?: string | null,
-    role?: "coordinator"
+    organizationId?: string | null
   ) => Promise<boolean>;
 }
 

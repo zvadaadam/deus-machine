@@ -17,7 +17,7 @@ import { WIRE_ERROR_CODES } from "@zvada/agent-server/protocol";
 import { TELL_USER } from "@shared/agent-message";
 import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
 import type { ToolPart } from "@shared/protocol-types";
-import { CATALOG_MODEL_LISTS, defaultModelId } from "@shared/models";
+import { CATALOG_MODEL_LISTS, defaultModelId, pickerModels } from "@shared/models";
 import type { Op } from "@shared/api/op";
 import { SCHEMA_SQL } from "@shared/schema";
 import { deusTools } from "../../../../agent-server/agents/deus-tools";
@@ -147,14 +147,21 @@ import {
 import { persistSessionTitle } from "../../../src/services/agent/persistence";
 import { hasAgentMessages } from "../../../src/services/agent/agent-messages";
 import { buildTurnStartParams } from "../../../src/services/agent/run-config";
-import { deleteFailedWorkspace } from "../../../src/services/workspace-lifecycle";
+import {
+  claimLocalRetry,
+  deleteFailedWorkspace,
+  failStart,
+  finishLocalStart,
+  runWorkspaceAttempt,
+} from "../../../src/services/workspace-lifecycle";
 import { createDeusHost } from "../../../src/services/assistants/host";
+import * as boards from "../../../src/services/boards/store";
 import * as access from "../../../src/services/assistants/access";
 import { getSetting } from "../../../src/services/settings.service";
 import { _resetOperator } from "../../../src/services/assistants/operator";
 import { READ_ONLY } from "../../../src/services/assistants/sentences";
 import { wireTestTurnNotices } from "../../fixtures/turn-notices";
-import { assistantCaller, operations } from "../../helpers";
+import { assistantCaller, insertBoard, operations } from "../../helpers";
 
 const LEAD = { kind: "session", sessionId: "s-lead" } as const;
 
@@ -1292,6 +1299,152 @@ describe("through MCP and as a chat's own tools", () => {
     expect(state.sent).toEqual([]);
   });
 
+  it("scopes whoami, worker selection and the new workspace to the post being delivered", async () => {
+    state.db.exec("UPDATE workspaces SET role = 'coordinator' WHERE id = 'w-lead'");
+    const source = sessionTools("s-lead").compose({ name: "deus", tools: [], call: vi.fn() });
+    const caller = {
+      sessionId: "s-lead",
+      harness: "claude-code",
+      turnId: "post",
+      permissionMode: "bypass_permissions",
+    } as const;
+    const signal = new AbortController().signal;
+    const other = insertBoard(state.db, caller.sessionId, "Other");
+    const { id } = insertBoard(state.db, caller.sessionId, "Release");
+    const model = defaultModelId(CATALOG_MODEL_LISTS, "codex-app-server")!;
+    boards.updateBoardModels({
+      boardId: id,
+      coordinatorModel: "claude-code:fable",
+      workerModels: ["codex-app-server:" + model],
+    });
+    boards.savePost(id, { body: "Check the release" }, { kind: "person", postId: caller.turnId });
+    boards.recordDelivery(id, 1, caller.sessionId, null);
+    const who = await source.call("whoami", {}, caller, signal);
+    expect(JSON.stringify(who.content)).toContain("Release");
+    expect(JSON.stringify(who.content)).toContain(model);
+    expect(JSON.stringify(who.content)).not.toContain("Other");
+    const start = { project: "demo-shop", message: "Check the release", wait: 0 };
+    const refused = await source.call(
+      "start_session",
+      { ...start, agent: "Claude" },
+      caller,
+      signal
+    );
+    const onlyChoice = `choose a worker from this board: {"agent":"codex-app-server","model":"${model}"}. Nothing was started.`;
+    expect(refused).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining(onlyChoice) }],
+    });
+    expect(state.db.prepare("SELECT count(*) FROM workspaces").pluck().get()).toBe(1);
+    // A chat in a workspace that already exists is a worker too.
+    insertWorkspace("w-mobile", "mobile");
+    insertChat("s-mobile", "w-mobile");
+    const there = { ...start, workspace: "mobile" };
+    expect(
+      await source.call("start_session", { ...there, agent: "Claude" }, caller, signal)
+    ).toMatchObject({ isError: true, content: [{ text: expect.stringContaining(onlyChoice) }] });
+    expect(state.sent).toEqual([]);
+    expect((await source.call("start_session", there, caller, signal)).isError).toBeFalsy();
+    expect(state.sent).toMatchObject([{ input: { agentHarness: "codex-app-server", model } }]);
+    // The list can change while the start reads the models: the pair is checked again as the chat is made.
+    const chats = () => state.db.prepare("SELECT count(*) FROM sessions").pluck().get();
+    const [before, lists] = [chats(), state.ops.agentModels!];
+    const saveWorkers = (workerModels: string[]) =>
+      boards.updateBoardModels({
+        boardId: id,
+        coordinatorModel: "claude-code:fable",
+        workerModels,
+      });
+    state.ops.agentModels = (input) => {
+      saveWorkers(["claude-code:sonnet"]);
+      return lists(input);
+    };
+    expect(await source.call("start_session", there, caller, signal)).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining('{"agent":"claude-code","model":"sonnet"}') }],
+    });
+    expect(chats()).toBe(before);
+    state.ops.agentModels = lists;
+    saveWorkers(["codex-app-server:" + model]);
+    const result = await source.call("start_session", start, caller, signal);
+    expect(result.isError).toBeFalsy();
+    expect(Object.values(boards.channelPage(id)!.board.workspaces)).toMatchObject([
+      { name: "new1", model: "codex-app-server:" + model },
+    ]);
+    expect(boards.channelPage(other.id)!.board.workspaces).toEqual({});
+  });
+
+  it("a worker whose start failed runs its chosen model when it is next sent work", async () => {
+    state.db.exec("UPDATE workspaces SET role = 'coordinator' WHERE id = 'w-lead'");
+    const { id: boardId } = insertBoard(state.db, "s-lead", "Release");
+    const usual = defaultModelId(CATALOG_MODEL_LISTS, "codex-app-server")!;
+    const chosen = pickerModels(CATALOG_MODEL_LISTS, "codex-app-server").find(
+      ({ id }) => id !== usual
+    )!.id;
+    boards.updateBoardModels({
+      boardId,
+      coordinatorModel: "claude-code:fable",
+      workerModels: ["codex-app-server:" + chosen],
+    });
+    // Its first turn pins the board tools.
+    sessionTools("s-lead");
+    const host = createDeusHost();
+    const caller = {
+      ...LEAD,
+      harness: "claude-code",
+      turnId: "post",
+      permissionMode: "bypass_permissions",
+    } as const;
+    const { id, workspace } = await host.start!(caller, {
+      project: { id: "r-shop", name: "demo-shop" },
+      message: "Task",
+      turnId: "task",
+      origin: LEAD,
+    });
+    await runWorkspaceAttempt(workspace.id, async (signal) => {
+      failStart(workspace.id, "worktree", { message: "No space", detail: null }, signal);
+    });
+    claimLocalRetry(workspace.id);
+    await runWorkspaceAttempt(workspace.id, async (signal) => {
+      finishLocalStart(workspace.id, signal);
+    });
+    changed();
+    expect(state.sent).toEqual([]);
+    const send = (turnId: string) =>
+      host.send(caller, id, { message: "Task", turnId, origin: LEAD });
+    await send("again");
+    expect(state.sent).toMatchObject([{ input: { model: chosen } }]);
+    // The assignment stands in only until the chat has a model of its own.
+    state.live.clear();
+    state.db
+      .prepare(
+        "INSERT INTO turns (session_id, turn_id, ended_at, execution) VALUES (?, 'own', 1, ?)"
+      )
+      .run(id, JSON.stringify({ harness: "codex-app-server", model: usual }));
+    await send("later");
+    expect(state.sent[1]).toMatchObject({ input: { model: usual } });
+  });
+
+  it("tells a coordinator with no board, or several, what that means for its reports", async () => {
+    state.db.exec("UPDATE workspaces SET role = 'coordinator' WHERE id = 'w-lead'");
+    const source = sessionTools("s-lead").compose({ name: "deus", tools: [], call: vi.fn() });
+    const caller = {
+      sessionId: "s-lead",
+      harness: "claude-code",
+      turnId: "typed",
+      permissionMode: "bypass_permissions",
+    } as const;
+    const who = async () =>
+      JSON.stringify(
+        (await source.call("whoami", {}, caller, new AbortController().signal)).content
+      );
+    expect(await who()).toContain("has no board, so report in this chat");
+    insertBoard(state.db, "s-lead", "Release");
+    expect(await who()).toContain("You coordinate board");
+    insertBoard(state.db, "s-lead", "Other");
+    expect(await who()).toContain("a worker you start there is on no board");
+  });
+
   it("a coordinator in Plan can read its board and the package refuses every board write", async () => {
     const base = { name: "deus", tools: [], call: vi.fn() };
     const ordinary = new Set(
@@ -1310,13 +1463,7 @@ describe("through MCP and as a chat's own tools", () => {
       permissionMode: "plan",
     } as const;
     const signal = new AbortController().signal;
-    const made = await source.call(
-      "create_board",
-      { name: "Release desk" },
-      { ...caller, permissionMode: "bypass_permissions" },
-      signal
-    );
-    expect(made.isError).toBeFalsy();
+    insertBoard(state.db, "s-board", "Release desk");
     const read = await source.call("read_board", {}, caller, signal);
     expect(read.isError).toBeFalsy();
     expect(JSON.stringify(read.content)).toContain("Release desk");
@@ -1324,9 +1471,7 @@ describe("through MCP and as a chat's own tools", () => {
       "read_board",
     ]);
     const writes = boards.filter((tool) => !tool.annotations?.readOnly);
-    expect(writes.map((tool) => tool.name)).toEqual(
-      expect.arrayContaining(["create_board", "post_to_board"])
-    );
+    expect(writes.map((tool) => tool.name).sort()).toEqual(["post_to_board", "react_to_board"]);
     for (const tool of writes) {
       expect(await source.call(tool.name, {}, caller, signal)).toMatchObject({
         isError: true,

@@ -93,8 +93,11 @@ export async function startSettings(
   };
 }
 
-/** The chat's recorded settings. With no model recorded: `first`, else its agent's default. */
-export function continuedSettings(sessionId: string, first?: string): TurnSettings {
+/** An explicit model is for this send. A fallback is only for a chat without a recorded choice. */
+export function continuedSettings(
+  sessionId: string,
+  choice: { model?: string; fallback?: string } = {}
+): TurnSettings {
   const db = getDatabase();
   const session = getSessionRaw(db, sessionId);
   if (!session) throw new OperatorError("not_found", "That session is gone. Nothing was sent.");
@@ -109,15 +112,18 @@ export function continuedSettings(sessionId: string, first?: string): TurnSettin
   const recorded = active && turns.find((turn) => turn.turnId === active.turnId)?.execution;
   // Between admission and turn.started, the holder owns the requested settings.
   const requested = !recorded?.model ? active?.requested : undefined;
-  // The operator does not pass its cutoff, so a send falls back to the catalog, the only list that needs no read.
+  // The operator does not pass its cutoff, so with no fallback a send uses the catalog, the only list that needs no read.
   const gateway = active?.gateway;
   const gatewayRevision = gateway?.binding.revision ?? session.gateway_revision;
   const latest = recorded?.model ? recorded : latestTurnExecution(harness, turns);
   const model =
+    choice.model ??
     requested?.model ??
     gateway?.execution.model ??
     latest?.model ??
-    (gatewayRevision ? undefined : (first ?? defaultModelId(CATALOG_MODEL_LISTS, harness)));
+    (gatewayRevision
+      ? undefined
+      : (choice.fallback ?? defaultModelId(CATALOG_MODEL_LISTS, harness)));
   if (!model)
     throw new OperatorError(
       "unsupported",

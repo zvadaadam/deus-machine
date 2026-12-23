@@ -7,7 +7,7 @@ import {
 } from "@zvada/agent-server/core";
 
 /** Run the production tool and event paths with a deterministic local agent. */
-export async function installScriptedChat(turn) {
+export async function installScriptedChat(turn, extraModels = []) {
   const { AgentLink } = await import("../../../apps/backend/src/services/agent/client.ts");
   const { chatTools } = await import("../../../apps/agent-server/host-link.ts");
   const { deusTools } = await import("../../../apps/agent-server/agents/deus-tools/index.ts");
@@ -23,6 +23,12 @@ export async function installScriptedChat(turn) {
           isDefault: true,
           thinking: { levels: [] },
         },
+        ...extraModels.map(({ id, label }) => ({
+          id,
+          label,
+          harness: this.harness,
+          thinking: { levels: [] },
+        })),
       ];
     }
   }

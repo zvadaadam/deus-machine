@@ -2,6 +2,7 @@ import {
   boardDeliveryText,
   boardReadOnlyReason,
   channelName,
+  type BoardAttachment,
   type BoardPost,
   type BoardPostInput,
   type BoardRow,
@@ -33,12 +34,13 @@ import {
 } from "./attachments";
 import * as store from "./store";
 
-const readingImages = new Set<string>();
+/** Posts on their way to a chat. Until the chat has one, only this says it is not lost. */
+const delivering = new Set<string>();
 
 onInvalidate((resources, ctx) => {
   if (ctx?.sessionIds?.length) {
     if (resources.some((r) => r === "queuedMessages" || r === "session" || r === "sessions")) {
-      const boardIds = store.boardsForDeliveryChats(ctx.sessionIds);
+      const boardIds = store.boardsOfChats(ctx.sessionIds);
       if (boardIds.length) invalidate(["boards", "boardChannel", "boardThread"], { boardIds });
     }
   } else if (resources.includes("workspaces") || resources.includes("sessions")) {
@@ -47,7 +49,7 @@ onInvalidate((resources, ctx) => {
 });
 
 export function undeliveredStatus(post: Pick<BoardPost, "id" | "delivery_session_id">) {
-  return readingImages.has(post.id) ||
+  return delivering.has(post.id) ||
     (post.delivery_session_id && isSendPending(post.delivery_session_id, post.id))
     ? "waiting"
     : "not_delivered";
@@ -107,28 +109,33 @@ async function formatDeliveredTextAttachment(
   );
 }
 
+async function deliveredTexts(workspaceId: string, attachments: BoardAttachment[]) {
+  const texts = await attachmentTextContents(attachments);
+  const workspace = getWorkspaceForMiddleware(getDatabase(), workspaceId);
+  const cwd = workspace && workspace.kind !== "cloud" ? computeWorkspacePath(workspace) : undefined;
+  return Promise.all(texts.map((item) => formatDeliveredTextAttachment(item, cwd)));
+}
+
 async function deliver(boardId: string, post: BoardPost, retry = false) {
-  if (readingImages.has(post.id)) return { seq: post.seq };
+  if (delivering.has(post.id)) return { seq: post.seq };
 
   let recipient = post.delivery_session_id;
-  if (post.attachments?.length) readingImages.add(post.id);
+  delivering.add(post.id);
   try {
-    let images: PartInput[] = [];
-    let textAttachments: LoadedBoardTextAttachment[] = [];
-    if (post.attachments?.length) {
-      [images, textAttachments] = await Promise.all([
-        attachmentImageParts(post.attachments),
-        attachmentTextContents(post.attachments),
-      ]);
-    }
-    const board = store.getBoard(boardId);
+    const [images, texts] = post.attachments?.length
+      ? await Promise.all([
+          attachmentImageParts(post.attachments),
+          deliveredTexts(store.getBoard(boardId).workspace_id, post.attachments),
+        ])
+      : [[], []];
+    // From here to the send nothing waits: the board, its chat and their settings may have changed while files were read.
     // We record the recipient before every send, so only the last attempted chat can have this post's turn.
     // Refuse a used turn there before a retry can select a replacement.
     if (retry && recipient) requireUnusedTurn(recipient, post.id);
     recipient = null;
-    recipient = store.selectAndRecordDeliveryChat(board);
-    store.recordDelivery(boardId, post.seq, recipient, null);
-    const permissionMode = continuedPermissionMode(recipient);
+    const { name, chat, model } = store.beginDelivery(boardId, post.seq);
+    recipient = chat;
+    const permissionMode = continuedPermissionMode(chat);
     if (permissionMode === "plan")
       throw new ConflictError(
         "The coordinator chat is in Plan mode, so it can read but not answer on the board. Turn Plan off there with /plan, send a message in the chat, then choose Send again."
@@ -138,28 +145,22 @@ async function deliver(boardId: string, post: BoardPost, retry = false) {
     const excerpt = context && context.body.replace(/\s+/gu, " ").slice(0, 72).trimEnd();
     const question = post.answer_to ? ` · answer to #${post.answer_to}` : "";
     const thread = `thread ${post.thread_seq ?? post.seq}${question}${excerpt ? ` “${excerpt}”` : ""}`;
-    let deliveredBody = post.body;
-    if (textAttachments.length > 0) {
-      const workspace = getWorkspaceForMiddleware(getDatabase(), board.workspace_id);
-      const cwd =
-        workspace && workspace.kind !== "cloud" ? computeWorkspacePath(workspace) : undefined;
-      const sections = await Promise.all(
-        textAttachments.map((item) => formatDeliveredTextAttachment(item, cwd))
-      );
-      deliveredBody = [post.body.trim(), ...sections].filter(Boolean).join("\n\n");
-    }
-    const text = boardDeliveryText(channelName(board.name), thread, deliveredBody);
+    const body = [post.body.trim(), ...texts].filter(Boolean).join("\n\n");
+    const text = boardDeliveryText(channelName(name), thread, body);
     const content = images.length
       ? JSON.stringify([{ type: "text", text }, ...images] satisfies PartInput[])
       : text;
-    await sendOrQueue({
-      sessionId: recipient,
+    const sent = sendOrQueue({
+      sessionId: chat,
       turnId: post.id,
       preserveTurnId: true,
       content,
-      ...continuedSettings(recipient),
+      ...continuedSettings(chat, { model }),
       permissionMode,
     });
+    // The chat has it now, so a Stop there shows at once.
+    delivering.delete(post.id);
+    await sent;
   } catch (error) {
     store.recordDelivery(
       boardId,
@@ -168,7 +169,7 @@ async function deliver(boardId: string, post: BoardPost, retry = false) {
       error instanceof Error ? error.message : "The chat could not receive this post."
     );
   } finally {
-    readingImages.delete(post.id);
+    delivering.delete(post.id);
   }
   invalidate(["boards", "boardChannel", "boardThread"], { boardIds: [boardId] });
   return { seq: post.seq };

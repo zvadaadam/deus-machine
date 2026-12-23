@@ -68,8 +68,11 @@ import {
   DEFAULT_AGENT_HARNESS,
   defaultModelId,
   harnessNamed,
+  modelValue,
   pickerModels,
 } from "@shared/models";
+import { coordinatorNote, coordinatorTeam, workerModel } from "../boards/team";
+import { assignWorker, assignedModel } from "../boards/store";
 import { LOCAL_CALLER, type Caller } from "../../api/registry";
 import { closeBrowserSession } from "../agent";
 import { archiveWorkspace } from "../workspace-archive.service";
@@ -660,7 +663,8 @@ export function createDeusHost(): DeusHost {
     if (first) first.claimed = true;
     try {
       mayTouch(caller, sessionId);
-      if (input.title) setInitialTitles(getDatabase(), sessionId, input.title, "start");
+      if (input.title && setInitialTitles(getDatabase(), sessionId, input.title, "start"))
+        invalidate(["workspaces"]);
       await sendMessage(
         { sessionId, content: input.message, turnId: input.turnId, ...settings },
         input.origin
@@ -770,7 +774,7 @@ export function createDeusHost(): DeusHost {
     return refusing(async () => {
       if (firsts.get(sessionId)?.claimed === false)
         throw new Refused({ code: "busy", detail: "This chat is being set up." });
-      const settings = continuedSettings(sessionId);
+      const settings = continuedSettings(sessionId, { fallback: assignedModel(sessionId) });
       mayTouch(caller, sessionId);
       try {
         return await write({ sessionId, content: message, turnId, ...settings }, origin);
@@ -938,8 +942,11 @@ export function createDeusHost(): DeusHost {
         }
         // The agent, model and thinking level before anything is made.
         // By its id or as people say it ("Claude", "claude code", "Codex").
+        const team = caller.kind === "session" ? coordinatorTeam(caller) : undefined;
+        const worker = workerModel(team, input);
         const harness =
-          input.harness === undefined ? DEFAULT_AGENT_HARNESS : harnessNamed(input.harness);
+          worker?.harness ??
+          (input.harness === undefined ? DEFAULT_AGENT_HARNESS : harnessNamed(input.harness));
         if (!harness)
           throw new OperatorError(
             "invalid_input",
@@ -952,10 +959,15 @@ export function createDeusHost(): DeusHost {
         ]).catch(() => undefined);
         const refusal = status && signedOutStart(status, harness);
         if (refusal) throw new OperatorError("unsupported", refusal);
-        const settings = await startSettings(harness, input);
+        const settings = await startSettings(
+          harness,
+          worker ? { ...input, model: worker.model } : input
+        );
         if (input.workspace) {
           const workspaceId = input.workspace.id;
           // The commit: checked and inserted in one synchronous step.
+          if (caller.kind === "session")
+            workerModel(coordinatorTeam(caller), { ...input, harness, model: settings.model });
           mayStart(caller, input);
           const sessionId = db.transaction(() =>
             createChat(db, workspaceId, {
@@ -972,7 +984,14 @@ export function createDeusHost(): DeusHost {
         mayStart(caller, input);
         const { workspaceId, firstSessionId } = await createLocalWorkspace(
           { repository_id: input.project.id },
-          { startedBy: input.origin, admit: () => mayStart(caller, input) }
+          {
+            startedBy: input.origin,
+            firstHarness: harness,
+            admit: () => mayStart(caller, input),
+            onInsert: (id) => {
+              if (team?.board) assignWorker(team.board.id, id, modelValue(harness, settings.model));
+            },
+          }
         );
         hold(firstSessionId, { caller, workspaceId, input, settings });
         return entryById(firstSessionId)!;
@@ -1102,9 +1121,9 @@ export function createDeusHost(): DeusHost {
       return refusal ? { code: "access", detail: refusal } : undefined;
     },
 
-    // An outside caller is told which computer it reaches, which the list does not say.
+    // whoami adds only the context the caller can act on.
     async describe(caller) {
-      if (caller.kind !== "external") return undefined;
+      if (caller.kind === "session") return coordinatorNote(caller);
       const assistant = caller.auth.assistant;
       const access = assistant ? `access: ${storedAccess(assistant) ?? "none"}. ` : "";
       return `${access}${whereSentence()}`;

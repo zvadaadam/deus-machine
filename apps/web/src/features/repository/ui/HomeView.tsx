@@ -3,15 +3,7 @@ import { useState, useCallback, useRef, useMemo, useLayoutEffect } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/shared/api/queryKeys";
-import {
-  ArrowUp,
-  ChevronDown,
-  ChevronRight,
-  FolderGit2,
-  FolderOpen,
-  GitBranch,
-  Monitor,
-} from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronRight, FolderOpen, Monitor } from "lucide-react";
 import { capabilities } from "@/platform/capabilities";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { useRemoteMachines, type RemoteMachineWithStatus } from "@/shared/hooks/useRemoteMachines";
@@ -22,7 +14,6 @@ import { cn } from "@/shared/lib/utils";
 import { THIS_COMPUTER } from "@/features/sidebar/lib/location";
 import { useSidebarStore } from "@/features/sidebar/store/sidebarStore";
 import { useHomeComposer } from "@/features/session/hooks/useSessionComposer";
-import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 import {
   extractImagesFromClipboard,
   buildMessageContent,
@@ -34,8 +25,8 @@ import { MissingAttachments } from "@/features/session/ui/MissingAttachments";
 import { PastedImageCard } from "@/features/session/ui/PastedImageCard";
 import type { Repository } from "../types";
 import { tempo } from "@/shared/lib/tempo";
+import { ADD_PROJECT, AddProjectCards, type AddProjectHandlers } from "./AddProjectCards";
 import { CloudToggle, BranchPickerButton } from "./composer/ComposerControls";
-import { CoordinatorToggle, coordinatorDescription } from "./composer/CoordinatorToggle";
 import { RepoPicker } from "./composer/RepoPicker";
 import { useNewChatSelection } from "./composer/useNewChatSelection";
 import { useComposerLocation } from "./composer/useComposerLocation";
@@ -43,8 +34,8 @@ import { ModelPicker } from "@/features/session/ui/model-picker/ModelPicker";
 import type { ThinkingLevel } from "@/shared/agents";
 import { uiActions, useUIStore } from "@/shared/stores/uiStore";
 import { FIRST_MESSAGE_PLACEHOLDER } from "@/features/workspace/lib/newWorkspace";
-import { GitHubIcon } from "@/shared/components/icons/GitHubIcon";
 import { addProjectActions, composerProjects, type AddProjectAction } from "../lib/addProject";
+import { getStoredRepoId, setStoredRepoId } from "../lib/lastProject";
 import { cloudOnlyReason, cloudOnlySendBlock } from "../lib/cloudControl";
 import { useRepoBranches } from "@/features/workspace/api";
 import { toast } from "sonner";
@@ -55,25 +46,6 @@ const HOME_PANE =
 // A fixed offset keeps the heading in place as the composer grows.
 const HOME_HEADING =
   "enter-step text-text-primary mt-[max(24px,calc(45cqh-112px))] w-full max-w-[720px] px-4 text-center text-2xl font-medium tracking-tight [--enter-y:8px] sm:px-6";
-
-// ── Persistence ─────────────────────────────────────────────────────
-const LAST_REPO_KEY = "deus:welcome-last-repo";
-
-function getStoredRepoId(): string | null {
-  try {
-    return localStorage.getItem(LAST_REPO_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function setStoredRepoId(id: string) {
-  try {
-    localStorage.setItem(LAST_REPO_KEY, id);
-  } catch {
-    /* localStorage unavailable */
-  }
-}
 
 // ── Quick Prompts ───────────────────────────────────────────────────
 const QUICK_PROMPTS = [
@@ -100,8 +72,7 @@ interface HomeViewProps {
     /** The thinking level picked here; absent for a model with no thinking control. */
     thinkingLevel?: ThinkingLevel,
     /** In the cloud, the organization it starts in (the composer's). */
-    organizationId?: string | null,
-    role?: "coordinator"
+    organizationId?: string | null
   ) => Promise<boolean>;
   onOpenProject?: () => void;
   onCloneRepository?: () => void;
@@ -156,8 +127,6 @@ export function HomeView({
     clearSent,
   } = useHomeComposer();
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const coordinatorWorkspaces = useExperimentalFeature("coordinator_workspaces");
-  const [coordinatorSelected, setCoordinatorSelected] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const handlePaste = async (e: React.ClipboardEvent) => {
@@ -219,7 +188,6 @@ export function HomeView({
   // switch is on and cannot be turned off, whatever the composer's own choice.
   const lockedReason = cloudOnlyReason(selectedRepo);
   const location = lockedReason ? "cloud" : composerPlace.location;
-  const coordinator = coordinatorWorkspaces && location === "local" && coordinatorSelected;
   const cloudOrganizationId =
     location === "cloud" ? (composerPlace.organization?.id ?? null) : null;
   const ignoreLocation = useCallback(() => {}, []);
@@ -230,38 +198,11 @@ export function HomeView({
   const folderPicker = { nativeFolderPicker: capabilities.nativeFolderPicker };
   const pickerActions = addProjectActions(location, folderPicker);
   const windowActions = windowAddActions ?? addProjectActions("local", folderPicker);
-  const addCards: Record<
-    AddProjectAction,
-    { icon: typeof FolderOpen; title: string; hint: string; link: string; run?: () => void }
-  > = {
-    "start-new": {
-      icon: FolderGit2,
-      title: "Start a new project",
-      hint: "Create a project from scratch or a template",
-      link: "Start new project",
-      run: onStartNewProject,
-    },
-    clone: {
-      icon: GitBranch,
-      title: "Clone from GitHub",
-      hint: "Paste a repository URL or search your GitHub repos",
-      link: "Clone from GitHub",
-      run: onCloneRepository,
-    },
-    "open-local": {
-      icon: FolderOpen,
-      title: "Open a local project",
-      hint: "Browse your filesystem for an existing codebase",
-      link: "Open local project",
-      run: onOpenProject,
-    },
-    "add-from-github": {
-      icon: GitHubIcon as typeof FolderOpen,
-      title: "Add from GitHub",
-      hint: "A repository to work on in the cloud, without cloning it here",
-      link: "Add from GitHub",
-      run: () => onAddFromGitHub?.(),
-    },
+  const addHandlers: AddProjectHandlers = {
+    "start-new": onStartNewProject,
+    clone: onCloneRepository,
+    "open-local": onOpenProject,
+    "add-from-github": () => onAddFromGitHub?.(),
   };
   const [branchSelection, setBranchSelection] = useState<{ repoId: string; branch: string } | null>(
     null
@@ -312,8 +253,7 @@ export function HomeView({
         selectedBranch ?? undefined,
         location,
         selection.sentThinkingLevel,
-        cloudOrganizationId,
-        ...(coordinator ? ["coordinator" as const] : [])
+        cloudOrganizationId
       );
       if (!started) return;
       clearSent();
@@ -331,7 +271,6 @@ export function HomeView({
     selectedBranch,
     location,
     cloudOrganizationId,
-    coordinator,
     onSendMessage,
     clearSent,
   ]);
@@ -510,30 +449,20 @@ export function HomeView({
 
             {/* Bottom toolbar — model picker (left) + send button (right) */}
             <div className="flex items-center justify-between px-1.5 pt-0.5 pb-2">
-              <div className="flex min-w-0 items-center">
-                <ModelPicker
-                  cloud={location === "cloud"}
-                  model={selection.model}
-                  agentHarness={selection.agentHarness}
-                  lists={selection.lists}
-                  gateways={selection.gateways}
-                  thinkingLevel={selection.thinkingLevel}
-                  preferredThinking={selection.preferredThinking}
-                  defaultThinking={selection.defaultThinking}
-                  hasMessages={false}
-                  onModelChange={selection.setModel}
-                  onThinkingLevelChange={selection.setThinkingLevel}
-                  side="bottom"
-                />
-
-                {hasRepos && coordinatorWorkspaces && (
-                  <CoordinatorToggle
-                    cloud={location === "cloud"}
-                    enabled={coordinator}
-                    onToggle={() => setCoordinatorSelected((on) => !on)}
-                  />
-                )}
-              </div>
+              <ModelPicker
+                cloud={location === "cloud"}
+                model={selection.model}
+                agentHarness={selection.agentHarness}
+                lists={selection.lists}
+                gateways={selection.gateways}
+                thinkingLevel={selection.thinkingLevel}
+                preferredThinking={selection.preferredThinking}
+                defaultThinking={selection.defaultThinking}
+                hasMessages={false}
+                onModelChange={selection.setModel}
+                onThinkingLevelChange={selection.setThinkingLevel}
+                side="bottom"
+              />
 
               {/* Send button */}
               <button
@@ -558,13 +487,6 @@ export function HomeView({
             </div>
           </div>
         </ImageDropTarget>
-        <AnimatePresence initial={false}>
-          {hasRepos && coordinator && (
-            <Collapse key="coordinator">
-              <p className="text-text-muted px-2 pt-2 text-sm">{coordinatorDescription}</p>
-            </Collapse>
-          )}
-        </AnimatePresence>
       </div>
 
       <AnimatePresence>
@@ -613,30 +535,7 @@ export function HomeView({
               Add a project to start working with your AI coding agent.
             </p>
 
-            <div className="border-border-subtle bg-bg-elevated/60 overflow-hidden rounded-xl border">
-              {windowActions.map((action, index) => {
-                const card = addCards[action];
-                const Icon = card.icon;
-                return (
-                  <div key={action}>
-                    {index > 0 && <div className="border-border-subtle/50 mx-4 border-t" />}
-                    <button
-                      type="button"
-                      onClick={card.run}
-                      className="hover:bg-bg-raised/40 flex w-full items-start gap-3.5 px-4 py-3.5 text-left transition-colors"
-                    >
-                      <div className="bg-bg-muted mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg">
-                        <Icon className="text-text-tertiary h-4 w-4" />
-                      </div>
-                      <div>
-                        <h3 className="text-text-primary text-sm font-medium">{card.title}</h3>
-                        <p className="text-text-muted mt-0.5 text-xs">{card.hint}</p>
-                      </div>
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+            <AddProjectCards actions={windowActions} handlers={addHandlers} />
           </motion.div>
         )}
       </AnimatePresence>
@@ -658,10 +557,10 @@ export function HomeView({
                 )}
                 <button
                   type="button"
-                  onClick={addCards[action].run}
+                  onClick={addHandlers[action]}
                   className="text-text-disabled hover:text-text-muted text-xs underline-offset-4 transition-colors hover:underline"
                 >
-                  {addCards[action].link}
+                  {ADD_PROJECT[action].link}
                 </button>
               </span>
             ))}

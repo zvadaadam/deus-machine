@@ -143,6 +143,15 @@ export function canRecoverStart(workspace: Pick<Workspace, "start_recoverable">)
   return workspace.start_recoverable === true;
 }
 
+/** A workspace still starting, or one that can be retried or deleted, is not archived. */
+export function canArchive(workspace: Pick<Workspace, "state" | "start_recoverable">): boolean {
+  return (
+    workspace.state !== "initializing" &&
+    workspace.state !== "archived" &&
+    !canRecoverStart(workspace)
+  );
+}
+
 export function workspaceStart(workspace: StartFields): WorkspaceStart {
   const phase =
     workspace.state === "error" ? "failed" : workspace.state === "ready" ? "ready" : "starting";

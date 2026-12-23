@@ -24,6 +24,7 @@ import { onInvalidate } from "../query-engine";
 import { limitNote } from "../assistants/host";
 import { operatorHost } from "../assistants/operator";
 import { coordinatorState } from "./coordinator";
+import { coordinatorTeam } from "./team";
 
 type News = { turnId: string; asked: boolean; restored?: true } & Omit<Released, "ended">;
 /** By coordinator chat, then by worker chat. */
@@ -151,14 +152,15 @@ function trackReports(coordinator: string, workers: string[], id: string) {
   };
 }
 
-async function flush(coordinator: string, next: () => NextAgentMessage) {
+async function flush(coordinator: string, next: (model?: string) => NextAgentMessage) {
   const news = held.get(coordinator);
   if (!news) return;
   if (!open(coordinator)) return drop(coordinator);
   if (holdingTurn(coordinator)) return;
   // The read is the coordinator chat's own, made for the turn it is about to take.
   const carried = [...news];
-  const lines = await describe(next().caller, carried);
+  const { caller } = next();
+  const lines = await describe(caller, carried);
   // A turn may have ended, been stopped by the lead or changed while we read its chat.
   if (held.get(coordinator) !== news || holdingTurn(coordinator)) return;
   if (!open(coordinator)) return drop(coordinator);
@@ -181,7 +183,7 @@ async function flush(coordinator: string, next: () => NextAgentMessage) {
         : [`read_session any of them for the rest, e.g. read_session ${named}.`]),
   ].join("\n");
   // An agent's message: it joins a standing hold, and counts against the agents' five.
-  const { turnId, permissionMode, settings } = next();
+  const { turnId, permissionMode, settings } = next(coordinatorTeam(caller)?.model);
   const reports = carried.filter(([, entry]) => !entry.asked).map(([worker]) => worker);
   await enqueueMessage(
     {

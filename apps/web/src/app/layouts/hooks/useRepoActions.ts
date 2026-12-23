@@ -12,10 +12,11 @@
  * - handleNewWorkspaceFromGitHub (a workspace on a pull request or branch)
  *
  * Every flow that adds a project ends the same way: Home, with the project
- * chosen, where the first message creates its first workspace.
+ * chosen, where the first message creates its first workspace. On a new board
+ * the form stays, with the project chosen there.
  */
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { Repository } from "@/features/repository/types";
 import { useCreateWorkspace } from "@/features/workspace/api";
@@ -31,9 +32,11 @@ import { useStartNewProject } from "./useStartNewProject";
 
 interface UseRepoActionsOptions {
   selectWorkspace: (id: string | null) => void;
+  /** The new board form is on screen. */
+  creatingBoard: boolean;
 }
 
-export function useRepoActions({ selectWorkspace }: UseRepoActionsOptions) {
+export function useRepoActions({ selectWorkspace, creatingBoard }: UseRepoActionsOptions) {
   const createWorkspaceMutation = useCreateWorkspace();
   const addRepoMutation = useAddRepo();
   const expandRepo = useSidebarStore((s) => s.expandRepo);
@@ -54,9 +57,20 @@ export function useRepoActions({ selectWorkspace }: UseRepoActionsOptions) {
     }
   }
 
-  /** A project was added: show Home with it chosen. */
+  // Read when an add finishes, which can be long after it began.
+  const creatingBoardRef = useRef(creatingBoard);
+  useEffect(() => {
+    creatingBoardRef.current = creatingBoard;
+  }, [creatingBoard]);
+  const [boardProject, setBoardProject] = useState<Repository | null>(null);
+
+  /** A project was added: choose it on the new board form, else show Home with it chosen. */
   function startIn(repo: Repository) {
     expandRepo(repo.id);
+    if (creatingBoardRef.current) {
+      setBoardProject(repo);
+      return;
+    }
     openNewWorkspace({ repoId: repo.id });
   }
 
@@ -132,6 +146,9 @@ export function useRepoActions({ selectWorkspace }: UseRepoActionsOptions) {
 
   return {
     handleNewWorkspaceFromGitHub,
+
+    /** The project last added from the new board form. */
+    boardProject,
 
     // Clone flow (delegated to useCloneRepo)
     ...clone,
