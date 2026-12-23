@@ -649,6 +649,50 @@ it("keeps a first-send refusal in an otherwise empty chat", () => {
   }
 });
 
+it("shows a local install in the working line and a failed download only for that agent", () => {
+  const client = new QueryClient();
+  const harness = "codex-app-server";
+  const render = (props: Partial<Parameters<typeof Chat>[0]> = {}) =>
+    renderChat(client, {
+      sessionId: messages[0].session_id,
+      messages,
+      sessionStatus: "working",
+      loading: false,
+      agentHarness: harness,
+      ...props,
+    });
+  try {
+    client.setQueryData(queryKeys.settings.agentAuth, {
+      clis: [{ harness, state: "installing", receivedBytes: 2, totalBytes: 5 }],
+    });
+    expect(render()).toContain("Installing Codex · 40%");
+    expect(render({ workspaceKind: "cloud" })).not.toContain("Installing");
+    expect(render({ agentHarness: "claude-code" })).not.toContain("Installing");
+    client.setQueryData(queryKeys.settings.agentAuth, {
+      clis: [{ harness, state: "failed", category: "network" }],
+    });
+    const error = {
+      sessionStatus: "error",
+      errorCategory: "network",
+      errorMessage: "Registry offline",
+    } as const;
+    const failure = render(error);
+    expect(failure).toContain("Couldn’t download Codex");
+    expect(failure).toContain("Check your internet connection and send your message again.");
+    expect(failure).toContain(">Details</summary>Registry offline");
+    expect(render({ ...error, workspaceKind: "cloud" })).not.toContain("download");
+    client.setQueryData(queryKeys.settings.agentAuth, {
+      clis: [{ harness, state: "ready" }],
+      auth: [],
+    });
+    expect(render(error)).toContain("Registry offline");
+    expect(render(error)).not.toContain("download");
+    expect(render()).toContain('aria-label="Working for ');
+  } finally {
+    client.clear();
+  }
+});
+
 it("shows the working indicator when an off-page turn starts after an ended assistant reply", () => {
   const client = new QueryClient();
   try {

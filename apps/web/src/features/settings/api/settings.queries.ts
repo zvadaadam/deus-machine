@@ -43,11 +43,11 @@ export function useSettings() {
  * Each local agent's login, as the engine reads it from
  * the agent's CLI, and the sign-ins under way
  */
-export function useAgentAuth(enabled = true) {
+export function useAgentAuth(enabled = true, staleTime = 60_000) {
   return useQuery({
     queryKey: queryKeys.settings.agentAuth,
     queryFn: () => call(api.agentAuth),
-    staleTime: 60000, // Cache for 60s — agent-server says when a login changes
+    staleTime,
     enabled,
   });
 }
@@ -67,6 +67,7 @@ function withProgress(answer: AgentAuthAnswer, progress: HarnessCliProgress): Ag
             receivedBytes: progress.receivedBytes,
             ...(progress.totalBytes !== undefined && { totalBytes: progress.totalBytes }),
             ...(progress.error && { error: progress.error }),
+            category: progress.category,
           }
         : cli
     ),

@@ -9,6 +9,7 @@ import { SCHEMA_SQL } from "@shared/schema";
 const state = vi.hoisted(() => ({
   db: null as unknown,
   open: vi.fn(),
+  prepareClis: vi.fn(async () => []),
   invalidate: vi.fn(),
 }));
 
@@ -50,7 +51,11 @@ beforeEach(async () => {
   state.open.mockResolvedValue({
     getAgents: () => [],
     isConnected: () => true,
-    engine: { onAuthUpdated: () => () => {}, onCliProgress: () => () => {} },
+    engine: {
+      onAuthUpdated: () => () => {},
+      onCliProgress: () => () => {},
+      prepareClis: state.prepareClis,
+    },
     close: vi.fn().mockResolvedValue(undefined),
   });
   await agentService.init();
@@ -65,6 +70,33 @@ afterEach(async () => {
 });
 
 describe("starting the engine", () => {
+  it("prepares only agents used in local chats, once each and after startup", async () => {
+    const nextTick = () => new Promise<void>((resolve) => setImmediate(resolve));
+    await nextTick();
+    expect(state.prepareClis).not.toHaveBeenCalled();
+    await agentService.shutdown();
+    db.exec(`
+      UPDATE sessions SET last_user_message_at = datetime('now') WHERE id = 'remote';
+      INSERT INTO sessions (id, workspace_id, agent_harness, last_user_message_at) VALUES
+        ('a', 'local', 'codex-app-server', datetime('now')),
+        ('b', 'local', 'codex-app-server', datetime('now')),
+        ('c', 'local', 'gemini', datetime('now'));
+    `);
+    await agentService.init();
+    expect(state.prepareClis).not.toHaveBeenCalled();
+    await nextTick();
+    expect(state.prepareClis).toHaveBeenCalledExactlyOnceWith(["codex-app-server"]);
+
+    await agentService.shutdown();
+    state.prepareClis.mockClear();
+    db.exec("UPDATE sessions SET last_user_message_at = datetime('now') WHERE id = 'idle'");
+    await agentService.init();
+    await nextTick();
+    expect(state.prepareClis).toHaveBeenCalledTimes(2);
+    expect(state.prepareClis).toHaveBeenCalledWith(["claude-code"]);
+    expect(state.prepareClis).toHaveBeenCalledWith(["codex-app-server"]);
+  });
+
   it("settles local chats left working or waiting, and leaves cloud chats to the platform", () => {
     for (const id of ["working", "asking", "planning"]) {
       expect(status(id)).toEqual({

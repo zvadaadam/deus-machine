@@ -1,4 +1,6 @@
-import { useSettings } from "@/features/settings/api/settings.queries";
+import { agentReadiness } from "@shared/agent-readiness";
+import { getAgentLabel } from "@/shared/agents";
+import { useAgentAuth, useSettings } from "@/features/settings/api/settings.queries";
 import { asksBy, useBots, useChatBots } from "@/features/bots/api";
 import { BotIntro } from "@/features/bots/BotIntro";
 import { BotAnswersRow } from "@/features/bots/BotLines";
@@ -332,7 +334,13 @@ export function Chat({
 
   const progressSlot = (
     <TurnFooterSlot>
-      {working && <WorkingIndicator activity={activity} startedAt={activeStartedAt} />}
+      {working && (
+        <WorkingIndicator
+          activity={activity}
+          startedAt={activeStartedAt}
+          harness={isCloud ? null : agentHarness}
+        />
+      )}
     </TurnFooterSlot>
   );
   const showSessionError = !!errorMessage && (sessionStatus === "error" || active);
@@ -565,7 +573,7 @@ export function Chat({
                       message={errorMessage}
                       category={errorCategory}
                       agentHarness={agentHarness}
-                      cloud={workspaceKind === "cloud" || directWeb}
+                      cloud={isCloud}
                       onNewChat={openNewChat}
                     />
                   </m.div>
@@ -589,7 +597,9 @@ export function Chat({
 function WorkingIndicator({
   activity,
   startedAt,
+  harness,
 }: {
+  harness?: string | null;
   activity: ChatTimeline["activity"];
   startedAt: string | null;
 }) {
@@ -597,6 +607,13 @@ function WorkingIndicator({
     status: "working",
     latestMessageSentAt: startedAt,
   });
+  // The shell follows installs. Reuse its snapshot without rechecking logins on every turn.
+  const { data } = useAgentAuth(!!harness, Infinity);
+  const agent = harness && data ? agentReadiness(data, harness) : undefined;
+  const installing =
+    harness && agent?.state === "unknown" && agent.status === "installing"
+      ? `Installing ${getAgentLabel(harness)}${agent.percent === undefined ? "…" : ` · ${agent.percent}%`}`
+      : undefined;
   const variant = match(activity)
     .with("thinking", () => "thinking" as const)
     .with("tool_running", () => "toolExecuting" as const)
@@ -609,12 +626,12 @@ function WorkingIndicator({
       transition={tempo.fast}
       role="status"
       aria-live="polite"
-      aria-label={`Working for ${formattedDuration || "0.0s"}`}
+      aria-label={installing ?? `Working for ${formattedDuration || "0.0s"}`}
       className="flex items-center gap-2 px-2"
     >
       <CircularPixelGrid variant={variant} size={20} resolution={12} className="shrink-0" />
       <span className="text-foreground ml-1 font-mono text-xs tracking-tight tabular-nums opacity-50">
-        {formattedDuration || "0.0s"}
+        {installing ?? (formattedDuration || "0.0s")}
       </span>
     </m.div>
   );

@@ -137,6 +137,8 @@ export function SessionErrorCard({
   let description: ReactNode = message;
   if (category === "usage_limit") {
     if (!cloud) description = <UsageLimit sessionId={sessionId} message={message} />;
+  } else if (category === "network" && !cloud && agentHarness) {
+    description = <NetworkError harness={agentHarness} message={message} />;
   } else if (category === "auth" && !cloud) {
     const harness = knownHarness(agentHarness);
     action = harness ? <LoginAction harness={harness} /> : <AIProvidersButton scope="local" />;
@@ -168,6 +170,21 @@ export function SessionErrorCard({
       </div>
       {action}
     </div>
+  );
+}
+
+function NetworkError({ harness, message }: { harness: string; message: string }) {
+  const cli = useAgentAuth().data?.clis.find((row) => row.harness === harness);
+  if (cli?.state !== "failed" || cli.category !== "network") return message;
+  return (
+    <>
+      Couldn’t download {getAgentLabel(harness)}. Check your internet connection and send your
+      message again.
+      <details className="text-text-secondary mt-1 text-xs">
+        <summary>Details</summary>
+        {message}
+      </details>
+    </>
   );
 }
 
