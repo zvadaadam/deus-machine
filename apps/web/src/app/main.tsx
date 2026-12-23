@@ -16,7 +16,7 @@ Sentry.init({
   dsn: "https://2c44c31c34c36fea97c1cc9aa2c8992c@o4510970844020736.ingest.us.sentry.io/4510971280097280",
   environment: import.meta.env.DEV ? "development" : "production",
   release: `deus@${__APP_VERSION__}`,
-  sendDefaultPii: true,
+  sendDefaultPii: false,
   beforeBreadcrumb,
   enabled: !import.meta.env.DEV,
 });
