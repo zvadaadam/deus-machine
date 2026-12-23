@@ -81,7 +81,7 @@ import { cloudEnvironment, cloudIdentity } from "@shared/api/workspaces";
 import { publish } from "../../streams";
 import { getDatabase } from "../../../lib/database";
 import { ConflictError, NotFoundError, ValidationError } from "../../../lib/errors";
-import { emitPtyData, emitPtyExit } from "../../pty.service";
+import type { Pty } from "../../pty.service";
 import { getSessionRaw } from "../../../db";
 import { clearGithubTokenRefreshFlights } from "../../cloud-workspace-init.service";
 import { applyCloudStatus } from "../../workspace-lifecycle";
@@ -167,14 +167,13 @@ function rejectPendingDiffs(session: CloudSession, reason: string): void {
     pending.reject(new Error(reason));
   }
   session.pending.clear();
-  // Terminals bound to this channel die with it (v1: no reattach). The
-  // sidecar kills its side when the replacement socket opens; this is the
-  // frontend's honest close so xterm doesn't sit frozen on a dead pipe.
-  for (const [ptyId, owner] of cloudPtys) {
-    if (owner === session.deusSessionId) {
-      cloudPtys.delete(ptyId);
-      emitPtyExit(ptyId, reason);
-    }
+  // A terminal's shell ends with the channel that carries it: the cloud computer
+  // kills its side when the replacement socket opens. Say so, or the terminal
+  // would sit there taking keystrokes that go nowhere.
+  for (const [ptyId, pty] of cloudPtys) {
+    if (pty.deusSessionId !== session.deusSessionId) continue;
+    cloudPtys.delete(ptyId);
+    pty.onExit(reason);
   }
 }
 
@@ -624,16 +623,17 @@ function dispatchFrame(session: CloudSession, frame: Record<string, unknown>): v
     case "pty.data": {
       const data = (frame.data ?? {}) as { ptyId?: string; data?: string };
       if (!data.ptyId || typeof data.data !== "string") return;
-      if (!cloudPtys.has(data.ptyId)) return; // late frames after kill
-      emitPtyData(data.ptyId, Array.from(Buffer.from(data.data, "base64")));
+      // A frame can arrive after its terminal was closed.
+      cloudPtys.get(data.ptyId)?.onData(Buffer.from(data.data, "base64"));
       return;
     }
 
     case "pty.exit": {
       const data = (frame.data ?? {}) as { ptyId?: string; error?: string };
-      if (!data.ptyId || !cloudPtys.has(data.ptyId)) return;
-      cloudPtys.delete(data.ptyId);
-      emitPtyExit(data.ptyId, data.error);
+      const pty = cloudPtys.get(data.ptyId ?? "");
+      if (!pty) return;
+      cloudPtys.delete(data.ptyId!);
+      pty.onExit(data.error);
       return;
     }
 
@@ -1297,49 +1297,38 @@ export async function requestCloudFs(
   return roundTrip(session, "fs.request", request);
 }
 
-// ── Cloud PTY: the frontend's pty:* commands, rerouted onto the session channel.
-// Registry maps a frontend ptyId to the deus session whose channel carries it —
-// write/resize/kill arrive with only the ptyId.
-const cloudPtys = new Map<string, string>();
-
-export function isCloudPty(ptyId: string): boolean {
-  return cloudPtys.has(ptyId);
+// ── Cloud terminals: a shell on the cloud computer, over its session's channel.
+interface CloudPty {
+  deusSessionId: string;
+  onData(bytes: Uint8Array): void;
+  /** The shell ended, or the channel that carried it did: the reason, when there is one. */
+  onExit(reason?: string): void;
 }
+/** By the id the platform knows each under. */
+const cloudPtys = new Map<string, CloudPty>();
 
 export async function openCloudPty(
-  deusSessionId: string,
-  args: { ptyId: string; cols: number; rows: number; cwd?: string }
-): Promise<void> {
+  deusSessionId: string | null,
+  { cols, rows, onData, onExit }: Omit<CloudPty, "deusSessionId"> & { cols: number; rows: number }
+): Promise<Pty> {
+  if (!deusSessionId)
+    throw new ConflictError("Cloud workspace has no active session for a terminal");
   const session = await ensureCloudSession(deusSessionId);
-  cloudPtys.set(args.ptyId, deusSessionId);
-  try {
-    session.socket.send({ type: "pty.open", data: { ...args } });
-  } catch (err) {
-    cloudPtys.delete(args.ptyId); // never leak a registry entry for a frame that never left
-    throw err;
-  }
-}
-
-export function writeCloudPty(ptyId: string, bytes: number[]): void {
-  const session = sessions.get(cloudPtys.get(ptyId) ?? "");
-  if (!session) throw new NotFoundError(`Cloud PTY not found: ${ptyId}`);
-  session.socket.send({
-    type: "pty.input",
-    data: { ptyId, data: Buffer.from(bytes).toString("base64") },
-  });
-}
-
-export function resizeCloudPty(ptyId: string, cols: number, rows: number): void {
-  const session = sessions.get(cloudPtys.get(ptyId) ?? "");
-  if (!session) return;
-  session.socket.send({ type: "pty.resize", data: { ptyId, cols, rows } });
-}
-
-export function killCloudPty(ptyId: string): void {
-  const session = sessions.get(cloudPtys.get(ptyId) ?? "");
-  cloudPtys.delete(ptyId);
-  if (!session) return;
-  session.socket.send({ type: "pty.close", data: { ptyId } });
+  const ptyId = crypto.randomUUID();
+  session.socket.send({ type: "pty.open", data: { ptyId, cols, rows } });
+  cloudPtys.set(ptyId, { deusSessionId, onData, onExit });
+  const send = (type: string, data: Record<string, unknown> = {}) => {
+    if (cloudPtys.has(ptyId)) session.socket.send({ type, data: { ptyId, ...data } });
+  };
+  return {
+    write: (data) => send("pty.input", { data: Buffer.from(data).toString("base64") }),
+    resize: (c, r) => send("pty.resize", { cols: c, rows: r }),
+    kill: () => {
+      // Without its channel the cloud computer has ended it already.
+      if (session.socket.isOpen()) send("pty.close");
+      cloudPtys.delete(ptyId);
+    },
+  };
 }
 
 /** SUMMARY: which files differ in the sandbox worktree right now. */

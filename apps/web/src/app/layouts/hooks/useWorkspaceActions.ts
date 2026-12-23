@@ -85,8 +85,7 @@ export function useWorkspaceActions({ selectedWorkspace }: UseWorkspaceActionsOp
           // workspace so it can only run in its own repo)
           workspaceLayoutActions.openTerminalTab(selectedWorkspace.id, {
             title: taskName,
-            initialCommand: command,
-            reveal: true,
+            command,
           });
         })
         .catch((err) => {

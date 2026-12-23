@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useLayoutEffect, useMemo } from "react";
 import {
   useWorkspaceLayoutStore,
   workspaceLayoutActions,
@@ -6,6 +6,7 @@ import {
   resolveWorkspaceTabs,
   type WorkspacePanelMode,
 } from "../store/workspaceLayoutStore";
+import { useCloseTerminal, useTerminals } from "@/features/terminal";
 import type { WorkspaceTab } from "@/features/workspace-tabs/types";
 
 const EMPTY_TABS: WorkspaceTab[] = [];
@@ -41,6 +42,13 @@ export function useWorkspaceTabsState(workspaceId: string | null) {
     [rawTabs, rawActiveTabId]
   );
 
+  const terminals = useTerminals(workspaceId);
+  const closeTerminal = useCloseTerminal();
+  // Also when the tabs change: a terminal that runs always has a tab to close it by.
+  useLayoutEffect(() => {
+    if (workspaceId && terminals) workspaceLayoutActions.syncTerminalTabs(workspaceId, terminals);
+  }, [workspaceId, terminals, rawTabs]);
+
   const selectTab = useCallback(
     (tabId: string) => {
       if (workspaceId) workspaceLayoutActions.selectWorkspaceTab(workspaceId, tabId);
@@ -52,11 +60,11 @@ export function useWorkspaceTabsState(workspaceId: string | null) {
   }, [workspaceId]);
   const closeTab = useCallback(
     (tabId: string, nextActiveTabId?: string) => {
-      if (workspaceId) {
-        workspaceLayoutActions.closeWorkspaceTab(workspaceId, tabId, { nextActiveTabId });
-      }
+      if (!workspaceId) return;
+      if (terminals?.some(({ id }) => id === tabId)) closeTerminal(tabId);
+      workspaceLayoutActions.closeWorkspaceTab(workspaceId, tabId, { nextActiveTabId });
     },
-    [workspaceId]
+    [workspaceId, terminals, closeTerminal]
   );
   const reorderTabs = useCallback(
     (draggedId: string, targetId: string) => {

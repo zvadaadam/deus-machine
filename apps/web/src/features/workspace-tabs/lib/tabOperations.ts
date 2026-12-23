@@ -11,7 +11,6 @@ import {
   createBrowserTabItem,
   createFileTab,
   createNewTab,
-  createTerminalTab,
   createToolTab,
   type ContentTab,
   type WorkspaceTab,
@@ -40,7 +39,7 @@ function isVirtualDefaultTab(tabs: WorkspaceTab[], tabId?: string): boolean {
  * Insert a new tab at the end, or replace `replaceTabId` in-place ONLY when
  * `replaceTabId` refers to an empty `new-tab` launcher. Restricting replacement
  * to launcher tabs guarantees callers can never silently overwrite a live
- * browser/terminal tab and bypass resource disposal.
+ * browser tab and bypass resource disposal.
  */
 function insertOrReplaceLauncher(
   tabs: WorkspaceTab[],
@@ -154,17 +153,38 @@ export function updateTabState<K extends WorkspaceTab["kind"]>(
   return changed ? nextTabs : null;
 }
 
-export function openTerminalTabState(
-  state: TabListState,
-  title: string,
-  replaceTabId?: string
-): TabMutationResult {
-  const newTab = createTerminalTab(title);
-  return {
-    tabs: insertOrReplaceLauncher(state.tabs, newTab, replaceTabId),
-    activeTabId: newTab.id,
-    tabId: newTab.id,
-  };
+export interface TerminalTabsState extends TabListState {
+  /** Terminals this window asked for that are not listed yet, and the launcher each replaces. */
+  openingTerminals: Record<string, string | null>;
+}
+
+/**
+ * Make the terminal tabs those of the backend's list, which alone says which terminals exist.
+ * One this window opened takes the place it was opened in and comes to the front; any other is
+ * added at the end and changes nothing on screen.
+ */
+export function syncTerminalTabsState(
+  state: TerminalTabsState,
+  terminals: readonly { id: string; title: string }[]
+): TerminalTabsState {
+  let { tabs, activeTabId, openingTerminals } = state;
+  for (const tab of state.tabs) {
+    if (tab.kind !== "terminal" || terminals.some(({ id }) => id === tab.id)) continue;
+    ({ tabs, activeTabId } = closeTabState({ tabs, activeTabId }, tab.id));
+  }
+  for (const { id, title } of terminals) {
+    if (tabs.some((tab) => tab.id === id)) continue;
+    const tab: WorkspaceTab = { id, kind: "terminal", title };
+    if (id in openingTerminals) {
+      const { [id]: replaceTabId, ...rest } = openingTerminals;
+      openingTerminals = rest;
+      tabs = insertOrReplaceLauncher(tabs, tab, replaceTabId ?? undefined);
+      activeTabId = id;
+    } else {
+      tabs = [...(tabs.length > 0 ? tabs : [createNewTab()]), tab];
+    }
+  }
+  return { tabs, activeTabId, openingTerminals };
 }
 
 /**
@@ -369,13 +389,7 @@ export function openFileTabState(
   replaceTabId?: string
 ): TabMutationResult {
   const existing = state.tabs.find((t) => t.kind === "file" && t.path === normalizedPath);
-  if (existing) {
-    return {
-      tabs: dropLauncherIfEmpty(state.tabs, replaceTabId),
-      activeTabId: existing.id,
-      tabId: existing.id,
-    };
-  }
+  if (existing) return focusTabState(state, existing.id, replaceTabId);
 
   const newTab = createFileTab(normalizedPath);
   return {
@@ -385,38 +399,26 @@ export function openFileTabState(
   };
 }
 
+/** Bring an open tab to the front, dropping the empty launcher it was asked from. */
+export function focusTabState(
+  state: TabListState,
+  tabId: string,
+  replaceTabId?: string
+): TabMutationResult {
+  return { tabs: dropLauncherIfEmpty(state.tabs, replaceTabId), activeTabId: tabId, tabId };
+}
+
 export function openToolTabState(
   state: TabListState,
   workspaceId: string,
-  kind: ContentTab,
+  kind: Exclude<ContentTab, "terminal">,
   options: {
     forceNew?: boolean;
     replaceTabId?: string;
-    nextTerminalNum: number;
     cloud?: boolean;
     singleton?: boolean;
-  }
-): TabMutationResult & { consumedTerminalNum: boolean } {
-  if (kind === "terminal") {
-    if (!options.forceNew) {
-      const existing = state.tabs.find((t) => t.kind === "terminal");
-      if (existing) {
-        return {
-          tabs: dropLauncherIfEmpty(state.tabs, options.replaceTabId),
-          activeTabId: existing.id,
-          tabId: existing.id,
-          consumedTerminalNum: false,
-        };
-      }
-    }
-    const res = openTerminalTabState(
-      state,
-      `Terminal ${options.nextTerminalNum}`,
-      options.replaceTabId
-    );
-    return { ...res, consumedTerminalNum: true };
-  }
-
+  } = {}
+): TabMutationResult {
   if (kind === "browser") {
     // Cloud and remote local previews are always singleton; local desktop browser respects `forceNew`.
     if (options.cloud || options.singleton || !options.forceNew) {
@@ -424,26 +426,18 @@ export function openToolTabState(
         replaceTabId: options.replaceTabId,
         cloud: options.cloud,
       });
-      if (reused) return { ...reused, consumedTerminalNum: false };
+      if (reused) return reused;
     }
-    const res = openBrowserTabState(state, workspaceId, "", {
+    return openBrowserTabState(state, workspaceId, "", {
       replaceTabId: options.replaceTabId,
       cloud: options.cloud,
       singleton: options.singleton,
     });
-    return { ...res, consumedTerminalNum: false };
   }
 
   // Each remaining tool has one tab per workspace.
   const existing = state.tabs.find((t) => t.kind === kind);
-  if (existing) {
-    return {
-      tabs: dropLauncherIfEmpty(state.tabs, options.replaceTabId),
-      activeTabId: existing.id,
-      tabId: existing.id,
-      consumedTerminalNum: false,
-    };
-  }
+  if (existing) return focusTabState(state, existing.id, options.replaceTabId);
 
   const active = state.tabs.find((t) => t.id === state.activeTabId);
   const replaceId = options.replaceTabId ?? (active?.kind === "new-tab" ? active.id : undefined);
@@ -452,6 +446,5 @@ export function openToolTabState(
     tabs: insertOrReplaceLauncher(state.tabs, newTab, replaceId),
     activeTabId: newTab.id,
     tabId: newTab.id,
-    consumedTerminalNum: false,
   };
 }

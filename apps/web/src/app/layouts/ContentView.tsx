@@ -2,9 +2,9 @@
  * Content View — clean polymorphic router for the active workspace tab.
  *
  * Tabs split cleanly into two lifecycle tiers:
- *   - Lazy: mounted only when active (`new-tab`, `changes`, `files`, `file`, `config`)
- *   - Persistent: always mounted, CSS-hidden when inactive (local terminals, browsers and the cloud device)
- *     so PTY sessions, Electron webviews and the cloud viewer survive tab/workspace switches.
+ *   - Lazy: mounted only when active (`new-tab`, `changes`, `files`, `file`, `config`, `terminal`)
+ *   - Persistent: always mounted, CSS-hidden when inactive (browsers and the cloud device)
+ *     so Electron webviews and the cloud viewer survive tab/workspace switches.
  *
  * Notice: Expand/Restore controls now live in the top WorkspaceTabBar rather
  * than being prop-drilled through every panel component.
@@ -12,7 +12,7 @@
 
 import { lazy, Suspense, useLayoutEffect, useState } from "react";
 import { match } from "ts-pattern";
-import { TerminalHost } from "@/features/terminal";
+import { Terminal } from "@/features/terminal";
 import { BrowserHost } from "@/features/browser";
 import { RemoteLocalPreviewPanel } from "@/features/browser/ui/RemoteLocalPreviewPanel";
 import { capabilities } from "@/platform/capabilities";
@@ -43,14 +43,13 @@ import type { ProjectTask } from "@shared/types/project-environment";
  * The value while `active`; otherwise the last value seen while it was, frozen
  * (null before it ever was). Committed in a layout effect, not during render.
  */
-function useLastWhile<T>(active: boolean, value: T, key: string): T | null {
-  const [last, setLast] = useState<{ key: string; value: T } | null>(null);
+function useLastWhile(active: boolean, value: string): string | null {
+  const [last, setLast] = useState<string | null>(null);
   useLayoutEffect(() => {
-    if (active) setLast((prev) => (prev?.key === key ? prev : { key, value }));
-    // `key` stands for `value`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, key]);
-  return active ? value : (last?.value ?? null);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the value to go back to
+    if (active) setLast(value);
+  }, [active, value]);
+  return active ? value : last;
 }
 
 const DevicePanel = lazy(() => import("@/features/device/DevicePanel"));
@@ -95,21 +94,14 @@ export function ContentView({
   const remotePreviewSetting = useExperimentalFeature("remote_preview");
   const remotePreviewEnabled = visibility?.remotePreviewEnabled ?? remotePreviewSetting;
 
-  // Freeze local hosts on the last local workspace while viewing a cloud workspace
-  // so local PTYs and webviews survive local ↔ cloud switches.
-  const lastLocal = useLastWhile(
-    !cloud,
-    { id: workspace.id, path: workspace.workspace_path },
-    `${workspace.id}\n${workspace.workspace_path}`
-  );
+  // Freeze the local browser on the last local workspace while viewing a cloud workspace
+  // so its webviews survive local ↔ cloud switches.
+  const lastLocalId = useLastWhile(!cloud, workspace.id);
 
   const cloudStage = cloudGateStage(workspace);
-  const cloudServing = cloud && cloudStage === null;
-  const cloudTerminalId = useLastWhile(cloudServing, workspace.id, workspace.id);
   const cloudPreviewTemplate = useCloudPreviewTemplate(cloud ? workspace.id : null);
 
   const isBrowserActive = activeTab.kind === "browser";
-  const isTerminalActive = activeTab.kind === "terminal";
   const isDeviceActive = activeTab.kind === "device";
 
   const lazyContent = match(activeTab)
@@ -150,7 +142,14 @@ export function ContentView({
         )
     )
     .with({ kind: "config" }, () => <AgentConfigPanel workspace={workspace} />)
-    .with({ kind: "browser" }, { kind: "terminal" }, () => null)
+    .with({ kind: "terminal" }, ({ id }) =>
+      cloudStage ? (
+        <CloudSandboxGate workspaceId={workspace.id} stage={cloudStage} />
+      ) : (
+        panelVisible && <Terminal key={id} id={id} />
+      )
+    )
+    .with({ kind: "browser" }, () => null)
     .exhaustive();
 
   return (
@@ -165,10 +164,10 @@ export function ContentView({
           !isBrowserActive && "pointer-events-none invisible absolute"
         )}
       >
-        {capabilities.nativeBrowser && lastLocal && (
+        {capabilities.nativeBrowser && lastLocalId && (
           <div className={cn("h-full w-full", cloud && "hidden")}>
             <BrowserHost
-              workspaceId={lastLocal.id}
+              workspaceId={lastLocalId}
               activeTabId={isBrowserActive && !cloud ? activeTab.id : null}
               panelVisible={panelVisible && isBrowserActive && !cloud}
             />
@@ -201,41 +200,6 @@ export function ContentView({
             ) : (
               <CloudBrowserUnavailable />
             )}
-          </div>
-        )}
-      </div>
-
-      {/* Persistent host: Terminal (local + cloud PTYs across visited workspaces) */}
-      <div
-        className={cn(
-          "relative h-full w-full",
-          !isTerminalActive && "pointer-events-none invisible absolute"
-        )}
-      >
-        {cloudTerminalId && (
-          <div className={cn("h-full w-full", !cloudServing && "hidden")}>
-            <TerminalHost
-              workspaceId={cloudTerminalId}
-              workspacePath=""
-              cloud
-              activeTabId={isTerminalActive && cloudServing ? activeTab.id : null}
-              panelVisible={panelVisible && isTerminalActive && cloudServing}
-            />
-          </div>
-        )}
-        {lastLocal && (
-          <div className={cn("h-full w-full", cloud && "hidden")}>
-            <TerminalHost
-              workspaceId={lastLocal.id}
-              workspacePath={lastLocal.path}
-              activeTabId={isTerminalActive && !cloud ? activeTab.id : null}
-              panelVisible={panelVisible && isTerminalActive && !cloud}
-            />
-          </div>
-        )}
-        {cloudStage && (
-          <div className="absolute inset-0 z-10">
-            <CloudSandboxGate workspaceId={workspace.id} stage={cloudStage} />
           </div>
         )}
       </div>
