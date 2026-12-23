@@ -50,7 +50,7 @@ before(async () => {
   git(...who, "commit", "--allow-empty", "-m", "init");
   const { id } = await backend.write("addRepo", { root_path: repo });
   // One after another: git can refuse a worktree while another is being added to the same project.
-  for (let number = 1; number <= 11; number++) {
+  for (let number = 1; number <= 12; number++) {
     const { workspaceId } = await backend.write("createWorkspace", {
       repository_id: id,
       pr_title: `Workspace ${number}`,
@@ -355,6 +355,19 @@ test("a restored tab closes its terminal before the window has heard which there
   await pause(1_000);
   assert.deepEqual(await tabNames(page), ["New tab"]);
   assert.deepEqual(await backend.read("terminals", { workspaceId: workspaces[10] }), []);
+});
+
+test("a line as wide as the terminal is drawn to its end", async (t) => {
+  const page = await openWindow(t);
+  await openTerminal(page, 11);
+  await type(page, "clear; printf %${COLUMNS}s | tr ' ' x\n");
+  await shows(page, /^x{40,}$/m);
+  const cut = await page
+    .locator(".xterm-rows > div", { hasText: /^x+$/ })
+    .evaluate(
+      (row) => row.lastChild.getBoundingClientRect().right - row.getBoundingClientRect().right
+    );
+  assert(cut < 1, `${cut} pixels of the line are cut off`);
 });
 
 test("no window reported an error", () => {

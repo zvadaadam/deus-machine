@@ -9,6 +9,8 @@
   width: 100%;
   height: 100%;
   padding: 8px;
+  /* xterm sizes its cells without the tracking the page sets, and its rows cut what is wider. */
+  letter-spacing: normal;
 }
 
 /* Override xterm.js default styles */
