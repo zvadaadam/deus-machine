@@ -5,11 +5,25 @@ import { stripUrlFragments } from "./url-fragments";
 export function beforeBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb | null {
   const { category, data } = breadcrumb;
   if (category === "console" || category?.startsWith("ui.")) return null;
-  if (category === "navigation" && data) stripUrlFragments(data);
+  if (data && (category === "fetch" || category === "xhr" || category === "http")) {
+    return {
+      ...breadcrumb,
+      data: {
+        method: data.method ?? data["http.method"],
+        status_code: data.status_code,
+        url: schemeAndHost(String(data.url)),
+      },
+    };
+  }
   return breadcrumb;
 }
 
 export function beforeSend(event: ErrorEvent): ErrorEvent {
-  if (event.request) stripUrlFragments(event.request);
+  stripUrlFragments(event);
   return event;
+}
+
+/** The rest of an address can name a person's file, hold a key, or be a whole picture (`data:`). */
+function schemeAndHost(url: string): string {
+  return url.replace(/^([a-z][\w+.-]*:)?(?:(\/\/)(?:[^/?#]*@)?([^/?#]*))?[^]*$/i, "$1$2$3");
 }

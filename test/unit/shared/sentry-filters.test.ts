@@ -4,26 +4,66 @@ import { beforeBreadcrumb, beforeSend } from "@shared/lib/sentry-filters";
 it("drops console and UI breadcrumbs and keeps the others", () => {
   expect(beforeBreadcrumb({ category: "console" })).toBeNull();
   expect(beforeBreadcrumb({ category: "ui.click" })).toBeNull();
-  const request = { category: "http", message: "Request completed" };
-  expect(beforeBreadcrumb(request)).toBe(request);
+  const navigation = { category: "navigation", data: { from: "/login", to: "/connect?keep=1" } };
+  expect(beforeBreadcrumb(structuredClone(navigation))).toEqual(navigation);
   const uncategorized = { message: "Started" };
-  expect(beforeBreadcrumb(uncategorized)).toBe(uncategorized);
+  expect(beforeBreadcrumb(structuredClone(uncategorized))).toEqual(uncategorized);
 });
 
 it.each([
-  ["/?deus_login_state=x#token=FAKE-SESSION-TOKEN", "/?deus_login_state=x"],
-  ["/s/abc123#pair=FAKE+CODE", "/s/abc123"],
-])("keeps the fragment of %s out of breadcrumbs and events", (address, kept) => {
-  const navigation = (from: string, to: string) => ({
-    category: "navigation",
-    data: { from, to },
+  ["fetch", "data:image/png;base64,PRIVATE", "data:"],
+  ["fetch", "https://relay.test/f/PRIVATE-KEY/PRIVATE-HANDLE", "https://relay.test"],
+  ["xhr", "/api/files/stream?path=/Users/PRIVATE/a.png", ""],
+  ["fetch", "http://PRIVATE:PRIVATE@localhost:3000?q=PRIVATE", "http://localhost:3000"],
+])("keeps only method, status, scheme and host of a %s to %s", (category, url, kept) => {
+  const request = { method: "GET", url, status_code: 200, body: "PRIVATE" };
+  const breadcrumb = beforeBreadcrumb({ category, type: "http", level: "info", data: request });
+  expect(JSON.stringify(breadcrumb)).not.toContain("PRIVATE");
+  expect(breadcrumb).toEqual({
+    category,
+    type: "http",
+    level: "info",
+    data: { method: "GET", status_code: 200, url: kept },
   });
-  expect(beforeBreadcrumb(navigation(address, "/"))).toEqual(navigation(kept, "/"));
-  expect(beforeBreadcrumb(navigation("/", address))).toEqual(navigation("/", kept));
+});
 
-  const event = (path: string) => ({
-    type: undefined,
-    request: { url: `https://deus.test${path}` },
+it("keeps only method, status, scheme and host of a backend request", () => {
+  const breadcrumb = beforeBreadcrumb({
+    category: "http",
+    data: {
+      status_code: 404,
+      url: "https://api.test/repos/PRIVATE",
+      "http.method": "POST",
+      "http.query": "?path=PRIVATE",
+      "http.fragment": "#PRIVATE",
+    },
   });
-  expect(beforeSend(event(address))).toEqual(event(kept));
+  expect(JSON.stringify(breadcrumb)).not.toContain("PRIVATE");
+  expect(breadcrumb?.data).toEqual({ method: "POST", status_code: 404, url: "https://api.test" });
+});
+
+const event = (fragment: string) => {
+  const address = `https://deus.test/s/abc${fragment}`;
+  const frame = { filename: address, abs_path: address, function: "?", lineno: 12, colno: 34 };
+  return {
+    type: undefined,
+    request: { url: address },
+    extra: { filename: address, lineno: 12, colno: 34 },
+    exception: {
+      values: [
+        { type: "Error", value: `Failed at ${address} on issue #42` },
+        { type: "Error", value: "Script error", stacktrace: { frames: [frame] } },
+      ],
+    },
+    breadcrumbs: [
+      { category: "sentry.event", message: `Error: Failed at ${address}` },
+      { category: "navigation", data: { from: `/s/abc${fragment}`, to: `/s/abc${fragment}` } },
+    ],
+  };
+};
+
+it.each(["#pair=FAKE+CODE", "#token=FAKE"])("sends an event without %s", (fragment) => {
+  const sent = beforeSend(event(fragment));
+  expect(JSON.stringify(sent)).not.toContain("FAKE");
+  expect(sent).toEqual(event(""));
 });
