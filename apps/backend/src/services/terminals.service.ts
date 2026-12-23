@@ -39,11 +39,8 @@ interface Terminal extends TerminalInfo {
   readonly workspaceId: string;
   /** Still to be typed, once, into the first shell that lasts. */
   command?: string;
-  /**
-   * What was written before the shell could take it. It goes after the command. Undefined once it was
-   * more than is kept: a line with a piece missing must not run, so none of it does.
-   */
-  held?: string;
+  /** What was written before the shell could take it. It goes after the command. */
+  held: string;
   shell: "not shown yet" | "starting" | "ended" | Pty;
   /** Set while the shell is up and the command waits: it types both when it fires. */
   typing?: ReturnType<typeof setTimeout>;
@@ -112,16 +109,12 @@ export function showTerminal(input: InputOf<typeof showTerminalOp>): void {
 
 export function writeTerminal({ id, data }: InputOf<typeof writeTerminalOp>): void {
   const terminal = find(id);
-  const { shell, typing, held } = terminal;
+  const { shell, typing } = terminal;
   if (shell === "ended") {
     if (data.includes("\r")) restart(terminal);
   } else if (typeof shell === "object" && !typing) shell.write(data);
-  else if (held !== undefined && held.length + data.length <= TERMINAL_INPUT_MAX)
-    terminal.held = held + data;
-  else {
-    terminal.held = undefined;
-    throw new ConflictError("This terminal is still starting.");
-  }
+  else if (terminal.held.length + data.length <= TERMINAL_INPUT_MAX) terminal.held += data;
+  else throw new ConflictError("This terminal is still starting.");
 }
 
 export function closeTerminal(id: string): void {
@@ -187,7 +180,7 @@ async function start(terminal: Terminal): Promise<void> {
     // A window can have resized it while a cloud computer answered.
     if (cols !== screen.cols || rows !== screen.rows) shell.resize(screen.cols, screen.rows);
     const type = () => {
-      const { command, held = "" } = terminal;
+      const { command, held } = terminal;
       terminal.command = terminal.typing = undefined;
       terminal.held = "";
       if (command || held) shell.write(`${command ? `${command}\n` : ""}${held}`);

@@ -1,7 +1,7 @@
 /** How long a terminal lives, what a window that comes to it is sent, and what is refused. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { terminalOutput, type TerminalOutput } from "@shared/api/terminal";
-import { TERMINAL_INPUT_MAX, TERMINAL_INPUT_PIECE } from "@shared/terminal";
+import { TERMINAL_INPUT_MAX } from "@shared/terminal";
 import type { PtySpec } from "../../../src/services/pty.service";
 
 interface Shell extends PtySpec {
@@ -383,20 +383,14 @@ describe("what is typed before the shell can take it", () => {
     expect(shell().written).toEqual(["bun run dev\nyes\r", "more"]);
   });
 
-  it("is typed as a whole or not at all, in the pieces a window sends", async () => {
-    const refusal = "This terminal is still starting.";
+  it("is still typed when more than is kept comes after it", async () => {
     openTerminal({ workspaceId: "w1", id: t1 });
     show(t1);
-    type("echo ");
-    type("x".repeat(TERMINAL_INPUT_PIECE));
-    expect(() => type("x".repeat(TERMINAL_INPUT_PIECE))).toThrow(refusal);
-    // The end of the paste, which fits again, and whatever is typed after it.
-    expect(() => type("DONE\r")).toThrow(refusal);
-    expect(() => type("ls\r")).toThrow(refusal);
+    type("echo earlier\r");
+    expect(() => type("x".repeat(TERMINAL_INPUT_MAX))).toThrow("This terminal is still starting.");
+    type("echo later\r");
     await settle();
-    expect(shell().written).toEqual([]);
-    type("ls\r");
-    expect(shell().written).toEqual(["ls\r"]);
+    expect(shell().written).toEqual(["echo earlier\recho later\r"]);
   });
 
   it("is kept up to what one write may carry, for each start", async () => {

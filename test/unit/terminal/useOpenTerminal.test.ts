@@ -106,6 +106,7 @@ describe("a Terminal button", () => {
   it("shows the one there is, and in a New Tab opens another", async () => {
     state.listed = [{ id: "one", title: "Terminal 1" }];
     useTerminalButton("w")();
+    await settle();
     expect(state.call).not.toHaveBeenCalled();
     expect(tabs()).toEqual([{ id: "one", kind: "terminal" }]);
     const launcher = workspaceLayoutActions.addNewTab("w");

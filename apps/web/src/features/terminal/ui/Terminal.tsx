@@ -7,18 +7,17 @@ import { useEffect, useRef } from "react";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
+import { toast } from "sonner";
 import { api } from "@shared/api";
-import { TERMINAL_INPUT_PIECE, TERMINAL_MAX, TERMINAL_SCROLLBACK } from "@shared/terminal";
+import { getErrorMessage } from "@shared/lib/errors";
+import { TERMINAL_MAX, TERMINAL_SCROLLBACK } from "@shared/terminal";
 import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
-import { drawOutput, leaveAnswersToBackend, onInput } from "../lib/attach";
+import { drawOutput, inputSender, leaveAnswersToBackend, onInput } from "../lib/attach";
 import "@xterm/xterm/css/xterm.css";
 import "./Terminal.css";
 
 /** The pane slides open: at the widths it passes through, the terminal would lose its lines. */
 const SETTLE_MS = 100;
-
-/** Input in pieces the backend takes, never cutting a character in two. */
-const PIECES = new RegExp(`[^]{1,${TERMINAL_INPUT_PIECE}}`, "gu");
 
 // Tuned for light and dark backgrounds
 const lightTheme = {
@@ -132,12 +131,11 @@ export function Terminal({ id }: { id: string }) {
       onReset: reset,
       onSubscribed: show,
     });
-    onInput(xterm, (input) => {
-      for (const data of input.match(PIECES) ?? [])
-        runtime.call(api.writeTerminal, { id, data }).catch((error) => {
-          console.error("[Terminal] Input not delivered:", error);
-        });
-    });
+    const write = (data: string) => runtime.call(api.writeTerminal, { id, data });
+    onInput(
+      xterm,
+      inputSender(write, (error) => toast.error(getErrorMessage(error), { id }))
+    );
 
     return () => {
       clearTimeout(settling);

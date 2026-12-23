@@ -19,7 +19,8 @@ const stack = createStack({ root, directory });
 const fullScreen = path.join(root, "test/e2e/fixtures/full-screen.mjs");
 /** Prints its process id, then a numbered line ten times a second. */
 const counter = `sh -c 'echo pid=$$; i=0; while :; do i=$((i+1)); echo tick $i; sleep 0.1; done'`;
-let backend, server, browser, baseUrl, workspaces;
+const workspaces = [];
+let backend, server, browser, baseUrl;
 const errors = [];
 
 before(async () => {
@@ -48,19 +49,17 @@ before(async () => {
   const who = ["-c", "user.name=Test", "-c", "user.email=test@example.test"];
   git(...who, "commit", "--allow-empty", "-m", "init");
   const { id } = await backend.write("addRepo", { root_path: repo });
-  workspaces = await Promise.all(
-    Array.from({ length: 11 }, async (_, index) => {
-      const { workspaceId } = await backend.write("createWorkspace", {
-        repository_id: id,
-        pr_title: `Workspace ${index + 1}`,
-        source_branch: "main",
-      });
-      const ready = async () =>
-        (await backend.read("workspace", { workspaceId })).state === "ready";
-      await until(ready, 30_000, `workspace ${index + 1}`);
-      return workspaceId;
-    })
-  );
+  // One after another: git can refuse a worktree while another is being added to the same project.
+  for (let number = 1; number <= 11; number++) {
+    const { workspaceId } = await backend.write("createWorkspace", {
+      repository_id: id,
+      pr_title: `Workspace ${number}`,
+      source_branch: "main",
+    });
+    const ready = async () => (await backend.read("workspace", { workspaceId })).state === "ready";
+    await until(ready, 30_000, `workspace ${number}`);
+    workspaces.push(workspaceId);
+  }
 
   server = await createServer({
     configFile: path.join(root, "apps/web/vite.config.ts"),
