@@ -72,9 +72,12 @@ it.each([api.agentCliProgress, api.agentAuthChanges])(
   }
 );
 
-it.each(["a turn", "Settings"])(
-  "reads once after a reset during an install from %s and skips a reset once ready",
-  async (source) => {
+it.each([
+  ["a turn", 1],
+  ["Settings", 2],
+] as const)(
+  "refreshes a missed install from %s and skips a reset once ready",
+  async (source, reads) => {
     const client = observe();
     const key = queryKeys.settings.agentAuth;
     const harness = "codex-app-server";
@@ -83,16 +86,44 @@ it.each(["a turn", "Settings"])(
     client.setQueryData(key, { ...ready, clis: [{ harness, state: "installing" }] });
     const close = new QueryObserver(client, { queryKey: key, enabled: false }).subscribe(() => {});
     const [cli] = vi.mocked(useStream).mock.calls;
-    vi.mocked(call).mockClear().mockResolvedValueOnce(ready);
+    vi.mocked(call).mockClear().mockResolvedValue(ready);
     try {
       await cli![3]!();
-      expect(call).toHaveBeenCalledExactlyOnceWith(api.agentAuth);
-      expect(client.getQueryData(key)).toEqual(ready);
+      await vi.waitFor(() => expect(client.getQueryData(key)).toEqual(ready));
+      expect(call).toHaveBeenCalledTimes(reads);
+      expect(call).toHaveBeenCalledWith(api.agentAuth);
       await cli![3]!();
-      expect(call).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(client.getQueryState(key)?.isInvalidated).toBe(true));
+      expect(call).toHaveBeenCalledTimes(reads);
     } finally {
+      vi.mocked(call).mockReset();
       close();
     }
+  }
+);
+
+it.each(["ready", "failed"])(
+  "replaces a reset read interrupted by another agent reporting %s",
+  async (phase) => {
+    const client = observe();
+    const key = queryKeys.settings.agentAuth;
+    const harness = "codex-app-server";
+    const installing: AgentAuthAnswer = {
+      clis: [{ harness, state: "installing" }],
+      auth: [],
+      logins: [],
+    };
+    const ready: AgentAuthAnswer = { ...installing, clis: [{ harness, state: "ready" }] };
+    client.setQueryData(key, installing);
+    const first = Promise.withResolvers<AgentAuthAnswer>();
+    vi.mocked(call).mockClear().mockReturnValueOnce(first.promise).mockResolvedValueOnce(ready);
+    const [cli] = vi.mocked(useStream).mock.calls;
+    cli![3]!();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledOnce());
+    cli![2]({ harness: "claude-code", phase, version: "1", receivedBytes: 0 });
+    first.resolve(installing);
+    await vi.waitFor(() => expect(client.getQueryData(key)).toEqual(ready));
+    expect(call).toHaveBeenCalledTimes(2);
   }
 );
 

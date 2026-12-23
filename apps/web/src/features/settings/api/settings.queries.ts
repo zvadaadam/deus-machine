@@ -94,9 +94,16 @@ export function useAgentAuthEvents(): void {
     await queryClient.cancelQueries(filters);
     await queryClient.invalidateQueries(filters);
   };
+  const readLogin = async () => {
+    await readAgain(agentAuthQuery.queryKey);
+    // Chat follows the cache without fetching, so a missed install result needs a read.
+    const cached = queryClient.getQueryData<AgentAuthAnswer>(agentAuthQuery.queryKey);
+    if (cached?.clis.some((cli) => cli.state === "installing"))
+      await queryClient.prefetchQuery(agentAuthQuery);
+  };
   const readLoginAndModels = () => {
     void readAgain(queryKeys.settings.agentModels);
-    return readAgain(agentAuthQuery.queryKey);
+    void readLogin();
   };
   useStream(
     api.agentCliProgress,
@@ -107,21 +114,12 @@ export function useAgentAuthEvents(): void {
       );
       reportInstallProgress(queryClient, progress.harness, progress.phase, progress.error);
       if (progress.phase === "ready") readLoginAndModels();
-      else if (progress.phase === "failed") void readAgain(agentAuthQuery.queryKey);
+      else if (progress.phase === "failed") void readLogin();
       else if (!cached) void queryClient.prefetchQuery(agentAuthQuery);
     },
     () => {
-      const refresh = readLoginAndModels();
-      const cached = queryClient.getQueryData<AgentAuthAnswer>(agentAuthQuery.queryKey);
-      if (!cached?.clis.some((cli) => cli.state === "installing"))
-        return reconcileAgentInstalls(queryClient);
-      // Chat follows the cache without fetching. Share the missed result with Settings.
-      const read = refresh.then(async () => {
-        await queryClient.prefetchQuery(agentAuthQuery);
-        const state = queryClient.getQueryState<AgentAuthAnswer>(agentAuthQuery.queryKey);
-        return state?.status === "success" ? state.data : undefined;
-      });
-      return reconcileAgentInstalls(queryClient, read);
+      readLoginAndModels();
+      return reconcileAgentInstalls(queryClient);
     }
   );
   useStream(

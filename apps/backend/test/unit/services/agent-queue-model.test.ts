@@ -169,6 +169,7 @@ async function resetSession() {
       respondPermission: engine.respondPermission,
       onAuthUpdated: () => () => {},
       onCliProgress: () => () => {},
+      prepareClis: async () => [],
     },
     getAgents: () => [{ type: "codex-app-server", capabilities: { images: true } }],
     isConnected: () => true,
