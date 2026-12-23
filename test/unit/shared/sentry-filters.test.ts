@@ -23,13 +23,15 @@ it.each([
   ["fetch", "data:image/png;base64,PRIVATE", "data:"],
   ["fetch", "https://relay.test/f/PRIVATE-KEY/PRIVATE-HANDLE", "https://relay.test"],
   ["fetch", "https://cdn.test\\PRIVATE\\asset.js", "https://cdn.test"],
+  ["fetch", "https:/PRIVATE/asset.js", "https:"],
+  ["fetch", "https:///PRIVATE/asset.js", "https:"],
   ["fetch", "data://PRIVATE,IMAGE", "data:"],
   ["xhr", "/api/files/stream?path=/Users/PRIVATE/a.png", ""],
   ["fetch", "http://PRIVATE:PRIVATE@localhost:3000?q=PRIVATE", "http://localhost:3000"],
 ])("keeps only method, status, scheme and host of a %s to %s", (category, url, kept) => {
   const request = { method: "GET", url, status_code: 200, body: "PRIVATE" };
   const breadcrumb = beforeBreadcrumb({ category, type: "http", level: "info", data: request });
-  expect(JSON.stringify(breadcrumb)).not.toContain("PRIVATE");
+  expect(JSON.stringify(breadcrumb)).not.toMatch(/private/i);
   expect(breadcrumb).toEqual({
     category,
     type: "http",
@@ -49,7 +51,7 @@ it("keeps only method, status, scheme and host of a backend request", () => {
       "http.fragment": "#PRIVATE",
     },
   });
-  expect(JSON.stringify(breadcrumb)).not.toContain("PRIVATE");
+  expect(JSON.stringify(breadcrumb)).not.toMatch(/private/i);
   expect(breadcrumb?.data).toEqual({ method: "POST", status_code: 404, url: "https://api.test" });
 });
 
@@ -81,7 +83,7 @@ it.each(["#pair=FAKE+CODE", "#token=FAKE"])("sends an event without %s", (fragme
 
 it("cuts an address that is only a fragment", () => {
   const sent = beforeSend({ type: undefined, request: { url: "#token=FAKE" } });
-  expect(sent.request?.url).toBe("");
+  expect(sent?.request?.url).toBe("");
 });
 
 it("finishes on an event that contains itself", () => {
@@ -89,4 +91,9 @@ it("finishes on an event that contains itself", () => {
   message.self = message;
   beforeSend({ type: undefined, extra: { message } });
   expect(message.address).toBe("https://deus.test/s/abc");
+});
+
+it("drops an event it cannot clean", () => {
+  const message = Object.freeze({ address: "https://deus.test/s/abc#pair=FAKE" });
+  expect(beforeSend({ type: undefined, extra: { message } })).toBeNull();
 });

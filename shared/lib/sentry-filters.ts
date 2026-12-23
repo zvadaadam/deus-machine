@@ -20,16 +20,22 @@ export function beforeBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb | null {
   return breadcrumb;
 }
 
-export function beforeSend(event: ErrorEvent): ErrorEvent {
-  stripUrlFragments(event);
-  return event;
+export function beforeSend(event: ErrorEvent): ErrorEvent | null {
+  try {
+    stripUrlFragments(event);
+    return event;
+  } catch {
+    // Dropped: a hook that throws makes the SDK send its own unfiltered report.
+    return null;
+  }
 }
 
 /** The rest of an address can name a person's file, hold a key, or be a whole picture (`data:`). */
 function schemeAndHost(address: string): string {
   try {
     const { protocol, host } = new URL(address);
-    return protocol === "http:" || protocol === "https:" ? `${protocol}//${host}` : protocol;
+    // The parser reads `https:/file` and `https:///file` as a host too.
+    return /^https?:\/\/[^/\\]/i.test(address) ? `${protocol}//${host}` : protocol;
   } catch {
     return "";
   }
