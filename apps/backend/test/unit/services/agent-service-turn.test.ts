@@ -3,7 +3,7 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WireRequestError } from "@zvada/agent-server/client";
-import { WIRE_ERROR_CODES } from "@zvada/agent-server/protocol";
+import { WIRE_ERROR_CODES, type HarnessCliProgress } from "@zvada/agent-server/protocol";
 import { api } from "@shared/api";
 import { SCHEMA_SQL } from "@shared/schema";
 import repoHandlers from "../../../src/api/repos";
@@ -57,6 +57,7 @@ const start = () =>
 
 describe("agentService.startTurn", () => {
   let events: agentEvents.AgentEventHandler;
+  let progress: (update: HarnessCliProgress) => void;
   beforeEach(async () => {
     db = new Database(":memory:");
     db.pragma("foreign_keys = ON");
@@ -74,7 +75,14 @@ describe("agentService.startTurn", () => {
       cancelTurn: mockLinkCancelTurn,
       getAgents: () => [],
       isConnected: () => true,
-      engine: { onAuthUpdated: () => () => {}, onCliProgress: () => () => {} },
+      engine: {
+        onAuthUpdated: () => () => {},
+        onCliProgress(handler: typeof progress) {
+          progress = handler;
+          return () => {};
+        },
+        prepareClis: async () => [{ harness: "claude-code", state: "failed", error: "Bad path" }],
+      },
       close: vi.fn().mockResolvedValue(undefined),
     });
     const createEvents = vi.spyOn(agentEvents, "createAgentEventHandler");
@@ -159,6 +167,46 @@ describe("agentService.startTurn", () => {
     });
 
     expect(ownership.holdingTurn(SESSION)?.turnId).toBe(TURN);
+  });
+
+  it.each([
+    ["a failed download followed by recovery", "network", "_install"],
+    ["a registry refusal", "auth", "_install"],
+    ["a lost connection before a later install fails", "network", "network"],
+    ["a bad override without engine progress", "internal", "internal"],
+  ] as const)("records the cause of this turn for %s", async (scenario, category, expected) => {
+    const harness = "claude-code";
+    const cli = { harness, version: "1", receivedBytes: 0 };
+    const failure = { ...cli, phase: "failed", category };
+    const turn = { sessionId: SESSION, turnId: TURN, timestamp: Date.now() };
+    const error = { category, message: scenario };
+    progress(failure);
+    mockLinkStartTurn.mockResolvedValue(turn);
+    await sendMessage({ ...turn, agentHarness: harness, model: "opus", content: "hello" });
+    events.handle({ sessionId: SESSION, seq: 1, event: { ...turn, type: "turn.started" } });
+    progress({ ...failure, harness: "gemini" });
+    if (expected === "_install") progress(failure);
+    if (category === "internal") {
+      agentService.getLocalAgents().prepareCli(harness);
+      await Promise.resolve();
+    }
+    if (category === "network")
+      events.handle({
+        sessionId: SESSION,
+        seq: 2,
+        event: { ...turn, type: "error", ...error, recoverable: false },
+      });
+    events.handle({
+      sessionId: SESSION,
+      seq: 3,
+      event: { ...turn, type: "turn.ended", stopReason: "error", error },
+    });
+    progress(expected === "_install" ? { ...cli, phase: "ready" } : failure);
+    expect(await operations(sessionHandlers)(api.session, { sessionId: SESSION })).toMatchObject({
+      status: "error",
+      error_category: expected,
+      error_message: error.message,
+    });
   });
 
   it.each([

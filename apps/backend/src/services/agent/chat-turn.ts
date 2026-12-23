@@ -128,7 +128,13 @@ type Turn = {
   requestedTurnId?: string;
   phase: "preparing" | "starting" | "running";
   sentAt?: number;
-  requested?: { model: string; thinkingLevel?: string; permissionMode?: string };
+  requested?: {
+    harness: AgentHarness;
+    model: string;
+    thinkingLevel?: string;
+    permissionMode?: string;
+  };
+  installFailed?: true;
   lastOutputAt?: number;
   setup?: Setup;
   stops?: Set<Origin>;
@@ -139,6 +145,7 @@ type Last = {
   requestedTurnId?: string;
   nativeEnd: false | NativeEnd;
   gateway?: GatewayAttribution;
+  installFailed?: true;
 };
 type Chat = {
   pendingStops: number;
@@ -200,6 +207,14 @@ export function claimTurn(
 export function wireTurn(id: string, turnId: string) {
   const turn = chats.get(id)?.turn;
   if (turn?.turnId === turnId && turn.phase === "preparing") turn.phase = "starting";
+}
+
+/** The engine shares one install across all local turns waiting on that harness. */
+export function recordInstallFailure(harness: string) {
+  for (const { turn } of chats.values()) {
+    if (turn?.requested?.harness === harness && turn.phase !== "preparing")
+      turn.installFailed = true;
+  }
 }
 
 // An answer admits its starting holder, and only an unended turn.started may take a free chat.
@@ -286,6 +301,7 @@ export function releaseTurn(id: string, turnId: string, reason: Release) {
       requestedTurnId: turn.requestedTurnId,
       nativeEnd: reason.type === "end" && reason,
       gateway,
+      installFailed: turn.installFailed,
     };
   };
   const writeStatus = (status: SessionProjection | "stopped" | undefined) => {

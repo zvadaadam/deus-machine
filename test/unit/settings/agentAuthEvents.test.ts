@@ -72,22 +72,25 @@ it.each([api.agentCliProgress, api.agentAuthChanges])(
   }
 );
 
-it("carries a download failure's category to the chat and clears it on retry", () => {
+it("reads a cold cache once when install progress arrives, then follows the stream", async () => {
   const client = observe();
-  const key = queryKeys.settings.agentAuth;
   const harness = "codex-app-server";
-  client.setQueryData<AgentAuthAnswer>(key, {
-    clis: [{ harness, state: "missing" }],
-    auth: [],
-    logins: [],
-  });
+  const key = queryKeys.settings.agentAuth;
+  const read = Promise.withResolvers<AgentAuthAnswer>();
+  vi.mocked(call).mockClear().mockReturnValueOnce(read.promise);
   const [cli] = vi.mocked(useStream).mock.calls;
-  const progress = { harness, version: "1", receivedBytes: 0 };
-  cli![2]({ ...progress, phase: "failed", category: "network" });
-  const row = () => client.getQueryData<AgentAuthAnswer>(key)?.clis[0];
-  expect(row()).toMatchObject({ state: "failed", category: "network" });
-  cli![2]({ ...progress, phase: "downloading" });
-  expect(row()?.category).toBeUndefined();
+  const progress = { harness, version: "1", phase: "downloading", totalBytes: 10 };
+  cli![2]({ ...progress, receivedBytes: 0 });
+  cli![2]({ ...progress, receivedBytes: 1 });
+  expect(call).toHaveBeenCalledExactlyOnceWith(api.agentAuth);
+  read.resolve({ clis: [{ harness, state: "installing" }], auth: [], logins: [] });
+  await vi.waitFor(() => expect(client.getQueryData(key)).toBeDefined());
+  cli![2]({ ...progress, receivedBytes: 4 });
+  expect(agentReadiness(client.getQueryData<AgentAuthAnswer>(key)!, harness)).toMatchObject({
+    status: "installing",
+    percent: 40,
+  });
+  expect(call).toHaveBeenCalledOnce();
 });
 
 it("reads workspace models again when installation or sign-in finishes", async () => {
@@ -222,8 +225,11 @@ it.each(["ordinary read", "retry during reset", "progress during reset"])(
       read = cli![3]!();
     }
     if (scenario !== "progress during reset") await installLocalAgent("gemini");
-    if (scenario !== "retry during reset")
+    if (scenario !== "retry during reset") {
+      if (scenario === "progress during reset")
+        vi.mocked(call).mockResolvedValueOnce({ auth: [], clis: [], logins: [] });
       cli![2]({ harness: "gemini", phase: "downloading", version: "2", receivedBytes: 10 });
+    }
     old.resolve({
       auth: [],
       logins: [],

@@ -97,7 +97,7 @@ export function Chat({
   sessionStatus,
   errorMessage,
   errorCategory,
-  agentHarness,
+  agentHarness = null,
   agentMessages,
   onNewChat,
   hasOlder = false,
@@ -599,7 +599,7 @@ function WorkingIndicator({
   startedAt,
   harness,
 }: {
-  harness?: string | null;
+  harness: string | null;
   activity: ChatTimeline["activity"];
   startedAt: string | null;
 }) {
@@ -607,8 +607,8 @@ function WorkingIndicator({
     status: "working",
     latestMessageSentAt: startedAt,
   });
-  // The shell follows installs. Reuse its snapshot without rechecking logins on every turn.
-  const { data } = useAgentAuth(!!harness, Infinity);
+  // Only follow the shell's cache. Starting a turn must not check every login.
+  const { data } = useAgentAuth(false);
   const agent = harness && data ? agentReadiness(data, harness) : undefined;
   const installing =
     harness && agent?.state === "unknown" && agent.status === "installing"

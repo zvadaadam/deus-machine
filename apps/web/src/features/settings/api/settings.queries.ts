@@ -39,17 +39,15 @@ export function useSettings() {
   });
 }
 
-/**
- * Each local agent's login, as the engine reads it from
- * the agent's CLI, and the sign-ins under way
- */
-export function useAgentAuth(enabled = true, staleTime = 60_000) {
-  return useQuery({
-    queryKey: queryKeys.settings.agentAuth,
-    queryFn: () => call(api.agentAuth),
-    staleTime,
-    enabled,
-  });
+const agentAuthQuery = {
+  queryKey: queryKeys.settings.agentAuth,
+  queryFn: () => call(api.agentAuth),
+  staleTime: 60_000,
+};
+
+/** Each local agent's CLI and login, and the sign-ins under way. */
+export function useAgentAuth(enabled = true) {
+  return useQuery({ ...agentAuthQuery, enabled });
 }
 
 /** An install's progress, as the CLI it makes ready (a missed one is read again at its end). */
@@ -67,7 +65,6 @@ function withProgress(answer: AgentAuthAnswer, progress: HarnessCliProgress): Ag
             receivedBytes: progress.receivedBytes,
             ...(progress.totalBytes !== undefined && { totalBytes: progress.totalBytes }),
             ...(progress.error && { error: progress.error }),
-            category: progress.category,
           }
         : cli
     ),
@@ -105,12 +102,13 @@ export function useAgentAuthEvents(): void {
     api.agentCliProgress,
     filter,
     (progress) => {
-      queryClient.setQueryData<AgentAuthAnswer>(queryKeys.settings.agentAuth, (answer) =>
+      const cached = queryClient.setQueryData<AgentAuthAnswer>(agentAuthQuery.queryKey, (answer) =>
         answer ? withProgress(answer, progress) : answer
       );
       reportInstallProgress(queryClient, progress.harness, progress.phase, progress.error);
       if (progress.phase === "ready") readLoginAndModels();
-      if (progress.phase === "failed") void readAgain(queryKeys.settings.agentAuth);
+      else if (progress.phase === "failed") void readAgain(agentAuthQuery.queryKey);
+      else if (!cached) void queryClient.prefetchQuery(agentAuthQuery);
     },
     () => {
       readLoginAndModels();

@@ -29,6 +29,15 @@ import { useQueuedMessages } from "../api/session.queries";
 import { useLimitReset } from "../lib/queuedMessages";
 import { limitTime } from "@/shared/lib/formatters";
 
+function ErrorDetails({ message }: { message: string }) {
+  return (
+    <details className="text-text-secondary mt-1 text-xs">
+      <summary>Details</summary>
+      {message}
+    </details>
+  );
+}
+
 function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "sessionId" | "message">) {
   const limit = useQueuedMessages(sessionId).data?.limit;
   const hasReset = useLimitReset(limit?.resetsAt);
@@ -53,10 +62,7 @@ function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "session
     return (
       <>
         The provider is rate limiting this chat. You can try again when it is ready.
-        <details className="text-text-secondary mt-1 text-xs">
-          <summary>Details</summary>
-          {message}
-        </details>
+        <ErrorDetails message={message} />
         <Button
           variant="outline"
           size="xs"
@@ -127,6 +133,10 @@ export function SessionErrorCard({
     .with("db_write", () => "Database Error")
     .with("process_exit", () => "Process Crashed")
     .with("_gateway", () => "Gateway")
+    .with(
+      "_install",
+      () => `Couldn’t install ${agentHarness ? getAgentLabel(agentHarness) : "the agent"}`
+    )
     .with(PROVIDER_ACCOUNT_CATEGORY, () => "AI account needed")
     .otherwise(() => (agentHarness ? `${getAgentLabel(agentHarness)} Error` : "Error"));
 
@@ -137,8 +147,13 @@ export function SessionErrorCard({
   let description: ReactNode = message;
   if (category === "usage_limit") {
     if (!cloud) description = <UsageLimit sessionId={sessionId} message={message} />;
-  } else if (category === "network" && !cloud && agentHarness) {
-    description = <NetworkError harness={agentHarness} message={message} />;
+  } else if (category === "_install") {
+    description = (
+      <>
+        Check your internet connection and send your message again.
+        <ErrorDetails message={message} />
+      </>
+    );
   } else if (category === "auth" && !cloud) {
     const harness = knownHarness(agentHarness);
     action = harness ? <LoginAction harness={harness} /> : <AIProvidersButton scope="local" />;
@@ -170,21 +185,6 @@ export function SessionErrorCard({
       </div>
       {action}
     </div>
-  );
-}
-
-function NetworkError({ harness, message }: { harness: string; message: string }) {
-  const cli = useAgentAuth().data?.clis.find((row) => row.harness === harness);
-  if (cli?.state !== "failed" || cli.category !== "network") return message;
-  return (
-    <>
-      Couldn’t download {getAgentLabel(harness)}. Check your internet connection and send your
-      message again.
-      <details className="text-text-secondary mt-1 text-xs">
-        <summary>Details</summary>
-        {message}
-      </details>
-    </>
   );
 }
 

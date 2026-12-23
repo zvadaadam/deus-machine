@@ -30,6 +30,7 @@ import { agentAuthChanges, agentCliProgress } from "@shared/api/settings";
 import { getErrorMessage } from "@shared/lib/errors";
 import { ValidationError } from "../../lib/errors";
 import { publish } from "../streams";
+import { recordInstallFailure } from "./chat-turn";
 
 /** What a sign-in's start answered, without the handle's functions. */
 function answerOf(handle: LoginHandle): AuthLogin {
@@ -50,7 +51,10 @@ export class LocalAgents {
         if (update.login) this.handles.delete(update.login.loginId);
         publish(agentAuthChanges, {}, update);
       }),
-      client.onCliProgress((progress) => this.publishCliProgress(progress)),
+      client.onCliProgress((progress) => {
+        if (progress.phase === "failed") recordInstallFailure(progress.harness);
+        this.publishCliProgress(progress);
+      }),
     ];
   }
 

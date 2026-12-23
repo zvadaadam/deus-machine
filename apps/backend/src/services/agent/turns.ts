@@ -391,6 +391,7 @@ async function sendMessageOnce(
       sentAt,
       gateway,
       {
+        harness: agentHarness,
         model,
         thinkingLevel: input.thinkingLevel,
         permissionMode,
