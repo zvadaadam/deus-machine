@@ -50,6 +50,13 @@ afterEach(() => db.close());
 
 const src = path.resolve(import.meta.dirname, "../../../src");
 
+/** A board in a coordinator workspace of its own. */
+function otherBoard(name: string) {
+  db.exec(`INSERT INTO workspaces(id, repository_id, slug, role, state) VALUES ('w2', 'r', 'other', 'coordinator', 'ready');
+    INSERT INTO sessions(id, workspace_id) VALUES ('s2', 'w2');`);
+  return insertBoard(db, "s2", name).id;
+}
+
 /** A new post's delivery, up to its send. */
 function deliver(board: string) {
   const by = { kind: "person", postId: crypto.randomUUID() } as const;
@@ -69,53 +76,33 @@ it("looks for questions without reading every post on the board", () => {
   expect(plan.some((step) => step.detail.includes("idx_board_questions"))).toBe(true);
 });
 
-it("finds the workspaces a board lists without reading every post, in the list and the channel", () => {
+it("finds the workspaces a channel names without reading every post", () => {
   const { id } = insertBoard(db, "s", "Release");
   const prepare = vi.spyOn(db, "prepare");
-  store.listBoards();
   store.channelPage(id);
   const reads = prepare.mock.calls
     .map(([sql]) => sql)
     .filter((sql) => /\bboard_messages\b/.test(sql) && /\bboard_workers\b/.test(sql));
   prepare.mockRestore();
-  expect(reads).toHaveLength(2);
-  for (const sql of reads) {
-    const plan = db.prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${sql}`);
-    const steps = sql.includes("@boardId") ? plan.all({ boardId: id }) : plan.all();
-    expect(steps.map((step) => step.detail).join("\n")).toMatch(
-      /SEARCH \w+ USING COVERING INDEX idx_board_subjects \(board_id=\?/
-    );
-  }
+  expect(reads).toHaveLength(1);
+  const plan = db.prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${reads[0]}`);
+  const steps = plan.all({ boardId: id }).map((step) => step.detail);
+  expect(steps.join("\n")).toMatch(
+    /SEARCH \w+ USING COVERING INDEX idx_board_subjects \(board_id=\?/
+  );
 });
 
 it("lists under a board only the workspaces its coordinator started, and names every one in the channel", () => {
   const { id } = insertBoard(db, "s", "Release");
-  db.exec("INSERT INTO sessions(id, workspace_id, is_hidden) VALUES ('earlier', 'w', 1)");
-  const piece = (slug: string, startedBy?: string) => {
-    const by = startedBy ? JSON.stringify({ kind: "session", sessionId: startedBy }) : null;
-    db.prepare(
-      "INSERT INTO workspaces(id, repository_id, slug, state, started_by) VALUES (?, 'r', ?, 'ready', ?)"
-    ).run(slug, slug, by);
-    db.prepare("INSERT INTO sessions(id, workspace_id) VALUES (?, ?)").run("in-" + slug, slug);
-  };
-  const mention = (aboutWorkspaceId: string) =>
-    store.savePost(id, { body: "News" }, { kind: "bot", aboutWorkspaceId });
-  piece("assigned", "s");
+  db.exec(`INSERT INTO workspaces(id, repository_id, slug, state)
+    VALUES ('assigned', 'r', 'assigned', 'ready'), ('persons', 'r', 'persons', 'ready')`);
   store.assignWorker(id, "assigned", "claude-code:sonnet");
-  // A board from before assignments, whose worker a chat now put away started.
-  piece("by-mention", "earlier");
-  mention("by-mention");
-  piece("persons");
-  mention("persons");
-  piece("workers-own", "in-assigned");
-  mention("workers-own");
-  expect(store.listBoards()[0]!.workspace_ids).toEqual(["assigned", "by-mention"]);
-  expect(Object.keys(store.channelPage(id)!.board.workspaces)).toEqual([
-    "assigned",
-    "by-mention",
-    "persons",
-    "workers-own",
-  ]);
+  store.savePost(id, { body: "News" }, { kind: "bot", aboutWorkspaceId: "persons" });
+  expect(store.listBoards()[0]!.workspace_ids).toEqual(["assigned"]);
+  expect(store.channelPage(id)!.board.workspaces).toEqual({
+    assigned: { name: "assigned", archived: false, model: "claude-code:sonnet" },
+    persons: { name: "persons", archived: false },
+  });
 });
 
 it("keeps a single writer for the board tables", () => {
@@ -132,7 +119,8 @@ it("keeps a single writer for the board tables", () => {
   const writers = globSync("**/*.{ts,tsx,js,mjs,cjs,sql}", { cwd: src }).filter((file) =>
     writes.test(readFileSync(path.join(src, file), "utf8"))
   );
-  expect(writers).toEqual(["services/boards/store.ts"]);
+  // Startup only deletes boards that have no models.
+  expect(writers.sort()).toEqual(["lib/database.ts", "services/boards/store.ts"]);
 });
 
 it("keeps the agent service independent of boards", () => {
@@ -222,7 +210,7 @@ it("reads the chat a delivery would pick, before the first post and after its ag
   expect(chats()).toBe(2);
 });
 
-it("gives news the board's model only in a workspace with one board, and a post its own board's", () => {
+it("gives news the board's model while the chat runs its agent, and every post", () => {
   const { id } = insertBoard(db, "s", "Release");
   db.exec("UPDATE sessions SET board_tools = 1");
   const news = () =>
@@ -233,18 +221,12 @@ it("gives news the board's model only in a workspace with one board, and a post 
       harness: "claude-code",
       permissionMode: "plan",
     })!.model;
-  expect(news()).toBeUndefined();
   db.exec("UPDATE boards SET coordinator_model = 'claude-code:haiku'");
   expect(news()).toBe("haiku");
   db.exec("UPDATE sessions SET gateway_revision = 'saved'");
   expect(news()).toBeUndefined();
   db.exec("UPDATE sessions SET gateway_revision = NULL, agent_harness = 'codex-app-server'");
   expect(news()).toBeUndefined();
-  // Only the sibling runs this chat's agent. That does not make it the board the news is for.
-  const other = insertBoard(db, "s", "Other").id;
-  db.prepare("UPDATE boards SET coordinator_model = 'codex-app-server:y' WHERE id = ?").run(other);
-  expect(news()).toBeUndefined();
-  expect(deliver(other)).toMatchObject({ chat: "s", model: "y" });
   expect(deliver(id)).toMatchObject({ model: "haiku" });
 });
 
@@ -332,7 +314,7 @@ it("keeps the board and subject when the chat is archived and selects its newest
     delivery_session_id: "next",
     delivery_title: null,
   });
-  expect(store.boardForChat("next")).toBe(id);
+  expect(store.boardForChat("next")?.id).toBe(id);
   store.savePost(id, { body: "All green", thread: 1 }, { kind: "bot" });
   expect(store.beginDelivery(id, 4).chat).toBe("next");
   expect(store.getBoard(id).delivery_session_id).toBe("next");
@@ -379,21 +361,13 @@ it("pins the chat’s board tools on first use and keeps a resumed conversation 
   expect([pin(used), pin(resumed), pin(empty)]).toEqual([0, 0, 1]);
 });
 
-it("gives a fresh coordinator chat the names and IDs of all its workspace’s boards", () => {
-  const choices = ["Build", "QA", "Release"].map((name) => insertBoard(db, "s", name));
-  const fresh = createChat(db, "w", {});
-  const listed = choices.map(({ name, id }) => `${name} (${id})`).join("\n");
-  expect(() => store.boardForChat(fresh)).toThrow(listed);
-  for (const { id } of choices) expect(store.boardForChat(fresh, id)).toBe(id);
-});
-
-const call = (id: string, name: string, args: Record<string, unknown>) =>
+const call = (id: string, name: string, args: Record<string, unknown>, turnId = "turn") =>
   boardSource(id)!.call(
     name,
     args,
     {
       sessionId: id,
-      turnId: "turn",
+      turnId,
       harness: "claude-code",
       permissionMode: "bypass_permissions",
     },
@@ -405,14 +379,13 @@ it("shares tools across coordinator chats and checks ownership and archive at ca
   const first = createChat(db, "w", {}),
     sibling = createChat(db, "w", {});
   const board = insertBoard(db, first, "Release").id;
-  await call(sibling, "post_to_board", { board, body: "Ready" });
+  await call(sibling, "post_to_board", { body: "Ready" });
   expect(store.getPost(board, 1).body).toBe("Ready");
   store.savePost(board, { body: "Continue", thread: 1 }, { kind: "person", postId: "turn" });
   await call(first, "post_to_board", { body: "Answered in the originating thread" });
   await call(sibling, "post_to_board", { body: "From board Release, thread #1. Pasted text" });
   expect(store.getPost(board, 3).thread_seq).toBe(1);
   expect(store.getPost(board, 4).thread_seq).toBeNull();
-  insertBoard(db, sibling, "Another board");
   const read = await call(first, "read_board", { thread: 1 });
   expect(read.content).toEqual([
     { type: "text", text: expect.stringContaining("Answered in the originating thread") },
@@ -421,13 +394,13 @@ it("shares tools across coordinator chats and checks ownership and archive at ca
     "INSERT INTO workspaces (id,repository_id,slug,role,state) VALUES ('other','r','other','coordinator','ready')"
   );
   const other = createChat(db, "other", {});
-  await expect(call(other, "read_board", { board })).rejects.toThrow(/does not coordinate/);
+  await expect(call(other, "read_board", {})).rejects.toThrow(/has no board/);
   const source = boardSource(sibling)!;
   db.exec("UPDATE workspaces SET state = 'archived' WHERE id = 'w'");
   await expect(
     source.call(
       "read_board",
-      { board },
+      {},
       { sessionId: sibling, turnId: "t", harness: "claude-code", permissionMode: "plan" },
       new AbortController().signal
     )
@@ -438,7 +411,6 @@ it("shares tools across coordinator chats and checks ownership and archive at ca
 it("lets post_to_board start a fresh top-level thread during a board-delivery turn while keeping default reply behavior", async () => {
   const chat = createChat(db, "w", {});
   const primary = insertBoard(db, chat, "Release").id;
-  const secondary = insertBoard(db, chat, "Ops").id;
   store.savePost(primary, { body: "Kickoff" }, { kind: "bot" });
   store.savePost(
     primary,
@@ -454,17 +426,9 @@ it("lets post_to_board start a fresh top-level thread during a board-delivery tu
   await call(chat, "post_to_board", { new_thread: false, body: "Still a reply" });
   expect(store.getPost(primary, 4).thread_seq).toBe(1);
 
-  // Explicit new_thread: true opens a fresh top-level thread on the originating board (even with multiple boards).
+  // Explicit new_thread: true opens a fresh top-level thread.
   await call(chat, "post_to_board", { new_thread: true, body: "Fresh top-level thread" });
   expect(store.getPost(primary, 5).thread_seq).toBeNull();
-
-  // Explicit new_thread: true also works on another board owned by the workspace.
-  await call(chat, "post_to_board", {
-    board: secondary,
-    new_thread: true,
-    body: "Fresh thread on secondary board",
-  });
-  expect(store.getPost(secondary, 1).thread_seq).toBeNull();
 
   // Combining new_thread: true with thread is rejected on both delivery and normal turns.
   await expect(
@@ -473,7 +437,7 @@ it("lets post_to_board start a fresh top-level thread during a board-delivery tu
   await expect(
     boardSource(chat)!.call(
       "post_to_board",
-      { board: primary, new_thread: true, thread: 1, body: "Conflicting outside delivery" },
+      { new_thread: true, thread: 1, body: "Conflicting outside delivery" },
       {
         sessionId: chat,
         turnId: "other-turn",
@@ -489,14 +453,13 @@ it("reacts to the delivered reply without posting, and keeps each participant’
   const first = "s",
     sibling = createChat(db, "w", {});
   const board = insertBoard(db, first, "Release").id;
-  insertBoard(db, sibling, "Second board");
   store.savePost(board, { body: "Ready" }, { kind: "bot" });
   store.savePost(board, { body: "Thanks", thread: 1 }, { kind: "person", postId: "turn" });
   const humanHeart = { emoji: "❤️", author_kind: "person" } as const;
   const coordinatorHeart = { ...humanHeart, author_kind: "bot" } as const;
   store.setReaction(board, 2, humanHeart, true);
   await call(first, "react_to_board", { emoji: "❤️" });
-  await call(sibling, "react_to_board", { board, seq: 2, emoji: "❤️" });
+  await call(sibling, "react_to_board", { seq: 2, emoji: "❤️" });
   const reactions = store.threadPage(board, 1).replies[0]?.reactions;
   expect(reactions).toHaveLength(2);
   expect(reactions).toEqual(expect.arrayContaining([humanHeart, coordinatorHeart]));
@@ -504,10 +467,7 @@ it("reacts to the delivered reply without posting, and keeps each participant’
   expect(store.getBoard(board).last_seq).toBe(2);
   expect(store.getPost(board, 2).reactions).toEqual([humanHeart]);
   expect(() => store.setReaction(board, 99, humanHeart, true)).toThrow(/does not exist/);
-  const another = store.listBoards().find((b) => b.id !== board)!;
-  await expect(call(first, "react_to_board", { board: another.id, emoji: "👍" })).rejects.toThrow(
-    /seq/
-  );
+  await expect(call(first, "react_to_board", { emoji: "👍" }, "typed")).rejects.toThrow(/seq/);
   const read = await call(first, "read_board", { thread: 1 });
   const content = read.content[0];
   expect(content?.type === "text" && JSON.parse(content.text).messages[1].reactions).toEqual([
@@ -545,7 +505,7 @@ it("resolves the same workspace and chat references as rename and refuses unfami
     expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining("mars") })])
   );
   for (const workspace of ["mars", "mars:2"]) {
-    const result = await call("post_to_board", { board: board.id, body: workspace, workspace });
+    const result = await call("post_to_board", { body: workspace, workspace });
     expect(result.isError).not.toBe(true);
   }
   expect(store.readChannel(board.id).map((post) => post.about_workspace_id)).toEqual([
@@ -553,7 +513,6 @@ it("resolves the same workspace and chat references as rename and refuses unfami
     "mobile",
   ]);
   const refused = await call("post_to_board", {
-    board: board.id,
     body: "Unknown workspace",
     workspace: "jupiter",
   });
@@ -616,7 +575,7 @@ it("keeps each question open through comments and preserves the old count for le
     store.savePost(id, { body: "Answer", thread }, { kind: "person", postId: crypto.randomUUID() });
   const root = post("Choose, @You.");
   const report = post("Documentation for `@you`");
-  const other = insertBoard(db, "s", "Build").id;
+  const other = otherBoard("Build");
   store.savePost(other, { body: "@you too?" }, bot);
   const check = (expected: number[]) => {
     const page = store.channelPage(id)!;
@@ -654,9 +613,9 @@ it("accepts one answer per question, validates the board and thread, and keeps r
   expect(store.threadPage(id, other).root.answer_choices).toEqual(["1. PDF", "2. Web"]);
   const person = { kind: "person", postId: crypto.randomUUID() } as const;
   const input = { body: "Compact", thread, answerTo };
-  const second = insertBoard(db, "s", "Another board");
-  store.savePost(second.id, { body: "Same thread number" }, bot);
-  expect(() => store.savePost(second.id, input, person)).toThrow(/question/);
+  const second = otherBoard("Another board");
+  store.savePost(second, { body: "Same thread number" }, bot);
+  expect(() => store.savePost(second, input, person)).toThrow(/question/);
   for (const invalid of [
     { thread: other },
     { thread: undefined },
@@ -681,7 +640,7 @@ it("accepts one answer per question, validates the board and thread, and keeps r
     /question/
   );
   expect(store.getBoard(id).last_seq).toBe(4);
-  const read = await call("s", "read_board", { board: id });
+  const read = await call("s", "read_board", {});
   const result = read.content[0];
   expect(result?.type === "text" && JSON.parse(result.text).questions).toEqual(
     expect.arrayContaining([
@@ -826,7 +785,7 @@ it("stages standalone HTML artifacts, validates safety limits, skips them in ima
     await mkdir(checkout, { recursive: true });
     db.prepare("UPDATE repositories SET root_path = ? WHERE id = 'r'").run(dir);
     const board = insertBoard(db, "s", "Artifacts").id;
-    const otherBoard = insertBoard(db, "s", "Other").id;
+    const elsewhere = otherBoard("Other");
 
     await writeFile(path.join(checkout, "dashboard.html"), htmlDoc, "utf8");
     await writeFile(path.join(checkout, "shot.png"), pngBytes);
@@ -883,7 +842,7 @@ it("stages standalone HTML artifacts, validates safety limits, skips them in ima
     // Rejects non-HTML attachments, wrong boardId, and missing attachmentId
     await expect(readBoardAttachmentText(board, pngAtt.id)).rejects.toThrow(ValidationError);
     await expect(
-      runBoardOp(boardAttachmentTextOp, { boardId: otherBoard, attachmentId: htmlAtt.id })
+      runBoardOp(boardAttachmentTextOp, { boardId: elsewhere, attachmentId: htmlAtt.id })
     ).rejects.toMatchObject({ statusCode: 404 });
     await expect(
       runBoardOp(boardAttachmentTextOp, {

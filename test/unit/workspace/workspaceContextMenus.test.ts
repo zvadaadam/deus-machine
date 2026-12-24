@@ -198,13 +198,10 @@ it("gives a board's rows the menu a project's row has, for the coordinator's wor
     "Archive workspace",
   ]);
   const onOpen = vi.fn();
-  const boards = [
-    { id: "b", workspace_id: "lead", workspace_ids: ["worker", "unread"] },
-  ] as unknown as BoardListItem[];
+  const listed = { id: "b", workspace_ids: ["worker", "unread"] } as BoardListItem;
   const { html, names } = draw(
     createElement(BoardSidebarWorkspaces, {
-      boardId: "b",
-      boards,
+      listed,
       selectedWorkspaceId: null,
       onOpen,
     })

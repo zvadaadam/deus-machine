@@ -14,8 +14,8 @@ const { address, channel } = vi.hoisted(() => ({
   channel: vi.fn(),
 }));
 const boards = [
-  { id: "one", name: "One", workspace_id: "lead-1", workspace_ids: ["shared", "lead-2"] },
-  { id: "two", name: "Two", workspace_id: "lead-2", workspace_ids: ["shared", "worker"] },
+  { id: "one", name: "One", workspace_id: "lead-1", workspace_ids: ["shared"] },
+  { id: "two", name: "Two", workspace_id: "lead-2", workspace_ids: ["worker"] },
   { id: "three", name: "Three", workspace_id: "lead-3", workspace_ids: [] },
 ] as unknown as BoardListItem[];
 
@@ -35,12 +35,9 @@ beforeEach(() => {
   channel.mockReset().mockReturnValue({});
 });
 
-it("finds the board on screen, else the one board that owns the workspace on screen", () => {
+it("finds the board on screen, else the one that lists the workspace on screen", () => {
   expect(boardOnScreen(boards, "three", null)).toBe("three");
   expect(boardOnScreen(boards, undefined, "worker")).toBe("two");
-  // Two boards list it: the first one opens.
-  expect(boardOnScreen(boards, undefined, "shared")).toBe("one");
-  // A coordinator's own board comes before one that only mentions it.
   expect(boardOnScreen(boards, undefined, "lead-2")).toBe("two");
   expect(boardOnScreen(boards, undefined, "elsewhere")).toBeUndefined();
   expect(boardOnScreen(boards, undefined, null)).toBeUndefined();
@@ -63,7 +60,7 @@ it("follows the channel of the one open board, and of none when no board is on s
 
 it("gives a board its own workspaces, never hiding one that needs the person", () => {
   let listed = boards;
-  let named = ["lead-1", "shared", "worker", "lead-2", "mine"];
+  let named = ["shared", "worker", "mine"];
   const client = new QueryClient();
   channel.mockImplementation(({ boardId }: { boardId: string }) => ({
     data: {
@@ -84,7 +81,7 @@ it("gives a board its own workspaces, never hiding one that needs the person", (
     );
     return [...html.matchAll(/<button type="button" title="([^"]*)"/g)].map(([, name]) => name);
   };
-  // Two boards name "shared", which is on the first. The person started "mine", which stays out.
+  // A channel can name a workspace of another board, or "mine", which the person started. Those stay out.
   expect(rows("one")).toEqual(["Coordinator", "shared"]);
   expect(rows("two")).toEqual(["Coordinator", "worker"]);
 

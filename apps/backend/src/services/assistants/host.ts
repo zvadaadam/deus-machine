@@ -989,7 +989,7 @@ export function createDeusHost(): DeusHost {
             firstHarness: harness,
             admit: () => mayStart(caller, input),
             onInsert: (id) => {
-              if (team?.board) assignWorker(team.board.id, id, modelValue(harness, settings.model));
+              if (team) assignWorker(team.board.id, id, modelValue(harness, settings.model));
             },
           }
         );

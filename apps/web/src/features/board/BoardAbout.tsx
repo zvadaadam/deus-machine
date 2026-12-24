@@ -4,7 +4,6 @@ import { ArrowLeft, Folder, Pencil, X } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@shared/api";
 import type { InputOf } from "@shared/api/op";
-import { defaultBoardModels } from "@shared/board-models";
 import { boardReadOnlyReason, channelName, type BoardDetail } from "@shared/boards";
 import { getErrorMessage } from "@shared/lib/errors";
 import { Button } from "@/components/ui/button";
@@ -42,7 +41,7 @@ export function useBoardModels(board: BoardDetail) {
   }).at(-1);
   return {
     coordinatorModel: pending?.coordinatorModel ?? board.coordinator_model,
-    workerModels: pending?.workerModels ?? board.worker_models ?? [],
+    workerModels: pending?.workerModels ?? board.worker_models,
     save: (models: Omit<Models, "boardId">) => mutate({ boardId: board.id, ...models }),
   };
 }
@@ -151,85 +150,72 @@ export function BoardAbout({
           </button>
         )}
       </header>
-      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-3 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-4">
-        {board.read_only && (
-          <p role="status" className="text-text-secondary text-xs">
-            {boardReadOnlyReason[board.read_only]}
-          </p>
-        )}
-        <div className="flex items-center gap-2.5">
-          <BoardAvatar kind="bot" board={board} />
-          <div className="min-w-0 flex-1">
-            <p className="text-foreground text-base font-semibold wrap-anywhere">
-              # {channelName(board.name)}
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-4">
+        <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
+          {board.read_only && (
+            <p role="status" className="text-text-secondary text-xs">
+              {boardReadOnlyReason[board.read_only]}
             </p>
-            <p className="text-text-muted flex items-center gap-1 text-xs">
-              <Folder aria-hidden size={12} className="shrink-0" />
-              <span className="truncate">{board.project_name}</span>
-            </p>
+          )}
+          <div className="flex items-center gap-2.5">
+            <BoardAvatar kind="bot" board={board} />
+            <div className="min-w-0 flex-1">
+              <p className="text-foreground text-base font-semibold wrap-anywhere">
+                # {channelName(board.name)}
+              </p>
+              <p className="text-text-muted flex items-center gap-1 text-xs">
+                <Folder aria-hidden size={12} className="shrink-0" />
+                <span className="truncate">{board.project_name}</span>
+              </p>
+            </div>
+            {!board.read_only && (
+              <Button
+                ref={rename}
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => setRenaming(true)}
+                className="text-text-muted hover:text-text-primary -mr-2 shrink-0 pointer-coarse:h-11"
+              >
+                <Pencil className="size-3" aria-hidden />
+                Rename
+              </Button>
+            )}
           </div>
-          {!board.read_only && (
-            <Button
-              ref={rename}
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => setRenaming(true)}
-              className="text-text-muted hover:text-text-primary -mr-2 shrink-0 pointer-coarse:h-11"
-            >
-              <Pencil className="size-3" aria-hidden />
-              Rename
-            </Button>
-          )}
-        </div>
-        <section aria-labelledby={id + "coordinator"}>
-          <h3 id={id + "coordinator"} className={cn(heading, "mb-1")}>
-            Coordinator
-          </h3>
-          <BoardWorkspaceRow
-            workspaceId={board.workspace_id}
-            name={board.coordinator_name}
-            archived={board.read_only === "archived"}
-            className="enabled:hover:bg-control-hover -mx-2 w-[calc(100%+1rem)]"
-          />
-          {!board.read_only && board.delivery_session_id && (
-            <p className="text-text-secondary mt-1 flex items-center justify-between gap-3 text-xs">
-              <span className="shrink-0">Your messages go to</span>
-              <span className="truncate">
-                <BoardChatLink board={board} recipient={board} />
-              </span>
-            </p>
-          )}
-        </section>
-        <Workspaces board={board} />
-        <fieldset {...models}>
-          <Label htmlFor={id} className="mb-2">
-            Coordinator model
-          </Label>
-          <CoordinatorModelField
-            id={id}
-            lists={lists}
-            value={coordinatorModel}
-            placeholder="Set by its chat"
-            onChange={(value) =>
-              save({
-                coordinatorModel: value,
-                // An older board gets its first workers with its first coordinator model.
-                workerModels: workerModels.length
-                  ? workerModels
-                  : defaultBoardModels(lists).workerModels,
-              })
-            }
-          />
-          {!board.read_only && (
-            <p className="text-text-secondary mt-1.5 text-xs">
-              {coordinatorModel
-                ? "Used from your next message."
-                : "This board follows its coordinator chat until you choose a model."}
-            </p>
-          )}
-        </fieldset>
-        {coordinatorModel && (
+          <section aria-labelledby={id + "coordinator"}>
+            <h3 id={id + "coordinator"} className={cn(heading, "mb-1")}>
+              Coordinator
+            </h3>
+            <BoardWorkspaceRow
+              workspaceId={board.workspace_id}
+              name={board.coordinator_name}
+              archived={board.read_only === "archived"}
+              className="enabled:hover:bg-control-hover -mx-2 w-[calc(100%+1rem)]"
+            />
+            {!board.read_only && board.delivery_session_id && (
+              <p className="text-text-secondary mt-1 flex items-center justify-between gap-3 text-xs">
+                <span className="shrink-0">Your messages go to</span>
+                <span className="truncate">
+                  <BoardChatLink board={board} recipient={board} />
+                </span>
+              </p>
+            )}
+          </section>
+          <Workspaces board={board} />
+          <fieldset {...models}>
+            <Label htmlFor={id} className="mb-2">
+              Coordinator model
+            </Label>
+            <CoordinatorModelField
+              id={id}
+              lists={lists}
+              value={coordinatorModel}
+              onChange={(value) => save({ coordinatorModel: value, workerModels })}
+            />
+            {!board.read_only && (
+              <p className="text-text-secondary mt-1.5 text-xs">Used from your next message.</p>
+            )}
+          </fieldset>
           <fieldset {...models}>
             <p id={id + "workers"} className="mb-2 text-sm leading-none font-medium">
               Worker models
@@ -247,7 +233,7 @@ export function BoardAbout({
               </p>
             )}
           </fieldset>
-        )}
+        </div>
       </div>
       <RenameDialog
         open={renaming}

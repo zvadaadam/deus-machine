@@ -638,7 +638,8 @@ async function run() {
       seed.prepare("UPDATE workspaces SET role = 'coordinator' WHERE id = ?").run(workspaceId);
       seed
         .prepare(
-          "INSERT INTO boards (id, name, workspace_id, delivery_session_id, last_seq) VALUES (?, 'release-desk', ?, ?, 1)"
+          `INSERT INTO boards (id, name, workspace_id, delivery_session_id, coordinator_model, worker_models, last_seq)
+          VALUES (?, 'release-desk', ?, ?, 'claude-code:sonnet', '["claude-code:sonnet"]', 1)`
         )
         .run(boardId, workspaceId, sessionId);
       seed

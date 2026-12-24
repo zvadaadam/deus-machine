@@ -44,12 +44,13 @@ export function operations(handlers: Handler[], caller: Caller = LOCAL_CALLER) {
     registry.run(op.name, op.kind, input, { caller }) as Promise<OutputOf<O>>;
 }
 
-/** An older board with no models, whose posts already go to this chat. */
+/** A board on this chat's agent, whose posts already go to it. */
 export function insertBoard(db: Database.Database, sessionId: string, name: string) {
   const id = uuidv7();
   db.prepare(
-    `INSERT INTO boards (id, name, workspace_id, delivery_session_id)
-     SELECT ?, ?, workspace_id, id FROM sessions WHERE id = ?`
+    `INSERT INTO boards (id, name, workspace_id, delivery_session_id, coordinator_model, worker_models)
+     SELECT ?, ?, workspace_id, id, agent_harness || ':board-model', '["claude-code:sonnet"]'
+     FROM sessions WHERE id = ?`
   ).run(id, name, sessionId);
   return { id, name };
 }

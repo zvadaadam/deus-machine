@@ -16,20 +16,19 @@ import { coordinatorState, pinBoardTools } from "./coordinator";
 import { COORDINATOR_GUIDE } from "./guide";
 import { runTool, theOperator, workspaceArg } from "../assistants/operator";
 
-const boardArg = z
-  .string()
-  .min(1)
-  .optional()
-  .describe("Board ID. Omit when this workspace has one board.");
 export function boardSource(sessionId: string): HostToolSource | undefined {
   if (!pinBoardTools(sessionId) || coordinatorState(sessionId) !== "ready") return;
+  const theBoard = () => {
+    const board = store.boardForChat(sessionId);
+    if (!board) throw refuse.unsupported("This workspace has no board.");
+    return board;
+  };
   const result = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
   const tools = [
     tool(
       "post_to_board",
       'Post a channel message, or reply to a root by number. To include an interactive visual, call PublishArtifact and put its `<artifact id="..." version="..."></artifact>` tag in body.',
       {
-        board: boardArg,
         ...boardPostFields.shape,
         new_thread: z
           .boolean()
@@ -48,11 +47,13 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
           "The workspace this post reports on. Set it when the post is about one workspace: the person opens that workspace from the post."
         ),
       },
-      async ({ board, workspace, attachments, new_thread, ...input }, caller: SessionCaller) => {
+      async ({ workspace, attachments, new_thread, ...input }, caller: SessionCaller) => {
         if (new_thread && input.thread !== undefined)
           throw new OperatorError("invalid_input", "Pass either thread or new_thread, not both.");
         const about = workspace && (await theOperator().find(caller, workspace)).workspace.id;
-        const id = store.boardForChat(sessionId, board);
+        const { id } = theBoard();
+        // During a delivery an omitted thread is the delivered post's.
+        if (!new_thread) input.thread ??= store.deliverySource(sessionId, caller.turnId)?.thread;
         const author = { kind: "bot" as const, aboutWorkspaceId: about };
         const { post } = attachments?.length
           ? await withAttachments(
@@ -60,22 +61,20 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
               (files) => store.savePost(id, input, author, files)
             )
           : store.savePost(id, input, author);
-        return result({ board: id, thread: post.thread_seq ?? post.seq, seq: post.seq });
+        return result({ thread: post.thread_seq ?? post.seq, seq: post.seq });
       }
     ),
     tool(
       "react_to_board",
-      "Add or remove a reaction. On a board delivery, omit board and seq to react to the delivered message.",
+      "Add or remove a reaction. On a board delivery, omit seq to react to the delivered message.",
       {
-        board: boardArg,
         seq: z.number().int().positive().optional(),
         emoji: boardEmoji,
         action: z.enum(["add", "remove"]).default("add"),
       },
-      async ({ board, seq, emoji, action }, caller: SessionCaller) => {
-        const source = store.deliverySource(sessionId, caller.turnId);
-        const id = store.boardForChat(sessionId, board ?? source?.board);
-        const target = seq ?? (id === source?.board ? source.seq : undefined);
+      async ({ seq, emoji, action }, caller: SessionCaller) => {
+        const { id } = theBoard();
+        const target = seq ?? store.deliverySource(sessionId, caller.turnId)?.seq;
         if (target === undefined) throw refuse.unsupported("Pass the message sequence as seq.");
         return result(
           store.setReaction(id, target, { emoji, author_kind: "bot" }, action === "add")
@@ -86,7 +85,6 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
       "read_board",
       "Read threads by latest activity and their open questions, messages in one thread, or a pasted text attachment by ID. An answer_seq is saved but has not reached the coordinator. For the next page pass the returned cursor as after (or next_offset as offset for attachments).",
       {
-        board: boardArg,
         thread: boardPostFields.shape.thread,
         after: z.number().int().nonnegative().optional(),
         attachment: z
@@ -108,17 +106,15 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
           .optional()
           .describe("Maximum characters to return when reading an attachment (default 64000)."),
       },
-      async ({ board, thread, after, attachment, offset, limit }) => {
-        const id = store.boardForChat(sessionId, board);
-        const { name } = store.getBoard(id);
+      async ({ thread, after, attachment, offset, limit }) => {
+        const { id, name } = theBoard();
         if (attachment) {
           const text = await readBoardAttachmentText(id, attachment);
           const start = Math.min(offset ?? 0, text.content.length);
           const maxChars = limit ?? 64_000;
           const end = Math.min(start + maxChars, text.content.length);
           return result({
-            board: id,
-            name,
+            board: name,
             attachment: text.id,
             attachment_name: text.name,
             content: text.content.slice(start, end),
@@ -130,8 +126,7 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
         if (thread) {
           const posts = store.readThread(id, thread, after);
           return result({
-            board: id,
-            name,
+            board: name,
             messages: posts.map(({ seq, body, author_kind, answer_to, reactions, attachments }) => {
               const textFiles = attachments?.filter(isTextAttachment);
               return {
@@ -162,8 +157,7 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
           roots.map((root) => root.seq)
         );
         return result({
-          board: id,
-          name,
+          board: name,
           questions: [...questions.values()].map(({ seq, thread, title, answer }) => ({
             seq,
             thread,
@@ -197,25 +191,13 @@ export function boardSource(sessionId: string): HostToolSource | undefined {
         );
       try {
         const from: SessionCaller = { kind: "session", ...caller, signal };
-        const run = (input: Record<string, unknown>) =>
-          runTool(
-            tools,
-            name,
-            input,
-            from,
-            (error) => error.issues[0]?.message ?? "Check the board tool arguments."
-          );
-        const source =
-          (name === "read_board" || name === "post_to_board") &&
-          store.deliverySource(sessionId, caller.turnId);
-        if (source && name === "read_board") return await run({ board: source.board, ...args });
-        if (source && name === "post_to_board") {
-          if (args.new_thread === true) return await run({ board: source.board, ...args });
-          if (args.board !== undefined && args.board !== source.board && args.thread === undefined)
-            throw refuse.unsupported("Name a thread when replying on a different board.");
-          return await run({ ...source, ...args });
-        }
-        return await run(args);
+        return await runTool(
+          tools,
+          name,
+          args,
+          from,
+          (error) => error.issues[0]?.message ?? "Check the board tool arguments."
+        );
       } catch (error) {
         if (error instanceof AppError) throw refuse.unsupported(error.message);
         throw error;

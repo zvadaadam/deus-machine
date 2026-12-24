@@ -1,14 +1,11 @@
 import { useMemo, useState } from "react";
 import type { BoardListItem } from "@shared/boards";
 
-/**
- * The one board a workspace belongs to: its coordinator's, else the first in the list that names
- * it. It decides which board the sidebar opens, which workspaces leave their project and which
- * rows a board has.
- */
+/** The board a workspace is listed under: its coordinator's workspace or one that coordinator started. */
 export const boardOf = (boards: readonly BoardListItem[], workspaceId: string) =>
-  boards.find((board) => board.workspace_id === workspaceId) ??
-  boards.find((board) => board.workspace_ids.includes(workspaceId));
+  boards.find(
+    (board) => board.workspace_id === workspaceId || board.workspace_ids.includes(workspaceId)
+  );
 
 /** The board whose workspaces show: the one on screen, else that of the workspace on screen. */
 export const boardOnScreen = (

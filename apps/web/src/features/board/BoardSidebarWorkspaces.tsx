@@ -10,7 +10,7 @@ import { showWorkspace } from "@/features/workspace/lib/openWorkspace";
 import { openChat } from "@/features/session/lib/openChat";
 import { boardChatTarget } from "./chatLink";
 import { waitingByWorkspace } from "./questions";
-import { boardOf, fewWorkers } from "./sidebar";
+import { fewWorkers } from "./sidebar";
 import { useBoardChannel } from "./queries";
 import { BoardWorkspaceProvider, useWorkspaceMark } from "./WorkspaceChip";
 import { BoardWorkspaces, useBoardWorkspace } from "./workspaces";
@@ -68,11 +68,8 @@ function WorkspaceRow({
  * Under its board in the sidebar: the coordinator, then the workspaces that belong to the board.
  * The sidebar reads a board's channel only here, so only while its rows are showing.
  */
-export function BoardSidebarWorkspaces({
-  boardId,
-  ...props
-}: Omit<ComponentProps<typeof Rows>, "board"> & { boardId: string }) {
-  const board = useBoardChannel({ boardId }).data?.board;
+export function BoardSidebarWorkspaces(props: Omit<ComponentProps<typeof Rows>, "board">) {
+  const board = useBoardChannel({ boardId: props.listed.id }).data?.board;
   if (!board) return null;
   return (
     <Collapse>
@@ -85,12 +82,13 @@ export function BoardSidebarWorkspaces({
 
 function Rows({
   board,
-  boards,
+  listed,
   selectedWorkspaceId,
   onOpen,
 }: {
   board: BoardDetail;
-  boards: readonly BoardListItem[];
+  /** The board as the list has it, with the workspaces its coordinator started. */
+  listed: BoardListItem;
   selectedWorkspaceId: string | null;
   onOpen: () => void;
 }) {
@@ -100,8 +98,7 @@ function Rows({
   const live = useContext(BoardWorkspaces);
   const unread = useUnreadStore((s) => s.unreadSessionIds);
   const workers = Object.entries(board.workspaces).filter(
-    ([id, { archived }]) =>
-      !archived && id !== board.workspace_id && boardOf(boards, id)?.id === board.id
+    ([id, { archived }]) => !archived && listed.workspace_ids.includes(id)
   );
   // The one on screen and those that need the person are never behind "All workers".
   const few = fewWorkers(workers, ([id]) => {

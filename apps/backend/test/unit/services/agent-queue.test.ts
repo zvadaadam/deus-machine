@@ -339,7 +339,9 @@ beforeEach(async () => {
     INSERT INTO workspaces (id, repository_id, slug, state) VALUES ('w', 'r', 'checkout', 'ready');
   `);
   sessionId = crypto.randomUUID();
-  db.prepare("INSERT INTO sessions (id, workspace_id) VALUES (?, 'w')").run(sessionId);
+  db.prepare(
+    "INSERT INTO sessions (id, workspace_id, agent_harness) VALUES (?, 'w', 'codex-app-server')"
+  ).run(sessionId);
   seq = 0;
   serveOperations(new Registry(sessionHandlers));
   engine.images = true;
@@ -3033,16 +3035,15 @@ describe("messages held for a local chat", () => {
     db.exec("UPDATE workspaces SET role='coordinator'");
     const board = insertBoard(db, sessionId, "Desk").id;
     db.prepare("UPDATE sessions SET is_hidden=1 WHERE id=?").run(sessionId);
-    const { seq } = postBoardMessage(board, crypto.randomUUID(), { body: "Check the release" });
-    expect(boardStore.getPost(board, seq).delivery_refusal).toContain("no open coordinator chat");
     sessionId = crypto.randomUUID();
-    db.prepare("INSERT INTO sessions(id,workspace_id,title) VALUES(?,'w','Release follow-up')").run(
-      sessionId
-    );
+    db.prepare(
+      "INSERT INTO sessions(id,workspace_id,agent_harness,title) VALUES(?,'w','codex-app-server','Release follow-up')"
+    ).run(sessionId);
     db.exec(
-      "INSERT INTO sessions(id,workspace_id,agent_session_id) VALUES('legacy','w','already-started')"
+      "INSERT INTO sessions(id,workspace_id,agent_harness,agent_session_id) VALUES('legacy','w','codex-app-server','already-started')"
     );
-    await retryBoardMessage(board, seq);
+    const { seq } = postBoardMessage(board, crypto.randomUUID(), { body: "Check the release" });
+    await vi.waitFor(() => expect(receipt(board, seq)).toBe("delivered"));
     expect(boardStore.getBoard(board).delivery_session_id).toBe(sessionId);
     expect(withReceipts([boardStore.getPost(board, seq)])[0]).toMatchObject({
       delivery: "delivered",
@@ -3090,7 +3091,7 @@ describe("messages held for a local chat", () => {
     end("busy");
     await vi.waitFor(() => expect(starts().at(-1)).toBe(post.id));
     expect(engine.startTurn.mock.lastCall![0].config).toMatchObject({
-      model: "model-busy",
+      model: "board-model",
       thinkingLevel: "high",
       permissionMode: "bypass_permissions",
     });
@@ -3130,7 +3131,7 @@ describe("messages held for a local chat", () => {
     expect(boardStore.readThreads(board)).toHaveLength(1);
     expect(starts()).toEqual(["plan", "full", id]);
     expect(engine.startTurn.mock.lastCall![0].config).toMatchObject({
-      model: "model-full",
+      model: "board-model",
       permissionMode: "bypass_permissions",
     });
     expect(receipt(board, post.seq)).toBe("delivered");
@@ -3176,7 +3177,7 @@ describe("messages held for a local chat", () => {
       } else {
         await vi.waitFor(() => expect(starts().at(-1)).toBe(id));
         expect(engine.startTurn.mock.lastCall![0].config).toMatchObject({
-          model: "model-new",
+          model: "board-model",
           thinkingLevel: "high",
           permissionMode: mode,
         });
@@ -3431,14 +3432,10 @@ describe("messages held for a local chat", () => {
       expect(latest()).toMatchObject({ workspaces: { piece: { name: "Ready to ship" } } });
     });
 
-    it("pushes the list with the workspaces the channel names, as they come, change name and go", async () => {
-      const piece = (id: string, slug: string) =>
-        db.exec(`INSERT INTO workspaces(id, repository_id, slug, state, started_by)
-            VALUES ('${id}','r','${slug}','ready','{"kind":"session","sessionId":"${sessionId}"}');
-          INSERT INTO sessions(id, workspace_id) VALUES ('chat-${id}','${id}')`);
-      piece("one", "mars");
-      piece("two", "Apollo");
-      const other = insertBoard(db, sessionId, "Other").id;
+    it("pushes the list with its workers, as they come, change name and go", async () => {
+      db.exec(`INSERT INTO workspaces(id, repository_id, slug, state)
+          VALUES ('one','r','mars','ready'), ('two','r','Apollo','ready');
+        INSERT INTO sessions(id, workspace_id) VALUES ('chat-one','one'), ('chat-two','two')`);
       const sent = follow();
       const listed = () => {
         const row = sent()
@@ -3449,11 +3446,13 @@ describe("messages held for a local chat", () => {
         );
         return row.workspace_ids;
       };
-      boardStore.assignWorker(board, "one", codex + ":gpt-b");
-      invalidate(["workspaces"]); // as making the workspace does
+      const start = (id: string) => {
+        boardStore.assignWorker(board, id, codex + ":gpt-b");
+        invalidate(["workspaces"]); // as making the workspace does
+      };
+      start("one");
       expect(listed()).toEqual(["one"]);
-      const about = { kind: "bot", aboutWorkspaceId: "two" } as const;
-      boardStore.savePost(board, { body: "Started" }, about);
+      start("two");
       expect(listed()).toEqual(["two", "one"]);
       // The coordinator's own workspace is not one it lists.
       boardStore.savePost(board, { body: "Here" }, { kind: "bot", aboutWorkspaceId: "w" });
@@ -3469,7 +3468,6 @@ describe("messages held for a local chat", () => {
       );
       invalidate(["workspaces"]); // as removing it does
       expect(listed()).toEqual(["two"]);
-      expect(boardStore.listBoards().find(({ id }) => id === other)!.workspace_ids).toEqual([]);
     });
   });
 
@@ -3557,7 +3555,9 @@ describe("messages held for a local chat", () => {
 
       // The retry goes to the chat that replaced the stopped one.
       db.prepare("UPDATE sessions SET is_hidden = 1 WHERE id = ?").run(sessionId);
-      db.exec("INSERT INTO sessions (id, workspace_id) VALUES ('replacement', 'w')");
+      db.exec(
+        "INSERT INTO sessions (id, workspace_id, agent_harness) VALUES ('replacement', 'w', 'codex-app-server')"
+      );
       sessionId = "replacement";
       const retrying = retryBoardMessage(board, seq);
       if (order === "before") {
@@ -4131,36 +4131,6 @@ describe("a coordinator hears from the workspaces it started", () => {
     await vi.waitFor(() => expect(leadStarts()).toHaveLength(2));
     expect(leadStarts()[0]!.config).toMatchObject({ model: "model-L1" });
     expect(leadStarts()[1]!.config).toMatchObject({ model: "gpt-new" });
-  });
-
-  it("keeps the chat's own model for news when only a sibling board runs its agent, whose posts run the sibling's", async () => {
-    await busyLead("L1");
-    as(lead, () => {
-      emit({ type: "turn.started", sessionId, turnId: "L1", timestamp: seq });
-      emit({
-        type: "turn.ended",
-        sessionId,
-        turnId: "L1",
-        stopReason: "end_turn",
-        timestamp: seq,
-        execution: { harness: "codex-app-server", model: "gpt-own" },
-      });
-    });
-    const moved = insertBoard(db, lead, "Release").id;
-    const sibling = insertBoard(db, lead, "Other").id;
-    const models = db.prepare("UPDATE boards SET coordinator_model = ? WHERE id = ?");
-    models.run("claude-code:fable", moved);
-    models.run("codex-app-server:gpt-sibling", sibling);
-    await brief(sessionId, "W1");
-    end("W1");
-    await vi.waitFor(() => expect(leadStarts()).toHaveLength(2));
-    expect(leadStarts()[1]!.config).toMatchObject({ model: "gpt-own" });
-    const news = leadStarts()[1]!.turnId!;
-    as(lead, () => emit({ type: "turn.started", sessionId, turnId: news, timestamp: seq }));
-    endLead(news);
-    postBoardMessage(sibling, crypto.randomUUID(), { body: "Status?" });
-    await vi.waitFor(() => expect(leadStarts()).toHaveLength(3));
-    expect(leadStarts()[2]!.config).toMatchObject({ model: "gpt-sibling" });
   });
 
   it("gives six ends in one tick one message with six entries, the first worker as its sender", async () => {

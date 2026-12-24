@@ -71,11 +71,12 @@ it("says it on the coordinator's pick too, but not before the lists have answere
         id: "model",
         lists: lists.map((list) => ({ ...list, unanswered })),
         value,
-        placeholder: "Set by its chat",
         onChange: () => {},
       })
     );
   expect(field("claude-code:retired")).toContain("No longer available");
+  // One whose CLI is missing altogether goes by its raw value here as well.
+  expect(field("codex-app-server:gone")).toMatch(/>codex-app-server:gone<.*No longer available/);
   expect(field("claude-code:retired", "pending")).not.toContain("No longer available");
   expect(field("claude-code:sonnet")).not.toContain("No longer available");
 });

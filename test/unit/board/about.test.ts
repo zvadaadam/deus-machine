@@ -22,6 +22,8 @@ const board: BoardDetail = {
   delivery_chat: 3,
   delivery_harness: "claude-code",
   read_only: null,
+  coordinator_model: "claude-code:sonnet",
+  worker_models: ["claude-code:sonnet"],
   workspaces: {
     mobile: { name: "Mobile verification", archived: false },
     old: { name: "Old branch", archived: true },
@@ -68,8 +70,6 @@ it("gives a read-only board's reason, with nothing to rename, write to or answer
   const question = { thread: 1, seq: 1, title: "Which build?", created_at: "2026-03-01" };
   const { html, text } = about({
     read_only: "archived",
-    coordinator_model: "claude-code:sonnet",
-    worker_models: ["claude-code:sonnet"],
     questions: [{ ...question, about_workspace_id: "mobile" }],
   });
   expect(text).toContain("The coordinator workspace is archived.");
@@ -80,9 +80,7 @@ it("gives a read-only board's reason, with nothing to rename, write to or answer
   expect(models[0]).toContain('aria-label="Coordinator model, Sonnet');
   expect(models[1]).toMatch(/role="group".*>Sonnet[^<]*<.*Add model/);
   expect(html).not.toContain("inert");
-  expect(about({ coordinator_model: "claude-code:sonnet" }).html).not.toContain(
-    "<fieldset disabled"
-  );
+  expect(about().html).not.toContain("<fieldset disabled");
 });
 
 it("keeps up to six workspaces in view, and past that the first few and those with a question", () => {

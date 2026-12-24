@@ -1299,7 +1299,7 @@ describe("through MCP and as a chat's own tools", () => {
     expect(state.sent).toEqual([]);
   });
 
-  it("scopes whoami, worker selection and the new workspace to the post being delivered", async () => {
+  it("gives whoami, worker selection and the new workspace the board and its choices", async () => {
     state.db.exec("UPDATE workspaces SET role = 'coordinator' WHERE id = 'w-lead'");
     const source = sessionTools("s-lead").compose({ name: "deus", tools: [], call: vi.fn() });
     const caller = {
@@ -1309,7 +1309,6 @@ describe("through MCP and as a chat's own tools", () => {
       permissionMode: "bypass_permissions",
     } as const;
     const signal = new AbortController().signal;
-    const other = insertBoard(state.db, caller.sessionId, "Other");
     const { id } = insertBoard(state.db, caller.sessionId, "Release");
     const model = defaultModelId(CATALOG_MODEL_LISTS, "codex-app-server")!;
     boards.updateBoardModels({
@@ -1322,7 +1321,6 @@ describe("through MCP and as a chat's own tools", () => {
     const who = await source.call("whoami", {}, caller, signal);
     expect(JSON.stringify(who.content)).toContain("Release");
     expect(JSON.stringify(who.content)).toContain(model);
-    expect(JSON.stringify(who.content)).not.toContain("Other");
     const start = { project: "demo-shop", message: "Check the release", wait: 0 };
     const refused = await source.call(
       "start_session",
@@ -1371,7 +1369,6 @@ describe("through MCP and as a chat's own tools", () => {
     expect(Object.values(boards.channelPage(id)!.board.workspaces)).toMatchObject([
       { name: "new1", model: "codex-app-server:" + model },
     ]);
-    expect(boards.channelPage(other.id)!.board.workspaces).toEqual({});
   });
 
   it("a worker whose start failed runs its chosen model when it is next sent work", async () => {
@@ -1425,7 +1422,7 @@ describe("through MCP and as a chat's own tools", () => {
     expect(state.sent[1]).toMatchObject({ input: { model: usual } });
   });
 
-  it("tells a coordinator with no board, or several, what that means for its reports", async () => {
+  it("tells a coordinator with no board to report in its chat", async () => {
     state.db.exec("UPDATE workspaces SET role = 'coordinator' WHERE id = 'w-lead'");
     const source = sessionTools("s-lead").compose({ name: "deus", tools: [], call: vi.fn() });
     const caller = {
@@ -1441,8 +1438,6 @@ describe("through MCP and as a chat's own tools", () => {
     expect(await who()).toContain("has no board, so report in this chat");
     insertBoard(state.db, "s-lead", "Release");
     expect(await who()).toContain("You coordinate board");
-    insertBoard(state.db, "s-lead", "Other");
-    expect(await who()).toContain("a worker you start there is on no board");
   });
 
   it("a coordinator in Plan can read its board and the package refuses every board write", async () => {

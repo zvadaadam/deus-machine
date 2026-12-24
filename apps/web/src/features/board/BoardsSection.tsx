@@ -13,14 +13,13 @@ import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 import { cn } from "@/shared/lib/utils";
 import { NEW_BOARD, useBoardAddress, openBoard } from "./address";
 import { BoardSidebarWorkspaces } from "./BoardSidebarWorkspaces";
-import { channelName, type Board, type BoardListItem } from "@shared/boards";
+import { channelName, type BoardListItem } from "@shared/boards";
 import { boardOnScreen, useFold } from "./sidebar";
 import { useBoardSeenScope } from "./queries";
 
 /** A board's row, open on its workspaces while the board or one of them is on screen. */
 function BoardEntry({
   board,
-  boards,
   current,
   folded,
   onFold,
@@ -28,8 +27,7 @@ function BoardEntry({
   onOpen,
   children,
 }: {
-  board: Board;
-  boards: readonly BoardListItem[];
+  board: BoardListItem;
   current: boolean;
   folded: boolean;
   onFold: () => void;
@@ -57,8 +55,7 @@ function BoardEntry({
         {current && !folded && (
           <BoardSidebarWorkspaces
             key="workspaces"
-            boardId={board.id}
-            boards={boards}
+            listed={board}
             selectedWorkspaceId={selectedWorkspaceId}
             onOpen={onOpen}
           />
@@ -207,7 +204,6 @@ export function BoardsSection({
                     <BoardEntry
                       key={board.id}
                       board={board}
-                      boards={boards}
                       current={board.id === shown}
                       folded={folded}
                       onFold={toggleFold}

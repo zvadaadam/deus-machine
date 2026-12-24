@@ -241,6 +241,9 @@ async function checkDirectBoard(page, host) {
   const button = (name) => page.getByRole("button", { name, exact: true });
   await button("New board").click();
   const name = page.getByRole("textbox", { name: "Board name" });
+  await name.waitFor();
+  // The form has replaced the channel, so nothing saves the split again: this board opens at the default.
+  await page.evaluate(() => localStorage.removeItem("react-resizable-panels:board-thread"));
   await button("Create board").click();
   await page.getByText("Enter a board name.").waitFor();
   assert.ok(await name.evaluate((field) => document.activeElement === field));

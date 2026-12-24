@@ -354,14 +354,7 @@ function Channel({
           page={page}
           earlier={posts[0] && posts[0].seq > 1 ? posts[0].seq : undefined}
         >
-          {!posts.length &&
-            (board.coordinator_model ? (
-              <Welcome board={board} />
-            ) : (
-              <p className="text-text-muted px-4 py-3 text-sm">
-                No posts yet. The coordinator posts here when it starts or finishes work.
-              </p>
-            ))}
+          {!posts.length && <Welcome board={board} />}
           <BoardRows
             key={before ?? "latest"}
             board={board}

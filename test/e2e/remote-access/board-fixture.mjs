@@ -26,10 +26,10 @@ export async function seedBoard(host, { dir, workspace, database }) {
   ).run(subject, workspace);
   // The lab's project is not a git repository, so its board is seeded rather than created.
   db.prepare("UPDATE workspaces SET role = 'coordinator' WHERE id = ?").run(workspace);
-  db.prepare("INSERT INTO boards (id, name, workspace_id) VALUES (?, 'Remote release', ?)").run(
-    crypto.randomUUID(),
-    workspace
-  );
+  db.prepare(
+    `INSERT INTO boards (id, name, workspace_id, coordinator_model, worker_models)
+    VALUES (?, 'Remote release', ?, 'claude-code:sonnet', '["claude-code:sonnet"]')`
+  ).run(crypto.randomUUID(), workspace);
   db.close();
   const worker = path.join(dir, ".deus", "report-check", ".context");
   await mkdir(worker, { recursive: true });

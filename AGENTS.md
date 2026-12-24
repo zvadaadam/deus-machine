@@ -473,31 +473,33 @@ board opens and which workspaces leave their project.
 Its Coordinator row opens the chat the board delivers to.
 The page shows “The coordinator is working…” while that chat works.
 
-The board stores local `modelValue` choices. Older boards follow their chat until configured.
+The board stores local `modelValue` choices, and a workspace has one board (`idx_board_workspace`).
+At startup `prepareForSchema` deletes a board without models, made before New board, with its posts.
+Of several boards in one workspace it keeps the first.
 `createBoard` and `updateBoardModels` check the shape of a choice and read no model list. The picker flags a
 model that has left the lists. `start_session` refuses it for a worker. Posts and worker news pass it to the
 agent, which may refuse it. A change applies to later sends and new workers.
-A board with a model delivers to a chat on that agent in its workspace: its current chat while it fits,
+A board delivers to a chat on its model’s agent in its workspace: its current chat while it fits,
 else the newest that does. The reads show that chat by the same rule (`boardTables` in
 `services/boards/store.ts`). With none, a delivery or a changed model opens one (`coordinatorChat`), and a read
 shows none. They also pass over a chat on its first turn through a gateway, which a read shows until its row
 names the gateway. Earlier receipts stay on the chats that received them, and a worker still reports to the chat
-that started it. A post runs its board’s model. Worker news does too when the workspace has only that board
-and the chat runs its agent (`coordinatorTeam`), else it runs the chat’s own.
+that started it. A post runs its board’s model. Worker news does too while the chat runs its agent
+(`coordinatorTeam`), else it runs the chat’s own.
 A delivery reads its files first. The chat, its mode and the model are then read in the same step as the send,
 and `beginDelivery` picks the chat and writes the post’s receipt in one transaction.
 The delivered text says the person reads the board, so the coordinator answers there with `post_to_board`.
 The operator’s `whoami` gets the board and allowed worker choices from the Deus host’s `describe`.
-The delivery turn identifies the board. Outside a delivery only a single board is unambiguous.
-A coordinator with a list picks from it for every chat it starts, in an existing workspace too.
+The board tools name no board: it is the one of the chat’s workspace (`boardForChat`).
+A coordinator picks from its board’s worker models for every chat it starts, in an existing workspace too.
 For a new workspace the host records the choice in `board_workers`, so the sidebar can show the worker before
 its first report. A worker’s chat with no recorded model
 runs that choice (`assignedModel`), as after a failed start. The `boards` read carries each board’s
-`workspace_ids`, the workspaces its coordinator started, among those its channel names, in the same order.
+`workspace_ids`, the workspaces its coordinator started (`board_workers`), by name.
 
 Each chat pins whether it has the board tools in `sessions.board_tools` before its agent conversation starts.
 A fresh chat in a coordinator workspace gets `read_board`, `post_to_board` and `react_to_board`
-from `services/boards/tools.ts`. The workspace owns its boards across chats.
+from `services/boards/tools.ts`. The workspace owns its board across chats.
 Each `read_board` thread listing includes its open questions. An `answer_seq` identifies a saved answer still awaiting delivery.
 
 A person’s post ID is the turn ID that delivers it. `preserveTurnId` keeps it through the queue.
@@ -512,7 +514,7 @@ A file chip opens the working file in the post’s subject workspace, or in the 
 A pasted image or a coordinator's `post_to_board.attachments` file gets a snapshot in `<database>.board-media/`.
 The post holds its ID in `board_attachments`. Include the directory when copying the database. Board delivery reads the saved image into the coordinator's turn, including on retry.
 The board viewer stays over the channel or thread. An archived workspace’s files remain readable while its checkout exists.
-Archiving the workspace hides its boards from the sidebar and leaves their links readable. Restore brings them back.
+Archiving the workspace hides its board from the sidebar and leaves its links readable. Restore brings it back.
 Removing the project deletes its boards. Posts elsewhere about a removed workspace keep their words and lose the workspace link.
 
 ### Artifacts

@@ -36,9 +36,9 @@ export interface BoardListItem extends Board {
 
 export interface BoardDetail extends Board {
   project_name: string;
-  /** Local modelValue strings. Older boards follow their chat until configured. */
-  coordinator_model?: string;
-  worker_models?: string[];
+  /** Local modelValue strings. */
+  coordinator_model: string;
+  worker_models: string[];
   workspaces: Record<string, { name: string; archived: boolean; model?: string }>;
   questions?: BoardQuestion[];
 }

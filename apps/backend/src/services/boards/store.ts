@@ -42,9 +42,9 @@ function markAwaiting(posts: BoardPost[], awaiting: ReturnType<typeof awaitingQu
 
 const deliveryChatFields =
   "s.title AS delivery_title, s.chat AS delivery_chat, s.agent_harness AS delivery_harness";
-// A chat that runs the board's agent. A board without a model follows any chat.
-const runsBoardAgent = `(b.coordinator_model IS NULL OR (s.gateway_revision IS NULL
-  AND s.agent_harness = substr(b.coordinator_model, 1, instr(b.coordinator_model, ':') - 1)))`;
+// A chat that runs the board's agent.
+const runsBoardAgent = `(s.gateway_revision IS NULL
+  AND s.agent_harness = substr(b.coordinator_model, 1, instr(b.coordinator_model, ':') - 1))`;
 const boardFields = `b.id, b.name, b.workspace_id, b.last_seq,
   s.id AS delivery_session_id, ${deliveryChatFields},
   COALESCE(w.title, w.slug) AS coordinator_name,
@@ -56,23 +56,14 @@ const boardTables = `FROM boards b JOIN workspaces w ON w.id = b.workspace_id
     AND s.bot_id IS NULL AND ${HAS_OR_WILL_PIN_BOARD_TOOLS} AND ${runsBoardAgent}
     ORDER BY (s.id IS b.delivery_session_id) DESC, s.chat DESC LIMIT 1)`;
 
-/** The workspaces a channel names: workers from admission, and those posts are about on older boards too. */
-const listedWorkspaces = (where = "TRUE") => `JOIN workspaces w ON w.id = subject.id WHERE ${where}
-  ORDER BY COALESCE(w.title, w.slug) COLLATE NOCASE, w.id`;
-const subjectsOf = (board: string) => `(
-  SELECT p.about_workspace_id AS id FROM board_messages p JOIN boards o ON o.id = p.board_id
-  WHERE p.board_id = ${board} AND p.about_workspace_id != o.workspace_id
-  UNION SELECT workspace_id FROM board_workers WHERE board_id = ${board}) subject`;
-
-/** What the sidebar moves under a board. A mention alone leaves a workspace in its project. */
-const startedByCoordinator = `EXISTS (SELECT 1 FROM sessions c
-  WHERE c.id = json_extract(w.started_by, '$.sessionId') AND c.workspace_id = b.workspace_id)`;
+const byName = "ORDER BY COALESCE(w.title, w.slug) COLLATE NOCASE, w.id";
 
 export function listBoards(): BoardListItem[] {
   return getDatabase()
     .prepare<[], BoardFields & { candidates: string; workspace_ids: string }>(
       `SELECT ${boardFields}, ${boardCandidates}, (SELECT json_group_array(id) FROM (
-         SELECT w.id FROM ${subjectsOf("b.id")} ${listedWorkspaces(startedByCoordinator)})) AS workspace_ids
+         SELECT w.id FROM board_workers a JOIN workspaces w ON w.id = a.workspace_id
+         WHERE a.board_id = b.id ${byName})) AS workspace_ids
        ${boardTables} WHERE w.state != 'archived' ORDER BY b.id`
     )
     .all()
@@ -98,13 +89,14 @@ export function getBoard(id: string) {
   const row = getDatabase()
     .prepare<
       [string],
-      BoardFields & { coordinator_model: string | null }
+      BoardFields & { coordinator_model: string }
     >(`SELECT ${boardFields}, b.coordinator_model ${boardTables} WHERE b.id = ?`)
     .get(id);
   if (!row) throw new NotFoundError("This board does not exist.");
   return row;
 }
 
+/** The workspaces a channel names: its workers, and any other a post is about, such as one the person started. */
 function boardWorkspaces(boardId: string): BoardDetail["workspaces"] {
   const rows = getDatabase()
     .prepare<
@@ -112,9 +104,11 @@ function boardWorkspaces(boardId: string): BoardDetail["workspaces"] {
       { id: string; name: string; archived: number; model: string | null }
     >(
       `SELECT w.id, COALESCE(w.title, w.slug) AS name, w.state = 'archived' AS archived, a.model
-     FROM ${subjectsOf("@boardId")}
-     LEFT JOIN board_workers a ON a.board_id = @boardId AND a.workspace_id = subject.id
-     ${listedWorkspaces()}`
+     FROM (SELECT p.about_workspace_id AS id FROM board_messages p JOIN boards b ON b.id = p.board_id
+       WHERE p.board_id = @boardId AND p.about_workspace_id != b.workspace_id
+       UNION SELECT workspace_id FROM board_workers WHERE board_id = @boardId) subject
+     JOIN workspaces w ON w.id = subject.id
+     LEFT JOIN board_workers a ON a.board_id = @boardId AND a.workspace_id = subject.id ${byName}`
     )
     .all({ boardId });
   return Object.fromEntries(
@@ -135,8 +129,8 @@ export function channelPage(id: string, before?: number) {
       [string],
       BoardFields & {
         project_name: string;
-        coordinator_model: string | null;
-        worker_models: string | null;
+        coordinator_model: string;
+        worker_models: string;
         candidates: string;
       }
     >(
@@ -145,12 +139,11 @@ export function channelPage(id: string, before?: number) {
     )
     .get(id);
   if (!row) return null;
-  const { candidates, coordinator_model, worker_models, ...fields } = row;
+  const { candidates, worker_models, ...fields } = row;
   const awaiting = awaitingQuestions(candidates);
   const board: BoardDetail = {
     ...fields,
-    ...(coordinator_model && { coordinator_model }),
-    ...(worker_models && { worker_models: JSON.parse(worker_models) as string[] }),
+    worker_models: JSON.parse(worker_models) as string[],
     waiting: awaiting.size,
     workspaces: boardWorkspaces(id),
   };
@@ -205,7 +198,7 @@ export function assignWorker(boardId: string, workspaceId: string, model: string
     .prepare(
       `INSERT INTO board_workers (board_id, workspace_id, model)
      SELECT id, ?, ? FROM boards WHERE id = ?
-       AND (worker_models IS NULL OR ? IN (SELECT value FROM json_each(worker_models)))`
+       AND ? IN (SELECT value FROM json_each(worker_models))`
     )
     .run(workspaceId, model, boardId, model);
   if (!inserted.changes)
@@ -229,57 +222,33 @@ export function renameBoard(id: string, name: string): Board {
   return { ...board, waiting: awaitingQuestions(candidates).size };
 }
 
-/** `model` is the board's own, while this chat runs its agent. */
-export function boardsForChat(sessionId: string, explicit?: string) {
+/** The board of this chat's workspace. `model` is the board's own, while this chat runs its agent. */
+export function boardForChat(sessionId: string) {
   return getDatabase()
-    .prepare<
-      unknown[],
-      { id: string; name: string; worker_models: string | null; model: string | null }
-    >(
+    .prepare<[string], { id: string; name: string; worker_models: string; model: string | null }>(
       `SELECT b.id, b.name, b.worker_models, CASE WHEN ${runsBoardAgent} THEN b.coordinator_model END AS model
-    FROM boards b
-    JOIN sessions s ON s.workspace_id = b.workspace_id WHERE s.id = ? AND NOT s.is_hidden
-    ${explicit === undefined ? "ORDER BY b.name COLLATE NOCASE, b.id" : "AND b.id = ?"}`
+    FROM boards b JOIN sessions s ON s.workspace_id = b.workspace_id WHERE s.id = ? AND NOT s.is_hidden`
     )
-    .all(sessionId, ...(explicit === undefined ? [] : [explicit]));
-}
-
-export function boardForChat(sessionId: string, explicit?: string): string {
-  const rows = boardsForChat(sessionId, explicit);
-  if (!rows.length)
-    throw new NotFoundError(
-      explicit ? "This workspace does not coordinate that board." : "This workspace has no board."
-    );
-  if (rows.length > 1) {
-    const choices = rows.map(({ name, id }) => `${name} (${id})`).join("\n");
-    throw new ValidationError(
-      `This workspace has several boards. Pass one of these IDs as board.\n${choices}`
-    );
-  }
-  return rows[0]!.id;
+    .get(sessionId);
 }
 
 /**
- * The board's delivery chat, recorded so it stays the one. Only a board with a model opens one when
- * none fits, or when the chat is on its first turn through a gateway, whose row does not say so yet.
+ * The board's delivery chat, recorded so it stays the one. It opens one when none fits, or when
+ * the chat is on its first turn through a gateway, whose row does not say so yet.
  */
 function coordinatorChat(board: ReturnType<typeof getBoard>) {
   const db = getDatabase();
-  const pick = board.coordinator_model ? parseModelValue(board.coordinator_model) : undefined;
+  const { harness, model } = parseModelValue(board.coordinator_model)!;
   const current = board.delivery_session_id;
   const opened =
-    pick && (!current || holdingTurn(current)?.gateway)
-      ? createChat(db, board.workspace_id, { harness: pick.harness, select: true })
+    !current || holdingTurn(current)?.gateway
+      ? createChat(db, board.workspace_id, { harness, select: true })
       : undefined;
-  const chat = opened ?? current;
-  if (!chat)
-    throw new ConflictError(
-      "There is no open coordinator chat in this workspace. Open a new chat, then choose Send again."
-    );
+  const chat = opened ?? current!;
   db.prepare(
     "UPDATE boards SET delivery_session_id = ? WHERE id = ? AND delivery_session_id IS NOT ?"
   ).run(chat, board.id, chat);
-  return { chat, opened, model: pick?.model };
+  return { chat, opened, model };
 }
 
 /** Pick the post's chat and write its receipt in one step, so the first push shows both. */
@@ -569,12 +538,11 @@ export const readChannel = (board: string, before = Number.MAX_SAFE_INTEGER) =>
   roots(board, false, before);
 export const readThreads = (board: string, after = 0) => roots(board, true, after);
 
-/** The stored destination of this chat turn. Words in a prompt cannot address a board. */
+/** The post this chat turn delivers. Words in a prompt cannot name one. */
 export function deliverySource(sessionId: string, turnId: string) {
   return getDatabase()
-    .prepare<[string, string], { board: string; thread: number; seq: number }>(
-      `SELECT board_id AS board, seq,
-    COALESCE(thread_seq, seq) AS thread FROM board_messages
+    .prepare<[string, string], { thread: number; seq: number }>(
+      `SELECT seq, COALESCE(thread_seq, seq) AS thread FROM board_messages
     WHERE id = ? AND author_kind = 'person' AND delivery_session_id = ?`
     )
     .get(turnId, sessionId);

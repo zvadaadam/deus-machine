@@ -191,13 +191,13 @@ export const SCHEMA_SQL = `
     name TEXT NOT NULL,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     delivery_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
-    -- Local picker values. Unconfigured boards keep following their delivery chat.
+    -- Local picker values, always written. Nullable because SQLite cannot add NOT NULL to a table that exists.
     coordinator_model TEXT,
     worker_models TEXT,
     -- The sequence counter and the newest post on the board.
     last_seq INTEGER NOT NULL DEFAULT 0
   );
-  CREATE INDEX IF NOT EXISTS idx_boards_workspace ON boards(workspace_id);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_board_workspace ON boards(workspace_id);
 
   CREATE TABLE IF NOT EXISTS board_messages (
     -- A person's post id is also the id of the turn that delivers it.

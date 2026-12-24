@@ -28,6 +28,9 @@ export const readingModels = (lists: Lists) => lists.some((list) => list.unanswe
 /** A picked model, still named when its list no longer has it. */
 const boardModel = (lists: Lists, value: string) => modelPickerView(lists, value).selected;
 
+/** A model no list knows goes by its raw value. */
+const modelName = (lists: Lists, value: string) => boardModel(lists, value)?.label ?? value;
+
 const GONE = "No longer available";
 
 /** Every model on offer, in the order the picker shows them. */
@@ -57,7 +60,7 @@ function ModelName({ lists, value, noted }: { lists: Lists; value: string; noted
         "aria-hidden": true,
         className: "size-3.5 shrink-0",
       })}
-      <span className="min-w-0 truncate">{model?.label ?? value}</span>
+      <span className="min-w-0 truncate">{modelName(lists, value)}</span>
       {noted && <span className="text-text-muted ml-auto shrink-0 text-xs">{note}</span>}
     </>
   );
@@ -165,22 +168,21 @@ export function CoordinatorModelField({
   id: string;
   lists: Lists;
   value?: string;
-  /** Stands in while there is no model to name. */
-  placeholder: string;
+  /** Stands in while there is no pick. */
+  placeholder?: string;
   onChange: (value: string) => void;
 }) {
-  const model = value ? boardModel(lists, value) : undefined;
   return (
     <ModelPopover label="Coordinator model" lists={lists} selected={value} onPick={onChange}>
       <Button
         id={id}
         type="button"
         variant="outline"
-        aria-label={`Coordinator model, ${model?.label ?? placeholder}`}
+        aria-label={`Coordinator model, ${value ? modelName(lists, value) : placeholder}`}
         className="border-input bg-input-tint w-full justify-start px-3 pointer-coarse:h-11"
       >
-        {model ? (
-          <ModelName lists={lists} value={model.value} noted />
+        {value ? (
+          <ModelName lists={lists} value={value} noted />
         ) : (
           <span className="text-text-muted mr-auto">{placeholder}</span>
         )}
@@ -230,7 +232,7 @@ export function WorkerModels({
           {/* Its box is wider than the coordinator's chevron and takes only the chevron's room. */}
           <button
             type="button"
-            aria-label={`Remove ${boardModel(lists, value)?.label ?? value}`}
+            aria-label={`Remove ${modelName(lists, value)}`}
             onClick={() => {
               // This row is about to go, and the focus with it.
               (add.current ?? group.current)?.focus();

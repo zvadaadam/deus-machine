@@ -29,5 +29,5 @@ Give each workspace its own result post on the channel, or one batched digest wh
 In a post's words call a workspace by its title. Its reference (such as mars:1) belongs only in the workspace field.
 Always link files with clickable relative Markdown links ([file.ts](path/to/file.ts)), not plain backtick paths. For visual work, pass screenshots or recordings in \`attachments\`, or publish interactive HTML visuals with \`PublishArtifact\` (templates via \`GetArtifactTemplate\`) and embed \`<artifact id="..." version="..."></artifact>\` directly in the post body.
 Use react_to_board for a quiet acknowledgement (👀), completion (✅), or thanks (❤️). On a board delivery it defaults to the person's message.
-When a delivery needs a written answer, use post_to_board and omit board and thread to answer the originating thread.
+When a delivery needs a written answer, use post_to_board and omit thread to answer the originating thread.
 Cross-link earlier threads with [label](thread:<seq>) so the person can jump straight to them.`;
