@@ -1,5 +1,5 @@
 # Keeps the pinned GitHub Actions current. Package dependencies are bumped by
-# hand: several are version-locked to bundled CLIs (see docs/runtime-agent-cli-ownership.md).
+# hand to keep the runtime tools in sync (see docs/runtime-agent-cli-ownership.md).
 version: 2
 updates:
   - package-ecosystem: github-actions

@@ -92,6 +92,18 @@ When debugging agent-server behavior (event shapes, turn admission, cancel seman
 - `shared/harnesses.ts` owns the agents Deus offers, their labels, model preferences, app-server names, cloud providers, thinking and Plan support. To offer another harness the engine provides, add its row there and its logo in `apps/web/src/assets/agents/`. The packaged smoke (`scripts/runtime/smoke/engine-ready.cjs`) keeps its own list of the agents it expects to start. Add the new id there so it checks the whole set independently.
 - Deus keeps no list of models. A local picker reads this computer's CLIs for its login (`models/list` through `agentModels`). A cloud picker reads the platform (`cloudModels`). While a list is pending or the CLI is missing, the picker uses the engine's catalog. A read installs nothing. The picker asks again after installation. `shared/models.ts` selects the starting model and thinking level from those lists.
 
+**Claude Code and Codex** install on first use in the desktop app, the npm CLI and development.
+The engine owns the pins, downloads and cache. After startup the backend prepares each
+local agent, including Gemini, with an accepted send in the last 14 days (`services/agent/service.ts`).
+Onboarding and Settings → AI Providers can install one explicitly. A local turn waits for the
+same install and shows its progress above the message box through `agentCliProgress`.
+In terminals and local agent shells, Deus puts `cli-launchers` beside the database
+last on PATH. A personal install on PATH at startup takes precedence over the
+engine's ready CLIs. The cache itself stays off PATH.
+When the engine reports a failed install during a local turn, `services/agent/event-facts.ts`
+records `_install` on that chat. Recovery elsewhere leaves the explanation intact.
+See `docs/runtime-agent-cli-ownership.md` for the tools shipped with the app.
+
 **Gemini** runs locally through Antigravity's `agy`. The engine downloads its pinned CLI on first use.
 Google's terms do not grant redistribution. The engine's catalog has no Gemini models.
 For a first Gemini chat, the person installs `agy` and signs in to their own Antigravity account

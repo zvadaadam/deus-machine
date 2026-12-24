@@ -393,7 +393,7 @@ export function createAgentEventHandler(): AgentEventHandler & {
         const { turnId } = event;
         const cancelled = event.stopReason === "cancelled";
         ended = { type: "end", turnId, cancelled, held, outcome, by };
-        if (outcomeOwner?.gateway) {
+        if (outcomeOwner?.gateway && !outcomeOwner.installFailed) {
           const gatewayCategory =
             outcome?.error?.category ??
             (outcome?.status === "error" ? facts.reportedError?.category : undefined);
@@ -422,6 +422,7 @@ export function createAgentEventHandler(): AgentEventHandler & {
         event.type === "error" &&
         !event.recoverable &&
         outcomeOwner?.gateway &&
+        !outcomeOwner.installFailed &&
         event.reason === "credentialRefused" &&
         (event.turnId === undefined || event.turnId === outcomeOwner.turnId)
       ) {

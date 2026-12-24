@@ -12,6 +12,7 @@ import {
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { AgentAuthAnswer, HarnessCliProgress } from "@shared/agent-auth";
+import { agentReadiness } from "@shared/agent-readiness";
 import { api } from "@shared/api";
 import type { InputOf } from "@shared/api/op";
 import type { Settings } from "@shared/types/settings";
@@ -20,6 +21,7 @@ import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { useQuerySubscription } from "@/shared/hooks/useQuerySubscription";
 import { useStream } from "@/shared/hooks/useStream";
 import { queryKeys } from "@/shared/api/queryKeys";
+import { getAgentLabel } from "@/shared/agents";
 import { track } from "@/platform/analytics";
 import { reconcileAgentInstalls, reportInstallProgress } from "../lib/local-agent-installs";
 import { DEFAULT_THINKING_LEVEL } from "@shared/models";
@@ -39,17 +41,29 @@ export function useSettings() {
   });
 }
 
-/**
- * Each local agent's login, as the engine reads it from
- * the agent's CLI, and the sign-ins under way
- */
+const agentAuthQuery = {
+  queryKey: queryKeys.settings.agentAuth,
+  queryFn: () => call(api.agentAuth),
+  staleTime: 60_000,
+};
+
+/** Each local agent's CLI and login, and the sign-ins under way. */
 export function useAgentAuth(enabled = true) {
+  return useQuery({ ...agentAuthQuery, enabled });
+}
+
+/** A working chat follows its own install without starting a login check. */
+export function useAgentInstall(harness: string | null) {
   return useQuery({
-    queryKey: queryKeys.settings.agentAuth,
-    queryFn: () => call(api.agentAuth),
-    staleTime: 60000, // Cache for 60s — agent-server says when a login changes
-    enabled,
-  });
+    ...agentAuthQuery,
+    enabled: false,
+    select: (answer) => {
+      if (!harness) return;
+      const agent = agentReadiness(answer, harness);
+      if (agent.state !== "unknown" || agent.status !== "installing") return;
+      return { label: getAgentLabel(harness), percent: agent.percent };
+    },
+  }).data;
 }
 
 /** An install's progress, as the CLI it makes ready (a missed one is read again at its end). */
@@ -96,20 +110,28 @@ export function useAgentAuthEvents(): void {
     await queryClient.cancelQueries(filters);
     await queryClient.invalidateQueries(filters);
   };
+  const readLogin = async () => {
+    await readAgain(agentAuthQuery.queryKey);
+    // Chat follows the cache without fetching, so a missed install result needs a read.
+    const cached = queryClient.getQueryData<AgentAuthAnswer>(agentAuthQuery.queryKey);
+    if (cached?.clis.some((cli) => cli.state === "installing"))
+      await queryClient.prefetchQuery(agentAuthQuery);
+  };
   const readLoginAndModels = () => {
-    void readAgain(queryKeys.settings.agentAuth);
     void readAgain(queryKeys.settings.agentModels);
+    void readLogin();
   };
   useStream(
     api.agentCliProgress,
     filter,
     (progress) => {
-      queryClient.setQueryData<AgentAuthAnswer>(queryKeys.settings.agentAuth, (answer) =>
+      const cached = queryClient.setQueryData<AgentAuthAnswer>(agentAuthQuery.queryKey, (answer) =>
         answer ? withProgress(answer, progress) : answer
       );
       reportInstallProgress(queryClient, progress.harness, progress.phase, progress.error);
       if (progress.phase === "ready") readLoginAndModels();
-      if (progress.phase === "failed") void readAgain(queryKeys.settings.agentAuth);
+      else if (progress.phase === "failed") void readLogin();
+      else if (!cached) void queryClient.prefetchQuery(agentAuthQuery);
     },
     () => {
       readLoginAndModels();

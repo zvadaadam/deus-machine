@@ -40,6 +40,7 @@ before(async () => {
         load(id) {
           if (id === "\0fixture-settings")
             return `export const useSettings = () => ({ data: { chat_view: 'bubbles' } });
+              export const useAgentInstall = () => undefined;
               export const useAgentAuth = () => ({ data: undefined });`;
           if (id === "\0fixture-virtualizer")
             return `export * from "@tanstack/react-virtual";

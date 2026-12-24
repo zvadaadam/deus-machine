@@ -5,11 +5,10 @@ const { execFileSync, spawn } = require("node:child_process");
 const { assertEngineStarted } = require("./engine-ready.cjs");
 const {
   assert,
-  assertBackendReadsDatabase,
+  assertBackendReady,
   assertExecutable,
   assertHostRunnableArch,
   packagedDesktopEnv,
-  pathPattern,
   resolveDefaultAppPath,
   stopChild,
   verifyGatekeeperAssessment,
@@ -100,12 +99,10 @@ function assertLaunchInPlaceInstallPath(appPath, homePath) {
   );
 }
 
-function requiredLogPatterns(binDir) {
+function requiredLogPatterns() {
   return [
     /\[main\] App ready, starting initialization/,
     /\[main\] Spawning runtime stack/,
-    new RegExp(`\\[backend\\] BUNDLED_CLI_PATH claude=${pathPattern(path.join(binDir, "claude"))}`),
-    new RegExp(`\\[backend\\] BUNDLED_CLI_PATH codex=${pathPattern(path.join(binDir, "codex"))}`),
     /\[backend\] \[AgentService\] Engine started, agents: /,
     /\[backend\] \[BACKEND_PORT\]\d+/,
     /\[main\] Backend started on port: \d+/,
@@ -115,10 +112,10 @@ function requiredLogPatterns(binDir) {
   ];
 }
 
-async function assertBackendReadsDatabaseFromLog(logContents) {
+async function assertBackendReadyFromLog(logContents) {
   const match = logContents.match(/\[backend\] \[BACKEND_PORT\](\d+)/);
   if (!match) throw new Error("Packaged desktop log did not include [BACKEND_PORT]");
-  await assertBackendReadsDatabase(Number(match[1]), "Packaged desktop backend database read");
+  await assertBackendReady(Number(match[1]));
 }
 
 function copyAppToTempApplications(sourceAppPath, tempHome) {
@@ -241,7 +238,6 @@ async function smokePackagedDesktop(options) {
     assertLaunchInPlaceInstallPath(launchAppPath, tempHome);
   }
   const appBinary = path.join(launchAppPath, "Contents", "MacOS", "Deus");
-  const binDir = path.join(launchAppPath, "Contents", "Resources", "bin");
   assertExecutable(appBinary, "packaged Deus app executable");
   assertHostRunnableArch(appBinary, "Deus app executable");
   if (options.requireGatekeeper) {
@@ -269,11 +265,11 @@ async function smokePackagedDesktop(options) {
     const { logPath, contents } = await waitForDesktopReadiness(
       child,
       tempHome,
-      requiredLogPatterns(binDir),
+      requiredLogPatterns(),
       getProcessOutput
     );
     assertEngineStarted(contents);
-    await assertBackendReadsDatabaseFromLog(contents);
+    await assertBackendReadyFromLog(contents);
     console.log(
       `[runtime-smoke] packaged desktop reached readiness, started the agent engine, and read its database; log=${logPath}`
     );

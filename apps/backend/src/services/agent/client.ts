@@ -20,6 +20,7 @@ import type { AgentInfo } from "@shared/agent-info";
 import {
   beforeCancel,
   beginTurnStart,
+  cliLaunchers,
   closeBrowserSession,
   setBrowserInstanceScope,
   startEngine,
@@ -64,7 +65,8 @@ export class AgentLink {
 
   private constructor(
     private readonly client: AgentServerClient,
-    private readonly agents: AgentInfo[]
+    private readonly agents: AgentInfo[],
+    readonly refreshCliLaunchers?: () => Promise<void>
   ) {}
 
   /** Start the engine and connect to it. */
@@ -82,13 +84,15 @@ export class AgentLink {
       },
       runtime
     );
+    const dataDir = dirname(resolve(DB_PATH));
+    const refresh = runtime || DB_PATH === ":memory:" ? undefined : await cliLaunchers(dataDir);
     const developerDir = simulatorEnv().DEVELOPER_DIR;
     if (developerDir) process.env.DEVELOPER_DIR = developerDir;
     // A chat that never closes its agent-device session must not hold the device, or leave agent-device's daemon running, for good.
     process.env.AGENT_DEVICE_SESSION_IDLE_TIMEOUT_MS ??= String(30 * 60_000);
     // Deus's pinned agent-device must not meet a daemon of another version; device claims stay shared, so two daemons still hand a simulator over.
     // Absolute: an agent's shell runs in its worktree, and must name the same folder.
-    process.env.AGENT_DEVICE_STATE_DIR ??= join(dirname(resolve(DB_PATH)), "agent-device");
+    process.env.AGENT_DEVICE_STATE_DIR ??= join(dataDir, "agent-device");
     // Scope agent-browser sessions and startup sweep to this backend's DB path so
     // dev worktrees and the installed app never touch each other's browsers.
     setBrowserInstanceScope(resolve(DB_PATH));
@@ -106,7 +110,8 @@ export class AgentLink {
       // The backend is the engine's only client: it hears every session, not
       // only while a turn it started runs (wire protocol 6).
       await client.subscribeAll();
-      return new AgentLink(client, toAgentInfos(init));
+      await refresh?.();
+      return new AgentLink(client, toAgentInfos(init), refresh);
     } catch (err) {
       await stopEngine();
       throw err;

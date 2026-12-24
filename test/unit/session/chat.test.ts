@@ -649,6 +649,38 @@ it("keeps a first-send refusal in an otherwise empty chat", () => {
   }
 });
 
+it("hides the working timer only while the composer shows this chat's install", () => {
+  const client = new QueryClient();
+  const harness = "codex-app-server";
+  const render = (props: Partial<Parameters<typeof Chat>[0]> = {}) =>
+    renderChat(client, {
+      sessionId: messages[0].session_id,
+      messages,
+      sessionStatus: "working",
+      loading: false,
+      agentHarness: harness,
+      ...props,
+    });
+  try {
+    expect(render()).toContain('aria-label="Working for ');
+    const login = client.getQueryCache().find({ queryKey: queryKeys.settings.agentAuth });
+    expect(login?.options).toMatchObject({ enabled: false });
+    client.setQueryData(queryKeys.settings.agentAuth, {
+      clis: [{ harness, state: "installing", receivedBytes: 2, totalBytes: 5 }],
+    });
+    expect(render()).not.toMatch(/Working for |Installing/);
+    expect(render({ workspaceKind: "cloud" })).toContain('aria-label="Working for ');
+    expect(render({ agentHarness: "claude-code" })).toContain('aria-label="Working for ');
+    client.setQueryData(queryKeys.settings.agentAuth, {
+      clis: [{ harness, state: "ready" }],
+      auth: [],
+    });
+    expect(render()).toContain('aria-label="Working for ');
+  } finally {
+    client.clear();
+  }
+});
+
 it("shows the working indicator when an off-page turn starts after an ended assistant reply", () => {
   const client = new QueryClient();
   try {

@@ -22,4 +22,18 @@ function assertEngineStarted(output, requiredHarnesses = DEFAULT_REQUIRED_HARNES
   return harnesses;
 }
 
-module.exports = { ENGINE_STARTED, assertEngineStarted };
+async function assertFirstUseClis(clis) {
+  const { DEFAULT_PINS, toolForHarness } = await import("@zvada/agent-server/core");
+  for (const harness of DEFAULT_REQUIRED_HARNESSES) {
+    const tool = toolForHarness(harness);
+    const cli = clis.find((row) => row.harness === harness);
+    if (cli?.state !== "missing" || !tool || cli.version !== DEFAULT_PINS[tool]) {
+      throw new Error(
+        `Expected ${harness} to install on first use at its pin, got ${JSON.stringify(cli)}`
+      );
+    }
+    console.log(`[runtime-smoke] ${harness} ${cli.version} installs on first use`);
+  }
+}
+
+module.exports = { ENGINE_STARTED, assertEngineStarted, assertFirstUseClis };

@@ -32,7 +32,6 @@ export function getRegistry(): AgentRegistry {
   registry ??= createAgentRegistry({
     harnesses: [...LOCAL_HARNESSES],
     credentials: heldCredential,
-    // The engine uses a staged CLI or its verified pin. It downloads agy on first use.
     provision: { mode: "pinned" },
     // Harnesses merge their environment with process.env before reaching this hook.
     nativeProcesses: {

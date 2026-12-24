@@ -28,14 +28,9 @@ function parseEnv(output: string): Record<string, string> {
   return env;
 }
 
-/**
- * Keys stripped from the shell environment to prevent auth interference.
- * These are sign-ins and endpoints the user may have set globally, which
- * would silently replace the accounts Deus manages: the Claude or Codex
- * login a turn runs on, and the GitHub CLI's saved account (a token in the
- * environment also makes `gh auth login` refuse to run).
- */
 const STRIPPED_ENV_KEYS = [
+  // A profile can replace the Claude or Codex login a turn runs on, or
+  // the GitHub CLI's saved account (a token also blocks `gh auth login`).
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "ANTHROPIC_BASE_URL",
@@ -45,6 +40,9 @@ const STRIPPED_ENV_KEYS = [
   "CLAUDE_CODE_USE_VERTEX",
   "GH_TOKEN",
   "GITHUB_TOKEN",
+  // Only the launcher's explicit overrides may replace these pinned builds.
+  "CLAUDE_CLI_PATH",
+  "CODEX_CLI_PATH",
 ];
 
 /**
@@ -83,7 +81,7 @@ export function getShellEnvironment(): Record<string, string> {
 
   for (const key of STRIPPED_ENV_KEYS) {
     if (key in env) {
-      console.log(`Stripped ${key} from shell environment to prevent auth interference`);
+      console.log(`Stripped ${key} from shell environment`);
       delete env[key];
     }
   }

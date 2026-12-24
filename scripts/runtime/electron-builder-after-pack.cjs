@@ -1,3 +1,4 @@
+const { deepStrictEqual } = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
@@ -23,15 +24,11 @@ const PROJECT_ROOT = path.resolve(__dirname, "../..");
 // agent-device (a script that runs agent-device-package/ with deus-runtime).
 // The packaged runtime smoke runs each CLI; electron-builder.yml's filters,
 // which cannot read this, copy them.
-const BUNDLED_BINARIES = ["deus-runtime", "gh", "codex", "claude", "rg", "agent-browser-bin"];
+const BUNDLED_BINARIES = ["deus-runtime", "gh", "rg", "agent-browser-bin"];
 const BUNDLED_CLIS = [...BUNDLED_BINARIES, "agent-browser", "agent-device"];
 
-function codexHelpers(runtimeKey) {
-  return [
-    "codex-runtime/bin/codex-code-mode-host",
-    // Codex 0.169.1 ships no zsh of its own (0.160.0 did, in codex-resources/zsh).
-    ...(runtimeKey.startsWith("linux-") ? ["codex-runtime/codex-resources/bwrap"] : []),
-  ];
+function assertPackagedBin(binDir) {
+  deepStrictEqual(fs.readdirSync(binDir).sort(), [...BUNDLED_CLIS, "agent-device-package"].sort());
 }
 
 function resourcesDirForContext(context) {
@@ -124,9 +121,7 @@ function ensureCanvasRuntimePackage(context) {
 /**
  * What no launch on the build machine shows, read from the packaged layout:
  * every executable is there and built for its target (the x64 app is packaged
- * on an arm64 runner), Codex is the version the engine runs (the engine runs
- * whatever it is handed) with its aliases inside its package, deus-runtime
- * links only system libraries.
+ * on an arm64 runner), no agent CLI ships, and deus-runtime links only system libraries.
  */
 function verifyPackagedLayout(context) {
   const runtimeKey = `${context.electronPlatformName}-${ARCH_BY_BUILDER_VALUE.get(context.arch)}`;
@@ -145,10 +140,7 @@ function verifyPackagedLayout(context) {
     platform === "darwin"
       ? path.join(resourcesDir, "..", "MacOS", context.packager?.appInfo?.productFilename ?? "Deus")
       : path.join(resourcesDir, "..", context.packager?.executableName ?? "deus");
-  const executables = [
-    appExecutable,
-    ...[...BUNDLED_BINARIES, ...codexHelpers(runtimeKey)].map((name) => path.join(binDir, name)),
-  ];
+  const executables = [appExecutable, ...BUNDLED_BINARIES.map((name) => path.join(binDir, name))];
   for (const file of [
     ...executables,
     path.join(resourcesDir, "app.asar.unpacked", "node_modules", "@napi-rs", canvas),
@@ -163,31 +155,7 @@ function verifyPackagedLayout(context) {
     }
   }
 
-  const codex = JSON.parse(
-    fs.readFileSync(path.join(binDir, "codex-runtime", "codex-package.json"), "utf8")
-  );
-  const pinned = execFileSync(
-    "bun",
-    ["-e", 'console.log((await import("@zvada/agent-server/core")).DEFAULT_PINS.codex)'],
-    { cwd: PROJECT_ROOT, encoding: "utf8" }
-  ).trim();
-  if (codex.version !== pinned) {
-    throw new Error(
-      `Packaged Codex is ${codex.version}, but agent-server runs ${pinned}: run \`bun run build:runtime\``
-    );
-  }
-  // Codex finds its helpers and resources beside the executable an alias resolves to.
-  for (const [alias, entry] of [
-    ["codex", "bin/codex"],
-    ["rg", "codex-path/rg"],
-  ]) {
-    if (
-      fs.realpathSync(path.join(binDir, alias)) !==
-      fs.realpathSync(path.join(binDir, "codex-runtime", entry))
-    ) {
-      throw new Error(`Packaged ${alias} must resolve inside the Codex package`);
-    }
-  }
+  assertPackagedBin(binDir);
 
   if (platform === "darwin") {
     const foreignLibraries = execFileSync("otool", ["-L", path.join(binDir, "deus-runtime")], {
@@ -211,5 +179,6 @@ module.exports = async function afterPack(context) {
 };
 
 module.exports.BUNDLED_CLIS = BUNDLED_CLIS;
+module.exports.assertPackagedBin = assertPackagedBin;
 module.exports.pruneCanvasRuntimeBinaries = pruneCanvasRuntimeBinaries;
 module.exports.verifyPackagedLayout = verifyPackagedLayout;

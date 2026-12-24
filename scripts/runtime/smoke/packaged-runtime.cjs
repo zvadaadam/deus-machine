@@ -1,28 +1,29 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { BUNDLED_CLIS } = require("../electron-builder-after-pack.cjs");
+const { assertPackagedBin, BUNDLED_CLIS } = require("../electron-builder-after-pack.cjs");
 const { ENGINE_STARTED, assertEngineStarted } = require("./engine-ready.cjs");
 const {
   PROJECT_ROOT,
-  assertBackendReadsDatabaseFromOutput,
+  assertBackendReady,
+  assertCodexInstall,
   assertExecutable,
   assertHostRunnableArch,
   assertRuntimeSelfTest,
-  bundledAgentCliPatterns,
-  readFromBackend,
   resolveDefaultAppPath,
   runRuntimeCommand,
   waitForRuntimePatterns,
 } = require("./lib/smoke-helpers.cjs");
 
 function parseArgs(argv) {
-  const options = { appPath: null };
+  const options = { appPath: null, installCodex: false };
 
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
     if (arg === "--app") {
       options.appPath = argv[++index];
+    } else if (arg === "--install-codex") {
+      options.installCodex = true;
     } else if (arg === "--help" || arg === "-h") {
       printUsage();
       process.exit(0);
@@ -40,10 +41,11 @@ function parseArgs(argv) {
 }
 
 function printUsage() {
-  console.log(`Usage: bun run smoke:packaged-runtime -- [app-path]
+  console.log(`Usage: bun run smoke:packaged-runtime -- [app-path] [--install-codex]
 
 Options:
   --app <path>             The packaged .app bundle, or a Linux package's resources folder
+  --install-codex          Install Codex through the backend and verify its version
 
 Runs every bundled executable's --version, then the packaged deus-runtime's
 self-test and backend.`);
@@ -55,28 +57,31 @@ function readBackendPort(output) {
   return Number(match[1]);
 }
 
-async function smokeBackendCommands(port) {
-  const support = await readFromBackend(port, "deviceSupport", {}, 30_000);
+async function smokeBackendCommands(backend) {
+  const support = await backend.read("deviceSupport");
   const expected = process.platform === "darwin" && process.arch === "arm64";
   if ((support.liveView === "available") !== expected)
     throw new Error("Unexpected packaged device support: " + support.liveView);
 }
 
-async function smokeBackend(runtimeBin, binDir) {
+async function smokeBackend(runtimeBin, binDir, installCodex) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "deus-packaged-runtime-"));
   try {
     await waitForRuntimePatterns(
       runtimeBin,
       ["backend", "--data-dir", dataDir],
       binDir,
-      [...bundledAgentCliPatterns(binDir), ENGINE_STARTED, /^\[BACKEND_PORT\]\d+/m],
+      [ENGINE_STARTED, /^\[BACKEND_PORT\]\d+/m],
       {
+        dataDir,
         obsoleteLabel: "Packaged runtime smoke",
         onReady: async (output) => {
           const port = readBackendPort(output);
-          await assertBackendReadsDatabaseFromOutput(output);
           assertEngineStarted(output);
-          await smokeBackendCommands(port);
+          await assertBackendReady(port, async (backend) => {
+            await smokeBackendCommands(backend);
+            if (installCodex) await assertCodexInstall(backend, dataDir, binDir);
+          });
         },
       }
     );
@@ -84,7 +89,7 @@ async function smokeBackend(runtimeBin, binDir) {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
   console.log(
-    "[runtime-smoke] packaged runtime backend resolved bundled CLIs, started the agent engine, and read its database"
+    "[runtime-smoke] packaged runtime backend started the agent engine and read its database"
   );
 }
 
@@ -95,6 +100,7 @@ async function smokePackagedRuntime(options) {
     : appPath;
   const binDir = path.join(resourcesDir, "bin");
   const runtimeBin = path.join(binDir, "deus-runtime");
+  assertPackagedBin(binDir);
   assertExecutable(runtimeBin, "packaged Deus runtime");
   assertHostRunnableArch(runtimeBin, "Packaged runtime");
 
@@ -132,7 +138,7 @@ async function smokePackagedRuntime(options) {
   });
   console.log(`[runtime-smoke] packaged runtime self-test binDir: ${selfTest.binDir}`);
 
-  await smokeBackend(runtimeBin, binDir);
+  await smokeBackend(runtimeBin, binDir, options.installCodex);
 }
 
 smokePackagedRuntime(parseArgs(process.argv.slice(2))).catch((error) => {

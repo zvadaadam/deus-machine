@@ -72,6 +72,82 @@ it.each([api.agentCliProgress, api.agentAuthChanges])(
   }
 );
 
+it.each([
+  ["a turn", 1],
+  ["Settings", 2],
+] as const)(
+  "refreshes a missed install from %s and skips a reset once ready",
+  async (source, reads) => {
+    const client = observe();
+    const key = queryKeys.settings.agentAuth;
+    const harness = "codex-app-server";
+    if (source === "Settings") await installLocalAgent(harness);
+    const ready: AgentAuthAnswer = { clis: [{ harness, state: "ready" }], auth: [], logins: [] };
+    client.setQueryData(key, { ...ready, clis: [{ harness, state: "installing" }] });
+    const close = new QueryObserver(client, { queryKey: key, enabled: false }).subscribe(() => {});
+    const [cli] = vi.mocked(useStream).mock.calls;
+    vi.mocked(call).mockClear().mockResolvedValue(ready);
+    try {
+      await cli![3]!();
+      await vi.waitFor(() => expect(client.getQueryData(key)).toEqual(ready));
+      expect(call).toHaveBeenCalledTimes(reads);
+      expect(call).toHaveBeenCalledWith(api.agentAuth);
+      await cli![3]!();
+      await vi.waitFor(() => expect(client.getQueryState(key)?.isInvalidated).toBe(true));
+      expect(call).toHaveBeenCalledTimes(reads);
+    } finally {
+      vi.mocked(call).mockReset();
+      close();
+    }
+  }
+);
+
+it.each(["ready", "failed"])(
+  "replaces a reset read interrupted by another agent reporting %s",
+  async (phase) => {
+    const client = observe();
+    const key = queryKeys.settings.agentAuth;
+    const harness = "codex-app-server";
+    const installing: AgentAuthAnswer = {
+      clis: [{ harness, state: "installing" }],
+      auth: [],
+      logins: [],
+    };
+    const ready: AgentAuthAnswer = { ...installing, clis: [{ harness, state: "ready" }] };
+    client.setQueryData(key, installing);
+    const first = Promise.withResolvers<AgentAuthAnswer>();
+    vi.mocked(call).mockClear().mockReturnValueOnce(first.promise).mockResolvedValueOnce(ready);
+    const [cli] = vi.mocked(useStream).mock.calls;
+    cli![3]!();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledOnce());
+    cli![2]({ harness: "claude-code", phase, version: "1", receivedBytes: 0 });
+    first.resolve(installing);
+    await vi.waitFor(() => expect(client.getQueryData(key)).toEqual(ready));
+    expect(call).toHaveBeenCalledTimes(2);
+  }
+);
+
+it("reads a cold cache once when install progress arrives, then follows the stream", async () => {
+  const client = observe();
+  const harness = "codex-app-server";
+  const key = queryKeys.settings.agentAuth;
+  const read = Promise.withResolvers<AgentAuthAnswer>();
+  vi.mocked(call).mockClear().mockReturnValueOnce(read.promise);
+  const [cli] = vi.mocked(useStream).mock.calls;
+  const progress = { harness, version: "1", phase: "downloading", totalBytes: 10 };
+  cli![2]({ ...progress, receivedBytes: 0 });
+  cli![2]({ ...progress, receivedBytes: 1 });
+  expect(call).toHaveBeenCalledExactlyOnceWith(api.agentAuth);
+  read.resolve({ clis: [{ harness, state: "installing" }], auth: [], logins: [] });
+  await vi.waitFor(() => expect(client.getQueryData(key)).toBeDefined());
+  cli![2]({ ...progress, receivedBytes: 4 });
+  expect(agentReadiness(client.getQueryData<AgentAuthAnswer>(key)!, harness)).toMatchObject({
+    status: "installing",
+    percent: 40,
+  });
+  expect(call).toHaveBeenCalledOnce();
+});
+
 it("reads workspace models again when installation or sign-in finishes", async () => {
   const client = observe();
   const [cli, auth] = vi.mocked(useStream).mock.calls;
@@ -204,8 +280,11 @@ it.each(["ordinary read", "retry during reset", "progress during reset"])(
       read = cli![3]!();
     }
     if (scenario !== "progress during reset") await installLocalAgent("gemini");
-    if (scenario !== "retry during reset")
+    if (scenario !== "retry during reset") {
+      if (scenario === "progress during reset")
+        vi.mocked(call).mockResolvedValueOnce({ auth: [], clis: [], logins: [] });
       cli![2]({ harness: "gemini", phase: "downloading", version: "2", receivedBytes: 10 });
+    }
     old.resolve({
       auth: [],
       logins: [],

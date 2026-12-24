@@ -376,7 +376,8 @@ export function QueuedMessageList({
 }) {
   const { sessionId } = controls;
   const { data } = useQueuedMessages(sessionId);
-  const inBot = !!useSession(sessionId).data?.bot_id;
+  const session = useSession(sessionId).data;
+  const inBot = !!session?.bot_id;
   const [pending, setPending] = useState<Move | null>(null);
   const [resuming, setResuming] = useState(false);
   const movingRef = useRef(false);
@@ -459,7 +460,10 @@ export function QueuedMessageList({
 
   const position = (id: string | number) => waiting.indexOf(String(id)) + 1;
   return (
-    <QueueTray open={rows.length > 0 || leadingOpen}>
+    <QueueTray
+      hasRows={rows.length > 0 || leadingOpen}
+      workingHarness={session?.status === "working" ? session.agent_harness : null}
+    >
       {leading}
       <DndContext
         sensors={sensors}

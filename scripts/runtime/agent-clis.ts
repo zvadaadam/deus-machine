@@ -1,23 +1,20 @@
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
-  constants,
   cpSync,
   existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { get } from "node:https";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runInstall } from "@zvada/agent-server/server";
 import { AGENT_BROWSER_PLATFORM_PACKAGES } from "../../shared/lib/agent-browser-platform";
-import { resolveRuntimeStagePaths } from "../../shared/runtime";
+import { stagedBinDir } from "../../shared/lib/cli-path";
+import { download, releaseArchive } from "./lib/release-archive.mjs";
 import { readLockedPackage, verifyIntegrity } from "./lib/locked-package.cjs";
 
 type LockedPackage = ReturnType<typeof readLockedPackage>;
@@ -25,13 +22,31 @@ type LockedPackage = ReturnType<typeof readLockedPackage>;
 const runtimeDir = path.dirname(fileURLToPath(import.meta.url));
 const defaultProjectRoot = path.resolve(runtimeDir, "../..");
 
-type BundledRuntimeKey = "darwin-arm64" | "darwin-x64" | "linux-x64";
+const RIPGREP_VERSION = "16.0.0";
+const RIPGREP = [
+  {
+    runtimeKey: "darwin-arm64",
+    ripgrepTarget: "aarch64-apple-darwin",
+    sha256: "5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1",
+  },
+  {
+    runtimeKey: "darwin-x64",
+    ripgrepTarget: "x86_64-apple-darwin",
+    sha256: "aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa",
+  },
+  {
+    runtimeKey: "linux-x64",
+    ripgrepTarget: "x86_64-unknown-linux-musl",
+    sha256: "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0",
+  },
+] as const;
 
-interface AgentCliTarget {
-  runtimeKey: BundledRuntimeKey;
-  agentBrowserPackage: (typeof AGENT_BROWSER_PLATFORM_PACKAGES)[BundledRuntimeKey]["pkg"];
-  agentBrowserEntry: (typeof AGENT_BROWSER_PLATFORM_PACKAGES)[BundledRuntimeKey]["entry"];
-}
+export const AGENT_CLI_TARGETS = RIPGREP.map((target) => ({
+  ...target,
+  agentBrowser: AGENT_BROWSER_PLATFORM_PACKAGES[target.runtimeKey],
+}));
+
+type AgentCliTarget = (typeof AGENT_CLI_TARGETS)[number];
 
 export interface PrepareAgentCliOptions {
   log?: (line: string) => void;
@@ -39,24 +54,8 @@ export interface PrepareAgentCliOptions {
   runtimeKeys?: readonly AgentCliTarget["runtimeKey"][];
 }
 
-export const AGENT_CLI_TARGETS: readonly AgentCliTarget[] = (
-  ["darwin-arm64", "darwin-x64", "linux-x64"] as const
-).map((runtimeKey) => ({
-  runtimeKey,
-  agentBrowserPackage: AGENT_BROWSER_PLATFORM_PACKAGES[runtimeKey].pkg,
-  agentBrowserEntry: AGENT_BROWSER_PLATFORM_PACKAGES[runtimeKey].entry,
-}));
-
 function relativeFromProjectRoot(projectRoot: string, targetPath: string): string {
   return path.relative(projectRoot, targetPath).split(path.sep).join("/");
-}
-
-export function resolveStagedAgentCliPath(
-  projectRoot: string,
-  runtimeKey: string,
-  tool: string
-): string {
-  return path.join(resolveRuntimeStagePaths(projectRoot).electron.root, "bin", runtimeKey, tool);
 }
 
 function nodeModulesPackagePath(projectRoot: string, packageName: string): string {
@@ -67,39 +66,12 @@ function nodeModulesPackagePath(projectRoot: string, packageName: string): strin
   return path.join(projectRoot, "node_modules", scope, name);
 }
 
-function fetchBuffer(url: string): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    get(url, (response) => {
-      if (
-        response.statusCode &&
-        response.statusCode >= 300 &&
-        response.statusCode < 400 &&
-        response.headers.location
-      ) {
-        response.resume();
-        fetchBuffer(response.headers.location).then(resolve, reject);
-        return;
-      }
-
-      if (response.statusCode !== 200) {
-        response.resume();
-        reject(new Error(`GET ${url} failed with HTTP ${response.statusCode}`));
-        return;
-      }
-
-      const chunks: Buffer[] = [];
-      response.on("data", (chunk: Buffer) => chunks.push(chunk));
-      response.on("end", () => resolve(Buffer.concat(chunks)));
-    }).on("error", reject);
-  });
-}
-
 async function extractPackageArtifact(
   lockedPackage: LockedPackage,
   log: (line: string) => void
 ): Promise<{ packageRoot: string; cleanup: () => void; sourceDescription: string }> {
   log(`Downloading ${lockedPackage.packageName}@${lockedPackage.version}`);
-  const tarball = await fetchBuffer(lockedPackage.url);
+  const tarball = await download(lockedPackage.url);
   verifyIntegrity(tarball, lockedPackage);
 
   const tempRoot = mkdtempSync(path.join(tmpdir(), "deus-agent-cli-"));
@@ -146,40 +118,20 @@ function copyExecutable(source: string, destination: string): void {
   chmodSync(destination, 0o755);
 }
 
-/**
- * Claude Code and Codex for one target, as agent-server installs them: the
- * builds its engine pins, each checked against its release table (Claude's
- * binary also against Anthropic's signed manifest), and staged from there in
- * Deus's flat layout.
- */
-async function installEngineClis(
+async function stageRipgrep(
   projectRoot: string,
-  runtimeKey: AgentCliTarget["runtimeKey"],
+  bin: string,
+  { ripgrepTarget, sha256 }: AgentCliTarget,
   log: (line: string) => void
-): Promise<{
-  claude: { path: string; version: string };
-  codex: { root: string; version: string };
-}> {
-  // A build cache, outside dist/runtime, which a full build starts over.
-  const dir = path.join(projectRoot, "node_modules", ".cache", "agent-server-clis");
-  mkdirSync(dir, { recursive: true });
-  log(`Installing ${runtimeKey} claude and codex with agent-server`);
-  const results = await runInstall({
-    dir,
-    platforms: [runtimeKey],
-    harnesses: ["claude-code", "codex-app-server"],
-  });
-  const installed = (tool: "claude" | "codex") => {
-    const cli = results.find((result) => result.tool === tool)?.cli;
-    if (!cli?.version) throw new Error(`agent-server installed no ${tool} for ${runtimeKey}`);
-    return { path: cli.path, version: cli.version };
-  };
-  const codex = installed("codex");
-  return {
-    claude: installed("claude"),
-    // <dir>/codex/<version>-<platform>/bin/codex: the package's vendor tree.
-    codex: { root: path.dirname(path.dirname(codex.path)), version: codex.version },
-  };
+) {
+  const name = `ripgrep-${RIPGREP_VERSION}-${ripgrepTarget}`;
+  const archive = await releaseArchive(
+    `https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/${name}.tar.gz`,
+    path.join(projectRoot, "dist", "cache", "rg", `${name}.tar.gz`),
+    sha256,
+    log
+  );
+  execFileSync("tar", ["-xzf", archive, "-C", bin, "--strip-components=1", `${name}/rg`]);
 }
 
 /**
@@ -345,7 +297,7 @@ async function stageAgentDevice(
   }
 }
 
-/** Stages Codex, Claude Code, agent-browser and agent-device for each target; the packaged app is checked in afterPack. */
+/** Stage the tools available to agents and terminals on PATH. */
 export async function prepareAgentClis(options: PrepareAgentCliOptions = {}): Promise<void> {
   const log = options.log ?? console.log;
   const projectRoot = options.projectRoot ?? defaultProjectRoot;
@@ -354,47 +306,27 @@ export async function prepareAgentClis(options: PrepareAgentCliOptions = {}): Pr
   for (const target of AGENT_CLI_TARGETS) {
     if (runtimeKeys && !runtimeKeys.has(target.runtimeKey)) continue;
 
-    const targetDir = path.dirname(
-      resolveStagedAgentCliPath(projectRoot, target.runtimeKey, "codex")
-    );
+    const targetDir = stagedBinDir(projectRoot, target.runtimeKey);
     mkdirSync(targetDir, { recursive: true });
-
-    const engine = await installEngineClis(projectRoot, target.runtimeKey, log);
-
-    // Codex discovers its helper, shell and resources relative to the real
-    // executable. Keep the installed tree intact; flat CLI aliases are for PATH.
-    const payloadDir = path.join(targetDir, "codex-runtime");
-    rmSync(payloadDir, { recursive: true, force: true });
-    cpSync(engine.codex.root, payloadDir, { recursive: true, mode: constants.COPYFILE_FICLONE });
-    for (const [alias, entry] of [
-      ["codex", "bin/codex"],
-      ["rg", "codex-path/rg"],
-    ]) {
-      const aliasPath = path.join(targetDir, alias);
-      rmSync(aliasPath, { force: true });
-      symlinkSync(`codex-runtime/${entry}`, aliasPath);
+    // A dev checkout reuses this folder. Drop stale agents and the rg alias into Codex.
+    for (const name of ["claude", "codex", "codex-runtime", "rg"]) {
+      rmSync(path.join(targetDir, name), { recursive: true, force: true });
     }
-    log(`✓ ${target.runtimeKey}/codex ${engine.codex.version} staged`);
+    await stageRipgrep(projectRoot, targetDir, target, log);
 
-    copyExecutable(
-      engine.claude.path,
-      resolveStagedAgentCliPath(projectRoot, target.runtimeKey, "claude")
-    );
-    log(`✓ ${target.runtimeKey}/claude ${engine.claude.version} staged`);
-
-    const lockedAgentBrowser = readLockedPackage(projectRoot, target.agentBrowserPackage);
+    const lockedAgentBrowser = readLockedPackage(projectRoot, target.agentBrowser.pkg);
     const agentBrowserPackage = await resolvePackageRoot(
       projectRoot,
       lockedAgentBrowser,
-      target.agentBrowserEntry,
+      target.agentBrowser.entry,
       log
     );
     try {
       copyExecutable(
-        path.join(agentBrowserPackage.packageRoot, target.agentBrowserEntry),
-        resolveStagedAgentCliPath(projectRoot, target.runtimeKey, "agent-browser-bin")
+        path.join(agentBrowserPackage.packageRoot, target.agentBrowser.entry),
+        path.join(targetDir, "agent-browser-bin")
       );
-      const launcher = resolveStagedAgentCliPath(projectRoot, target.runtimeKey, "agent-browser");
+      const launcher = path.join(targetDir, "agent-browser");
       // Unlink first so incremental staging never truncates a hard-linked native binary.
       rmSync(launcher, { force: true });
       writeFileSync(launcher, AGENT_BROWSER_LAUNCHER);

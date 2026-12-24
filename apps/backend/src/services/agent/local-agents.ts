@@ -30,6 +30,7 @@ import { agentAuthChanges, agentCliProgress } from "@shared/api/settings";
 import { getErrorMessage } from "@shared/lib/errors";
 import { ValidationError } from "../../lib/errors";
 import { publish } from "../streams";
+import { recordInstallFailure } from "./chat-turn";
 
 /** What a sign-in's start answered, without the handle's functions. */
 function answerOf(handle: LoginHandle): AuthLogin {
@@ -43,14 +44,20 @@ export class LocalAgents {
   private readonly cliFailures = new Map<string, number>();
   private readonly offs: (() => void)[];
 
-  constructor(private readonly client: AgentServerClient) {
+  constructor(
+    private readonly client: AgentServerClient,
+    private readonly refreshCliLaunchers?: () => Promise<void>
+  ) {
     this.offs = [
       client.onAuthUpdated((update) => {
         // An ended sign-in leaves the list before the windows read it again.
         if (update.login) this.handles.delete(update.login.loginId);
         publish(agentAuthChanges, {}, update);
       }),
-      client.onCliProgress((progress) => this.publishCliProgress(progress)),
+      client.onCliProgress((progress) => {
+        if (progress.phase === "failed") recordInstallFailure(progress.harness);
+        this.publishCliProgress(progress);
+      }),
     ];
   }
 
@@ -107,6 +114,8 @@ export class LocalAgents {
   }
 
   private publishCliProgress(progress: HarnessCliProgress): void {
+    if (progress.phase === "ready" || progress.phase === "failed")
+      void this.refreshCliLaunchers?.();
     if (progress.phase === "failed") {
       this.cliFailures.set(progress.harness, (this.cliFailures.get(progress.harness) ?? 0) + 1);
     }

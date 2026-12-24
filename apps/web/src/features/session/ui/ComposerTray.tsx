@@ -1,5 +1,8 @@
 import type { ReactNode } from "react";
 import { AnimatePresence, m, useReducedMotion } from "framer-motion";
+import { Loader2 } from "lucide-react";
+import { Collapse } from "@/components/ui/collapse";
+import { useAgentInstall } from "@/features/settings/api/settings.queries";
 import { tempo } from "@/shared/lib/tempo";
 import { cn } from "@/shared/lib/utils";
 
@@ -31,12 +34,22 @@ export function ComposerTray({ children }: { children: ReactNode }) {
   );
 }
 
-export function QueueTray({ open, children }: { open: boolean; children: ReactNode }) {
+export function QueueTray({
+  hasRows,
+  workingHarness,
+  children,
+}: {
+  hasRows: boolean;
+  workingHarness: string | null;
+  children: ReactNode;
+}) {
+  const install = useAgentInstall(workingHarness);
   return (
-    <div className="relative isolate row-start-1 mx-2">
+    <div className="relative isolate row-start-1 mx-2 flex max-h-[min(12rem,25dvh,var(--tray-cap))] flex-col">
       <AnimatePresence initial={false}>
-        {open && (
+        {(hasRows || install) && (
           <m.div
+            key="surface"
             aria-hidden="true"
             className={cn(surface, "pointer-events-none absolute inset-x-0 top-0 -bottom-4 -z-10")}
             initial={{ opacity: 0 }}
@@ -47,12 +60,30 @@ export function QueueTray({ open, children }: { open: boolean; children: ReactNo
             <div className={cn(tint, "size-full")} />
           </m.div>
         )}
+        {install && (
+          <Collapse key="install" className="relative isolate shrink-0 rounded-t-2xl">
+            <div
+              aria-hidden
+              className="bg-primary/25 dark:bg-primary/20 tempo-moderate ease-move pointer-events-none absolute inset-0 -z-10 origin-left transition-transform"
+              style={{ transform: `scaleX(${(install.percent ?? 0) / 100})` }}
+            />
+            <div className="text-text-secondary flex min-h-8 items-center gap-2 px-4 text-xs">
+              <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin" />
+              <span role="status" className="truncate">
+                Installing {install.label}
+              </span>
+              {install.percent !== undefined && install.percent < 100 && (
+                <span className="ml-auto shrink-0 tabular-nums">{install.percent}%</span>
+              )}
+            </div>
+          </Collapse>
+        )}
       </AnimatePresence>
       <div
         role="group"
         aria-label="Queued messages"
-        {...(!open && { inert: "" })}
-        className="isolate max-h-[min(12rem,25dvh,var(--tray-cap))] overflow-y-auto px-2 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11"
+        {...(!hasRows && { inert: "" })}
+        className="isolate overflow-y-auto px-2 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11"
       >
         {children}
       </div>

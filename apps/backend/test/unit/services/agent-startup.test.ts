@@ -2,6 +2,7 @@
 // previous process left mid-turn, and show a client that starts following a
 // chat what its agent still waits on.
 
+import { setImmediate } from "node:timers/promises";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SCHEMA_SQL } from "@shared/schema";
@@ -9,6 +10,7 @@ import { SCHEMA_SQL } from "@shared/schema";
 const state = vi.hoisted(() => ({
   db: null as unknown,
   open: vi.fn(),
+  prepareClis: vi.fn(async () => []),
   invalidate: vi.fn(),
 }));
 
@@ -50,7 +52,11 @@ beforeEach(async () => {
   state.open.mockResolvedValue({
     getAgents: () => [],
     isConnected: () => true,
-    engine: { onAuthUpdated: () => () => {}, onCliProgress: () => () => {} },
+    engine: {
+      onAuthUpdated: () => () => {},
+      onCliProgress: () => () => {},
+      prepareClis: state.prepareClis,
+    },
     close: vi.fn().mockResolvedValue(undefined),
   });
   await agentService.init();
@@ -61,10 +67,40 @@ afterEach(async () => {
   clearAll();
   closeAll();
   db.close();
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
 
 describe("starting the engine", () => {
+  it("prepares each recently used local agent once after startup returns", async () => {
+    await agentService.shutdown();
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-23T12:00:00Z") });
+    db.exec(`
+      UPDATE sessions SET last_user_message_at = '2026-12-22T12:00:00.000Z' WHERE id = 'remote';
+      INSERT INTO sessions (id, workspace_id, agent_harness, last_user_message_at) VALUES
+        ('expired', 'local', 'claude-code', '2026-12-09T11:59:59.999Z'),
+        ('recent', 'local', 'gemini', '2026-12-09T12:00:00.001Z'),
+        ('a', 'local', 'codex-app-server', '2026-12-20T12:00:00.000Z'),
+        ('b', 'local', 'codex-app-server', '2026-12-21T12:00:00.000Z');
+    `);
+    await agentService.init();
+    expect(state.prepareClis).not.toHaveBeenCalled();
+    await setImmediate();
+    expect(state.prepareClis).toHaveBeenCalledTimes(2);
+    expect(state.prepareClis).toHaveBeenCalledWith(["gemini"]);
+    expect(state.prepareClis).toHaveBeenCalledWith(["codex-app-server"]);
+  });
+
+  it("skips preparation after shutdown and without a running engine", async () => {
+    db.exec(
+      "UPDATE sessions SET last_user_message_at = strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 hour')"
+    );
+    await agentService.shutdown();
+    await agentService.init({ agentless: true });
+    await setImmediate();
+    expect(state.prepareClis).not.toHaveBeenCalled();
+  });
+
   it("settles local chats left working or waiting, and leaves cloud chats to the platform", () => {
     for (const id of ["working", "asking", "planning"]) {
       expect(status(id)).toEqual({

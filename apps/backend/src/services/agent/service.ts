@@ -11,6 +11,7 @@
 
 import type { ThinkingLevel } from "@shared/protocol";
 import type { AgentHarness } from "@shared/enums";
+import { LOCAL_HARNESSES } from "@shared/harnesses";
 import { WireRequestError } from "@zvada/agent-server/client";
 import type { HostToolSource } from "@zvada/agent-server/core";
 import { echoMessageId, WIRE_ERROR_CODES } from "@zvada/agent-server/protocol";
@@ -189,13 +190,35 @@ export async function init({
     sessionTools: (id, own) => toolkit?.(id).compose(own) ?? own,
     onTitle: ({ sessionId, title }) => handler.handleTitle(sessionId, title),
   });
-  localAgents = new LocalAgents(link.engine);
+  localAgents = new LocalAgents(link.engine, link.refreshCliLaunchers);
+  // Let the server announce readiness before checking for installs.
+  setImmediate(prepareUsedClis, localAgents);
   console.log(
     `[AgentService] Engine started, agents: [${link
       .getAgents()
       .map((a) => a.type)
       .join(", ")}]`
   );
+}
+
+// Preparing marks a build used. Match the engine's idle pruning window so old chats let it expire.
+const CLI_IDLE_MS = 14 * 86_400_000;
+
+function prepareUsedClis(agents: LocalAgents): void {
+  if (agents !== localAgents) return;
+  try {
+    const used = getDatabase()
+      .prepare<[string], { agent_harness: string }>(
+        `SELECT DISTINCT s.agent_harness FROM sessions s
+         JOIN workspaces w ON w.id = s.workspace_id
+         WHERE w.kind = 'worktree' AND s.last_user_message_at > ?`
+      )
+      .all(new Date(Date.now() - CLI_IDLE_MS).toISOString());
+    for (const harness of LOCAL_HARNESSES)
+      if (used.some((row) => row.agent_harness === harness)) agents.prepareCli(harness);
+  } catch (error) {
+    console.warn("[AgentService] Could not prepare local agents at startup:", error);
+  }
 }
 
 /** Stop the engine: turns under way are cancelled, the agent CLIs stopped. */

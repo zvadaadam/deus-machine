@@ -49,8 +49,9 @@ export interface SessionFactWrite {
   result: WriteResult<void>;
 }
 
-type Owner = { turnId: string; gateway?: GatewayAttribution };
+type Owner = { turnId: string; gateway?: GatewayAttribution; installFailed?: true };
 function sessionErrorCategory(error: ErrorInfo, owner?: Owner) {
+  if (owner?.installFailed) return "_install";
   if (owner?.gateway) {
     if (error.category === "rate_limit" || error.category === "usage_limit") return "usage_limit";
     if (error.reason === "credentialRefused") return "_gateway";
@@ -75,11 +76,12 @@ function turnOutcome(
   if (turn.stopReason === "error") {
     // A standalone `error` event already wrote the status + message; the
     // terminal event must not overwrite it with a vaguer one.
-    if (alreadyReported && !owner?.gateway) return { status: "error" };
+    if (alreadyReported && (!owner?.gateway || owner.installFailed)) return { status: "error" };
     const message = turn.error?.message ?? "Agent turn failed";
-    const category = turn.error
-      ? sessionErrorCategory(turn.error, owner)
-      : classifyError(new Error(message));
+    const category = sessionErrorCategory(
+      turn.error ?? { message, category: classifyError(new Error(message)) },
+      owner
+    );
     if (alreadyReported && owner?.gateway && priorError) {
       const priorRank = gatewayErrorSpecificity(priorError.category, priorError.hasReason);
       const nextHasReason = Boolean(turn.error?.reason);

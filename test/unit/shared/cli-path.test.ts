@@ -2,12 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  extendCliPath,
-  getBundledCliDirectory,
-  resolveBundledCliPath,
-  resolveCliExecutable,
-} from "@shared/lib/cli-path";
+import { extendCliPath, resolveBundledCliPath, resolveCliExecutable } from "@shared/lib/cli-path";
 
 const originalCwd = process.cwd();
 const originalPlatform = process.platform;
@@ -55,7 +50,6 @@ describe("cli path helpers", () => {
       writeFileSync(executablePath, "");
       chmodSync(executablePath, 0o755);
 
-      expect(getBundledCliDirectory()).toBe(dir);
       expect(resolveBundledCliPath("gh")).toBe(executablePath);
       expect(resolveCliExecutable("gh")).toBe(executablePath);
     } finally {
@@ -125,7 +119,6 @@ describe("cli path helpers", () => {
       writeFileSync(executablePath, "");
       chmodSync(executablePath, 0o755);
 
-      expect(getBundledCliDirectory()).toBe(binDir);
       expect(resolveBundledCliPath("gh")).toBe(executablePath);
     } finally {
       rmSync(root, { recursive: true, force: true });

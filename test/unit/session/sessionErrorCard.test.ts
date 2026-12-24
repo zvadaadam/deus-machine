@@ -126,6 +126,27 @@ describe("a send the cloud refused", () => {
   });
 });
 
+it("explains the recorded install failure without checking today's login or offering sign-in", () => {
+  const card = (category: string) =>
+    renderToStaticMarkup(
+      createElement(SessionErrorCard, {
+        sessionId: "chat",
+        agentHarness: "codex-app-server",
+        category,
+        message: "Registry refused the request",
+      })
+    );
+  const html = card("_install");
+  expect(html).toContain("Couldn’t install Codex");
+  expect(html).toContain(
+    "Check your internet connection and free disk space, then send your message again."
+  );
+  expect(html).toContain(">Details</summary>Registry refused the request");
+  expect(html).not.toMatch(/Authentication Error|<button/);
+  expect(card("network")).toContain("Connection Error");
+  expect(card("network")).not.toContain("install");
+});
+
 it.each(["process_exit", "rate_limit"])("keeps a %s error in the current chat", (category) => {
   const html = renderToStaticMarkup(
     createElement(SessionErrorCard, {

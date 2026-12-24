@@ -7,7 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  realpathSync,
+  symlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -15,56 +15,22 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
-import {
-  AGENT_CLI_TARGETS,
-  prepareAgentClis,
-  resolveStagedAgentCliPath,
-} from "../../../scripts/runtime/agent-clis";
+import { stagedBinDir } from "../../../shared/lib/cli-path";
+import { AGENT_CLI_TARGETS, prepareAgentClis } from "../../../scripts/runtime/agent-clis";
 
-// Real filesystem staging and Electron's resource copier. agent-server's
-// installer, offline: the trees `install --dir` lays out, at the versions the
-// engine pins.
-vi.mock("@zvada/agent-server/server", async () => {
-  const { DEFAULT_PINS } = await import("@zvada/agent-server/core");
-  return {
-    runInstall: async ({ dir, platforms }: { dir: string; platforms: string[] }) => {
-      const [platform] = platforms;
-      const codex = path.join(dir, "codex", `${DEFAULT_PINS.codex}-${platform}`);
-      write(
-        path.join(codex, "codex-package.json"),
-        JSON.stringify({ layoutVersion: 1, entrypoint: "bin/codex" })
-      );
-      for (const entry of [
-        "bin/codex",
-        "bin/codex-code-mode-host",
-        "codex-path/rg",
-        ...(platform?.startsWith("linux-") ? ["codex-resources/bwrap"] : []),
-      ]) {
-        write(path.join(codex, entry), entry, true);
-      }
-      const claude = path.join(dir, "claude", `${DEFAULT_PINS.claude}-${platform}`, "claude");
-      write(claude, "claude", true);
-      return [
-        {
-          tool: "claude",
-          platform,
-          cli: { path: claude, source: "cache", version: DEFAULT_PINS.claude },
-        },
-        {
-          tool: "codex",
-          platform,
-          cli: {
-            path: path.join(codex, "bin/codex"),
-            source: "cache",
-            version: DEFAULT_PINS.codex,
-          },
-        },
-      ];
-    },
-  };
-});
+// Only the archive download is offline. Exercise tar and Electron's real resource copier.
+vi.mock("../../../scripts/runtime/lib/release-archive.mjs", () => ({
+  releaseArchive: async (url: string, archive: string) => {
+    const dir = path.dirname(archive);
+    const name = path.basename(url, ".tar.gz");
+    write(path.join(dir, name, "rg"), "ripgrep", true);
+    execFileSync("tar", ["-czf", archive, "-C", dir, name]);
+    return archive;
+  },
+}));
 
 const require = createRequire(import.meta.url);
+const { assertPackagedBin } = require("../../../scripts/runtime/electron-builder-after-pack.cjs");
 const { FileMatcher, copyFiles } = require("app-builder-lib/out/fileMatcher.js");
 const roots: string[] = [];
 afterEach(() => {
@@ -78,12 +44,11 @@ function write(file: string, content: string, executable = false) {
 }
 
 async function stage(target: (typeof AGENT_CLI_TARGETS)[number]) {
-  const root = mkdtempSync(path.join(os.tmpdir(), "deus-codex-package-"));
+  const root = mkdtempSync(path.join(os.tmpdir(), "deus-tools-"));
   roots.push(root);
-  // agent-browser and agent-device are staged from the lockfile; Codex and Claude come from agent-server.
   write(
     path.join(root, "bun.lock"),
-    `  "${target.agentBrowserPackage}": ["${target.agentBrowserPackage}@0.45.0", "", {}, "sha512-fixture"],\n` +
+    `  "${target.agentBrowser.pkg}": ["${target.agentBrowser.pkg}@0.45.0", "", {}, "sha512-fixture"],\n` +
       `  "agent-device": ["agent-device@0.21.39", "", {}, "sha512-fixture"],`
   );
   write(path.join(root, "node_modules", "agent-device", "bin", "agent-device.mjs"), "");
@@ -91,24 +56,35 @@ async function stage(target: (typeof AGENT_CLI_TARGETS)[number]) {
     path.join(
       root,
       "node_modules",
-      ...target.agentBrowserPackage.split("/"),
-      target.agentBrowserEntry
+      ...target.agentBrowser.pkg.split("/"),
+      target.agentBrowser.entry
     ),
     "agent-browser",
     true
   );
+  const binDir = stagedBinDir(root, target.runtimeKey);
+  write(path.join(binDir, "claude"), "stale", true);
+  write(path.join(binDir, "codex-runtime/bin/codex"), "stale", true);
+  symlinkSync("codex-runtime/bin/codex", path.join(binDir, "codex"));
+  symlinkSync("codex-runtime/codex-path/rg", path.join(binDir, "rg"));
   await prepareAgentClis({ projectRoot: root, runtimeKeys: [target.runtimeKey], log: () => {} });
-  return {
-    root,
-    binDir: path.dirname(resolveStagedAgentCliPath(root, target.runtimeKey, "codex")),
-  };
+  return { root, binDir };
 }
 
-describe("bundled Codex package", () => {
+describe("bundled tools", () => {
   it.each(AGENT_CLI_TARGETS)(
-    "copies a self-contained package into Electron resources for $runtimeKey",
+    "keeps agent CLIs out of dev and packaged PATH for $runtimeKey",
     async (target) => {
       const { root, binDir } = await stage(target);
+      write(path.join(binDir, "deus-runtime"), "runtime", true);
+      write(path.join(binDir, "gh"), "gh", true);
+      assertPackagedBin(binDir);
+      for (const name of ["claude", "codex", "codex-runtime"]) {
+        write(
+          path.join(binDir, name === "codex-runtime" ? "codex-runtime/bin/codex" : name),
+          "must not ship"
+        );
+      }
       const config = parse(
         readFileSync(new URL("../../../electron-builder.yml", import.meta.url), "utf8")
       );
@@ -120,8 +96,6 @@ describe("bundled Codex package", () => {
       }[];
       const packaged = path.join(root, "packaged");
       write(path.join(binDir, "index.js.map"), "must not ship");
-      // Use the real config and copier: copying aliases individually dereferences
-      // them and breaks Codex's resource discovery after the source tree is gone.
       await copyFiles(
         rules
           .filter((rule) => rule.from.includes("${arch}") && rule.to.startsWith("bin"))
@@ -136,18 +110,11 @@ describe("bundled Codex package", () => {
           )
       );
       rmSync(binDir, { recursive: true });
-      const payload = path.join(packaged, "bin/codex-runtime");
-      expect(realpathSync(path.join(packaged, "bin/codex"))).toBe(
-        realpathSync(path.join(payload, "bin/codex"))
-      );
-      expect(readFileSync(path.join(payload, "bin/codex-code-mode-host"), "utf8")).toBe(
-        "bin/codex-code-mode-host"
-      );
-      expect(existsSync(path.join(payload, "codex-package.json"))).toBe(true);
-      if (platform === "linux")
-        expect(existsSync(path.join(payload, "codex-resources/bwrap"))).toBe(true);
-      expect(existsSync(path.join(packaged, "bin/agent-browser"))).toBe(true);
-      expect(existsSync(path.join(packaged, "bin/agent-browser-bin"))).toBe(true);
+      const bin = path.join(packaged, "bin");
+      assertPackagedBin(bin);
+      write(path.join(bin, "unexpected"), "");
+      expect(() => assertPackagedBin(bin)).toThrow("unexpected");
+      expect(readFileSync(path.join(packaged, "bin/rg"), "utf8")).toBe("ripgrep");
       expect(readFileSync(path.join(packaged, "bin/agent-browser"), "utf8")).toContain(
         "DEUS_AGENT_BROWSER_SESSION"
       );
@@ -320,26 +287,26 @@ describe("locked agent-browser launcher", () => {
     roots.push(root);
     write(
       path.join(root, "bun.lock"),
-      `  "${target.agentBrowserPackage}": ["${target.agentBrowserPackage}@0.45.0", "", {}, "sha512-fixture"],\n` +
+      `  "${target.agentBrowser.pkg}": ["${target.agentBrowser.pkg}@0.45.0", "", {}, "sha512-fixture"],\n` +
         `  "agent-device": ["agent-device@0.21.39", "", {}, "sha512-fixture"],`
     );
     write(path.join(root, "node_modules", "agent-device", "bin", "agent-device.mjs"), "");
     const nativeSource = path.join(
       root,
       "node_modules",
-      ...target.agentBrowserPackage.split("/"),
-      target.agentBrowserEntry
+      ...target.agentBrowser.pkg.split("/"),
+      target.agentBrowser.entry
     );
     write(nativeSource, "REAL_NATIVE_BINARY_BYTES", true);
 
     // Simulate a prior checkout where `agent-browser` was hard-linked directly to the native binary.
-    const stagedLauncher = resolveStagedAgentCliPath(root, target.runtimeKey, "agent-browser");
+    const stagedLauncher = path.join(stagedBinDir(root, target.runtimeKey), "agent-browser");
     mkdirSync(path.dirname(stagedLauncher), { recursive: true });
     linkSync(nativeSource, stagedLauncher);
 
     await prepareAgentClis({ projectRoot: root, runtimeKeys: [target.runtimeKey], log: () => {} });
 
-    const stagedNative = resolveStagedAgentCliPath(root, target.runtimeKey, "agent-browser-bin");
+    const stagedNative = path.join(stagedBinDir(root, target.runtimeKey), "agent-browser-bin");
     expect(readFileSync(nativeSource, "utf8")).toBe("REAL_NATIVE_BINARY_BYTES");
     expect(readFileSync(stagedNative, "utf8")).toBe("REAL_NATIVE_BINARY_BYTES");
     expect(readFileSync(stagedLauncher, "utf8")).toContain("DEUS_AGENT_BROWSER_SESSION");

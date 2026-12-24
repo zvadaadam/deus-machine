@@ -1,31 +1,42 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { DEFAULT_PINS, toolForHarness } from "@zvada/agent-server/core";
+import { expect, it, vi } from "vitest";
 
 const require = createRequire(import.meta.url);
-const { pathPattern } = require("../../../scripts/runtime/smoke/lib/smoke-helpers.cjs");
+const { assertFirstUseClis } = require("../../../scripts/runtime/smoke/engine-ready.cjs");
+const { assertCodexInstall } = require("../../../scripts/runtime/smoke/lib/smoke-helpers.cjs");
 
-describe("packaged runtime smoke harness", () => {
-  it("recognizes a CLI alias when the app's parent directory is resolved", () => {
-    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "deus-smoke-path-")));
-    try {
-      const binDir = path.join(root, "real-bundle");
-      const aliasDir = path.join(root, "bundle");
-      const executable = path.join(binDir, "codex-runtime", "bin", "codex");
-      mkdirSync(path.dirname(executable), { recursive: true });
-      writeFileSync(executable, "codex");
-      symlinkSync(binDir, aliasDir, "dir");
-      symlinkSync("codex-runtime/bin/codex", path.join(binDir, "codex"));
+const clis = (["claude-code", "codex-app-server", "gemini"] as const).map((harness) => ({
+  harness,
+  state: "missing",
+  version: DEFAULT_PINS[toolForHarness(harness)!],
+}));
 
-      const pattern = new RegExp(`^${pathPattern(path.join(aliasDir, "codex"))}$`);
-      expect(pattern.test(path.join(aliasDir, "codex"))).toBe(true);
-      expect(pattern.test(path.join(binDir, "codex"))).toBe(true);
-      expect(pattern.test(executable)).toBe(true);
-      expect(pattern.test(path.join(root, "global", "codex"))).toBe(false);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+it("requires the engine's first-use version for each packaged harness", async () => {
+  await assertFirstUseClis(clis);
+  for (const row of clis) {
+    const rest = clis.filter((cli) => cli !== row);
+    await expect(assertFirstUseClis(rest)).rejects.toThrow(row.harness);
+    await expect(assertFirstUseClis([...rest, { ...row, state: "ready" }])).rejects.toThrow(
+      row.harness
+    );
+    await expect(assertFirstUseClis([...rest, { ...row, version: "stale" }])).rejects.toThrow(
+      row.harness
+    );
+  }
+});
+
+it.each([
+  { state: "failed", version: DEFAULT_PINS.codex },
+  { state: "ready", version: DEFAULT_PINS.codex, source: "host" },
+  { state: "ready", version: "stale", source: "cache" },
+])("rejects a release install reporting $state $version $source", async (cli) => {
+  const harness = "codex-app-server";
+  const backend = {
+    write: vi.fn(),
+    read: vi.fn(async () => ({ clis: [{ harness, ...cli }] })),
+  };
+  await expect(assertCodexInstall(backend)).rejects.toThrow("Expected Codex");
+  expect(backend.write).toHaveBeenCalledExactlyOnceWith("agentPrepareClis", { harness });
+  expect(backend.read).toHaveBeenCalledExactlyOnceWith("agentAuth");
 });

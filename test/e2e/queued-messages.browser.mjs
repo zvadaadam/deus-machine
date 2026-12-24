@@ -93,6 +93,8 @@ async function assertStatusFits(status) {
 async function engine() {
   const { AgentLink } = await import("../../apps/backend/src/services/agent/client.ts");
   let deliver,
+    reportCli,
+    cli = { harness, version: "1.0.0", state: "missing" },
     seq = 0;
   const starts = [],
     steers = [];
@@ -119,7 +121,12 @@ async function engine() {
           return Promise.resolve({ outcome: "steered", steerId: params.steerId });
         },
         onAuthUpdated: () => () => {},
-        onCliProgress: () => () => {},
+        onCliProgress(report) {
+          reportCli = report;
+          return () => {};
+        },
+        listClis: async () => [cli],
+        authStatus: async () => [],
         listModels: async ({ harness: id }) => ({
           harness: id,
           source: "live",
@@ -135,6 +142,11 @@ async function engine() {
   await until(() => getServerPort() && deliver);
   process.on("message", (command) => {
     const turn = starts.at(-1);
+    if (command.phase) {
+      const { phase, ...bytes } = command;
+      cli = { ...cli, ...bytes, state: phase === "ready" ? "ready" : "installing" };
+      reportCli({ harness, version: cli.version, ...command });
+    }
     if (command === "end") emit("turn.ended", turn, { stopReason: "end_turn" });
     if (command === "echo" || command === "read") {
       const steer = command === "read" ? steers.at(-1) : null;
@@ -444,6 +456,13 @@ async function run() {
     hold.delete("moveQueuedMessage");
     console.log("PASS a departing drop target becomes inert and the drop sends no write");
 
+    // The open chat follows the install and leaves the queued buttons underneath usable.
+    await drive({ phase: "downloading", receivedBytes: 0 });
+    const install = page.getByText("Installing Codex", { exact: true });
+    await install.waitFor();
+    await drive({ phase: "downloading", receivedBytes: 2, totalBytes: 5 });
+    await install.locator("..").getByText("40%", { exact: true }).waitFor();
+
     // A normal row steer is delivered once, including on a double click, and moves into chat as a subtle pending bubble.
     await send(extra);
     await steerRow(extra).dblclick();
@@ -454,6 +473,9 @@ async function run() {
       .waitFor();
     assert.equal(await group.getByText("Waiting to be read").count(), 0);
     assert.deepEqual((await drive("state")).steers, [{ turnId, input: extra }]);
+    await drive({ phase: "ready", receivedBytes: 5, totalBytes: 5 });
+    await transcript.getByRole("status", { name: /^Working for / }).waitFor();
+    console.log("PASS install progress, queued steer during installation and timer on ready");
     await steerRow(B).hover();
     await page.getByRole("tooltip", { name: "Send to current turn" }).waitFor();
     await page.mouse.move(0, 0);

@@ -3,7 +3,11 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WireRequestError } from "@zvada/agent-server/client";
-import { WIRE_ERROR_CODES } from "@zvada/agent-server/protocol";
+import {
+  WIRE_ERROR_CODES,
+  type ErrorInfo,
+  type HarnessCliProgress,
+} from "@zvada/agent-server/protocol";
 import { api } from "@shared/api";
 import { SCHEMA_SQL } from "@shared/schema";
 import repoHandlers from "../../../src/api/repos";
@@ -21,6 +25,8 @@ import {
 } from "../../../src/services/agent/queue";
 import { sendMessage } from "../../../src/services/agent/turns";
 import * as agentEvents from "../../../src/services/agent/event-handler";
+import * as gateways from "../../../src/services/gateways/connections";
+import * as gatewayTurn from "../../../src/services/gateways/turn";
 import * as integrations from "../../../src/services/integrations";
 import type { TurnApps } from "../../../src/services/integrations/runtime";
 import * as projectEnvironment from "../../../src/services/project-environment.service";
@@ -57,6 +63,7 @@ const start = () =>
 
 describe("agentService.startTurn", () => {
   let events: agentEvents.AgentEventHandler;
+  let progress: (update: HarnessCliProgress) => void;
   beforeEach(async () => {
     db = new Database(":memory:");
     db.pragma("foreign_keys = ON");
@@ -74,7 +81,14 @@ describe("agentService.startTurn", () => {
       cancelTurn: mockLinkCancelTurn,
       getAgents: () => [],
       isConnected: () => true,
-      engine: { onAuthUpdated: () => () => {}, onCliProgress: () => () => {} },
+      engine: {
+        onAuthUpdated: () => () => {},
+        onCliProgress(handler: typeof progress) {
+          progress = handler;
+          return () => {};
+        },
+        prepareClis: async () => [{ harness: "claude-code", state: "failed", error: "Bad path" }],
+      },
       close: vi.fn().mockResolvedValue(undefined),
     });
     const createEvents = vi.spyOn(agentEvents, "createAgentEventHandler");
@@ -159,6 +173,115 @@ describe("agentService.startTurn", () => {
     });
 
     expect(ownership.holdingTurn(SESSION)?.turnId).toBe(TURN);
+  });
+
+  describe("the cause of a local turn error", () => {
+    const harness = "claude-code";
+    const cli = { harness, version: "1", receivedBytes: 0 };
+    const offline = { ...cli, phase: "failed", category: "network" };
+    const refused = { ...cli, phase: "failed", category: "auth" };
+    const turn = { sessionId: SESSION, turnId: TURN, timestamp: Date.now() };
+
+    async function begin(gatewayRevision?: string) {
+      mockLinkStartTurn.mockResolvedValue(turn);
+      await sendMessage({
+        ...turn,
+        agentHarness: harness,
+        model: "opus",
+        content: "hello",
+        gatewayRevision,
+      });
+      events.handle({ sessionId: SESSION, seq: 1, event: { ...turn, type: "turn.started" } });
+    }
+
+    function report(error: ErrorInfo) {
+      events.handle({
+        sessionId: SESSION,
+        seq: 2,
+        event: { ...turn, type: "error", ...error, recoverable: false },
+      });
+    }
+
+    function end(error: ErrorInfo) {
+      events.handle({
+        sessionId: SESSION,
+        seq: 3,
+        event: { ...turn, type: "turn.ended", stopReason: "error", error },
+      });
+    }
+
+    async function expectError(category: string, message: string) {
+      expect(await operations(sessionHandlers)(api.session, { sessionId: SESSION })).toMatchObject({
+        status: "error",
+        error_category: category,
+        error_message: message,
+      });
+    }
+
+    it.each([
+      {
+        message: "Registry unavailable",
+        category: "network",
+        during: () => progress(offline),
+        standalone: true,
+        after: () => progress({ ...cli, phase: "ready" }),
+        expected: "_install",
+      },
+      {
+        message: "Registry refused",
+        category: "auth",
+        during: () => progress(refused),
+        expected: "_install",
+      },
+      {
+        message: "Connection lost",
+        category: "network",
+        before: () => progress(offline),
+        during: () => progress({ ...offline, harness: "gemini" }),
+        standalone: true,
+        after: () => progress(offline),
+        expected: "network",
+      },
+      {
+        message: "Bad override without failed progress",
+        category: "internal",
+        during: () => agentService.getLocalAgents().prepareCli(harness),
+        expected: "internal",
+      },
+    ])(
+      "records $message as $expected",
+      async ({ message, category, before, during, standalone, after, expected }) => {
+        before?.();
+        await begin();
+        await during();
+        const error = { category, message };
+        if (standalone) report(error);
+        end(error);
+        after?.();
+        await expectError(expected, message);
+      }
+    );
+
+    it.each([undefined, "credentialRefused"])(
+      "does not report a gateway problem for a failed install (standalone reason %s)",
+      async (reason) => {
+        const revision = crypto.randomUUID();
+        vi.spyOn(gateways, "requireRevision").mockReturnValue({
+          ref: "fixture",
+          preset: "cliproxyapi",
+          revision,
+          credential: "sealed-fixture",
+        });
+        vi.spyOn(gatewayTurn, "prepareGatewayTurn").mockResolvedValue(undefined);
+        const problem = vi.spyOn(gateways, "reportGatewayCredentialRefused");
+        await begin(revision);
+        progress(refused);
+        report({ category: "auth", reason, message: "Registry refused" });
+        end({ category: "auth", reason: "credentialRefused", message: "Authentication failed" });
+        await expectError("_install", "Registry refused");
+        expect(problem).not.toHaveBeenCalled();
+      }
+    );
   });
 
   it.each([

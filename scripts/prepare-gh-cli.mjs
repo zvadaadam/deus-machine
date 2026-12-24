@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
@@ -10,11 +9,11 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { releaseArchive } from "./runtime/lib/release-archive.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(scriptDir, "..");
@@ -37,10 +36,6 @@ function log(line) {
   console.log(`[gh-cli] ${line}`);
 }
 
-function sha256(filePath) {
-  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
-}
-
 function clearMacExtendedAttributes(filePath) {
   if (process.platform !== "darwin") return;
 
@@ -49,47 +44,6 @@ function clearMacExtendedAttributes(filePath) {
   } catch {
     // Non-fatal: signing/notarization will surface any real packaging issue.
   }
-}
-
-async function downloadFile(url, destinationPath) {
-  const response = await fetch(url, {
-    headers: {
-      "User-Agent": "deus-runtime-build",
-    },
-  });
-
-  if (!response.ok) {
-    throw new Error(`Failed to download ${url}: ${response.status} ${response.statusText}`);
-  }
-
-  const buffer = Buffer.from(await response.arrayBuffer());
-  mkdirSync(dirname(destinationPath), { recursive: true });
-  writeFileSync(destinationPath, buffer);
-}
-
-async function ensureArchive(target) {
-  const archivePath = join(cacheDir, target.archiveName);
-  if (existsSync(archivePath) && sha256(archivePath) === target.sha256) {
-    return archivePath;
-  }
-
-  if (existsSync(archivePath)) {
-    rmSync(archivePath, { force: true });
-  }
-
-  const url = `${GH_RELEASE_BASE_URL}/${target.archiveName}`;
-  log(`Downloading ${basename(archivePath)}`);
-  await downloadFile(url, archivePath);
-
-  const actualSha = sha256(archivePath);
-  if (actualSha !== target.sha256) {
-    rmSync(archivePath, { force: true });
-    throw new Error(
-      `Checksum mismatch for ${target.archiveName}: expected ${target.sha256}, got ${actualSha}`
-    );
-  }
-
-  return archivePath;
 }
 
 function stageGhBinary(target, archivePath) {
@@ -126,7 +80,13 @@ function stageGhBinary(target, archivePath) {
 
 async function main() {
   for (const target of TARGETS) {
-    stageGhBinary(target, await ensureArchive(target));
+    const archive = await releaseArchive(
+      `${GH_RELEASE_BASE_URL}/${target.archiveName}`,
+      join(cacheDir, target.archiveName),
+      target.sha256,
+      log
+    );
+    stageGhBinary(target, archive);
   }
 }
 

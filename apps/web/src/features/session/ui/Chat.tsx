@@ -1,4 +1,4 @@
-import { useSettings } from "@/features/settings/api/settings.queries";
+import { useAgentInstall, useSettings } from "@/features/settings/api/settings.queries";
 import { asksBy, useBots, useChatBots } from "@/features/bots/api";
 import { BotIntro } from "@/features/bots/BotIntro";
 import { BotAnswersRow } from "@/features/bots/BotLines";
@@ -95,7 +95,7 @@ export function Chat({
   sessionStatus,
   errorMessage,
   errorCategory,
-  agentHarness,
+  agentHarness = null,
   agentMessages,
   onNewChat,
   hasOlder = false,
@@ -332,7 +332,13 @@ export function Chat({
 
   const progressSlot = (
     <TurnFooterSlot>
-      {working && <WorkingIndicator activity={activity} startedAt={activeStartedAt} />}
+      {working && (
+        <WorkingIndicator
+          activity={activity}
+          startedAt={activeStartedAt}
+          harness={isCloud ? null : agentHarness}
+        />
+      )}
     </TurnFooterSlot>
   );
   const showSessionError = !!errorMessage && (sessionStatus === "error" || active);
@@ -565,7 +571,7 @@ export function Chat({
                       message={errorMessage}
                       category={errorCategory}
                       agentHarness={agentHarness}
-                      cloud={workspaceKind === "cloud" || directWeb}
+                      cloud={isCloud}
                       onNewChat={openNewChat}
                     />
                   </m.div>
@@ -589,14 +595,19 @@ export function Chat({
 function WorkingIndicator({
   activity,
   startedAt,
+  harness,
 }: {
+  harness: string | null;
   activity: ChatTimeline["activity"];
   startedAt: string | null;
 }) {
+  const install = useAgentInstall(harness);
   const { formattedDuration } = useWorkingDuration({
-    status: "working",
+    status: install ? null : "working",
     latestMessageSentAt: startedAt,
   });
+  if (install) return null;
+  const duration = formattedDuration || "0.0s";
   const variant = match(activity)
     .with("thinking", () => "thinking" as const)
     .with("tool_running", () => "toolExecuting" as const)
@@ -609,12 +620,12 @@ function WorkingIndicator({
       transition={tempo.fast}
       role="status"
       aria-live="polite"
-      aria-label={`Working for ${formattedDuration || "0.0s"}`}
+      aria-label={`Working for ${duration}`}
       className="flex items-center gap-2 px-2"
     >
       <CircularPixelGrid variant={variant} size={20} resolution={12} className="shrink-0" />
       <span className="text-foreground ml-1 font-mono text-xs tracking-tight tabular-nums opacity-50">
-        {formattedDuration || "0.0s"}
+        {duration}
       </span>
     </m.div>
   );
