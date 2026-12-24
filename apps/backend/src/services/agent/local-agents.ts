@@ -44,7 +44,10 @@ export class LocalAgents {
   private readonly cliFailures = new Map<string, number>();
   private readonly offs: (() => void)[];
 
-  constructor(private readonly client: AgentServerClient) {
+  constructor(
+    private readonly client: AgentServerClient,
+    private readonly refreshCliLaunchers?: () => Promise<void>
+  ) {
     this.offs = [
       client.onAuthUpdated((update) => {
         // An ended sign-in leaves the list before the windows read it again.
@@ -111,6 +114,8 @@ export class LocalAgents {
   }
 
   private publishCliProgress(progress: HarnessCliProgress): void {
+    if (progress.phase === "ready" || progress.phase === "failed")
+      void this.refreshCliLaunchers?.();
     if (progress.phase === "failed") {
       this.cliFailures.set(progress.harness, (this.cliFailures.get(progress.harness) ?? 0) + 1);
     }

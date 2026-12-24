@@ -97,7 +97,9 @@ The engine owns the pins, downloads and cache. After startup the backend prepare
 local agent, including Gemini, with an accepted send in the last 14 days (`services/agent/service.ts`).
 Onboarding and Settings → AI Providers can install one explicitly. A local turn waits for the
 same install and shows its progress above the message box through `agentCliProgress`.
-The cache stays off PATH.
+In terminals and local agent shells, Deus puts `cli-launchers` beside the database
+last on PATH. A personal install on PATH at startup takes precedence over the
+engine's ready CLIs. The cache itself stays off PATH.
 When the engine reports a failed install during a local turn, `services/agent/event-facts.ts`
 records `_install` on that chat. Recovery elsewhere leaves the explanation intact.
 See `docs/runtime-agent-cli-ownership.md` for the tools shipped with the app.

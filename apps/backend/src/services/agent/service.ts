@@ -190,7 +190,7 @@ export async function init({
     sessionTools: (id, own) => toolkit?.(id).compose(own) ?? own,
     onTitle: ({ sessionId, title }) => handler.handleTitle(sessionId, title),
   });
-  localAgents = new LocalAgents(link.engine);
+  localAgents = new LocalAgents(link.engine, link.refreshCliLaunchers);
   // Let the server announce readiness before checking for installs.
   setImmediate(prepareUsedClis, localAgents);
   console.log(

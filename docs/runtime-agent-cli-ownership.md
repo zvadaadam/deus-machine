@@ -38,9 +38,17 @@ desktop runtime under `dist/runtime`. The desktop's `Resources/bin` contains
 `apps/runtime/index.ts` puts the packaged bin folder first on PATH, followed
 by system folders. In `bun run dev` and `dev:web`, `prepare-dev-agent-clis.ts`
 stages the host's tools. The engine keeps that folder first and adds login
-shell paths (`apps/agent-server/agents/environment`). The engine cache stays
-off PATH. Typing `claude` or `codex` in a Deus terminal or running it in an
-agent shell requires a separate install on PATH.
+shell paths (`apps/agent-server/agents/environment`). In terminals and local
+agent shells, Deus puts `cli-launchers` beside the database last on PATH.
+A personal `claude`, `codex` or `agy` takes precedence if Deus saw its folder
+on PATH at startup.
+
+At startup and after each install, `apps/agent-server/agents/core/cli-launchers.ts`
+asks the engine which CLIs are ready. Each launcher disables self-updates
+and runs the CLI at its real path so it can find its sibling files.
+The engine does not count terminal use, so it can remove a build used only
+in terminals after 14 days and Deus removes its launcher at the next refresh.
+Typing the command starts no download. The cache itself stays off PATH.
 
 ## What proves it
 

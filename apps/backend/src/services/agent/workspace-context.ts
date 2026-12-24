@@ -4,6 +4,7 @@
 import * as path from "path";
 import type { HubDevice } from "@shared/types/device-hub";
 import { quote } from "@zvada/agent-server/operator";
+import { shellArg } from "@shared/lib/cli-path";
 import { TELL_USER } from "@shared/agent-message";
 import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
 
@@ -30,8 +31,6 @@ function deviceInstructions(device?: WorkspaceDevice | null) {
 export type WorkspaceSetup =
   | { state: "running"; command?: string; log: string; statusFile: string }
   | { state: "failed"; reason: string; detail: string | null };
-
-const shellArg = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 
 function setupInstructions(setup?: WorkspaceSetup | null): string {
   if (!setup) return "";

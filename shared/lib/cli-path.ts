@@ -4,6 +4,8 @@ import { PACKAGED_SYSTEM_PATHS, resolveRuntimeStagePaths } from "../runtime";
 
 const CLI_TOOL_NAME_PATTERN = /^[a-zA-Z0-9._+-]+$/;
 
+export const shellArg = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+
 function getElectronResourcesPath(): string | null {
   return (
     process.env.DEUS_RESOURCES_PATH ?? (process as { resourcesPath?: string }).resourcesPath ?? null

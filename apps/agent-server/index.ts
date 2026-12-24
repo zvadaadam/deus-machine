@@ -26,6 +26,7 @@ import {
 } from "./agents/deus-tools/agent-browser-client";
 
 export type { DeusHost, SessionTitle } from "./host-link";
+export { cliLaunchers } from "./agents/core/cli-launchers";
 export {
   buildAgentBrowserTurnEnv,
   closeAllBrowserSessions,
