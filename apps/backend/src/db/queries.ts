@@ -241,7 +241,7 @@ export function rename(
   update.run(title, id);
 }
 
-/** A start title belongs to the workspace only for its first chat. A bot's chat names nothing. */
+/** Whether it named the workspace: a start title does only from its first chat. A bot's chat names nothing. */
 export function setInitialTitles(
   db: Database.Database,
   sessionId: string,
@@ -249,16 +249,19 @@ export function setInitialTitles(
   source: "start" | "summary"
 ) {
   const title = toTitle(text);
-  if (!title) return;
-  db.transaction(() => {
+  if (!title) return false;
+  return db.transaction(() => {
     db.prepare(
       "UPDATE sessions SET title = ? WHERE id = ? AND title IS NULL AND bot_id IS NULL"
     ).run(title, sessionId);
-    db.prepare(
-      `UPDATE workspaces SET title = @title
+    const named = db
+      .prepare(
+        `UPDATE workspaces SET title = @title
        WHERE id = (SELECT workspace_id FROM sessions WHERE id = @sessionId AND bot_id IS NULL)
        AND title IS NULL AND (@source = 'summary' OR first_session_id = @sessionId)`
-    ).run({ title, sessionId, source });
+      )
+      .run({ title, sessionId, source });
+    return named.changes > 0;
   })();
 }
 

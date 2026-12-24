@@ -18,11 +18,8 @@ import { useReorderSensors } from "@/shared/hooks/useReorderSensors";
 import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 import { Glide } from "@/components/ui/glide";
 import { Sidebar, SidebarContent, SidebarMenu, useSidebar } from "@/components/ui/sidebar";
-import { RenameDialog } from "@/shared/components/RenameDialog";
 import { useUIStore } from "@/shared/stores/uiStore";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
-import type { Workspace } from "@/shared/types";
-import { getWorkspaceDisplayName } from "@shared/lib/workspace-name";
 import { orderRepositories, useSidebarStore } from "../store/sidebarStore";
 import type { AppSidebarProps, SidebarCloneStatus } from "../model/types";
 import { DraggableRepository } from "./DraggableRepository";
@@ -30,6 +27,7 @@ import { SidebarHeader } from "./SidebarHeader";
 import { BoardsSection } from "@/features/board/BoardsSection";
 import { SidebarFooter } from "./SidebarFooter";
 import { SidebarRow, SidebarRowMain } from "./SidebarRow";
+import { WorkspaceActionsProvider } from "./WorkspaceActions";
 
 const sidebarGlide = (
   <Glide
@@ -40,6 +38,7 @@ const sidebarGlide = (
 );
 
 export function AppSidebar({
+  boards,
   selectedWorkspaceId,
   onWorkspaceClick,
   onNewWorkspace,
@@ -51,8 +50,6 @@ export function AppSidebar({
   onAddFromGitHub,
   addActions,
   backgroundClone,
-  onArchive,
-  onStatusChange,
   onOpenAutomations,
   automationsActive,
   onOpenCustomize,
@@ -63,13 +60,6 @@ export function AppSidebar({
 }: AppSidebarProps) {
   const { state, hoverOpen, toggleSidebar, isMobile, setOpenMobile } = useSidebar();
   const [dragging, setDragging] = React.useState(false);
-  const [renaming, setRenaming] = React.useState<{
-    workspaceId: string;
-    initialValue: string;
-    currentTitle: string | null;
-    triggerEl: HTMLElement | null;
-  } | null>(null);
-  const [renameOpen, setRenameOpen] = React.useState(false);
   const openSettings = useUIStore((s) => s.openSettings);
   const collapsedRepos = useSidebarStore((s) => s.collapsedRepos);
   const toggleRepoCollapse = useSidebarStore((s) => s.toggleRepoCollapse);
@@ -92,26 +82,6 @@ export function AppSidebar({
       if (isMobile) setOpenMobile(false);
     },
     [onWorkspaceClick, isMobile, setOpenMobile]
-  );
-  const archiveFromSidebar =
-    isMobile && onArchive
-      ? (id: string) => {
-          setOpenMobile(false);
-          onArchive(id);
-        }
-      : onArchive;
-
-  const handleRenameWorkspace = React.useCallback(
-    (workspace: Workspace, triggerEl?: HTMLElement | null) => {
-      setRenaming({
-        workspaceId: workspace.id,
-        initialValue: getWorkspaceDisplayName(workspace),
-        currentTitle: workspace.title,
-        triggerEl: triggerEl ?? null,
-      });
-      setRenameOpen(true);
-    },
-    []
   );
 
   // User's drag-drop order is the final word.
@@ -197,86 +167,86 @@ export function AppSidebar({
       </div>
 
       {/* Repositories List or Empty State */}
-      <SidebarContent className="scrollbar-hidden">
-        {!webDirect && place.location === "local" && <BoardsSection />}
-        {repositories.length === 0 ? (
-          <div className="flex flex-1 items-center justify-center">
-            <div className="flex flex-col items-center gap-3 px-6 text-center">
-              {webDirect ? (
-                <Cloud className="text-text-muted/30 h-10 w-10" />
-              ) : (
-                <FolderOpen className="text-text-muted/30 h-10 w-10" />
-              )}
-              <div className="space-y-1">
-                <p className="text-text-secondary text-sm font-medium">
-                  {webDirect ? "No cloud sessions yet" : "No projects yet"}
-                </p>
-                <p className="text-text-muted text-xs">
-                  {webDirect
-                    ? "Start one from the Deus desktop app"
-                    : "Add your first project to get started"}
-                </p>
+      <WorkspaceActionsProvider>
+        <SidebarContent className="scrollbar-hidden">
+          {boards && <BoardsSection boards={boards} selectedWorkspaceId={selectedWorkspaceId} />}
+          {repositories.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center">
+              <div className="flex flex-col items-center gap-3 px-6 text-center">
+                {webDirect ? (
+                  <Cloud className="text-text-muted/30 h-10 w-10" />
+                ) : (
+                  <FolderOpen className="text-text-muted/30 h-10 w-10" />
+                )}
+                <div className="space-y-1">
+                  <p className="text-text-secondary text-sm font-medium">
+                    {webDirect ? "No cloud sessions yet" : "No projects yet"}
+                  </p>
+                  <p className="text-text-muted text-xs">
+                    {webDirect
+                      ? "Start one from the Deus desktop app"
+                      : "Add your first project to get started"}
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
-        ) : (
-          <DndContext
-            sensors={sensors}
-            accessibility={{
-              screenReaderInstructions: {
-                draggable:
-                  "Press Enter to expand or collapse this project. Press Space to pick up the project, use Up or Down to move it, then Space to drop or Escape to cancel.",
-              },
-            }}
-            collisionDetection={closestCenter}
-            onDragStart={() => setDragging(true)}
-            onDragCancel={() => setDragging(false)}
-            onDragEnd={handleDragEnd}
-          >
-            <SortableContext
-              items={orderedRepositories.map((r) => r.repo_id)}
-              strategy={verticalListSortingStrategy}
+          ) : (
+            <DndContext
+              sensors={sensors}
+              accessibility={{
+                screenReaderInstructions: {
+                  draggable:
+                    "Press Enter to expand or collapse this project. Press Space to pick up the project, use Up or Down to move it, then Space to drop or Escape to cancel.",
+                },
+              }}
+              collisionDetection={closestCenter}
+              onDragStart={() => setDragging(true)}
+              onDragCancel={() => setDragging(false)}
+              onDragEnd={handleDragEnd}
             >
-              {/* Only drag start, drop and cancel change the fill's visibility. */}
-              <div
-                className={cn(
-                  "relative isolate shrink-0",
-                  dragging && "[&>[data-slot=glide]]:invisible"
-                )}
+              <SortableContext
+                items={orderedRepositories.map((r) => r.repo_id)}
+                strategy={verticalListSortingStrategy}
               >
-                {sidebarGlide}
-                <SidebarMenu className="gap-1 px-1.5 py-2">
-                  {orderedRepositories.map((repo) => (
-                    <DraggableRepository
-                      key={repo.repo_id}
-                      repository={repo}
-                      isCollapsed={collapsedRepos.has(repo.repo_id)}
-                      selectedWorkspaceId={selectedWorkspaceId}
-                      onToggleCollapse={() => toggleRepoCollapse(repo.repo_id)}
-                      onWorkspaceClick={handleWorkspaceClick}
-                      onNewWorkspace={onNewWorkspace}
-                      onNewWorkspaceFromGitHub={onNewWorkspaceFromGitHub}
-                      place={place}
-                      organizations={organizations}
-                      onArchive={archiveFromSidebar}
-                      onRename={webDirect ? undefined : handleRenameWorkspace}
-                      onStatusChange={onStatusChange}
-                      hidePreview={renameOpen}
-                      diffStatsMap={diffStatsMap}
-                      sidebarExpanded={isExpanded}
-                      dragDisabled={!isExpanded}
-                    />
-                  ))}
-                </SidebarMenu>
-              </div>
-            </SortableContext>
-          </DndContext>
-        )}
-      </SidebarContent>
+                {/* Only drag start, drop and cancel change the fill's visibility. */}
+                <div
+                  className={cn(
+                    "relative isolate shrink-0",
+                    dragging && "[&>[data-slot=glide]]:invisible"
+                  )}
+                >
+                  {sidebarGlide}
+                  <SidebarMenu className="gap-1 px-1.5 py-2">
+                    {orderedRepositories.map((repo) => (
+                      <DraggableRepository
+                        key={repo.repo_id}
+                        repository={repo}
+                        boards={boards}
+                        isCollapsed={collapsedRepos.has(repo.repo_id)}
+                        selectedWorkspaceId={selectedWorkspaceId}
+                        onToggleCollapse={() => toggleRepoCollapse(repo.repo_id)}
+                        onWorkspaceClick={handleWorkspaceClick}
+                        onNewWorkspace={onNewWorkspace}
+                        onNewWorkspaceFromGitHub={onNewWorkspaceFromGitHub}
+                        place={place}
+                        organizations={organizations}
+                        diffStatsMap={diffStatsMap}
+                        sidebarExpanded={isExpanded}
+                        dragDisabled={!isExpanded}
+                      />
+                    ))}
+                  </SidebarMenu>
+                </div>
+              </SortableContext>
+            </DndContext>
+          )}
+        </SidebarContent>
+      </WorkspaceActionsProvider>
 
       {backgroundClone && (
         <SidebarBackgroundClone
           status={backgroundClone}
+          className="px-2.5 pb-1"
           onAfterOpen={isMobile ? () => setOpenMobile(false) : undefined}
         />
       )}
@@ -288,29 +258,22 @@ export function AppSidebar({
         onAddFromGitHub={onAddFromGitHub}
         addActions={addActions}
       />
-
-      <RenameDialog
-        open={renameOpen}
-        onOpenChange={setRenameOpen}
-        target={renaming ? { kind: "workspace", id: renaming.workspaceId } : null}
-        initialValue={renaming?.initialValue ?? ""}
-        currentTitle={renaming?.currentTitle}
-        getReturnFocusElement={() => renaming?.triggerEl}
-      />
     </Sidebar>
   );
 }
 
-/** Compact live clone progress or retryable error row shown above the sidebar footer. */
-function SidebarBackgroundClone({
+/** Compact live clone progress or a retryable error: above the sidebar's footer, and on a new board. */
+export function SidebarBackgroundClone({
   status,
+  className,
   onAfterOpen,
 }: {
   status: SidebarCloneStatus;
+  className?: string;
   onAfterOpen?: () => void;
 }) {
   return (
-    <div className="px-2.5 pb-1">
+    <div className={className}>
       {match(status)
         .with({ kind: "cloning" }, (active) => {
           const detailLine =
@@ -382,7 +345,7 @@ function SidebarBackgroundClone({
                 onAfterOpen?.();
               }}
               title={failed.message}
-              className="control-interaction hover:bg-destructive/10 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left"
+              className="control-interaction hover:bg-destructive/10 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left pointer-coarse:min-h-11"
             >
               <AlertCircle className="text-destructive size-3.5 shrink-0" />
               <span className="text-destructive min-w-0 truncate text-xs font-medium">
@@ -393,7 +356,7 @@ function SidebarBackgroundClone({
               type="button"
               onClick={failed.onDismiss}
               aria-label="Dismiss clone error"
-              className="control-interaction text-destructive/75 hover:text-destructive hover:bg-destructive/15 flex size-6 shrink-0 items-center justify-center rounded-md"
+              className="control-interaction text-destructive/75 hover:text-destructive hover:bg-destructive/15 flex size-6 shrink-0 items-center justify-center rounded-md pointer-coarse:size-11"
             >
               <X className="size-3.5" />
             </button>

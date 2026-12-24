@@ -23,7 +23,7 @@ export function BoardWorkspaceProvider({ children }: { children: ReactNode }) {
   return <BoardWorkspaces.Provider value={workspaces}>{children}</BoardWorkspaces.Provider>;
 }
 
-function useWorkspaceMark(id: string | null) {
+export function useWorkspaceMark(id: string | null) {
   const workspace = useBoardWorkspace(id);
   const unread = useUnreadStore((s) => s.unreadSessionIds);
   if (!workspace) return { icon: <GitBranch aria-hidden />, label: undefined };

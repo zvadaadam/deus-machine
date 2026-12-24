@@ -36,6 +36,7 @@ type LocalStart = StartBranches &
     role?: "coordinator" | null;
     git_source_branch: string;
     first_session_id: string;
+    first_harness?: string;
     started_by: string | null;
   };
 
@@ -45,8 +46,8 @@ export function insertLocalWorkspace(row: LocalStart): void {
   db.prepare(
     `INSERT INTO workspaces (
        id, repository_id, slug, title, git_branch, git_source_branch,
-       git_target_branch, pr_url, pr_number, state, first_session_id, started_by, role, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'initializing', ?, ?, ?, datetime('now'))`
+       git_target_branch, pr_url, pr_number, state, first_session_id, first_harness, started_by, role, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'initializing', ?, ?, ?, ?, datetime('now'))`
   ).run(
     row.id,
     row.repository_id,
@@ -58,6 +59,7 @@ export function insertLocalWorkspace(row: LocalStart): void {
     row.pr_url,
     row.pr_number,
     row.first_session_id,
+    row.first_harness ?? null,
     row.started_by,
     row.role ?? null
   );
@@ -131,15 +133,15 @@ export function finishLocalStart(workspaceId: string, token: AbortSignal): boole
   const db = getDatabase();
   return db.transaction(() => {
     const row = db
-      .prepare(
-        "SELECT first_session_id, started_by FROM workspaces WHERE id = ? AND state = 'initializing'"
-      )
-      .get(workspaceId) as
-      | { first_session_id: string | null; started_by: string | null }
-      | undefined;
+      .prepare<
+        [string],
+        Pick<WorkspaceRow, "first_session_id" | "first_harness" | "started_by">
+      >("SELECT first_session_id, first_harness, started_by FROM workspaces WHERE id = ? AND state = 'initializing'")
+      .get(workspaceId);
     if (!row) return false;
     const sessionId = createChat(db, workspaceId, {
       id: row.first_session_id,
+      harness: row.first_harness ?? undefined,
       startedBy: row.started_by,
       select: true,
     });

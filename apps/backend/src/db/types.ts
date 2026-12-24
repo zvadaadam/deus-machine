@@ -81,6 +81,7 @@ export interface WorkspaceRow {
   last_inline_mint_at: number | null;
   started_by: string | null;
   first_session_id: string | null;
+  first_harness: string | null;
   updated_at: string;
 }
 

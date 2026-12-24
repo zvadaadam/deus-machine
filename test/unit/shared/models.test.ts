@@ -17,6 +17,7 @@ import {
   type ModelDescriptor,
 } from "@shared/models";
 import { LOCAL_HARNESSES } from "@shared/harnesses";
+import { defaultBoardModels } from "@shared/board-models";
 import type { GatewayCatalog } from "@shared/gateways";
 import {
   changesRoute,
@@ -64,6 +65,30 @@ const lists: HarnessModels[] = [
     ],
   },
 ];
+
+describe("board model defaults", () => {
+  it("prefers Fable when listed and takes worker choices from the Codex list in order", () => {
+    const fable = row("claude-code", "fable", "Claude Fable 5.2", []);
+    const claude = { ...lists[0]!, models: [...lists[0]!.models, fable] };
+    expect(defaultBoardModels([claude, lists[1]!])).toEqual({
+      coordinatorModel: "claude-code:fable",
+      workerModels: ["codex-app-server:gpt-next", "codex-app-server:gpt-6.1-sol"],
+    });
+    expect(defaultBoardModels([lists[0]!])).toEqual({
+      coordinatorModel: "claude-code:opus",
+      workerModels: ["claude-code:opus"],
+    });
+  });
+
+  it("prefers a CLI's live list to the catalog for an unavailable provider", () => {
+    expect(defaultBoardModels([lists[1]!, ...CATALOG_MODEL_LISTS]).coordinatorModel).toBe(
+      "codex-app-server:gpt-6.1-sol"
+    );
+    expect(defaultBoardModels([lists[0]!, ...CATALOG_MODEL_LISTS]).workerModels).toEqual([
+      "claude-code:opus",
+    ]);
+  });
+});
 
 describe("the engine's catalog, as Deus reads it", () => {
   it("lists every local harness and starts a new chat on a model it lists", () => {

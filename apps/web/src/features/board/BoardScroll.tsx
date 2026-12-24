@@ -79,7 +79,7 @@ export function BoardScroll({
         onKeyDown={stopChase}
         className="scroll-fade h-full overflow-y-auto overscroll-contain"
       >
-        <div ref={transcriptRef} className="pb-3">
+        <div ref={transcriptRef} className="flex min-h-full flex-col pb-3">
           {(earlier || before) && (
             <nav
               aria-label={label + " pages"}

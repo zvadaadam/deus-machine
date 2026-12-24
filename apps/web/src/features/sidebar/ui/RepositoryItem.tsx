@@ -17,7 +17,7 @@ import { sortByStatusPriority } from "../lib/status";
 import { useSidebarStore } from "../store/sidebarStore";
 import type { RepositoryItemProps } from "../model/types";
 import type { Workspace, DiffStats, RepoGroup } from "@/shared/types";
-import type { WorkspaceStatus } from "@shared/enums";
+import { boardOf } from "@/features/board/sidebar";
 import { WorkspaceItem } from "./WorkspaceItem";
 import { ArchivedWorkspaces } from "./ArchivedWorkspaces";
 import { RemoveProjectButton, RemoveProjectDialog } from "./RemoveProjectDialog";
@@ -35,6 +35,7 @@ import { DeusRepositoryBanner } from "./DeusRepositoryBanner";
 export function RepositoryItem({
   dragHandle,
   repository,
+  boards = [],
   isCollapsed,
   selectedWorkspaceId,
   onToggleCollapse,
@@ -43,10 +44,6 @@ export function RepositoryItem({
   onNewWorkspaceFromGitHub,
   place,
   organizations,
-  onArchive,
-  onRename,
-  onStatusChange,
-  hidePreview,
   diffStatsMap,
   sidebarExpanded,
 }: RepositoryItemProps & { dragHandle: ComponentPropsWithRef<"div"> }) {
@@ -65,7 +62,10 @@ export function RepositoryItem({
 
   // Detect the deus repo by clean name
   const isDeus = cleanRepoName === "deus";
-  const workspaceCount = repository.workspaces.filter((w) => w.state !== "archived").length;
+  // A board's workspaces are listed under the board. The project neither shows nor counts them.
+  const workspaces = repository.workspaces.filter(
+    (w) => w.state !== "archived" && !boardOf(boards, w.id)
+  );
 
   const header = (
     <SidebarMenuItem
@@ -93,9 +93,9 @@ export function RepositoryItem({
               {repoName}
             </span>
             <div className="relative flex h-4 w-4 shrink-0 items-center justify-center">
-              {workspaceCount > 0 && (
+              {workspaces.length > 0 && (
                 <span className="text-text-disabled text-xs tabular-nums transition-opacity group-focus-within/repository-item:opacity-0 group-hover/repository-item:opacity-0">
-                  {workspaceCount}
+                  {workspaces.length}
                 </span>
               )}
               <ChevronRight
@@ -198,15 +198,12 @@ export function RepositoryItem({
               <ul className="flex min-w-0 flex-col">
                 <RepositoryWorkspaceList
                   repository={repository}
+                  workspaces={workspaces}
                   isDeus={isDeus}
                   selectedWorkspaceId={selectedWorkspaceId}
                   diffStatsMap={diffStatsMap}
                   onNewWorkspace={onNewWorkspace}
                   onWorkspaceClick={onWorkspaceClick}
-                  onArchive={onArchive}
-                  onRename={onRename}
-                  onStatusChange={onStatusChange}
-                  hidePreview={hidePreview}
                 />
                 <ArchivedWorkspaces
                   repository={repository}
@@ -226,28 +223,22 @@ export function RepositoryItem({
 
 interface RepositoryWorkspaceListProps {
   repository: RepoGroup;
+  workspaces: Workspace[];
   isDeus: boolean;
   selectedWorkspaceId: string | null;
   diffStatsMap?: Record<string, DiffStats>;
   onNewWorkspace: (repoId?: string) => void;
   onWorkspaceClick: (workspace: Workspace) => void;
-  onArchive?: (workspaceId: string) => void;
-  onRename?: (workspace: Workspace, trigger?: HTMLElement | null) => void;
-  onStatusChange?: (workspaceId: string, status: WorkspaceStatus) => void;
-  hidePreview?: boolean;
 }
 
 function RepositoryWorkspaceList({
   repository,
+  workspaces,
   isDeus,
   selectedWorkspaceId,
   diffStatsMap,
   onNewWorkspace,
   onWorkspaceClick,
-  onArchive,
-  onRename,
-  onStatusChange,
-  hidePreview,
 }: RepositoryWorkspaceListProps) {
   const isExpanded = useSidebarStore((s) => s.expandedOldWorkspaces.has(repository.repo_id));
   const toggleOldWorkspaces = useSidebarStore((s) => s.toggleOldWorkspaces);
@@ -255,10 +246,7 @@ function RepositoryWorkspaceList({
   const canCreate = !isCloudDirectWebMode();
 
   const unread = useUnreadStore((s) => s.unreadSessionIds);
-  const sortedWorkspaces = sortByStatusPriority(
-    repository.workspaces.filter((w) => w.state !== "archived"),
-    unread
-  );
+  const sortedWorkspaces = sortByStatusPriority(workspaces, unread);
 
   const [visible, stale] = splitByRecency(sortedWorkspaces, selectedWorkspaceId, unread);
   const hasStale = stale.length > 0;
@@ -299,10 +287,6 @@ function RepositoryWorkspaceList({
             isActive={workspace.id === selectedWorkspaceId}
             diffStats={diffStatsMap?.[workspace.id]}
             onClick={onWorkspaceClick}
-            onArchive={onArchive}
-            onRename={onRename}
-            onStatusChange={onStatusChange}
-            hidePreview={hidePreview}
           />
         </li>
       ))}

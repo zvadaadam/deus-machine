@@ -44,6 +44,7 @@ const board: BoardDetail = {
   name: "Release",
   workspace_id: "lead",
   coordinator_name: "Lead",
+  project_name: "Studio",
   last_seq: 1,
   waiting: 0,
   delivery_session_id: "chat-1",
@@ -51,6 +52,8 @@ const board: BoardDetail = {
   delivery_chat: 1,
   delivery_harness: "claude-code",
   read_only: null,
+  coordinator_model: "claude-code:sonnet",
+  worker_models: ["claude-code:sonnet"],
   workspaces: {
     mobile: { name: "Mobile", archived: false },
   },

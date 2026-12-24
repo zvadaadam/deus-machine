@@ -512,10 +512,10 @@ export function persistAgentSessionId(
   }
 }
 
-export function persistSessionTitle(sessionId: string, title: string): WriteResult<void> {
+/** Its value: whether the workspace took the title too. */
+export function persistSessionTitle(sessionId: string, title: string): WriteResult<boolean> {
   try {
-    setInitialTitles(getDatabase(), sessionId, title, "summary");
-    return { ok: true, value: undefined };
+    return { ok: true, value: setInitialTitles(getDatabase(), sessionId, title, "summary") };
   } catch (error) {
     return failed("session title", error);
   }

@@ -16,16 +16,21 @@ export const boardThreadSeenKey = (scope: string, boardId: string, threadSeq: nu
 
 type BoardRead = typeof api.boards | typeof api.boardChannel | typeof api.boardThread;
 
-function useBoardRead<O extends BoardRead>(op: O, ...args: CallArgs<O>) {
+function useBoardRead<O extends BoardRead>(op: O, args: CallArgs<O>, enabled = true) {
   const runtime = useRuntimeClient();
   const [params] = args;
   const queryKey = params ? [op.name, params] : [op.name];
-  useQuerySubscription(op, { queryKey, params });
-  return useQuery({ queryKey, queryFn: () => runtime.call(op, ...args), staleTime: Infinity });
+  useQuerySubscription(op, { queryKey, params, enabled });
+  return useQuery({
+    queryKey,
+    queryFn: () => runtime.call(op, ...args),
+    staleTime: Infinity,
+    enabled,
+  });
 }
 
-export const useBoards = () => useBoardRead(api.boards);
+export const useBoards = (enabled: boolean) => useBoardRead(api.boards, [], enabled);
 export const useBoardChannel = (params: InputOf<typeof api.boardChannel>) =>
-  useBoardRead(api.boardChannel, params);
+  useBoardRead(api.boardChannel, [params]);
 export const useBoardThread = (params: InputOf<typeof api.boardThread>) =>
-  useBoardRead(api.boardThread, params);
+  useBoardRead(api.boardThread, [params]);

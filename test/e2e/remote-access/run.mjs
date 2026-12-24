@@ -507,9 +507,10 @@ try {
     );
 
     // ---- 13. Direct LAN access (no relay, no account) ----
-    const address = Object.values(networkInterfaces())
-      .flat()
-      .find((entry) => entry?.family === "IPv4" && !entry.internal)?.address;
+    // A VPN's tunnel has an outside address too, and this computer cannot dial it.
+    const address = Object.entries(networkInterfaces())
+      .flatMap(([name, entries]) => (name.startsWith("utun") ? [] : (entries ?? [])))
+      .find((entry) => entry.family === "IPv4" && !entry.internal)?.address;
     if (address) {
       const remote = new URL(lab.host.url);
       remote.hostname = address;

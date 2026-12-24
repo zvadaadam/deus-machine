@@ -30,8 +30,6 @@ import {
   usePRStatus,
   useGhStatus,
   useArchiveWorkspace,
-  useUnarchiveWorkspace,
-  useUpdateWorkspaceStatus,
 } from "@/features/workspace/api";
 import { useResizeHandle } from "@/features/workspace";
 import { useRepos } from "@/features/repository/api";
@@ -59,7 +57,6 @@ import { cloudPresence } from "@/features/workspace/lib/cloudPresence";
 import { wokeUp, type OpenCloudWorkspace } from "@/features/workspace/lib/diffStats";
 import { useUIStore } from "@/shared/stores/uiStore";
 import { ResizeHandle } from "@/shared/components/ResizeHandle";
-import { tempo } from "@/shared/lib/tempo";
 import { native } from "@/platform";
 import { capabilities } from "@/platform/capabilities";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
@@ -73,7 +70,9 @@ import {
 } from "@/features/workspace/lib/workspaceAddress";
 import { AutomationsPage, useAutomations } from "@/features/automations";
 import { BoardPage } from "@/features/board/BoardPage";
-import { useBoardAddress } from "@/features/board/address";
+import { leaveBoard, NEW_BOARD, useBoardAddress } from "@/features/board/address";
+import { NewBoard } from "@/features/board/NewBoard";
+import { useBoards } from "@/features/board/queries";
 import { CustomizePage } from "@/features/customize";
 import { setupEnvironmentPrompt } from "@/features/session/lib/sessionPrompts";
 import { GitHubPickerModal } from "@/features/sidebar/ui/GitHubPickerModal";
@@ -143,14 +142,20 @@ export function MainLayout() {
   const settingsLoaded = useSettings().data !== undefined;
   const automationsEnabled = useExperimentalFeature("experimental_automations");
   const customizeEnabled = useExperimentalFeature("experimental_customize");
+  const canCreateBoard = useExperimentalFeature("coordinator_workspaces");
+  const newBoard = board?.boardId === NEW_BOARD;
   const showAutomations = automationsOpen && automationsEnabled;
   const showCustomize = customizeOpen && customizeEnabled;
+  // The form stays open under Settings, Automations and Customize, and keeps what was typed.
+  const boardForm = newBoard && canCreateBoard;
+  const creatingBoard = boardForm && !settingsOpen && !showAutomations && !showCustomize;
 
   // Close a gated view cleanly if its experimental toggle is turned off while open.
   useEffect(() => {
     if (!settingsLoaded) return;
     if (automationsOpen && !automationsEnabled) closeAutomations();
     if (customizeOpen && !customizeEnabled) closeCustomize();
+    if (newBoard && !canCreateBoard) leaveBoard();
   }, [
     settingsLoaded,
     automationsOpen,
@@ -159,6 +164,8 @@ export function MainLayout() {
     customizeOpen,
     customizeEnabled,
     closeCustomize,
+    newBoard,
+    canCreateBoard,
   ]);
 
   // TanStack Query
@@ -172,7 +179,6 @@ export function MainLayout() {
   useDeviceArrivals();
 
   const repoGroups = useMemo(() => workspacesQuery.data ?? [], [workspacesQuery.data]);
-  const loading = workspacesQuery.isLoading;
 
   // Derive the full workspace object from React Query data.
   // The store only holds an ID; this useMemo resolves it to a Workspace
@@ -187,6 +193,9 @@ export function MainLayout() {
   }, [selectedWorkspaceId, repoGroups]);
 
   const webDirect = isCloudDirectWebMode();
+  const boardsQuery = useBoards(!webDirect);
+  // Without the boards, their workspaces would show in the projects first and then leave.
+  const loading = workspacesQuery.isLoading || boardsQuery.isLoading;
 
   // Opening a cloud workspace attaches its session channel (Durable Object
   // side — does NOT wake the VM). The snapshot that comes back is how deus
@@ -272,7 +281,7 @@ export function MainLayout() {
 
   // --- Extracted hooks ---
 
-  const repoActions = useRepoActions({ selectWorkspace });
+  const repoActions = useRepoActions({ selectWorkspace, boardForm });
 
   // A workspace starts on Home: from the sidebar's row, or a project's "+"
   // (which hands Home that project).
@@ -298,16 +307,14 @@ export function MainLayout() {
       branch?: string,
       location?: "local" | "cloud",
       thinkingLevel?: ThinkingLevel,
-      organizationId?: string | null,
-      role?: "coordinator"
+      organizationId?: string | null
     ) => {
       try {
         const workspace = await welcomeCreateMutation.mutateAsync(
-          branch || location || role
+          branch || location
             ? {
                 repositoryId: repoId,
                 source_branch: branch,
-                ...(role && { role }),
                 location,
                 // A cloud workspace starts in the organization the composer names.
                 ...(location === "cloud" && organizationId
@@ -348,13 +355,13 @@ export function MainLayout() {
 
   // Onboarding hands a requested repository clone to the shared sidebar clone flow.
   const pendingClone = useUIStore((s) => s.pendingClone);
-  const cloneRepositoryRef = useRef(repoActions.handleCloneRepository);
-  cloneRepositoryRef.current = repoActions.handleCloneRepository;
+  const { handleCloneRepository } = repoActions;
   useEffect(() => {
+    // Clearing the request first makes a later run of this effect a no-op.
     if (!pendingClone) return;
     useUIStore.getState().clearCloneRequest();
-    void cloneRepositoryRef.current(pendingClone.url, pendingClone.targetPath ?? "");
-  }, [pendingClone]);
+    void handleCloneRepository(pendingClone.url, pendingClone.targetPath ?? "");
+  }, [pendingClone, handleCloneRepository]);
 
   // Derive repo name for GitHub picker modal from repoGroups
   const githubPickerRepoName = useMemo(() => {
@@ -363,45 +370,7 @@ export function MainLayout() {
     return group?.repo_name ?? "";
   }, [githubPickerRepoId, repoGroups]);
 
-  const { mutateAsync: archive } = useArchiveWorkspace();
-  const { mutate: restore } = useUnarchiveWorkspace();
-  const archiveWorkspace = useCallback(
-    async (workspaceId: string) => {
-      let toastId: ReturnType<typeof toast.loading> | undefined;
-      // A local archive usually finishes before a progress message can be read.
-      const pending = setTimeout(() => {
-        toastId = toast.loading("Archiving…");
-      }, tempo.moderate.duration * 1000);
-      try {
-        await archive(workspaceId);
-        if (useWorkspaceStore.getState().selectedWorkspaceId === workspaceId) selectWorkspace(null);
-        toast.success("Workspace archived", {
-          id: toastId,
-          duration: 5000,
-          action: {
-            label: "Undo",
-            onClick: () => restore(workspaceId),
-          },
-        });
-      } catch (error) {
-        toast.error(getErrorMessage(error), { id: toastId });
-      } finally {
-        clearTimeout(pending);
-      }
-    },
-    [archive, restore, selectWorkspace]
-  );
-
-  const { mutate: updateStatus } = useUpdateWorkspaceStatus();
-  const handleStatusChange = useCallback(
-    (workspaceId: string, status: import("@shared/enums").WorkspaceStatus) => {
-      updateStatus(
-        { workspaceId, status },
-        { onError: (error) => toast.error(getErrorMessage(error)) }
-      );
-    },
-    [updateStatus]
-  );
+  const archiveWorkspace = useArchiveWorkspace();
 
   // --- Global hooks ---
 
@@ -514,14 +483,15 @@ export function MainLayout() {
         } as React.CSSProperties
       }
     >
-      {/* Sidebar — swap between app sidebar and settings sidebar */}
+      {/* Sidebar — swap between app sidebar and settings sidebar; a new board has the window */}
       {settingsOpen ? (
         <SettingsSidebar />
-      ) : loading ? (
+      ) : creatingBoard ? null : loading ? (
         <SidebarSkeleton />
       ) : (
         <AppSidebar
           places={places}
+          boards={windowPlace.location === "local" ? boardsQuery.data : undefined}
           selectedWorkspaceId={board ? null : selectedWorkspace?.id || null}
           diffStatsMap={bulkDiffStatsQuery.data}
           onWorkspaceClick={openWorkspace}
@@ -535,8 +505,6 @@ export function MainLayout() {
           addActions={addActions}
           backgroundClone={backgroundClone}
           // The connected computer handles archive and workflow changes.
-          onArchive={webDirect ? undefined : archiveWorkspace}
-          onStatusChange={webDirect ? undefined : handleStatusChange}
           onOpenAutomations={openAutomations}
           automationsActive={showAutomations}
           onOpenCustomize={openCustomize}
@@ -546,12 +514,27 @@ export function MainLayout() {
       )}
 
       {/* Sidebar resize handle */}
-      <SidebarResizeHandle
-        onSizeChange={handleSidebarWidthChange}
-        onDragStart={handleSidebarDragStart}
-        onDragMove={handleSidebarDragMove}
-        onDragEnd={handleSidebarDragEnd}
-      />
+      {!creatingBoard && (
+        <SidebarResizeHandle
+          onSizeChange={handleSidebarWidthChange}
+          onDragStart={handleSidebarDragStart}
+          onDragMove={handleSidebarDragMove}
+          onDragEnd={handleSidebarDragEnd}
+        />
+      )}
+
+      {boardForm && (
+        <NewBoard
+          hidden={!creatingBoard}
+          added={repoActions.boardProject}
+          addHandlers={{
+            "start-new": () => repoActions.setShowStartNewModal(true),
+            clone: repoActions.openCloneModal,
+            "open-local": repoActions.handleOpenProject,
+          }}
+          clone={backgroundClone}
+        />
+      )}
 
       {/* Main Content — swap between app content, settings, automations and Customize */}
       {settingsOpen ? (
@@ -560,7 +543,7 @@ export function MainLayout() {
         <AutomationsPage />
       ) : showCustomize ? (
         <CustomizePage />
-      ) : board ? (
+      ) : creatingBoard ? null : board && !newBoard ? (
         <BoardPage key={board.boardId} address={board} profile={sidebarProfile} />
       ) : (
         <MainContent

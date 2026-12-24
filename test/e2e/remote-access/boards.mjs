@@ -21,7 +21,7 @@ export async function testRelayedBoard({
   await phone.addStyleTag(hideInspector);
   const row = phone
     .getByRole("region", { name: "Boards" })
-    .getByRole("button", { name: /remote-release/ });
+    .getByRole("button", { name: /^remote-release/ });
   await phone.getByRole("button", { name: "Expand sidebar", exact: true }).click();
   await row.click();
   const channel = phone.getByRole("region", { name: "Channel messages" });

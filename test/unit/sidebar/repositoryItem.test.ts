@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
@@ -6,11 +6,19 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { mapToRepoGroups } from "@/features/session/cloud/cloudDataAdapter";
 import { getCleanRepoName, getRepoDisplayTitle } from "@/features/sidebar/lib/utils";
 import { RepositoryItem } from "@/features/sidebar/ui/RepositoryItem";
+import type { BoardListItem } from "@shared/boards";
 import type { RepoGroup } from "@shared/types/workspace";
 
+vi.mock("@/components/ui/sidebar", async (original) => ({
+  ...(await original<typeof import("@/components/ui/sidebar")>()),
+  useSidebar: () => ({}),
+}));
 vi.mock("@/features/automations", () => ({ useAutomationForWorkspace: () => undefined }));
 
-function renderRepository(repository: RepoGroup) {
+function renderRepository(
+  repository: RepoGroup,
+  props: Partial<ComponentProps<typeof RepositoryItem>> = {}
+) {
   const client = new QueryClient();
   try {
     return renderToStaticMarkup(
@@ -36,6 +44,7 @@ function renderRepository(repository: RepoGroup) {
               items: [],
             },
             sidebarExpanded: true,
+            ...props,
           })
         )
       )
@@ -121,6 +130,33 @@ describe("getRepoDisplayTitle", () => {
 });
 
 describe("RepositoryItem", () => {
+  it("neither shows nor counts the workspaces listed under a board", () => {
+    const [group] = mapToRepoGroups([
+      session("1", "acme/demo"),
+      session("2", "acme/demo"),
+      session("3", "acme/demo"),
+    ] as never);
+    const [mine, worker, lead] = group!.workspaces;
+    const board = { id: "b", name: "Live playback", workspace_id: lead!.id };
+    const render = (listed?: object[], isCollapsed = false) => {
+      const html = renderRepository(group!, { boards: listed as BoardListItem[], isCollapsed });
+      return [
+        ...[mine, worker, lead].map((w) => html.includes(`data-workspace-id="${w!.id}"`)),
+        html.match(/tabular-nums[^>]*>(\d+)</)?.[1],
+        html.includes(">New workspace<"),
+      ];
+    };
+    const boards = [{ ...board, workspace_ids: [worker!.id] }];
+    expect(render(boards)).toEqual([true, false, false, "1", false]);
+    expect(render(boards, true)[3]).toBe("1");
+    // All on the board: the project is empty, and offers a workspace of its own.
+    const all = [{ ...board, workspace_ids: [worker!.id, mine!.id] }];
+    expect(render(all)).toEqual([false, false, false, undefined, true]);
+    // No Boards section here, or the board is not on its list.
+    for (const listed of [undefined, []])
+      expect(render(listed)).toEqual([true, true, true, "3", false]);
+  });
+
   const session = (id: string, repo: string | null) => ({
     id,
     status: "ready",

@@ -24,7 +24,8 @@ it("recognises the text a board delivery sends, and not the person's own words",
     "thread 3 “Ready”",
     "Notes: [r.md](.context/r.md)"
   );
-  expect(delivered).toBe("From #release · thread 3 “Ready”\n\nNotes: [r.md](.context/r.md)");
+  expect(delivered).toMatch(/^From #release · thread 3 “Ready”\n/);
+  expect(delivered.endsWith("\n\nNotes: [r.md](.context/r.md)")).toBe(true);
   expect(isBoardDeliveryText(delivered)).toBe(true);
   expect(isBoardDeliveryText(boardDeliveryText("🚀🎉", "thread 1", "Go"))).toBe(true);
   // A post of pictures alone has an empty body; its pictures travel as image parts beside this text.

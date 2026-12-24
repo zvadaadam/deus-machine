@@ -13,7 +13,7 @@ export function BoardFileViewer({ board }: { board: BoardDetail }) {
   const workspace =
     visit &&
     (visit.workspaceId === board.workspace_id
-      ? { name: board.coordinator_name, archived: !!board.read_only }
+      ? { name: board.coordinator_name, archived: board.read_only === "archived" }
       : board.workspaces[visit.workspaceId]);
   const file = visit &&
     workspace && {
