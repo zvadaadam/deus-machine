@@ -1,7 +1,7 @@
 # Deus
 
-Deus is an IDE for managing parallel AI coding agents — desktop app (macOS) and
-web app at https://deusmachine.ai. Cloud agents run against the agnt platform
+Deus is an IDE for managing parallel AI coding agents — desktop app (macOS
+and Linux) and web app at https://deusmachine.ai. Cloud agents run against the agnt platform
 (api.deusmachine.ai); sign-in is Deus Cloud (cloud.deusmachine.ai).
 
 <AgentInstructions>

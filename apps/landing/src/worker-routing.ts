@@ -20,8 +20,7 @@
 export type RootDestination = "landing" | "app";
 
 /** Exact static files owned by the landing (mirror of apps/landing/public). */
-const LANDING_STATICS = new Set([
-  "/claude-code.svg",
+export const LANDING_STATICS = new Set([
   "/favicon.png",
   "/favicon.svg",
   "/llms.txt",
@@ -29,6 +28,7 @@ const LANDING_STATICS = new Set([
   "/logo512.png",
   "/manifest.json",
   "/robots.txt",
+  "/social.png",
 ]);
 
 export function hasReturningUserMarker(cookieHeader: string | null): boolean {
