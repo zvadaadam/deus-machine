@@ -27,7 +27,6 @@ import {
   useMachineMembership,
   PairGatePage,
   WebSignInGate,
-  RelaySignInPage,
   MachineUnavailablePage,
 } from "@/features/auth";
 import { ServerOfflinePage } from "@/features/connection";
@@ -74,7 +73,7 @@ export function ServerLayout() {
 
   // Hosted web (web-direct and relay) requires a signed-in Deus account.
   if (auth.needsAccount) {
-    return relay ? <RelaySignInPage serverId={serverId} /> : <WebSignInGate />;
+    return <WebSignInGate serverId={relay ? serverId : undefined} />;
   }
   if (auth.machineUnavailable) {
     return (
