@@ -108,6 +108,12 @@ export interface PublishOptions {
   restart?: boolean;
 }
 
+/** The subscriptions an event under this scope goes to. */
+function* followersOf(stream: string, scope: Record<string, unknown>) {
+  for (const sub of subscriptions.values())
+    if (sub.stream === stream && scopeMatches(sub.filter, scope)) yield sub;
+}
+
 /** Send an event to every subscription it matches. */
 export function publish<S extends AnyStream>(
   stream: S,
@@ -127,9 +133,7 @@ export function publish<S extends AnyStream>(
     }
     seq = log.latest;
   }
-  const scopeRecord = scope as Record<string, unknown>;
-  for (const sub of subscriptions.values()) {
-    if (sub.stream !== stream.name || !scopeMatches(sub.filter, scopeRecord)) continue;
+  for (const sub of followersOf(stream.name, scope)) {
     sendEvent(sub.connectionId, {
       type: "q:event",
       id: sub.id,
@@ -138,6 +142,11 @@ export function publish<S extends AnyStream>(
       ...(sub.numbered ? { seq } : {}),
     });
   }
+}
+
+/** Whether an event under this scope has anyone to go to. */
+export function isFollowed<S extends AnyStream>(stream: S, scope: ScopeOf<S>): boolean {
+  return !followersOf(stream.name, scope).next().done;
 }
 
 /**
@@ -252,7 +261,6 @@ export function subscribe(
  * in from elsewhere): the connections following it read again.
  */
 export function resetSubscribers<S extends AnyStream>(stream: S, scope: ScopeOf<S>): void {
-  const scopeRecord = scope as Record<string, unknown>;
   let position: number | undefined;
   if (stream.resumable) {
     // A follower that is away now returns with an earlier number, and nothing kept leads
@@ -261,8 +269,7 @@ export function resetSubscribers<S extends AnyStream>(stream: S, scope: ScopeOf<
     log.kept = [];
     position = ++log.latest;
   }
-  for (const sub of subscriptions.values()) {
-    if (sub.stream !== stream.name || !scopeMatches(sub.filter, scopeRecord)) continue;
+  for (const sub of followersOf(stream.name, scope)) {
     sendFrame(sub.connectionId, {
       type: "q:reset",
       id: sub.id,
@@ -286,8 +293,7 @@ export function refuseSubscribers<S extends AnyStream>(
   scope: ScopeOf<S>,
   message: string
 ): void {
-  for (const sub of subscriptions.values()) {
-    if (sub.stream !== stream.name || !scopeMatches(sub.filter, scope)) continue;
+  for (const sub of followersOf(stream.name, scope)) {
     unsubscribe(sub.connectionId, sub.id);
     sendFrame(sub.connectionId, { type: "q:error", id: sub.id, code: "SUBSCRIBE_ERROR", message });
   }

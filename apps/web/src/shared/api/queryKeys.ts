@@ -43,6 +43,8 @@ export const queryKeys = {
   botDetail: (slug: string, arrived: number) => ["bot-detail", slug, arrived] as const,
   botChange: (slug: string, hash: string) => ["bot-change", slug, hash] as const,
 
+  terminals: (workspaceId: string | null) => ["terminals", workspaceId] as const,
+
   // Repositories
   repos: {
     all: ["repos"] as const,

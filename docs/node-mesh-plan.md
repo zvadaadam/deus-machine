@@ -30,7 +30,7 @@ machine, a second cloud region — plugs in without touching call sites:
    session IDs are node-unique or the fold key is node-qualified (see State,
    above), so two nodes can't collide on a shared session ID.
 3. **Live-probe resources**: implement `NodeDriver` (diff + fs) for it and add a
-   case to `resolveNode`. Streams (pty) implement the `ptyRouter` shape.
+   case to `resolveNode`. A stream (pty) is opened by its own service (`services/terminals.service.ts`).
 4. **Reach + trust** (only for a node you don't already own): a discovery entry
    and a signed capability grant — the one genuinely new build, deferred until a
    teammate node is real (see Trust, below).
@@ -221,8 +221,8 @@ interface NodeDriver {
 }
 const driver = resolveNode(workspace, workspacePath); // LocalNodeDriver | RemoteNodeDriver
 return driver.diffStats(); // one call, one shape, every route
-// pty is a STREAM, so it is NOT on NodeDriver — it routes through `ptyRouter`
-// (services/node/pty.ts). The ref-shaped `diffSummary(ref)` / `ptyOpen(ref)`
+// pty is a STREAM, so it is NOT on NodeDriver — `services/terminals.service.ts`
+// opens it, here or on the cloud computer. The ref-shaped `diffSummary(ref)` / `ptyOpen(ref)`
 // form is the future NRP direction (§2), not the shipped backend interface.
 ```
 
@@ -398,14 +398,11 @@ remaining `kind==="cloud"` site, these are intentionally left out, because
 forcing them into a workspace-keyed request/response driver would be the wrong
 abstraction:
 
-- **pty** (`commands.ts` `pty:spawn/write/resize/kill`) — a duplex **stream**,
-  routed by `ptyId` via `isCloudPty` (a registry lookup), not by workspace, so it
-  is **not** part of the request/response `NodeDriver`. It does get its own
-  node-router (`services/node/pty.ts`, `ptyRouter`) that centralizes the four
-  scattered `isCloudPty` branches — the backend's local-vs-cloud dispatch until
-  the NRP wire's `resource/open((kind,id))→stream` takes streams at Phase 4.
-  **Live-verified** (2026-08-28): a real terminal driven over the `q:` WS channel
-  through `ptyRouter` → node-pty executed a command and streamed its output back.
+- **pty** — a duplex **stream**, so it is **not** part of the request/response
+  `NodeDriver`. `services/terminals.service.ts` owns every terminal and gets its
+  shell as one `Pty` from this computer (`openPty`) or the cloud one
+  (`openCloudPty`): the backend's local-vs-cloud dispatch until the NRP wire's
+  `resource/open((kind,id))→stream` takes streams at Phase 4.
 - **turns** (`commands.ts` `handleSendMessage`) — **not** a clean node-dispatch,
   proven by the code. The cloud lane (`:493–557`) is ~65 lines of sandbox-wake /
   `init_stage` flip / `announceCloudEnv` / github-token refresh / honest-rollback

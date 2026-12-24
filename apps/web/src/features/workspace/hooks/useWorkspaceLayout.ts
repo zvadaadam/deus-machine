@@ -6,6 +6,8 @@ import {
   resolveWorkspaceTabs,
   type WorkspacePanelMode,
 } from "../store/workspaceLayoutStore";
+import { useCloseTerminal, useTerminals } from "@/features/terminal";
+import { placeTerminals } from "@/features/workspace-tabs/lib/tabOperations";
 import type { WorkspaceTab } from "@/features/workspace-tabs/types";
 
 const EMPTY_TABS: WorkspaceTab[] = [];
@@ -36,34 +38,47 @@ export function useWorkspaceTabsState(workspaceId: string | null) {
     workspaceId ? (state.layouts[workspaceId]?.activeWorkspaceTabId ?? null) : null
   );
 
-  const { tabs, activeTabId, activeTab } = useMemo(
-    () => resolveWorkspaceTabs({ workspaceTabs: rawTabs, activeWorkspaceTabId: rawActiveTabId }),
-    [rawTabs, rawActiveTabId]
-  );
+  const terminals = useTerminals(workspaceId);
+  const closeTerminal = useCloseTerminal();
+  const { tabs, activeTabId, activeTab } = useMemo(() => {
+    // Until the backend has said which terminals there are, their tabs are shown as they were left.
+    const placed = terminals ? placeTerminals(rawTabs, terminals) : rawTabs;
+    const title = (id: string) => terminals?.find((terminal) => terminal.id === id)?.title;
+    return resolveWorkspaceTabs({
+      workspaceTabs: placed.map((tab) =>
+        tab.kind === "terminal" ? { ...tab, title: title(tab.id) } : tab
+      ),
+      activeWorkspaceTabId: rawActiveTabId,
+    });
+  }, [rawTabs, terminals, rawActiveTabId]);
 
-  const selectTab = useCallback(
-    (tabId: string) => {
-      if (workspaceId) workspaceLayoutActions.selectWorkspaceTab(workspaceId, tabId);
+  /** What the person does to the tabs, they do to the ones on screen. */
+  const change = useCallback(
+    (act: (workspaceId: string) => void) => {
+      if (!workspaceId) return;
+      if (terminals) workspaceLayoutActions.placeTerminals(workspaceId, terminals);
+      act(workspaceId);
     },
-    [workspaceId]
+    [workspaceId, terminals]
   );
-  const addNewTab = useCallback(() => {
-    if (workspaceId) workspaceLayoutActions.addNewTab(workspaceId);
-  }, [workspaceId]);
+  const selectTab = useCallback(
+    (tabId: string) => change((id) => workspaceLayoutActions.selectWorkspaceTab(id, tabId)),
+    [change]
+  );
+  const addNewTab = useCallback(() => change(workspaceLayoutActions.addNewTab), [change]);
   const closeTab = useCallback(
-    (tabId: string, nextActiveTabId?: string) => {
-      if (workspaceId) {
-        workspaceLayoutActions.closeWorkspaceTab(workspaceId, tabId, { nextActiveTabId });
-      }
-    },
-    [workspaceId]
+    (tabId: string, nextActiveTabId?: string) =>
+      change((id) => {
+        if (tabs.some((tab) => tab.id === tabId && tab.kind === "terminal"))
+          closeTerminal({ id: tabId });
+        workspaceLayoutActions.closeWorkspaceTab(id, tabId, { nextActiveTabId });
+      }),
+    [change, tabs, closeTerminal]
   );
   const reorderTabs = useCallback(
-    (draggedId: string, targetId: string) => {
-      if (workspaceId)
-        workspaceLayoutActions.reorderWorkspaceTabs(workspaceId, draggedId, targetId);
-    },
-    [workspaceId]
+    (draggedId: string, targetId: string) =>
+      change((id) => workspaceLayoutActions.reorderWorkspaceTabs(id, draggedId, targetId)),
+    [change]
   );
 
   return {

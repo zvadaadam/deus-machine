@@ -29,7 +29,6 @@ vi.mock("@/features/board/address", async (original) => ({
 }));
 vi.mock("@/components/ui/sidebar", () => ({ useSidebar: () => ({}) }));
 vi.mock("@/shared/components/RenameDialog", () => ({ RenameDialog: () => null }));
-vi.mock("@/shared/hooks/useExperimentalFeature", () => ({ useExperimentalFeature: () => false }));
 
 beforeEach(() => {
   channel.mockReset().mockReturnValue({});

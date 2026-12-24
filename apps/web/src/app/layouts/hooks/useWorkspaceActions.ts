@@ -12,8 +12,8 @@ import { useState, useCallback } from "react";
 import { toast } from "sonner";
 import { useProjectEnvironment } from "@/features/workspace/api/workspace.queries";
 import { api } from "@shared/api";
-import { call } from "@/platform/ws";
-import { workspaceLayoutActions } from "@/features/workspace/store";
+import { useOpenTerminal } from "@/features/terminal";
+import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
 import type { Workspace } from "@/shared/types";
 import { prTargetBranch } from "@/features/workspace/lib/prState";
 
@@ -76,26 +76,22 @@ export function useWorkspaceActions({ selectedWorkspace }: UseWorkspaceActionsOp
   const environment = useProjectEnvironment(isWorkspaceReady ? selectedWorkspaceId : null);
   const environmentTasks = environment.isSuccess ? environment.data.tasks : undefined;
 
+  const runtime = useRuntimeClient();
+  const openTerminal = useOpenTerminal();
   const handleRunTask = useCallback(
     (taskName: string) => {
       if (!selectedWorkspace) return;
-      call(api.runTask, { workspaceId: selectedWorkspace.id, taskName })
-        .then(({ command }) => {
-          // Open a new terminal tab running the task command (scoped to this
-          // workspace so it can only run in its own repo)
-          workspaceLayoutActions.openTerminalTab(selectedWorkspace.id, {
-            title: taskName,
-            initialCommand: command,
-            reveal: true,
-          });
-        })
+      const workspaceId = selectedWorkspace.id;
+      runtime
+        .call(api.runTask, { workspaceId, taskName })
+        .then(({ command }) => openTerminal({ workspaceId, title: taskName, command }))
         .catch((err) => {
           toast.error(
             `Failed to run task: ${err instanceof Error ? err.message : "Unknown error"}`
           );
         });
     },
-    [selectedWorkspace]
+    [selectedWorkspace, runtime, openTerminal]
   );
 
   return {

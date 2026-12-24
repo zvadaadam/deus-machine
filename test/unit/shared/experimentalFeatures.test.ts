@@ -24,7 +24,6 @@ beforeEach(() => {
 describe("experimental feature registry", () => {
   it("registers every experimental key in PublicSettings", () => {
     expect(EXPERIMENTAL_FEATURE_KEYS).toEqual([
-      "coordinator_workspaces",
       "experimental_automations",
       "experimental_customize",
       "bots",
@@ -53,7 +52,6 @@ describe("experimental feature registry", () => {
     const experimental = settingsNavigation.find((section) => section.id === "experimental");
     expect(experimental).toBeDefined();
     const keywords = experimental!.keywords.map((keyword) => keyword.toLowerCase());
-    expect(keywords).toContain("coordinator");
     expect(keywords).toContain("automations");
     expect(keywords).toContain("customize");
     for (const feature of Object.values(EXPERIMENTAL_FEATURES)) {

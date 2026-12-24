@@ -14,6 +14,7 @@
 
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { personShell } from "../../../shared/lib/person-shell";
 
 const execFileAsync = promisify(execFile);
 
@@ -34,9 +35,9 @@ export async function syncShellEnvironment(): Promise<void> {
   if (process.env.DEUS_PACKAGED === "1") return;
 
   try {
-    // Detect user's actual login shell via dscl (macOS directory service),
-    // falling back to SHELL env var. Finder-launched apps may not have SHELL set correctly.
-    let userShell = "/bin/zsh";
+    // Ask the directory service for the login shell: an app started from the Finder may not have
+    // the person's own in $SHELL.
+    let userShell = personShell();
     try {
       const { stdout: dsclOut } = await execFileAsync("dscl", [
         ".",
@@ -47,7 +48,7 @@ export async function syncShellEnvironment(): Promise<void> {
       const shellMatch = dsclOut.match(/UserShell:\s*(.+)/);
       if (shellMatch) userShell = shellMatch[1].trim();
     } catch {
-      userShell = process.env.SHELL || "/bin/zsh";
+      // The directory service did not answer: $SHELL stands.
     }
 
     // Run the shell in login + interactive mode to source all profile files,

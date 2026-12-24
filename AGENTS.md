@@ -171,7 +171,8 @@ missed, or a `q:reset` when the host no longer holds that far back (a restart
 included: a number never means two events, even across processes). A chat's
 stream then opens with any part still being typed, as it stands
 (`services/agent/open-parts.ts`), so a client that returns mid-reply shows the
-whole reply so far. A transcript is read once (`messages`) and then changes on
+whole reply so far. A terminal's output opens with its screen in the same way: that is
+the first event a follower draws. A transcript is read once (`messages`) and then changes on
 a client in one way only: its chat's stream, folded into the page. The
 client package does this bookkeeping; a consumer supplies only `onReset`
 ("something may have been missed: read the state again"). So a reconnect does
@@ -279,6 +280,40 @@ connections (30s interval, 10s timeout). The server pings each socket every 30s
 for 40s. When a relay host is replaced,
 already-authorized viewers reconnect and authorize again before their
 subscriptions resume; a connected tunnel alone is not readiness.
+
+### Terminals (`services/terminals.service.ts`)
+
+The backend owns a workspace's terminals and a window only shows them. Opening one
+adds it, and its shell starts when a window first shows it, at that window's size.
+What is typed before the shell is up waits for it. The shell runs until the tab is
+closed in any window, the workspace is archived or Deus quits. Visiting another
+workspace, a reload and a dropped socket leave it running. Nothing is saved, so a
+backend that restarts has none. There can be 50 in all, ended ones included. One whose
+shell exits stays with its words until Enter starts a new shell in it. So does a cloud
+workspace's when this computer loses its connection to the cloud computer.
+
+Closing a terminal hangs up its shell, as closing any terminal window does. The one
+exception to "closed means ended" is a program that ignores the hang-up (`nohup`, a
+daemon): it goes on without a tab.
+
+The `terminals` live read says which terminals there are and what they are called. The
+tab strip is drawn from it (`useWorkspaceTabsState`, `placeTerminals`): every terminal
+listed has a tab and no other does, so none runs without a way to see it and close it.
+The layout store keeps the tabs' order and the one in front. `features/terminal` opens
+and closes them (`useOpenTerminal`, `useCloseTerminal`).
+
+Everything a program prints also goes through a headless xterm in the backend
+(`terminal-screen.ts`). `terminalOutput` opens with that screen, so a window that
+attaches or reconnects shows the terminal as it stands, but for the few things that
+file lists as known limits. That screen is the one that answers a program's questions;
+windows stay silent (`leaveAnswersToBackend`), or two windows would answer twice. A
+program that prints faster than a window can draw is sent as its screen now and then
+(`terminal-feed.ts`). The last `showTerminal` sets a terminal's size: a window sends one
+when it attaches, when its pane changes and when the person comes to it.
+
+`terminal-screen.ts` is the only file that reads xterm's private fields, so
+`@xterm/headless` and `@xterm/addon-serialize` are pinned to exact versions. Its test
+names each field it reads and fails on both runtimes when an upgrade moves one.
 
 ### Starting a workspace (`services/workspace-init.service.ts`)
 
@@ -459,9 +494,8 @@ web app (see `test/e2e/README.md`).
 ### Coordinator boards
 
 A coordinator directs work in other local workspaces and reports to the person on a board.
-Settings → Experimental → Coordinator workspaces (`coordinator_workspaces`, off by default) shows
-New board in the sidebar, the only way to make a board and its coordinator workspace.
-New board (`/b/new`) asks for a name, a local project, a coordinator model and one or more worker models.
+New board in the sidebar is the only way to make a board and its coordinator workspace.
+Its form (`/b/new`) asks for a name, a local project, a coordinator model and one or more worker models.
 `createBoard` reserves the board and its workspace in one transaction. The empty channel opens
 immediately and accepts posts when the checkout and first chat are ready. A retry keeps the first
 chat’s reserved id and harness. Clicking the board’s name opens About this board in the thread’s column, over
@@ -1069,10 +1103,11 @@ Vitest with `vi.mock()` and `vi.hoisted()`. Tests live outside `src/` — never 
 
 The backend unit tests run the checkout on Node. The desktop ships a Bun backend,
 with `bun:sqlite` behind `apps/backend/src/lib/sqlite.ts` and Bun's own terminal
-behind `openTerminal` in `services/pty.service.ts`. `bun run test:bun` runs
-`sqlite-parity.test.ts`, `pty-parity.test.ts` and `fs-watcher-parity.test.ts` on
-that runtime. The same files run on Node inside `test:backend`. Add a case there
-when the backend starts using another SQLite or terminal call.
+behind `openPty` in `services/pty.service.ts`. `bun run test:bun` runs
+`sqlite-parity.test.ts`, `pty-parity.test.ts`, `terminal-screen.test.ts` and
+`fs-watcher-parity.test.ts` on that runtime. The same files run on Node inside
+`test:backend`. Add a case there when the backend starts using another SQLite or
+terminal call.
 
 `bun run smoke:cli-package` packs the npm CLI, installs the
 tarball into an empty folder and runs `deus --version` and `deus start`. It

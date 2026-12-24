@@ -891,21 +891,21 @@ describe("q:mutate → q:mutate_result", () => {
     const { ws } = await connectAndAuth();
     captureException.mockClear();
     try {
-      // A keystroke for a terminal that has exited.
+      // A keystroke for a terminal that another window closed.
       const typed = await sendAndReceive(
         ws,
         {
           type: "q:mutate",
-          id: "mut-gone-pty",
-          action: "ptyWrite",
-          params: { id: "gone", data: [13] },
+          id: "mut-gone-terminal",
+          action: "writeTerminal",
+          params: { id: crypto.randomUUID(), data: "\r" },
         },
         "q:mutate_result"
       );
       expect(typed).toMatchObject({
         success: false,
         status: 404,
-        error: "PTY instance not found: gone",
+        error: "This terminal is closed.",
       });
 
       const archived = await sendAndReceive(
@@ -921,6 +921,38 @@ describe("q:mutate → q:mutate_result", () => {
       expect(archived).toMatchObject({ success: false, status: 404, error: "Workspace not found" });
 
       expect(captureException).not.toHaveBeenCalled();
+    } finally {
+      ws.close();
+    }
+  });
+
+  it("tells who follows a workspace's terminals of a change before it answers the write", async () => {
+    const { ws } = await connectAndAuth();
+    try {
+      await sendAndReceive(
+        ws,
+        {
+          type: "q:subscribe",
+          id: "sub-terminals",
+          resource: "terminals",
+          params: { workspaceId: WS_ID },
+        },
+        "q:snapshot"
+      );
+      const change = async (action: string, params: object) => {
+        const heard = collectMessages(ws);
+        ws.send(JSON.stringify({ type: "q:mutate", id: action, action, params }));
+        return (await heard).map(({ type, data, success }) => ({ type, data, success }));
+      };
+      const id = crypto.randomUUID();
+      expect(await change("openTerminal", { workspaceId: WS_ID, id })).toEqual([
+        { type: "q:snapshot", data: [{ id, title: "Terminal 1" }] },
+        { type: "q:mutate_result", success: true },
+      ]);
+      expect(await change("closeTerminal", { id })).toEqual([
+        { type: "q:snapshot", data: [] },
+        { type: "q:mutate_result", success: true },
+      ]);
     } finally {
       ws.close();
     }

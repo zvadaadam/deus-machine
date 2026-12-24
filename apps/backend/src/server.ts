@@ -28,7 +28,7 @@ import {
 import { botSettings, startBots, turnWatch as botWatch } from "./services/bots";
 import { watchAll } from "./services/agent/chat-turn";
 import * as agentService from "./services/agent";
-import { destroyAllPtySessions } from "./services/pty.service";
+import { closeAllTerminals } from "./services/terminals.service";
 import { deviceHub } from "./services/device-hub";
 import { destroyAllWatchers } from "./services/fs-watcher.service";
 import { invalidate } from "./services/query-engine";
@@ -267,7 +267,7 @@ function shutdown() {
             process.exitCode = 1;
             console.error("[server] Device shutdown failed:", devices.reason);
           }
-          destroyAllPtySessions();
+          closeAllTerminals();
           destroyAllWatchers();
           stopLocalServerDiscovery();
           closeAllLocalPreviews();
