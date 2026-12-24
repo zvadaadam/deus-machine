@@ -11,7 +11,7 @@
 //   askUserQuestion      — agent asks structured questions with options (UI interaction needed)
 //   getDiff              — agent reads workspace diff (data fetch, auto-responds)
 //   diffComment          — agent posts comments on diff (stored, auto-responds success)
-//   getTerminalOutput    — agent reads terminal output (auto-responds from node-pty)
+//   getTerminalOutput    — agent reads terminal output (auto-responds that it is not available)
 //
 // Pending state is stored in a Map<sessionId, PendingRequest> so multiple concurrent
 // agent sessions can each have their own pending request simultaneously.
@@ -329,22 +329,18 @@ export function useAgentRpcHandler(
   );
 
   // ============================================================================
-  // getTerminalOutput: auto-respond from PTY buffer
+  // getTerminalOutput: not offered to agents
   // ============================================================================
 
   const handleGetTerminalOutput = useCallback(
     async (_params: Record<string, unknown>, respond: RespondFn) => {
-      // Terminal output is not available via buffered read. node-pty streams data
-      // as it arrives (on the `terminalOutput` stream) and does not maintain a
-      // scrollback buffer. There is no backend endpoint or Electron IPC handler
-      // that can retrieve past output.
-      //
+      // The backend keeps each terminal's screen, but no operation reads one for an agent.
       // Respond with an empty result so the agent can continue without blocking.
       respond({
         output: "",
         source: "none",
         isRunning: false,
-        error: "Terminal output not available — PTY streams data in real-time without buffering",
+        error: "Reading a terminal's output is not available",
       });
     },
     []

@@ -4,6 +4,7 @@
 
 import { execFileSync } from "child_process";
 import { stripVTControlCharacters } from "util";
+import { personShell } from "@shared/lib/person-shell";
 
 let shellEnvironment: Record<string, string> | null = null;
 
@@ -55,7 +56,7 @@ export function getShellEnvironment(): Record<string, string> {
     return shellEnvironment;
   }
 
-  const shell = process.env.SHELL || "/bin/zsh";
+  const shell = personShell();
   const command = `echo -n "${DELIMITER}"; env; echo -n "${DELIMITER}"; exit`;
 
   let output: string;

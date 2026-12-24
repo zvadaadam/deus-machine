@@ -28,6 +28,7 @@ import {
 } from "./workspace-lifecycle";
 import { stopWorkspaceSetup } from "./project-environment.service";
 import { invalidate } from "./query-engine";
+import { closeWorkspaceTerminals } from "./terminals.service";
 import { autoProgressStatus } from "./workspace-status.service";
 
 /**
@@ -109,6 +110,7 @@ async function finishArchive(workspaces: Pick<WorkspaceRow, "id" | "kind">[]) {
   try {
     await Promise.all(
       workspaces.map(async ({ id, kind }) => {
+        closeWorkspaceTerminals(id);
         const done = retireWorkspaceAttempt(id);
         if (kind === "cloud") return stopWorkspaceSetup(id);
         const closed = Promise.allSettled(
@@ -178,6 +180,8 @@ export function unarchiveWorkspace(workspaceId: string): Promise<void> {
         }
       } catch (err) {
         rollbackCloudRestore(workspaceId);
+        // It was open to every window while the computer was being woken.
+        closeWorkspaceTerminals(workspaceId);
         throw err;
       }
     }

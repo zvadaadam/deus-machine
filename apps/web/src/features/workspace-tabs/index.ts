@@ -4,7 +4,6 @@ export {
   createTabId,
   createNewTab,
   createFileTab,
-  createTerminalTab,
   createBrowserTabItem,
   createToolTab,
   basenameOfPath,

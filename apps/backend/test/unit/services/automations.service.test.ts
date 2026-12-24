@@ -62,6 +62,7 @@ vi.mock("../../../src/services/agent", () => ({ answerToolRequest: vi.fn() }));
 vi.mock("../../../src/services/streams", () => ({
   resetSubscribers: mockResetSubscribers,
   dropConnection: vi.fn(),
+  openWith: vi.fn(),
 }));
 vi.mock("../../../src/services/agent/cloud/config", async () =>
   (await import("../../cloud-config-mock")).cloudConfigMock(mockGetCloudConfig)

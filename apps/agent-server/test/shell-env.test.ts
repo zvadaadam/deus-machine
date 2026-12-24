@@ -117,9 +117,9 @@ describe("getShellEnvironment", () => {
     expect(Object.keys(env).length).toBe(0);
   });
 
-  it("uses SHELL env var or falls back to /bin/zsh", async () => {
+  it("asks the person's shell", async () => {
     const originalShell = process.env.SHELL;
-    process.env.SHELL = "/bin/bash";
+    process.env.SHELL = "/opt/their-shell";
 
     mockExecFileSync.mockReturnValue("_SHELL_ENV_DELIMITER_PATH=/usr/bin\n_SHELL_ENV_DELIMITER_");
 
@@ -128,7 +128,7 @@ describe("getShellEnvironment", () => {
 
     // execFileSync receives the shell as first arg, flags as second arg
     expect(mockExecFileSync).toHaveBeenCalledWith(
-      "/bin/bash",
+      "/opt/their-shell",
       expect.arrayContaining(["-ilc"]),
       expect.any(Object)
     );
