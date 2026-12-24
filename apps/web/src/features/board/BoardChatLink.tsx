@@ -5,18 +5,16 @@ import { boardChatTarget, openChatOnPlainClick, type BoardChatRecipient } from "
 export function BoardChatLink({
   board,
   recipient,
-  prefix = "",
 }: {
   board: Board;
   recipient: BoardChatRecipient;
-  prefix?: string;
 }) {
-  const { label, chat, href } = boardChatTarget(board, recipient, prefix);
+  const { label, chat, href } = boardChatTarget(board, recipient);
   if (!chat || !href) return label;
   return (
     <a
       href={href}
-      className="hover:text-foreground hover:underline"
+      className="hover:text-foreground block truncate hover:underline pointer-coarse:leading-11"
       onClick={(event) => openChatOnPlainClick(event, board.workspace_id, chat)}
     >
       {label}

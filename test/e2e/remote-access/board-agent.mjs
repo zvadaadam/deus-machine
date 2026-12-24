@@ -16,7 +16,6 @@ await installScriptedChat(async function* ({ input }) {
     const words = Array.from({ length: Number(stream[1]) }, (_, i) => `word${i + 1}`);
     yield { stream: `Streaming ${words.join(" ")} done.`, every: Number(stream[2]) };
   } else if (input === "Open the remote release board") {
-    yield call("create_board", { name: "Remote release" });
     yield call("post_to_board", { body: "The release candidate is ready for review." });
     yield call("post_to_board", { body: "The smoke checks passed on the fixture Mac." });
     yield call("post_to_board", {

@@ -84,7 +84,9 @@ function triggersOf(db: BetterSqlite3.Database): Map<string, string> {
  * whose body is not the schema's is dropped (CREATE TRIGGER IF NOT EXISTS would
  * keep it; SCHEMA_SQL makes it again), and the ADDITIVE_COLUMNS a table lacks
  * are added (SCHEMA_SQL's indexes may name them). A table not there yet is
- * left to SCHEMA_SQL, which creates it whole.
+ * left to SCHEMA_SQL, which creates it whole. Boards from before New board
+ * have no models: they go, and of several in one workspace the first stays, so
+ * each workspace's one board can be a unique index.
  */
 function prepareForSchema(db: BetterSqlite3.Database, fresh: BetterSqlite3.Database): void {
   const current = triggersOf(fresh);
@@ -98,6 +100,10 @@ function prepareForSchema(db: BetterSqlite3.Database, fresh: BetterSqlite3.Datab
       if (!existing.has(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     }
   }
+  if (columnsOf(db, "boards").size > 0)
+    db.exec(`DELETE FROM boards WHERE coordinator_model IS NULL OR worker_models IS NULL;
+      DELETE FROM boards WHERE rowid NOT IN (SELECT min(rowid) FROM boards GROUP BY workspace_id);
+      DROP INDEX IF EXISTS idx_boards_workspace;`);
 }
 
 /**

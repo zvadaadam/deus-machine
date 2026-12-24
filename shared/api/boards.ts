@@ -9,16 +9,47 @@ import {
   type Board,
   type BoardAttachmentText,
   type BoardChannelPage,
+  type BoardListItem,
   type BoardThreadPage,
 } from "../boards";
 import { utf8ByteLength } from "../pasted-text";
 import { live, out, read, write } from "./op";
 import { TitleSchema } from "../title";
+import { modelValue, parseModelValue } from "../models";
 
 const board = z.object({ boardId: z.string().min(1) });
 const sequence = z.number().int().positive();
 const page = board.extend({ before: sequence.optional() });
-export const boards = live({ name: "boards", output: out<Board[]>() });
+export const boards = live({ name: "boards", output: out<BoardListItem[]>() });
+const localModel = z
+  .string()
+  .max(256)
+  .refine((value) => {
+    const pick = parseModelValue(value);
+    return (
+      pick &&
+      !pick.gatewayRevision &&
+      modelValue(pick.harness, pick.model) === value &&
+      !/\s/.test(value)
+    );
+  }, "Choose a local model.");
+const boardModels = z.object({
+  coordinatorModel: localModel,
+  workerModels: z
+    .array(localModel)
+    .min(1)
+    .refine((values) => new Set(values).size === values.length, "Choose distinct worker models."),
+});
+export const createBoard = write({
+  name: "createBoard",
+  input: boardModels.extend({ repoId: z.string().min(1), name: TitleSchema }),
+  output: out<{ id: string }>(),
+});
+export const updateBoardModels = write({
+  name: "updateBoardModels",
+  input: boardModels.extend(board.shape),
+  output: out<{ id: string }>(),
+});
 export const boardChannel = live({
   name: "boardChannel",
   input: page,

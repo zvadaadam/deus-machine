@@ -1,5 +1,5 @@
 import { toast } from "sonner";
-import { AnimatePresence } from "framer-motion";
+import { AnimatePresence, m } from "framer-motion";
 import { AtSign, ImagePlus } from "lucide-react";
 import { ImageDropTarget } from "@/features/session/ui/ImageDropTarget";
 import { PastedImageCard } from "@/features/session/ui/PastedImageCard";
@@ -11,7 +11,7 @@ import {
   SUPPORTED_IMAGE_TYPES,
 } from "@/features/session/lib/imageAttachments";
 import type { InputOf } from "@shared/api/op";
-import { useRef, useEffect, useMemo, useState } from "react";
+import { useRef, useEffect, useId, useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "@shared/api";
 import {
@@ -25,6 +25,8 @@ import {
 } from "@shared/boards";
 import { classifyPastedText, shouldCollapsePastedText, utf8ByteLength } from "@shared/pasted-text";
 import { getErrorMessage } from "@shared/lib/errors";
+import { Button } from "@/components/ui/button";
+import { showWorkspace } from "@/features/workspace/lib/openWorkspace";
 import {
   ComposerInputGroup,
   ComposerSendButton,
@@ -35,12 +37,18 @@ import { useComposerDraft } from "@/features/session/hooks/useSessionComposer";
 import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
 import { ComposerTray } from "@/features/session/ui/ComposerTray";
 import { isImeComposing } from "@/shared/lib/keyboard";
+import { tempo } from "@/shared/lib/tempo";
 import { cn } from "@/shared/lib/utils";
 import { useWorkspaceMention, WorkspaceMentionList } from "./WorkspaceMention";
 
 export function boardComposerId(id: string, thread?: number, answerTo?: number) {
   if (answerTo) return `board:${id}:answer:${answerTo}`;
   return thread ? `board:${id}:${thread}` : `board:${id}`;
+}
+
+/** Why a board takes no message at all. One that is starting takes a draft, and only Send waits. */
+export function boardClosed({ read_only }: BoardDetail) {
+  return read_only === "initializing" ? null : read_only;
 }
 
 export function BoardComposer({
@@ -101,9 +109,29 @@ export function BoardComposer({
     [board.workspaces]
   );
   const mention = useWorkspaceMention(draft, setDraft, choices, MAX_LENGTH);
-  if (board.read_only)
+  const reasonId = useId();
+  const starting = board.read_only === "initializing";
+  const [waited] = useState(starting);
+  const closed = boardClosed(board);
+  if (closed)
     return (
-      <p className="text-text-muted px-4 py-3 text-sm">{boardReadOnlyReason[board.read_only]}</p>
+      <div
+        role="status"
+        className="text-text-muted flex min-h-14 shrink-0 items-center justify-between gap-3 px-4 py-3 text-sm"
+      >
+        <p>{boardReadOnlyReason[closed]}</p>
+        {/* Its own page follows the start, and offers Retry and Delete when it fails. */}
+        {closed !== "archived" && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => showWorkspace(board.workspace_id)}
+          >
+            Open workspace
+          </Button>
+        )}
+      </div>
     );
   const label = answerTo
     ? "Your answer…"
@@ -115,7 +143,7 @@ export function BoardComposer({
   const imageSizes = imageAttachments.map((image) => image.file.size);
   const textSizes = pastedTexts.map((paste) => utf8ByteLength(paste.content));
   const sizeIssue = boardAttachmentIssue(imageSizes, textSizes);
-  const canSend = hasContent && !send.isPending && !reads && !sizeIssue;
+  const canSend = !starting && hasContent && !send.isPending && !reads && !sizeIssue;
   const attach = async (files: File[]) => {
     const allowed = files.filter((file) => SUPPORTED_IMAGE_TYPES.has(file.type));
     if (allowed.length < files.length) toast.error("Attach PNG, JPEG, GIF, or WebP images.");
@@ -254,6 +282,7 @@ export function BoardComposer({
           <InputGroupTextarea
             {...mention.textareaProps}
             aria-label={label}
+            aria-describedby={starting ? reasonId : undefined}
             placeholder={commenting ? "Add a comment…" : label}
             rows={2}
             maxLength={MAX_LENGTH}
@@ -320,10 +349,30 @@ export function BoardComposer({
                 <AtSign size={16} />
               </button>
             </div>
+            {/* Always takes the room between the tools and Send, so its words come and go in place. */}
+            <span
+              role="status"
+              className="text-text-muted min-w-0 flex-1 text-right text-xs leading-tight font-normal text-balance"
+            >
+              <AnimatePresence initial={false}>
+                {starting && (
+                  <m.span
+                    id={reasonId}
+                    exit={{ opacity: 0, transition: tempo.fast.exit }}
+                    className="line-clamp-2"
+                  >
+                    {boardReadOnlyReason.initializing}
+                  </m.span>
+                )}
+              </AnimatePresence>
+              {/* A screen reader announces words that arrive, not words that leave. */}
+              {waited && !starting && <span className="sr-only">You can send now.</span>}
+            </span>
             <ComposerSendButton
               hasContent={hasContent}
               type="submit"
               aria-label={answerTo ? "Send answer" : thread ? "Send reply" : "Send message"}
+              aria-describedby={starting ? reasonId : undefined}
               disabled={!canSend}
             />
           </InputGroupAddon>

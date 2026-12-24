@@ -10,8 +10,8 @@ export const HAS_OR_WILL_PIN_BOARD_TOOLS =
   "(board_tools = 1 OR (board_tools IS NULL AND agent_session_id IS NULL))";
 
 /**
- * This chat's board-tools pin, written on its first use: a resumed conversation must find the
- * same tools it started with, including chats from older builds.
+ * Whether this chat has the board tools, written on its first use so a resumed conversation
+ * keeps the answer, including chats from older builds. Which tools they are follows the build.
  */
 export function pinBoardTools(sessionId: string): boolean {
   const db = getDatabase();

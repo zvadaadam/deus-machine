@@ -1,5 +1,5 @@
 /* global window, document, getComputedStyle, requestAnimationFrame, requestIdleCallback, DataTransfer, ClipboardEvent, DragEvent */
-// A person creates a local coordinator on Home. The engine’s scripted harness calls its actual host tools.
+// A person works with boards and their coordinators. The engine’s scripted harness calls its actual host tools.
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
 import { once } from "node:events";
@@ -73,9 +73,25 @@ async function backendProcess() {
     if (command === "finish-review") finishReview.resolve();
   });
   const call = (tool, args) => ({ call: { server: DEUS_TOOLS_SERVER, tool, arguments: args } });
-  async function* turn({ input }) {
-    if (input === prompt) {
-      yield call("create_board", { name: "Release desk" });
+  async function* turn({ input, config }) {
+    if (typeof input === "string" && input.endsWith("Check the export presets.")) {
+      assert.equal(config.model, "fable");
+      const who = yield call("whoami", {});
+      assert.match(who.output, /studio-export/);
+      assert.match(who.output, /sonnet/);
+      const worker = yield call("start_session", {
+        project: "Workbench",
+        title: "Check export presets",
+        message: "Verify the presets.",
+        agent: "Claude",
+        model: "sonnet",
+        wait: 0,
+      });
+      assert.ifError(worker.error);
+      yield call("post_to_board", { body: "I started the preset check." });
+    } else if (typeof input === "string" && input.endsWith("Which model is coordinating?")) {
+      yield call("post_to_board", { body: "Coordinating with " + config.model });
+    } else if (input === prompt) {
       const { own } = await startPosts.promise;
       yield call("post_to_board", {
         workspace: own,
@@ -123,19 +139,16 @@ async function backendProcess() {
           "Final checklist update\n\n@you Where should I send the results?\n1. The release desk\n2. Mobile verification\n\n" +
           "- Check passed.\n".repeat(12),
       });
-    } else if (input === "Start the handoff chat") {
-      const { own } = await startPosts.promise;
+    } else if (typeof input === "string" && input.startsWith("Start the handoff chat in ")) {
       yield call("start_session", {
         project: "Workbench",
-        workspace: own,
+        workspace: input.slice("Start the handoff chat in ".length),
         agent: "claude-code",
         model: "sonnet",
         message: "Open the handoff board",
       });
     } else if (typeof input === "string" && input.endsWith("Open the handoff board")) {
-      const created = yield call("create_board", { name: "Release handoff" });
       yield call("post_to_board", {
-        board: JSON.parse(created.output).id,
         workspace: (await startPosts.promise).workspace,
         body: [
           "@you Who should sign off on the mobile report?",
@@ -160,7 +173,10 @@ async function backendProcess() {
     }
     yield { end: true };
   }
-  await installScriptedChat(turn);
+  await installScriptedChat(turn, [
+    { id: "fable", label: "Fable 5.2" },
+    { id: "haiku", label: "Haiku" },
+  ]);
   const { getServerPort } = await import("../../apps/backend/src/server.ts");
   const { isConnected } = await import("../../apps/backend/src/services/agent/index.ts");
   await until(() => getServerPort() && isConnected(), 45000, "the scripted engine");
@@ -209,6 +225,232 @@ async function dismiss(client, layer) {
   );
   await client.keyboard.press("Escape");
   await layer.waitFor({ state: "detached" });
+}
+
+/** Start with the board. A channel request drives real start_session and a threaded response. */
+async function checkDirectBoard(page, host) {
+  await page.setViewportSize({ width: 1600, height: 980 });
+  const screenshot = async (name) => {
+    if (process.env.DEUS_BOARD_SCREENSHOTS)
+      await page.screenshot({
+        path: path.join(process.env.DEUS_BOARD_SCREENSHOTS, name + ".png"),
+        animations: "disabled",
+        style: ".tsqd-parent-container{visibility:hidden!important}",
+      });
+  };
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await button("New board").click();
+  const name = page.getByRole("textbox", { name: "Board name" });
+  await name.waitFor();
+  // The form has replaced the channel, so nothing saves the split again: this board opens at the default.
+  await page.evaluate(() => localStorage.removeItem("react-resizable-panels:board-thread"));
+  await button("Create board").click();
+  await page.getByText("Enter a board name.").waitFor();
+  assert.ok(await name.evaluate((field) => document.activeElement === field));
+  await name.fill("studio-export");
+  await button("Coordinator model, Fable 5.2").waitFor();
+  const workers = page.getByRole("group", { name: "Worker models" });
+  const removes = workers.getByRole("button", { name: /^Remove / });
+  const add = workers.getByRole("button", { name: "Add model" });
+  const focused = (locator) => () => locator.evaluate((el) => el === document.activeElement);
+  const addWorker = async (label) => {
+    await add.click();
+    const list = page.getByRole("dialog", { name: "Add model" });
+    await list.getByRole("option", { name: label, exact: true }).click();
+    await list.waitFor({ state: "detached" });
+  };
+  await removes.first().waitFor();
+  const { y } = await workers.boundingBox();
+  for (let i = await removes.count(); i; i--) await removes.first().click();
+  assert.ok(await focused(add)(), "removing a worker leaves the focus on Add model");
+  await page.getByText("Choose at least one.").waitFor();
+  assert.ok(await button("Create board").isDisabled());
+  await addWorker("Sonnet");
+  await until(focused(add), 5000, "focus back on Add model");
+  await addWorker("Haiku");
+  assert.equal(
+    (await workers.boundingBox()).y,
+    y,
+    "adding and removing workers moves nothing above"
+  );
+  await screenshot("new-board");
+  await button("Create board").click();
+  const channel = page.getByRole("textbox", { name: "Message #studio-export" });
+  await channel.waitFor();
+  // The channel opens while the coordinator's workspace starts. Its first chat exists once it is ready.
+  let board;
+  await until(
+    async () => {
+      board = (await host.read("boards")).find((row) => row.name === "studio-export");
+      return !board.read_only;
+    },
+    20000,
+    "the coordinator's workspace"
+  );
+  const boardId = board.id;
+  const initial = await host.read("boardChannel", { boardId });
+  assert.equal(initial.posts.length, 0);
+  assert.equal(initial.board.coordinator_model, "claude-code:fable");
+  assert.deepEqual(initial.board.worker_models, ["claude-code:sonnet", "claude-code:haiku"]);
+  assert.deepEqual(initial.board.workspaces, {});
+  const workspace = await host.read("workspace", { workspaceId: board.workspace_id });
+  assert.equal(workspace.role, "coordinator");
+  assert.ok(board.delivery_session_id);
+  assert.equal(workspace.current_session_id, board.delivery_session_id);
+  await screenshot("empty-board");
+  await channel.fill("Check the export presets.");
+  await until(() => button("Send message").isEnabled(), 5000, "Send on a ready board");
+  await channel.press("Enter");
+  const group = page.getByRole("group", { name: "Board workspaces" });
+  await group.getByRole("button", { name: "Check export presets" }).waitFor();
+  await button("Hide workspaces in studio-export").click();
+  await group.waitFor({ state: "hidden" });
+  await button("Show workspaces in studio-export").click();
+  await group.getByRole("button", { name: "Coordinator" }).waitFor();
+  const menu = page.getByRole("menu");
+  const openMenu = async (name) => {
+    const row = group.getByRole("button", { name });
+    await row.click({ button: "right" });
+    // Archive joins the open menu once a workspace still starting is ready.
+    for (const item of ["Rename", "Copy link", "Set status", "Archive workspace"])
+      await menu.getByRole("menuitem", { name: item, exact: true }).waitFor();
+    return row;
+  };
+  const renamed = await openMenu("Check export presets");
+  await menu.getByRole("menuitem", { name: "Rename" }).click();
+  await dismiss(page, page.getByRole("dialog", { name: "Rename workspace" }));
+  const refocused = () => renamed.evaluate((row) => row === document.activeElement);
+  await until(refocused, 5000, "focus back on the renamed row");
+  await openMenu("Coordinator");
+  await dismiss(page, menu);
+  const feed = page.getByRole("region", { name: "Channel messages" });
+  await feed.getByRole("button", { name: /1 reply/ }).click();
+  const thread = page.getByRole("complementary", { name: "Thread" });
+  await thread.getByText("I started the preset check.").waitFor();
+  const reply = thread.getByRole("textbox", { name: "Reply…" });
+  await reply.fill("Which model is coordinating?");
+  // A caret inside the text, so coming back to it is told apart from focusing the box afresh.
+  await reply.evaluate((el) => el.setSelectionRange(5, 5));
+  const writing = () =>
+    reply.evaluate((el) => el === document.activeElement && [el.value, el.selectionStart]);
+  const kept = ["Which model is coordinating?", 5];
+  const box = (locator) => locator.evaluate((el) => el.getBoundingClientRect().toJSON());
+  // The column eases open. Measure it once its transition has ended.
+  await page
+    .locator("[data-slot=resizable-panel]")
+    .evaluateAll((panels) =>
+      Promise.allSettled(panels.flatMap((el) => el.getAnimations()).map(({ finished }) => finished))
+    );
+  const [threadBox, feedBefore] = await Promise.all([box(thread), box(feed)]);
+  const about = page.getByRole("complementary", { name: "About this board" });
+  const boardName = page.getByTitle("About #studio-export");
+  const sharesColumn = () =>
+    until(
+      async () => {
+        const { x, width } = await box(about);
+        return Math.abs(x - threadBox.x) <= 1 && Math.abs(width - threadBox.width) <= 1;
+      },
+      5000,
+      "the panel in the thread's column"
+    );
+  await boardName.click();
+  await about.waitFor();
+  await sharesColumn();
+  assert.deepEqual(await box(feed), feedBefore, "opening the panel leaves the channel in place");
+  assert.ok(await reply.evaluate((el) => !!el.closest("[inert]")), "the covered thread is inert");
+  await screenshot("board-about-thread");
+  const saved = async () => (await host.read("boardChannel", { boardId })).board;
+  const removeSonnet = workers.getByRole("button", { name: "Remove Sonnet" });
+  // Each change is saved as it is made. The order they were added in changes nothing.
+  await removeSonnet.click();
+  await until(async () => (await saved()).worker_models.length === 1, 5000, "one worker saved");
+  await addWorker("Sonnet");
+  await until(async () => (await saved()).worker_models.length === 2, 5000, "two workers saved");
+  assert.deepEqual((await saved()).worker_models, ["claude-code:sonnet", "claude-code:haiku"]);
+  await removeSonnet.click();
+  await removeSonnet.waitFor({ state: "detached" });
+  await about.getByRole("button", { name: "Coordinator model, Fable 5.2" }).click();
+  await page
+    .getByRole("dialog", { name: "Coordinator model" })
+    .getByRole("option", { name: "Haiku", exact: true })
+    .click();
+  await about.getByRole("button", { name: "Coordinator model, Haiku" }).waitFor();
+  await until(
+    async () => {
+      const { coordinator_model, worker_models } = await saved();
+      return (
+        coordinator_model === "claude-code:haiku" && worker_models.join() === "claude-code:haiku"
+      );
+    },
+    5000,
+    "both changes on the host"
+  );
+  await workers.getByText("Haiku", { exact: true }).waitFor();
+  assert.equal(await removes.count(), 0, "the last worker stays");
+  await screenshot("board-about-applied");
+  await button("Back to thread").click();
+  await about.waitFor({ state: "detached" });
+  await until(async () => (await writing()) !== false, 5000, "focus back in the reply");
+  assert.deepEqual(await writing(), kept);
+  await boardName.click();
+  await workers.getByText("Haiku", { exact: true }).waitFor();
+  await sharesColumn();
+
+  // Escape peels one layer at a time, even with focus in the channel.
+  await about.getByRole("button", { name: "Coordinator model, Haiku" }).click();
+  await dismiss(page, page.getByRole("dialog", { name: "Coordinator model" }));
+  await about.waitFor();
+  await channel.focus();
+  await page.keyboard.press("Escape");
+  await about.waitFor({ state: "detached" });
+  await thread.waitFor();
+  await until(async () => (await writing()) !== false, 5000, "focus back in the reply");
+
+  await reply.press("Enter");
+  await thread.getByText("Coordinating with haiku").waitFor();
+
+  // Asking for the thread underneath shows it too.
+  await boardName.click();
+  await about.waitFor();
+  await feed.getByRole("button", { expanded: true }).click();
+  await about.waitFor({ state: "detached" });
+  await thread.getByText("Coordinating with haiku").waitFor();
+
+  // Another thread comes to the front. Closing it does not bring the panel back.
+  await channel.fill("Note for later");
+  await channel.press("Enter");
+  const other = feed.locator("article[data-seq]").filter({ hasText: "Note for later" });
+  await other.waitFor();
+  await boardName.click();
+  await about.waitFor();
+  await other.getByRole("button", { name: "Reply in thread" }).click();
+  await about.waitFor({ state: "detached" });
+  await thread.getByText("Note for later").waitFor();
+  await button("Close thread").click();
+  await thread.waitFor({ state: "detached" });
+  assert.equal(await about.count(), 0);
+
+  // With no thread open it takes the same column. Its own Rename gives focus back, and so does closing it.
+  await boardName.focus();
+  await page.keyboard.press("Enter");
+  await about.getByRole("button", { name: "Coordinator model, Haiku" }).waitFor();
+  await sharesColumn();
+  await about.getByText("Your messages go to").waitFor();
+  const rename = about.getByRole("button", { name: "Rename" });
+  await rename.click();
+  await dismiss(page, page.getByRole("dialog", { name: "Rename board" }));
+  await until(focused(rename), 5000, "focus back on Rename");
+  await about.getByRole("button", { name: "Close" }).click();
+  await about.waitFor({ state: "detached" });
+  await until(focused(boardName), 5000, "focus back on the board's name");
+  await feed.getByRole("button", { name: /2 replies|3 replies/ }).click();
+  await page.reload();
+  await thread.getByText("Coordinating with haiku").waitFor();
+  const { board: after } = await host.read("boardChannel", { boardId });
+  assert.equal(after.delivery_session_id, board.delivery_session_id);
+  assert.deepEqual(after.worker_models, ["claude-code:haiku"]);
+  const [started] = Object.values(after.workspaces);
+  assert.equal(started.model, "claude-code:sonnet");
 }
 
 async function run() {
@@ -297,76 +539,44 @@ async function run() {
     const page = await desktop.newPage();
     page.setDefaultTimeout(18000);
     await page.goto(base);
-    const flag = page.getByRole("button", { name: "Coordinator", exact: true });
+    const newBoard = page.getByRole("button", { name: "New board", exact: true });
     for (const name of ["Start new project", "Clone from GitHub", "Open local project"])
       await page.getByRole("button", { name, exact: true }).waitFor();
-    assert.equal(await flag.count(), 0);
+    assert.equal(await newBoard.count(), 0);
     await page.keyboard.press("Control+,");
     await page.getByRole("button", { name: "Experimental", exact: true }).click();
     const coordinatorSetting = page.getByRole("switch", { name: "Coordinator workspaces" });
     assert.equal(await coordinatorSetting.getAttribute("aria-checked"), "false");
     await coordinatorSetting.click();
     await page.getByRole("button", { name: "Back to app" }).click();
-    await flag.waitFor();
+    await newBoard.waitFor();
     assert.equal(await page.locator("section[aria-label$=' workspaces']").count(), 0);
-    assert.equal(await flag.getAttribute("aria-pressed"), "false");
-    const openHomeFor = (repoId) =>
-      page.evaluate(async (id) => {
-        const { openNewWorkspace } = await import("/src/features/workspace/lib/newWorkspace.ts");
-        openNewWorkspace({ repoId: id });
-      }, repoId);
-    await openHomeFor("hosted");
-    await until(() => flag.isDisabled(), 5000, "cloud coordinator control");
-    assert.equal(await flag.getAttribute("aria-pressed"), "false");
-    await flag.locator("..").focus();
-    await page
-      .getByRole("tooltip")
-      .filter({ hasText: "Coordinators run on this computer" })
-      .waitFor();
-    await openHomeFor("project");
-    await until(() => flag.isEnabled(), 5000, "local coordinator control");
-    await flag.hover();
-    const description =
-      "A coordinator starts and directs work in other workspaces and reports to you on a board.";
-    await page.getByRole("tooltip").filter({ hasText: description }).waitFor();
-    await flag.click();
-    await flag.getByText("Coordinator", { exact: true }).waitFor();
-    await page.locator("p").filter({ hasText: description }).waitFor();
-    assert.equal(await flag.getAttribute("aria-pressed"), "true");
-    if (process.env.DEUS_BOARD_SCREENSHOTS) {
-      await page.waitForFunction(
-        (button) => {
-          for (let el = button; el; el = el.parentElement)
-            if (Number(getComputedStyle(el).opacity) < 0.99) return false;
-          return true;
-        },
-        await page.getByRole("button", { name: "Start new project", exact: true }).elementHandle()
-      );
-      await page.mouse.move(2, 2);
-      await page.evaluate(async () => {
-        await document.fonts.ready;
-        await Promise.all(
-          document
-            .getAnimations()
-            .filter((a) => a.effect?.getTiming().iterations !== Infinity)
-            .map((a) => a.finished.catch(() => {}))
-        );
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const createBoard = async (name) => {
+      const { id } = await host.write("createBoard", {
+        repoId: "project",
+        name,
+        coordinatorModel: "claude-code:sonnet",
+        workerModels: ["claude-code:sonnet"],
       });
-      await page.screenshot({
-        path: path.join(process.env.DEUS_BOARD_SCREENSHOTS, "coordinator-home.png"),
-        animations: "disabled",
-        style: ".tsqd-parent-container{visibility:hidden!important}",
-      });
-    }
-    const home = page.getByRole("textbox", { name: "Message to start a new workspace" });
-    await home.fill(prompt);
-    await home.press("Enter");
-    const boards = page.getByRole("region", { name: "Boards" });
-    const boardRow = boards.getByRole("button", { name: "release-desk" });
-    await boardRow.click();
-    const [board] = await host.read("boards");
+      const row = async () => (await host.read("boards")).find((b) => b.id === id);
+      await until(async () => !(await row()).read_only, 20000, name + "'s coordinator workspace");
+      return row();
+    };
+    const board = await createBoard("Release desk");
     const sid = board.delivery_session_id;
+    const publish = (content) =>
+      host.write("sendMessage", {
+        sessionId: sid,
+        turnId: crypto.randomUUID(),
+        content,
+        agentHarness: "claude-code",
+        model: "sonnet",
+        permissionMode: "bypass_permissions",
+      });
+    await publish(prompt);
+    const boards = page.getByRole("region", { name: "Boards" });
+    const boardRow = boards.getByRole("button", { name: /^release-desk/ });
+    await boardRow.click();
     await host.write("updateSessionTitle", { sessionId: sid, title: "Release room" });
     const workspace = await host.read("workspace", { workspaceId: board.workspace_id });
     await mkdir(path.join(workspace.workspace_path, ".context"), { recursive: true });
@@ -380,10 +590,7 @@ async function run() {
     await host.write("saveSetting", { key: "coordinator_workspaces", value: false });
     await page.reload();
     const feed = page.getByRole("region", { name: "Channel messages" });
-    await feed
-      .getByText("No posts yet. The coordinator posts here when it starts or finishes work.")
-      .waitFor();
-    assert.equal(await page.getByRole("button", { name: /^\d+ workspaces?$/ }).count(), 0);
+    await feed.getByRole("heading", { name: "Welcome to #release-desk" }).waitFor();
     const mobileWorkspace = await host.write("createWorkspace", { repository_id: "project" });
     await until(
       async () => {
@@ -836,9 +1043,7 @@ async function run() {
       await page.emulateMedia({ colorScheme: "dark" });
     }
     const place = workspace.title ?? workspace.slug;
-    await page.getByRole("link", { name: "Open workspace, " + place }).waitFor();
     assert.equal(await rootRow.getByRole("link").count(), 0);
-    assert.equal(await page.getByRole("button", { name: /^\d+ workspaces?$/ }).count(), 0);
     await feed.getByText("Today", { exact: true }).waitFor();
     const channelWidth = () =>
       page
@@ -1070,14 +1275,14 @@ async function run() {
     await thread.getByRole("button", { name: "moved.md" }).click();
     await desktopFile.getByText("This file isn't in Mobile verification any more.").waitFor();
     await desktopFile.getByRole("button", { name: "Close", exact: true }).click();
-    // Hovering the board's name shows its details; a workspace there opens it.
-    const title = page.getByRole("heading", { level: 1 }).getByRole("button");
-    const hovered = page.getByRole("region", { name: "Board details" });
-    await title.hover();
-    await hovered.getByRole("link", { name: "Open workspace, " + place }).waitFor();
-    const deliveryChat = hovered.getByRole("link", { name: "Release room", exact: true });
+    // The board's name opens all about it; a workspace there opens it.
+    const boardName = page.getByRole("heading", { level: 1 }).getByRole("button");
+    await boardName.click();
+    const about = page.getByRole("complementary", { name: "About this board" });
+    await about.getByRole("button", { name: place }).waitFor();
+    const deliveryChat = about.getByRole("link", { name: "Release room", exact: true });
     assert.ok((await deliveryChat.getAttribute("href")).includes(sid));
-    await hovered.getByRole("button", { name: /^Mobile verification/ }).click();
+    await about.getByRole("button", { name: /^Mobile verification/ }).click();
     await until(
       () =>
         page.evaluate(async (id) => {
@@ -1110,7 +1315,6 @@ async function run() {
       .getByText(/From #release-desk · thread 1/)
       .first()
       .waitFor();
-    const card = page.getByRole("link", { name: "Open #release-desk" });
     const chatBox = page.locator('[data-slot="main-content"] textarea').first();
     await checkComposerFocus(chatBox);
     const sendChat = async (text) => {
@@ -1121,19 +1325,10 @@ async function run() {
     // The chat can work in Plan, but a delivery needs a turn that can answer the person.
     const idle = () =>
       until(async () => (await host.read("session", { sessionId: sid })).status === "idle");
-    const publish = (content) =>
-      host.write("sendMessage", {
-        sessionId: sid,
-        turnId: crypto.randomUUID(),
-        content,
-        agentHarness: "claude-code",
-        model: "sonnet",
-        permissionMode: "bypass_permissions",
-      });
     await idle();
     const outcome = await fixtureMessage(child, 18000, () => sendChat("/plan " + planPrompt));
     assert.equal(outcome, "read-in-plan");
-    await card.click();
+    await boardRow.click();
     const channel = page.getByRole("textbox", { name: "Message #release-desk" });
     // @ completes a board workspace's name into the sentence: typing filters, Escape closes,
     // Shift+Enter and Shift+Tab pass through, and a name that does not fit is not inserted.
@@ -1218,7 +1413,7 @@ async function run() {
     await sendChat("Resume full access");
     await page.getByText("Resume full access", { exact: true }).first().waitFor();
     await idle();
-    await card.click();
+    await boardRow.click();
     await refused.getByRole("button", { name: "Send again" }).click();
     await refused.getByRole("link", { name: "Sent to Coordinator · Release room" }).waitFor();
     await refused.getByRole("button", { name: /1 reply/ }).waitFor();
@@ -1280,15 +1475,8 @@ async function run() {
       .getByText(/release captain/)
       .waitFor();
     const phoneThread = phone.getByRole("complementary", { name: "Thread" });
-    const oneWorkspace = { name: "1 workspace", exact: true };
-    const phoneDetails = phone.getByRole("dialog", { name: "Board details" });
     await phone.setViewportSize({ width: 320, height: 675 });
     await phoneThread.getByRole("button", { name: "1 question", exact: true }).waitFor();
-    await phoneThread.getByRole("button", oneWorkspace).tap();
-    await phoneDetails
-      .getByRole("button", { name: /Mobile verification.*1 question waiting/ })
-      .waitFor();
-    await dismiss(phone, phoneDetails);
     await phone.setViewportSize({ width: 390, height: 844 });
     await phoneThread.getByRole("button", combined).tap();
     await rootRow
@@ -1378,14 +1566,30 @@ async function run() {
     await phone.getByRole("button", { name: "Back to channel" }).click();
     await phone.getByRole("button", { name: /2 replies.*Last reply/ }).waitFor();
     await phone.getByRole("button", { name: /2 replies/ }).click();
-    await phone.getByRole("complementary", { name: "Thread" }).waitFor();
+    // A reopened thread is a new pane. The one that is leaving may still be beside it.
+    const panes = phone.getByRole("complementary", { name: "Thread", includeHidden: true });
+    await panes.last().waitFor();
     await phone.goBack();
     // The channel is accessible while the outgoing thread still covers its header.
-    await phone.getByRole("complementary", { name: "Thread" }).waitFor({ state: "detached" });
     await phone.getByRole("region", { name: "Channel messages" }).waitFor();
-    await phone
-      .getByRole("complementary", { name: "Thread", includeHidden: true })
-      .waitFor({ state: "detached" });
+    await panes.first().waitFor({ state: "detached" });
+    // A thread reopened just as it finished leaving is a new pane, and Back still removes it.
+    await phone.getByRole("button", { name: /2 replies/ }).click();
+    await panes.waitFor();
+    await phone.evaluate(async () => {
+      const press = (label) =>
+        [...document.querySelectorAll("button")]
+          .find((el) => label.test(el.ariaLabel ?? el.textContent))
+          .click();
+      press(/^Back to channel$/);
+      await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
+      // The exit's time passes with no frame drawn, as on a busy phone.
+      for (const until = performance.now() + 300; performance.now() < until; );
+      press(/2 replies/);
+    });
+    await panes.last().waitFor();
+    await phone.goBack();
+    await panes.first().waitFor({ state: "detached" });
     if (process.env.DEUS_BOARD_SCREENSHOTS) {
       await phone.screenshot({
         style: ".tsqd-parent-container{visibility:hidden!important}",
@@ -1393,20 +1597,16 @@ async function run() {
         animations: "disabled",
       });
     }
-    // On a phone a tap on the board's name opens its details. The name takes 44px of touch
-    // without moving anything, and the coordinator chip under it keeps its own centre.
+    // On a phone the name takes 44px of touch without moving anything, and opens the same panel.
     const phoneTitle = phone.getByRole("heading", { level: 1 }).getByRole("button");
     assert.equal(await phoneTitle.evaluate((el) => getComputedStyle(el, "::after").height), "44px");
-    const coordinatorChip = phone.getByRole("link", { name: "Open workspace, " + place });
-    assert.ok(
-      await coordinatorChip.evaluate((el) => {
-        const { x, y, width, height } = el.getBoundingClientRect();
-        return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
-      })
-    );
     await phoneTitle.tap();
-    await phoneDetails.getByRole("link", { name: "Release room", exact: true }).waitFor();
-    await dismiss(phone, phoneDetails);
+    const phoneAbout = phone.getByRole("complementary", { name: "About this board" });
+    await phoneAbout
+      .getByRole("button", { name: /Mobile verification.*1 question waiting/ })
+      .waitFor();
+    await phoneAbout.getByRole("button", { name: "Back to channel" }).tap();
+    await phoneAbout.waitFor({ state: "detached" });
     // This phone has never selected a workspace in the fixture's cloud organization.
     await phone.evaluate(async () => {
       const { queryClient } = await import("/src/shared/api/queryClient.ts");
@@ -1506,6 +1706,34 @@ async function run() {
     await boardRow.waitFor({ state: "hidden" });
     await page.reload();
     await page.getByText("The coordinator workspace is archived.", { exact: true }).waitFor();
+    // Its name still opens what the board is about, with nothing to change.
+    await boardName.click();
+    await about
+      .getByRole("button", { name: /Archived$/ })
+      .first()
+      .waitFor();
+    assert.equal(await about.getByRole("button", { name: "Rename" }).count(), 0);
+    // The saved models can still be read, by a screen reader too, and nothing changes them.
+    const savedModel = about.getByRole("button", { name: "Coordinator model, Sonnet" });
+    const savedWorkers = about.getByRole("group", { name: "Worker models" });
+    await savedWorkers.getByText("Sonnet", { exact: true }).waitFor();
+    assert.equal(await about.locator("[inert]").count(), 0);
+    for (const control of [savedModel, savedWorkers.getByRole("button", { name: "Add model" })]) {
+      assert.ok(await control.isDisabled());
+      const { x, y, width, height } = await control.boundingBox();
+      await page.mouse.click(x + width / 2, y + height / 2);
+      await page.mouse.click(x + 24, y + height / 2);
+      assert.equal(await control.getAttribute("aria-expanded"), "false");
+      assert.ok(await control.evaluate((el) => (el.focus(), el !== document.activeElement)));
+    }
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    if (process.env.DEUS_BOARD_SCREENSHOTS)
+      await page.screenshot({
+        style: ".tsqd-parent-container{visibility:hidden!important}",
+        path: path.join(process.env.DEUS_BOARD_SCREENSHOTS, "about-archived.png"),
+        animations: "disabled",
+      });
+    await about.getByRole("button", { name: "Close" }).click();
     await feed.getByText("Final checklist update", { exact: true }).waitFor();
     assert.equal(await page.getByRole("form", { name: "Channel message" }).count(), 0);
     assert.equal(await sendResults.count(), 0);
@@ -1517,10 +1745,28 @@ async function run() {
     await boardRow.waitFor();
     // The agent may archive a chat it started. Its board then delivers to the newest open chat.
     await host.write("saveSetting", { key: "coordinator_workspaces", value: true });
-    await publish("Start the handoff chat");
-    await page.getByRole("button", { name: "release-handoff" }).click();
-    const handoffBoard = (await host.read("boards")).find((b) => b.name === "Release handoff");
-    const original = handoffBoard.delivery_session_id;
+    const handoffBoard = await createBoard("Release handoff");
+    const handoffWorkspace = await host.read("workspace", {
+      workspaceId: handoffBoard.workspace_id,
+    });
+    await publish("Start the handoff chat in " + handoffWorkspace.slug);
+    let original;
+    await until(
+      async () => {
+        const chats = await host.read("sessions", { workspaceId: handoffBoard.workspace_id });
+        original = chats.find((chat) => chat.id !== handoffBoard.delivery_session_id)?.id;
+        return original;
+      },
+      10000,
+      "the handoff chat"
+    );
+    // Only a change of agent moves a board to a chat an agent started, and the fixture has one agent.
+    const boardDb = new Database(database, { fileMustExist: true });
+    boardDb
+      .prepare("UPDATE boards SET delivery_session_id = ? WHERE id = ?")
+      .run(original, handoffBoard.id);
+    boardDb.close();
+    await boards.getByRole("button", { name: /^release-handoff/ }).click();
     await host.write("sendMessage", {
       sessionId: subject.current_session_id,
       turnId: crypto.randomUUID(),
@@ -1529,7 +1775,7 @@ async function run() {
       model: "sonnet",
       permissionMode: "bypass_permissions",
     });
-    const waitingRow = boards.getByRole("button", { name: /release-handoff/ });
+    const waitingRow = boards.getByRole("button", { name: /^release-handoff/ });
     const count = waitingRow.getByLabel("1 question waiting");
     const decision = feed.locator("article[data-seq]").filter({ hasText: "Who should sign off" });
     const chip = decision.getByRole("link", { name: /Open workspace, Mobile verification/ });
@@ -1541,37 +1787,32 @@ async function run() {
     await pick.waitFor();
     assert.equal(await decision.locator("button a, button button").count(), 0);
     const nameBox = () => waitingRow.getByText("release-handoff", { exact: true }).boundingBox();
-    // The workspace count opens the same details to keep, and so do a click and Enter on the name.
-    const details = page.getByRole("dialog", { name: "Board details" });
-    const workspaces = page.getByRole("button", oneWorkspace);
-    await workspaces.click();
-    await details
+    // Enter on the name opens the panel, and Escape gives the name focus back.
+    const closeAbout = async () => {
+      await page.keyboard.press("Escape");
+      await about.waitFor({ state: "detached" });
+    };
+    await boardName.focus();
+    await page.keyboard.press("Enter");
+    await about
       .getByRole("button", { name: /Mobile verification.*1 question waiting.*Working/ })
       .waitFor();
-    await details.getByText("1 question", { exact: true }).waitFor();
-    await dismiss(page, details);
-    // A click on the name keeps its hover card where it is, with no second entrance.
-    await title.hover();
-    await hovered.waitFor();
-    await title.click();
-    await details.waitFor();
-    assert.equal(await hovered.count(), 0);
-    assert.equal(await details.evaluate((el) => getComputedStyle(el).animationName), "none");
-    await dismiss(page, details);
-    await title.focus();
-    await page.keyboard.press("Enter");
-    await details.getByText("Your messages go to", { exact: true }).waitFor();
-    await dismiss(page, details);
-    assert.ok(await title.evaluate((el) => el === document.activeElement));
+    await about.getByText("Your messages go to", { exact: true }).waitFor();
+    await closeAbout();
+    await until(
+      () => boardName.evaluate((el) => el === document.activeElement),
+      5000,
+      "focus back on the board's name"
+    );
     await decision.hover();
     await decision.getByRole("button", { name: "Reply in thread" }).click();
     // Both actions stay accessible in the smallest resizable channel.
     await page.setViewportSize({ width: 1216, height: 900 });
     await divider.press("Home");
     await until(async () => (await channelWidth()) < 250, 4000, "narrow board channel");
-    await workspaces.click();
-    await details.getByRole("button", { name: /Mobile verification/ }).waitFor();
-    await dismiss(page, details);
+    await boardName.click();
+    await about.getByRole("button", { name: /Mobile verification/ }).waitFor();
+    await closeAbout();
     await page.getByRole("button", { name: "1 question", exact: true }).click();
     await thread.locator("article[data-seq='1']:focus").waitFor();
     // The Boards section re-expands after the coordinator's restore above; measure once it has settled.
@@ -1591,10 +1832,9 @@ async function run() {
     await decision.getByRole("list").waitFor();
     assert.equal(await pick.count(), 0);
     await thread.getByRole("list").first().waitFor();
-    await workspaces.click();
-    await details.getByRole("button", { name: /Mobile verification Working/ }).waitFor();
-    assert.equal(await details.getByText("Waiting on you").count(), 0);
-    await dismiss(page, details);
+    await boardName.click();
+    await about.getByRole("button", { name: /Mobile verification Working/ }).waitFor();
+    await closeAbout();
     await thread.getByRole("button", { name: "Close thread" }).click();
     assert.deepEqual(await nameBox(), beforeAnswer);
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -1605,10 +1845,18 @@ async function run() {
     );
     child.send("finish-review");
     await chip.locator("canvas").waitFor({ state: "detached" });
-    const subjectRow = page.locator(`[data-workspace-id="${subject.id}"]`);
-    const state = (await subjectRow.getAttribute("aria-label")).split(", ").at(-1);
+    // The person started it, so posts about it leave it in its project. A board's own are only under the board.
+    await page.locator(`[data-workspace-id="${subject.id}"]`).waitFor();
+    assert.equal(
+      await boards.getByRole("button", { name: "Mobile verification", exact: true }).count(),
+      0
+    );
+    assert.equal(
+      await page.locator(`[data-workspace-id="${handoffBoard.workspace_id}"]`).count(),
+      0
+    );
+    const state = (await chip.getAttribute("title")).toLowerCase().split(", ").at(-1);
     assert.match(state, /^(idle|unread activity)$/);
-    assert.equal((await chip.getAttribute("title")).toLowerCase(), `mobile verification, ${state}`);
     assert.equal(
       await chip.getByTitle("unread activity").count(),
       state === "unread activity" ? 1 : 0
@@ -1617,7 +1865,9 @@ async function run() {
       async () => (await host.read("session", { sessionId: original })).status === "idle"
     );
     await idle();
-    const replacement = await host.write("createSession", { workspaceId: board.workspace_id });
+    const replacement = await host.write("createSession", {
+      workspaceId: handoffBoard.workspace_id,
+    });
     await host.write("updateSessionTitle", {
       sessionId: replacement.id,
       title: "Release follow-up",
@@ -1674,51 +1924,7 @@ async function run() {
       .getByRole("link", { name: "Sent to Coordinator · Release follow-up" })
       .waitFor();
 
-    // Turning the preference off also applies to a coordinator already selected in a draft.
-    await host.write("saveSetting", { key: "coordinator_workspaces", value: true });
-    await openHomeFor("project");
-    await flag.click();
-    const hint = page.locator("p").filter({ hasText: description });
-    await hint.waitFor();
-    await host.write("saveSetting", { key: "coordinator_workspaces", value: false });
-    await flag.waitFor({ state: "detached" });
-    await hint.waitFor({ state: "detached" });
-    await home.fill("Read the project");
-    await home.press("Enter");
-    await page.getByRole("log").getByText("Read the project", { exact: true }).waitFor();
-    const ordinaryRow = page.locator('[data-workspace-id][aria-current="page"]');
-    const workspaceId = await ordinaryRow.getAttribute("data-workspace-id");
-    const before = await host.read("workspace", { workspaceId });
-    assert.equal(before.role, null);
-    await until(
-      async () =>
-        (await host.read("messages", { sessionId: before.current_session_id })).turns.some(
-          (t) => t.endedAt
-        ),
-      10000,
-      "ordinary chat's first turn"
-    );
-    await ordinaryRow.click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Copy link" }).waitFor();
-    const promote = page.getByRole("menuitem", { name: "Make coordinator" });
-    assert.equal(await promote.count(), 0);
-    await host.write("saveSetting", { key: "coordinator_workspaces", value: true });
-    await promote.click();
-    await page
-      .locator("[data-sonner-toast]")
-      .filter({ hasText: "Now a coordinator. New chats here get its tools." })
-      .getByRole("button", { name: "New chat", exact: true })
-      .click();
-    await until(
-      async () => (await host.read("sessions", { workspaceId })).length === 2,
-      10000,
-      "new coordinator chat"
-    );
-    await ordinaryRow.click({ button: "right" });
-    assert.equal(
-      await page.getByRole("menuitem", { name: /Make coordinator|Remove coordinator/ }).count(),
-      0
-    );
+    await checkDirectBoard(page, host);
     passed = true;
     console.log("Board journey passed");
   } catch (error) {

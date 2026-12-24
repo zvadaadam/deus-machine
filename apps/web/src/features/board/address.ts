@@ -6,6 +6,9 @@ import { getServerIdFromUrl } from "@/shared/config/backend.config";
 import { workspaceAddress, workspaceChatId } from "@/features/workspace/lib/workspaceAddress";
 import { uiActions } from "@/shared/stores/uiStore";
 
+/** Where a board is created: the board address with this in place of an id. */
+export const NEW_BOARD = "new";
+
 export interface BoardLink {
   boardId: string;
   thread?: number;
@@ -139,7 +142,7 @@ export function openBoard(boardId: string, thread?: number) {
 function readAddress(href: string): BoardLink | undefined {
   const url = new URL(href, "https://localhost");
   const boardId = /^(?:\/s\/[^/]+)?\/b\/([^/]+)\/?$/.exec(url.pathname)?.[1];
-  if (!isWorkspaceLinkId(boardId)) return;
+  if (!boardId || (boardId !== NEW_BOARD && !isWorkspaceLinkId(boardId))) return;
   return { boardId, ...boardSearch(Object.fromEntries(url.searchParams)) };
 }
 

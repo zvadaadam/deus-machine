@@ -77,6 +77,8 @@ const board: BoardDetail = {
   delivery_chat: 1,
   delivery_harness: "claude-code",
   read_only: null,
+  coordinator_model: "claude-code:sonnet",
+  worker_models: ["claude-code:sonnet"],
   workspaces: {
     mobile: { name: "Mobile", archived: false },
     verify: { name: "Mobile verification", archived: false },

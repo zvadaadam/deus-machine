@@ -141,7 +141,7 @@ describe("database schema check at startup", () => {
       { id: "old", agent_session_id: "native-old", board_tools: null },
     ]);
     db.exec(
-      "UPDATE workspaces SET role='coordinator' WHERE id='w'; INSERT INTO boards(id,name,workspace_id,delivery_session_id) VALUES('b','Release','w','fresh')"
+      "UPDATE workspaces SET role='coordinator' WHERE id='w'; INSERT INTO boards(id,name,workspace_id,delivery_session_id,coordinator_model,worker_models) VALUES('b','Release','w','fresh','claude-code:opus','[]')"
     );
     closeDatabase();
     const again = initDatabase();
@@ -151,6 +151,65 @@ describe("database schema check at startup", () => {
     });
     expect(again.pragma("foreign_key_check")).toEqual([]);
     closeDatabase();
+  });
+
+  /** Two workspaces, w1's chat, and the board index of 0.3.37 in place of today's. */
+  const EARLIER_BOARDS = `
+    DROP INDEX idx_board_workspace;
+    CREATE INDEX idx_boards_workspace ON boards(workspace_id);
+    INSERT INTO repositories (id, name) VALUES ('r', 'Project');
+    INSERT INTO workspaces (id, repository_id, slug, role) VALUES
+      ('w1', 'r', 'one', 'coordinator'), ('w2', 'r', 'two', 'coordinator'), ('w3', 'r', 'three', NULL);
+    INSERT INTO sessions (id, workspace_id) VALUES ('s1', 'w1'), ('s2', 'w2');
+    INSERT INTO boards (id, name, workspace_id) VALUES ('old', 'Desk', 'w1'), ('older', 'Ops', 'w1');
+    INSERT INTO board_messages (id, board_id, seq, thread_seq, author_kind, body, last_seq) VALUES
+      ('p1', 'old', 1, NULL, 'bot', 'Started', 2), ('p2', 'old', 2, 1, 'person', 'Thanks', NULL),
+      ('p3', 'older', 1, NULL, 'bot', 'Started', 1);
+    INSERT INTO board_workers VALUES ('old', 'w3', 'claude-code:opus');
+    INSERT INTO board_attachments (id, post_id, name, mime_type, digest) VALUES ('a', 'p1', 'x.png', 'image/png', 'd');
+    INSERT INTO board_message_reactions VALUES ('p2', '👍', 'bot');`;
+
+  it("deletes the boards of a 0.3.37 database, two in one workspace included, and nothing else", async () => {
+    databaseFile(`${EARLIER_BOARDS}
+      ALTER TABLE boards DROP COLUMN coordinator_model;
+      ALTER TABLE boards DROP COLUMN worker_models;`);
+    const { initDatabase, closeDatabase } = await open();
+    const db = initDatabase();
+    const count = (table: string) => db.prepare(`SELECT count(*) FROM ${table}`).pluck().get();
+    for (const table of ["boards", "messages", "workers", "attachments", "message_reactions"])
+      expect(count(table === "boards" ? table : "board_" + table)).toBe(0);
+    expect(["repositories", "workspaces", "sessions"].map(count)).toEqual([1, 3, 2]);
+    expect(db.pragma("foreign_key_check")).toEqual([]);
+    closeDatabase();
+  });
+
+  it("keeps a workspace's first board with models, allows no second one, and opens again unchanged", async () => {
+    databaseFile(`${EARLIER_BOARDS}
+      INSERT INTO boards (id, name, workspace_id, coordinator_model, worker_models) VALUES
+        ('new', 'Release', 'w2', 'claude-code:opus', '["claude-code:opus"]'),
+        ('twin', 'Release 2', 'w2', 'claude-code:opus', '["claude-code:opus"]');
+      INSERT INTO board_messages (id, board_id, seq, author_kind, body, last_seq) VALUES
+        ('p4', 'new', 1, 'bot', 'Ready', 1), ('p5', 'twin', 1, 'bot', 'Ready', 1);`);
+    const { initDatabase, closeDatabase } = await open();
+    const db = initDatabase();
+    const ids = (table: string) => db.prepare(`SELECT id FROM ${table} ORDER BY id`).pluck().all();
+    expect(ids("boards")).toEqual(["new"]);
+    expect(ids("board_messages")).toEqual(["p4"]);
+    expect(ids("workspaces")).toEqual(["w1", "w2", "w3"]);
+    expect(ids("sessions")).toEqual(["s1", "s2"]);
+    expect(() =>
+      db.exec("INSERT INTO boards (id, name, workspace_id) VALUES ('second', 'Other', 'w2')")
+    ).toThrow(/UNIQUE constraint failed: boards.workspace_id/);
+    expect(
+      db.prepare("SELECT name FROM pragma_index_list('boards') WHERE origin = 'c'").pluck().all()
+    ).toEqual(["idx_board_workspace"]);
+    closeDatabase();
+    const version = schemaVersion();
+    const bytes = readFileSync(process.env.DATABASE_PATH!);
+    initDatabase();
+    closeDatabase();
+    expect(schemaVersion()).toBe(version);
+    expect(readFileSync(process.env.DATABASE_PATH!).equals(bytes)).toBe(true);
   });
 
   it("creates a fresh database from the schema, and opens it again", async () => {

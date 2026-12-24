@@ -307,14 +307,14 @@ the project, its archived workspaces, chats, boards and published artifacts (inc
 and comments). The folder, checkouts and Git branches stay on disk.
 Startup also clears automation links before deleting empty-named projects with no workspaces.
 
-A workspace is created in one place: Home, whose composer sends the first
-message with it. Everything that wants one goes there through
+Ordinary workspaces start on Home, whose composer sends the first
+message with them. The entry points go there through
 `openNewWorkspace({ repoId?, draft? })` (`features/workspace/lib/newWorkspace.ts`):
 the sidebar's "New workspace" row, a project's "+", the command palette, a
 starter prompt, and every way of adding a project (open, clone, new), which
-ends on Home with that project chosen. There is no creation dialog. The one
-exception has its subject already: a workspace on a pull request or branch
-(`GitHubPickerModal`).
+ends on Home with that project chosen. A pull request or branch can start a
+workspace through `GitHubPickerModal`. A new board starts its own coordinator
+workspace without sending a message.
 
 The app and assistants' host share the creator in `services/workspace-init.service.ts`.
 It starts the local job in `workspace-checkout.ts`. The lifecycle owner
@@ -459,11 +459,47 @@ web app (see `test/e2e/README.md`).
 ### Coordinator boards
 
 A coordinator directs work in other local workspaces and reports to the person on a board.
-Only the person can make one, with Home’s Coordinator flag or the workspace menu’s one-way “Make coordinator”.
-Settings → Experimental → Coordinator workspaces (`coordinator_workspaces`, off by default) shows both controls.
-Each chat pins its tools in `sessions.board_tools` before its agent conversation starts.
-A fresh chat in a coordinator workspace gets `create_board`, `read_board`, `post_to_board` and `react_to_board`
-from `services/boards/tools.ts`. The workspace owns its boards across chats.
+Settings → Experimental → Coordinator workspaces (`coordinator_workspaces`, off by default) shows
+New board in the sidebar, the only way to make a board and its coordinator workspace.
+New board (`/b/new`) asks for a name, a local project, a coordinator model and one or more worker models.
+`createBoard` reserves the board and its workspace in one transaction. The empty channel opens
+immediately and accepts posts when the checkout and first chat are ready. A retry keeps the first
+chat’s reserved id and harness. Clicking the board’s name opens About this board in the thread’s column, over
+an open thread, which keeps its reply and scroll underneath. It shows the coordinator, the chat your messages
+go to, each workspace with its state, and the board’s models. Rename is there, and each model change saves at once.
+The sidebar lists the workspaces a board’s coordinator started under it and nowhere else. One the person started
+stays in its project even when a post is about it. `boardOf` in `features/board/sidebar.ts` decides which
+board opens and which workspaces leave their project.
+Its Coordinator row opens the chat the board delivers to.
+The page shows “The coordinator is working…” while that chat works.
+
+The board stores local `modelValue` choices, and a workspace has one board (`idx_board_workspace`).
+At startup `prepareForSchema` deletes a board without models, made before New board, with its posts.
+Of several boards in one workspace it keeps the first.
+`createBoard` and `updateBoardModels` check the shape of a choice and read no model list. The picker flags a
+model that has left the lists. `start_session` refuses it for a worker. Posts and worker news pass it to the
+agent, which may refuse it. A change applies to later sends and new workers.
+A board delivers to a chat on its model’s agent in its workspace: its current chat while it fits,
+else the newest that does. The reads show that chat by the same rule (`boardTables` in
+`services/boards/store.ts`). With none, a delivery or a changed model opens one (`coordinatorChat`), and a read
+shows none. They also pass over a chat on its first turn through a gateway, which a read shows until its row
+names the gateway. Earlier receipts stay on the chats that received them, and a worker still reports to the chat
+that started it. A post runs its board’s model. Worker news does too while the chat runs its agent
+(`coordinatorTeam`), else it runs the chat’s own.
+A delivery reads its files first. The chat, its mode and the model are then read in the same step as the send,
+and `beginDelivery` picks the chat and writes the post’s receipt in one transaction.
+The delivered text says the person reads the board, so the coordinator answers there with `post_to_board`.
+The operator’s `whoami` gets the board and allowed worker choices from the Deus host’s `describe`.
+The board tools name no board: it is the one of the chat’s workspace (`boardForChat`).
+A coordinator picks from its board’s worker models for every chat it starts, in an existing workspace too.
+For a new workspace the host records the choice in `board_workers`, so the sidebar can show the worker before
+its first report. A worker’s chat with no recorded model
+runs that choice (`assignedModel`), as after a failed start. The `boards` read carries each board’s
+`workspace_ids`, the workspaces its coordinator started (`board_workers`), by name.
+
+Each chat pins whether it has the board tools in `sessions.board_tools` before its agent conversation starts.
+A fresh chat in a coordinator workspace gets `read_board`, `post_to_board` and `react_to_board`
+from `services/boards/tools.ts`. The workspace owns its board across chats.
 Each `read_board` thread listing includes its open questions. An `answer_seq` identifies a saved answer still awaiting delivery.
 
 A person’s post ID is the turn ID that delivers it. `preserveTurnId` keeps it through the queue.
@@ -473,13 +509,12 @@ The person and the coordinator can react to any message on a writable board. Rea
 The host counts coordinator posts that mention `@you` in prose. The board header jumps to the exact post, offering a menu when several are waiting.
 An answer links back to one question (`answer_to`) and closes it when the coordinator receives it. New comments (`0`) leave questions open. Older replies (`NULL`) keep their original thread-wide behavior.
 On a writable board, the last valid consecutive run of single-line numbered options (preferring one after `@you`) on a waiting post lets the person answer in one tap.
-Workspace chips carry the sidebar’s live status marks. The workspace count stays available beside questions, including in compact threads. Each workspace row counts its own questions by the post's explicit subject.
-Hovering the board’s name shows its coordinator, the chat your messages go to, the questions waiting on you and each workspace with its state; clicking the name or the workspace count keeps that card open.
+Workspace chips carry the sidebar’s live status marks. In About this board, each workspace row counts its own questions by the post's explicit subject.
 A file chip opens the working file in the post’s subject workspace, or in the board’s workspace when the post has no subject.
 A pasted image or a coordinator's `post_to_board.attachments` file gets a snapshot in `<database>.board-media/`.
 The post holds its ID in `board_attachments`. Include the directory when copying the database. Board delivery reads the saved image into the coordinator's turn, including on retry.
 The board viewer stays over the channel or thread. An archived workspace’s files remain readable while its checkout exists.
-Archiving the workspace hides its boards from the sidebar and leaves their links readable. Restore brings them back.
+Archiving the workspace hides its board from the sidebar and leaves its links readable. Restore brings it back.
 Removing the project deletes its boards. Posts elsewhere about a removed workspace keep their words and lose the workspace link.
 
 ### Artifacts
@@ -658,8 +693,8 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   onboarding and `deus status` (`shared/agent-readiness.ts`). `start_session` gives the chosen agent's
   check 3 seconds and refuses a reported sign-out before making a workspace or chat. A follow-up uses the chat's
   recorded model as its composer would (`turn-settings.ts`). Without a recorded model, the host
-  uses the agent's default in the engine catalog (which can differ from the composer's
-  account default because a send does not wait for a model list) or refuses the
+  uses the model chosen for a board's worker (`assignedModel`), else the agent's default
+  in the engine catalog (which can differ from the composer's account default because a send does not wait for a model list) or refuses the
   follow-up if the catalog has none. A project only in the cloud is refused
   at start with the `add_project` call that puts it here.
   `add_project(repository)` (`services/assistants/add-project.ts`, a write)
@@ -723,7 +758,8 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   holds the newest state per worker chat. It goes as one
   message in Deus's words when the coordinator is idle, else at a release. That message carries
   each workspace's closing words or error, quoted, and is queued as the first workspace's
-  agent message (`enqueueMessage`), with the chat's recorded model, thinking and mode. A held
+  agent message (`enqueueMessage`), with the chat's thinking and mode, on its board's model
+  or its own (Coordinator boards). A held
   queue keeps it waiting, and a refusal keeps the news for the next release. Every end and
   every question wakes it, even one a wait already showed, and an ended turn always gets a
   line. The agent service reports releases and prompts through the `TurnWatch` registered at
@@ -1003,7 +1039,7 @@ The backend adds the loopback names to both `NO_PROXY` and `no_proxy` for itself
 
 ## Database
 
-Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 22 tables in `shared/schema.ts` are `repositories`, `workspaces`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `bot_asks`, `coordinator_reports`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards`, `board_messages`, `board_attachments`, `board_message_reactions`, `artifacts`, `artifact_versions` and `artifact_comments`.
+Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 23 tables in `shared/schema.ts` are `repositories`, `workspaces`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `bot_asks`, `coordinator_reports`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards`, `board_messages`, `board_workers`, `board_attachments`, `board_message_reactions`, `artifacts`, `artifact_versions` and `artifact_comments`.
 
 - The backend source and a checkout's `deus start` default to `.deus-dev/deus.db`. The dev desktop and `dev:web` pass a nonempty `DATABASE_PATH` through as written. Relative paths start in the backend's working directory. When that path matches the installed default in a legacy `DEUS_PACKAGED=1` shell, the dev launcher or source backend drops the override and logs why. The packaged runtime sets its installed default before loading the backend. The dev desktop keeps its Electron profile in `.deus-dev`, so each new worktree starts signed out.
 - Before it uses the database, each backend takes a SQLite write lock on the `.owner` sidecar. It waits up to twenty seconds so the previous backend can drain a stuck turn and stop its agent processes after a force-quit. The OS releases the lock on exit, including a crash.

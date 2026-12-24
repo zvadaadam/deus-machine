@@ -20,6 +20,8 @@ const board: BoardDetail = {
   delivery_chat: null,
   delivery_harness: null,
   read_only: null,
+  coordinator_model: "claude-code:sonnet",
+  worker_models: ["claude-code:sonnet"],
   workspaces: {},
 };
 const post = (seq: number, author_kind: BoardRow["author_kind"], body: string): BoardRow => ({

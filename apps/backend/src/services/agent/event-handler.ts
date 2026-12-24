@@ -266,7 +266,10 @@ export function createAgentEventHandler(): AgentEventHandler & {
 
     handleTitle(sessionId, title) {
       console.log(`[AgentEvent] deus/title: session=${sessionId} title="${title}"`);
-      persistAndInvalidate(persistSessionTitle(sessionId, title), sessionId);
+      const titled = persistSessionTitle(sessionId, title);
+      persistAndInvalidate(titled, sessionId);
+      // As a rename does: a board can show this workspace's name too.
+      if (titled.ok && titled.value) invalidate(["workspaces"]);
     },
 
     handle(envelope) {

@@ -5,7 +5,7 @@
 
 import type { AddProjectAction } from "@/features/repository/lib/addProject";
 import type { Workspace, DiffStats, RepoGroup } from "@/shared/types";
-import type { WorkspaceStatus } from "@shared/enums";
+import type { BoardListItem } from "@shared/boards";
 import type { WindowPlace } from "../hooks/useWindowPlace";
 import type { Organizations, Place } from "../lib/location";
 
@@ -43,6 +43,8 @@ export type SidebarCloneStatus =
  * Main AppSidebar component props
  */
 export interface AppSidebarProps {
+  /** The boards this place lists; absent where it has no Boards section. */
+  boards?: readonly BoardListItem[];
   selectedWorkspaceId: string | null;
   diffStatsMap?: Record<string, DiffStats>;
   onWorkspaceClick: (workspace: Workspace) => void;
@@ -60,8 +62,6 @@ export interface AppSidebarProps {
   addActions?: AddProjectAction[];
   /** Active or failed background clone indicator shown above the footer. */
   backgroundClone?: SidebarCloneStatus | null;
-  onArchive?: (workspaceId: string) => void;
-  onStatusChange?: (workspaceId: string, status: WorkspaceStatus) => void;
   onOpenAutomations?: () => void;
   automationsActive?: boolean;
   /** Customize: Apps, Recommended Plugins and Skills. */
@@ -76,6 +76,8 @@ export interface AppSidebarProps {
  */
 export interface RepositoryItemProps {
   repository: RepoGroup;
+  /** Listed above the projects, each with its workspaces, which leave their project's rows. */
+  boards?: readonly BoardListItem[];
   isCollapsed: boolean;
   selectedWorkspaceId: string | null;
   diffStatsMap?: Record<string, DiffStats>;
@@ -85,10 +87,6 @@ export interface RepositoryItemProps {
   onNewWorkspaceFromGitHub?: (repoId: string) => void;
   place: Place;
   organizations: Organizations;
-  onArchive?: (workspaceId: string) => void;
-  onRename?: (workspace: Workspace, trigger?: HTMLElement | null) => void;
-  onStatusChange?: (workspaceId: string, status: WorkspaceStatus) => void;
-  hidePreview?: boolean;
   // Avoid mounting workspace list when sidebar is offcanvas-collapsed.
   sidebarExpanded: boolean;
 }
@@ -101,10 +99,6 @@ export interface WorkspaceItemProps {
   isActive: boolean;
   diffStats?: DiffStats;
   onClick: (workspace: Workspace) => void;
-  onArchive?: (workspaceId: string) => void;
-  onRename?: (workspace: Workspace, trigger?: HTMLElement | null) => void;
-  onStatusChange?: (workspaceId: string, status: WorkspaceStatus) => void;
-  hidePreview?: boolean;
 }
 
 /**

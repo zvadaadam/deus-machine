@@ -37,9 +37,13 @@ import * as agent from "../../../src/services/agent/service";
 import * as boardStore from "../../../src/services/boards/store";
 import {
   withReceipts,
+  postBoardAttachments,
   postBoardMessage,
   retryBoardMessage,
 } from "../../../src/services/boards/delivery";
+import * as attachments from "../../../src/services/boards/attachments";
+import * as pastedText from "../../../src/services/pasted-text";
+import type { LoadedBoardTextAttachment } from "../../../src/services/boards/attachments";
 import * as cloud from "../../../src/services/agent/cloud/driver";
 import {
   AgentServerDisconnectedError,
@@ -79,7 +83,7 @@ import * as access from "../../../src/services/assistants/access";
 import * as settings from "../../../src/services/settings.service";
 import * as toolRelay from "../../../src/services/agent/tool-relay";
 import { resolveTurnApps } from "../../../src/services/integrations";
-import { assistantCaller, operations } from "../../helpers";
+import { assistantCaller, insertBoard, operations } from "../../helpers";
 
 const engine = vi.hoisted(() => ({
   open: vi.fn<(options: AgentLinkOptions) => unknown>(),
@@ -335,7 +339,9 @@ beforeEach(async () => {
     INSERT INTO workspaces (id, repository_id, slug, state) VALUES ('w', 'r', 'checkout', 'ready');
   `);
   sessionId = crypto.randomUUID();
-  db.prepare("INSERT INTO sessions (id, workspace_id) VALUES (?, 'w')").run(sessionId);
+  db.prepare(
+    "INSERT INTO sessions (id, workspace_id, agent_harness) VALUES (?, 'w', 'codex-app-server')"
+  ).run(sessionId);
   seq = 0;
   serveOperations(new Registry(sessionHandlers));
   engine.images = true;
@@ -2619,7 +2625,7 @@ describe("messages held for a local chat", () => {
 
   it("exposes ownTurn and held flags on queuedMessages for board posts, recovered steers, held rows, and normal follow-ups", async () => {
     db.exec("UPDATE workspaces SET role = 'coordinator'");
-    const board = boardStore.createBoard(sessionId, "Desk").id;
+    const board = insertBoard(db, sessionId, "Desk").id;
     await sendInOrder("active", "normal", "recovered");
     const { seq: postSeq } = await postBoardMessage(board, crypto.randomUUID(), {
       body: "Board follow-up",
@@ -2660,7 +2666,7 @@ describe("messages held for a local chat", () => {
 
   it("returns the exact steerQueuedMessage outcome for steered, own_turn, refused, question, plan, queued, unconfirmed, gone, and sent", async () => {
     db.exec("UPDATE workspaces SET role = 'coordinator'");
-    const board = boardStore.createBoard(sessionId, "Desk").id;
+    const board = insertBoard(db, sessionId, "Desk").id;
     await sendInOrder(
       "active",
       "ack-row",
@@ -3000,7 +3006,7 @@ describe("messages held for a local chat", () => {
 
   it("only clears the answered board question when the coordinator receives the answer", async () => {
     db.exec("UPDATE workspaces SET role='coordinator'");
-    const board = boardStore.createBoard(sessionId, "Recordings").id;
+    const board = insertBoard(db, sessionId, "Recordings").id;
     const bot = { kind: "bot" } as const;
     const thread = boardStore.savePost(board, { body: "@you Which cover?" }, bot).post.seq;
     const answerTo = boardStore.savePost(board, { body: "@you Autoplay?", thread }, bot).post.seq;
@@ -3016,7 +3022,7 @@ describe("messages held for a local chat", () => {
     expect(questions()).toEqual([thread, answerTo]);
     await retryBoardMessage(board, seq);
     expect(engine.startTurn.mock.lastCall![0].input).toBe(
-      "From #recordings · thread 1 · answer to #2 “@you Autoplay?”\n\nPlay on click"
+      "From #recordings · thread 1 · answer to #2 “@you Autoplay?”\nThe person reads the board, not this chat. Answer there with post_to_board.\n\nPlay on click"
     );
     expect(receipt(board, seq)).toBe("delivered");
     expect(questions()).toEqual([thread]);
@@ -3027,18 +3033,17 @@ describe("messages held for a local chat", () => {
 
   it("delivers to a newly opened coordinator chat and puts its title on the receipt", async () => {
     db.exec("UPDATE workspaces SET role='coordinator'");
-    const board = boardStore.createBoard(sessionId, "Desk").id;
+    const board = insertBoard(db, sessionId, "Desk").id;
     db.prepare("UPDATE sessions SET is_hidden=1 WHERE id=?").run(sessionId);
-    const { seq } = postBoardMessage(board, crypto.randomUUID(), { body: "Check the release" });
-    expect(boardStore.getPost(board, seq).delivery_refusal).toContain("no open coordinator chat");
     sessionId = crypto.randomUUID();
-    db.prepare("INSERT INTO sessions(id,workspace_id,title) VALUES(?,'w','Release follow-up')").run(
-      sessionId
-    );
+    db.prepare(
+      "INSERT INTO sessions(id,workspace_id,agent_harness,title) VALUES(?,'w','codex-app-server','Release follow-up')"
+    ).run(sessionId);
     db.exec(
-      "INSERT INTO sessions(id,workspace_id,agent_session_id) VALUES('legacy','w','already-started')"
+      "INSERT INTO sessions(id,workspace_id,agent_harness,agent_session_id) VALUES('legacy','w','codex-app-server','already-started')"
     );
-    await retryBoardMessage(board, seq);
+    const { seq } = postBoardMessage(board, crypto.randomUUID(), { body: "Check the release" });
+    await vi.waitFor(() => expect(receipt(board, seq)).toBe("delivered"));
     expect(boardStore.getBoard(board).delivery_session_id).toBe(sessionId);
     expect(withReceipts([boardStore.getPost(board, seq)])[0]).toMatchObject({
       delivery: "delivered",
@@ -3064,7 +3069,7 @@ describe("messages held for a local chat", () => {
       },
     });
     await run(api.sendMessage, { ...message("busy"), turnId: "busy", thinkingLevel: "high" });
-    const board = boardStore.createBoard(sessionId, "Release").id;
+    const board = insertBoard(db, sessionId, "Release").id;
     boardStore.savePost(board, { body: "Ready" }, { kind: "bot" });
     for (let i = 0; i < 20; i++) await send(String(i));
     const { seq: postSeq } = await postBoardMessage(board, crypto.randomUUID(), {
@@ -3080,13 +3085,13 @@ describe("messages held for a local chat", () => {
     expect(boardStore.getPost(board, postSeq).delivery_refusal).toBeNull();
     expect((await queue()).items.at(-1)).toMatchObject({
       id: post.id,
-      text: `From #release · thread 1 “Ready”\n\nShip it?`,
+      text: `From #release · thread 1 “Ready”\nThe person reads the board, not this chat. Answer there with post_to_board.\n\nShip it?`,
     });
     for (let i = 0; i < 19; i++) await remove(String(i));
     end("busy");
     await vi.waitFor(() => expect(starts().at(-1)).toBe(post.id));
     expect(engine.startTurn.mock.lastCall![0].config).toMatchObject({
-      model: "model-busy",
+      model: "board-model",
       thinkingLevel: "high",
       permissionMode: "bypass_permissions",
     });
@@ -3097,7 +3102,7 @@ describe("messages held for a local chat", () => {
 
   it("keeps a board post refused in Plan and delivers it once after a full-access turn", async () => {
     db.exec("UPDATE workspaces SET role = 'coordinator'");
-    const board = boardStore.createBoard(sessionId, "Desk").id;
+    const board = insertBoard(db, sessionId, "Desk").id;
     const remember = async (id: string, mode: "plan" | "bypass_permissions") => {
       await run(api.sendMessage, { ...message(id), turnId: id, permissionMode: mode });
       emit({
@@ -3126,7 +3131,7 @@ describe("messages held for a local chat", () => {
     expect(boardStore.readThreads(board)).toHaveLength(1);
     expect(starts()).toEqual(["plan", "full", id]);
     expect(engine.startTurn.mock.lastCall![0].config).toMatchObject({
-      model: "model-full",
+      model: "board-model",
       permissionMode: "bypass_permissions",
     });
     expect(receipt(board, post.seq)).toBe("delivered");
@@ -3150,7 +3155,7 @@ describe("messages held for a local chat", () => {
           permissionMode: mode === "plan" ? "bypass_permissions" : "plan",
         },
       });
-      const board = boardStore.createBoard(sessionId, "Desk").id;
+      const board = insertBoard(db, sessionId, "Desk").id;
       const release = holdAppSetup();
       const starting = run(api.sendMessage, {
         ...message("new"),
@@ -3172,7 +3177,7 @@ describe("messages held for a local chat", () => {
       } else {
         await vi.waitFor(() => expect(starts().at(-1)).toBe(id));
         expect(engine.startTurn.mock.lastCall![0].config).toMatchObject({
-          model: "model-new",
+          model: "board-model",
           thinkingLevel: "high",
           permissionMode: mode,
         });
@@ -3183,7 +3188,7 @@ describe("messages held for a local chat", () => {
   it("keeps a board post waiting after the person stops its holding turn", async () => {
     db.exec("UPDATE workspaces SET role='coordinator'");
     await send("busy");
-    const board = boardStore.createBoard(sessionId, "Held work").id;
+    const board = insertBoard(db, sessionId, "Held work").id;
     const { seq } = postBoardMessage(board, crypto.randomUUID(), { body: "Follow up" });
     const { id } = boardStore.getPost(board, seq);
     expect(receipt(board, seq)).toBe("waiting");
@@ -3195,7 +3200,7 @@ describe("messages held for a local chat", () => {
 
   it("returns the saved channel post after a lost acknowledgement without admitting another turn", async () => {
     db.exec("UPDATE workspaces SET role='coordinator'");
-    const board = boardStore.createBoard(sessionId, "Delivery").id;
+    const board = insertBoard(db, sessionId, "Delivery").id;
     const id = "abc5eb2a-50c0-445b-ae2c-6a402c338ea8";
     const release = holdAppSetup();
     const first = postBoardMessage(board, id, { body: "Check once" });
@@ -3212,11 +3217,11 @@ describe("messages held for a local chat", () => {
 
   it("publishes only the changed board and the first receipt already knows its admission", async () => {
     serveOperations(new Registry([...sessionHandlers, ...boardHandlers]));
-    db.exec(
-      "UPDATE workspaces SET role='coordinator'; INSERT INTO sessions(id, workspace_id) VALUES ('other-chat','w')"
-    );
-    const first = boardStore.createBoard(sessionId, "First").id;
-    const other = boardStore.createBoard("other-chat", "Other").id;
+    db.exec(`UPDATE workspaces SET role='coordinator';
+      INSERT INTO workspaces(id, repository_id, slug, state, role) VALUES ('w2','r','other','ready','coordinator');
+      INSERT INTO sessions(id, workspace_id) VALUES ('other-chat','w2')`);
+    const first = insertBoard(db, sessionId, "First").id;
+    const other = insertBoard(db, "other-chat", "Other").id;
     const send = vi.fn();
     const connection = addConnection({ close() {}, send }, null);
     for (const boardId of [first, other]) {
@@ -3253,9 +3258,222 @@ describe("messages held for a local chat", () => {
     await vi.waitFor(() => expect(receipt(first, 3)).toBe("delivered"));
   });
 
+  describe("a post whose board, chat or workspace changes around its delivery", () => {
+    const codex = "codex-app-server";
+    let board: string;
+    const configure = (coordinatorModel: string) =>
+      boardStore.updateBoardModels({
+        boardId: board,
+        coordinatorModel,
+        workerModels: [codex + ":gpt-b"],
+      });
+    const recipient = () => boardStore.getBoard(board).delivery_session_id;
+    /** What a window following the board list, these channels and their first threads is sent. */
+    function follow(...boards: string[]) {
+      serveOperations(new Registry([...sessionHandlers, ...boardHandlers]));
+      const send = vi.fn();
+      const connection = addConnection({ close() {}, send }, null);
+      const subscribeTo = (id: string, resource: string, params = {}) =>
+        handleFrame(connection, { type: "q:subscribe", id, resource, params });
+      subscribeTo("list", "boards");
+      for (const boardId of boards) {
+        subscribeTo(boardId, "boardChannel", { boardId });
+        subscribeTo(boardId + ":1", "boardThread", { boardId, thread: 1 });
+      }
+      send.mockClear();
+      return () => send.mock.calls.map(([text]) => JSON.parse(text));
+    }
+    /** A post with a paste, held while the paste is read. */
+    async function heldPaste() {
+      const contents = Promise.withResolvers<LoadedBoardTextAttachment[]>();
+      const reading = vi
+        .spyOn(attachments, "attachmentTextContents")
+        .mockReturnValueOnce(contents.promise);
+      const file = {
+        id: crypto.randomUUID(),
+        name: "log.txt",
+        mimeType: "text/plain",
+        digest: "d",
+        path: "",
+      };
+      vi.spyOn(attachments, "withAttachments").mockImplementationOnce(async (_, save) =>
+        save([file])
+      );
+      vi.spyOn(attachments, "attachmentImageParts").mockResolvedValueOnce([]);
+      await postBoardAttachments(board, crypto.randomUUID(), { body: "Use this" }, {});
+      expect(reading).toHaveBeenCalled();
+      expect(receipt(board, 1)).toBe("waiting");
+      return () =>
+        contents.resolve([{ ...file, content: "x", sizeBytes: 1, lineCount: 1, textKind: "TXT" }]);
+    }
+
+    beforeEach(() => {
+      db.exec(`UPDATE workspaces SET role = 'coordinator', first_session_id = '${sessionId}';
+        UPDATE sessions SET agent_harness = '${codex}', board_tools = 1`);
+      board = insertBoard(db, sessionId, "Release").id;
+      configure(codex + ":gpt-a");
+    });
+
+    it("sends one agent's model to that agent when the chat moved while a paste was read", async () => {
+      const release = await heldPaste();
+      await run(api.sendMessage, {
+        ...message("manual"),
+        agentHarness: "claude-code",
+        model: "sonnet",
+        turnId: "manual",
+      });
+      end("manual");
+      release();
+      await vi.waitFor(() => expect(engine.startTurn).toHaveBeenCalledTimes(2));
+      expect(recipient()).not.toBe(sessionId);
+      expect(engine.startTurn.mock.lastCall![0]).toMatchObject({
+        sessionId: recipient(),
+        config: { model: "gpt-a", harness: codex },
+      });
+    });
+
+    it("starts nothing in a workspace archived while a paste was read", async () => {
+      const release = await heldPaste();
+      db.exec("UPDATE workspaces SET state = 'archived'");
+      invalidate(["workspaces"]);
+      release();
+      await vi.waitFor(() => expect(receipt(board, 1)).toBe("not_delivered"));
+      expect(boardStore.getPost(board, 1).delivery_refusal).toMatch(/archived/);
+      expect(engine.startTurn).not.toHaveBeenCalled();
+    });
+
+    it("refuses a post when its chat went into Plan mode while a paste was read", async () => {
+      const release = await heldPaste();
+      await run(api.sendMessage, { ...message("plan"), turnId: "plan", permissionMode: "plan" });
+      release();
+      await vi.waitFor(() => expect(receipt(board, 1)).toBe("not_delivered"));
+      expect(boardStore.getPost(board, 1).delivery_refusal).toMatch(/Plan mode/);
+      expect(starts()).toEqual(["plan"]);
+    });
+
+    it("opens another chat while this one's first gateway turn is still being set up", async () => {
+      const revision = crypto.randomUUID();
+      mockGateway(revision);
+      const release = holdAppSetup();
+      const starting = run(api.sendMessage, {
+        ...message("gateway"),
+        turnId: "gateway",
+        gatewayRevision: revision,
+      });
+      const first = sessionId;
+      expect(holdingTurn(first)?.gateway?.binding.revision).toBe(revision);
+      try {
+        postBoardMessage(board, crypto.randomUUID(), { body: "Check it" });
+        expect(recipient()).not.toBe(first);
+        await vi.waitFor(() => expect(starts()).toHaveLength(1));
+        expect(engine.startTurn.mock.lastCall![0]).toMatchObject({
+          sessionId: recipient(),
+          config: { model: "gpt-a" },
+        });
+      } finally {
+        release();
+        await starting;
+      }
+    });
+
+    it("names its new chat, and reads as waiting, from the first push when its chat had to be replaced", async () => {
+      const earlier = sessionId;
+      boardStore.savePost(board, { body: "Before" }, { kind: "person", postId: "earlier" });
+      db.exec("UPDATE sessions SET gateway_revision = 'saved'");
+      const sent = follow(board);
+      const release = holdAppSetup();
+      try {
+        postBoardMessage(board, crypto.randomUUID(), { body: "Check it" });
+        const receipts = sent()
+          .filter((frame) => frame.id === board)
+          .map(({ data }) => {
+            const [before, post] = data.posts;
+            expect(before.delivery_session_id).toBe(earlier);
+            return [post.delivery, post.delivery_session_id, data.board.delivery_session_id];
+          });
+        sessionId = recipient()!;
+        expect(sessionId).not.toBe(earlier);
+        expect(receipts.length).toBeGreaterThan(0);
+        for (const each of receipts) expect(each).toEqual(["waiting", sessionId, sessionId]);
+      } finally {
+        release();
+      }
+      await vi.waitFor(() => expect(receipt(board, 2)).toBe("delivered"));
+    });
+
+    it("pushes only its own board, once, when a change of agent opens a chat", () => {
+      db.exec(`INSERT INTO workspaces(id, repository_id, slug, state, role) VALUES ('w2','r','other','ready','coordinator');
+        INSERT INTO sessions(id, workspace_id) VALUES ('other-chat','w2')`);
+      const other = insertBoard(db, "other-chat", "Other").id;
+      for (const id of [board, other]) boardStore.savePost(id, { body: "Topic" }, { kind: "bot" });
+      const sent = follow(board, other);
+      configure("claude-code:fable");
+      expect(recipient()).not.toBe(sessionId);
+      expect(sent().map((frame) => frame.id)).toEqual(["list", board, board + ":1"]);
+    });
+
+    it("shows a new name of its chat before the first post, and of a workspace it lists", async () => {
+      db.exec(`UPDATE boards SET delivery_session_id = NULL;
+        INSERT INTO workspaces(id, repository_id, slug, state) VALUES ('piece','r','mars','ready');
+        INSERT INTO sessions(id, workspace_id) VALUES ('worker','piece')`);
+      boardStore.assignWorker(board, "piece", codex + ":gpt-b");
+      const sent = follow(board);
+      const latest = () =>
+        sent()
+          .filter((frame) => frame.id === board)
+          .at(-1).data.board;
+      await run(api.updateSessionTitle, { sessionId, title: "Release room" });
+      expect(latest()).toMatchObject({ delivery_title: "Release room" });
+      engine.open.mock.calls[0]![0].onTitle({
+        sessionId: "worker",
+        agentHarness: codex,
+        title: "Ready to ship",
+      });
+      expect(latest()).toMatchObject({ workspaces: { piece: { name: "Ready to ship" } } });
+    });
+
+    it("pushes the list with its workers, as they come, change name and go", async () => {
+      db.exec(`INSERT INTO workspaces(id, repository_id, slug, state)
+          VALUES ('one','r','mars','ready'), ('two','r','Apollo','ready');
+        INSERT INTO sessions(id, workspace_id) VALUES ('chat-one','one'), ('chat-two','two')`);
+      const sent = follow();
+      const listed = () => {
+        const row = sent()
+          .at(-1)
+          .data.find((each: { id: string }) => each.id === board);
+        expect(row.workspace_ids).toEqual(
+          Object.keys(boardStore.channelPage(board)!.board.workspaces)
+        );
+        return row.workspace_ids;
+      };
+      const start = (id: string) => {
+        boardStore.assignWorker(board, id, codex + ":gpt-b");
+        invalidate(["workspaces"]); // as making the workspace does
+      };
+      start("one");
+      expect(listed()).toEqual(["one"]);
+      start("two");
+      expect(listed()).toEqual(["two", "one"]);
+      // The coordinator's own workspace is not one it lists.
+      boardStore.savePost(board, { body: "Here" }, { kind: "bot", aboutWorkspaceId: "w" });
+      expect(listed()).toEqual(["two", "one"]);
+      engine.open.mock.calls[0]![0].onTitle({
+        sessionId: "chat-two",
+        agentHarness: codex,
+        title: "Zeppelin",
+      });
+      expect(listed()).toEqual(["one", "two"]);
+      db.exec(
+        "DELETE FROM sessions WHERE workspace_id = 'one'; DELETE FROM workspaces WHERE id = 'one'"
+      );
+      invalidate(["workspaces"]); // as removing it does
+      expect(listed()).toEqual(["two"]);
+    });
+  });
+
   it("shows waiting through app setup and requires text from the person's echo", async () => {
     db.exec("UPDATE workspaces SET role='coordinator'");
-    const board = boardStore.createBoard(sessionId, "Setup").id;
+    const board = insertBoard(db, sessionId, "Setup").id;
     const { seq } = boardStore.savePost(board, { body: "@you What next?" }, { kind: "bot" }).post;
     const release = holdAppSetup();
     const { seq: postSeq } = postBoardMessage(board, crypto.randomUUID(), {
@@ -3286,7 +3504,7 @@ describe("messages held for a local chat", () => {
   it("recovers a lost queued board post with no turn record exactly once", async () => {
     db.exec("UPDATE workspaces SET role = 'coordinator'");
     await send("busy");
-    const board = boardStore.createBoard(sessionId, "Desk").id;
+    const board = insertBoard(db, sessionId, "Desk").id;
     const { seq } = await postBoardMessage(board, crypto.randomUUID(), { body: "Ready?" });
     const post = boardStore.getPost(board, seq);
     expect(await ids()).toEqual([post.id]);
@@ -3304,11 +3522,68 @@ describe("messages held for a local chat", () => {
     expect(boardStore.readThread(board, seq)).toHaveLength(1);
   });
 
+  it.each(["before", "after"])(
+    "keeps a board post's newest attempt when a stopped one settles %s it is sent",
+    async (order) => {
+      db.exec("UPDATE workspaces SET role = 'coordinator'");
+      const board = insertBoard(db, sessionId, "Desk").id;
+      const id = crypto.randomUUID();
+      const paste = Promise.withResolvers<string>();
+      vi.spyOn(pastedText, "materializeLocalChatPastedTexts").mockReturnValueOnce(paste.promise);
+      const files = Promise.withResolvers<LoadedBoardTextAttachment[]>();
+      const reading = vi
+        .spyOn(attachments, "attachmentTextContents")
+        .mockResolvedValueOnce([])
+        .mockReturnValueOnce(files.promise);
+      vi.spyOn(attachments, "attachmentImageParts").mockResolvedValue([]);
+      const file = { id: "f", name: "log.txt", mimeType: "text/plain", digest: "d", path: "" };
+      vi.spyOn(attachments, "withAttachments").mockImplementationOnce(async (_, save) =>
+        save([file])
+      );
+      const body = '<pasted-text title="log">long</pasted-text>';
+      const { seq } = await postBoardAttachments(board, id, { body }, {});
+      await vi.waitFor(() =>
+        expect(pastedText.materializeLocalChatPastedTexts).toHaveBeenCalledOnce()
+      );
+      const stopping = stop();
+      expect(receipt(board, seq)).toBe("not_delivered");
+      const settleStopped = async () => {
+        paste.resolve(body);
+        await stopping;
+        await new Promise(setImmediate);
+      };
+
+      // The retry goes to the chat that replaced the stopped one.
+      db.prepare("UPDATE sessions SET is_hidden = 1 WHERE id = ?").run(sessionId);
+      db.exec(
+        "INSERT INTO sessions (id, workspace_id, agent_harness) VALUES ('replacement', 'w', 'codex-app-server')"
+      );
+      sessionId = "replacement";
+      const retrying = retryBoardMessage(board, seq);
+      if (order === "before") {
+        await settleStopped();
+        expect(receipt(board, seq)).toBe("waiting");
+        expect(boardStore.getPost(board, seq).delivery_refusal).toBeNull();
+        await retryBoardMessage(board, seq);
+        expect(reading).toHaveBeenCalledTimes(2);
+      }
+      files.resolve([]);
+      await retrying;
+      if (order === "after") await settleStopped();
+      expect(withReceipts([boardStore.getPost(board, seq)])[0]).toMatchObject({
+        delivery: "delivered",
+        delivery_session_id: "replacement",
+        delivery_refusal: null,
+      });
+      expect(starts()).toEqual([id]);
+    }
+  );
+
   it.each([false, true])(
     "refuses a used post id with no echo before selecting a recipient (original hidden: %s)",
     async (archived) => {
       db.exec("UPDATE workspaces SET role='coordinator'");
-      const board = boardStore.createBoard(sessionId, "Release").id;
+      const board = insertBoard(db, sessionId, "Release").id;
       const id = crypto.randomUUID();
       const admit = holdAdmission();
       const post = postBoardMessage(board, id, { body: "Ready?" });
@@ -3797,7 +4072,7 @@ describe("a coordinator hears from the workspaces it started", () => {
     });
   });
 
-  it("runs a wake with the coordinator's recorded model, thinking and mode, as a board post does", async () => {
+  it("runs a wake with the coordinator's recorded model, thinking and mode when it has no board", async () => {
     await run(api.sendMessage, {
       ...message("L1"),
       sessionId: lead,
@@ -3840,6 +4115,22 @@ describe("a coordinator hears from the workspaces it started", () => {
         'read_session "checkout:1" for the rest.',
       ].join("\n")
     );
+  });
+
+  it("runs a wake on the board's model once the person changes it within the agent", async () => {
+    await busyLead("L1");
+    endLead("L1");
+    const { id: boardId } = insertBoard(db, lead, "Release");
+    boardStore.updateBoardModels({
+      boardId,
+      coordinatorModel: "codex-app-server:gpt-new",
+      workerModels: ["codex-app-server:gpt-b"],
+    });
+    await brief(sessionId, "W1");
+    end("W1");
+    await vi.waitFor(() => expect(leadStarts()).toHaveLength(2));
+    expect(leadStarts()[0]!.config).toMatchObject({ model: "model-L1" });
+    expect(leadStarts()[1]!.config).toMatchObject({ model: "gpt-new" });
   });
 
   it("gives six ends in one tick one message with six entries, the first worker as its sender", async () => {

@@ -56,6 +56,12 @@ export function getWorkspaceActivity(
   return { status, working, running, waiting };
 }
 
+/** What stops a workspace until the person acts. A finished reply does not. */
+export function needsPerson(workspace: Workspace, unread: Readonly<Record<string, boolean>>) {
+  const { status, waiting } = getWorkspaceActivity(workspace, unread);
+  return status === "error" || !!waiting;
+}
+
 export function sortByStatusPriority<T extends Workspace>(
   workspaces: T[],
   unread: Readonly<Record<string, boolean>>

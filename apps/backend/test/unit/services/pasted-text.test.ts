@@ -14,7 +14,7 @@ import {
   classifyPastedText,
   serializePastedTextTag,
 } from "@shared/pasted-text";
-import { operations } from "../../helpers";
+import { insertBoard, operations } from "../../helpers";
 
 const mocks = vi.hoisted(() => ({
   sendOrQueue: vi.fn(),
@@ -88,7 +88,7 @@ describe("Board pasted-text attachments & coordinator delivery", () => {
     db.prepare("UPDATE repositories SET root_path = ? WHERE id = 'r'").run(dir);
 
     const runBoardOp = operations(boardsApi);
-    const board = store.createBoard("s", "Ops").id;
+    const board = insertBoard(db, "s", "Ops").id;
 
     try {
       // Reject empty, NUL bytes, and oversized (> 2 MiB) text attachments
@@ -229,13 +229,15 @@ describe("Board pasted-text attachments & coordinator delivery", () => {
       expect(delivered3).toContain(`attachment: "${att3.id}"`);
       expect(delivered3).toContain("read_board");
 
-      const source = boardSource("s")!;
+      // Another chat of the board's workspace, which took none of these posts.
+      db.exec("INSERT INTO sessions (id, workspace_id, board_tools) VALUES ('reader', 'w', 1)");
+      const source = boardSource("reader")!;
       const callBoard = async (args: Record<string, unknown>) => {
         const res = await source.call(
           "read_board",
           args,
           {
-            sessionId: "s",
+            sessionId: "reader",
             turnId: "t-read",
             harness: "claude-code",
             permissionMode: "bypass_permissions",
@@ -247,6 +249,16 @@ describe("Board pasted-text attachments & coordinator delivery", () => {
           unknown
         >;
       };
+
+      // It finds the paste through its thread, then reads it by the ID found there.
+      const { messages } = (await callBoard({ board, thread: 1 })) as {
+        messages: { attachments: { id: string }[] }[];
+      };
+      expect(messages).toMatchObject([
+        { seq: 1, body: "", attachments: [{ kind: "LOG", lines: 19 }] },
+      ]);
+      const found = messages[0]!.attachments[0]!.id;
+      expect((await callBoard({ board, attachment: found })).content).toBe(smallLog);
 
       const chunk1 = await callBoard({ board, attachment: att3.id, limit: 4000 });
       expect(chunk1.content).toBe(largeJson.slice(0, 4000));

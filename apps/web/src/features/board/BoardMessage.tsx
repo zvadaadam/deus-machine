@@ -19,7 +19,6 @@ import type { SidebarProfile } from "@/features/sidebar/model/types";
 import { profileName } from "@/features/sidebar/ui/ProfileAvatar";
 import { useUnreadStore } from "@/features/session/store/unreadStore";
 import { cn } from "@/shared/lib/utils";
-import { openBoard } from "./address";
 import { BoardAvatar } from "./BoardAvatar";
 import { BoardReceipt } from "./BoardReceipt";
 import { CopyThreadLinkButton } from "./CopyThreadLink";
@@ -39,6 +38,8 @@ type MessageProps = {
   profile: SidebarProfile;
   post: BoardMessageRow;
   onQuestion?: (seq: number) => void;
+  /** In the channel: open this root's thread. */
+  onThread?: (seq: number) => void;
 };
 
 export function BoardRows({
@@ -48,6 +49,7 @@ export function BoardRows({
   channel,
   selected,
   onQuestion,
+  onThread,
   seenScope = "",
   previousDate,
 }: Omit<MessageProps, "post"> & {
@@ -100,6 +102,7 @@ export function BoardRows({
           channel={channel}
           selected={isSelected}
           onQuestion={onQuestion}
+          onThread={onThread}
           questionInView={
             !board.read_only &&
             !!post.answer_to &&
@@ -112,7 +115,7 @@ export function BoardRows({
             <button
               type="button"
               aria-expanded={isSelected}
-              onClick={() => openBoard(board.id, post.seq)}
+              onClick={() => onThread?.(post.seq)}
               className={cn(
                 "group/replies text-accent-blue mt-1.5 inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-sm py-0.5 text-left text-xs font-medium pointer-coarse:min-h-9",
                 !post.reply_count &&
@@ -162,6 +165,7 @@ function BoardMessage({
   channel,
   selected,
   onQuestion,
+  onThread,
   questionInView,
   seenScope,
   entering,
@@ -240,7 +244,7 @@ function BoardMessage({
       onClick={
         channel
           ? (event) => {
-              if (shouldOpenThreadOnClick(event)) openBoard(board.id, post.seq);
+              if (shouldOpenThreadOnClick(event)) onThread?.(post.seq);
             }
           : undefined
       }

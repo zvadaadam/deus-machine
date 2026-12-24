@@ -41,9 +41,11 @@ import {
   unarchiveWorkspace,
 } from "../../../src/services/workspace-archive.service";
 import {
+  createLocalWorkspace,
   failInterruptedWorkspaces,
   retryWorkspaceInit,
 } from "../../../src/services/workspace-init.service";
+import * as boards from "../../../src/services/boards/store";
 import {
   deleteFailedWorkspace,
   insertWorkspaceFixture,
@@ -145,6 +147,45 @@ afterEach(() => {
 });
 
 describe("starting a workspace", () => {
+  it("opens an empty board immediately and keeps its reserved coordinator through a checkout retry", async () => {
+    const board = {
+      repoId: "r",
+      name: "Release",
+      coordinatorModel: "codex-app-server:gpt-5",
+      workerModels: ["claude-code:sonnet"],
+    };
+    const { workspaceId, firstSessionId } = await createLocalWorkspace(
+      { repository_id: board.repoId, source_branch: "delayed" },
+      {
+        role: "coordinator",
+        firstHarness: "codex-app-server",
+        onInsert: (id) => boards.reserveBoard("b", id, board),
+      }
+    );
+    const page = () => boards.channelPage("b")!;
+    const post = () => boards.savePost("b", { body: "Hello" }, { kind: "person", postId: "hi" });
+    expect(page().board).toMatchObject({ workspace_id: workspaceId, read_only: "initializing" });
+    expect(post).toThrow(/Starting the coordinator/);
+    await vi.waitFor(() => expect(page().board.read_only).toBe("error"), { timeout: 8000 });
+    expect(post).toThrow(/could not start/);
+
+    git("branch", "delayed");
+    await retryWorkspaceInit(workspaceId);
+    await vi.waitFor(() => expect(page().board.read_only).toBeNull(), { timeout: 8000 });
+    expect(page().board).toMatchObject({
+      last_seq: 0,
+      delivery_session_id: firstSessionId,
+      delivery_harness: "codex-app-server",
+      coordinator_model: board.coordinatorModel,
+      worker_models: board.workerModels,
+    });
+    expect(row(workspaceId)).toMatchObject({
+      role: "coordinator",
+      current_session_id: firstSessionId,
+    });
+    expect(db().prepare("SELECT count(*) FROM messages").pluck().get()).toBe(0);
+  });
+
   it("makes the checkout and the first chat, and pushes every stage to clients", async () => {
     const stages = new Set();
     mocks.invalidate.mockImplementation((resources: string[]) => {

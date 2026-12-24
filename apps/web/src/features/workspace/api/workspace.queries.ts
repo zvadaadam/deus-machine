@@ -10,7 +10,7 @@ import {
   useQueryClient,
   keepPreviousData,
 } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { produce } from "immer";
 import { api } from "@shared/api";
 import type { InputOf } from "@shared/api/op";
@@ -25,6 +25,7 @@ import type { WorkspaceStatus } from "@shared/enums";
 import { mergeWorkspaceDelta } from "../lib/workspace.utils";
 import { diffStatsToAsk, isWorkspaceWorking } from "../lib/diffStats";
 import { track } from "@/platform/analytics";
+import { tempo } from "@/shared/lib/tempo";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { useWorkspaceStore } from "../store/workspaceStore";
 
@@ -300,7 +301,6 @@ type CreateWorkspaceParams =
       /** With `location: "cloud"`, the organization it starts in (the backend's default when absent). */
       organization_id?: string;
       source_branch?: string;
-      role?: "coordinator";
       pr_number?: number;
       pr_url?: string;
       pr_title?: string;
@@ -354,8 +354,34 @@ function useRemoveWorkspace(action: typeof api.archiveWorkspace | typeof api.del
   });
 }
 
+/** Archive and tell the person: progress only when it is slow, then Undo. Its row may be gone by then. */
 export function useArchiveWorkspace() {
-  return useRemoveWorkspace(api.archiveWorkspace);
+  const { mutateAsync: archive } = useRemoveWorkspace(api.archiveWorkspace);
+  const { mutate: restore } = useUnarchiveWorkspace();
+  return useCallback(
+    async (workspaceId: string) => {
+      let toastId: ReturnType<typeof toast.loading> | undefined;
+      // A local archive usually finishes before a progress message can be read.
+      const pending = setTimeout(() => {
+        toastId = toast.loading("Archiving…");
+      }, tempo.moderate.duration * 1000);
+      try {
+        await archive(workspaceId);
+        const { selectedWorkspaceId, selectWorkspace } = useWorkspaceStore.getState();
+        if (selectedWorkspaceId === workspaceId) selectWorkspace(null);
+        toast.success("Workspace archived", {
+          id: toastId,
+          duration: 5000,
+          action: { label: "Undo", onClick: () => restore(workspaceId) },
+        });
+      } catch (error) {
+        toast.error(getErrorMessage(error), { id: toastId });
+      } finally {
+        clearTimeout(pending);
+      }
+    },
+    [archive, restore]
+  );
 }
 
 export function useArchiveRepoWorkspaces(repoId: string) {
@@ -427,7 +453,8 @@ export function useUpdateWorkspaceStatus() {
       return { workspaceId, previousStatus };
     },
 
-    onError: (_err, _vars, context) => {
+    onError: (error, _vars, context) => {
+      toast.error(getErrorMessage(error));
       if (context?.previousStatus === undefined) return;
       queryClient.setQueryData<RepoGroup[]>(queryKey, (old) => {
         if (!old) return old;
