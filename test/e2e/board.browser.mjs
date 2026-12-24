@@ -542,13 +542,6 @@ async function run() {
     const newBoard = page.getByRole("button", { name: "New board", exact: true });
     for (const name of ["Start new project", "Clone from GitHub", "Open local project"])
       await page.getByRole("button", { name, exact: true }).waitFor();
-    assert.equal(await newBoard.count(), 0);
-    await page.keyboard.press("Control+,");
-    await page.getByRole("button", { name: "Experimental", exact: true }).click();
-    const coordinatorSetting = page.getByRole("switch", { name: "Coordinator workspaces" });
-    assert.equal(await coordinatorSetting.getAttribute("aria-checked"), "false");
-    await coordinatorSetting.click();
-    await page.getByRole("button", { name: "Back to app" }).click();
     await newBoard.waitFor();
     assert.equal(await page.locator("section[aria-label$=' workspaces']").count(), 0);
     const createBoard = async (name) => {
@@ -586,9 +579,6 @@ async function run() {
     );
     assert.equal(workspace.role, "coordinator");
     assert.equal(new URL(page.url()).pathname, "/b/" + board.id);
-    // An existing coordinator and its board keep working when creation is switched off.
-    await host.write("saveSetting", { key: "coordinator_workspaces", value: false });
-    await page.reload();
     const feed = page.getByRole("region", { name: "Channel messages" });
     await feed.getByRole("heading", { name: "Welcome to #release-desk" }).waitFor();
     const mobileWorkspace = await host.write("createWorkspace", { repository_id: "project" });
@@ -1744,7 +1734,6 @@ async function run() {
     await host.write("updateWorkspace", { workspaceId: board.workspace_id, state: "ready" });
     await boardRow.waitFor();
     // The agent may archive a chat it started. Its board then delivers to the newest open chat.
-    await host.write("saveSetting", { key: "coordinator_workspaces", value: true });
     const handoffBoard = await createBoard("Release handoff");
     const handoffWorkspace = await host.read("workspace", {
       workspaceId: handoffBoard.workspace_id,

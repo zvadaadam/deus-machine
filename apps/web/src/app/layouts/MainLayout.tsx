@@ -70,7 +70,7 @@ import {
 } from "@/features/workspace/lib/workspaceAddress";
 import { AutomationsPage, useAutomations } from "@/features/automations";
 import { BoardPage } from "@/features/board/BoardPage";
-import { leaveBoard, NEW_BOARD, useBoardAddress } from "@/features/board/address";
+import { NEW_BOARD, useBoardAddress } from "@/features/board/address";
 import { NewBoard } from "@/features/board/NewBoard";
 import { useBoards } from "@/features/board/queries";
 import { CustomizePage } from "@/features/customize";
@@ -142,12 +142,10 @@ export function MainLayout() {
   const settingsLoaded = useSettings().data !== undefined;
   const automationsEnabled = useExperimentalFeature("experimental_automations");
   const customizeEnabled = useExperimentalFeature("experimental_customize");
-  const canCreateBoard = useExperimentalFeature("coordinator_workspaces");
-  const newBoard = board?.boardId === NEW_BOARD;
   const showAutomations = automationsOpen && automationsEnabled;
   const showCustomize = customizeOpen && customizeEnabled;
   // The form stays open under Settings, Automations and Customize, and keeps what was typed.
-  const boardForm = newBoard && canCreateBoard;
+  const boardForm = board?.boardId === NEW_BOARD;
   const creatingBoard = boardForm && !settingsOpen && !showAutomations && !showCustomize;
 
   // Close a gated view cleanly if its experimental toggle is turned off while open.
@@ -155,7 +153,6 @@ export function MainLayout() {
     if (!settingsLoaded) return;
     if (automationsOpen && !automationsEnabled) closeAutomations();
     if (customizeOpen && !customizeEnabled) closeCustomize();
-    if (newBoard && !canCreateBoard) leaveBoard();
   }, [
     settingsLoaded,
     automationsOpen,
@@ -164,8 +161,6 @@ export function MainLayout() {
     customizeOpen,
     customizeEnabled,
     closeCustomize,
-    newBoard,
-    canCreateBoard,
   ]);
 
   // TanStack Query
@@ -543,7 +538,7 @@ export function MainLayout() {
         <AutomationsPage />
       ) : showCustomize ? (
         <CustomizePage />
-      ) : creatingBoard ? null : board && !newBoard ? (
+      ) : creatingBoard ? null : board && !boardForm ? (
         <BoardPage key={board.boardId} address={board} profile={sidebarProfile} />
       ) : (
         <MainContent

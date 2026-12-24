@@ -265,7 +265,6 @@ async function run() {
     path.join(dir, "preferences.json"),
     JSON.stringify({
       onboarding_completed: true,
-      coordinator_workspaces: true,
       remote_access_enabled: false,
       chat_view: "bubbles",
     })
