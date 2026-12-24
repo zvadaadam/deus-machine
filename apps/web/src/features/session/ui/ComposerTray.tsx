@@ -61,9 +61,14 @@ export function QueueTray({
           </m.div>
         )}
         {install && (
-          <Collapse key="install" className="shrink-0">
+          <Collapse key="install" className="relative isolate shrink-0 rounded-t-2xl">
+            <div
+              aria-hidden
+              className="bg-primary/25 dark:bg-primary/20 tempo-moderate ease-move pointer-events-none absolute inset-0 -z-10 origin-left transition-transform"
+              style={{ transform: `scaleX(${(install.percent ?? 0) / 100})` }}
+            />
             <div className="text-text-secondary flex min-h-8 items-center gap-2 px-4 text-xs">
-              <Loader2 aria-hidden className="text-text-tertiary size-3.5 shrink-0 animate-spin" />
+              <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin" />
               <span role="status" className="truncate">
                 Installing {install.label}
               </span>

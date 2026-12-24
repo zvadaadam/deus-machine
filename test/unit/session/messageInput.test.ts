@@ -191,7 +191,9 @@ it("shows this local turn's install above the input without starting a login che
 
   const cli = { harness, state: "installing" };
   client.setQueryData(key, { clis: [cli] });
-  expect(show()).toMatch(/role="status"[^>]*>Installing Codex<.*<textarea/);
+  const starting = show();
+  expect(starting).toMatch(/role="status"[^>]*>Installing Codex<.*<textarea/);
+  expect(starting).toContain("scaleX(0)");
   expect(renderInput({ workspaceKind: "cloud", sessionStatus: "working" })).not.toContain(
     "Installing"
   );
@@ -199,7 +201,7 @@ it("shows this local turn's install above the input without starting a login che
   expect(show("working", "claude-code")).not.toContain("Installing");
 });
 
-it("keeps the queue below the download and drops the percentage while verifying", () => {
+it("fills the install row above the queue and drops the percentage while verifying", () => {
   const harness = "claude-code";
   const key = queryKeys.settings.agentAuth;
   const cli = { harness, state: "installing", totalBytes: 5 };
@@ -213,12 +215,15 @@ it("keeps the queue below the download and drops the percentage while verifying"
     paused: null,
   });
   client.setQueryData(key, { clis: [{ ...cli, receivedBytes: 2 }] });
-  expect(show()).toMatch(
+  const downloading = show();
+  expect(downloading).toContain("scaleX(0.4)");
+  expect(downloading).toMatch(
     /Installing Claude Code<\/span>.*>40%<.*Queued messages.*Review this.*<textarea/
   );
   client.setQueryData(key, { clis: [{ ...cli, receivedBytes: 5 }] });
   const verifying = show();
   expect(verifying).toContain("Installing Claude Code");
+  expect(verifying).toContain("scaleX(1)");
   expect(verifying).not.toContain(">100%<");
   client.setQueryData(key, { clis: [{ harness, state: "ready" }], auth: [] });
   const ready = show();
