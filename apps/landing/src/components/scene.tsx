@@ -1,0 +1,346 @@
+import { useMemo, type CSSProperties, type ReactNode } from "react";
+import { MOVE, Working, appears, useMoves, useScene, useSettled, type Track } from "./motion";
+import largeBase from "@/images/scene/large-base.webp";
+import largeSide1 from "@/images/scene/large-side-1.webp";
+import largeSide2 from "@/images/scene/large-side-2.webp";
+import largeSide3 from "@/images/scene/large-side-3.webp";
+import largeHead from "@/images/scene/large-head.webp";
+import largeTime from "@/images/scene/large-time.webp";
+import largeOpen from "@/images/scene/large-open.webp";
+import largeAnswered from "@/images/scene/large-answered.webp";
+import largePosts from "@/images/scene/large-posts.webp";
+import smallBase from "@/images/scene/small-base.webp";
+import smallSide1 from "@/images/scene/small-side-1.webp";
+import smallSide2 from "@/images/scene/small-side-2.webp";
+import smallSide3 from "@/images/scene/small-side-3.webp";
+import smallHead from "@/images/scene/small-head.webp";
+import smallTime from "@/images/scene/small-time.webp";
+import smallOpen from "@/images/scene/small-open.webp";
+import smallAnswered from "@/images/scene/small-answered.webp";
+import smallPosts from "@/images/scene/small-posts.webp";
+import phoneBefore from "@/images/scene/phone-before.webp";
+import phoneAfter from "@/images/scene/phone-after.webp";
+import phonePosts from "@/images/scene/phone-posts.webp";
+
+/*
+ * Eighteen seconds of the app, captured as it ran: the question is answered, then two agents finish
+ * and the coordinator posts their reports. Everything is placed in the app's own pixels.
+ */
+const LENGTH = 18;
+const ANSWERED = 3;
+const REPORTS = [7, 12];
+const SIDE = 344;
+const UP = 500;
+const LOW = 525.43;
+const POST = 95.5;
+const TIME = { left: 262, top: 190, width: 78 };
+
+/** The posts clear before the still returns, so two moments never show through each other. */
+const startsOver = (posts: string, length: number): Track[] => [
+  [
+    posts,
+    [
+      [0, { opacity: 1 }],
+      [length - 0.8, { opacity: 1 }],
+      [length - 0.5, { opacity: 0 }],
+      [length, { opacity: 0 }],
+    ],
+  ],
+  [
+    ".at-work",
+    [
+      [0, { opacity: 1 }],
+      [length - 0.45, { opacity: 1 }],
+      [length, { opacity: 0 }],
+    ],
+  ],
+];
+
+const LARGE = {
+  size: [1440, 728],
+  base: largeBase,
+  sides: [largeSide1, largeSide2, largeSide3],
+  head: largeHead,
+  time: largeTime,
+  open: largeOpen,
+  answered: largeAnswered,
+  posts: largePosts,
+  pane: { left: 452, top: 53, width: 880, height: 562 },
+  /** Where the posts under the question start, before anything new arrives. */
+  rest: 227.56,
+  timeHeight: 480,
+  /** How far the channel scrolls back to show the question, where it is out of sight. */
+  back: 0,
+  dots: [
+    [210.94, 242.94, 418.94, 450.94, 562.94, 594.94],
+    [242.94, 274.94, 418.94, 450.94, 562.94, 594.94],
+    [274.94, 418.94, 450.94, 562.94, 594.94],
+    [274.94, 418.94, 450.94, 594.94],
+  ],
+} as const;
+const SMALL = {
+  size: [1180, 522],
+  base: smallBase,
+  sides: [smallSide1, smallSide2, smallSide3],
+  head: smallHead,
+  time: smallTime,
+  open: smallOpen,
+  answered: smallAnswered,
+  posts: smallPosts,
+  pane: { left: 345, top: 53, width: 834, height: 356 },
+  rest: 21.56,
+  timeHeight: 290,
+  back: 262,
+  dots: [
+    [210.94, 242.94, 418.94, 450.94],
+    [242.94, 274.94, 418.94, 450.94],
+    [274.94, 418.94, 450.94],
+    [274.94, 418.94, 450.94],
+  ],
+} as const;
+type Window = typeof LARGE | typeof SMALL;
+
+const COMPACT = "(height < 850px) or (width < 64rem)";
+
+/** The whole app, at work. A short or narrow page gets the app in a smaller window. */
+export function AppWindow({ alt, className }: { alt: string; className: string }) {
+  const compact = useMoves(COMPACT);
+  const moves = useMoves("width >= 40rem");
+  const settled = useSettled();
+  const view = compact ? SMALL : LARGE;
+  return (
+    <div className={`product relative overflow-hidden ${className}`}>
+      {/* Lazy, so a page never fetches the capture it hides: this one on a phone, the phone's elsewhere. */}
+      <picture>
+        <source media={COMPACT} srcSet={smallBase} width={2360} height={1044} />
+        <img
+          src={largeBase}
+          alt={alt}
+          width={2880}
+          height={1456}
+          loading="lazy"
+          className="h-auto w-full"
+        />
+      </picture>
+      {settled && moves && <AtWork key={compact ? "small" : "large"} view={view} />}
+    </div>
+  );
+}
+
+function AtWork({ view }: { view: Window }) {
+  const [W] = view.size;
+  const u = (n: number) => `${(n / W) * 100}cqw`;
+  const box = (b: Partial<Record<"left" | "top" | "width" | "height", number>>): CSSProperties =>
+    Object.fromEntries(Object.entries(b).map(([side, n]) => [side, u(n)]));
+
+  const tracks = useMemo<Track[]>(() => {
+    const to = (n: number) => ({ transform: `translateY(${(n / W) * 100}cqw)`, easing: MOVE });
+    const channel: Track = [
+      ".channel",
+      [
+        [0, to(0)],
+        ...(view.back
+          ? ([
+              [1.2, to(0)],
+              [1.9, to(view.back)],
+              [6.5, to(view.back)],
+              [7.1, to(0)],
+            ] as const)
+          : []),
+        [REPORTS[0] + (view.back ? 0.2 : 0), to(0)],
+        [REPORTS[0] + (view.back ? 0.7 : 0.5), to(-POST)],
+        [REPORTS[1], to(-POST)],
+        [REPORTS[1] + 0.5, to(-2 * POST)],
+      ],
+    ];
+    return [
+      channel,
+      [
+        ".pick",
+        [
+          [2.3, { opacity: 0 }],
+          [2.45, { opacity: 1 }],
+          [ANSWERED, { opacity: 1 }],
+          [ANSWERED + 0.15, { opacity: 0 }],
+        ],
+      ],
+      appears(".answered", ANSWERED),
+      appears(".side-1", ANSWERED),
+      appears(".side-2", REPORTS[0]),
+      appears(".side-3", REPORTS[1]),
+      [
+        ".pushing",
+        [
+          [REPORTS[1], { opacity: 1 }],
+          [REPORTS[1] + 0.2, { opacity: 0 }],
+        ],
+      ],
+      [
+        ".seconds",
+        [
+          [0, { transform: "translateX(0)", easing: `steps(${LENGTH})` }],
+          [LENGTH, { transform: "translateX(-100%)" }],
+        ],
+      ],
+      ...startsOver(".channel-in", LENGTH),
+    ];
+  }, [view, W]);
+  const ref = useScene<HTMLDivElement>(tracks, LENGTH);
+
+  /** A working mark over the still one in the capture under it. */
+  const mark = (left: number, top: number, size: number, on: string) => (
+    <span
+      key={top}
+      className="absolute"
+      style={{ ...box({ left, top, width: size, height: size }), background: on }}
+    >
+      <Working size={size} style={{ width: "100%", height: "100%" }} />
+    </span>
+  );
+  const side = (n: 0 | 1 | 2 | 3, capture?: string) => (
+    <div className={`layer side-${n}`} style={{ opacity: n ? 0 : 1 }}>
+      {capture && <Layer src={capture} style={box({ width: SIDE })} />}
+      {view.dots[n].map((top) => mark(18, top, 14, "#0b0b0b"))}
+    </div>
+  );
+  const { left, top, width, height } = view.pane;
+  return (
+    <div ref={ref} aria-hidden className="layer">
+      <div className="layer at-work" style={{ opacity: 0 }}>
+        <div
+          className="absolute overflow-hidden bg-[#141414]"
+          style={box({ left, top, width, height })}
+        >
+          <div className="channel-in layer">
+            <div className="channel layer">
+              <Layer src={view.open} style={box({ top: view.rest - UP, width, height: UP })} />
+              <span
+                className="pick absolute rounded-[0.55cqw] bg-white/[0.07]"
+                style={{
+                  ...box({ left: 60, top: view.rest - 82.5, width: 511, height: 34 }),
+                  opacity: 0,
+                }}
+              />
+              {mark(151, view.rest - 211.5, 12, "#141414")}
+              <div className="answered layer" style={{ opacity: 0 }}>
+                <Layer
+                  src={view.answered}
+                  style={box({ top: view.rest - UP, width, height: UP })}
+                />
+                {mark(151, view.rest - 169.94, 12, "#141414")}
+              </div>
+              <Layer src={view.posts} style={box({ top: view.rest, width, height: LOW })} />
+              {mark(151, view.rest + 16, 12, "#141414")}
+              <div className="pushing layer">{mark(150, view.rest + 110, 15, "#141414")}</div>
+            </div>
+          </div>
+          {/* Opaque, so the still under the scene never shows through the shaded edge. */}
+          <div
+            className="absolute inset-x-0 top-0 bg-linear-to-b from-[#141414] to-[#141414]/0"
+            style={box({ height: 44 })}
+          />
+        </div>
+        <div className="side-1 layer" style={{ opacity: 0 }}>
+          <Layer src={view.head} style={box({ left: SIDE + 8, top: 9, width: W - SIDE - 16 })} />
+        </div>
+        {side(0)}
+        {side(1, view.sides[0])}
+        {side(2, view.sides[1])}
+        {side(3, view.sides[2])}
+        <div className="absolute overflow-hidden" style={box({ ...TIME, height: view.timeHeight })}>
+          <Layer src={view.time} className="seconds" style={{ height: "100%", width: "1800%" }} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** One captured piece of the app. */
+function Layer({
+  src,
+  style,
+  className = "",
+}: {
+  src: string;
+  style?: CSSProperties;
+  className?: string;
+}) {
+  return (
+    <img
+      src={src}
+      alt=""
+      decoding="async"
+      className={`absolute max-w-none ${className}`}
+      style={style}
+    />
+  );
+}
+
+const REPORT_AT = 3;
+const PHONE_LENGTH = 14;
+const NEW_POST = (343 / 2233) * -100;
+const PHONE: Track[] = [
+  [
+    ".posts",
+    [
+      [REPORT_AT, { transform: "translateY(0)", easing: "cubic-bezier(0.32, 0.72, 0, 1)" }],
+      [REPORT_AT + 0.55, { transform: `translateY(${NEW_POST}%)` }],
+    ],
+  ],
+  appears(".after", REPORT_AT, 0.55),
+  ...startsOver(".posts-in", PHONE_LENGTH),
+];
+
+/** The channel in the iPhone app, as a report arrives. */
+export function PhoneChannel({ alt, className }: { alt: string; className: string }) {
+  const moves = useMoves("width < 40rem");
+  const settled = useSettled();
+  return (
+    <div className={`phone relative overflow-hidden ${className}`}>
+      <img
+        src={phoneBefore}
+        alt={alt}
+        width={1206}
+        height={2622}
+        loading="lazy"
+        className="h-auto w-full"
+      />
+      {settled && moves && (
+        <Playing tracks={PHONE} length={PHONE_LENGTH}>
+          <div className="at-work layer" style={{ opacity: 0 }}>
+            <Layer src={phoneBefore} style={{ width: "100%" }} />
+            <Layer src={phoneAfter} className="after" style={{ width: "100%", opacity: 0 }} />
+            <div
+              className="absolute inset-x-0 overflow-hidden bg-[#0a0a0a]"
+              style={{ top: "16.78%", height: "72.08%" }}
+            >
+              <div className="posts-in layer">
+                <Layer src={phonePosts} className="posts" style={{ width: "100%" }} />
+              </div>
+            </div>
+          </div>
+        </Playing>
+      )}
+    </div>
+  );
+}
+
+/** A scene over its still. */
+export function Playing({
+  tracks,
+  length,
+  once,
+  children,
+}: {
+  tracks: readonly Track[];
+  length: number;
+  once?: boolean;
+  children: ReactNode;
+}) {
+  const ref = useScene<HTMLDivElement>(tracks, length, { once });
+  return (
+    <div ref={ref} aria-hidden className="layer">
+      {children}
+    </div>
+  );
+}
