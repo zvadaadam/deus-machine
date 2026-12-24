@@ -459,9 +459,8 @@ web app (see `test/e2e/README.md`).
 ### Coordinator boards
 
 A coordinator directs work in other local workspaces and reports to the person on a board.
-Settings → Experimental → Coordinator workspaces (`coordinator_workspaces`, off by default) shows
-New board in the sidebar, the only way to make a board and its coordinator workspace.
-New board (`/b/new`) asks for a name, a local project, a coordinator model and one or more worker models.
+New board in the sidebar is the only way to make a board and its coordinator workspace.
+Its form (`/b/new`) asks for a name, a local project, a coordinator model and one or more worker models.
 `createBoard` reserves the board and its workspace in one transaction. The empty channel opens
 immediately and accepts posts when the checkout and first chat are ready. A retry keeps the first
 chat’s reserved id and harness. Clicking the board’s name opens About this board in the thread’s column, over

@@ -12,12 +12,6 @@ interface ExperimentalFeatureDefinition {
  * Adding or graduating a feature is a single-entry edit here.
  */
 export const EXPERIMENTAL_FEATURES = {
-  coordinator_workspaces: {
-    id: "coordinator-workspaces",
-    label: "Coordinator workspaces",
-    description: "A coordinator hands work to other workspaces and reports to you on a board.",
-    keywords: ["coordinator", "board", "workspaces"],
-  },
   experimental_automations: {
     id: "experimental-automations",
     label: "Automations",
