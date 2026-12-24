@@ -25,6 +25,8 @@ it.each([
   ["fetch", "https://cdn.test\\PRIVATE\\asset.js", "https://cdn.test"],
   ["fetch", "https:/PRIVATE/asset.js", "https:"],
   ["fetch", "https:///PRIVATE/asset.js", "https:"],
+  ["fetch", "https://\t/PRIVATE/asset.js", "https:"],
+  ["fetch", "https://\n/PRIVATE/asset.js", "https:"],
   ["fetch", "data://PRIVATE,IMAGE", "data:"],
   ["xhr", "/api/files/stream?path=/Users/PRIVATE/a.png", ""],
   ["fetch", "http://PRIVATE:PRIVATE@localhost:3000?q=PRIVATE", "http://localhost:3000"],

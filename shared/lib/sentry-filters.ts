@@ -34,8 +34,8 @@ export function beforeSend(event: ErrorEvent): ErrorEvent | null {
 function schemeAndHost(address: string): string {
   try {
     const { protocol, host } = new URL(address);
-    // The parser reads `https:/file` and `https:///file` as a host too.
-    return /^https?:\/\/[^/\\]/i.test(address) ? `${protocol}//${host}` : protocol;
+    // The parser reads `https:/file` and `https:///file` as a host too, and skips tabs and newlines.
+    return /^https?:\/\/[^/\\\s]/i.test(address) ? `${protocol}//${host}` : protocol;
   } catch {
     return "";
   }
