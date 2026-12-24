@@ -16,8 +16,8 @@ const grid = (res: number) => {
 };
 /** An agent at work, as the sidebar marks one, and the chat's own mark while a tool runs. */
 const MARKS = {
-  working: { cells: grid(8), res: 8, rgb: "121, 121, 121", light: shimmer },
-  tool: { cells: grid(12), res: 12, rgb: "191, 135, 34", light: sweep },
+  working: { cells: grid(8), res: 8, color: "var(--mark-working)", light: shimmer },
+  tool: { cells: grid(12), res: 12, color: "var(--mark-tool)", light: sweep },
 };
 
 function shimmer({ nx, ny, dist, seed }: Cell, t: number) {
@@ -50,11 +50,12 @@ export function Working({ mark = "working", size }: { mark?: keyof typeof MARKS;
     const canvas = ref.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
-    const { cells, res, rgb, light: lightOf } = MARKS[mark];
+    const { cells, res, light: lightOf } = MARKS[mark];
     canvas.width = canvas.height = size * 2;
     ctx.scale(2, 2);
     const cell = size / res;
     const dot = cell * 0.8;
+    ctx.fillStyle = getComputedStyle(canvas).color;
     let frame = 0;
     const draw = (now: number) => {
       frame = requestAnimationFrame(draw);
@@ -63,16 +64,16 @@ export function Working({ mark = "working", size }: { mark?: keyof typeof MARKS;
       ctx.beginPath();
       ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
       ctx.clip();
-      ctx.fillStyle = `rgba(${rgb}, 0.04)`;
+      ctx.globalAlpha = 0.04;
       ctx.fill();
       for (const one of cells) {
         const light = lightOf(one, now / 1000);
         if (light < 0.008) continue;
         const x = one.col * cell + cell * 0.1;
         const y = one.row * cell + cell * 0.1;
-        ctx.fillStyle = `rgba(${rgb}, ${light * 0.3})`;
+        ctx.globalAlpha = light * 0.3;
         ctx.fillRect(x - dot * 0.2, y - dot * 0.2, dot * 1.4, dot * 1.4);
-        ctx.fillStyle = `rgba(${rgb}, ${light})`;
+        ctx.globalAlpha = light;
         ctx.fillRect(x, y, dot, dot);
       }
       ctx.restore();
@@ -87,5 +88,12 @@ export function Working({ mark = "working", size }: { mark?: keyof typeof MARKS;
       cancelAnimationFrame(frame);
     };
   }, [mark, size]);
-  return <canvas ref={ref} aria-hidden className="block h-full w-full" />;
+  return (
+    <canvas
+      ref={ref}
+      aria-hidden
+      className="block h-full w-full"
+      style={{ color: MARKS[mark].color }}
+    />
+  );
 }

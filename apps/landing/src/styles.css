@@ -58,7 +58,15 @@ html {
   --control-hover: color-mix(in oklch, var(--fg) 5%, var(--control));
   --red: oklch(0.65 0.13 20);
   --signal: oklch(0.78 0.09 345);
-  --out: cubic-bezier(0.23, 1, 0.32, 1);
+  --mark-working: rgb(121 121 121);
+  --mark-tool: rgb(191 135 34);
+
+  /* The app's three tempo tiers, a little slower: a page is read, not worked in. */
+  --tempo-fast: 120ms;
+  --tempo-moderate: 200ms;
+  --tempo-slow: 420ms;
+  --tempo-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-slide: cubic-bezier(0.32, 0.72, 0, 1);
 
   min-height: 100vh;
   overflow-x: clip;
@@ -135,12 +143,12 @@ html {
   opacity: 0;
 }
 .landing a {
-  transition: color 120ms ease;
+  transition: color var(--tempo-fast) var(--tempo-ease);
 }
 .landing .press {
   transition:
-    background-color 120ms ease,
-    scale 140ms var(--out);
+    background-color var(--tempo-fast) var(--tempo-ease),
+    scale var(--tempo-fast) var(--tempo-ease);
 }
 .landing .press:active {
   scale: 0.97;
@@ -184,7 +192,7 @@ html {
   grid-template-columns: repeat(5, 1fr);
   gap: 12px;
   margin: -28px -40px -24px;
-  mask-image: linear-gradient(#000 60%, transparent 96%);
+  mask-image: linear-gradient(black 60%, transparent 96%);
 }
 .wall > * {
   --from: -60px;
@@ -231,7 +239,7 @@ html {
   height: 14.8%;
   cursor: pointer;
   border-radius: var(--radius-lg);
-  transition: background-color 120ms ease;
+  transition: background-color var(--tempo-fast) var(--tempo-ease);
 }
 .question label::after {
   content: "";
@@ -239,7 +247,7 @@ html {
   inset: -9% 0;
 }
 .question label:active {
-  background: rgb(255 255 255 / 0.1);
+  background: --alpha(var(--color-white) / 10%);
 }
 .question label:nth-of-type(1) {
   top: 28.8%;
@@ -342,12 +350,12 @@ html {
   cursor: pointer;
   white-space: nowrap;
   transition:
-    color 120ms ease,
-    background-color 120ms ease;
+    color var(--tempo-fast) var(--tempo-ease),
+    background-color var(--tempo-fast) var(--tempo-ease);
 }
 .phone-tabs label:has(:checked) {
   background: var(--chosen);
-  color: #fff;
+  color: var(--color-white);
 }
 @media (width < 40rem) {
   .phone-tabs {
@@ -381,10 +389,10 @@ html {
   font-weight: 600;
   line-height: 24px;
   letter-spacing: -0.012em;
-  transition: color 200ms ease;
+  transition: color var(--tempo-moderate) var(--tempo-ease);
 }
 .limit[data-continues] .title {
-  color: #fff;
+  color: var(--color-white);
 }
 .limit .mark {
   position: relative;
@@ -396,12 +404,12 @@ html {
   background: color-mix(in oklch, var(--red) 16%, transparent);
   color: var(--red);
   transition:
-    color 200ms ease,
-    background-color 200ms ease;
+    color var(--tempo-moderate) var(--tempo-ease),
+    background-color var(--tempo-moderate) var(--tempo-ease);
 }
 .limit[data-continues] .mark {
-  background: rgb(255 255 255 / 0.08);
-  color: #fff;
+  background: --alpha(var(--color-white) / 8%);
+  color: var(--color-white);
 }
 .limit svg {
   position: absolute;
@@ -413,8 +421,8 @@ html {
   stroke-linecap: round;
   stroke-linejoin: round;
   transition:
-    opacity 200ms ease,
-    scale 200ms var(--out);
+    opacity var(--tempo-moderate) var(--tempo-ease),
+    scale var(--tempo-moderate) var(--tempo-ease);
 }
 .limit:not([data-continues]) .clock,
 .limit[data-continues] .stop {
@@ -425,7 +433,7 @@ html {
   min-width: 150px;
   min-height: 44px;
   border-radius: var(--radius-lg);
-  background: #fff;
+  background: var(--color-white);
   padding-inline: 16px;
   color: var(--ink);
   font-size: 15px;
@@ -450,13 +458,13 @@ html {
 
 @media (hover: hover) and (pointer: fine) {
   .landing .question label:hover {
-    background: rgb(255 255 255 / 0.05);
+    background: --alpha(var(--color-white) / 5%);
   }
   .landing .phone-tabs label:hover {
-    color: #fff;
+    color: var(--color-white);
   }
   .landing .limit button:hover {
-    background: rgb(255 255 255 / 0.9);
+    background: --alpha(var(--color-white) / 90%);
   }
   .landing .limit[data-continues] button:hover {
     background: var(--chosen-hover);
@@ -465,10 +473,10 @@ html {
 
 @media (prefers-reduced-motion: no-preference) {
   .phone-tabs .strip {
-    transition: translate 420ms cubic-bezier(0.32, 0.72, 0, 1);
+    transition: translate var(--tempo-slow) var(--ease-slide);
   }
   .question :checked ~ picture .answer {
-    animation: answered 180ms var(--out);
+    animation: answered var(--tempo-moderate) var(--tempo-ease);
   }
   @keyframes answered {
     from {
