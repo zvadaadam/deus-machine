@@ -1,148 +1,506 @@
 @import "tailwindcss";
-@import "tw-animate-css";
-@import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
 
-@custom-variant dark (&:is(.dark *));
-
 @theme {
-  --font-heading: var(--font-sans);
-  --font-sans: "Geist Variable", sans-serif;
-  --color-sidebar-ring: var(--sidebar-ring);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar: var(--sidebar);
-  --color-chart-5: var(--chart-5);
-  --color-chart-4: var(--chart-4);
-  --color-chart-3: var(--chart-3);
-  --color-chart-2: var(--chart-2);
-  --color-chart-1: var(--chart-1);
-  --color-ring: var(--ring);
-  --color-input: var(--input);
-  --color-border: var(--border);
-  --color-destructive: var(--destructive);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-accent: var(--accent);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-muted: var(--muted);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-secondary: var(--secondary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-primary: var(--primary);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-popover: var(--popover);
-  --color-card-foreground: var(--card-foreground);
-  --color-card: var(--card);
-  --color-foreground: var(--foreground);
-  --color-background: var(--background);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
-}
-
-:root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
-
-  --code-surface: oklch(0.97 0 0);
-  --code-foreground: oklch(0.35 0 0);
-  --status-active: oklch(0.72 0.18 145);
-  --status-pending: oklch(0.75 0.16 72);
-  --status-idle: oklch(0.45 0.008 60);
-}
-
-.dark {
-  --background: oklch(0.145 0.008 60);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0.01 60);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0.01 60);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0.01 60);
-  --secondary: oklch(0.269 0.01 60);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0.01 60);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0.01 60);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 8%);
-  --input: oklch(1 0 0 / 12%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.16 0.01 60);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0.01 60);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 8%);
-  --sidebar-ring: oklch(0.556 0 0);
-
-  --code-surface: oklch(0.19 0.012 60);
-  --code-foreground: oklch(0.82 0.01 60);
-  --status-active: oklch(0.72 0.18 145);
-  --status-pending: oklch(0.75 0.16 72);
-  --status-idle: oklch(0.45 0.008 60);
-}
-
-*,
-*::before,
-*::after {
-  border-color: var(--color-border);
-  outline-color: color-mix(in oklch, var(--color-ring) 50%, transparent);
-}
-
-body {
-  background-color: var(--color-background);
-  color: var(--color-foreground);
+  --font-sans: "Geist Variable", "Geist Fallback", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
 html {
-  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* Arial at Geist's proportions, so the lines hold still while Geist loads. */
+@font-face {
+  font-family: "Geist Fallback";
+  font-weight: 100 500;
+  src: local("Arial");
+  size-adjust: 102.1%;
+  ascent-override: 98.4%;
+  descent-override: 28.9%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Geist Fallback";
+  font-weight: 600 900;
+  src: local("Arial Bold");
+  size-adjust: 99.1%;
+  ascent-override: 101.4%;
+  descent-override: 29.8%;
+  line-gap-override: 0%;
+}
+
+.landing {
+  --corner-radius-scale: 1;
+  --radius-lg: calc(0.625rem * var(--corner-radius-scale));
+  --radius-xl: calc(0.75rem * var(--corner-radius-scale));
+  --radius-2xl: calc(1rem * var(--corner-radius-scale));
+  --radius-3xl: calc(1.25rem * var(--corner-radius-scale));
+
+  --ink: #0b0b0b;
+  --panel: #141414;
+  --card: #1c1c1c;
+  --chat: #1a1a1a;
+  --composer: #242424;
+  --phone: #0a0a0a;
+  --bezel: #1f1f1f;
+  --bezel-edge: #3a3a3a;
+  --chosen: #2a2a2a;
+  --chosen-hover: #333;
+  --fg: oklch(0.86 0 0);
+  --secondary-text: oklch(0.75 0 0);
+  --tertiary: oklch(0.62 0 0);
+  /* The second tone of a headline: large text only. */
+  --quiet: oklch(0.53 0 0);
+  --line: color-mix(in oklch, var(--fg) 12%, transparent);
+  --control: #212121;
+  --control-hover: color-mix(in oklch, var(--fg) 5%, var(--control));
+  --red: oklch(0.65 0.13 20);
+  --signal: oklch(0.78 0.09 345);
+  --mark-working: rgb(121 121 121);
+  --mark-tool: rgb(191 135 34);
+
+  /* The app's three tempo tiers, a little slower: a page is read, not worked in. */
+  --tempo-fast: 120ms;
+  --tempo-moderate: 200ms;
+  --tempo-slow: 420ms;
+  --tempo-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-slide: cubic-bezier(0.32, 0.72, 0, 1);
+
+  min-height: 100vh;
+  overflow-x: clip;
+  background: var(--ink);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-kerning: normal;
+  font-synthesis: none;
+}
+@supports (corner-shape: superellipse(1.5)) {
+  .landing {
+    --corner-radius-scale: 1.25;
+  }
+  .landing :is(.rounded-lg, .rounded-2xl, .rounded-3xl, .rounded-t-2xl, .rounded-tl-2xl, .limit) {
+    corner-shape: superellipse(1.5);
+  }
+}
+
+/*
+ * Type: Geist in a few roles. A role owns its size, weight, line height and tracking.
+ *
+ *   type-display  hero and section openings  600
+ *   type-heading  a panel's name             24px 600
+ *   type-lead     the sentence at the end    17–20px
+ *   type-body     a section's sentence       16px
+ *   type-label    notes, links               14px
+ */
+.landing :is(.type-display, .type-heading) {
+  font-weight: 600;
+  text-wrap: balance;
+}
+.landing .type-display {
+  font-size: clamp(2.6rem, 5.6vw, 5rem);
+  line-height: 1.02;
+  letter-spacing: -0.035em;
+}
+.landing .type-heading {
+  font-size: 1.5rem;
+  line-height: 1.2;
+  letter-spacing: -0.022em;
+}
+.landing .type-lead {
+  font-size: clamp(1.0625rem, 1.4vw, 1.25rem);
+  line-height: 1.5;
+  letter-spacing: -0.005em;
+  text-wrap: balance;
+}
+.landing .type-body {
+  font-size: 1rem;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.landing .type-label {
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+@media (width >= 64rem) {
+  .landing .type-display {
+    letter-spacing: -0.04em;
+  }
+}
+.landing .hero-title {
+  font-size: clamp(2.3rem, 5vw, 4.25rem);
+}
+
+/* Links, buttons, and the choices whose radio is only for the keyboard and a screen reader. */
+.landing :is(a, button):focus-visible,
+.landing label:has(:focus-visible) {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+.landing input {
+  position: absolute;
+  opacity: 0;
+}
+.landing a {
+  transition: color var(--tempo-fast) var(--tempo-ease);
+}
+.landing .press {
+  transition:
+    background-color var(--tempo-fast) var(--tempo-ease),
+    scale var(--tempo-fast) var(--tempo-ease);
+}
+.landing .press:active {
+  scale: 0.97;
+}
+
+/* The app window: as large as the first screen leaves room for, and never too small to read.
+   284px and 268px are what the header, the headline and the gap under the window take of it. The
+   smaller window's rule is COMPACT in scene.tsx. */
+.product {
+  container-type: inline-size;
+  width: min(100%, max(720px, (100svh - 284px) * 1.978));
+  aspect-ratio: 2880 / 1456;
+}
+@media (height < 850px) or (width < 64rem) {
+  .product {
+    width: min(100%, max(720px, (100svh - 284px) * 2.26));
+    aspect-ratio: 2360 / 1044;
+  }
+}
+.phone {
+  border-radius: 13.5% / 6.2%;
+  box-shadow:
+    0 0 0 5px var(--bezel),
+    0 0 0 6px var(--bezel-edge);
+}
+.product-phone {
+  width: min(72vw, 300px, max(190px, (100svh - 268px) * 0.46));
+}
+
+/* The composer's own corners. */
+.last-word {
+  border-radius: 4.4% / 17.8%;
+}
+
+/* Ten chats in a panel, coming down behind the channel under them. */
+.pour {
+  view-timeline: --pour block;
+}
+.wall {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 12px;
+  margin: -28px -40px -24px;
+  mask-image: linear-gradient(black 60%, transparent 96%);
+}
+.wall > * {
+  --from: -60px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  background: var(--chat);
+}
+.wall > :is(:nth-child(5n + 2), :nth-child(5n + 4)) {
+  --from: -120px;
+  position: relative;
+  top: 36px;
+}
+@media (width < 40rem) {
+  .wall {
+    grid-template-columns: repeat(3, 190px);
+    gap: 8px;
+    margin: -20px calc(50% - 293px) 0;
+  }
+  .wall > :nth-child(n) {
+    top: 0;
+  }
+  .wall > :nth-child(3n + 2) {
+    --from: -120px;
+    position: relative;
+    top: 24px;
+  }
+  .wall > :nth-child(n + 7) {
+    display: none;
+  }
+}
+
+/* The question: three real answers, each swapping in the app's own answered state. */
+.question {
+  position: relative;
+}
+.question fieldset {
+  position: relative;
+}
+.question label {
+  position: absolute;
+  left: 11.4%;
+  width: 86.2%;
+  height: 14.8%;
+  cursor: pointer;
+  border-radius: var(--radius-lg);
+  transition: background-color var(--tempo-fast) var(--tempo-ease);
+}
+.question label::after {
+  content: "";
+  position: absolute;
+  inset: -9% 0;
+}
+.question label:active {
+  background: --alpha(var(--color-white) / 10%);
+}
+.question label:nth-of-type(1) {
+  top: 28.8%;
+}
+.question label:nth-of-type(2) {
+  top: 46.3%;
+}
+.question label:nth-of-type(3) {
+  top: 63.8%;
+}
+/* Hidden, not removed: a removed picture would only start loading on the tap. */
+.question .answer {
+  position: absolute;
+  inset: 0 0 auto;
+  visibility: hidden;
+}
+.question:has(:checked) .ask {
+  visibility: hidden;
+}
+.question:has(:checked) label {
+  position: static;
+}
+.question:has(:checked) label::after {
+  content: none;
+}
+.question :checked ~ picture .answer {
+  visibility: visible;
+}
+.question .again {
+  position: absolute;
+  bottom: 0;
+  left: 11.4%;
+  min-height: 44px;
+  visibility: hidden;
+}
+.question:has(:checked) .again {
+  visibility: visible;
+}
+@media (width < 40rem) {
+  .question label {
+    left: 15.8%;
+    width: 80.8%;
+  }
+  .question .again {
+    left: 15.8%;
+  }
+}
+/* The touch capture's answers. Their tap areas meet halfway across the gaps. */
+@media (width < 30rem) {
+  .question label {
+    left: 17.2%;
+    width: 79.1%;
+    height: 15%;
+  }
+  .question label:nth-of-type(1) {
+    top: 29%;
+  }
+  .question label:nth-of-type(2) {
+    top: 46.1%;
+  }
+  .question label:nth-of-type(3) {
+    top: 63.1%;
+  }
+  .question label::after {
+    inset: -7% 0;
+  }
+}
+
+/* The iPhone app's screens, moved by the row of names under them. */
+.phone-tabs {
+  --i: 0;
+  --w: 262px;
+  overflow: hidden;
+  margin-block: auto 0;
+  padding-top: 24px;
+}
+.phone-tabs:has(label:nth-of-type(2) :checked) {
+  --i: 1;
+}
+.phone-tabs:has(label:nth-of-type(3) :checked) {
+  --i: 2;
+}
+.phone-tabs:has(label:nth-of-type(4) :checked) {
+  --i: 3;
+}
+.phone-tabs .strip {
+  display: flex;
+  gap: 28px;
+  padding: 6px calc(50% - var(--w) / 2);
+  translate: calc(var(--i) * (var(--w) + 28px) * -1);
+}
+.phone-tabs .phone {
+  width: var(--w);
+  flex: none;
+}
+.phone-tabs label {
+  position: relative;
+  border-radius: 999px;
+  padding: 7px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color var(--tempo-fast) var(--tempo-ease),
+    background-color var(--tempo-fast) var(--tempo-ease);
+}
+.phone-tabs label:has(:checked) {
+  background: var(--chosen);
+  color: var(--color-white);
+}
+@media (width < 40rem) {
+  .phone-tabs {
+    --w: 240px;
+  }
+  .phone-tabs label {
+    padding: 13px 9px;
+  }
+}
+@media (width < 24rem) {
+  .phone-tabs label {
+    padding-inline: clamp(2px, 3vw - 7.2px, 9px);
+  }
+}
+
+/* The usage limit: red where the app says what went wrong, and one thing to do about it. */
+.limit {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 12px 0 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-2xl);
+  background: var(--card);
+  padding: 16px;
+}
+.limit .title {
+  color: var(--red);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: -0.012em;
+  transition: color var(--tempo-moderate) var(--tempo-ease);
+}
+.limit[data-continues] .title {
+  color: var(--color-white);
+}
+.limit .mark {
+  position: relative;
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--red) 16%, transparent);
+  color: var(--red);
+  transition:
+    color var(--tempo-moderate) var(--tempo-ease),
+    background-color var(--tempo-moderate) var(--tempo-ease);
+}
+.limit[data-continues] .mark {
+  background: --alpha(var(--color-white) / 8%);
+  color: var(--color-white);
+}
+.limit svg {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition:
+    opacity var(--tempo-moderate) var(--tempo-ease),
+    scale var(--tempo-moderate) var(--tempo-ease);
+}
+.limit:not([data-continues]) .clock,
+.limit[data-continues] .stop {
+  opacity: 0;
+  scale: 0.9;
+}
+.limit button {
+  min-width: 150px;
+  min-height: 44px;
+  border-radius: var(--radius-lg);
+  background: var(--color-white);
+  padding-inline: 16px;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.limit[data-continues] button {
+  background: var(--chosen);
+  color: var(--fg);
+}
+@media (width >= 40rem) {
+  .limit {
+    margin-inline: 8px;
+  }
+}
+@media (width < 40rem) {
+  .limit button {
+    grid-column: 1 / -1;
+    margin-top: 10px;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .landing .question label:hover {
+    background: --alpha(var(--color-white) / 5%);
+  }
+  .landing .phone-tabs label:hover {
+    color: var(--color-white);
+  }
+  .landing .limit button:hover {
+    background: --alpha(var(--color-white) / 90%);
+  }
+  .landing .limit[data-continues] button:hover {
+    background: var(--chosen-hover);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .phone-tabs .strip {
+    transition: translate var(--tempo-slow) var(--ease-slide);
+  }
+  .question :checked ~ picture .answer {
+    animation: answered var(--tempo-moderate) var(--tempo-ease);
+  }
+  @keyframes answered {
+    from {
+      opacity: 0;
+    }
+  }
+  @supports (animation-timeline: view()) {
+    .wall > * {
+      animation: pour linear both;
+      animation-timeline: --pour;
+      animation-range: cover 15% cover 85%;
+    }
+    @keyframes pour {
+      from {
+        translate: 0 var(--from);
+      }
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .landing .press:active {
+    scale: none;
+  }
+  .limit svg {
+    transition-property: opacity;
+  }
 }

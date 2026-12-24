@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import {
+  LANDING_STATICS,
   decideRootRequest,
   hasLoginCallbackParam,
   hasReturningUserMarker,
@@ -32,6 +33,11 @@ describe("decideRootRequest (the deusmachine.ai edge split)", () => {
     // Framework internals (server fns, dev/HMR surfaces).
     expect(decideRootRequest("/_server/anything", null)).toBe("landing");
     expect(decideRootRequest("/@vite/client", null)).toBe("landing");
+  });
+
+  it("lists every file in the landing's public folder, so none goes to the app", () => {
+    const files = readdirSync(new URL("../../../apps/landing/public/", import.meta.url));
+    expect([...LANDING_STATICS].sort()).toEqual(files.map((file) => `/${file}`).sort());
   });
 
   it("routes the product — pages, app bundles, app statics — to the app", () => {
