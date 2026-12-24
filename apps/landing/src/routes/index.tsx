@@ -6,16 +6,26 @@ import {
   Panel,
   PhoneTabs,
   Question,
-  Shop,
   UsageLimit,
 } from "@/components/panels";
 import { DownloadButton, Footer, Header, LastWord, Tones } from "@/components/parts";
-import { AppWindow, PhoneChannel } from "@/components/scene";
+import { AppWindow, FIRST_STILLS, PhoneChannel } from "@/components/scene";
+import { Shop } from "@/components/shop";
 
 const INTRO =
   "Tell the coordinator what you need. It puts Claude Code, Codex and Gemini to work, then reports back.";
 
-export const Route = createFileRoute("/")({ component: Landing });
+export const Route = createFileRoute("/")({
+  head: () => ({
+    links: FIRST_STILLS.map((still) => ({
+      rel: "preload",
+      as: "image",
+      fetchPriority: "high" as const,
+      ...still,
+    })),
+  }),
+  component: Landing,
+});
 
 /** The claim and the whole app at work, then what a day with a swarm is like. */
 function Landing() {
@@ -51,7 +61,7 @@ function Landing() {
           aria-label="What you get"
           className="mt-20 grid gap-4 sm:mt-24 sm:gap-5 lg:grid-cols-12"
         >
-          <article className="pour relative overflow-hidden rounded-3xl border border-(--line) bg-[#141414] lg:col-span-12">
+          <article className="pour relative overflow-hidden rounded-3xl border border-(--line) bg-(--panel) lg:col-span-12">
             <ChatWall />
             <div className="relative grid gap-7 p-5 pt-0 sm:p-8 sm:pt-0 lg:grid-cols-[5fr_7fr] lg:items-end">
               <div>
@@ -65,7 +75,7 @@ function Landing() {
                   Experimental
                 </p>
               </div>
-              <div className="overflow-hidden rounded-2xl border border-(--line) bg-[#141414] pt-3 pr-3">
+              <div className="overflow-hidden rounded-2xl border border-(--line) bg-(--panel) pt-3 pr-3">
                 <ChannelPosts />
               </div>
             </div>

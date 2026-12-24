@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
+import { HeadContent, Scripts, createRootRoute } from "@tanstack/react-router";
 import geist from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url";
 import appCss from "../styles.css?url";
 
@@ -9,6 +9,7 @@ const DESCRIPTION =
   "Tell the coordinator what you need. It puts Claude Code, Codex and Gemini to work, then reports back. Open source, for Mac and Linux.";
 const PREVIEW_ALT =
   "A swarm of agents. One channel. The Deus window: a list of workspaces and the coordinator’s reports.";
+/* `--ink` in styles.css, for what is painted before the stylesheet is in. */
 const INK = "#0b0b0b";
 
 export const Route = createRootRoute({
@@ -48,12 +49,7 @@ export const Route = createRootRoute({
     ],
   }),
   shellComponent: RootDocument,
-  component: RootComponent,
 });
-
-function RootComponent() {
-  return <Outlet />;
-}
 
 function RootDocument({ children }: { children: ReactNode }) {
   return (

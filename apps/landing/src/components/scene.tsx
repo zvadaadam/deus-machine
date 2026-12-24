@@ -1,5 +1,6 @@
-import { useMemo, type CSSProperties, type ReactNode } from "react";
-import { MOVE, Working, appears, useMoves, useScene, useSettled, type Track } from "./motion";
+import { useMemo, type CSSProperties } from "react";
+import { MOVE, Playing, appears, useMedia, useMoves, useSettled, type Track } from "./motion";
+import { Working } from "./working";
 import largeBase from "@/images/scene/large-base.webp";
 import largeSide1 from "@/images/scene/large-side-1.webp";
 import largeSide2 from "@/images/scene/large-side-2.webp";
@@ -24,15 +25,17 @@ import phonePosts from "@/images/scene/phone-posts.webp";
 
 /*
  * Eighteen seconds of the app, captured as it ran: the question is answered, then two agents finish
- * and the coordinator posts their reports. Everything is placed in the app's own pixels.
+ * and the coordinator posts their reports. Everything is placed in the app's own pixels; the
+ * captures are twice that size. The numbers were measured on these captures: replace one, and
+ * measure its numbers again.
  */
 const LENGTH = 18;
 const ANSWERED = 3;
 const REPORTS = [7, 12];
 const SIDE = 344;
-const UP = 500;
-const LOW = 525.43;
-const POST = 95.5;
+const QUESTION_HEIGHT = 500;
+const POSTS_HEIGHT = 525.43;
+const POST_HEIGHT = 95.5;
 const TIME = { left: 262, top: 190, width: 78 };
 
 /** The posts clear before the still returns, so two moments never show through each other. */
@@ -58,7 +61,6 @@ const startsOver = (posts: string, length: number): Track[] => [
 
 const LARGE = {
   size: [1440, 728],
-  base: largeBase,
   sides: [largeSide1, largeSide2, largeSide3],
   head: largeHead,
   time: largeTime,
@@ -71,6 +73,7 @@ const LARGE = {
   timeHeight: 480,
   /** How far the channel scrolls back to show the question, where it is out of sight. */
   back: 0,
+  /** The tops of the working rows in the sidebar: at first, then after each change to it. */
   dots: [
     [210.94, 242.94, 418.94, 450.94, 562.94, 594.94],
     [242.94, 274.94, 418.94, 450.94, 562.94, 594.94],
@@ -80,7 +83,6 @@ const LARGE = {
 } as const;
 const SMALL = {
   size: [1180, 522],
-  base: smallBase,
   sides: [smallSide1, smallSide2, smallSide3],
   head: smallHead,
   time: smallTime,
@@ -100,11 +102,19 @@ const SMALL = {
 } as const;
 type Window = typeof LARGE | typeof SMALL;
 
+/* The same rule sizes the window: `.product` in styles.css. */
 const COMPACT = "(height < 850px) or (width < 64rem)";
+
+/** The one still each page opens on, for its head to ask for before the page is laid out. */
+export const FIRST_STILLS = [
+  { href: largeBase, media: `(width >= 40rem) and (not (${COMPACT}))` },
+  { href: smallBase, media: `(width >= 40rem) and (${COMPACT})` },
+  { href: phoneBefore, media: "(width < 40rem)" },
+];
 
 /** The whole app, at work. A short or narrow page gets the app in a smaller window. */
 export function AppWindow({ alt, className }: { alt: string; className: string }) {
-  const compact = useMoves(COMPACT);
+  const compact = useMedia(COMPACT);
   const moves = useMoves("width >= 40rem");
   const settled = useSettled();
   const view = compact ? SMALL : LARGE;
@@ -148,9 +158,9 @@ function AtWork({ view }: { view: Window }) {
             ] as const)
           : []),
         [REPORTS[0] + (view.back ? 0.2 : 0), to(0)],
-        [REPORTS[0] + (view.back ? 0.7 : 0.5), to(-POST)],
-        [REPORTS[1], to(-POST)],
-        [REPORTS[1] + 0.5, to(-2 * POST)],
+        [REPORTS[0] + (view.back ? 0.7 : 0.5), to(-POST_HEIGHT)],
+        [REPORTS[1], to(-POST_HEIGHT)],
+        [REPORTS[1] + 0.5, to(-2 * POST_HEIGHT)],
       ],
     ];
     return [
@@ -185,7 +195,6 @@ function AtWork({ view }: { view: Window }) {
       ...startsOver(".channel-in", LENGTH),
     ];
   }, [view, W]);
-  const ref = useScene<HTMLDivElement>(tracks, LENGTH);
 
   /** A working mark over the still one in the capture under it. */
   const mark = (left: number, top: number, size: number, on: string) => (
@@ -194,26 +203,29 @@ function AtWork({ view }: { view: Window }) {
       className="absolute"
       style={{ ...box({ left, top, width: size, height: size }), background: on }}
     >
-      <Working size={size} style={{ width: "100%", height: "100%" }} />
+      <Working size={size} />
     </span>
   );
   const side = (n: 0 | 1 | 2 | 3, capture?: string) => (
-    <div className={`layer side-${n}`} style={{ opacity: n ? 0 : 1 }}>
+    <div className={`side-${n} absolute inset-0`} style={{ opacity: n ? 0 : 1 }}>
       {capture && <Layer src={capture} style={box({ width: SIDE })} />}
-      {view.dots[n].map((top) => mark(18, top, 14, "#0b0b0b"))}
+      {view.dots[n].map((top) => mark(18, top, 14, "var(--ink)"))}
     </div>
   );
   const { left, top, width, height } = view.pane;
   return (
-    <div ref={ref} aria-hidden className="layer">
-      <div className="layer at-work" style={{ opacity: 0 }}>
+    <Playing tracks={tracks} length={LENGTH}>
+      <div className="at-work absolute inset-0" style={{ opacity: 0 }}>
         <div
-          className="absolute overflow-hidden bg-[#141414]"
+          className="absolute overflow-hidden bg-(--panel)"
           style={box({ left, top, width, height })}
         >
-          <div className="channel-in layer">
-            <div className="channel layer">
-              <Layer src={view.open} style={box({ top: view.rest - UP, width, height: UP })} />
+          <div className="channel-in absolute inset-0">
+            <div className="channel absolute inset-0">
+              <Layer
+                src={view.open}
+                style={box({ top: view.rest - QUESTION_HEIGHT, width, height: QUESTION_HEIGHT })}
+              />
               <span
                 className="pick absolute rounded-[0.55cqw] bg-white/[0.07]"
                 style={{
@@ -221,26 +233,31 @@ function AtWork({ view }: { view: Window }) {
                   opacity: 0,
                 }}
               />
-              {mark(151, view.rest - 211.5, 12, "#141414")}
-              <div className="answered layer" style={{ opacity: 0 }}>
+              {mark(151, view.rest - 211.5, 12, "var(--panel)")}
+              <div className="answered absolute inset-0" style={{ opacity: 0 }}>
                 <Layer
                   src={view.answered}
-                  style={box({ top: view.rest - UP, width, height: UP })}
+                  style={box({ top: view.rest - QUESTION_HEIGHT, width, height: QUESTION_HEIGHT })}
                 />
-                {mark(151, view.rest - 169.94, 12, "#141414")}
+                {mark(151, view.rest - 169.94, 12, "var(--panel)")}
               </div>
-              <Layer src={view.posts} style={box({ top: view.rest, width, height: LOW })} />
-              {mark(151, view.rest + 16, 12, "#141414")}
-              <div className="pushing layer">{mark(150, view.rest + 110, 15, "#141414")}</div>
+              <Layer
+                src={view.posts}
+                style={box({ top: view.rest, width, height: POSTS_HEIGHT })}
+              />
+              {mark(151, view.rest + 16, 12, "var(--panel)")}
+              <div className="pushing absolute inset-0">
+                {mark(150, view.rest + 110, 15, "var(--panel)")}
+              </div>
             </div>
           </div>
           {/* Opaque, so the still under the scene never shows through the shaded edge. */}
           <div
-            className="absolute inset-x-0 top-0 bg-linear-to-b from-[#141414] to-[#141414]/0"
+            className="absolute inset-x-0 top-0 bg-linear-to-b from-(--panel) to-(--panel)/0"
             style={box({ height: 44 })}
           />
         </div>
-        <div className="side-1 layer" style={{ opacity: 0 }}>
+        <div className="side-1 absolute inset-0" style={{ opacity: 0 }}>
           <Layer src={view.head} style={box({ left: SIDE + 8, top: 9, width: W - SIDE - 16 })} />
         </div>
         {side(0)}
@@ -248,10 +265,14 @@ function AtWork({ view }: { view: Window }) {
         {side(2, view.sides[1])}
         {side(3, view.sides[2])}
         <div className="absolute overflow-hidden" style={box({ ...TIME, height: view.timeHeight })}>
-          <Layer src={view.time} className="seconds" style={{ height: "100%", width: "1800%" }} />
+          <Layer
+            src={view.time}
+            className="seconds"
+            style={{ height: "100%", width: `${LENGTH * 100}%` }}
+          />
         </div>
       </div>
-    </div>
+    </Playing>
   );
 }
 
@@ -307,40 +328,20 @@ export function PhoneChannel({ alt, className }: { alt: string; className: strin
       />
       {settled && moves && (
         <Playing tracks={PHONE} length={PHONE_LENGTH}>
-          <div className="at-work layer" style={{ opacity: 0 }}>
+          <div className="at-work absolute inset-0" style={{ opacity: 0 }}>
             <Layer src={phoneBefore} style={{ width: "100%" }} />
             <Layer src={phoneAfter} className="after" style={{ width: "100%", opacity: 0 }} />
             <div
-              className="absolute inset-x-0 overflow-hidden bg-[#0a0a0a]"
+              className="absolute inset-x-0 overflow-hidden bg-(--phone)"
               style={{ top: "16.78%", height: "72.08%" }}
             >
-              <div className="posts-in layer">
+              <div className="posts-in absolute inset-0">
                 <Layer src={phonePosts} className="posts" style={{ width: "100%" }} />
               </div>
             </div>
           </div>
         </Playing>
       )}
-    </div>
-  );
-}
-
-/** A scene over its still. */
-export function Playing({
-  tracks,
-  length,
-  once,
-  children,
-}: {
-  tracks: readonly Track[];
-  length: number;
-  once?: boolean;
-  children: ReactNode;
-}) {
-  const ref = useScene<HTMLDivElement>(tracks, length, { once });
-  return (
-    <div ref={ref} aria-hidden className="layer">
-      {children}
     </div>
   );
 }

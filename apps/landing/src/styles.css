@@ -32,16 +32,22 @@ html {
 }
 
 .landing {
-  --text-base: 14px;
-  --text-base--line-height: 1.5;
-  --text-lg: 15px;
-  --text-lg--line-height: 1.5;
   --corner-radius-scale: 1;
   --radius-lg: calc(0.625rem * var(--corner-radius-scale));
   --radius-xl: calc(0.75rem * var(--corner-radius-scale));
   --radius-2xl: calc(1rem * var(--corner-radius-scale));
   --radius-3xl: calc(1.25rem * var(--corner-radius-scale));
 
+  --ink: #0b0b0b;
+  --panel: #141414;
+  --card: #1c1c1c;
+  --chat: #1a1a1a;
+  --composer: #242424;
+  --phone: #0a0a0a;
+  --bezel: #1f1f1f;
+  --bezel-edge: #3a3a3a;
+  --chosen: #2a2a2a;
+  --chosen-hover: #333;
   --fg: oklch(0.86 0 0);
   --secondary-text: oklch(0.75 0 0);
   --tertiary: oklch(0.62 0 0);
@@ -56,7 +62,7 @@ html {
 
   min-height: 100vh;
   overflow-x: clip;
-  background: #0b0b0b;
+  background: var(--ink);
   color: var(--fg);
   font-family: var(--font-sans);
   font-kerning: normal;
@@ -66,16 +72,7 @@ html {
   .landing {
     --corner-radius-scale: 1.25;
   }
-  .landing
-    :is(
-      .rounded-lg,
-      .rounded-xl,
-      .rounded-2xl,
-      .rounded-3xl,
-      .rounded-t-2xl,
-      .rounded-tl-2xl,
-      .limit
-    ) {
+  .landing :is(.rounded-lg, .rounded-2xl, .rounded-3xl, .rounded-t-2xl, .rounded-tl-2xl, .limit) {
     corner-shape: superellipse(1.5);
   }
 }
@@ -127,26 +124,31 @@ html {
   font-size: clamp(2.3rem, 5vw, 4.25rem);
 }
 
-/* Links and buttons. */
-.landing :is(a, button):focus-visible {
+/* Links, buttons, and the choices whose radio is only for the keyboard and a screen reader. */
+.landing :is(a, button):focus-visible,
+.landing label:has(:focus-visible) {
   outline: 2px solid var(--signal);
   outline-offset: 2px;
+}
+.landing input {
+  position: absolute;
+  opacity: 0;
 }
 .landing a {
   transition: color 120ms ease;
 }
-.landing .press,
-.landing .limit button {
+.landing .press {
   transition:
     background-color 120ms ease,
     scale 140ms var(--out);
 }
-.landing .press:active,
-.landing .limit button:active {
+.landing .press:active {
   scale: 0.97;
 }
 
-/* The app window: as large as the first screen leaves room for, and never too small to read. */
+/* The app window: as large as the first screen leaves room for, and never too small to read.
+   284px and 268px are what the header, the headline and the gap under the window take of it. The
+   smaller window's rule is COMPACT in scene.tsx. */
 .product {
   container-type: inline-size;
   width: min(100%, max(720px, (100svh - 284px) * 1.978));
@@ -158,18 +160,14 @@ html {
     aspect-ratio: 2360 / 1044;
   }
 }
-.layer {
-  position: absolute;
-  inset: 0;
-}
 .phone {
   border-radius: 13.5% / 6.2%;
   box-shadow:
-    0 0 0 5px #1f1f1f,
-    0 0 0 6px #3a3a3a;
+    0 0 0 5px var(--bezel),
+    0 0 0 6px var(--bezel-edge);
 }
 .product-phone {
-  width: min(72vw, 300px, (100svh - 268px) * 0.46);
+  width: min(72vw, 300px, max(190px, (100svh - 268px) * 0.46));
 }
 
 /* The composer's own corners. */
@@ -193,7 +191,7 @@ html {
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--radius-xl);
-  background: #1a1a1a;
+  background: var(--chat);
 }
 .wall > :is(:nth-child(5n + 2), :nth-child(5n + 4)) {
   --from: -120px;
@@ -243,16 +241,20 @@ html {
 .question label:active {
   background: rgb(255 255 255 / 0.1);
 }
-.question label:has(:focus-visible) {
-  outline: 2px solid var(--signal);
-  outline-offset: 2px;
+.question label:nth-of-type(1) {
+  top: 28.8%;
 }
-.question input {
-  position: absolute;
-  opacity: 0;
+.question label:nth-of-type(2) {
+  top: 46.3%;
 }
+.question label:nth-of-type(3) {
+  top: 63.8%;
+}
+/* Hidden, not removed: a removed picture would only start loading on the tap. */
 .question .answer {
-  display: none;
+  position: absolute;
+  inset: 0 0 auto;
+  visibility: hidden;
 }
 .question:has(:checked) .ask {
   visibility: hidden;
@@ -264,11 +266,7 @@ html {
   content: none;
 }
 .question :checked ~ picture .answer {
-  display: block;
-  position: absolute;
-  inset: 0 0 auto;
-  width: 100%;
-  height: auto;
+  visibility: visible;
 }
 .question .again {
   position: absolute;
@@ -297,13 +295,13 @@ html {
     height: 15%;
   }
   .question label:nth-of-type(1) {
-    top: 29% !important;
+    top: 29%;
   }
   .question label:nth-of-type(2) {
-    top: 46.1% !important;
+    top: 46.1%;
   }
   .question label:nth-of-type(3) {
-    top: 63.1% !important;
+    top: 63.1%;
   }
   .question label::after {
     inset: -7% 0;
@@ -348,16 +346,8 @@ html {
     background-color 120ms ease;
 }
 .phone-tabs label:has(:checked) {
-  background: #2a2a2a;
+  background: var(--chosen);
   color: #fff;
-}
-.phone-tabs label:has(:focus-visible) {
-  outline: 2px solid var(--signal);
-  outline-offset: 1px;
-}
-.phone-tabs input {
-  position: absolute;
-  opacity: 0;
 }
 @media (width < 40rem) {
   .phone-tabs {
@@ -365,7 +355,11 @@ html {
   }
   .phone-tabs label {
     padding: 13px 9px;
-    font-size: 13px;
+  }
+}
+@media (width < 24rem) {
+  .phone-tabs label {
+    padding-inline: clamp(2px, 3vw - 7.2px, 9px);
   }
 }
 
@@ -378,7 +372,7 @@ html {
   margin: 12px 0 0;
   border: 1px solid var(--line);
   border-radius: var(--radius-2xl);
-  background: #1c1c1c;
+  background: var(--card);
   padding: 16px;
 }
 .limit .title {
@@ -433,13 +427,13 @@ html {
   border-radius: var(--radius-lg);
   background: #fff;
   padding-inline: 16px;
-  color: #0b0b0b;
+  color: var(--ink);
   font-size: 15px;
   font-weight: 500;
   cursor: pointer;
 }
 .limit[data-continues] button {
-  background: #2a2a2a;
+  background: var(--chosen);
   color: var(--fg);
 }
 @media (width >= 40rem) {
@@ -465,7 +459,7 @@ html {
     background: rgb(255 255 255 / 0.9);
   }
   .landing .limit[data-continues] button:hover {
-    background: #333;
+    background: var(--chosen-hover);
   }
 }
 
@@ -495,8 +489,10 @@ html {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .landing :is(.press, .limit button):active,
-  .limit svg {
+  .landing .press:active {
     scale: none;
+  }
+  .limit svg {
+    transition-property: opacity;
   }
 }

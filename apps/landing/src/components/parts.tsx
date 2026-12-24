@@ -1,8 +1,6 @@
-import { cn } from "@/lib/utils";
-import { appears, useMoves, type Track } from "./motion";
-import { Playing } from "./scene";
-import empty from "@/images/ending/composer-0.webp";
-import typed from "@/images/ending/composer-1.webp";
+import { Playing, appears, useMoves, type Track } from "./motion";
+import empty from "@/images/ending/composer-empty.webp";
+import typed from "@/images/ending/composer-typed.webp";
 
 const SOURCE = "https://github.com/zvadaadam/deus-machine";
 const DOWNLOAD = `${SOURCE}/releases`;
@@ -24,22 +22,22 @@ export function DownloadButton() {
   return (
     <a
       href={DOWNLOAD}
-      className="press inline-flex h-11 shrink-0 items-center justify-center rounded-lg bg-white px-5 text-lg font-medium whitespace-nowrap text-[#0b0b0b] hover:bg-white/90"
+      className="press inline-flex h-11 shrink-0 items-center justify-center rounded-lg bg-white px-5 text-[15px] font-medium whitespace-nowrap text-(--ink) hover:bg-white/90"
     >
       Download for Mac and Linux
     </a>
   );
 }
 
-export function Header({ className }: { className?: string }) {
+export function Header({ className }: { className: string }) {
   return (
-    <header className={cn("flex h-[72px] items-center justify-between", className)}>
+    <header className={`flex h-[72px] items-center justify-between ${className}`}>
       <a href="/" aria-label="Deus Machine" className="text-white">
         <Wordmark />
       </a>
       <a
         href="/login"
-        className="press inline-flex h-9 items-center rounded-lg bg-(--control) px-4 text-base font-medium hover:bg-(--control-hover)"
+        className="press inline-flex h-9 items-center rounded-lg bg-(--control) px-4 text-[14px] font-medium hover:bg-(--control-hover)"
       >
         Open App
       </a>
@@ -54,14 +52,9 @@ const LINKS = [
   [EMAIL, `mailto:${EMAIL}`],
 ];
 
-export function Footer({ className }: { className?: string }) {
+export function Footer() {
   return (
-    <footer
-      className={cn(
-        "flex flex-col gap-6 border-t border-(--line) pt-8 pb-10 sm:flex-row sm:items-center sm:justify-between",
-        className
-      )}
-    >
+    <footer className="flex flex-col gap-6 border-t border-(--line) pt-8 pb-10 sm:flex-row sm:items-center sm:justify-between">
       <span className="text-white">
         <Wordmark />
       </span>
@@ -95,12 +88,14 @@ export function Capture({
   src,
   alt,
   size: [width, height],
-  className,
+  className = "",
+  loading = "lazy",
 }: {
   src: string;
   alt: string;
   size: readonly [number, number];
   className?: string;
+  loading?: "lazy" | "eager";
 }) {
   return (
     <img
@@ -108,8 +103,8 @@ export function Capture({
       alt={alt}
       width={width}
       height={height}
-      loading="lazy"
-      className={cn("h-auto max-w-full", className)}
+      loading={loading}
+      className={className}
     />
   );
 }
@@ -130,12 +125,15 @@ const TYPING: Track[] = [
   appears(".send", SENT),
 ];
 
-/** The channel's composer, with the visitor's last word in it. */
-export function LastWord({ className }: { className?: string }) {
+/**
+ * The channel's composer, with the visitor's last word in it. The build inlines these two captures,
+ * and WebKit does not decode an inlined image that is lazy, so the scene's are not.
+ */
+export function LastWord({ className }: { className: string }) {
   const moves = useMoves();
   const layer = "absolute inset-0 h-full w-full";
   return (
-    <div className={cn("last-word relative overflow-hidden", className)}>
+    <div className={`last-word relative overflow-hidden ${className}`}>
       <Capture
         src={typed}
         alt="A message to the coordinator: “Ship it.”"
@@ -145,12 +143,12 @@ export function LastWord({ className }: { className?: string }) {
       {moves && (
         <Playing tracks={TYPING} length={SENT + 0.3} once>
           <img src={empty} alt="" className={layer} />
-          <span className="hush absolute top-[12%] left-[4%] h-[36%] w-3/5 bg-[#242424]" />
-          <img src={typed} alt="" className={cn("typed", layer)} />
+          <span className="hush absolute top-[12%] left-[4%] h-[36%] w-3/5 bg-(--composer)" />
+          <img src={typed} alt="" className={`typed ${layer}`} />
           <img
             src={typed}
             alt=""
-            className={cn("send", layer)}
+            className={`send ${layer}`}
             style={{ clipPath: "inset(45% 0 0 80%)" }}
           />
         </Playing>
