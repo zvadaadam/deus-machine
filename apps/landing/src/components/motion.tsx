@@ -3,7 +3,14 @@
  * are in, stops off screen, and never starts for a visitor who asked for less motion. The still
  * under it is complete on its own.
  */
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 
 const OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
 export const MOVE = "cubic-bezier(0.77, 0, 0.175, 1)";
@@ -111,13 +118,25 @@ export function Playing({
 }) {
   const ref = useScene(tracks, length, once);
   return (
-    <div ref={ref} aria-hidden className="absolute inset-0">
+    <div ref={ref} aria-hidden className="scene absolute inset-0">
       {children}
     </div>
   );
 }
 
-/** False until the page has settled, so a scene never competes with the first paint. */
+/** Whether the image given the ref is in: a scene waits for its still, which is the first paint. */
+export function useArrived() {
+  const [arrived, set] = useState(false);
+  const ref = useCallback((image: HTMLImageElement) => {
+    const arrive = () => set(true);
+    if (image.complete) arrive();
+    image.addEventListener("load", arrive);
+    return () => image.removeEventListener("load", arrive);
+  }, []);
+  return [arrived, ref] as const;
+}
+
+/** False until the page has settled, so what is out of sight never competes with the first paint. */
 export function useSettled() {
   const [settled, set] = useState(false);
   useEffect(() => {
