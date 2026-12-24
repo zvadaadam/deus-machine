@@ -1,145 +1,105 @@
 /**
- * Hosted web & relay auth gates: branded Deus sign-in before entering cloud or
- * remote computer workspaces, plus recovery actions when a computer is missing.
+ * Hosted web & relay auth gates: the sign-in page before cloud or remote computer
+ * workspaces, plus recovery actions when a computer is missing.
  */
-import { useEffect } from "react";
-import { ArrowRight, Cloud, LogOut, Monitor, MonitorOff, RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
+import { LogOut, Monitor, MonitorOff, RefreshCw } from "lucide-react";
+import boardDark from "@/assets/sign-in/board-dark.webp";
+import boardLight from "@/assets/sign-in/board-light.webp";
+import phoneDark from "@/assets/sign-in/phone-dark.webp";
+import phoneLight from "@/assets/sign-in/phone-light.webp";
 import { Button } from "@/components/ui/button";
 import { beginWebCloudLogin } from "@/features/session/cloud/webCloudDirectConfig";
-import { servesCloudAtRoot } from "@/shared/config/webDirectMode";
+import { CloudLink, GateCard, GateLink, Wordmark } from "@/shared/components/Gate";
 import { navigateWebPath } from "@/shared/lib/appHistory";
+import { cn } from "@/shared/lib/utils";
+import { useTheme } from "@/shared/theme/ThemeProvider";
 import { native } from "@/platform";
 import { stashPairCode } from "../lib/pairing-link";
-
-function GateCard({
-  icon,
-  heading,
-  body,
-  children,
-  footer,
-}: {
-  icon: React.ReactNode;
-  heading: string;
-  body: string;
-  children: React.ReactNode;
-  footer?: React.ReactNode;
-}) {
-  return (
-    <div className="bg-background flex min-h-dvh w-full items-center justify-center p-4 sm:p-6">
-      <div className="border-border-subtle bg-bg-surface/90 flex w-full max-w-[392px] flex-col items-center gap-6 rounded-2xl border px-6 py-8 text-center shadow-sm [--enter-y:10px] sm:px-7">
-        <div className="enter-step flex flex-col items-center gap-4 [--step:0]">
-          {icon}
-          <div className="space-y-2">
-            <h1 className="text-foreground text-xl font-semibold tracking-tight">{heading}</h1>
-            <p className="text-muted-foreground mx-auto max-w-[316px] text-sm leading-relaxed">
-              {body}
-            </p>
-          </div>
-        </div>
-        <div className="enter-step flex w-full flex-col gap-2 [--step:1]">{children}</div>
-        {footer && (
-          <div className="enter-step border-border-subtle/70 flex w-full flex-wrap items-center justify-center gap-x-5 gap-y-2 border-t pt-4 [--step:2]">
-            {footer}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
 
 const returnPath = () => `${window.location.pathname}${window.location.search}`;
 
 /**
- * Branded sign-in gate for hosted web (`web-direct` and `relay` routes).
- * Replaces abrupt pre-mount redirects to raw AuthKit with a clear, intentional
- * entry screen.
+ * The sign-in page of the hosted web: the action, then the app. Beside it on a wide window,
+ * below it on a narrow one, where a phone gets the app's phone layout. The picture shows once
+ * it has arrived, and never larger than its capture stays sharp on a Retina screen.
  */
 export function WebSignInGate({ serverId }: { serverId?: string }) {
+  const dark = useTheme().actualTheme === "dark";
+  const [pictured, setPictured] = useState(false);
+
   useEffect(() => {
     // Preserve any pairing link fragment across the sign-in redirect.
     if (serverId) stashPairCode(serverId);
   }, [serverId]);
 
-  const isComputer = Boolean(serverId);
-  const heading = isComputer ? "Sign in to reach your computer" : "Sign in to Deus";
-  const body = isComputer
-    ? "Sign in with the Deus account running on your computer to pick up right where you left off."
-    : "Access your cloud workspaces and connected computers from any browser.";
-
   return (
-    <GateCard
-      icon={
-        <div className="bg-foreground flex size-11 items-center justify-center rounded-xl shadow-xs">
-          <span className="text-background text-base font-bold tracking-tight">D</span>
+    <main className="bg-background h-dvh overflow-x-hidden overflow-y-auto">
+      <div className="flex h-full min-h-[600px] flex-col lg:grid lg:grid-cols-[1fr_min(58%,100%-460px,1000px)]">
+        <div className="flex flex-col px-6 pt-8 sm:px-12 sm:pt-10 lg:items-center">
+          <div className="flex w-full max-w-[340px] flex-1 flex-col">
+            <Wordmark />
+            <div className="enter-step flex flex-col items-start py-12 sm:py-20 lg:my-auto lg:pt-0 lg:pb-24">
+              <h1 className="text-foreground text-3xl font-semibold text-balance">
+                {serverId ? "Sign in to reach your computer" : "Sign in to Deus"}
+              </h1>
+              <p className="text-text-tertiary mt-3 mb-8 text-lg leading-normal text-balance">
+                {serverId
+                  ? "Use the Deus account that computer is signed in to."
+                  : "Your cloud workspaces and your own computers, from this browser."}
+              </p>
+              <Button
+                className="mb-5 h-11 w-full text-base font-medium"
+                onClick={() => beginWebCloudLogin(returnPath())}
+              >
+                Continue with Deus
+              </Button>
+              {serverId && <CloudLink />}
+            </div>
+          </div>
         </div>
-      }
-      heading={heading}
-      body={body}
-      footer={
-        isComputer && servesCloudAtRoot() ? (
-          <button
-            type="button"
-            onClick={() => navigateWebPath("/")}
-            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium transition-colors"
-          >
-            <Cloud className="size-3.5" />
-            Deus Cloud
-          </button>
-        ) : undefined
-      }
-    >
-      <Button className="h-10 w-full gap-2" onClick={() => beginWebCloudLogin(returnPath())}>
-        Continue with Deus
-        <ArrowRight className="size-4" />
-      </Button>
-      <p className="text-text-muted pt-1 text-xs">
-        Your session stays signed in across tabs in this browser.
-      </p>
-    </GateCard>
+        <picture className="@container flex min-h-0 flex-1 items-center px-6 sm:pr-0 sm:pb-10 sm:pl-12 lg:pt-10 lg:pl-0">
+          <source media="(width < 40rem)" srcSet={dark ? phoneDark : phoneLight} />
+          <img
+            src={dark ? boardDark : boardLight}
+            alt="The Deus app: on a board, the coordinator reports what its agents finished and asks one question."
+            width={2208}
+            height={1817}
+            onLoad={() => setPictured(true)}
+            className={cn(
+              "border-border-strong tempo-slow h-full w-full rounded-t-2xl border border-b-0 object-cover object-left-top shadow-lg transition-opacity sm:max-h-[min(908px,108cqw)] sm:rounded-l-2xl sm:rounded-r-none sm:border-r-0 sm:border-b",
+              !pictured && "opacity-0"
+            )}
+          />
+        </picture>
+      </div>
+    </main>
   );
 }
 
-/** The relay serves a computer only to its own account: sign in first. */
-export function RelaySignInPage({ serverId }: { serverId: string }) {
-  return <WebSignInGate serverId={serverId} />;
-}
-
-/** Deus Cloud has no such computer for this account (removed, or another account's). */
-export function MachineUnavailablePage({ onRetry }: { onRetry: () => void }) {
+export function SwitchAccountLink() {
   async function handleSwitchAccount() {
     await native.deusCloud.signOut();
     beginWebCloudLogin(returnPath());
   }
+  return (
+    <GateLink icon={LogOut} onClick={() => void handleSwitchAccount()}>
+      Switch account
+    </GateLink>
+  );
+}
 
+/** Deus Cloud has no such computer for this account (removed, or another account's). */
+export function MachineUnavailablePage({ onRetry }: { onRetry: () => void }) {
   return (
     <GateCard
-      icon={
-        <div className="border-border-subtle bg-muted/70 flex size-12 items-center justify-center rounded-xl border shadow-xs">
-          <MonitorOff className="text-foreground/85 size-5" />
-        </div>
-      }
+      icon={MonitorOff}
       heading="This computer isn't on your account"
       body="It may have been removed, or it's signed in to a different Deus account. Turn on Remote access in Deus on that computer, signed in to this account."
       footer={
         <>
-          {servesCloudAtRoot() && (
-            <button
-              type="button"
-              onClick={() => navigateWebPath("/")}
-              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium transition-colors"
-            >
-              <Cloud className="size-3.5" />
-              Deus Cloud
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => void handleSwitchAccount()}
-            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium transition-colors"
-          >
-            <LogOut className="size-3.5" />
-            Switch account
-          </button>
+          <CloudLink />
+          <SwitchAccountLink />
         </>
       }
     >

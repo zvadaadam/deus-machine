@@ -16,12 +16,10 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { AnimatePresence, m } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Check, Cloud, LogOut, Monitor } from "lucide-react";
+import { Check, Monitor } from "lucide-react";
 import { isRelayMode, RELAY_BASE_URL, getServerIdFromUrl } from "@/shared/config/backend.config";
-import { servesCloudAtRoot } from "@/shared/config/webDirectMode";
+import { CloudLink, GateFooter, GateLink, GatePage } from "@/shared/components/Gate";
 import { navigateWebPath } from "@/shared/lib/appHistory";
-import { beginWebCloudLogin } from "@/features/session/cloud/webCloudDirectConfig";
-import { native } from "@/platform";
 import {
   machineFingerprint,
   type RelayAccount,
@@ -36,6 +34,7 @@ import {
 } from "../lib/pairing-link";
 import { tempo } from "@/shared/lib/tempo";
 import { describeDevice } from "@/shared/lib/device-name";
+import { SwitchAccountLink } from "./RemoteAccessGate";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -98,15 +97,6 @@ function AnimatedCheckmark() {
   );
 }
 
-/** Brand mark — matches WebSignInGate's crisp tile for a unified gate family. */
-function BrandMark() {
-  return (
-    <div className="enter-step bg-foreground flex size-11 items-center justify-center rounded-xl shadow-xs [--enter-y:-4px] [--step:0]">
-      <span className="text-background text-base font-bold tracking-tight">D</span>
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Page states
 // ---------------------------------------------------------------------------
@@ -116,22 +106,19 @@ function ConnectingView() {
   return (
     <m.div
       key="connecting"
-      className="flex flex-col items-center gap-6"
+      className="flex flex-col items-center gap-5"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0, scale: 0.98, transition: tempo.slow.exit }}
       transition={tempo.slow}
     >
-      <BrandMark />
-      <div className="flex flex-col items-center gap-5">
-        <h1 className="enter-step text-xl font-semibold tracking-tight [--enter-y:8px] [--step:2]">
-          Connecting...
-        </h1>
-        <PulsingDots />
-        <p className="enter-step text-muted-foreground max-w-[260px] text-center text-sm [--enter-y:0px] [--step:5]">
-          Establishing a secure connection to your computer.
-        </p>
-      </div>
+      <h1 className="enter-step text-xl font-semibold tracking-tight [--enter-y:8px] [--step:0]">
+        Connecting...
+      </h1>
+      <PulsingDots />
+      <p className="enter-step text-text-tertiary max-w-[260px] text-center text-sm [--enter-y:0px] [--step:3]">
+        Establishing a secure connection to your computer.
+      </p>
     </m.div>
   );
 }
@@ -150,7 +137,7 @@ function SuccessView() {
       <AnimatedCheckmark />
       <div className="enter-step flex flex-col items-center gap-2 [--enter-y:8px] [--step:4]">
         <h1 className="text-xl font-semibold tracking-tight">Connected</h1>
-        <p className="text-muted-foreground text-sm">You're all set.</p>
+        <p className="text-text-tertiary text-sm">You're all set.</p>
       </div>
     </m.div>
   );
@@ -159,15 +146,12 @@ function SuccessView() {
 /** Error view for auto-connect failure — shows error + falls back to manual input. */
 function AutoConnectErrorView({ error, onRetry }: { error: string; onRetry: () => void }) {
   return (
-    <div key="auto-error" className="enter-step flex flex-col items-center gap-6 [--enter-y:0px]">
-      <BrandMark />
-      <div className="flex flex-col items-center gap-3">
-        <h1 className="text-xl font-semibold tracking-tight">Couldn't connect</h1>
-        <p className="text-muted-foreground max-w-[280px] text-center text-sm">{error}</p>
-        <Button variant="outline" size="sm" onClick={onRetry} className="mt-2">
-          Try again
-        </Button>
-      </div>
+    <div key="auto-error" className="enter-step flex flex-col items-center gap-3 [--enter-y:0px]">
+      <h1 className="text-xl font-semibold tracking-tight">Couldn't connect</h1>
+      <p className="text-text-tertiary max-w-[280px] text-center text-sm">{error}</p>
+      <Button variant="outline" size="sm" onClick={onRetry} className="mt-2">
+        Try again
+      </Button>
     </div>
   );
 }
@@ -201,28 +185,24 @@ function ManualEntryView({
       exit={{ opacity: 0, y: -8, transition: tempo.slow.exit }}
       transition={tempo.slow}
     >
-      {/* Brand + heading */}
-      <div className="enter-step flex flex-col items-center gap-4 [--enter-y:8px] [--step:1]">
-        <BrandMark />
-        <div className="space-y-2 text-center">
-          <h1 className="text-foreground text-xl font-semibold tracking-tight">
-            Approve this device
-          </h1>
-          <p className="text-muted-foreground mx-auto max-w-[316px] text-sm leading-relaxed">
-            Enter the code from Deus on your computer, under Settings → Remote access.
+      <div className="enter-step space-y-2 text-center [--enter-y:8px] [--step:0]">
+        <h1 className="text-foreground text-xl font-semibold tracking-tight">
+          Approve this device
+        </h1>
+        <p className="text-text-tertiary mx-auto max-w-[316px] text-sm leading-relaxed">
+          Enter the code from Deus on your computer, under Settings → Remote access.
+        </p>
+        {machine && (
+          <p className="text-text-tertiary pt-1 text-xs">
+            For <span className="text-foreground font-medium">{machine.name}</span>
+            <span className="font-mono"> · {machineFingerprint(machine.id)}</span>, which Remote
+            access shows beside the code.
           </p>
-          {machine && (
-            <p className="text-muted-foreground pt-1 text-xs">
-              For <span className="text-foreground font-medium">{machine.name}</span>
-              <span className="font-mono"> · {machineFingerprint(machine.id)}</span>, which Remote
-              access shows beside the code.
-            </p>
-          )}
-        </div>
+        )}
       </div>
 
       {/* Code form */}
-      <form onSubmit={onSubmit} className="enter-step space-y-3 [--enter-y:8px] [--step:3]">
+      <form onSubmit={onSubmit} className="enter-step space-y-3 [--enter-y:8px] [--step:1]">
         <label htmlFor="connection-code" className="sr-only">
           Connection code
         </label>
@@ -269,37 +249,13 @@ function ManualEntryView({
       </form>
 
       {isRelayMode() && (
-        <div className="enter-step border-border-subtle/70 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 border-t pt-4 [--step:4]">
-          <button
-            type="button"
-            onClick={() => navigateWebPath("/connect")}
-            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium transition-colors"
-          >
-            <Monitor className="size-3.5" />
+        <GateFooter>
+          <GateLink icon={Monitor} onClick={() => navigateWebPath("/connect")}>
             Your computers
-          </button>
-          {servesCloudAtRoot() && (
-            <button
-              type="button"
-              onClick={() => navigateWebPath("/")}
-              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium transition-colors"
-            >
-              <Cloud className="size-3.5" />
-              Deus Cloud
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={async () => {
-              await native.deusCloud.signOut();
-              beginWebCloudLogin(`${window.location.pathname}${window.location.search}`);
-            }}
-            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium transition-colors"
-          >
-            <LogOut className="size-3.5" />
-            Switch account
-          </button>
-        </div>
+          </GateLink>
+          <CloudLink />
+          <SwitchAccountLink />
+        </GateFooter>
       )}
     </m.div>
   );
@@ -468,10 +424,8 @@ export function PairGatePage({ onPaired, serverId, account, machine }: PairGateP
   }
 
   return (
-    <div className="bg-background flex min-h-dvh items-center justify-center p-4 sm:p-6">
-      <div className="border-border-subtle bg-bg-surface/90 flex w-full max-w-[392px] flex-col items-center rounded-2xl border px-6 py-8 shadow-sm sm:px-7">
-        <AnimatePresence mode="wait">{renderContent()}</AnimatePresence>
-      </div>
-    </div>
+    <GatePage>
+      <AnimatePresence mode="wait">{renderContent()}</AnimatePresence>
+    </GatePage>
   );
 }

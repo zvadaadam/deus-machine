@@ -7,8 +7,8 @@
  */
 
 import { useCallback, useState } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
-import { Cloud, LogOut, Monitor, Trash2 } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { LogOut, Monitor, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,8 +22,8 @@ import {
 import { formatTimeAgo } from "@/shared/lib/formatters";
 import { cn } from "@/shared/lib/utils";
 import { machineFingerprint, removeMachine, type RemoteMachine } from "@/platform/ws/relay-access";
-import { beginWebCloudLogin } from "@/features/session/cloud/webCloudDirectConfig";
-import { servesCloudAtRoot } from "@/shared/config/webDirectMode";
+import { WebSignInGate } from "@/features/auth";
+import { CloudLink, GateCard, GateLink } from "@/shared/components/Gate";
 import { useRemoteMachines } from "@/shared/hooks/useRemoteMachines";
 import { useDeusCloudSession } from "@/shared/hooks/useDeusCloudSession";
 import { native } from "@/platform";
@@ -65,28 +65,28 @@ export function ConnectPage() {
     ? (session.accountEmail ?? session.accountName ?? null)
     : null;
 
-  return (
-    <div className="bg-background flex min-h-dvh items-center justify-center p-4 sm:p-6">
-      <div className="border-border-subtle bg-bg-surface/90 w-full max-w-[400px] space-y-6 rounded-2xl border px-6 py-8 shadow-sm sm:px-7">
-        <div className="flex flex-col items-center gap-4 text-center">
-          <div className="border-border-subtle bg-muted/70 flex size-11 items-center justify-center rounded-xl border shadow-xs">
-            <Monitor className="text-foreground/85 size-5" />
-          </div>
-          <div className="space-y-1.5">
-            <h1 className="text-foreground text-xl font-semibold tracking-tight">Your computers</h1>
-            <p className="text-muted-foreground max-w-[316px] text-sm leading-relaxed">
-              {account
-                ? "Computers signed in to this Deus account with Remote access on."
-                : "Sign in with the Deus account your computer uses."}
-            </p>
-          </div>
-        </div>
+  if (!account) return <WebSignInGate />;
 
-        {!account ? (
-          <Button className="h-10 w-full" onClick={() => beginWebCloudLogin("/connect")}>
-            Continue with Deus
-          </Button>
-        ) : isLoading ? (
+  return (
+    <>
+      <GateCard
+        icon={Monitor}
+        heading="Your computers"
+        body="Computers signed in to this Deus account with Remote access on."
+        footer={
+          <>
+            <CloudLink />
+            <div className="text-text-tertiary flex w-full items-center justify-center gap-2 text-xs">
+              {identityLabel && <span className="max-w-[220px] truncate">{identityLabel}</span>}
+              {identityLabel && <span aria-hidden>·</span>}
+              <GateLink icon={LogOut} disabled={signingOut} onClick={() => void handleSignOut()}>
+                Sign out
+              </GateLink>
+            </div>
+          </>
+        }
+      >
+        {isLoading ? (
           <div className="space-y-2" aria-busy="true">
             {[0, 1].map((row) => (
               <div key={row} className="bg-muted/40 h-14 animate-pulse rounded-xl" />
@@ -102,7 +102,7 @@ export function ConnectPage() {
             </Button>
           </div>
         ) : machines.length === 0 ? (
-          <p className="text-muted-foreground border-border-subtle/70 bg-muted/25 rounded-xl border px-4 py-3.5 text-center text-sm leading-relaxed">
+          <p className="text-text-tertiary border-border-subtle/70 bg-muted/25 rounded-xl border px-4 py-3.5 text-center text-sm leading-relaxed">
             No computers yet. In Deus on your computer, open Settings → Remote access and turn it
             on.
           </p>
@@ -133,7 +133,7 @@ export function ConnectPage() {
                   </span>
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium">{machine.name}</span>
-                    <span className="text-muted-foreground block text-xs">
+                    <span className="text-text-tertiary block text-xs">
                       {machine.online === true
                         ? "Online"
                         : machine.online === false
@@ -162,34 +162,7 @@ export function ConnectPage() {
             ))}
           </ul>
         )}
-
-        <div className="border-border-subtle/70 flex flex-col items-center gap-3 border-t pt-4">
-          {servesCloudAtRoot() && (
-            <Link
-              to="/"
-              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium transition-colors"
-            >
-              <Cloud className="size-3.5" />
-              Open Deus Cloud
-            </Link>
-          )}
-          {account && (
-            <div className="text-text-muted flex items-center gap-2 text-xs">
-              {identityLabel && <span className="max-w-[220px] truncate">{identityLabel}</span>}
-              {identityLabel && <span aria-hidden>·</span>}
-              <button
-                type="button"
-                disabled={signingOut}
-                onClick={() => void handleSignOut()}
-                className="hover:text-foreground inline-flex items-center gap-1 transition-colors"
-              >
-                <LogOut className="size-3" />
-                Sign out
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
+      </GateCard>
 
       <Dialog open={confirming !== null} onOpenChange={(open) => !open && setConfirming(null)}>
         <DialogContent className="sm:max-w-sm">
@@ -215,6 +188,6 @@ export function ConnectPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   );
 }
