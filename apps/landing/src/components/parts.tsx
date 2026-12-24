@@ -48,7 +48,6 @@ export function Header({ className }: { className: string }) {
 const LINKS = [
   ["GitHub", SOURCE],
   ["Releases", DOWNLOAD],
-  ["MIT License", `${SOURCE}/blob/main/LICENSE`],
   [EMAIL, `mailto:${EMAIL}`],
 ];
 
@@ -80,6 +79,31 @@ export function Tones({ lines: [first, second] }: { lines: readonly [string, str
       {first} <br />
       <span className="text-(--quiet)">{second}</span>
     </>
+  );
+}
+
+/** Names in a row, one chosen. The stylesheet reads the radios, so it works before React starts. */
+export function Tabs({
+  legend,
+  labels,
+  chosen,
+  className = "",
+}: {
+  legend: string;
+  labels: readonly string[];
+  chosen: string;
+  className?: string;
+}) {
+  return (
+    <fieldset className={`tabs flex w-fit rounded-full border border-(--line) p-1 ${className}`}>
+      <legend className="sr-only">{legend}</legend>
+      {labels.map((label) => (
+        <label key={label} className="type-label font-medium text-(--secondary-text)">
+          <input type="radio" name="tab" value={label} defaultChecked={label === chosen} />
+          {label}
+        </label>
+      ))}
+    </fieldset>
   );
 }
 

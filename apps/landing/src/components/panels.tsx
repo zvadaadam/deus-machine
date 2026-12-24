@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Capture } from "./parts";
+import { Capture, Tabs } from "./parts";
 import { Playing, useMoves, useSettled, type Track } from "./motion";
 import wishlist from "@/images/app/chat-wishlist.webp";
 import gift from "@/images/app/chat-gift.webp";
@@ -95,12 +95,14 @@ function Responsive({
   wide,
   narrow,
   touch,
+  narrowAt = "(width < 40rem)",
   alt,
   className = "",
 }: {
   wide: Sized;
   narrow: Sized;
   touch?: Sized;
+  narrowAt?: string;
   alt: string;
   className?: string;
 }) {
@@ -109,7 +111,7 @@ function Responsive({
       {touch && (
         <source media="(width < 30rem)" srcSet={touch[0]} width={touch[1]} height={touch[2]} />
       )}
-      <source media="(width < 40rem)" srcSet={narrow[0]} width={narrow[1]} height={narrow[2]} />
+      <source media={narrowAt} srcSet={narrow[0]} width={narrow[1]} height={narrow[2]} />
       <img
         src={wide[0]}
         alt={alt}
@@ -220,15 +222,12 @@ export function PhoneTabs() {
           />
         ))}
       </div>
-      <fieldset className="mx-auto mt-6 mb-6 flex w-fit rounded-full border border-(--line) p-1 sm:mb-8">
-        <legend className="sr-only">Screens of the Deus iPhone app</legend>
-        {TABS.map(([label]) => (
-          <label key={label} className="type-label font-medium text-(--secondary-text)">
-            <input type="radio" name="screen" value={label} defaultChecked={label === "Changes"} />
-            {label}
-          </label>
-        ))}
-      </fieldset>
+      <Tabs
+        legend="Screens of the Deus iPhone app"
+        labels={TABS.map(([label]) => label)}
+        chosen="Changes"
+        className="mx-auto mt-6 mb-6 sm:mb-8"
+      />
     </form>
   );
 }
@@ -237,8 +236,10 @@ export function PhoneTabs() {
 export function UsageLimit() {
   const [continues, setContinues] = useState(false);
   return (
-    <div className="my-auto px-3 pt-5 pb-3 sm:px-6 sm:pt-4 sm:pb-6">
+    <div className="@container my-auto px-3 pt-5 pb-3 sm:px-6 sm:pt-4 sm:pb-6">
       <Responsive
+        // The full grid gives this chat a narrow column too.
+        narrowAt="(width < 40rem) or (width >= 80rem)"
         wide={[limitChat, 1980, 486]}
         narrow={[limitChatNarrow, 1170, 546]}
         alt="An agent’s chat: “Tell customers when their order ships.”"
@@ -284,8 +285,8 @@ const WALK: Track[] = ROWS.map((_, i) => [
 export function Computers() {
   const moves = useMoves();
   return (
-    <div className="relative mt-4 ml-5 min-h-[400px] flex-1 overflow-hidden rounded-tl-2xl border-t border-l border-(--line) sm:mt-6 sm:ml-8">
-      <div className="absolute top-0 left-0 w-[760px] sm:w-[800px]">
+    <div className="relative mt-4 ml-5 min-h-[400px] flex-1 overflow-hidden rounded-tl-2xl border-t border-l border-(--line) sm:mt-6 sm:ml-8 xl:min-h-0">
+      <div className="absolute top-0 left-0 w-[760px] min-w-full sm:w-[800px]">
         <Capture
           src={menu}
           alt="The Deus computer menu: Studio Mac, Linux workstation, MacBook Pro and a cloud organization"
@@ -296,7 +297,7 @@ export function Computers() {
       {moves && (
         <Playing tracks={WALK} length={5} once>
           {/* The window's own box again: it is wider than the panel, so it cannot be the scene's. */}
-          <div className="absolute top-0 left-0 aspect-[5/4] w-[760px] sm:w-[800px]">
+          <div className="absolute top-0 left-0 aspect-[5/4] w-[760px] min-w-full sm:w-[800px]">
             {ROWS.map((src, i) => (
               <img
                 key={src}

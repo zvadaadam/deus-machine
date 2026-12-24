@@ -154,17 +154,29 @@ html {
   scale: 0.97;
 }
 
-/* The app window: as large as the first screen leaves room for, and never too small to read.
-   284px and 268px are what the header, the headline and the gap under the window take of it. The
-   smaller window's rule is COMPACT in scene.tsx. */
+/* The hero has the first screen to itself. A tall tablet has more room than it can fill: there a
+   clear part of the next section shows. 152px are the header and the gap under the hero. */
+.hero {
+  place-content: center;
+}
+@media (aspect-ratio >= 4/5) or (width < 40rem) {
+  .hero {
+    min-height: calc(100svh - 152px);
+  }
+}
+
+/* The app window: as large as the first screen leaves room for, never too small to read, and never
+   wider than half its capture, where it is still sharp on a 2x screen. 284px and 268px are what the
+   header, the headline and the gap under the window take of the screen. The smaller window's rule is
+   COMPACT in scene.tsx. */
 .product {
   container-type: inline-size;
-  width: min(100%, max(720px, (100svh - 284px) * 1.978));
+  width: min(100%, 1440px, max(720px, (100svh - 284px) * 1.978));
   aspect-ratio: 2880 / 1456;
 }
 @media (height < 850px) or (width < 64rem) {
   .product {
-    width: min(100%, max(720px, (100svh - 284px) * 2.26));
+    width: min(100%, 1180px, max(720px, (100svh - 284px) * 2.26));
     aspect-ratio: 2360 / 1044;
   }
 }
@@ -316,6 +328,55 @@ html {
   }
 }
 
+/* Names in a row, one chosen. */
+.tabs label {
+  position: relative;
+  border-radius: 999px;
+  padding: 7px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color var(--tempo-fast) var(--tempo-ease),
+    background-color var(--tempo-fast) var(--tempo-ease);
+}
+.tabs label:has(:checked) {
+  background: var(--chosen);
+  color: var(--color-white);
+}
+@media (width < 40rem) {
+  .tabs label {
+    padding: 13px 9px;
+  }
+}
+@media (width < 24rem) {
+  .tabs label {
+    padding-inline: clamp(2px, 3vw - 7.2px, 9px);
+  }
+}
+
+/* The workspace's views, one on top of another. The last one stays until the next has come in. */
+.views {
+  display: grid;
+  isolation: isolate;
+}
+.views > * {
+  grid-area: 1 / 1;
+  visibility: hidden;
+}
+.workspace:has(label:nth-of-type(1) :checked) .views > :nth-child(1),
+.workspace:has(label:nth-of-type(2) :checked) .views > :nth-child(2),
+.workspace:has(label:nth-of-type(3) :checked) .views > :nth-child(3),
+.workspace:has(label:nth-of-type(4) :checked) .views > :nth-child(4) {
+  --fade: answered;
+  --stay: 0s;
+  z-index: 1;
+  visibility: visible;
+}
+/* The scene is the browser's. Out of the layout it is off screen, so it also stops. */
+.workspace:not(:has([value="Browser"]:checked)) .scene {
+  display: none;
+}
+
 /* The iPhone app's screens, moved by the row of names under them. */
 .phone-tabs {
   --i: 0;
@@ -343,31 +404,14 @@ html {
   width: var(--w);
   flex: none;
 }
-.phone-tabs label {
-  position: relative;
-  border-radius: 999px;
-  padding: 7px 12px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    color var(--tempo-fast) var(--tempo-ease),
-    background-color var(--tempo-fast) var(--tempo-ease);
-}
-.phone-tabs label:has(:checked) {
-  background: var(--chosen);
-  color: var(--color-white);
-}
 @media (width < 40rem) {
   .phone-tabs {
     --w: 240px;
   }
-  .phone-tabs label {
-    padding: 13px 9px;
-  }
 }
-@media (width < 24rem) {
-  .phone-tabs label {
-    padding-inline: clamp(2px, 3vw - 7.2px, 9px);
+@media (width >= 80rem) {
+  .phone-tabs {
+    --w: 290px;
   }
 }
 
@@ -444,12 +488,12 @@ html {
   background: var(--chosen);
   color: var(--fg);
 }
-@media (width >= 40rem) {
+@container (width >= 30rem) {
   .limit {
     margin-inline: 8px;
   }
 }
-@media (width < 40rem) {
+@container (width < 30rem) {
   .limit button {
     grid-column: 1 / -1;
     margin-top: 10px;
@@ -460,7 +504,7 @@ html {
   .landing .question label:hover {
     background: --alpha(var(--color-white) / 5%);
   }
-  .landing .phone-tabs label:hover {
+  .landing .tabs label:hover {
     color: var(--color-white);
   }
   .landing .limit button:hover {
@@ -475,6 +519,11 @@ html {
   .phone-tabs .strip {
     transition: translate var(--tempo-slow) var(--ease-slide);
   }
+  .views > * {
+    transition: visibility 0s var(--stay, var(--tempo-moderate));
+    animation: var(--fade, none) var(--tempo-moderate) var(--tempo-ease);
+  }
+  .workspace .scene,
   .question :checked ~ picture .answer {
     animation: answered var(--tempo-moderate) var(--tempo-ease);
   }

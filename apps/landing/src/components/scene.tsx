@@ -1,5 +1,5 @@
 import { useMemo, type CSSProperties } from "react";
-import { MOVE, Playing, appears, useMedia, useMoves, useSettled, type Track } from "./motion";
+import { MOVE, Playing, appears, useArrived, useMedia, useMoves, type Track } from "./motion";
 import { Working } from "./working";
 import largeBase from "@/images/scene/large-base.webp";
 import largeSide1 from "@/images/scene/large-side-1.webp";
@@ -24,14 +24,15 @@ import phoneAfter from "@/images/scene/phone-after.webp";
 import phonePosts from "@/images/scene/phone-posts.webp";
 
 /*
- * Eighteen seconds of the app, captured as it ran: the question is answered, then two agents finish
- * and the coordinator posts their reports. Everything is placed in the app's own pixels; the
- * captures are twice that size. The numbers were measured on these captures: replace one, and
- * measure its numbers again.
+ * Twelve seconds of the app, in captures of it: the question is answered, then two agents finish and
+ * the coordinator posts their reports. Everything is placed in the app's own pixels; the captures
+ * are twice that size. The numbers were measured on these captures: replace one, and measure its
+ * numbers again. The sidebar's times have a column for each second, with the rows as they stand
+ * then: move one of these moments, and capture the times again.
  */
-const LENGTH = 18;
-const ANSWERED = 3;
-const REPORTS = [7, 12];
+const LENGTH = 12;
+const ANSWERED = 2;
+const REPORTS = [5, 8];
 const SIDE = 344;
 const QUESTION_HEIGHT = 500;
 const POSTS_HEIGHT = 525.43;
@@ -116,7 +117,7 @@ export const FIRST_STILLS = [
 export function AppWindow({ alt, className }: { alt: string; className: string }) {
   const compact = useMedia(COMPACT);
   const moves = useMoves("width >= 40rem");
-  const settled = useSettled();
+  const [arrived, still] = useArrived();
   const view = compact ? SMALL : LARGE;
   return (
     <div className={`product relative overflow-hidden ${className}`}>
@@ -124,6 +125,7 @@ export function AppWindow({ alt, className }: { alt: string; className: string }
       <picture>
         <source media={COMPACT} srcSet={smallBase} width={2360} height={1044} />
         <img
+          ref={still}
           src={largeBase}
           alt={alt}
           width={2880}
@@ -132,7 +134,7 @@ export function AppWindow({ alt, className }: { alt: string; className: string }
           className="h-auto w-full"
         />
       </picture>
-      {settled && moves && <AtWork key={compact ? "small" : "large"} view={view} />}
+      {arrived && moves && <AtWork key={compact ? "small" : "large"} view={view} />}
     </div>
   );
 }
@@ -151,10 +153,10 @@ function AtWork({ view }: { view: Window }) {
         [0, to(0)],
         ...(view.back
           ? ([
-              [1.2, to(0)],
-              [1.9, to(view.back)],
-              [6.5, to(view.back)],
-              [7.1, to(0)],
+              [0.3, to(0)],
+              [0.9, to(view.back)],
+              [REPORTS[0] - 0.5, to(view.back)],
+              [REPORTS[0] + 0.1, to(0)],
             ] as const)
           : []),
         [REPORTS[0] + (view.back ? 0.2 : 0), to(0)],
@@ -168,8 +170,8 @@ function AtWork({ view }: { view: Window }) {
       [
         ".pick",
         [
-          [2.3, { opacity: 0 }],
-          [2.45, { opacity: 1 }],
+          [1, { opacity: 0 }],
+          [1.15, { opacity: 1 }],
           [ANSWERED, { opacity: 1 }],
           [ANSWERED + 0.15, { opacity: 0 }],
         ],
@@ -276,7 +278,7 @@ function AtWork({ view }: { view: Window }) {
   );
 }
 
-/** One captured piece of the app. */
+/** One captured piece of the app, asked for before any image further down the page. */
 function Layer({
   src,
   style,
@@ -291,14 +293,15 @@ function Layer({
       src={src}
       alt=""
       decoding="async"
+      fetchPriority="high"
       className={`absolute max-w-none ${className}`}
       style={style}
     />
   );
 }
 
-const REPORT_AT = 3;
-const PHONE_LENGTH = 14;
+const REPORT_AT = 1;
+const PHONE_LENGTH = 7;
 const NEW_POST = (343 / 2233) * -100;
 const PHONE: Track[] = [
   [
@@ -315,10 +318,11 @@ const PHONE: Track[] = [
 /** The channel in the iPhone app, as a report arrives. */
 export function PhoneChannel({ alt, className }: { alt: string; className: string }) {
   const moves = useMoves("width < 40rem");
-  const settled = useSettled();
+  const [arrived, still] = useArrived();
   return (
     <div className={`phone relative overflow-hidden ${className}`}>
       <img
+        ref={still}
         src={phoneBefore}
         alt={alt}
         width={1206}
@@ -326,7 +330,7 @@ export function PhoneChannel({ alt, className }: { alt: string; className: strin
         loading="lazy"
         className="h-auto w-full"
       />
-      {settled && moves && (
+      {arrived && moves && (
         <Playing tracks={PHONE} length={PHONE_LENGTH}>
           <div className="at-work absolute inset-0" style={{ opacity: 0 }}>
             <Layer src={phoneBefore} style={{ width: "100%" }} />
