@@ -62,7 +62,7 @@ vi.mock("../../../src/services/query-engine", () => ({
   invalidate: (...args: unknown[]) => mockInvalidate(...args),
 }));
 
-vi.mock("../../../src/services/streams", () => ({ publish: mockPublish }));
+vi.mock("../../../src/services/streams", () => ({ publish: mockPublish, openWith: vi.fn() }));
 
 vi.mock("../../../src/services/gh.service", async () => ({
   runGh: mockRunGh,

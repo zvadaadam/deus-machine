@@ -39,7 +39,7 @@ vi.mock("../../../src/services/server-name", () => ({ getServerName: () => "Proo
 vi.mock("@sentry/node", () => ({ captureException: state.report }));
 vi.mock("../../../src/services/agent/service", () => ({}));
 vi.mock("../../../src/services/settings.service", () => ({ getSetting: () => undefined }));
-vi.mock("../../../src/services/streams", () => ({ publish: vi.fn() }));
+vi.mock("../../../src/services/streams", () => ({ publish: vi.fn(), openWith: vi.fn() }));
 vi.mock("../../../src/services/account-session", () => ({
   currentAccountSession: () => ({ accountId: "user_a", cloudUrl: "https://cloud.test" }),
 }));

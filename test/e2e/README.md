@@ -109,6 +109,22 @@ Screenshots and `results.json` land in `.context/workspace-start/`.
 `bun run test:e2e:workspace-layout` opens each tool from New Tab, checks tab
 restoration and visibility, and embeds a scripted cloud device in the Device tab.
 
+### Terminals
+
+`terminals.browser.mjs` runs real shells in the real backend and shows them in the web
+app. It checks that a terminal keeps its process and its lines through a reload, a
+dropped connection and six other workspaces; that a full-screen program returns cell
+for cell; that two windows show one terminal without answering a program twice or
+trading sizes; and that closing its tab, even before the window has heard which
+terminals there are, or archiving its workspace ends the process.
+
+```sh
+bun run native:node
+node --import tsx test/e2e/terminals.browser.mjs
+```
+
+Screenshots land in `.context/terminals/`.
+
 ### Desktop workspace links
 
 `workspace-links.desktop.mjs` opens links to three chats in two workspaces in the

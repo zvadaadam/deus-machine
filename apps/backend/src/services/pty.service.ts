@@ -1,30 +1,24 @@
 /**
- * PTY Service — Backend
- *
- * Manages pseudo-terminal sessions: Bun's own terminal in the packaged app's
- * deus-runtime, node-pty under Node (`bun run dev`, the tests, the npm CLI).
- * node-pty cannot read its terminal under Bun, and Bun's has no Node twin.
- * What a terminal prints, and its end, go to the clients following it
- * (the `terminalOutput` stream).
+ * A pseudo-terminal on this computer, driven the same way on both engines the backend runs on:
+ * Bun's own terminal in the packaged app's deus-runtime, node-pty under Node (`bun run dev`, the
+ * tests, the npm CLI). node-pty cannot read its terminal under Bun, and Bun's has no Node twin.
  */
 
-import type * as Pty from "node-pty";
+import type * as NodePty from "node-pty";
 import { createRequire } from "node:module";
-import { terminalOutput } from "@shared/api/terminal";
-import { createBackendChildEnv } from "@shared/lib/child-env";
-import { ConflictError, NotFoundError } from "../lib/errors";
-import { notifyLocalServerHint } from "./local-servers.service";
-import { publish } from "./streams";
 
-/** A terminal as this service drives it, on either engine. */
-export interface Terminal {
-  write(data: number[]): void;
+/**
+ * A terminal process, on this computer or a cloud one. It can be gone before `onExit` says so, and
+ * what is asked of it then does nothing: none of these ever throws.
+ */
+export interface Pty {
+  write(data: string): void;
   resize(cols: number, rows: number): void;
   /** SIGHUP, as node-pty sends: an interactive shell ignores SIGTERM. */
   kill(): void;
 }
 
-export interface TerminalSpec {
+export interface PtySpec {
   command: string;
   args: string[];
   cols: number;
@@ -36,7 +30,7 @@ export interface TerminalSpec {
   onExit(exitCode: number | null): void;
 }
 
-export function openTerminal(spec: TerminalSpec): Terminal {
+export function openPty(spec: PtySpec): Pty {
   const { command, args, cols, rows, cwd, env } = spec;
   if (process.versions.bun) {
     const proc = Bun.spawn([command, ...args], {
@@ -50,12 +44,12 @@ export function openTerminal(spec: TerminalSpec): Terminal {
       spec.onExit(code);
     });
     return {
-      write: (data) => proc.terminal?.write(Uint8Array.from(data)),
-      resize: (c, r) => proc.terminal?.resize(c, r),
-      kill: () => proc.kill("SIGHUP"),
+      write: (data) => unlessGone(() => proc.terminal?.write(data)),
+      resize: (c, r) => unlessGone(() => proc.terminal?.resize(c, r)),
+      kill: () => unlessGone(() => proc.kill("SIGHUP")),
     };
   }
-  const pty = (createRequire(import.meta.url)("node-pty") as typeof Pty).spawn(command, args, {
+  const pty = (createRequire(import.meta.url)("node-pty") as typeof NodePty).spawn(command, args, {
     name: "xterm-256color",
     cols,
     rows,
@@ -65,91 +59,16 @@ export function openTerminal(spec: TerminalSpec): Terminal {
   pty.onData((data) => spec.onData(Buffer.from(data)));
   pty.onExit(({ exitCode }) => spec.onExit(exitCode));
   return {
-    write: (data) => pty.write(Buffer.from(data).toString()),
-    resize: (c, r) => pty.resize(c, r),
-    kill: () => pty.kill(),
+    write: (data) => unlessGone(() => pty.write(data)),
+    resize: (c, r) => unlessGone(() => pty.resize(c, r)),
+    kill: () => unlessGone(() => pty.kill()),
   };
 }
 
-// Active PTY sessions, keyed by client-provided ID
-const sessions = new Map<string, Terminal>();
-
-// What a terminal prints and its end, to the clients following it. The cloud
-// PTY relay (agent/cloud/driver.ts) emits through these too, so local and
-// remote terminals are indistinguishable to xterm.
-export function emitPtyData(id: string, bytes: number[]): void {
-  publish(terminalOutput, { id }, { type: "data", data: bytes });
-}
-
-export function emitPtyExit(id: string, error?: string): void {
-  publish(terminalOutput, { id }, { type: "exit", ...(error ? { error } : {}) });
-}
-
-export function spawnPty(args: {
-  id: string;
-  command: string;
-  args: string[];
-  cols: number;
-  rows: number;
-  cwd?: string;
-  env?: NodeJS.ProcessEnv;
-}): string {
-  const { id, command, args: cmdArgs, cols, rows, cwd } = args;
-
-  if (sessions.has(id)) {
-    throw new ConflictError(`PTY session already exists: ${id}`);
+function unlessGone(act: () => void): void {
+  try {
+    act();
+  } catch {
+    // Both engines throw once the terminal is closed, and neither says beforehand that it is.
   }
-
-  const terminal = openTerminal({
-    command,
-    args: cmdArgs,
-    cols,
-    rows,
-    cwd: cwd || process.env.HOME || "/",
-    env: (args.env ?? createBackendChildEnv()) as Record<string, string>,
-    onData: (bytes) => {
-      emitPtyData(id, Array.from(bytes));
-      if (bytes.byteLength > 0 && bytes.byteLength <= 16_384) {
-        notifyLocalServerHint(Buffer.from(bytes).toString("utf8"));
-      }
-    },
-    onExit: () => {
-      sessions.delete(id);
-      emitPtyExit(id);
-    },
-  });
-
-  sessions.set(id, terminal);
-  return id;
-}
-
-export function writeToPty(id: string, data: number[]): void {
-  const session = sessions.get(id);
-  if (!session) throw new NotFoundError(`PTY instance not found: ${id}`);
-  session.write(data);
-}
-
-export function resizePty(id: string, cols: number, rows: number): void {
-  const session = sessions.get(id);
-  if (!session) throw new NotFoundError(`PTY instance not found: ${id}`);
-  session.resize(cols, rows);
-}
-
-export function killPty(id: string): void {
-  const session = sessions.get(id);
-  if (!session) return; // Silently ignore — may have already exited
-  session.kill();
-  sessions.delete(id);
-}
-
-/** Clean up all PTY sessions. Called on shutdown. */
-export function destroyAllPtySessions(): void {
-  for (const [_id, session] of sessions) {
-    try {
-      session.kill();
-    } catch {
-      // Best-effort shutdown cleanup — PTY may already have exited.
-    }
-  }
-  sessions.clear();
 }

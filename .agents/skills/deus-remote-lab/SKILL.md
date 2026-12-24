@@ -97,32 +97,33 @@ Check that the phone leaves `online`, returns and gets a fresh snapshot with the
 Match each `snapshot`, `delta`, `event` or `reset` follow line to the `receive` entry in `device state` with the same `seq` and `ms`.
 For a reset the client emits on return, that entry is the authentication reply. The follow ends with a separate count.
 
-To check an unnumbered stream, take a fresh checkpoint in shell B **before** starting the terminal follow.
+To check an unnumbered stream, follow a terminal across a drop. A terminal opens in a workspace that has started, so this needs `lab up --host board`.
+In shell B, open one in the seeded workspace (`$ws_id` above). Its id is a UUID of your choice.
 
 ```sh
-seq=$(lab device state phone | bun -e 'console.log((await Bun.stdin.json()).entries.at(-1).seq)')
+id=7a0b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d
+lab device call writer openTerminal "{\"workspaceId\":\"$ws_id\",\"id\":\"$id\"}"
 ```
 
-Start the follow in shell A and leave it running across the drop.
+Start the follow in shell A and leave it running. Its first line is the terminal’s `screen`.
 
 ```sh
-lab device follow phone terminalOutput '{"id":"probe"}' --for 60
+lab device follow phone terminalOutput '{"id":"7a0b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d"}' --for 60
 ```
 
-Run these lines individually in shell B. Before **each** print, repeat the `--since` read until it shows a `receive` entry with `frame: "q:subscribed"`.
-An online phone can still miss a short-lived terminal’s output while its subscription is pending. Wait for the first terminal’s exit in shell A before taking the second checkpoint.
+The shell starts when a client first shows the terminal, in that client’s size and colors. What is typed before it is up waits for it.
 
 ```sh
-lab device state phone --since "$seq"
-lab device call writer ptySpawn '{"id":"probe","command":"/bin/echo","args":["before"]}'
-seq=$(lab device state phone | bun -e 'console.log((await Bun.stdin.json()).entries.at(-1).seq)')
+colors=$(bun -e 'const c = "#808080"; console.log(JSON.stringify({ ansi: Array(16).fill(c), foreground: c, background: c, cursor: c }))')
+lab device call writer showTerminal "{\"id\":\"$id\",\"cols\":80,\"rows\":24,\"colors\":$colors}"
+lab device call writer writeTerminal "{\"id\":\"$id\",\"data\":\"echo before\\r\"}"
 lab fault drop phone
+lab device call writer writeTerminal "{\"id\":\"$id\",\"data\":\"echo meanwhile\\r\"}"
 lab device wait phone online --timeout 30
-lab device state phone --since "$seq"
-lab device call writer ptySpawn '{"id":"probe","command":"/bin/echo","args":["after"]}'
 ```
 
-Expect a reset on its own line between the two terminal outputs. Only `sessionEvents` is resumable.
+Expect a reset on its own line, then a new `screen` holding both words, or the last of them in the `data` after it. Only `sessionEvents` is resumable.
+Close the terminal once both words are there: `lab device call writer closeTerminal "{\"id\":\"$id\"}"`.
 After a relay restart or dropped socket, expect each retained missed event once, in order. After a host restart, expect a reset and reread the chat.
 
 ## Add an assistant and call a tool

@@ -79,14 +79,14 @@ function resolveRuntimeLayout() {
  * terminal (Bun's own, through the PTY service) and the canvas (from disk). */
 const RUNTIME_CHECKS = {
   terminal: async () => {
-    const { openTerminal } = await import("../backend/src/services/pty.service");
+    const { openPty } = await import("../backend/src/services/pty.service");
     let output = "";
     const exitCode = await new Promise<number | null>((resolveExit, reject) => {
       const timer = setTimeout(
         () => reject(new Error(`no exit; output ${JSON.stringify(output)}`)),
         10_000
       );
-      openTerminal({
+      openPty({
         // Exercise a shell that stays open after printing, like a workspace terminal.
         command: "/bin/sh",
         args: ["-c", "echo deus-runtime-terminal; sleep 0.1"],

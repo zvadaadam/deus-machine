@@ -6,7 +6,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app";
 import { stopProcessGroups } from "@shared/lib/process-groups";
 import { allowAgentlessForEnv } from "@shared/lib/child-env";
-import { beforeBreadcrumb } from "@shared/lib/sentry-breadcrumb";
+import { beforeBreadcrumb } from "@shared/lib/sentry-filters";
 import {
   closeAll as closeAllWsConnections,
   onDeviceConnectionsChange,
@@ -28,7 +28,7 @@ import {
 import { botSettings, startBots, turnWatch as botWatch } from "./services/bots";
 import { watchAll } from "./services/agent/chat-turn";
 import * as agentService from "./services/agent";
-import { destroyAllPtySessions } from "./services/pty.service";
+import { closeAllTerminals } from "./services/terminals.service";
 import { deviceHub } from "./services/device-hub";
 import { destroyAllWatchers } from "./services/fs-watcher.service";
 import { invalidate } from "./services/query-engine";
@@ -53,6 +53,14 @@ Sentry.init({
   dsn: "https://7d01f9d51458e372a7e6f48649842653@o4510970844020736.ingest.us.sentry.io/4510971283898368",
   environment: process.env.NODE_ENV === "production" ? "production" : "development",
   sendDefaultPii: false,
+  // The name is the computer's, which is often its owner's.
+  includeServerName: false,
+  integrations: [
+    // An incoming request can hold a local file path, a sign-in's query or a pairing code.
+    Sentry.requestDataIntegration({
+      include: { cookies: false, data: false, headers: false, query_string: false, url: false },
+    }),
+  ],
   beforeBreadcrumb,
   initialScope: { tags: { process: "backend" } },
 });
@@ -259,7 +267,7 @@ function shutdown() {
             process.exitCode = 1;
             console.error("[server] Device shutdown failed:", devices.reason);
           }
-          destroyAllPtySessions();
+          closeAllTerminals();
           destroyAllWatchers();
           stopLocalServerDiscovery();
           closeAllLocalPreviews();

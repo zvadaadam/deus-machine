@@ -5,7 +5,8 @@ import {
   workspaceLayoutActions,
 } from "@/features/workspace/store/workspaceLayoutStore";
 import { DEFAULT_NEW_TAB_ID } from "@/features/workspace-tabs/types";
-import { getTerminalInitialCommand } from "@/features/terminal/store/terminalTaskStore";
+import { getWorkspaceTabTitle } from "@/features/workspace-tabs/registry";
+import { placeTerminals } from "@/features/workspace-tabs/lib/tabOperations";
 
 const storage = vi.hoisted(() => {
   const storage = {
@@ -17,9 +18,17 @@ const storage = vi.hoisted(() => {
   return storage;
 });
 
+/** The backend has a new terminal, and this window brings it to the front. */
+function openTerminal(workspaceId: string, replaceTabId?: string) {
+  const id = crypto.randomUUID();
+  workspaceLayoutActions.showTerminalTab(workspaceId, id, { replaceTabId });
+  return id;
+}
+
 describe("workspaceLayoutStore", () => {
   beforeEach(() => {
     workspaceLayoutActions.resetAll();
+    vi.clearAllMocks();
   });
 
   afterAll(() => {
@@ -226,11 +235,8 @@ describe("workspaceLayoutStore", () => {
   });
 
   it("supports multiple terminal and browser tabs side-by-side while deduplicating singletons", () => {
-    const term1 = workspaceLayoutActions.openTerminalTab("ws-multi", {
-      title: "Dev server",
-      initialCommand: "bun run dev",
-    });
-    const term2 = workspaceLayoutActions.openTerminalTab("ws-multi");
+    const term1 = openTerminal("ws-multi");
+    const term2 = openTerminal("ws-multi");
     const browser1 = workspaceLayoutActions.openBrowserTab("ws-multi", "http://localhost:1420");
     const browser2 = workspaceLayoutActions.openBrowserTab("ws-multi", "https://example.com");
     const changes1 = workspaceLayoutActions.openToolTab("ws-multi", "changes");
@@ -238,7 +244,6 @@ describe("workspaceLayoutStore", () => {
 
     const layout = workspaceLayoutActions.getLayout("ws-multi");
     expect(changes2).toBe(changes1);
-    expect(getTerminalInitialCommand(term1)).toBe("bun run dev");
     expect(layout.workspaceTabs.map((t) => t.kind)).toEqual([
       "terminal",
       "terminal",
@@ -250,16 +255,8 @@ describe("workspaceLayoutStore", () => {
     expect(browser1).not.toBe(browser2);
   });
 
-  it("closing the last tab creates a fresh New Tab and clears terminal commands", () => {
-    const termId = workspaceLayoutActions.openTerminalTab("ws-close", {
-      title: "Build",
-      initialCommand: "bun run build",
-    });
-    expect(getTerminalInitialCommand(termId)).toBe("bun run build");
-
-    workspaceLayoutActions.closeWorkspaceTab("ws-close", termId);
-
-    expect(getTerminalInitialCommand(termId)).toBeUndefined();
+  it("closing the last tab creates a fresh New Tab", () => {
+    workspaceLayoutActions.closeWorkspaceTab("ws-close", openTerminal("ws-close"));
     const { tabs, activeTab } = resolveWorkspaceTabs(workspaceLayoutActions.getLayout("ws-close"));
     expect(tabs).toHaveLength(1);
     expect(activeTab.kind).toBe("new-tab");
@@ -283,7 +280,7 @@ describe("workspaceLayoutStore", () => {
     workspaceLayoutActions.openBrowserTab("first", "http://localhost:3000");
     workspaceLayoutActions.setSelectedFilePath("first", "README.md");
     workspaceLayoutActions.setChatTabState("first", ["claude", "codex"], "codex");
-    workspaceLayoutActions.openTerminalTab("first", { title: "Dev server" });
+    openTerminal("first");
     workspaceLayoutActions.setPanelMode("second", "content");
     const before = workspaceLayoutActions.getLayout("first");
 
@@ -299,10 +296,10 @@ describe("workspaceLayoutStore", () => {
     workspaceLayoutActions.setActiveContentTab("first", "browser");
     expect(workspaceLayoutActions.getLayout("first").panelMode).toBe("chat");
 
-    workspaceLayoutActions.openContentTab("first", "terminal");
+    workspaceLayoutActions.openContentTab("first", "files");
     const layout = workspaceLayoutActions.getLayout("first");
     expect(layout.panelMode).toBe("split");
-    expect(resolveWorkspaceTabs(layout).activeTab.kind).toBe("terminal");
+    expect(resolveWorkspaceTabs(layout).activeTab.kind).toBe("files");
 
     workspaceLayoutActions.setPanelMode("first", "chat");
     workspaceLayoutActions.openFileInContent("first", "README.md", "files");
@@ -352,10 +349,7 @@ describe("workspaceLayoutStore", () => {
 
   it("restricts replaceTabId to launcher tabs so callers cannot overwrite live tabs", () => {
     const browserId = workspaceLayoutActions.openBrowserTab("ws-guard", "https://example.com");
-    const termId = workspaceLayoutActions.openTerminalTab("ws-guard", {
-      title: "Shell",
-      replaceTabId: browserId,
-    });
+    const termId = openTerminal("ws-guard", browserId);
     const fileId = workspaceLayoutActions.openFileTab("ws-guard", "README.md", {
       replaceTabId: termId,
     });
@@ -432,5 +426,85 @@ describe("workspaceLayoutStore", () => {
     });
     expect(reusedInBg).toBe(localBrowserId);
     expect(workspaceLayoutActions.getLayout("ws-promote").activeWorkspaceTabId).toBe(filesId);
+  });
+
+  describe("terminals", () => {
+    const layoutOf = (workspaceId: string) => workspaceLayoutActions.getLayout(workspaceId);
+    /** What a window shows while the backend has these terminals, the tab in front starred. */
+    function shown(...ids: string[]) {
+      const { workspaceTabs, activeWorkspaceTabId } = layoutOf("w");
+      const listed = ids.map((id) => ({ id, title: "" }));
+      const { tabs, activeTabId } = resolveWorkspaceTabs({
+        workspaceTabs: placeTerminals(workspaceTabs, listed),
+        activeWorkspaceTabId,
+      });
+      return tabs.map((tab) => {
+        const name = tab.kind === "terminal" ? tab.id : getWorkspaceTabTitle(tab);
+        return tab.id === activeTabId ? `${name}*` : name;
+      });
+    }
+
+    it("take the launcher's place and come to the front", () => {
+      workspaceLayoutActions.openToolTab("w", "files");
+      const launcher = workspaceLayoutActions.addNewTab("w");
+      workspaceLayoutActions.openFileTab("w", "a.ts");
+      workspaceLayoutActions.setPanelMode("w", "chat");
+      workspaceLayoutActions.showTerminalTab("w", "one", { replaceTabId: launcher, reveal: false });
+      expect(shown("one")).toEqual(["Files", "one*", "a.ts"]);
+      expect(layoutOf("w").panelMode).toBe("chat");
+
+      // One that has its place keeps it, and the launcher it was asked from goes.
+      const another = workspaceLayoutActions.addNewTab("w");
+      workspaceLayoutActions.setPanelMode("w", "chat");
+      workspaceLayoutActions.showTerminalTab("w", "one", { replaceTabId: another });
+      expect(shown("one")).toEqual(["Files", "one*", "a.ts"]);
+      expect(layoutOf("w").panelMode).toBe("split");
+    });
+
+    it("come last when another window opened them, and take nobody there", () => {
+      expect(shown("one")).toEqual(["New tab*", "one"]);
+      workspaceLayoutActions.openToolTab("w", "files");
+      expect(shown("one", "two")).toEqual(["Files*", "one", "two"]);
+    });
+
+    it("have no tab once they are gone", () => {
+      workspaceLayoutActions.showTerminalTab("w", "one");
+      workspaceLayoutActions.openToolTab("w", "files");
+      workspaceLayoutActions.showTerminalTab("w", "two");
+      expect(shown("one", "two")).toEqual(["one", "Files", "two*"]);
+      expect(shown("one")).toEqual(["one*", "Files"]);
+      expect(shown()).toEqual(["Files*"]);
+      workspaceLayoutActions.closeWorkspaceTab("w", layoutOf("w").workspaceTabs[1].id);
+      expect(shown()).toEqual(["New tab*"]);
+    });
+
+    it("leave the view alone when the person moves a tab after the one in front was closed", () => {
+      const files = workspaceLayoutActions.openToolTab("w", "files")!;
+      const changes = workspaceLayoutActions.openToolTab("w", "changes")!;
+      workspaceLayoutActions.showTerminalTab("w", "one");
+      expect(shown()).toEqual(["Files*", "Changes"]);
+      workspaceLayoutActions.placeTerminals("w", []);
+      workspaceLayoutActions.reorderWorkspaceTabs("w", changes, files);
+      expect(shown()).toEqual(["Changes", "Files*"]);
+    });
+
+    it("leave the tabs as they are when nothing is new", () => {
+      workspaceLayoutActions.showTerminalTab("w", "one");
+      const { workspaceTabs } = layoutOf("w");
+      expect(placeTerminals(workspaceTabs, [{ id: "one", title: "" }])).toBe(workspaceTabs);
+    });
+
+    it("keep their place across a reload", async () => {
+      workspaceLayoutActions.openToolTab("w", "files");
+      workspaceLayoutActions.showTerminalTab("w", "one");
+      const saved = storage.setItem.mock.lastCall![1];
+      workspaceLayoutActions.resetAll();
+      storage.getItem.mockReturnValueOnce(saved);
+      await useWorkspaceLayoutStore.persist.rehydrate();
+      const { workspaceTabs } = layoutOf("w");
+      expect(workspaceTabs[1]).toEqual({ id: "one", kind: "terminal" });
+      expect(getWorkspaceTabTitle(workspaceTabs[1])).toBe("Terminal");
+      expect(shown("one")).toEqual(["Files", "one*"]);
+    });
   });
 });

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   run: vi.fn(),
   status: vi.fn(),
   closeBrowser: vi.fn(),
+  closeTerminals: vi.fn(),
 }));
 vi.mock("../../../src/db", async (original) => ({
   ...(await original<typeof import("../../../src/db")>()),
@@ -33,6 +34,9 @@ vi.mock("../../../src/services/cloud-workspace-init.service", () => ({
   wakeCloudWorkspaceWithFeedback: mocks.wake,
 }));
 vi.mock("../../../src/services/query-engine", () => ({ invalidate: vi.fn() }));
+vi.mock("../../../src/services/terminals.service", () => ({
+  closeWorkspaceTerminals: mocks.closeTerminals,
+}));
 vi.mock("../../../src/services/workspace-status.service", () => ({
   autoProgressStatus: mocks.status,
 }));
@@ -65,17 +69,19 @@ describe("workspace archive", () => {
       )
     );
     expect(mocks.run).not.toHaveBeenCalled();
+    expect(mocks.closeTerminals).not.toHaveBeenCalled();
     resume();
     await archiving;
     expect(mocks.run).toHaveBeenCalledWith(null, "workspace");
+    expect(mocks.closeTerminals).toHaveBeenCalledExactlyOnceWith("workspace");
     expect(mocks.status).toHaveBeenCalledWith("workspace", "done", { force: true });
   });
 
   it("leaves archive incomplete and surfaces a failed cloud pause", async () => {
     mocks.pause.mockRejectedValue(new Error("provider unavailable"));
     await expect(archiveWorkspace("workspace")).rejects.toThrow("provider unavailable");
-    expect(mocks.run).not.toHaveBeenCalled();
-    expect(mocks.status).not.toHaveBeenCalled();
+    for (const effect of [mocks.run, mocks.status, mocks.closeTerminals])
+      expect(effect).not.toHaveBeenCalled();
   });
 
   it("skips the pause and local effects for an already archived computer", async () => {
@@ -86,7 +92,7 @@ describe("workspace archive", () => {
       state: "archived",
     });
     await archiveWorkspace("workspace");
-    for (const effect of [mocks.pause, mocks.run, mocks.status])
+    for (const effect of [mocks.pause, mocks.run, mocks.status, mocks.closeTerminals])
       expect(effect).not.toHaveBeenCalled();
   });
 
@@ -96,6 +102,7 @@ describe("workspace archive", () => {
     expect(mocks.pause).not.toHaveBeenCalled();
     expect(mocks.run).toHaveBeenCalledOnce();
     expect(mocks.closeBrowser).toHaveBeenCalledWith("chat-1");
+    expect(mocks.closeTerminals).toHaveBeenCalledExactlyOnceWith("workspace");
   });
 });
 
@@ -135,8 +142,11 @@ describe("workspace unarchive", () => {
     mocks.wake.mockResolvedValueOnce({ ok: false, status: "paused" });
     await expect(unarchiveWorkspace("workspace")).rejects.toThrow("Could not wake");
     expect(mocks.run).toHaveBeenCalledTimes(2);
+    // One opened while it was being woken would run on in an archived workspace.
+    expect(mocks.closeTerminals).toHaveBeenCalledExactlyOnceWith("workspace");
     mocks.wake.mockResolvedValueOnce({ ok: false, status: "running" });
     await unarchiveWorkspace("workspace");
     expect(mocks.run).toHaveBeenCalledTimes(3);
+    expect(mocks.closeTerminals).toHaveBeenCalledOnce();
   });
 });

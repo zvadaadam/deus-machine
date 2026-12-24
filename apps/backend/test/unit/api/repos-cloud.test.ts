@@ -44,7 +44,7 @@ vi.mock("../../../src/services/agent/cloud/config", () => ({
   defaultCloudOrgId: m.defaultOrg,
 }));
 vi.mock("../../../src/services/query-engine", () => ({ invalidate: m.invalidate }));
-vi.mock("../../../src/services/streams", () => ({ publish: vi.fn() }));
+vi.mock("../../../src/services/streams", () => ({ publish: vi.fn(), openWith: vi.fn() }));
 vi.mock("../../../src/services/gh.service", async () => ({
   runGh: m.runGh,
   parseGitHubRepo: (await import("@shared/lib/github")).parseGitHubRepo,

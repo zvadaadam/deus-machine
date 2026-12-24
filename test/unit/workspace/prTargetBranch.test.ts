@@ -25,7 +25,8 @@ vi.mock("@/features/workspace/api/workspace.queries", () => ({
   useArchiveWorkspace: () => ({ mutate: vi.fn() }),
   useProjectEnvironment: () => ({ data: undefined }),
 }));
-vi.mock("@/platform/ws", () => ({ call: vi.fn() }));
+vi.mock("@/platform/ws/useRuntimeClient", () => ({ useRuntimeClient: () => ({}) }));
+vi.mock("@/features/terminal", () => ({ useOpenTerminal: () => vi.fn() }));
 
 import { useWorkspaceActions } from "@/app/layouts/hooks/useWorkspaceActions";
 import { prTargetBranch } from "@/features/workspace/lib/prState";

@@ -267,7 +267,7 @@ async function run() {
                 data: { already: { harness: f.params.harness, state: "signed_in", methods: [] } },
               })
             );
-          } else if (f.type === "q:mutate" && /^(pty|terminal)/i.test(f.action)) {
+          } else if (f.type === "q:mutate" && /Terminal$/.test(f.action)) {
             route.send(
               JSON.stringify({
                 type: "q:mutate_result",

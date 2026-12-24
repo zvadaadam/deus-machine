@@ -21,6 +21,7 @@ import {
   tabsFor,
   type ContentTab,
 } from "@/features/workspace-tabs";
+import { useTerminalButton } from "@/features/terminal";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { PRActions } from "@/features/workspace/ui/PRActions";
 import { SidebarInset, useSidebar } from "@/components/ui";
@@ -175,21 +176,25 @@ export function MainContent({
   const watchedFolder = isReady && selectedWorkspace ? localFolder(selectedWorkspace) : null;
   const isWatched = useFileWatcher(watchedFolder ? selectedWorkspaceId : null);
 
+  const pressTerminalButton = useTerminalButton(contentPaneAvailable ? selectedWorkspaceId : null);
   const openTool = useCallback(
     (tool: ContentTab, replaceTabId?: string) => {
       if (!selectedWorkspaceId) return;
-      const singletonBrowser =
-        tool === "browser" && workspaceKind !== "cloud" && !capabilities.nativeBrowser;
-      workspaceLayoutActions.openToolTab(selectedWorkspaceId, tool, {
-        replaceTabId,
-        forceNew: !singletonBrowser && !!replaceTabId,
-        cloud: workspaceKind === "cloud",
-        singleton: singletonBrowser,
-      });
+      if (tool === "terminal") pressTerminalButton(replaceTabId);
+      else {
+        const singletonBrowser =
+          tool === "browser" && workspaceKind !== "cloud" && !capabilities.nativeBrowser;
+        workspaceLayoutActions.openToolTab(selectedWorkspaceId, tool, {
+          replaceTabId,
+          forceNew: !singletonBrowser && !!replaceTabId,
+          cloud: workspaceKind === "cloud",
+          singleton: singletonBrowser,
+        });
+      }
       const event = toolOpenedEvent[tool];
       if (event) track(event, { workspace_id: selectedWorkspaceId });
     },
-    [selectedWorkspaceId, workspaceKind]
+    [selectedWorkspaceId, workspaceKind, pressTerminalButton]
   );
 
   usePanelShortcuts({

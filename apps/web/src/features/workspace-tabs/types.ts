@@ -19,6 +19,9 @@ export type ContentTab =
   | "browser"
   | "device";
 
+/** The tools a window opens by itself. A terminal is the backend's to open (`useOpenTerminal`). */
+export type ToolTab = Exclude<ContentTab, "terminal">;
+
 /** All tab kinds supported by the right-side browser-style tab bar. */
 export type WorkspaceTabKind = "new-tab" | ContentTab | "file";
 
@@ -28,7 +31,8 @@ export type WorkspaceTab =
   | { id: string; kind: "files" }
   | { id: string; kind: "artifacts" }
   | { id: string; kind: "file"; path: string }
-  | { id: string; kind: "terminal"; title: string }
+  /** A terminal's place, by its id in the backend. Its title comes with the backend's list. */
+  | { id: string; kind: "terminal"; title?: string }
   | {
       id: string;
       kind: "browser";
@@ -78,10 +82,6 @@ export function createFileTab(path: string): Extract<WorkspaceTab, { kind: "file
   return { id: createTabId("file"), kind: "file", path };
 }
 
-export function createTerminalTab(title: string): Extract<WorkspaceTab, { kind: "terminal" }> {
-  return { id: createTabId("terminal"), kind: "terminal", title };
-}
-
 export function createBrowserTabItem(
   workspaceId: string | null | undefined,
   url = "",
@@ -108,9 +108,9 @@ export function createBrowserTabItem(
 }
 
 export function createToolTab(
-  kind: ContentTab,
+  kind: ToolTab,
   workspaceId?: string | null,
-  options?: { terminalTitle?: string; url?: string; cloud?: boolean }
+  options?: { url?: string; cloud?: boolean }
 ): WorkspaceTab {
   return match(kind)
     .with("changes", () => ({ id: createTabId("changes"), kind: "changes" as const }))
@@ -118,7 +118,6 @@ export function createToolTab(
     .with("artifacts", () => ({ id: createTabId("artifacts"), kind: "artifacts" as const }))
     .with("config", () => ({ id: createTabId("config"), kind: "config" as const }))
     .with("device", () => ({ id: createTabId("device"), kind: "device" as const }))
-    .with("terminal", () => createTerminalTab(options?.terminalTitle ?? "Terminal 1"))
     .with("browser", () =>
       createBrowserTabItem(workspaceId, options?.url ?? "", { cloud: options?.cloud })
     )
