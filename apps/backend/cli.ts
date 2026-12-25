@@ -33,6 +33,7 @@ import type { AgentHarness } from "@shared/enums";
 import { DEFAULT_AGENT_HARNESS } from "@shared/models";
 import { isUnknownEvent, type AnyLifecycleEvent } from "@shared/protocol-types";
 import { buildTurnStartParams } from "./src/services/agent/run-config";
+import { fromEngine } from "./src/services/agent/turn-context";
 import {
   applySessionFacts,
   describeEvent,
@@ -351,7 +352,9 @@ async function main() {
     }
   };
 
-  onEnvelope = (envelope) => {
+  onEnvelope = (received) => {
+    const envelope = fromEngine(received);
+    if (!envelope) return;
     handleEvent(envelope.event);
     // A plan is approved, a tool allowed and a question answered with its first
     // option(s), where the backend would ask the user.

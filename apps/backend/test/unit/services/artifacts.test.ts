@@ -14,6 +14,8 @@ import {
   readBuiltinTemplatesFromDisk,
 } from "../../../src/services/artifacts/builtin-templates/loader";
 import { buildSystemPromptAppend } from "../../../src/services/agent/system-prompt";
+import { withTurnContext } from "../../../src/services/agent/turn-context";
+import { noteText } from "../../fixtures/turn-input";
 
 const mocks = vi.hoisted(() => ({
   db: undefined as Database.Database | undefined,
@@ -358,7 +360,8 @@ describe("backend artifacts store, comments, local share, templates & agent RPC"
       html: version.html,
       builtinVersion: null,
     });
-    expect(buildSystemPromptAppend(false, workspaceDir)).toContain("timeline: My history");
+    const turn = { sessionId: "s", turnId: "t", resumed: false };
+    expect(noteText(withTurnContext(turn, "Hello", {}))).toContain("timeline: My history");
     await expect(resetArtifactTemplateToBuiltin(id)).rejects.toThrow(/not a built-in/);
     const edited = await saveArtifactTemplate({ ...version, id, html: "<h1>New release</h1>" });
     expect(edited).toMatchObject({ source: "custom", version: 2 });

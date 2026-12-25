@@ -19,6 +19,7 @@ vi.mock("../../../../src/lib/database", () => ({
   get DB_PATH() {
     return join(dir, "deus.db");
   },
+  canonicalDatabaseFile: () => join(dir, "deus.db"),
 }));
 
 export const run = operations(gatewayHandlers);

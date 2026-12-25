@@ -1,17 +1,13 @@
 // backend/src/services/agent/system-prompt.ts
 // The deus system-prompt append, fed to the embedded engine as
-// RunConfig.systemPromptAppend: workspace context, the screen-recording
-// tool briefing, and harness-scoped lifecycle guidance.
+// RunConfig.systemPromptAppend: workspace context, the artifacts and
+// screen-recording briefings, and harness-scoped lifecycle guidance. It must be
+// the same for every turn of a conversation: a harness either ignores a change
+// or pays for the whole conversation again. What can change is `turn-context.ts`'s.
 
 import type { AgentHarness } from "@shared/enums";
-import { ensureArtifactSkillFileSync, listArtifactTemplatesSync } from "../artifacts/templates";
-import {
-  AGENT_MESSAGES,
-  buildWorkspaceContext,
-  type WorkspaceContextOptions,
-  type WorkspaceDevice,
-  type WorkspaceSetup,
-} from "./workspace-context";
+import { ensureArtifactSkillFileSync } from "../artifacts/templates";
+import { AGENT_MESSAGES, buildWorkspaceContext } from "./workspace-context";
 
 const FALLBACK_CONTEXT =
   "You are working inside Deus, a desktop app that orchestrates multiple AI coding agents in parallel.";
@@ -42,33 +38,19 @@ const GEMINI_WAKEUP_GUARD = `
 `;
 
 function buildArtifactsSection(): string {
-  const templates = listArtifactTemplatesSync({ enabledOnly: true });
-  const guide = ensureArtifactSkillFileSync();
-  const readGuide = guide
-    ? ` Read the guide at \`${guide}\` before you write one: it covers template selection, data, styling, sandbox limits and reuse.`
-    : "";
-  const templateList =
-    templates.length > 0
-      ? `\nTemplates (\`GetArtifactTemplate\` returns one's instructions and example page):\n` +
-        templates.map((t) => `- ${t.id}: ${t.description}`).join("\n")
-      : "";
   return `
 # Artifacts
 
-An artifact is an HTML page Deus shows inline in chats and on boards. Make one when the person asks for it or mentions a template with \`@\`, or when a page would explain your work better than words. Write \`.context/artifacts/<name>/index.html\`, call \`PublishArtifact\` with \`directory: "<name>"\`, and put the \`embed\` it returns on its own line in your reply.${readGuide}${templateList}
+An artifact is an HTML page Deus shows inline in chats and on boards. Make one when the person asks for it or mentions a template with \`@\`, or when a page would explain your work better than words. Write \`.context/artifacts/<name>/index.html\`, call \`PublishArtifact\` with \`directory: "<name>"\`, and put the \`embed\` it returns on its own line in your reply. Read the guide at \`${ensureArtifactSkillFileSync()}\` before you write one: it covers template selection, data, styling, sandbox limits and reuse.
 `;
 }
 
 export function buildSystemPromptAppend(
   agentMessages: boolean,
   cwd?: string,
-  device?: WorkspaceDevice | null,
-  setup?: WorkspaceSetup | null,
-  contextOptions?: WorkspaceContextOptions,
   agentHarness?: AgentHarness
 ): string {
-  const workspaceContext =
-    buildWorkspaceContext(cwd, device, setup, contextOptions) || FALLBACK_CONTEXT;
+  const workspaceContext = buildWorkspaceContext(cwd) || FALLBACK_CONTEXT;
   const harnessGuidance = agentHarness === "gemini" ? GEMINI_WAKEUP_GUARD : "";
   const artifactsSection = buildArtifactsSection();
   return `${workspaceContext}\n${artifactsSection}\n${SCREEN_RECORDING}${harnessGuidance}${agentMessages ? AGENT_MESSAGES : ""}`.trim();

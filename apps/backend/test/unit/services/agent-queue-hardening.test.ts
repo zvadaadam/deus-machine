@@ -47,7 +47,11 @@ const engine = vi.hoisted(() => ({
 }));
 
 vi.mock("../../../src/services/agent/client", () => ({ AgentLink: { open: engine.open } }));
-vi.mock("../../../src/lib/database", () => ({ getDatabase: () => db, DB_PATH: ":memory:" }));
+vi.mock("../../../src/lib/database", () => ({
+  getDatabase: () => db,
+  DB_PATH: ":memory:",
+  canonicalDatabaseFile: () => ":memory:",
+}));
 vi.mock("../../../src/services/integrations", () => ({
   resolveTurnApps: vi.fn(async () => ({ servers: {}, skipped: [] })),
 }));

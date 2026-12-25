@@ -22,28 +22,28 @@ export function getProjectName(cwd: string): string {
 
 export type WorkspaceDevice = Pick<HubDevice, "platform" | "id">;
 
-function deviceInstructions(device?: WorkspaceDevice | null) {
+export function deviceInstructions(device?: WorkspaceDevice | null): string {
   if (!device) return "";
   const flag = device.platform === "ios" ? "--udid" : "--serial";
-  return `This workspace's Device tab shows ${device.id}. Pass \`--platform ${device.platform} ${flag} ${device.id}\` to agent-device so the person sees what you do.\n`;
+  return `This workspace's Device tab shows ${device.id}. Pass \`--platform ${device.platform} ${flag} ${device.id}\` to agent-device so the person sees what you do.`;
 }
 
 export type WorkspaceSetup =
   | { state: "running"; command?: string; log: string; statusFile: string }
   | { state: "failed"; reason: string; detail: string | null };
 
-function setupInstructions(setup?: WorkspaceSetup | null): string {
+export function setupInstructions(setup?: WorkspaceSetup | null): string {
   if (!setup) return "";
   if (setup.state === "running") {
     const action = setup.command
       ? `Deus is running the workspace setup command\n${quote(setup.command)}`
       : "Deus is resolving the workspace setup recipe.";
-    return `${action}\nOutput goes to ${shellArg(setup.log)}. Continue work that does not need the dependencies. Do not start another install while setup is running.\n\`cat ${shellArg(setup.statusFile)}\` prints running, completed, none (no script), or failed with an exit code when available (e.g. failed 1).\n`;
+    return `${action}\nOutput goes to ${shellArg(setup.log)}. Continue work that does not need the dependencies. Do not start another install while setup is running.\n\`cat ${shellArg(setup.statusFile)}\` prints running, completed, none (no script), or failed with an exit code when available (e.g. failed 1).`;
   }
   const output = setup.detail
     ? `The last lines the setup script printed were\n${quote(setup.detail)}\n`
     : "";
-  return `Workspace setup failed.\n${quote(setup.reason)}\n${output}Deus runs setup with the project's environment and checks its required variables. Running it by hand skips that preparation and leaves this status unchanged.\nAfter a repair, ask the person to choose "Run again" on the workspace's start line.\n`;
+  return `Workspace setup failed.\n${quote(setup.reason)}\n${output}Deus runs setup with the project's environment and checks its required variables. Running it by hand skips that preparation and leaves this status unchanged.\nAfter a repair, ask the person to choose "Run again" on the workspace's start line.`;
 }
 
 /** How to drive the private headless browser: Deus ships a locked `agent-browser` CLI (scripts/runtime/agent-clis.ts). */
@@ -62,25 +62,20 @@ const AGENT_DEVICE =
   "and end with `agent-device close` (`close --shutdown` if you booted it) so another workspace can use the device. " +
   "`agent-device help <topic>` has more (`dogfood` for exploratory QA, `debugging`, `react-native`).\n";
 
-export interface WorkspaceContextOptions {
-  /** Whether the chat's workspace already has a non-empty title. */
-  workspaceHasTitle?: boolean;
-  /** Whether `rename` is permitted in this turn (false in Plan mode and in a bot's chat). */
-  canRename?: boolean;
-  /** Folders beside the worktree the agent may also edit. */
-  additionalDirectories?: readonly string[];
-}
-
 const RENAME_BOTH_GUIDANCE =
-  "Once the task is clear, use `rename` to give your chat and its workspace a short title (3–6 words) that names the outcome. Rename again only if the task changes.\n";
+  "Once the task is clear, use `rename` to give your chat and its workspace a short title (3–6 words) that names the outcome. Rename again only if the task changes. Plan mode refuses `rename`.";
 
 const RENAME_CHAT_ONLY_GUIDANCE =
-  "Once the task is clear, use `rename` to give your chat a short title (3–6 words) that names the outcome, and rename it again only if the task changes. Leave the workspace title as it is unless asked.\n";
+  "Once the task is clear, use `rename` to give your chat a short title (3–6 words) that names the outcome, and rename it again only if the task changes. Leave the workspace title as it is unless asked. Plan mode refuses `rename`.";
 
-function renameInstructions(options?: WorkspaceContextOptions): string {
-  if (options?.canRename === false) return "";
-  return options?.workspaceHasTitle ? RENAME_CHAT_ONLY_GUIDANCE : RENAME_BOTH_GUIDANCE;
-}
+export const renameInstructions = (workspaceHasTitle?: boolean) =>
+  workspaceHasTitle ? RENAME_CHAT_ONLY_GUIDANCE : RENAME_BOTH_GUIDANCE;
+
+/** Folders beside the worktree the agent may also edit. */
+export const directoryInstructions = (directories: readonly string[] = []) =>
+  directories.length
+    ? `Beside this worktree, you may also edit files in ${directories.map((dir) => `\`${dir}\``).join(" and ")}.`
+    : "";
 
 export const AGENT_MESSAGES = `
 # Messages to the person
@@ -94,29 +89,20 @@ Until you finish, the person sees only what you send with the \`${TELL_USER}\` t
 `;
 
 /**
- * Builds concise workspace context for any agent.
- * Includes project name, worktree path, and orchestrator info.
+ * What holds for a chat's whole conversation: its project and worktree, and the CLIs Deus ships.
+ * What can change goes into a turn's input (`turn-context.ts`).
  */
-export function buildWorkspaceContext(
-  cwd?: string,
-  device?: WorkspaceDevice | null,
-  setup?: WorkspaceSetup | null,
-  options?: WorkspaceContextOptions
-): string {
+export function buildWorkspaceContext(cwd?: string): string {
   if (!cwd) return "";
 
   const projectName = getProjectName(cwd);
-  const beside = options?.additionalDirectories?.map((dir) => ` and in \`${dir}\``).join("") ?? "";
   return (
     `You are working inside Deus, a desktop app that orchestrates multiple AI coding agents in parallel.\n` +
     `Project: **${projectName}**. ` +
     `Your working directory is a git worktree at \`${cwd}\` — the directory name is the workspace name, not the project name. ` +
-    `You can only edit files within this worktree${beside}. Each workspace has a .context directory (gitignored) for cross-agent collaboration.\n` +
-    setupInstructions(setup) +
+    `You can only edit files within this worktree, and in a folder that a \`<deus-context>\` note before a message names as yours to edit. Each workspace has a .context directory (gitignored) for cross-agent collaboration.\n` +
     AGENT_BROWSER +
     AGENT_DEVICE +
-    deviceInstructions(device) +
-    renameInstructions(options) +
     "For this computer's workspaces, read a `deus://workspace?id=<workspace id>&session=<chat id>` link with `read_session`. Pass its `session` value as `session`.\n" +
     "Without `session`, pass the link's `id` value as `session` to read the workspace's current chat."
   );
