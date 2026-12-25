@@ -883,14 +883,15 @@ and a request the gate holds ends once that organization is known not ready
 A place lists the projects that can run there (`filterByPlace`, from `RepoGroup.has_folder`
 and the origin): this computer, those with a folder; the cloud, those on GitHub; and
 any project with a workspace in the place. Adding a project follows the place too
-(`features/repository/lib/addProject.ts`): the sidebar's "Add project", the command
-palette and Home's zero state and footer offer this computer's three actions or, in the
+(`features/repository/lib/addProject.ts`): the sidebar's "Add project" (a row under Projects
+until there is one, then the heading's plus), the command palette and Home's zero state and
+footer offer this computer's three actions, an existing folder first, or, in the
 cloud, "Add from GitHub" for the window's organization (the sidebar's "Add project"
 then opens the dialog directly: no menu of one); the project picker in Home's
-composer follows the composer's Cloud switch and organization. The composer lists and
-preselects only the projects that can run where its switch points, by the same rule
-(`projectRunsIn`, through `composerProjects`); with none it shows that place's add
-action. A project chosen deliberately stays chosen wherever the switch points (one with
+composer follows the composer's Cloud switch and organization. Home has no composer until
+there is a project. The composer lists and preselects only the projects that can run where
+its switch points, by the same rule (`projectRunsIn`, through `composerProjects`); with none
+it shows that place's add action. A project chosen deliberately stays chosen wherever the switch points (one with
 no folder locks it on).
 
 Settings and automations follow the window's organization too (`useWindowOrganization`,

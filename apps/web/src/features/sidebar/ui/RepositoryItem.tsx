@@ -22,14 +22,20 @@ import { WorkspaceItem } from "./WorkspaceItem";
 import { ArchivedWorkspaces } from "./ArchivedWorkspaces";
 import { RemoveProjectButton, RemoveProjectDialog } from "./RemoveProjectDialog";
 
-import { SidebarRow, SidebarRowMain, SidebarRowIconSlot, SidebarRowRight } from "./SidebarRow";
+import {
+  SidebarAddRow,
+  SidebarRow,
+  SidebarRowMain,
+  SidebarRowIconSlot,
+  SidebarRowRight,
+} from "./SidebarRow";
 import { DeusRepositoryBanner } from "./DeusRepositoryBanner";
 
 /**
  * RepositoryItem — collapsible repo section header.
  *
  * Layout:
- *   [REPO NAME] [count → chevron on hover]  ...  [Remove] [PR] [+]  (hover/focus actions)
+ *   [repo name] [count → chevron on hover]  ...  [Remove] [PR] [+]  (hover/focus actions)
  *     └── WorkspaceItem[]
  */
 export function RepositoryItem({
@@ -86,10 +92,7 @@ export function RepositoryItem({
           className="cursor-grab"
         >
           <SidebarRowMain className="gap-1.5">
-            <span
-              title={repoTitle}
-              className="text-text-muted truncate text-xs font-medium tracking-tighter uppercase"
-            >
+            <span title={repoTitle} className="text-text-secondary truncate text-base font-medium">
               {repoName}
             </span>
             <div className="relative flex h-4 w-4 shrink-0 items-center justify-center">
@@ -262,21 +265,7 @@ function RepositoryWorkspaceList({
 
       {sortedWorkspaces.length === 0 && canCreate && (
         <li>
-          <SidebarRow
-            variant="action"
-            asChild
-            onClick={() => onNewWorkspace(repository.repo_id)}
-            className="text-text-tertiary hover:text-text-secondary w-full text-left text-base"
-          >
-            <button type="button">
-              <SidebarRowMain>
-                <SidebarRowIconSlot>
-                  <Plus className="h-3.5 w-3.5" />
-                </SidebarRowIconSlot>
-                <span className="font-normal">New workspace</span>
-              </SidebarRowMain>
-            </button>
-          </SidebarRow>
+          <SidebarAddRow label="New workspace" onClick={() => onNewWorkspace(repository.repo_id)} />
         </li>
       )}
 

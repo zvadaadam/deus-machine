@@ -131,7 +131,13 @@ export function NewBoard({
           }}
           className="mx-auto max-w-md space-y-6 md:mt-[12dvh] @3xl:max-w-4xl @3xl:space-y-8"
         >
-          <h1 className="text-foreground text-2xl font-semibold">New board</h1>
+          <div>
+            <h1 className="text-foreground text-2xl font-semibold">New board</h1>
+            <p className="text-text-secondary mt-2 text-sm">
+              For bigger jobs. One agent leads, others do the work, and you follow it all in one
+              place.
+            </p>
+          </div>
           {/* The board, then its team: side by side once the page has the room. */}
           <div className="grid grid-cols-1 gap-6 @3xl:grid-cols-2 @3xl:gap-0">
             <div className="space-y-6 @3xl:pr-14">

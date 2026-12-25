@@ -8,11 +8,11 @@ export const ADD_PROJECT: Record<
   AddProjectAction,
   { icon: typeof FolderOpen; title: string; hint: string; link: string }
 > = {
-  "start-new": {
-    icon: FolderGit2,
-    title: "Start a new project",
-    hint: "Create a project from scratch or a template",
-    link: "Start new project",
+  "open-local": {
+    icon: FolderOpen,
+    title: "Open a local project",
+    hint: "Browse your filesystem for an existing codebase",
+    link: "Open local project",
   },
   clone: {
     icon: GitBranch,
@@ -20,11 +20,11 @@ export const ADD_PROJECT: Record<
     hint: "Paste a repository URL or search your GitHub repos",
     link: "Clone from GitHub",
   },
-  "open-local": {
-    icon: FolderOpen,
-    title: "Open a local project",
-    hint: "Browse your filesystem for an existing codebase",
-    link: "Open local project",
+  "start-new": {
+    icon: FolderGit2,
+    title: "Start a new project",
+    hint: "Create a project from scratch or a template",
+    link: "Start new project",
   },
   "add-from-github": {
     icon: GitHubIcon as typeof FolderOpen,

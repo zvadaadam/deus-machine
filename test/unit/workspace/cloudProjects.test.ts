@@ -42,16 +42,16 @@ const { CloudToggle } = await import("@/features/repository/ui/composer/Composer
 const { TooltipProvider } = await import("@/components/ui/tooltip");
 
 describe("adding a project follows the place", () => {
-  it("is the three local actions on this computer, unchanged", () => {
+  it("is the three local actions on this computer, an existing folder first", () => {
     expect(addProjectActions("local", { nativeFolderPicker: true })).toEqual([
-      "start-new",
-      "clone",
       "open-local",
+      "clone",
+      "start-new",
     ]);
     // Without a folder picker (a browser, a phone) there is nothing to open.
     expect(addProjectActions("local", { nativeFolderPicker: false })).toEqual([
-      "start-new",
       "clone",
+      "start-new",
     ]);
   });
 

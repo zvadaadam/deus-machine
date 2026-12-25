@@ -3,7 +3,7 @@ import { useState, useCallback, useRef, useMemo, useLayoutEffect } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/shared/api/queryKeys";
-import { ArrowUp, ChevronDown, ChevronRight, FolderOpen, Monitor } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronRight, Monitor } from "lucide-react";
 import { capabilities } from "@/platform/capabilities";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { useRemoteMachines, type RemoteMachineWithStatus } from "@/shared/hooks/useRemoteMachines";
@@ -199,9 +199,9 @@ export function HomeView({
   const pickerActions = addProjectActions(location, folderPicker);
   const windowActions = windowAddActions ?? addProjectActions("local", folderPicker);
   const addHandlers: AddProjectHandlers = {
-    "start-new": onStartNewProject,
-    clone: onCloneRepository,
     "open-local": onOpenProject,
+    clone: onCloneRepository,
+    "start-new": onStartNewProject,
     "add-from-github": () => onAddFromGitHub?.(),
   };
   const [branchSelection, setBranchSelection] = useState<{ repoId: string; branch: string } | null>(
@@ -333,22 +333,25 @@ export function HomeView({
 
   return (
     <div className={HOME_PANE}>
-      <h1 key={hasRepos ? "has-repos" : "zero-repos"} className={cn(HOME_HEADING, "mb-6")}>
-        {hasRepos ? "What are we building?" : "Start with a project"}
+      <h1
+        key={hasRepos ? "has-repos" : "zero-repos"}
+        className={cn(HOME_HEADING, hasRepos ? "mb-6" : "mb-2")}
+      >
+        {hasRepos ? "What are we building?" : "Add your first project"}
       </h1>
 
-      {/* Input Card — the gravitational center */}
-      <div className="enter-step w-full max-w-[720px] px-4 [--enter-y:12px] [--step:1] sm:px-6">
-        <ImageDropTarget
-          composerId={HOME_COMPOSER_ID}
-          disabled={!hasRepos || isSubmitting}
-          className="bg-bg-raised dark:bg-bg-surface overflow-visible rounded-2xl p-1 transition-shadow"
-        >
-          {/* Context bar — repo + branch grouped left, cloud toggle right */}
-          <div className="flex items-center justify-between px-1 py-0.5">
-            <div className="flex min-w-0 items-center">
-              {/* Repo picker trigger */}
-              {hasRepos ? (
+      {/* Input Card — the gravitational center, once there is a project to send to */}
+      {hasRepos && (
+        <div className="enter-step w-full max-w-[720px] px-4 [--enter-y:12px] [--step:1] sm:px-6">
+          <ImageDropTarget
+            composerId={HOME_COMPOSER_ID}
+            disabled={isSubmitting}
+            className="bg-bg-raised dark:bg-bg-surface overflow-visible rounded-2xl p-1 transition-shadow"
+          >
+            {/* Context bar — repo + branch grouped left, cloud toggle right */}
+            <div className="flex items-center justify-between px-1 py-0.5">
+              <div className="flex min-w-0 items-center">
+                {/* Repo picker trigger */}
                 <RepoPicker
                   repos={pickerRepos}
                   selectedRepo={selectedRepo}
@@ -359,33 +362,25 @@ export function HomeView({
                   onStartNewProject={onStartNewProject}
                   onAddFromGitHub={() => onAddFromGitHub?.(composerPlace.organization?.id ?? null)}
                 />
-              ) : (
-                /* Zero repos — "Add a project" label */
-                <span className="text-text-muted flex items-center gap-1.5 px-2.5 py-1.5 text-xs">
-                  <FolderOpen className="size-3" />
-                  <span className="font-medium">Add a project</span>
-                </span>
-              )}
 
-              {/* Branch picker — beside the repo it belongs to */}
-              {hasRepos && selectedRepoId && (
-                <BranchPickerButton
-                  repoId={selectedRepoId}
-                  organizationId={cloudOrganizationId}
-                  displayBranch={displayBranch}
-                  onBranchSelect={(name) => {
-                    if (name === defaultBranch) {
-                      setBranchSelection(null);
-                    } else if (selectedRepoId) {
-                      setBranchSelection({ repoId: selectedRepoId, branch: name });
-                    }
-                  }}
-                />
-              )}
-            </div>
+                {/* Branch picker — beside the repo it belongs to */}
+                {selectedRepoId && (
+                  <BranchPickerButton
+                    repoId={selectedRepoId}
+                    organizationId={cloudOrganizationId}
+                    displayBranch={displayBranch}
+                    onBranchSelect={(name) => {
+                      if (name === defaultBranch) {
+                        setBranchSelection(null);
+                      } else if (selectedRepoId) {
+                        setBranchSelection({ repoId: selectedRepoId, branch: name });
+                      }
+                    }}
+                  />
+                )}
+              </div>
 
-            {/* Cloud toggle (right) — off by default; on = agnt sandbox */}
-            {hasRepos && (
+              {/* Cloud toggle (right) — off by default; on = agnt sandbox */}
               <CloudToggle
                 location={location}
                 onLocationChange={lockedReason ? ignoreLocation : setLocation}
@@ -397,97 +392,93 @@ export function HomeView({
                 cloudReady={composerPlace.cloudReady}
                 withTooltip
               />
-            )}
-          </div>
+            </div>
 
-          {/* Inner card — typing surface (textarea + bottom toolbar) */}
-          <div className="bg-bg-elevated relative overflow-visible rounded-xl transition-shadow focus-within:shadow-sm">
-            <MissingAttachments
-              pictures={missingPictures}
-              pastedTexts={missingPastedTexts}
-              onDismiss={dismissMissingAttachments}
-            />
-            {/* Image previews — shown above textarea when images are pasted/dropped */}
-            <AnimatePresence>
-              {attachments.length > 0 && (
-                <Collapse className="flex gap-2 overflow-x-auto px-3 pt-3">
-                  <AnimatePresence mode="popLayout">
-                    {attachments.map((attachment) => (
-                      <PastedImageCard
-                        key={attachment.id}
-                        preview={attachment.preview}
-                        fileName={attachment.file.name}
-                        onRemove={() => removeAttachment(attachment.id)}
-                        size="sm"
-                      />
-                    ))}
-                  </AnimatePresence>
-                </Collapse>
-              )}
-            </AnimatePresence>
+            {/* Inner card — typing surface (textarea + bottom toolbar) */}
+            <div className="bg-bg-elevated relative overflow-visible rounded-xl transition-shadow focus-within:shadow-sm">
+              <MissingAttachments
+                pictures={missingPictures}
+                pastedTexts={missingPastedTexts}
+                onDismiss={dismissMissingAttachments}
+              />
+              {/* Image previews — shown above textarea when images are pasted/dropped */}
+              <AnimatePresence>
+                {attachments.length > 0 && (
+                  <Collapse className="flex gap-2 overflow-x-auto px-3 pt-3">
+                    <AnimatePresence mode="popLayout">
+                      {attachments.map((attachment) => (
+                        <PastedImageCard
+                          key={attachment.id}
+                          preview={attachment.preview}
+                          fileName={attachment.file.name}
+                          onRemove={() => removeAttachment(attachment.id)}
+                          size="sm"
+                        />
+                      ))}
+                    </AnimatePresence>
+                  </Collapse>
+                )}
+              </AnimatePresence>
 
-            {/* Textarea — the hero input */}
-            <textarea
-              ref={textareaRef}
-              value={message}
-              onChange={handleTextareaChange}
-              onKeyDown={handleKeyDown}
-              onPaste={handlePaste}
-              placeholder={hasRepos ? FIRST_MESSAGE_PLACEHOLDER : "Add a project to get started"}
-              disabled={!hasRepos || isSubmitting}
-              aria-label="Message to start a new workspace"
-              autoCorrect="off"
-              autoCapitalize="off"
-              spellCheck={false}
-              rows={3}
-              className={cn(
-                "text-text-primary placeholder:text-text-disabled w-full resize-none bg-transparent px-4 pt-3 pb-1 text-sm leading-relaxed outline-none",
-                "max-h-48 min-h-[76px] overflow-y-auto",
-                !hasRepos && "pointer-events-none opacity-40"
-              )}
-            />
-
-            {/* Bottom toolbar — model picker (left) + send button (right) */}
-            <div className="flex items-center justify-between px-1.5 pt-0.5 pb-2">
-              <ModelPicker
-                cloud={location === "cloud"}
-                model={selection.model}
-                agentHarness={selection.agentHarness}
-                lists={selection.lists}
-                gateways={selection.gateways}
-                thinkingLevel={selection.thinkingLevel}
-                preferredThinking={selection.preferredThinking}
-                defaultThinking={selection.defaultThinking}
-                hasMessages={false}
-                onModelChange={selection.setModel}
-                onThinkingLevelChange={selection.setThinkingLevel}
-                side="bottom"
+              {/* Textarea — the hero input */}
+              <textarea
+                ref={textareaRef}
+                value={message}
+                onChange={handleTextareaChange}
+                onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
+                placeholder={FIRST_MESSAGE_PLACEHOLDER}
+                disabled={isSubmitting}
+                aria-label="Message to start a new workspace"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                rows={3}
+                className="text-text-primary placeholder:text-text-disabled max-h-48 min-h-[76px] w-full resize-none overflow-y-auto bg-transparent px-4 pt-3 pb-1 text-sm leading-relaxed outline-none"
               />
 
-              {/* Send button */}
-              <button
-                type="button"
-                onClick={handleSend}
-                disabled={!canSend}
-                aria-label="Send message"
-                title={selection.unavailable ?? "Send message (Enter)"}
-                className={cn(
-                  "control-interaction mr-1 flex h-7 w-7 items-center justify-center rounded-full",
-                  canSend
-                    ? "bg-button-primary text-button-primary-foreground hover:opacity-90"
-                    : "bg-bg-muted text-text-disabled cursor-default"
-                )}
-              >
-                {isSubmitting ? (
-                  <div className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                ) : (
-                  <ArrowUp className="h-3.5 w-3.5" />
-                )}
-              </button>
+              {/* Bottom toolbar — model picker (left) + send button (right) */}
+              <div className="flex items-center justify-between px-1.5 pt-0.5 pb-2">
+                <ModelPicker
+                  cloud={location === "cloud"}
+                  model={selection.model}
+                  agentHarness={selection.agentHarness}
+                  lists={selection.lists}
+                  gateways={selection.gateways}
+                  thinkingLevel={selection.thinkingLevel}
+                  preferredThinking={selection.preferredThinking}
+                  defaultThinking={selection.defaultThinking}
+                  hasMessages={false}
+                  onModelChange={selection.setModel}
+                  onThinkingLevelChange={selection.setThinkingLevel}
+                  side="bottom"
+                />
+
+                {/* Send button */}
+                <button
+                  type="button"
+                  onClick={handleSend}
+                  disabled={!canSend}
+                  aria-label="Send message"
+                  title={selection.unavailable ?? "Send message (Enter)"}
+                  className={cn(
+                    "control-interaction mr-1 flex h-7 w-7 items-center justify-center rounded-full",
+                    canSend
+                      ? "bg-button-primary text-button-primary-foreground hover:opacity-90"
+                      : "bg-bg-muted text-text-disabled cursor-default"
+                  )}
+                >
+                  {isSubmitting ? (
+                    <div className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                  ) : (
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
             </div>
-          </div>
-        </ImageDropTarget>
-      </div>
+          </ImageDropTarget>
+        </div>
+      )}
 
       <AnimatePresence>
         {hasRepos && !message.trim() && !hasWorkspaces && (
@@ -529,10 +520,11 @@ export function HomeView({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 12, transition: tempo.slow.exit }}
             transition={{ ...tempo.slow, delay: 3 * tempo.step }}
-            className="mt-6 w-full max-w-[560px] px-4 pb-6 sm:px-6"
+            className="w-full max-w-[560px] px-4 pb-6 sm:px-6"
           >
-            <p className="text-text-muted mb-4 text-sm">
-              Add a project to start working with your AI coding agent.
+            <p className="text-text-tertiary mx-auto mb-6 max-w-sm text-center text-base text-balance">
+              A project is the code you want to work on. Agents work in separate copies of it, and
+              you decide what to keep.
             </p>
 
             <AddProjectCards actions={windowActions} handlers={addHandlers} />
