@@ -1,6 +1,6 @@
 /**
  * Adding a project follows the place. On this computer a project is a folder:
- * start a new one, clone one from GitHub, or open one already here. In the
+ * open one already here, clone one from GitHub, or start a new one. In the
  * cloud it is a GitHub repository, added without a clone. The sidebar's "Add
  * project", the command palette and Home follow the window's place; the
  * composer's project picker follows the composer.
@@ -18,7 +18,7 @@ export function addProjectActions(
 ): AddProjectAction[] {
   return match(location)
     .with("local", (): AddProjectAction[] =>
-      nativeFolderPicker ? ["start-new", "clone", "open-local"] : ["start-new", "clone"]
+      nativeFolderPicker ? ["open-local", "clone", "start-new"] : ["clone", "start-new"]
     )
     .with("cloud", (): AddProjectAction[] => ["add-from-github"])
     .exhaustive();

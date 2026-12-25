@@ -3,10 +3,16 @@ import { useUnreadStore } from "@/features/session/store/unreadStore";
 import { AnimatePresence } from "framer-motion";
 import { AnimatedTitle } from "@/components/ui/animated-title";
 import { ContextMenu, ContextMenuItem } from "@/components/ui/context-menu";
-import { ChevronDown, Hash, Pencil, Plus } from "lucide-react";
+import { ChevronDown, Hash, Pencil } from "lucide-react";
 import { useSidebar } from "@/components/ui/sidebar";
 import { Glide } from "@/components/ui/glide";
-import { SidebarRow, SidebarRowMain } from "@/features/sidebar/ui/SidebarRow";
+import {
+  SidebarAddRow,
+  SidebarHeading,
+  SidebarHeadingAdd,
+  SidebarRow,
+  SidebarRowMain,
+} from "@/features/sidebar/ui/SidebarRow";
 import { RenameDialog } from "@/shared/components/RenameDialog";
 import { cn } from "@/shared/lib/utils";
 import { NEW_BOARD, useBoardAddress, openBoard } from "./address";
@@ -43,7 +49,7 @@ function BoardEntry({
             aria-label={`${folded ? "Show" : "Hide"} workspaces in ${channelName(board.name)}`}
             aria-expanded={!folded}
             onClick={onFold}
-            className="control-interaction text-text-muted hover:bg-control-hover hover:text-foreground absolute inset-y-0 right-1.5 my-auto grid size-6 place-items-center rounded-md pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5"
+            className="control-interaction text-text-muted hover:bg-control-hover hover:text-foreground absolute inset-y-0 right-2 my-auto grid size-6 place-items-center rounded-md pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5"
           >
             <ChevronDown size={13} className={cn("transition-transform", folded && "-rotate-90")} />
           </button>
@@ -91,24 +97,21 @@ export function BoardsSection({
   return (
     <>
       <section aria-label="Boards" className="shrink-0 px-1.5 py-2">
-        <div className="flex min-h-7 items-center justify-between pr-1.5 pl-3">
-          <h2 className="text-text-muted text-xs font-medium">Boards</h2>
-          <button
-            type="button"
-            aria-label="New board"
-            title="New board"
-            onClick={() => open(NEW_BOARD)}
-            className="control-interaction text-text-muted hover:bg-control-hover hover:text-foreground relative grid size-6 place-items-center rounded-md pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5"
-          >
-            <Plus size={14} />
-          </button>
-        </div>
-        <div className="relative isolate">
+        <SidebarHeading title="Boards">
+          {boards.length > 0 && (
+            <SidebarHeadingAdd label="New board" onClick={() => open(NEW_BOARD)} />
+          )}
+        </SidebarHeading>
+        {/* As tall as the empty row, so the first board takes its place without moving the projects. */}
+        <div className="relative isolate min-h-8">
           <Glide
             rows="[data-sidebar-row]"
             selected="[data-active]"
             className="bg-foreground/[0.04] rounded-lg"
           />
+          {boards.length === 0 && (
+            <SidebarAddRow label="New board" onClick={() => open(NEW_BOARD)} />
+          )}
           {boards.map((board) => {
             const isActive = board.id === selected;
             const canRename = !board.read_only;

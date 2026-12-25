@@ -61,6 +61,7 @@ interface MainContentProps {
   addActions: AddProjectAction[];
   /** Repos for the home screen's repo picker */
   repos: Repository[];
+  reposLoading: boolean;
   hasWorkspaces: boolean;
   /** Discovery state for the web-direct home: loading and a failed load are
    *  not an empty account. */
@@ -100,6 +101,7 @@ export function MainContent({
   onAddFromGitHub,
   addActions,
   repos,
+  reposLoading,
   hasWorkspaces,
   repoGroupsLoading,
   repoGroupsError,
@@ -402,18 +404,21 @@ export function MainContent({
           )
         ) : (
           <div className="flex min-w-0 flex-1">
-            <HomeView
-              repos={repos}
-              hasWorkspaces={hasWorkspaces}
-              repoGroupsLoading={repoGroupsLoading}
-              repoGroupsError={repoGroupsError}
-              onSendMessage={onStartWorkspace}
-              onOpenProject={onOpenProject}
-              onCloneRepository={onCloneRepository}
-              onStartNewProject={onStartNewProject}
-              onAddFromGitHub={onAddFromGitHub}
-              addActions={addActions}
-            />
+            {/* Until the list is read, Home cannot tell a first visit from a slow one. */}
+            {!reposLoading && (
+              <HomeView
+                repos={repos}
+                hasWorkspaces={hasWorkspaces}
+                repoGroupsLoading={repoGroupsLoading}
+                repoGroupsError={repoGroupsError}
+                onSendMessage={onStartWorkspace}
+                onOpenProject={onOpenProject}
+                onCloneRepository={onCloneRepository}
+                onStartNewProject={onStartNewProject}
+                onAddFromGitHub={onAddFromGitHub}
+                addActions={addActions}
+              />
+            )}
           </div>
         )}
       </div>

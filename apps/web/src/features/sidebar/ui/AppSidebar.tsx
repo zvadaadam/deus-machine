@@ -6,7 +6,6 @@ import {
   Blocks,
   ClockFading,
   Cloud,
-  FolderOpen,
   Loader2,
   SquarePen,
   X,
@@ -26,7 +25,8 @@ import { DraggableRepository } from "./DraggableRepository";
 import { SidebarHeader } from "./SidebarHeader";
 import { BoardsSection } from "@/features/board/BoardsSection";
 import { SidebarFooter } from "./SidebarFooter";
-import { SidebarRow, SidebarRowMain } from "./SidebarRow";
+import { AddProject } from "./AddProject";
+import { SidebarHeading, SidebarRow, SidebarRowMain } from "./SidebarRow";
 import { WorkspaceActionsProvider } from "./WorkspaceActions";
 
 const sidebarGlide = (
@@ -44,11 +44,8 @@ export function AppSidebar({
   onNewWorkspace,
   newWorkspaceActive,
   onNewWorkspaceFromGitHub,
-  onAddRepository,
-  onCloneRepository,
-  onStartNewProject,
-  onAddFromGitHub,
   addActions,
+  addHandlers,
   backgroundClone,
   onOpenAutomations,
   automationsActive,
@@ -170,75 +167,74 @@ export function AppSidebar({
       <WorkspaceActionsProvider>
         <SidebarContent className="scrollbar-hidden">
           {boards && <BoardsSection boards={boards} selectedWorkspaceId={selectedWorkspaceId} />}
-          {repositories.length === 0 ? (
-            <div className="flex flex-1 items-center justify-center">
-              <div className="flex flex-col items-center gap-3 px-6 text-center">
-                {webDirect ? (
-                  <Cloud className="text-text-muted/30 h-10 w-10" />
-                ) : (
-                  <FolderOpen className="text-text-muted/30 h-10 w-10" />
-                )}
-                <div className="space-y-1">
-                  <p className="text-text-secondary text-sm font-medium">
-                    {webDirect ? "No cloud sessions yet" : "No projects yet"}
-                  </p>
-                  <p className="text-text-muted text-xs">
-                    {webDirect
-                      ? "Start one from the Deus desktop app"
-                      : "Add your first project to get started"}
-                  </p>
-                </div>
-              </div>
+          {webDirect && repositories.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+              <Cloud className="text-text-muted/30 mb-3 h-10 w-10" />
+              <p className="text-text-secondary text-sm font-medium">No cloud sessions yet</p>
+              <p className="text-text-muted mt-1 text-xs">Start one from the Deus desktop app</p>
             </div>
           ) : (
-            <DndContext
-              sensors={sensors}
-              accessibility={{
-                screenReaderInstructions: {
-                  draggable:
-                    "Press Enter to expand or collapse this project. Press Space to pick up the project, use Up or Down to move it, then Space to drop or Escape to cancel.",
-                },
-              }}
-              collisionDetection={closestCenter}
-              onDragStart={() => setDragging(true)}
-              onDragCancel={() => setDragging(false)}
-              onDragEnd={handleDragEnd}
-            >
-              <SortableContext
-                items={orderedRepositories.map((r) => r.repo_id)}
-                strategy={verticalListSortingStrategy}
-              >
-                {/* Only drag start, drop and cancel change the fill's visibility. */}
-                <div
-                  className={cn(
-                    "relative isolate shrink-0",
-                    dragging && "[&>[data-slot=glide]]:invisible"
-                  )}
-                >
+            <section aria-label="Projects" className="shrink-0 px-1.5 py-2">
+              <SidebarHeading title="Projects">
+                {!webDirect && repositories.length > 0 && (
+                  <AddProject first={false} actions={addActions} handlers={addHandlers} />
+                )}
+              </SidebarHeading>
+              {repositories.length === 0 && (
+                <div className="relative isolate">
                   {sidebarGlide}
-                  <SidebarMenu className="gap-1 px-1.5 py-2">
-                    {orderedRepositories.map((repo) => (
-                      <DraggableRepository
-                        key={repo.repo_id}
-                        repository={repo}
-                        boards={boards}
-                        isCollapsed={collapsedRepos.has(repo.repo_id)}
-                        selectedWorkspaceId={selectedWorkspaceId}
-                        onToggleCollapse={() => toggleRepoCollapse(repo.repo_id)}
-                        onWorkspaceClick={handleWorkspaceClick}
-                        onNewWorkspace={onNewWorkspace}
-                        onNewWorkspaceFromGitHub={onNewWorkspaceFromGitHub}
-                        place={place}
-                        organizations={organizations}
-                        diffStatsMap={diffStatsMap}
-                        sidebarExpanded={isExpanded}
-                        dragDisabled={!isExpanded}
-                      />
-                    ))}
-                  </SidebarMenu>
+                  <AddProject first actions={addActions} handlers={addHandlers} />
                 </div>
-              </SortableContext>
-            </DndContext>
+              )}
+              <DndContext
+                sensors={sensors}
+                accessibility={{
+                  screenReaderInstructions: {
+                    draggable:
+                      "Press Enter to expand or collapse this project. Press Space to pick up the project, use Up or Down to move it, then Space to drop or Escape to cancel.",
+                  },
+                }}
+                collisionDetection={closestCenter}
+                onDragStart={() => setDragging(true)}
+                onDragCancel={() => setDragging(false)}
+                onDragEnd={handleDragEnd}
+              >
+                <SortableContext
+                  items={orderedRepositories.map((r) => r.repo_id)}
+                  strategy={verticalListSortingStrategy}
+                >
+                  {/* Only drag start, drop and cancel change the fill's visibility. */}
+                  <div
+                    className={cn(
+                      "relative isolate shrink-0",
+                      dragging && "[&>[data-slot=glide]]:invisible"
+                    )}
+                  >
+                    {sidebarGlide}
+                    <SidebarMenu className="gap-1">
+                      {orderedRepositories.map((repo) => (
+                        <DraggableRepository
+                          key={repo.repo_id}
+                          repository={repo}
+                          boards={boards}
+                          isCollapsed={collapsedRepos.has(repo.repo_id)}
+                          selectedWorkspaceId={selectedWorkspaceId}
+                          onToggleCollapse={() => toggleRepoCollapse(repo.repo_id)}
+                          onWorkspaceClick={handleWorkspaceClick}
+                          onNewWorkspace={onNewWorkspace}
+                          onNewWorkspaceFromGitHub={onNewWorkspaceFromGitHub}
+                          place={place}
+                          organizations={organizations}
+                          diffStatsMap={diffStatsMap}
+                          sidebarExpanded={isExpanded}
+                          dragDisabled={!isExpanded}
+                        />
+                      ))}
+                    </SidebarMenu>
+                  </div>
+                </SortableContext>
+              </DndContext>
+            </section>
           )}
         </SidebarContent>
       </WorkspaceActionsProvider>
@@ -251,13 +247,7 @@ export function AppSidebar({
         />
       )}
 
-      <SidebarFooter
-        onAddRepository={onAddRepository}
-        onCloneRepository={onCloneRepository}
-        onStartNewProject={onStartNewProject}
-        onAddFromGitHub={onAddFromGitHub}
-        addActions={addActions}
-      />
+      <SidebarFooter />
     </Sidebar>
   );
 }

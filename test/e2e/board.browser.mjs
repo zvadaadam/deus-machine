@@ -543,6 +543,7 @@ async function run() {
     for (const name of ["Start new project", "Clone from GitHub", "Open local project"])
       await page.getByRole("button", { name, exact: true }).waitFor();
     await newBoard.waitFor();
+    await page.getByRole("region", { name: "Boards" }).getByText("New board").waitFor();
     assert.equal(await page.locator("section[aria-label$=' workspaces']").count(), 0);
     const createBoard = async (name) => {
       const { id } = await host.write("createBoard", {

@@ -10,6 +10,7 @@ import {
   StartNewProjectModal,
 } from "@/features/repository";
 import { addProjectActions, hiddenAddProjectCommands } from "@/features/repository/lib/addProject";
+import type { AddProjectHandlers } from "@/features/repository/ui/AddProjectCards";
 import {
   SettingsSidebar,
   SettingsPage,
@@ -420,6 +421,12 @@ export function MainLayout() {
       openAddFromGitHub(organizationId !== undefined ? organizationId : windowPlace.organizationId),
     [openAddFromGitHub, windowPlace.organizationId]
   );
+  const addHandlers: AddProjectHandlers = {
+    "open-local": repoActions.handleOpenProject,
+    clone: repoActions.openCloneModal,
+    "start-new": () => repoActions.setShowStartNewModal(true),
+    "add-from-github": () => handleAddFromGitHub(),
+  };
 
   // Keyboard shortcuts
   useKeyboardShortcuts({
@@ -493,11 +500,8 @@ export function MainLayout() {
           onNewWorkspace={handleNewWorkspace}
           newWorkspaceActive={!board && !selectedWorkspace && !showAutomations && !showCustomize}
           onNewWorkspaceFromGitHub={setGithubPickerRepoId}
-          onAddRepository={repoActions.handleOpenProject}
-          onCloneRepository={repoActions.openCloneModal}
-          onStartNewProject={() => repoActions.setShowStartNewModal(true)}
-          onAddFromGitHub={() => handleAddFromGitHub()}
           addActions={addActions}
+          addHandlers={addHandlers}
           backgroundClone={backgroundClone}
           // The connected computer handles archive and workflow changes.
           onOpenAutomations={openAutomations}
@@ -522,11 +526,7 @@ export function MainLayout() {
         <NewBoard
           hidden={!creatingBoard}
           added={repoActions.boardProject}
-          addHandlers={{
-            "start-new": () => repoActions.setShowStartNewModal(true),
-            clone: repoActions.openCloneModal,
-            "open-local": repoActions.handleOpenProject,
-          }}
+          addHandlers={addHandlers}
           clone={backgroundClone}
         />
       )}
@@ -555,6 +555,7 @@ export function MainLayout() {
           onAddFromGitHub={handleAddFromGitHub}
           addActions={addActions}
           repos={repos}
+          reposLoading={reposQuery.isLoading}
           hasWorkspaces={repoGroups.some((group) =>
             group.workspaces.some((workspace) => workspace.state !== "archived")
           )}
@@ -612,8 +613,8 @@ export function MainLayout() {
           ...(canOpenInApp ? [] : ["open-in-app"]),
           ...(selectedWorkspace ? [] : ["copy-workspace-link"]),
           ...(hasChat ? [] : ["copy-chat-link"]),
-          // A workspace from a pull request or branch is local: not from the cloud.
-          ...(windowPlace.location === "local" ? [] : ["new-workspace-from"]),
+          // A board, and a workspace from a pull request or branch, are local: not from the cloud.
+          ...(windowPlace.location === "local" ? [] : ["new-board", "new-workspace-from"]),
         ]}
         actionOverrides={{
           "chat-view-bubbles": () => showChatView("bubbles"),

@@ -58,10 +58,8 @@ export function SidebarSkeleton() {
       </SidebarContent>
 
       {/* Footer Skeleton - matches SidebarFooter structure */}
-      <SidebarFooter className="border-sidebar-border flex-row items-center border-t">
-        <Skeleton className="h-8 flex-1 rounded-md" />
-        <Skeleton className="size-8 rounded-md" />
-        <Skeleton className="size-8 rounded-md" />
+      <SidebarFooter className="flex-row items-center justify-end px-3.5 py-3.5">
+        <Skeleton className="size-3 rounded-full" />
       </SidebarFooter>
     </Sidebar>
   );

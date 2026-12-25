@@ -4,6 +4,7 @@
  */
 
 import type { AddProjectAction } from "@/features/repository/lib/addProject";
+import type { AddProjectHandlers } from "@/features/repository/ui/AddProjectCards";
 import type { Workspace, DiffStats, RepoGroup } from "@/shared/types";
 import type { BoardListItem } from "@shared/boards";
 import type { WindowPlace } from "../hooks/useWindowPlace";
@@ -53,13 +54,9 @@ export interface AppSidebarProps {
   /** Home is what is on screen. */
   newWorkspaceActive?: boolean;
   onNewWorkspaceFromGitHub?: (repoId: string) => void;
-  onAddRepository?: () => void;
-  onCloneRepository?: () => void;
-  onStartNewProject?: () => void;
-  /** The cloud's way to add a project: a GitHub repository, no clone. */
-  onAddFromGitHub?: () => void;
-  /** The ways "Add project" offers, by the window's place. */
-  addActions?: AddProjectAction[];
+  /** The ways "Add project" offers, by the window's place, and what each does. */
+  addActions: AddProjectAction[];
+  addHandlers: AddProjectHandlers;
   /** Active or failed background clone indicator shown above the footer. */
   backgroundClone?: SidebarCloneStatus | null;
   onOpenAutomations?: () => void;
@@ -110,16 +107,4 @@ export interface SidebarHeaderProps {
   onOpenSettings: () => void;
   onToggleSidebar: () => void;
   isExpanded: boolean;
-}
-
-/**
- * SidebarFooter component props
- */
-export interface SidebarFooterProps {
-  onAddRepository?: () => void;
-  onCloneRepository?: () => void;
-  onStartNewProject?: () => void;
-  onAddFromGitHub?: () => void;
-  /** The ways to add a project here; this computer's when not given. */
-  addActions?: AddProjectAction[];
 }

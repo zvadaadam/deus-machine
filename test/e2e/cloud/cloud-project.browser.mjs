@@ -194,23 +194,19 @@ try {
   const headerLabel = async () => (await header.innerText()).trim().split("\n").at(-1);
   const projectRow = (name) => sidebar.getByText(name, { exact: true });
   const addProject = sidebar.getByRole("button", { name: "Add project" });
-  const popover = page.locator('[data-slot="popover-content"]');
+  const menu = page.getByRole("menu");
   const dialog = page.getByRole("dialog");
   /** In a cloud organization "Add project" is its one action: the dialog, no menu. */
   const openAddDialog = async () => {
     await addProject.click();
     await dialog.getByText("Add repository", { exact: true }).waitFor();
-    assert.equal(await popover.count(), 0, "no menu of one");
+    assert.equal(await menu.count(), 0, "no menu of one");
   };
-  /** The titles the "Add project" popover offers. */
+  /** What the "Add project" menu offers. */
   const addActions = async () => {
     await addProject.click();
-    await popover.waitFor();
-    await pause(300);
-    const titles = await popover
-      .locator("button p.font-medium")
-      .evaluateAll((es) => es.map((e) => e.textContent.trim()));
-    return titles;
+    await menu.waitFor();
+    return menu.getByRole("menuitem").allTextContents();
   };
 
   await page.goto(`${base}s/local/`, { timeout: 120_000 });
@@ -218,13 +214,13 @@ try {
   await until("the computer's name", async () => !(await headerLabel()).includes("This computer"));
   const computer = await headerLabel();
 
-  // 6 (first, so it is "unchanged"): on this computer, "Add project" is the local actions.
-  // A browser has no native folder picker, so "Open local project" is the desktop's third.
+  // 6 (first): on this computer, "Add project" is the local actions.
+  // A browser has no native folder picker, so "Open local project" is the desktop's first.
   const localActions = await addActions();
-  assert.deepEqual(localActions, ["Start new project", "Clone from GitHub"]);
+  assert.deepEqual(localActions, ["Clone from GitHub", "Start new project"]);
   await page.keyboard.press("Escape");
-  await popover.waitFor({ state: "detached" });
-  check("on this computer, Add project offers the local actions, unchanged", { localActions });
+  await menu.waitFor({ state: "detached" });
+  check("on this computer, Add project offers the local actions", { localActions });
 
   // 1. In Acme, "Add project" is one action, and it opens the dialog: no destination,
   // Acme's repositories, the one that is already a project marked.
@@ -244,8 +240,10 @@ try {
   await until("the composer's project", async () => (await composerProject.innerText()).trim());
   assert.equal((await composerProject.innerText()).trim(), "local", "the first that runs here");
   await composerProject.click();
-  await page.getByText("Add from GitHub").first().waitFor();
-  assert.equal(await page.getByText("aaa-plain", { exact: true }).count(), 0, "not offered");
+  // The switch goes on, off while the project's access verdict loads, then on. The open picker follows it.
+  const picker = composerProject.locator("..");
+  await picker.getByText("Add from GitHub", { exact: true }).waitFor();
+  assert.equal(await picker.getByText("aaa-plain", { exact: true }).count(), 0, "not offered");
   await page.keyboard.press("Escape");
   await page.locator("textarea").first().click();
   check("in the cloud the composer does not offer or preselect a project with no GitHub remote");
@@ -345,7 +343,7 @@ try {
   const branchButton = page.getByRole("button", { name: "trunk" }).first();
   await branchButton.waitFor();
   await branchButton.click();
-  const branchList = popover.last();
+  const branchList = page.locator('[data-slot="popover-content"]').last();
   await branchList.getByText("feature-a").waitFor();
   const branches = await branchList
     .locator("button")

@@ -3,6 +3,7 @@ import {
   Plus,
   FolderOpen,
   FolderGit2,
+  Hash,
   Link2,
   MessagesSquare,
   GitBranch,
@@ -17,6 +18,7 @@ import type { Settings as AppSettings } from "@shared/types/settings";
 import { CHAT_VIEWS } from "@/features/settings/lib/chatView";
 import { uiActions } from "@/shared/stores/uiStore";
 import { GitHubIcon } from "@/shared/components/icons/GitHubIcon";
+import { NEW_BOARD, openBoard } from "@/features/board/address";
 import { openNewWorkspace } from "@/features/workspace/lib/newWorkspace";
 import { capabilities } from "@/platform/capabilities";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
@@ -72,6 +74,15 @@ export const staticCommands: CommandDefinition[] = [
     keywords: ["create", "add", "workspace", "agent"],
     when: macBackendAvailable,
     action: () => openNewWorkspace(),
+  },
+  {
+    id: "new-board",
+    label: "New Board",
+    icon: Hash,
+    group: "workspace",
+    keywords: ["create", "add", "board", "coordinator", "channel"],
+    when: macBackendAvailable,
+    action: () => openBoard(NEW_BOARD),
   },
   {
     id: "new-workspace-from",
