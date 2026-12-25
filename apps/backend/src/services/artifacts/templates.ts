@@ -63,23 +63,24 @@ function bundledSkillPath(): string {
 /**
  * Materializes Deus's bundled artifacts authoring `SKILL.md` beside the DB
  * (idempotently) so agents working in ANY user repository can read it directly.
+ * The path is the same whether or not the write worked: it is in every turn's
+ * instructions, which must not change inside a conversation.
  */
-export function ensureArtifactSkillFileSync(): string | null {
+export function ensureArtifactSkillFileSync(): string {
+  const target = bundledSkillPath();
   try {
-    const dir = templatesDir();
-    const target = bundledSkillPath();
     const desired = `${BUILTIN_ARTIFACT_SKILL_MD}\n`;
     try {
       if (readFileSync(target, "utf8") === desired) return target;
     } catch {
       // Missing or unreadable — write fresh copy below.
     }
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
     writeFileSync(target, desired, { encoding: "utf8", mode: 0o600 });
-    return target;
-  } catch {
-    return null;
+  } catch (error) {
+    console.warn("[Artifacts] Could not write the authoring guide:", error);
   }
+  return target;
 }
 
 function findBuiltin(id: string, manifest: TemplatesManifest): BuiltinArtifactTemplate | undefined {

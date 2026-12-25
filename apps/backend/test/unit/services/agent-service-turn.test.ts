@@ -36,6 +36,7 @@ import * as streams from "../../../src/services/streams";
 import { addConnection, removeConnection } from "../../../src/services/ws.service";
 import type { QServerFrame } from "@shared/types/query-protocol";
 import { operations } from "../../helpers";
+import { noteText, personText } from "../../fixtures/turn-input";
 
 const { mockOpen, mockLinkStartTurn, mockLinkCancelTurn } = vi.hoisted(() => ({
   mockOpen: vi.fn(),
@@ -46,7 +47,8 @@ const { mockOpen, mockLinkStartTurn, mockLinkCancelTurn } = vi.hoisted(() => ({
 let db: Database.Database;
 vi.mock("../../../src/lib/database", () => ({
   getDatabase: () => db,
-  DB_PATH: "/tmp/deus-service-turn-test.db",
+  DB_PATH: ":memory:",
+  canonicalDatabaseFile: () => ":memory:",
 }));
 vi.mock("../../../src/services/agent/client", () => ({
   AgentLink: { open: mockOpen },
@@ -389,8 +391,8 @@ describe("agentService.startTurn", () => {
     expect(mockLinkStartTurn.mock.calls[1]![0]).toMatchObject({
       sessionId: SESSION,
       turnId: "turn-queued",
-      input: "second",
     });
+    expect(personText(mockLinkStartTurn.mock.calls[1]![0].input)).toBe("second");
     expect(ownership.holdingTurn(SESSION)?.turnId).toBe("turn-queued");
     // Clean up queued head for subsequent tests sharing SESSION.
     userEcho(SESSION, "turn-queued");
@@ -490,8 +492,8 @@ describe("agentService.startTurn", () => {
     expect(mockLinkStartTurn.mock.calls[2]![0]).toMatchObject({
       sessionId: SESSION,
       turnId: "turn-2",
-      input: "after-dedupe",
     });
+    expect(personText(mockLinkStartTurn.mock.calls[2]![0].input)).toBe("after-dedupe");
     expect(ownership.holdingTurn(SESSION)?.turnId).toBe("turn-2");
     // Drain the sending head so later tests start with an empty queue for SESSION.
     userEcho(SESSION, "turn-2");
@@ -607,8 +609,8 @@ describe("agentService.startTurn", () => {
     expect(mockLinkStartTurn.mock.calls[2]![0]).toMatchObject({
       sessionId: SESSION,
       turnId: "turn-2",
-      input: "next-message",
     });
+    expect(personText(mockLinkStartTurn.mock.calls[2]![0].input)).toBe("next-message");
 
     // Clean up turn-2 so the queue is empty for subsequent tests.
     userEcho(SESSION, "turn-2");
@@ -712,11 +714,8 @@ describe("agentService.startTurn", () => {
         cwd: "/tmp/work",
       });
       const [shown, gone] = mockLinkStartTurn.mock.calls;
-      expect(shown![0].config.systemPromptAppend).toContain(
-        "--platform android --serial emulator-5556"
-      );
-      expect(gone![0].config.systemPromptAppend).not.toContain("Device tab shows");
-      expect(gone![0].config.systemPromptAppend).not.toContain("emulator-5556");
+      expect(noteText(shown![0].input)).toContain("--platform android --serial emulator-5556");
+      expect(noteText(gone![0].input)).not.toContain("emulator-5556");
     } finally {
       await hub.shutdown();
     }
@@ -737,8 +736,8 @@ describe("agentService.startTurn", () => {
         await agentService.startTurn(SESSION, id, harness, "hello", { cwd });
       expect(setup.mock.calls).toEqual([[SESSION], [SESSION]]);
       const [first, next] = mockLinkStartTurn.mock.calls;
-      expect(first![0].config.systemPromptAppend).toContain("cat '/tmp/setup.status'");
-      expect(next![0].config.systemPromptAppend).not.toContain("/tmp/setup.status");
+      expect(noteText(first![0].input)).toContain("cat '/tmp/setup.status'");
+      expect(noteText(next![0].input)).not.toContain("/tmp/setup.status");
     }
   );
 
@@ -765,13 +764,13 @@ describe("agentService.startTurn", () => {
     });
     const params = mockLinkStartTurn.mock.calls[0]![0];
     expect(params.config.harness).toBe("codex-app-server");
-    expect(params.input).toEqual([image]);
+    expect(params.input.slice(1)).toEqual([image]);
   });
 
   it("tells a chat to leave an already-named workspace's title alone", async () => {
     mockLinkStartTurn.mockResolvedValue({ sessionId: SESSION, turnId: TURN });
     await start();
-    expect(mockLinkStartTurn.mock.calls[0]![0].config.systemPromptAppend).toContain(
+    expect(noteText(mockLinkStartTurn.mock.calls[0]![0].input)).toContain(
       "give your chat and its workspace a short title"
     );
 
@@ -779,8 +778,8 @@ describe("agentService.startTurn", () => {
     await agentService.startTurn(SESSION, "turn-2", "claude-code", "check logs", {
       cwd: "/tmp/nonexistent-ws",
     });
-    const secondPrompt = mockLinkStartTurn.mock.calls[1]![0].config.systemPromptAppend;
-    expect(secondPrompt).toContain("Leave the workspace title as it is unless asked.");
-    expect(secondPrompt).not.toContain("give your chat and its workspace");
+    const second = noteText(mockLinkStartTurn.mock.calls[1]![0].input);
+    expect(second).toContain("Leave the workspace title as it is unless asked.");
+    expect(second).not.toContain("give your chat and its workspace");
   });
 });

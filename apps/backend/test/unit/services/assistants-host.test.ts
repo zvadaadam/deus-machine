@@ -45,7 +45,10 @@ const state = vi.hoisted(() => ({
   created: 0,
 }));
 
-vi.mock("../../../src/lib/database", () => ({ getDatabase: () => state.db }));
+vi.mock("../../../src/lib/database", () => ({
+  getDatabase: () => state.db,
+  canonicalDatabaseFile: () => ":memory:",
+}));
 vi.mock("../../../src/services/query-engine", () => ({
   runAsThisComputer: async (op: Op<string, z.ZodObject>, input: unknown) => {
     const answer = state.ops[op.name];

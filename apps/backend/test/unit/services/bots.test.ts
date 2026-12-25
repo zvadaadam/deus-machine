@@ -56,6 +56,7 @@ import { clearAll } from "../../../src/services/agent/tool-relay";
 import { operations } from "../../helpers";
 import * as gateways from "../../../src/services/gateways/connections";
 import * as gatewayTurn from "../../../src/services/gateways/turn";
+import { noteText, personText } from "../../fixtures/turn-input";
 
 const engine = vi.hoisted(() => ({
   open: vi.fn<(options: AgentLinkOptions) => unknown>(),
@@ -293,7 +294,7 @@ describe("asking bots", () => {
       ["Docs", "working"],
     ]);
     await botTurn("reviewer");
-    const botText = String(startsOf(botChatOf("reviewer"))[0]!.input);
+    const botText = personText(startsOf(botChatOf("reviewer"))[0]!.input);
     expect(readAsk(botText)).toMatchObject({ question: "Reviewer, look.", conversation: [] });
     expect(startsOf(botChatOf("reviewer"))[0]!.origin).toEqual({
       kind: "session",
@@ -311,7 +312,7 @@ describe("asking bots", () => {
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
     await settle();
     expect(startsOf(ASKER)).toHaveLength(1);
-    const message = String(startsOf(ASKER)[0]!.input);
+    const message = personText(startsOf(ASKER)[0]!.input);
     expect(message.split("\n")[0]).toBe(ANSWERS_HEADER);
     expect(isBotAnswers(message)).toBe(true);
     expect(message.split("\n")[1]).toBe('"Reviewer", "Tester" and "Docs" answered.');
@@ -353,7 +354,7 @@ describe("asking bots", () => {
     } as LifecycleEvent);
     end(docs, docsTurn, "error", { category: "usage_limit", message: "Limit reached." });
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
-    const message = String(startsOf(ASKER)[0]!.input);
+    const message = personText(startsOf(ASKER)[0]!.input);
     expect(message.split("\n")[1]).toBe(
       '"Reviewer" failed. "Tester" was stopped. "Docs" is at its usage limit.'
     );
@@ -367,13 +368,13 @@ describe("asking bots", () => {
     await ask("Reviewer");
     answer(botChatOf("reviewer"), await botTurn("reviewer"), "x".repeat(7_000));
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
-    const message = String(startsOf(ASKER)[0]!.input);
+    const message = personText(startsOf(ASKER)[0]!.input);
     expect(message).toContain("x".repeat(5_999) + "…");
     expect(message).toMatch(/Its answer is longer: read_session ".+" for the rest\./);
   });
 
   const answersSent = () =>
-    startsOf(ASKER).filter((p) => String(p.input).startsWith(ANSWERS_HEADER));
+    startsOf(ASKER).filter((p) => personText(p.input).startsWith(ANSWERS_HEADER));
   const waitingAnswers = () =>
     queuedMessages(ASKER).items.filter((item) => item.text.startsWith(ANSWERS_HEADER));
   const marks = () => botAsks(ASKER).map((row) => row.answersTurnId);
@@ -486,7 +487,7 @@ describe("asking bots", () => {
     await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
     await ticks();
     expect(answersSent()).toHaveLength(1);
-    expect(String(answersSent()[0]!.input)).toContain('"Tester" answered.');
+    expect(personText(answersSent()[0]!.input)).toContain('"Tester" answered.');
     expect(marks()).toEqual([arrived.turnId, answersSent()[0]!.turnId]);
   });
 
@@ -567,7 +568,7 @@ describe("asking bots", () => {
     emit(ASKER, { type: "turn.started", sessionId: ASKER, turnId: "own", timestamp: seq });
     end(ASKER, "own");
     await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
-    const message = String(answersSent()[0]!.input);
+    const message = personText(answersSent()[0]!.input);
     expect(message).toContain('"Reviewer" is at its usage limit.');
   });
 
@@ -629,7 +630,7 @@ describe("asking bots", () => {
     });
     await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
     const at = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
-    expect(String(answersSent()[0]!.input)).toContain(`until ${at(storedAt)} UTC`);
+    expect(personText(answersSent()[0]!.input)).toContain(`until ${at(storedAt)} UTC`);
   });
 
   it("sends an answer from the turn its ask ran as when the answers go, not as it was read", async () => {
@@ -646,7 +647,7 @@ describe("asking bots", () => {
     });
     end(botChat, turnId, "error", { category: "internal", message: "First." });
     await vi.waitFor(() => expect(answersSent()).toHaveLength(1));
-    expect(String(answersSent()[0]!.input)).toContain("| Second.");
+    expect(personText(answersSent()[0]!.input)).toContain("| Second.");
   });
 
   it("delivers nothing and marks nothing while Bots is off; turning it on delivers", async () => {
@@ -702,7 +703,7 @@ describe("asking bots", () => {
     emit(ASKER, { type: "turn.started", sessionId: ASKER, turnId: "own", timestamp: seq });
     end(ASKER, "own");
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(2));
-    expect(String(startsOf(ASKER)[1]!.input)).toContain("  | The rounding is off.");
+    expect(personText(startsOf(ASKER)[1]!.input)).toContain("  | The rounding is off.");
   });
 
   it("gives a busy asker its answers at its release", async () => {
@@ -721,7 +722,7 @@ describe("asking bots", () => {
     emit(ASKER, { type: "turn.started", sessionId: ASKER, turnId: "own", timestamp: seq });
     end(ASKER, "own");
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(2));
-    expect(String(startsOf(ASKER)[1]!.input).split("\n")[1]).toBe('"Reviewer" answered.');
+    expect(personText(startsOf(ASKER)[1]!.input).split("\n")[1]).toBe('"Reviewer" answered.');
   });
 
   it("drops a hidden asker's asks", async () => {
@@ -786,7 +787,7 @@ describe("asking bots", () => {
       execution: { harness: "codex-app-server", model: "m", permissionMode: "plan" },
     } as LifecycleEvent);
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(2));
-    expect(String(startsOf(ASKER)[1]!.input).split("\n")[1]).toBe('"Reviewer" answered.');
+    expect(personText(startsOf(ASKER)[1]!.input).split("\n")[1]).toBe('"Reviewer" answered.');
     expect(startsOf(ASKER)[1]!.config.permissionMode).toBe("plan");
   });
 
@@ -832,15 +833,15 @@ describe("asking bots", () => {
     await ask("Tester", { turnId: "asking-2" });
     answer(botChatOf("reviewer"), await botTurn("reviewer"), "R.");
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
-    expect(String(startsOf(ASKER)[0]!.input).split("\n")[1]).toBe('"Reviewer" answered.');
-    expect(String(startsOf(ASKER)[0]!.input)).not.toContain("Tester");
+    expect(personText(startsOf(ASKER)[0]!.input).split("\n")[1]).toBe('"Reviewer" answered.');
+    expect(personText(startsOf(ASKER)[0]!.input)).not.toContain("Tester");
     // The answers turn ends; the next turn's answers go when they are in.
     const delivered = startsOf(ASKER)[0]!;
     start(ASKER, delivered.turnId, delivered.input);
     end(ASKER, delivered.turnId);
     answer(botChatOf("tester"), await botTurn("tester"), "T.");
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(2));
-    expect(String(startsOf(ASKER)[1]!.input).split("\n")[1]).toBe('"Tester" answered.');
+    expect(personText(startsOf(ASKER)[1]!.input).split("\n")[1]).toBe('"Tester" answered.');
   });
 
   it("carries every ready turn in one message when the asker is busy", async () => {
@@ -861,7 +862,7 @@ describe("asking bots", () => {
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(2));
     await settle();
     expect(startsOf(ASKER)).toHaveLength(2);
-    const lines = String(startsOf(ASKER)[1]!.input).split("\n");
+    const lines = personText(startsOf(ASKER)[1]!.input).split("\n");
     expect(lines).toContain('"Reviewer" answered.');
     expect(lines).toContain('"Tester" answered.');
   });
@@ -875,7 +876,7 @@ describe("asking bots", () => {
     expect(asks("other")).toEqual([["Reviewer", "stopped"]]);
     expect(asks()).toEqual([["Reviewer", "working"]]);
     await vi.waitFor(() => expect(startsOf("other")).toHaveLength(1));
-    expect(String(startsOf("other")[0]!.input)).toContain('"Reviewer" was stopped.');
+    expect(personText(startsOf("other")[0]!.input)).toContain('"Reviewer" was stopped.');
     await settle();
     expect(asks("other")).toEqual([["Reviewer", "stopped"]]);
   });
@@ -897,7 +898,7 @@ describe("asking bots", () => {
     expect(asks("other")).toEqual([["Reviewer", "working"]]);
     answer(botChat, theirs!.botTurnId, "Fine.");
     await vi.waitFor(() => expect(startsOf("other")).toHaveLength(1));
-    expect(String(startsOf("other")[0]!.input).split("\n")[1]).toBe('"Reviewer" answered.');
+    expect(personText(startsOf("other")[0]!.input).split("\n")[1]).toBe('"Reviewer" answered.');
   });
 
   it("settles an ask into a bot's chat held at its usage limit", async () => {
@@ -910,7 +911,7 @@ describe("asking bots", () => {
     await ask("Reviewer", { from: "other" });
     expect(asks("other")).toEqual([["Reviewer", "limited"]]);
     await vi.waitFor(() => expect(startsOf("other")).toHaveLength(1));
-    expect(String(startsOf("other")[0]!.input)).toContain('"Reviewer" is at its usage limit.');
+    expect(personText(startsOf("other")[0]!.input)).toContain('"Reviewer" is at its usage limit.');
     expect(queuedMessages(botChatOf("reviewer")).items).toEqual([]);
     // Its queued send is gone, and it still reads as it was told.
     await settle();
@@ -1013,7 +1014,7 @@ describe("asking bots", () => {
     expect(asks("other")).toEqual([["Reviewer", "working"]]);
     answer(botChat, startsOf(botChat)[1]!.turnId, "Fine.");
     await vi.waitFor(() => expect(startsOf("other")).toHaveLength(1));
-    expect(String(startsOf("other")[0]!.input).split("\n")[1]).toBe('"Reviewer" answered.');
+    expect(personText(startsOf("other")[0]!.input).split("\n")[1]).toBe('"Reviewer" answered.');
   });
 
   it("lets a bot read sessions and refuses its writes", async () => {
@@ -1038,9 +1039,7 @@ describe("asking bots", () => {
       db.prepare("SELECT agent_messages FROM sessions WHERE id = ?").pluck().get(botChat)
     ).toBe(0);
     expect(hasAgentMessages(botChat)).toBe(false);
-    expect(botTools(botChat).source!.instructions).toContain(
-      "You are Reviewer, a bot the person keeps."
-    );
+    expect(botTools(botChat).instructions).toContain("You are Reviewer, a bot the person keeps.");
   });
 
   it("refuses an unknown bot, wrong arguments and Plan mode", async () => {
@@ -1103,7 +1102,7 @@ describe("asking bots", () => {
     ]);
     follow();
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
-    expect(String(startsOf(ASKER)[0]!.input).split("\n")[1]).toBe(
+    expect(personText(startsOf(ASKER)[0]!.input).split("\n")[1]).toBe(
       '"Reviewer" answered. "Tester" did not answer.'
     );
   });
@@ -1118,7 +1117,7 @@ describe("asking bots", () => {
     expect(asks()).toEqual([["Reviewer", "interrupted"]]);
     follow();
     await vi.waitFor(() => expect(startsOf(ASKER)).toHaveLength(1));
-    const message = String(startsOf(ASKER)[0]!.input);
+    const message = personText(startsOf(ASKER)[0]!.input);
     expect(message.split("\n")[1]).toBe('"Reviewer" did not answer.');
     expect(message).toContain(
       '"Reviewer" did not answer: its ask stopped before it finished. You can ask it again.'
@@ -1150,7 +1149,7 @@ describe("asking bots", () => {
     switchTo(false);
     expect(botTools("later").source).toBeUndefined();
     // Asked first while on: still both; asked first while off: still neither.
-    expect(botTools(ASKER).source?.instructions).toContain("call ask_bot");
+    expect(botTools(ASKER).instructions).toContain("call ask_bot");
     switchTo(true);
     expect(botTools("later").source).toBeUndefined();
     expect(botTools(ASKER).source?.tools.map((t) => t.name)).toEqual(["ask_bot"]);
@@ -1294,7 +1293,7 @@ describe("asking bots", () => {
     steer(ASKER, "steered", "s1", "@Reviewer from now on, check migrations first.");
     await ask("Reviewer", { turnId: "steered" });
     await botTurn("reviewer");
-    expect(readAsk(String(startsOf(botChatOf("reviewer"))[0]!.input))?.conversation).toEqual([
+    expect(readAsk(personText(startsOf(botChatOf("reviewer"))[0]!.input))?.conversation).toEqual([
       {
         speaker: "person",
         text: "Fix the rounding.\n\n@Reviewer from now on, check migrations first.",
@@ -1405,12 +1404,13 @@ describe("a bot's chat", () => {
       expect.arrayContaining(["list_sessions", "read_session", "read_changes"])
     );
     expect(sessionTools(botChat).instructions).not.toContain(OPERATOR_GUIDANCE);
-    const prompt = String(startsOf(botChat)[0]!.config.systemPromptAppend);
-    expect(prompt).toContain("You are Reviewer, a bot the person keeps.");
-    expect(prompt).not.toContain(OPERATOR_GUIDANCE);
-    expect(prompt).not.toContain("use `rename`");
-    expect(prompt).toContain(
-      `You can only edit files within this worktree and in \`${path.join(data.dir, "bots", "reviewer")}\`.`
+    const [started] = startsOf(botChat);
+    expect(started!.config.systemPromptAppend).not.toContain(OPERATOR_GUIDANCE);
+    const note = noteText(started!.input);
+    expect(note).toContain("You are Reviewer, a bot the person keeps.");
+    expect(note).not.toContain("use `rename`");
+    expect(note).toContain(
+      `you may also edit files in \`${path.join(data.dir, "bots", "reviewer")}\`.`
     );
     // An ordinary chat keeps the operator's tools, its guidance and the rename brief.
     expect(
@@ -1425,16 +1425,17 @@ describe("a bot's chat", () => {
       model: "m",
       turnId: "plain",
     });
-    const own = String(startsOf(ASKER)[0]!.config.systemPromptAppend);
-    expect(own).toContain(OPERATOR_GUIDANCE);
-    expect(own).toContain("use `rename`");
-    expect(own).toContain("You can only edit files within this worktree.");
+    const [own] = startsOf(ASKER);
+    expect(own!.config.systemPromptAppend).toContain(OPERATOR_GUIDANCE);
+    expect(noteText(own!.input)).toContain("use `rename`");
+    expect(noteText(own!.input)).not.toContain("you may also edit files in");
   });
 
-  it("follows the setting for its words turn by turn", async () => {
+  it("follows the setting and its brief for its words turn by turn", async () => {
     await ask("Reviewer");
     const botChat = botChatOf("reviewer");
     answer(botChat, await botTurn("reviewer"), "Fine.");
+    db.prepare("UPDATE sessions SET agent_session_id = 'native' WHERE id = ?").run(botChat);
     const on = vi.mocked(settings.getSetting).getMockImplementation()!;
     const turnWith = async (bots: boolean, turnId: string) => {
       vi.mocked(settings.getSetting).mockImplementation((key) => (key === "bots" ? bots : on(key)));
@@ -1446,11 +1447,21 @@ describe("a bot's chat", () => {
         turnId,
       });
       answer(botChat, turnId, "Done.");
-      return String(startsOf(botChat).at(-1)!.config.systemPromptAppend);
+      return noteText(startsOf(botChat).at(-1)!.input);
     };
-    expect(String(startsOf(botChat)[0]!.config.systemPromptAppend)).toContain("You are Reviewer");
-    expect(await turnWith(false, "off")).not.toContain("You are Reviewer");
+    expect(noteText(startsOf(botChat)[0]!.input)).toContain("You are Reviewer");
+    const off = await turnWith(false, "off");
+    expect(off).not.toContain("You are Reviewer");
+    expect(off).toContain("No bot rules apply in this chat.");
     expect(await turnWith(true, "on")).toContain("You are Reviewer");
+    // An edited brief is news in the bot's next turn.
+    fs.appendFileSync(
+      path.join(data.dir, "bots", "reviewer", "BOT.md"),
+      "\nCheck migrations first.\n"
+    );
+    expect(await turnWith(true, "edited")).toContain("Check migrations first.");
+    const additions = startsOf(botChat).map((start) => start.config.systemPromptAppend);
+    expect(new Set(additions).size).toBe(1);
   });
 
   it("is made current only when no other chat is left", () => {

@@ -12,6 +12,7 @@ import { chromium } from "playwright";
 import { createServer } from "vite";
 import { SCHEMA_SQL } from "../../shared/schema.ts";
 import { LOOPBACK_WEB_ORIGINS } from "../../shared/web-origins.ts";
+import { personText } from "../../apps/backend/test/fixtures/turn-input.ts";
 import { connectBackend } from "./lib/operations.mjs";
 import { freePort, until } from "./remote-access/stack.mjs";
 
@@ -97,7 +98,7 @@ async function engine() {
       });
     }
     if (type === "tick") mock.timers.tick(milliseconds);
-    process.send(starts.map(({ sessionId, input }) => ({ sessionId, input })));
+    process.send(starts.map(({ sessionId, input }) => ({ sessionId, input: personText(input) })));
   });
   process.send(getServerPort());
 }

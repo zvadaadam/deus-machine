@@ -70,7 +70,7 @@ import {
   onInvalidate,
   serveOperations,
 } from "../../../src/services/query-engine";
-import { subscribe } from "../../../src/services/streams";
+import * as streams from "../../../src/services/streams";
 import { addConnection, closeAll } from "../../../src/services/ws.service";
 import { createDeusHost, queueView } from "../../../src/services/assistants/host";
 import * as workspaceInit from "../../../src/services/workspace-init.service";
@@ -84,6 +84,7 @@ import * as settings from "../../../src/services/settings.service";
 import * as toolRelay from "../../../src/services/agent/tool-relay";
 import { resolveTurnApps } from "../../../src/services/integrations";
 import { assistantCaller, insertBoard, operations } from "../../helpers";
+import { noteText, personText } from "../../fixtures/turn-input";
 
 const engine = vi.hoisted(() => ({
   open: vi.fn<(options: AgentLinkOptions) => unknown>(),
@@ -97,7 +98,11 @@ const engine = vi.hoisted(() => ({
 }));
 
 vi.mock("../../../src/services/agent/client", () => ({ AgentLink: { open: engine.open } }));
-vi.mock("../../../src/lib/database", () => ({ getDatabase: () => db, DB_PATH: ":memory:" }));
+vi.mock("../../../src/lib/database", () => ({
+  getDatabase: () => db,
+  DB_PATH: ":memory:",
+  canonicalDatabaseFile: () => ":memory:",
+}));
 vi.mock("../../../src/services/integrations", () => ({
   resolveTurnApps: vi.fn(async () => ({ servers: {}, skipped: [] })),
 }));
@@ -544,7 +549,7 @@ describe("stopping the current turn", () => {
       { close() {}, send: (frame) => frames.push(JSON.parse(String(frame))) },
       null
     );
-    subscribe(window, "transcript", api.sessionEvents, { sessionId });
+    streams.subscribe(window, "transcript", api.sessionEvents, { sessionId });
     const release = holdAppSetup();
     const starting = send("A").catch((error: unknown) => error);
     await send("later");
@@ -721,7 +726,9 @@ describe("stopping the current turn", () => {
     release();
     expect(result).toContain(`stopped "checkout:1"'s turn; sent to "checkout:1"`);
     expect(await starting).toMatchObject({ message: "Stopped before it started." });
-    expect(engine.startTurn.mock.calls.map(([p]) => p.input)).toEqual(["Take B instead"]);
+    expect(engine.startTurn.mock.calls.map(([p]) => personText(p.input))).toEqual([
+      "Take B instead",
+    ]);
     expect(await view()).toMatchObject({ running: starts()[0], status: "working" });
   });
 
@@ -839,6 +846,15 @@ describe("stopping the current turn", () => {
         status: "working",
         error_message: null,
       });
+      // The turn runs on, so its echo arrives after the send failed. Deus's note stays out of it.
+      const sent = engine.startTurn.mock.lastCall![0].input;
+      expect(noteText(sent)).toContain("use `rename`");
+      const published = vi.spyOn(streams, "publish");
+      echo("A", undefined, sent);
+      const [prompt] = (await run(api.messages, { sessionId })).messages;
+      expect(prompt!.parts).toMatchObject([{ id: "echo-A-0", type: "text", text: "Message A" }]);
+      expect(published).toHaveBeenCalled();
+      expect(JSON.stringify(published.mock.calls)).not.toContain("deus-context");
       await expect(
         host.send(chatCaller, sessionId, { turnId: "B", message: "B", origin: fromChat })
       ).rejects.toMatchObject({ refusal: { code: "busy" } });
@@ -1384,7 +1400,9 @@ describe("stopping the current turn", () => {
     );
     release();
     expect(result).toContain(`stopped "new:1"'s turn; sent to "new:1"`);
-    expect(engine.startTurn.mock.calls.map(([p]) => p.input)).toEqual(["Do this instead"]);
+    expect(engine.startTurn.mock.calls.map(([p]) => personText(p.input))).toEqual([
+      "Do this instead",
+    ]);
     expect(await view()).toMatchObject({ status: "working", running: starts()[0] });
   });
 
@@ -1426,7 +1444,9 @@ describe("stopping the current turn", () => {
     expect(starts()).toEqual([]);
     expect(await queue()).toMatchObject({ paused: "stopped", stoppedBy: fromPerson });
     await resumeInWindow();
-    expect(engine.startTurn.mock.calls.map(([p]) => p.input)).toEqual(["Check this first"]);
+    expect(engine.startTurn.mock.calls.map(([p]) => personText(p.input))).toEqual([
+      "Check this first",
+    ]);
     end(starts()[0]!);
     await vi.waitFor(() => expect(starts().at(-1)).toBe("tail"));
   });
@@ -1579,7 +1599,7 @@ describe("messages held for a local chat", () => {
     end("first");
     await vi.waitFor(() => expect(starts()).toEqual(["first", "second"]));
     expect(engine.startTurn.mock.calls[1]![0]).toMatchObject({
-      input: parts,
+      input: [expect.anything(), ...parts],
       config: {
         harness: "codex-app-server",
         model: "model-second",
@@ -1722,7 +1742,8 @@ describe("messages held for a local chat", () => {
       const retry = engine.startTurn.mock.lastCall![0];
       expect(starts()).toEqual(["first", "head", retry.turnId]);
       expect(retry.turnId).not.toBe("head");
-      expect(retry).toMatchObject({ input: "Message head", config: { model: "model-head" } });
+      expect(personText(retry.input)).toBe("Message head");
+      expect(retry.config).toMatchObject({ model: "model-head" });
       emit({ type: "turn.started", sessionId, turnId: retry.turnId, timestamp: seq });
       echo("head");
       expect((await queue()).items).toMatchObject([
@@ -1804,7 +1825,7 @@ describe("messages held for a local chat", () => {
       const retry = engine.startTurn.mock.lastCall![0];
       expect(starts()).toHaveLength(3);
       expect(retry.turnId).not.toBe("head");
-      expect(retry.input).toBe(seen === "echo" ? "Message tail" : "Message head");
+      expect(personText(retry.input)).toBe(seen === "echo" ? "Message tail" : "Message head");
     }
   );
 
@@ -1857,7 +1878,7 @@ describe("messages held for a local chat", () => {
     const retry = engine.startTurn.mock.lastCall![0];
     expect(starts()).toEqual(["first", "head", retry.turnId]);
     expect(retry.turnId).not.toBe("head");
-    expect(retry.input).toBe("Message head");
+    expect(personText(retry.input)).toBe("Message head");
     expect(await ids()).toEqual(["tail"]);
 
     await stopped(retry.turnId);
@@ -1991,8 +2012,8 @@ describe("messages held for a local chat", () => {
       { close() {}, send: (frame) => frames.push(JSON.parse(String(frame))) },
       null
     );
-    subscribe(window, "transcript", api.sessionEvents, { sessionId });
-    subscribe(window, "other", api.sessionEvents, { sessionId: crypto.randomUUID() });
+    streams.subscribe(window, "transcript", api.sessionEvents, { sessionId });
+    streams.subscribe(window, "other", api.sessionEvents, { sessionId: crypto.randomUUID() });
     await send("A");
     reply("A", "The fix", "streaming");
     emit({
@@ -2044,7 +2065,7 @@ describe("messages held for a local chat", () => {
       { close() {}, send: (frame) => frames.push(JSON.parse(String(frame))) },
       null
     );
-    subscribe(window, "transcript", api.sessionEvents, { sessionId });
+    streams.subscribe(window, "transcript", api.sessionEvents, { sessionId });
     await sendInOrder("first", "A", "tail");
     engine.startTurn.mockResolvedValueOnce(undefined);
     end("first");
@@ -2219,7 +2240,7 @@ describe("messages held for a local chat", () => {
       expect(engine.cancelTurn).not.toHaveBeenCalled();
 
       await resumeInWindow();
-      expect(engine.startTurn.mock.calls.map(([p]) => p.input)).toEqual([
+      expect(engine.startTurn.mock.calls.map(([p]) => personText(p.input))).toEqual([
         "Message first",
         "Message head",
       ]);
@@ -2590,7 +2611,7 @@ describe("messages held for a local chat", () => {
     end("first");
     await steer("a");
     expect(engine.steerTurn).not.toHaveBeenCalled();
-    expect(engine.startTurn.mock.calls.map(([turn]) => turn.input)).toEqual([
+    expect(engine.startTurn.mock.calls.map(([turn]) => personText(turn.input))).toEqual([
       "Message first",
       "Message a",
     ]);
@@ -2815,7 +2836,7 @@ describe("messages held for a local chat", () => {
         { close() {}, send: (frame) => frames.push(JSON.parse(String(frame))) },
         null
       );
-      subscribe(window, "cards", api.toolRequests, { sessionId });
+      streams.subscribe(window, "cards", api.toolRequests, { sessionId });
       await send("first");
       question("first");
       const [card] = pendingFor(sessionId);
@@ -3022,7 +3043,7 @@ describe("messages held for a local chat", () => {
     expect(receipt(board, seq)).toBe("not_delivered");
     expect(questions()).toEqual([thread, answerTo]);
     await retryBoardMessage(board, seq);
-    expect(engine.startTurn.mock.lastCall![0].input).toBe(
+    expect(personText(engine.startTurn.mock.lastCall![0].input)).toBe(
       "From #recordings · thread 1 · answer to #2 “@you Autoplay?”\nThe person reads the board, not this chat. Answer there with post_to_board.\n\nPlay on click"
     );
     expect(receipt(board, seq)).toBe("delivered");
@@ -3723,7 +3744,7 @@ describe("messages held for a local chat", () => {
         const retry = engine.startTurn.mock.lastCall![0];
         expect(starts()).toEqual(["first", "a", retry.turnId]);
         expect(retry.turnId).not.toBe("a");
-        expect(retry.input).toBe("Message a");
+        expect(personText(retry.input)).toBe("Message a");
       } else {
         end("first");
         await vi.waitFor(() => expect(starts()).toEqual(["first", "a", "a"]));
@@ -4028,7 +4049,7 @@ describe("a coordinator hears from the workspaces it started", () => {
   };
   const leadStarts = () =>
     engine.startTurn.mock.calls.map(([p]) => p).filter((p) => p.sessionId === lead);
-  const wakeText = (n = -1) => String(leadStarts().at(n)?.input);
+  const wakeText = (n = -1) => personText(leadStarts().at(n)?.input ?? "");
   const tick = () => new Promise((resolve) => setImmediate(resolve));
   const settle = async () => {
     await tick();
@@ -6053,7 +6074,7 @@ describe("operating another chat's queue", () => {
     await resumeInWindow();
     end("head");
     await vi.waitFor(() => expect(starts()).toHaveLength(3));
-    expect(engine.startTurn.mock.lastCall![0].input).toBe("Message head");
+    expect(personText(engine.startTurn.mock.lastCall![0].input)).toBe("Message head");
     expect(await ids()).toEqual(["tail"]);
   });
 
@@ -6300,7 +6321,7 @@ describe("continuing a chat after a usage limit", () => {
       expect(JSON.parse(String(raw)).error.retryAt).toBe(offset ? undefined : resetsAt);
       if (offset) {
         await resumeInWindow();
-        expect(engine.startTurn.mock.lastCall?.[0].input).toBe("Continue.");
+        expect(personText(engine.startTurn.mock.lastCall![0].input)).toBe("Continue.");
       }
       await stop();
     }
@@ -6388,7 +6409,7 @@ describe("continuing a chat after a usage limit", () => {
       expect((await queue()).limit).toEqual({ continues: false });
       await resumeInWindow();
       const [next] = engine.startTurn.mock.lastCall!;
-      expect(next.input).toBe(waiting ? "Message later" : "Continue.");
+      expect(personText(next.input)).toBe(waiting ? "Message later" : "Continue.");
       expect(next.config.model).toBe(message(waiting ? "later" : "active").model);
       expect(next.config.retryPolicy).toBe(gateway ? "failFast" : undefined);
       expect((await queue()).paused).toBeNull();
@@ -6517,7 +6538,9 @@ describe("continuing a chat after a usage limit", () => {
       await vi.advanceTimersByTimeAsync(resetsAt - now);
       expect(starts()).toEqual(["A"]);
       await choose(true);
-      expect(engine.startTurn.mock.lastCall![0].input).toBe(hasRow ? "Message head" : "Continue.");
+      expect(personText(engine.startTurn.mock.lastCall![0].input)).toBe(
+        hasRow ? "Message head" : "Continue."
+      );
       await vi.advanceTimersByTimeAsync(2 * minute);
       expect(starts()).toHaveLength(2);
     }
@@ -6540,10 +6563,9 @@ describe("continuing a chat after a usage limit", () => {
     expect(starts()).toEqual(["A"]);
     await vi.advanceTimersByTimeAsync(1);
     expect(starts()).toEqual(["A", "head"]);
-    expect(engine.startTurn.mock.lastCall![0]).toMatchObject({
-      input: "Message head",
-      config: { model: "model-head" },
-    });
+    const [head] = engine.startTurn.mock.lastCall!;
+    expect(personText(head.input)).toBe("Message head");
+    expect(head.config).toMatchObject({ model: "model-head" });
     await vi.advanceTimersByTimeAsync(10 * minute);
     expect(starts()).toEqual(["A", "head"]);
     end("head");
@@ -6569,9 +6591,12 @@ describe("continuing a chat after a usage limit", () => {
     fail();
     await choose(true);
     await vi.advanceTimersByTimeAsync(3 * minute);
-    expect(engine.startTurn.mock.lastCall![0]).toMatchObject({
-      input: "Continue.",
-      config: { model: "model-new", thinkingLevel: "high", permissionMode: "plan" },
+    const [next] = engine.startTurn.mock.lastCall!;
+    expect(personText(next.input)).toBe("Continue.");
+    expect(next.config).toMatchObject({
+      model: "model-new",
+      thinkingLevel: "high",
+      permissionMode: "plan",
     });
   });
 
@@ -6590,14 +6615,13 @@ describe("continuing a chat after a usage limit", () => {
     expect((await queue()).limit).toEqual({ resetsAt, continues: true });
     vi.setSystemTime(resetsAt + 8 * 60 * minute);
     await vi.advanceTimersByTimeAsync(minute);
-    expect(engine.startTurn.mock.lastCall![0]).toMatchObject({
-      input: "Continue.",
-      config: {
-        harness: "claude-code",
-        model: "fable",
-        thinkingLevel: "high",
-        permissionMode: "plan",
-      },
+    const [next] = engine.startTurn.mock.lastCall!;
+    expect(personText(next.input)).toBe("Continue.");
+    expect(next.config).toMatchObject({
+      harness: "claude-code",
+      model: "fable",
+      thinkingLevel: "high",
+      permissionMode: "plan",
     });
     fail("rate_limit", modelRefusal);
     await vi.advanceTimersByTimeAsync(24 * 60 * minute);
@@ -6743,7 +6767,7 @@ describe("continuing a chat after a usage limit", () => {
     await vi.advanceTimersByTimeAsync(resetsAt - now + minute);
     expect(starts()).toEqual(["A"]);
     await choose(true);
-    expect(engine.startTurn.mock.lastCall![0].input).toBe("Continue.");
+    expect(personText(engine.startTurn.mock.lastCall![0].input)).toBe("Continue.");
     expect(starts()).toHaveLength(2);
   });
 
@@ -6799,7 +6823,7 @@ describe("continuing a chat after a usage limit", () => {
       items: [waitingRow("head")],
     });
     await vi.advanceTimersByTimeAsync(3 * minute);
-    expect(engine.startTurn.mock.lastCall![0].input).toBe("Message head");
+    expect(personText(engine.startTurn.mock.lastCall![0].input)).toBe("Message head");
     expect(starts()).toHaveLength(3);
   });
 
@@ -6833,7 +6857,9 @@ describe("continuing a chat after a usage limit", () => {
     expect(vi.getTimerCount()).toBe(timers);
     engine.startTurn.mockResolvedValue(undefined);
     const continuedChats = () =>
-      engine.startTurn.mock.calls.flatMap(([p]) => (p.input === "Continue." ? [p.sessionId] : []));
+      engine.startTurn.mock.calls.flatMap(([p]) =>
+        personText(p.input) === "Continue." ? [p.sessionId] : []
+      );
     await vi.advanceTimersByTimeAsync(3 * minute - 1);
     expect(continuedChats()).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
@@ -7004,7 +7030,7 @@ describe("continuing a chat after a usage limit", () => {
 
       // A later retry once the transient failure clears succeeds.
       await trigger();
-      expect(engine.startTurn.mock.lastCall![0].input).toBe("Continue.");
+      expect(personText(engine.startTurn.mock.lastCall![0].input)).toBe("Continue.");
       expect((await queue()).paused).toBeNull();
     }
   );
@@ -7072,7 +7098,9 @@ describe("continuing a chat after a usage limit", () => {
 
       // Manual Continue after recovery drains the held row or sends Continue.
       await choose(true);
-      expect(engine.startTurn.mock.lastCall![0].input).toBe(hasRow ? "Message head" : "Continue.");
+      expect(personText(engine.startTurn.mock.lastCall![0].input)).toBe(
+        hasRow ? "Message head" : "Continue."
+      );
       expect((await queue()).paused).toBeNull();
     }
   );

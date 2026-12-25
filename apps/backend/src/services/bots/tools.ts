@@ -3,7 +3,7 @@
 // or role reaches them.
 import { z } from "zod";
 import type { HostToolSource } from "@zvada/agent-server/core";
-import { refuse, type SessionCaller } from "@zvada/agent-server/operator";
+import type { SessionCaller } from "@zvada/agent-server/operator";
 import { tool } from "@shared/host-tool";
 import { runTool } from "../assistants/operator";
 import { askBot } from "./asks";
@@ -29,8 +29,6 @@ const BOT_RULES = (bot: BotDefinition) => [
   "You do not ask other bots, and you do not start, message, stop, rename or archive chats; leave this chat's and the workspace's titles as they are.",
 ];
 
-// Gemini takes instructions once per conversation: a changed brief reaches a Gemini bot's chat only
-// when a new one starts.
 const instructions = (bot: BotDefinition, rules: string[]) =>
   [`You are ${bot.name}, a bot the person keeps. ${bot.role}`, bot.brief, rules.join("\n")].join(
     "\n\n"
@@ -72,6 +70,8 @@ export function canAsk(sessionId: string) {
 export function botTools(sessionId: string): {
   botChat: boolean;
   source?: HostToolSource;
+  /** Its words. They go into a turn's input when new or changed, as a brief can change. */
+  instructions?: string;
   directories?: string[];
 } {
   try {
@@ -84,7 +84,7 @@ export function botTools(sessionId: string): {
     if (slug) return { botChat: true, ...(botsEnabled() && botChatTurn(slug)) };
     const ask = asks(sessionId);
     given.set(sessionId, ask);
-    return { botChat: false, ...(ask && { source: askSource() }) };
+    return { botChat: false, ...(ask && { source: askSource(), instructions: ASK_RULES }) };
   } catch (error) {
     console.warn("[Bots] No bot tools for this chat:", error);
     return { botChat: false };
@@ -103,12 +103,7 @@ function botChatTurn(slug: string) {
   if (!bot) return {};
   return {
     directories: [botFolder(slug)],
-    source: {
-      name: "bots",
-      tools: [],
-      instructions: instructions(bot, BOT_RULES(bot)),
-      call: noTool,
-    },
+    instructions: instructions(bot, BOT_RULES(bot)),
   };
 }
 
@@ -135,7 +130,6 @@ function askSource(): HostToolSource {
   ];
   return {
     name: "bots",
-    instructions: ASK_RULES,
     tools,
     call: (name, args, caller, signal) =>
       runTool(
@@ -148,7 +142,3 @@ function askSource(): HostToolSource {
       ),
   };
 }
-
-const noTool = async (): Promise<never> => {
-  throw refuse.unsupported("A bot has no bot tools.");
-};

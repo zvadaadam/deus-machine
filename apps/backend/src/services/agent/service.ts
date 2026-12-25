@@ -49,6 +49,7 @@ import { AgentLink } from "./client";
 import { LocalAgents } from "./local-agents";
 import { initCloudDriver, shutdownCloudDriver } from "./cloud/driver";
 import { createAgentEventHandler, type AgentEventHandler } from "./event-handler";
+import { forgetTurnContext, fromEngine } from "./turn-context";
 import { buildTurnStartParams, withoutImageParts, type DeusTurnOptions } from "./run-config";
 import { toolRequests } from "@shared/api/sessions";
 import { cancelSessionRelays, isPrompt, pendingFor, relay } from "./tool-relay";
@@ -82,6 +83,8 @@ let events: AgentEventHandler | null = null;
 
 type SessionTools = (sessionId: string) => {
   instructions: string;
+  /** A bot's brief and rules, or how to ask one: these can change inside a conversation. */
+  botInstructions?: string;
   /** Folders beside the workspace the chat's agent may also edit. */
   directories?: string[];
   /** A bot's chat, which reads and names nothing. */
@@ -161,7 +164,9 @@ export async function init({
   initCloudDriver(handler);
 
   link = await AgentLink.open({
-    onEnvelope: (envelope) => {
+    onEnvelope: (received) => {
+      const envelope = fromEngine(received);
+      if (!envelope) return;
       const { event, sessionId } = envelope;
       const known = !isUnknownEvent(event);
       // Withdraw this turn's cards before publishing its end and admitting its successor.
@@ -231,6 +236,7 @@ export async function shutdown(): Promise<void> {
   events = null;
   await closing?.close();
   forgetChatTurns();
+  forgetTurnContext();
   resetQueues();
 }
 
@@ -284,6 +290,7 @@ export async function startTurn(
     ...apps,
     agentMessages: hasAgentMessages(sessionId),
     toolInstructions: tools?.instructions,
+    botInstructions: tools?.botInstructions,
     additionalDirectories: tools?.directories,
     botChat: tools?.botChat,
     setup: setupForTurn(sessionId),

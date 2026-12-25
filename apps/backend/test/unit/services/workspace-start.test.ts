@@ -58,7 +58,7 @@ import {
 } from "../../../src/services/project-environment.service";
 import * as lifecycle from "../../../src/services/workspace-lifecycle";
 import { setupFile } from "../../../src/services/setup-status";
-import { buildWorkspaceContext } from "../../../src/services/agent/workspace-context";
+import { setupInstructions } from "../../../src/services/agent/workspace-context";
 import { GitError, runGit } from "@shared/lib/git-process";
 import { holdOpenPipe } from "../../fixtures/held-pipe";
 import { CELESTIAL_NAMES } from "../../../src/services/workspace.service";
@@ -212,7 +212,7 @@ describe("starting a workspace", () => {
     await initializeWorkspace(add("w", "vega"));
     const cwd = workspacePath("vega");
     const session = String(row("w").first_session_id);
-    const brief = (id: string) => buildWorkspaceContext(cwd, null, setupForTurn(id));
+    const brief = (id: string) => setupInstructions(setupForTurn(id));
     try {
       await vi.waitFor(() => expect(fs.existsSync(path.join(cwd, "started"))).toBe(true));
       expect(row("w")).toMatchObject({
@@ -257,7 +257,7 @@ describe("starting a workspace", () => {
     await prepareLocalEnvironment("w", cwd);
     expect(row("w")).toMatchObject({ setup_status: "completed", error_detail: null });
     expect(setupStatus("w")).toBe("completed\n");
-    expect(brief(session)).toBe(buildWorkspaceContext(cwd));
+    expect(brief(session)).toBe("");
   });
 
   it("keeps the log hint in a silent failure's UI message and briefs the turn with its exit reason", async () => {
@@ -284,7 +284,7 @@ describe("starting a workspace", () => {
     );
     await initializeWorkspace(add("w", "vega"));
     const setup = setupForTurn(String(row("w").first_session_id));
-    expect(buildWorkspaceContext(workspacePath("vega"), null, setup)).toContain(
+    expect(setupInstructions(setup)).toContain(
       'Workspace setup failed.\n  | Invalid .deus/environment.json: configuration: Unrecognized key: "unknown\n  | Next step"\n'
     );
   });

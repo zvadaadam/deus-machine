@@ -14,8 +14,7 @@ import type {
 import type { AgentHarness } from "@shared/enums";
 import type { ThinkingLevel, PermissionMode } from "@shared/protocol";
 import { buildSystemPromptAppend } from "./system-prompt";
-import { getEnabledArtifactTemplateBriefSync } from "../artifacts/templates";
-import type { WorkspaceDevice, WorkspaceSetup } from "./workspace-context";
+import { withTurnContext, type TurnFacts } from "./turn-context";
 import { buildAgentBrowserTurnEnv } from "../../../../agent-server/index";
 
 /**
@@ -72,9 +71,10 @@ export function withoutImageParts(input: AgentInput): AgentInput {
   );
 }
 
-export interface DeusTurnOptions {
+export interface DeusTurnOptions extends TurnFacts {
   cwd: string;
   agentMessages: boolean;
+  /** What the chat's own tools say about themselves, the same for its whole conversation. */
   toolInstructions?: string;
   model?: string;
   thinkingLevel?: ThinkingLevel;
@@ -87,52 +87,10 @@ export interface DeusTurnOptions {
   mcpServers?: Record<string, McpServerConfig>;
   /** Extra env for the agent process (NO_PROXY past a proxy, for the app proxy). */
   env?: Record<string, string>;
-  /** The device this workspace is showing when the turn starts. */
-  device?: WorkspaceDevice | null;
-  setup?: WorkspaceSetup | null;
-  /** Whether the chat's workspace already has a non-empty title. */
-  workspaceHasTitle?: boolean;
   /** The workspace's agent-device session (`agentDeviceFor`); the chat's id without one. */
   agentDeviceSession?: string;
   /** Who sent the message when not the person: set by the operator's host only, never a client. */
   origin?: Origin;
-  /** Folders beside `cwd` the agent may also edit (a bot's own folder, in its chats). */
-  additionalDirectories?: string[];
-  /** A bot's chat: it renames nothing, so it is not told to. */
-  botChat?: boolean;
-}
-
-/** Extract `@template-id` mentions matching enabled artifact templates and format concise authoring guidance. */
-function buildMentionedArtifactTemplatesNote(input: AgentInput): string {
-  const text =
-    typeof input === "string"
-      ? input
-      : input
-          .filter((part): part is { type: "text"; text: string } => part.type === "text")
-          .map((part) => part.text)
-          .join("\n");
-  if (!text.includes("@")) return "";
-
-  const seen = new Set<string>();
-  const matched: Array<{ id: string; version: number; description: string; instructions: string }> =
-    [];
-  for (const match of text.matchAll(/(?:^|[\s(])@([a-z0-9][a-z0-9-]{0,63})\b/gi)) {
-    const id = match[1]!.toLowerCase();
-    if (seen.has(id)) continue;
-    seen.add(id);
-    const brief = getEnabledArtifactTemplateBriefSync(id);
-    if (brief) matched.push(brief);
-  }
-  if (matched.length === 0) return "";
-
-  const sections = matched.map(
-    (tpl) =>
-      `## @${tpl.id} (v${tpl.version})\n` +
-      `Summary: ${tpl.description}\n` +
-      `Call \`GetArtifactTemplate(id: "${tpl.id}")\` to read its starter \`htmlPath\`, adapt it into \`.context/artifacts/<dir>/index.html\`, then call \`PublishArtifact(directory: "<dir>", template: "${tpl.id}", templateVersion: ${tpl.version})\` and embed the returned \`<artifact>\` tag in your reply.\n\n` +
-      `Template instructions:\n${tpl.instructions}`
-  );
-  return `\n# Mentioned Artifact Templates\nThe user explicitly referenced the following artifact template(s) with \`@\`. Follow them:\n\n${sections.join("\n\n")}`;
 }
 
 /** Assemble the wire params for one turn (ids are minted by the caller). */
@@ -144,14 +102,17 @@ export function buildTurnStartParams(
   options: DeusTurnOptions
 ): TurnStartParams {
   const input = toEngineInput(prompt);
-  const templateMentionNote = buildMentionedArtifactTemplatesNote(input);
   // Deus runs with full access by default, like its cloud runtime.
   // Explicit modes (including the composer's plan mode) stay unchanged.
   const permissionMode = options.permissionMode ?? "bypass_permissions";
   return {
     sessionId,
     turnId,
-    input: options.supportsImages ? input : withoutImageParts(input),
+    input: withTurnContext(
+      { sessionId, turnId, resumed: !!options.resume },
+      options.supportsImages ? input : withoutImageParts(input),
+      options
+    ),
     ...(options.origin && options.origin.kind !== "person" ? { origin: options.origin } : {}),
     config: {
       harness: agentHarness,
@@ -159,19 +120,7 @@ export function buildTurnStartParams(
       model: options.model,
       thinkingLevel: options.thinkingLevel,
       systemPromptAppend:
-        buildSystemPromptAppend(
-          options.agentMessages,
-          options.cwd,
-          options.device,
-          options.setup,
-          {
-            workspaceHasTitle: options.workspaceHasTitle,
-            canRename: !options.botChat && permissionMode !== "plan",
-            additionalDirectories: options.additionalDirectories,
-          },
-          agentHarness
-        ) +
-        templateMentionNote +
+        buildSystemPromptAppend(options.agentMessages, options.cwd, agentHarness) +
         (options.toolInstructions ? "\n" + options.toolInstructions : ""),
       permissionMode,
       maxTurns: 1000,

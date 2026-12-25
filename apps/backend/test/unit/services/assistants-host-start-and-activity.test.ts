@@ -18,7 +18,11 @@ import { createDeusHost } from "../../../src/services/assistants/host";
 import { invalidate, serveOperations } from "../../../src/services/query-engine";
 
 vi.mock("node:timers/promises", { spy: true });
-vi.mock("../../../src/lib/database", () => ({ getDatabase: () => db, DB_PATH: ":memory:" }));
+vi.mock("../../../src/lib/database", () => ({
+  getDatabase: () => db,
+  DB_PATH: ":memory:",
+  canonicalDatabaseFile: () => ":memory:",
+}));
 const openLink = vi.hoisted(() => vi.fn<(options: AgentLinkOptions) => unknown>());
 vi.mock("../../../src/services/agent/client", () => ({ AgentLink: { open: openLink } }));
 vi.mock("../../../src/services/pr-snapshot.service", () => ({

@@ -9,6 +9,7 @@ export function sessionTools(sessionId: string) {
   const operator = operatorTools(joinSources(boardSource(sessionId), bots.source), bots.botChat);
   return {
     instructions: operator.instructions ?? "",
+    botInstructions: bots.instructions,
     botChat: bots.botChat,
     ...(bots.directories && { directories: bots.directories }),
     compose(base: HostToolSource): HostToolSource {

@@ -18,6 +18,7 @@ import { chromium } from "playwright";
 import { createServer } from "vite";
 import { SCHEMA_SQL } from "../../shared/schema.ts";
 import { LOOPBACK_WEB_ORIGINS } from "../../shared/web-origins.ts";
+import { personText } from "../../apps/backend/test/fixtures/turn-input.ts";
 import { connectBackend } from "./lib/operations.mjs";
 import { assertSidebarGestures, seedSidebarGestures } from "./lib/sidebar-gestures.mjs";
 import { freePort, until } from "./remote-access/stack.mjs";
@@ -174,7 +175,7 @@ async function engine() {
       emit("message.ended", turn, { messageId });
     }
     process.send({
-      starts: starts.map((p) => p.input),
+      starts: starts.map((p) => personText(p.input)),
       steers: steers.map(({ turnId, input }) => ({ turnId, input })),
     });
   });
