@@ -612,8 +612,8 @@ export function MainLayout() {
           ...(canOpenInApp ? [] : ["open-in-app"]),
           ...(selectedWorkspace ? [] : ["copy-workspace-link"]),
           ...(hasChat ? [] : ["copy-chat-link"]),
-          // A workspace from a pull request or branch is local: not from the cloud.
-          ...(windowPlace.location === "local" ? [] : ["new-workspace-from"]),
+          // A board, and a workspace from a pull request or branch, are local: not from the cloud.
+          ...(windowPlace.location === "local" ? [] : ["new-board", "new-workspace-from"]),
         ]}
         actionOverrides={{
           "chat-view-bubbles": () => showChatView("bubbles"),

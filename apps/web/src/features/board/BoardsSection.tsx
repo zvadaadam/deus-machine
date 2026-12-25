@@ -6,7 +6,7 @@ import { ContextMenu, ContextMenuItem } from "@/components/ui/context-menu";
 import { ChevronDown, Hash, Pencil, Plus } from "lucide-react";
 import { useSidebar } from "@/components/ui/sidebar";
 import { Glide } from "@/components/ui/glide";
-import { SidebarRow, SidebarRowMain } from "@/features/sidebar/ui/SidebarRow";
+import { SidebarRow, SidebarRowIconSlot, SidebarRowMain } from "@/features/sidebar/ui/SidebarRow";
 import { RenameDialog } from "@/shared/components/RenameDialog";
 import { cn } from "@/shared/lib/utils";
 import { NEW_BOARD, useBoardAddress, openBoard } from "./address";
@@ -93,22 +93,41 @@ export function BoardsSection({
       <section aria-label="Boards" className="shrink-0 px-1.5 py-2">
         <div className="flex min-h-7 items-center justify-between pr-1.5 pl-3">
           <h2 className="text-text-muted text-xs font-medium">Boards</h2>
-          <button
-            type="button"
-            aria-label="New board"
-            title="New board"
-            onClick={() => open(NEW_BOARD)}
-            className="control-interaction text-text-muted hover:bg-control-hover hover:text-foreground relative grid size-6 place-items-center rounded-md pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5"
-          >
-            <Plus size={14} />
-          </button>
+          {boards.length > 0 && (
+            <button
+              type="button"
+              aria-label="New board"
+              title="New board"
+              onClick={() => open(NEW_BOARD)}
+              className="control-interaction text-text-muted hover:bg-control-hover hover:text-foreground relative grid size-6 place-items-center rounded-md pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5"
+            >
+              <Plus size={14} />
+            </button>
+          )}
         </div>
-        <div className="relative isolate">
+        {/* As tall as the empty row, so the first board takes its place without moving the projects. */}
+        <div className="relative isolate min-h-8">
           <Glide
             rows="[data-sidebar-row]"
             selected="[data-active]"
             className="bg-foreground/[0.04] rounded-lg"
           />
+          {boards.length === 0 && (
+            <SidebarRow
+              variant="action"
+              className="text-text-tertiary hover:text-text-secondary text-left text-base pointer-coarse:min-h-10"
+              asChild
+            >
+              <button type="button" onClick={() => open(NEW_BOARD)}>
+                <SidebarRowMain>
+                  <SidebarRowIconSlot>
+                    <Plus className="h-3.5 w-3.5" />
+                  </SidebarRowIconSlot>
+                  <span className="font-normal">New board</span>
+                </SidebarRowMain>
+              </button>
+            </SidebarRow>
+          )}
           {boards.map((board) => {
             const isActive = board.id === selected;
             const canRename = !board.read_only;

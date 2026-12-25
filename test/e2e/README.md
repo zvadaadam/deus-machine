@@ -302,7 +302,7 @@ ids), a streamed reply, a question, the end of the turn, and dropped sockets.
   link opens in the person's browser and a localhost link in the cloud computer's
   preview (the Browser tab, a frame in a browser) at its port and path, as does the
   card's "Open in External Browser"; this computer's localhost is never opened. ⌘O
-  does nothing, the palette has no "Open in Last Editor" or "New Workspace from…",
+  does nothing, the palette has no "Open in Last Editor", "New Workspace from…" or "New Board",
   the `/` menu lists no skill from this computer (the local workspace's lists its
   worktree's), and the Agent tab says this computer's configuration does not apply.
   A message the platform refuses (`MESSAGE_SEND_FAILED` with

@@ -6,7 +6,7 @@
 //   - Rule 1: no "Open in Last Editor" or ⌘O for a cloud workspace; the `/` menu lists
 //     nothing from this computer's folders; the Agent tab says the configuration here
 //     does not apply. The same `/` menu in the local workspace lists its folder's skill.
-//   - "New Workspace from…" is not offered from the cloud.
+//   - "New Board" and "New Workspace from…" are not offered from the cloud.
 //   - With the window on this computer, a reply finishing in the cloud puts a dot on the
 //     header's trigger and on the cloud's row.
 // Run: node --import tsx test/e2e/cloud/reach.browser.mjs   (part of bun run test:e2e:cloud)
@@ -407,6 +407,9 @@ try {
   await search.fill("New Workspace from");
   await pause(200);
   assert.equal(await page.getByText("New Workspace from…").count(), 0, "no New Workspace from…");
+  await search.fill("New Board");
+  await pause(200);
+  assert.equal(await page.getByText("New Board", { exact: true }).count(), 0, "no New Board");
   await page.keyboard.press("Escape");
   await page.getByRole("dialog").waitFor({ state: "detached" });
   const stripTabs = page.locator('[aria-label="Workspace tabs"] [role="tab"]');
@@ -426,7 +429,9 @@ try {
   await third.waitFor();
   assert.equal(await third.getAttribute("aria-selected"), "true");
   check("⌘3 leaves the palette's hidden workspace alone and selects the third tab after dismissal");
-  check("⌘O does nothing visible; the palette has no Open in Last Editor or New Workspace from…");
+  check(
+    "⌘O does nothing visible; the palette has no Open in Last Editor, New Workspace from… or New Board"
+  );
 
   // An empty `/` shows nothing when there is nothing to list: ask for the local skill by name.
   await composer().click();
