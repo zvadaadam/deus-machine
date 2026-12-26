@@ -1,8 +1,9 @@
 /** Assistant Markdown and the user’s text, inspection references and diff comments. */
-import { useMemo } from "react";
+import { Fragment, useMemo } from "react";
 import { Layers } from "lucide-react";
 import { splitMarkdownArtifactEmbeds } from "@shared/artifacts";
 import { isBoardDeliveryText } from "@shared/boards";
+import { CHAT_LINKS } from "@shared/workspace-link";
 import { bubbleClass, type BubbleJoins } from "../bubble";
 import type { MessageRole } from "@/shared/types";
 import { useWorkspaceLinks } from "@/features/workspace/lib/useWorkspaceLinks";
@@ -14,6 +15,7 @@ import { InspectElementPill } from "../InspectElementPill";
 import { DiffCommentPill } from "../DiffCommentPill";
 import { ArtifactCommentPill } from "../ArtifactCommentPill";
 import { useSession } from "../../context";
+import { ChatName } from "../SentFrom";
 import { BotMentions } from "@/features/bots/BotMentions";
 
 interface TextBlockProps {
@@ -28,6 +30,16 @@ interface TextBlockProps {
 
 /** The person's `@Name` tags of their bots as chips; the bots' list is read only for text with "@". */
 const mentions = (text: string) => (text.includes("@") ? <BotMentions text={text} /> : text);
+
+/** The person's words, with a chat's link as a chip that opens it. */
+const words = (text: string) =>
+  text
+    .split(CHAT_LINKS)
+    .map((piece, i) => (
+      <Fragment key={i}>
+        {i % 2 ? <ChatName sessionId={piece} name="another chat" /> : mentions(piece)}
+      </Fragment>
+    ));
 
 export function TextBlock({
   block: text,
@@ -73,14 +85,14 @@ export function TextBlock({
       >
         {referenceSegments.length
           ? referenceSegments.map((segment, i) => {
-              if (segment.type === "text") return <span key={i}>{mentions(segment.text)}</span>;
+              if (segment.type === "text") return <span key={i}>{words(segment.text)}</span>;
               if (segment.type === "diff-comment")
                 return <DiffCommentPill key={i} comment={segment.comment} />;
               if (segment.type === "artifact-comment")
                 return <ArtifactCommentPill key={i} comment={segment.comment} />;
               return <InspectElementPill key={i} element={segment.element} />;
             })
-          : mentions(text)}
+          : words(text)}
       </p>
     );
   }

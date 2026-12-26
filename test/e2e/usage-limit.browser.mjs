@@ -320,7 +320,7 @@ async function journey() {
     assert.equal(await noTime.locator("details").getAttribute("open"), null);
     assert.ok((await noTime.locator("details").textContent()).includes(limitMessage));
     assert.equal(await noTime.getByText(/Resets at/).count(), 0);
-    await noTime.getByRole("button", { name: "Try again" }).click();
+    await noTime.getByRole("button", { name: "Retry", exact: true }).click();
     await page.getByRole("log").getByText(followup, { exact: true }).waitFor();
     await send(automatic, first);
     await limit(automatic, reset);
@@ -376,19 +376,32 @@ async function journey() {
     const crashed = chats.Crashed;
     await send(crashed, first);
     await drive({ type: "crash", sessionId: crashed });
-    const phoneCrash = await visit(phone, crashed, "Process Crashed");
-    const retry = await phoneCrash.getByRole("button", { name: "Try again" }).boundingBox();
+    const phoneCrash = await visit(phone, crashed, "Codex crashed");
+    const retry = await phoneCrash
+      .getByRole("button", { name: "Retry", exact: true })
+      .boundingBox();
     assert(retry.height >= 44 && retry.x >= 0 && retry.x + retry.width <= 390);
     await screenshot(phone, "crash-phone.png", phoneCrash);
-    await screenshot(dark, "crash-dark.png", await visit(dark, crashed, "Process Crashed"));
-    const crash = await visit(page, crashed, "Process Crashed");
+    await screenshot(dark, "crash-dark.png", await visit(dark, crashed, "Codex crashed"));
+    const crash = await visit(page, crashed, "Codex crashed");
     await crash.getByText(crashMessage).waitFor();
+    assert.equal(await page.getByRole("log").getByText("This turn failed.").count(), 0);
     await screenshot(page, "crash-light.png", crash);
-    await crash.getByRole("button", { name: "Try again" }).click();
+    await crash.getByRole("button", { name: "Retry", exact: true }).click();
     await page.getByRole("log").getByText("Continue.", { exact: true }).waitFor();
     await crash.waitFor({ state: "detached" });
+    await drive({ type: "crash", sessionId: crashed });
+    await crash.getByRole("button", { name: "Retry in new chat" }).click();
+    const handed = page.getByRole("log").getByText("Continue the work from");
+    await handed.waitFor();
+    await screenshot(page, "retry-new-chat.png");
+    const { sessionId: fresh, input } = (await drive({ type: "starts" })).at(-1);
+    assert.notEqual(fresh, crashed);
+    assert(input.includes(`deus://workspace?id=${workspace}&session=${crashed}`));
+    await handed.getByRole("button", { name: "Crashed", exact: true }).click();
+    await crash.waitFor();
     console.log(
-      "PASS scheduled chats, Cancel, a person's send, empty queues, unknown resets, an immediate Continue after reset and Try again after a crash; light, dark and phone."
+      "PASS scheduled chats, Cancel, a person's send, empty queues, unknown resets, an immediate Continue after reset and Retry, here and in a new chat, after a crash; light, dark and phone."
     );
   } finally {
     await browser?.close();

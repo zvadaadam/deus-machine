@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { isWorkspaceLinkId, parseWorkspaceLink, workspaceLink } from "@shared/workspace-link";
+import {
+  CHAT_LINKS,
+  isWorkspaceLinkId,
+  parseWorkspaceLink,
+  workspaceLink,
+} from "@shared/workspace-link";
 import { uuidv7 } from "@shared/lib/uuid";
 
 const workspaceId = "019adc01-16d0-7654-abcd-aabbccddeeff";
@@ -28,6 +33,15 @@ describe("a desktop workspace link", () => {
     expect(written).toBe(expected);
     expect(parseWorkspaceLink(written)).toEqual(link);
     expect(parseWorkspaceLink(expected.replace("workspace?", "workspace/?"))).toEqual(link);
+  });
+
+  it("splits a message at its chat links, and leaves a workspace's link as words", () => {
+    const link = workspaceLink({ workspaceId, sessionId });
+    expect(`Go on from ${link}, then ${address}.`.split(CHAT_LINKS)).toEqual([
+      "Go on from ",
+      sessionId,
+      `, then ${address}.`,
+    ]);
   });
 
   it("accepts the ids the host mints", () => {

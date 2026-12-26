@@ -1,4 +1,5 @@
-import { canTryAgain, chatHasStarted } from "@shared/session";
+import { canRetryInNewChat, canTryAgain, chatHasStarted } from "@shared/session";
+import { workspaceLink } from "@shared/workspace-link";
 import { knownHarness } from "@shared/harnesses";
 import { inputToText, type Origin } from "@zvada/agent-server/protocol";
 import type * as api from "@shared/api/sessions";
@@ -6,7 +7,14 @@ import type { ParsedInputOf } from "@shared/api/op";
 import { hasPastedTextTag } from "@shared/pasted-text";
 import { uuidv7 } from "@shared/lib/uuid";
 import { match } from "ts-pattern";
-import { getSessionRaw, getWorkspaceForMiddleware, recentTurns, type SessionRow } from "../../db";
+import {
+  createChat,
+  getSessionRaw,
+  getWorkspaceForMiddleware,
+  recentTurns,
+  rename,
+  type SessionRow,
+} from "../../db";
 import { getDatabase } from "../../lib/database";
 import { computeWorkspacePath } from "../../middleware/workspace-loader";
 import { materializeLocalChatPastedTexts } from "../pasted-text";
@@ -25,7 +33,7 @@ import { toEngineInput } from "./run-config";
 import { isConnected, steerTurn } from "./service";
 import { holdingTurn, competingEnd, setupStop, type TurnNotice } from "./chat-turn";
 import { persistSessionStatus } from "./persistence";
-import { continuedSettings } from "./turn-settings";
+import { continuedPermissionMode, continuedSettings } from "./turn-settings";
 import {
   type LocalSend,
   previousSend,
@@ -597,13 +605,42 @@ export async function resumeQueuedMessages(sessionId: string, by?: Origin) {
     .exhaustive();
 }
 
-/** The person's Resume or Try again. A failed turn with nothing queued leaves no hold to release. */
+/** The person's Resume or Retry. A failed turn with nothing queued leaves no hold to release. */
 export async function resumeOrTryAgain(sessionId: string) {
   const { outcome } = await resumeQueuedMessages(sessionId);
   if (outcome !== "open" || queues.get(sessionId)?.length || holdingTurn(sessionId)) return;
   const chat = localChat(sessionId);
   const [latest] = recentTurns(getDatabase(), sessionId, 1);
   if (chat && canTryAgain(chat, latest)) await sendContinue(sessionId);
+}
+
+/**
+ * A new chat takes over a failed turn with the chat's name, agent, model, thinking and mode. Its agent
+ * reads the failed chat itself. The message goes through the new chat's queue, so one that
+ * cannot start waits there with its reason.
+ */
+export function retryInNewChat(sessionId: string) {
+  const db = getDatabase();
+  const failed = localChat(sessionId) && getSessionRaw(db, sessionId);
+  const [latest] = recentTurns(db, sessionId, 1);
+  if (!failed || holdingTurn(sessionId) || !canRetryInNewChat(failed, latest))
+    throw new ConflictError("This chat has no failed turn to retry.");
+  const { workspace_id: workspaceId } = failed;
+  const settings = {
+    ...continuedSettings(sessionId),
+    permissionMode: continuedPermissionMode(sessionId),
+  };
+  const id = db.transaction(() => {
+    const chat = createChat(db, workspaceId, { harness: settings.agentHarness, select: true });
+    if (failed.title) rename(db, "sessions", chat, failed.title);
+    return chat;
+  })();
+  invalidate(["workspaces", "sessions"]);
+  const content = `Continue the work from ${workspaceLink({ workspaceId, sessionId })}, which stopped with an error.
+
+Read that chat with read_session first: what was asked, what is done and what is left. Its file changes are in this workspace. Then go on from where it stopped.`;
+  append({ sessionId: id, turnId: uuidv7(), content, ...settings }, undefined, localChat(id)!);
+  return { sessionId: id };
 }
 
 export function continueAfterLimit(sessionId: string, on: boolean) {

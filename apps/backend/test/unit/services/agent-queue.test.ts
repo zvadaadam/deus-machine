@@ -822,6 +822,62 @@ describe("stopping the current turn", () => {
       expect(starts()).toEqual(["A", "B", "C"]);
     });
 
+    it.each(["process_exit", "context_limit", "resume_failed", "something_new"])(
+      "hands the work to a new chat after %s, with the failed chat's settings and its link",
+      async (category) => {
+        await send("A");
+        fail("A", category);
+        await run(api.updateSessionTitle, { sessionId, title: "Fix the parser" });
+        // The mock's own events are all the first chat's.
+        engine.startTurn.mockResolvedValueOnce(undefined);
+        const { sessionId: fresh } = await run(api.retryInNewChat, { sessionId });
+        await vi.waitFor(() => expect(engine.startTurn).toHaveBeenCalledTimes(2));
+        const [turn] = engine.startTurn.mock.lastCall!;
+        expect(turn.sessionId).toBe(fresh);
+        expect(fresh).not.toBe(sessionId);
+        expect(turn.config).toMatchObject({
+          model: "model-A",
+          thinkingLevel: "high",
+          permissionMode: "plan",
+        });
+        expect(words()[1]).toContain(`deus://workspace?id=w&session=${sessionId}`);
+        expect(words()[1]).toContain("read_session");
+        expect(await run(api.session, { sessionId: fresh })).toMatchObject({
+          agent_harness: "codex-app-server",
+          workspace_id: "w",
+          title: "Fix the parser",
+        });
+        expect(await run(api.session, { sessionId })).toMatchObject({ status: "error" });
+      }
+    );
+
+    it("keeps the new chat's message when its turn cannot start", async () => {
+      await send("A");
+      fail("A", "process_exit");
+      engine.startTurn.mockRejectedValueOnce(new Error("No engine"));
+      const { sessionId: fresh } = await run(api.retryInNewChat, { sessionId });
+      await vi.waitFor(async () => {
+        const { items } = await run(api.queuedMessages, { sessionId: fresh });
+        expect(items).toMatchObject([{ state: "waiting" }]);
+        expect(items[0].text).toContain(sessionId);
+      });
+    });
+
+    it("opens no new chat for a failure with its own way on, or a turn that did not fail", async () => {
+      const refused = () =>
+        expect(run(api.retryInNewChat, { sessionId })).rejects.toThrow("no failed turn to retry");
+      const count = () => db.prepare("SELECT COUNT(*) AS n FROM sessions").get();
+      const before = count();
+      await send("A");
+      await refused();
+      fail("A", "auth");
+      await refused();
+      await send("B");
+      end("B");
+      await refused();
+      expect(count()).toEqual(before);
+    });
+
     it("is the person's: an agent's resume finds nothing to resume", async () => {
       await send("A");
       inConversation();

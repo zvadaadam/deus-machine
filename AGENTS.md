@@ -257,9 +257,12 @@ A late read removes its recovered steer and withdraws the retry if it is still i
 If the cancel is unconfirmed and the turn is still live, the watchdog records a warning and leaves it running.
 Resume appears above held rows, even before the turn ends, and while a waiting send needs a competing turn to end. At a usage limit, pressing Continue
 before the reported reset schedules a turn one minute after it. The person can enable this for future limits in Settings.
-Pressing Continue after the reset starts the turn at once. With no reported reset, the person can press Try again. While Deus stays open, the first waiting message goes, or “Continue.”
+Pressing Continue after the reset starts the turn at once. With no reported reset, the person can press Retry. While Deus stays open, the first waiting message goes, or “Continue.”
 with the chat's settings. A new send, Resume, Stop, hiding the chat or archiving its workspace clears the schedule.
-The same Try again is on the card of any failed turn that can go on (`canTryAgain` in `shared/session.ts`), after a restart too.
+The same Retry is on the card of any failed turn that can go on (`canTryAgain` in `shared/session.ts`), after a restart too.
+Retry in new chat (`retryInNewChat`) opens a chat with the failed one's name, agent, model, thinking and mode. Its first message links the failed chat,
+which the new agent reads with `read_session`. It is offered for every failed local turn whose card has no way on of its own (`canRetryInNewChat`), never in a bot's chat.
+The card stands in the failed turn, above its footer.
 A steer read mid-turn splits one reply into groups with one footer (`groupTurns` in
 `session/lib/chatTimeline.ts`). Cloud chats keep their send, including the hosted web's
 direct lane.

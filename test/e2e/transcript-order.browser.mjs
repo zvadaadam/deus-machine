@@ -1087,7 +1087,7 @@ async function run() {
         );
         await go(harness);
         const card = logView.getByRole("alert");
-        await card.getByText("Authentication Error").waitFor();
+        await card.getByText("Sign-in error").waitFor();
         await card.getByRole("button", { name: /^(Log in|Sign in)$/ }).click();
         await until(
           "the harness sign-in",
@@ -1096,7 +1096,7 @@ async function run() {
         );
       });
     }
-    await check("only a context limit offers to open a new chat", async () => {
+    await check("a failed turn shows one card, and a full chat goes on in a new one", async () => {
       const { session, workspace } = chats.order;
       await go("order");
       const card = logView.getByRole("alert");
@@ -1107,7 +1107,8 @@ async function run() {
         const turn = fixture(session, category);
         await emit(...turn.start("Continue."), turn.error(category, message), turn.end("error"));
         await card.getByText(message, { exact: true }).waitFor();
-        assert.equal(await card.getByRole("button", { name: "New chat", exact: true }).count(), 0);
+        await card.getByRole("button", { name: "Retry in new chat", exact: true }).waitFor();
+        assert.equal(await card.count(), 1);
       }
       const full = fixture(session, "context-full");
       await emit(
@@ -1118,7 +1119,8 @@ async function run() {
       const count = () =>
         db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE workspace_id=?").get(workspace).n;
       const before = count();
-      await card.getByRole("button", { name: "New chat", exact: true }).click();
+      assert.equal(await card.getByRole("button", { name: "Retry", exact: true }).count(), 0);
+      await card.getByRole("button", { name: "Retry in new chat", exact: true }).click();
       await until("the new local chat", () => count() === before + 1);
       await page.getByRole("tab", { name: "New chat", exact: true, selected: true }).waitFor();
     });
@@ -1159,7 +1161,7 @@ async function run() {
         });
         const card = hostedPage.getByRole("log").getByRole("alert");
         await card.getByText(sentence, { exact: true }).waitFor();
-        assert.match(await card.innerText(), /Rate Limited/);
+        assert.match(await card.innerText(), /Rate limited/);
         assert.doesNotMatch(await card.innerText(), /new chat/i);
       }
     );

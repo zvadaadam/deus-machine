@@ -39,7 +39,7 @@ export function OriginCaption({
   );
 }
 
-function ChatName({ sessionId, name }: { sessionId: string; name?: string }) {
+export function ChatName({ sessionId, name }: { sessionId: string; name?: string }) {
   const { data: session } = useSession(sessionId);
   const { data: groups } = useWorkspacesByRepo();
   const selected = useWorkspaceStore((state) => state.selectedWorkspaceId);

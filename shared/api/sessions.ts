@@ -166,6 +166,13 @@ export const resumeQueuedMessages = write({
   output: out<Record<string, never>>(),
 });
 
+/** Open a new chat that reads a chat's failed turn and goes on from it. */
+export const retryInNewChat = write({
+  name: "retryInNewChat",
+  input: sessionId,
+  output: out<{ sessionId: string }>(),
+});
+
 /** Schedule the local chat for one minute after its reset, continue now if it has reset, or cancel. */
 export const continueAfterLimit = write({
   name: "continueAfterLimit",
