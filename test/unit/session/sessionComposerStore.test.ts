@@ -611,3 +611,13 @@ describe("a model change before the model list is live", () => {
     expect(store.getState().composers.chat!.thinkingLevel).toBe("xhigh");
   });
 });
+
+it("shows the settings a chat was started with, and keeps what was typed there", () => {
+  const settings = { model, thinkingLevel: "high", planModeEnabled: true } as const;
+  actions.setDraft("fresh", "Typed here");
+  actions.startedWith("fresh", settings);
+  expect(store.getState().composers.fresh).toMatchObject({ ...settings, draft: "Typed here" });
+  actions.seedIfAbsent("open", emptyComposer(undefined, "low"));
+  actions.startedWith("open", settings);
+  expect(store.getState().composers.open).toMatchObject(settings);
+});

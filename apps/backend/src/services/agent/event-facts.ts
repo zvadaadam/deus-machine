@@ -24,6 +24,7 @@ import { isGenericTurnFailure } from "@shared/lib/send-refusal";
 import { isUnknownEvent, type AnyLifecycleEvent } from "@shared/protocol-types";
 import {
   persistAgentSessionId,
+  persistPlanLeft,
   persistSessionStatus,
   type SessionProjection,
   type TurnOutcomeWrite,
@@ -43,9 +44,9 @@ export interface SessionFacts {
   deliveryFailure?: { turnId: string; message: string };
 }
 
-/** A session-column write `applySessionFacts` performed. */
+/** A write `applySessionFacts` performed. */
 export interface SessionFactWrite {
-  fact: "agent-session-id" | "session-error" | "session-working";
+  fact: "agent-session-id" | "plan-left" | "session-error" | "session-working";
   result: WriteResult<void>;
 }
 
@@ -170,6 +171,9 @@ export function applySessionFacts(
       facts.reportedError = undefined;
       return [{ fact: "session-working", result: persistSessionStatus(sessionId, "working") }];
     })
+    .with({ type: "session.mode" }, (e): SessionFactWrite[] => [
+      { fact: "plan-left", result: persistPlanLeft(sessionId, e.turnId, e.permissionMode) },
+    ])
     .with({ type: "session.limits" }, (e) => {
       if (owner?.turnId !== e.turnId) return [];
       for (const window of e.windows) {

@@ -10,6 +10,7 @@ import type { CloudSaveFailure } from "../cloud-autosave";
 import type { AgentConversationSnapshot } from "../cloud-session-snapshot";
 import type { DecodedWireEventEnvelope } from "../protocol-types";
 import type { Origin } from "@zvada/agent-server/protocol";
+import type { ThinkingLevel } from "../protocol";
 import type { ToolRequestEventData } from "../types/query-protocol";
 
 const sessionId = z.object({ sessionId: z.string().min(1) });
@@ -159,10 +160,23 @@ export const removeQueuedMessage = write({
   output: out<{ removed: boolean }>(),
 });
 
+/** Send the held messages. With none, a chat whose last turn failed goes on with "Continue.". */
 export const resumeQueuedMessages = write({
   name: "resumeQueuedMessages",
   input: sessionId,
   output: out<Record<string, never>>(),
+});
+
+/** Open a new chat that reads a chat's failed turn and goes on from it. Answers with the settings its first turn runs on. */
+export const retryInNewChat = write({
+  name: "retryInNewChat",
+  input: sessionId,
+  output: out<{
+    sessionId: string;
+    model?: string;
+    thinkingLevel: ThinkingLevel;
+    planMode: boolean;
+  }>(),
 });
 
 /** Schedule the local chat for one minute after its reset, continue now if it has reset, or cancel. */

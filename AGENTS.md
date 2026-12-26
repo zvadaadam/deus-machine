@@ -257,8 +257,12 @@ A late read removes its recovered steer and withdraws the retry if it is still i
 If the cancel is unconfirmed and the turn is still live, the watchdog records a warning and leaves it running.
 Resume appears above held rows, even before the turn ends, and while a waiting send needs a competing turn to end. At a usage limit, pressing Continue
 before the reported reset schedules a turn one minute after it. The person can enable this for future limits in Settings.
-Pressing Continue after the reset starts the turn at once. With no reported reset, the person can press Try again. While Deus stays open, the first waiting message goes, or “Continue.”
+Pressing Continue after the reset starts the turn at once. With no reported reset, the person can press Retry. While Deus stays open, the first waiting message goes, or “Continue.”
 with the chat's settings. A new send, Resume, Stop, hiding the chat or archiving its workspace clears the schedule.
+The same Retry is on the card of any failed turn that can go on (`canRetry` in `shared/session.ts`), after a restart too.
+Retry in new chat (`retryInNewChat`) opens a chat with the failed one's name, agent, model, thinking and mode. Its first message links the failed chat,
+which the new agent reads with `read_session`. It is offered for every failed local turn whose card has no way on of its own (`canRetryInNewChat`), never in a bot's chat.
+The card stands in the failed turn, above its footer.
 A steer read mid-turn splits one reply into groups with one footer (`groupTurns` in
 `session/lib/chatTimeline.ts`). Cloud chats keep their send, including the hosted web's
 direct lane.
@@ -765,7 +769,8 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   is the base's blob against the working file (a submodule entry's is git's
   own for that path), read between two looks at the file: one that changed
   meanwhile is refused. A pure rename's patch is empty and the answer says
-  so. The list is git's own,
+  so. A long patch is shown in whole lines, and the answer names the call that
+  reads on (`from`). The list is git's own,
   read NUL-delimited (`parseDiffFiles` in `services/git.service.ts`): one row
   per path with git's status, a rename under its new name with the old one
   beside it (an untracked file's lines are counted from the file). Changes
@@ -792,6 +797,10 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   `read_queue` lists another chat's rows. With `manage_queue` a sender can request Resume,
   send or remove its own waiting row. `send_now` keeps an unread row in place and reports any hold.
   This window and paired devices speak as the person and may change any row.
+  A message sent with `continuedSettings` (from a chat, an assistant or Deus itself) runs in the
+  mode the chat has when it starts (`continuedPermissionMode`). An approved plan ends Plan mode.
+  A board post is refused by a coordinator in Plan mode and otherwise runs with full access.
+  A new chat starts with full access.
   A chat runs with full access or in plan mode, nothing
   between: Deus approves a chat's tool requests itself. A mode between the
   two must route these tools' writes to the person before it ships.

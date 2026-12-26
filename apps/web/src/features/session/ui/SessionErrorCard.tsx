@@ -1,12 +1,11 @@
 /**
  * A chat's session-level error, inline in the transcript: what went wrong in
- * the person's words, and the one action that can help. A refused AI provider
+ * the person's words, and the actions that can help. A refused AI provider
  * account (`PROVIDER_ACCOUNT_CATEGORY`) opens Settings → AI Providers and
  * offers no retry, since a retry cannot help until the account is fixed.
  */
 import { useRef, useState, type ReactNode } from "react";
-import { match } from "ts-pattern";
-import { LogIn, MessageSquarePlus } from "lucide-react";
+import { ArrowUpRight, LogIn, RotateCw } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@shared/api";
 import { getErrorMessage } from "@shared/lib/errors";
@@ -17,7 +16,6 @@ import { PROVIDER_ACCOUNT_CATEGORY } from "@shared/lib/send-refusal";
 
 import type { AgentHarness } from "@shared/enums";
 import { knownHarness } from "@shared/harnesses";
-import { getAgentLabel } from "@/shared/agents";
 import { useAgentAuth } from "@/features/settings/api/settings.queries";
 import {
   localSignIn,
@@ -26,7 +24,10 @@ import {
 } from "@/features/settings/lib/local-agent-login";
 import { LoginCodeForm } from "@/features/settings/ui/sections/LoginCodeForm";
 import { useQueuedMessages } from "../api/session.queries";
+import { errorTitle } from "../lib/errorTitle";
+import { openChat } from "../lib/openChat";
 import { useLimitReset } from "../lib/queuedMessages";
+import { sessionComposerActions } from "../store/sessionComposerStore";
 import { limitTime } from "@/shared/lib/formatters";
 
 function ErrorDetails({ message }: { message: string }) {
@@ -38,14 +39,10 @@ function ErrorDetails({ message }: { message: string }) {
   );
 }
 
-function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "sessionId" | "message">) {
-  const limit = useQueuedMessages(sessionId).data?.limit;
-  const hasReset = useLimitReset(limit?.resetsAt);
+/** One request at a time, its failure in a toast. */
+function usePending() {
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
-
-  if (!limit) return message;
-
   const run = (action: () => Promise<unknown>) => {
     if (pendingRef.current) return;
     pendingRef.current = true;
@@ -57,21 +54,72 @@ function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "session
         setPending(false);
       });
   };
+  return { pending, run };
+}
+
+interface RetryProps {
+  sessionId: string;
+  /** The chat's failed last turn can go on here (`canRetry`). */
+  here?: boolean;
+  /** A new chat in this workspace can take it over (`canRetryInNewChat`). */
+  newChatIn?: string;
+}
+
+function Retry({ sessionId, here, newChatIn }: RetryProps) {
+  const { pending, run } = usePending();
+  const button = { size: "xs", disabled: pending } as const;
+  return (
+    <>
+      {here && (
+        <Button
+          {...button}
+          onClick={() => void run(() => call(api.resumeQueuedMessages, { sessionId }))}
+        >
+          <RotateCw className="size-3" />
+          Retry
+        </Button>
+      )}
+      {newChatIn && (
+        <Button
+          {...button}
+          variant={here ? "outline" : "default"}
+          onClick={() =>
+            void run(() =>
+              call(api.retryInNewChat, { sessionId }).then((chat) => {
+                const { model, thinkingLevel, planMode: planModeEnabled } = chat;
+                sessionComposerActions.startedWith(chat.sessionId, {
+                  model,
+                  thinkingLevel,
+                  planModeEnabled,
+                });
+                openChat(newChatIn, chat.sessionId);
+              })
+            )
+          }
+        >
+          Retry in new chat
+          <ArrowUpRight className="size-3 opacity-60" />
+        </Button>
+      )}
+    </>
+  );
+}
+
+function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "sessionId" | "message">) {
+  const limit = useQueuedMessages(sessionId).data?.limit;
+  const hasReset = useLimitReset(limit?.resetsAt);
+  const { pending, run } = usePending();
+
+  if (!limit) return message;
 
   if (limit.resetsAt === undefined) {
     return (
       <>
         The provider is rate limiting this chat. You can try again when it is ready.
         <ErrorDetails message={message} />
-        <Button
-          variant="outline"
-          size="xs"
-          disabled={pending}
-          className="mt-1.5 pointer-coarse:min-h-11"
-          onClick={() => void run(() => call(api.resumeQueuedMessages, { sessionId }))}
-        >
-          Try again
-        </Button>
+        <div className="mt-2">
+          <Retry sessionId={sessionId} here />
+        </div>
       </>
     );
   }
@@ -84,13 +132,7 @@ function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "session
       {hasReset ? "Reset" : "Resets"} at {limitTime(limit.resetsAt)}.
       <span className="text-muted-foreground mt-1.5 flex flex-wrap items-center gap-2 text-xs">
         {scheduled && `Continues at ${at} while Deus stays open.`}
-        <Button
-          variant="outline"
-          size="xs"
-          disabled={pending}
-          className="pointer-coarse:min-h-11"
-          onClick={toggle}
-        >
+        <Button variant="outline" size="xs" disabled={pending} onClick={toggle}>
           {scheduled ? "Cancel" : continueLabel}
         </Button>
       </span>
@@ -114,6 +156,7 @@ interface SessionErrorCardProps {
   agentHarness?: string | null;
   cloud?: boolean;
   onNewChat?: () => void;
+  retry?: Omit<RetryProps, "sessionId">;
 }
 
 export function SessionErrorCard({
@@ -123,23 +166,8 @@ export function SessionErrorCard({
   agentHarness,
   cloud,
   onNewChat,
+  retry,
 }: SessionErrorCardProps) {
-  const title = match(category)
-    .with("auth", () => "Authentication Error")
-    .with("usage_limit", () => "Usage limit reached")
-    .with("rate_limit", () => "Rate Limited")
-    .with("context_limit", () => "Limit Reached")
-    .with("network", () => "Connection Error")
-    .with("db_write", () => "Database Error")
-    .with("process_exit", () => "Process Crashed")
-    .with("_gateway", () => "Gateway")
-    .with(
-      "_install",
-      () => `Couldn’t install ${agentHarness ? getAgentLabel(agentHarness) : "the agent"}`
-    )
-    .with(PROVIDER_ACCOUNT_CATEGORY, () => "AI account needed")
-    .otherwise(() => (agentHarness ? `${getAgentLabel(agentHarness)} Error` : "Error"));
-
   const aiSettingsScope: AISettingsScope =
     cloud || category === PROVIDER_ACCOUNT_CATEGORY ? "cloud" : "local";
 
@@ -163,27 +191,22 @@ export function SessionErrorCard({
     category === PROVIDER_ACCOUNT_CATEGORY
   ) {
     action = <AIProvidersButton scope={aiSettingsScope} />;
+  } else if (retry?.here || retry?.newChatIn) {
+    action = <Retry sessionId={sessionId} {...retry} />;
   } else if (category === "context_limit" && onNewChat) {
     action = (
-      <Button variant="outline" size="xs" onClick={() => onNewChat()}>
-        <MessageSquarePlus className="mr-1.5 size-3.5" />
+      <Button size="xs" onClick={() => onNewChat()}>
         New chat
+        <ArrowUpRight className="size-3 opacity-60" />
       </Button>
     );
   }
 
   return (
-    <div className="border-destructive/20 border-l-destructive bg-destructive/5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-l-2 px-3 py-2.5">
-      <div className="min-w-[min(100%,16rem)] flex-1">
-        <p className="text-destructive/80 text-xs font-medium">{title}</p>
-        <div className="text-foreground/80 mt-0.5 text-sm break-words">{description}</div>
-        {category === "process_exit" && (
-          <p className="text-muted-foreground mt-1 text-xs">
-            The agent process exited unexpectedly. Try sending your message again.
-          </p>
-        )}
-      </div>
-      {action}
+    <div className="bg-destructive-tint rounded-lg px-3 py-2.5 pointer-coarse:[&_button]:min-h-11">
+      <p className="text-destructive text-sm font-medium">{errorTitle(category, agentHarness)}</p>
+      <div className="text-foreground mt-0.5 text-sm break-words">{description}</div>
+      {action && <div className="mt-2 flex flex-wrap items-center gap-2">{action}</div>}
     </div>
   );
 }
@@ -205,7 +228,7 @@ function LoginAction({ harness }: { harness: AgentHarness }) {
         void signInLocalAgent(harness, signIn.auth).finally(() => setBusy(false));
       }}
     >
-      <LogIn className="mr-1.5 size-3.5" />
+      <LogIn className="size-3" />
       Sign in
     </Button>
   );

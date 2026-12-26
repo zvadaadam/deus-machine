@@ -26,6 +26,8 @@ interface AssistantTurnProps {
   /** The current reply keeps its slot when a disconnect or error clears progress before its end. */
   progressSlot?: ReactElement;
   startedAt?: string | null;
+  /** The chat's error card, which says why this turn failed in place of its notice. */
+  failure?: ReactElement;
   /** The bots this turn asked, for its "Asked" chips. */
   asks?: readonly BotAskRow[];
 }
@@ -42,6 +44,7 @@ export const AssistantTurn = memo(function AssistantTurn({
   agentMessages,
   progressSlot,
   startedAt,
+  failure,
   asks,
 }: AssistantTurnProps) {
   const parts = useMemo(() => messages.flatMap((message) => message.parts ?? []), [messages]);
@@ -88,14 +91,16 @@ export const AssistantTurn = memo(function AssistantTurn({
         asks={asks}
       />
       <AnimatePresence initial={false}>
-        {footer && notice && (
-          <Collapse key="notice">
-            <div className="border-warning/20 border-l-warning bg-warning/5 mx-2 flex items-center gap-2.5 rounded-lg border border-l-2 px-3 py-2">
-              <NoticeIcon
-                className={`text-warning/60 size-3.5 shrink-0 ${cancelled ? "fill-current" : ""}`}
-              />
-              <span className="text-warning text-sm font-medium">{notice}</span>
-            </div>
+        {footer && (failure || notice) && (
+          <Collapse key="notice" className="px-2">
+            {failure ?? (
+              <div className="bg-warning/10 flex w-fit items-center gap-2 rounded-lg px-3 py-2">
+                <NoticeIcon
+                  className={`text-warning size-3.5 shrink-0 ${cancelled ? "fill-current" : ""}`}
+                />
+                <span className="text-warning text-sm font-medium">{notice}</span>
+              </div>
+            )}
           </Collapse>
         )}
       </AnimatePresence>

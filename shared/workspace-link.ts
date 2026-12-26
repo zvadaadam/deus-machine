@@ -9,6 +9,9 @@ const uuid = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
 const id = new RegExp(`^${uuid}$`);
 const address = new RegExp(`^${base}/?\\?id=(${uuid})(?:&session=(${uuid}))?$`);
 
+/** Splits a text at its chat links into the words before each, the link and its chat's id. */
+export const CHAT_LINKS = new RegExp(`(${base}/?\\?id=${uuid}&session=(${uuid}))(?![\\w&#%-])`);
+
 /** Workspace and chat ids are case-sensitive keys with the UUID shape. */
 export function isWorkspaceLinkId(value: unknown): value is string {
   return typeof value === "string" && id.test(value);

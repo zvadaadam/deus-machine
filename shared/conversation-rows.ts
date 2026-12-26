@@ -80,6 +80,9 @@ export function turnRecord(
   providerCredentialSource?: TurnProviderCredentialSource,
   previous?: SessionTurn
 ): SessionTurn {
+  const execution = turn.execution ?? previous?.execution;
+  // The end repeats the mode the turn asked for. An approved plan may have changed it since.
+  const permissionMode = previous?.execution?.permissionMode ?? execution?.permissionMode;
   return {
     turnId: turn.turnId,
     startedAt: previous?.startedAt ?? turn.startedAt,
@@ -92,7 +95,7 @@ export function turnRecord(
       previous?.undeliveredSteers?.length && turn.undeliveredSteers
         ? [...new Set([...previous.undeliveredSteers, ...turn.undeliveredSteers])]
         : (turn.undeliveredSteers ?? previous?.undeliveredSteers),
-    execution: turn.execution ?? previous?.execution,
+    execution: execution && permissionMode ? { ...execution, permissionMode } : execution,
     providerCredentialSource: providerCredentialSource ?? previous?.providerCredentialSource,
     tokens: turn.tokens ?? previous?.tokens,
     cost: turn.cost ?? previous?.cost,

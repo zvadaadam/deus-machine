@@ -1,4 +1,6 @@
-import { chatHasStarted } from "@shared/session";
+import { canRetryInNewChat, canRetry, chatHasStarted } from "@shared/session";
+import { modelValue } from "@shared/models";
+import { workspaceLink } from "@shared/workspace-link";
 import { knownHarness } from "@shared/harnesses";
 import { inputToText, type Origin } from "@zvada/agent-server/protocol";
 import type * as api from "@shared/api/sessions";
@@ -6,7 +8,14 @@ import type { ParsedInputOf } from "@shared/api/op";
 import { hasPastedTextTag } from "@shared/pasted-text";
 import { uuidv7 } from "@shared/lib/uuid";
 import { match } from "ts-pattern";
-import { getSessionRaw, getWorkspaceForMiddleware, recentTurns, type SessionRow } from "../../db";
+import {
+  createChat,
+  getSessionRaw,
+  getWorkspaceForMiddleware,
+  recentTurns,
+  rename,
+  type SessionRow,
+} from "../../db";
 import { getDatabase } from "../../lib/database";
 import { computeWorkspacePath } from "../../middleware/workspace-loader";
 import { materializeLocalChatPastedTexts } from "../pasted-text";
@@ -58,6 +67,7 @@ type LocalChat = Pick<
   | "last_user_message_at"
   | "gateway_revision"
   | "error_category"
+  | "agent_session_id"
 >;
 
 const MINUTE = 60_000;
@@ -82,7 +92,7 @@ const OPEN_LOCAL = `FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
 
 function localChat(id: string) {
   const sql = `SELECT s.status, s.agent_harness, s.message_count, s.last_user_message_at,
-    s.gateway_revision, s.error_category ${OPEN_LOCAL} AND s.id = ?`;
+    s.gateway_revision, s.error_category, s.agent_session_id ${OPEN_LOCAL} AND s.id = ?`;
   return getDatabase().prepare<[string], LocalChat>(sql).get(id);
 }
 
@@ -513,6 +523,9 @@ export function removeQueuedMessage(sessionId: string, id: string) {
   return { removed: true };
 }
 
+const sendContinue = (sessionId: string) =>
+  sendMessage({ sessionId, content: "Continue.", ...continuedSettings(sessionId) });
+
 async function continueLimited(q: ChatQueue, turnId: string) {
   const id = q.sessionId;
   const runGeneration = generation;
@@ -566,12 +579,7 @@ async function continueLimited(q: ChatQueue, turnId: string) {
     return started;
   }
   try {
-    const started = await sendMessage({
-      sessionId: id,
-      content: "Continue.",
-      ...continuedSettings(id),
-      permissionMode: continuedPermissionMode(id),
-    });
+    const started = await sendContinue(id);
     if (q.currentHold === hold) clearHold(q);
     return started;
   } catch (error) {
@@ -596,6 +604,50 @@ export async function resumeQueuedMessages(sessionId: string, by?: Origin) {
       return { outcome: "resumed" as const, turnId: (await drain(q, retryBusy))?.turnId };
     })
     .exhaustive();
+}
+
+/** The person's Resume or Retry. A failed turn with nothing queued leaves no hold to release. */
+export async function resumeOrRetry(sessionId: string) {
+  const { outcome } = await resumeQueuedMessages(sessionId);
+  if (outcome !== "open" || queues.get(sessionId)?.length || holdingTurn(sessionId)) return;
+  const chat = localChat(sessionId);
+  const [latest] = recentTurns(getDatabase(), sessionId, 1);
+  if (chat && canRetry(chat, latest)) await sendContinue(sessionId);
+}
+
+/**
+ * A new chat takes over a failed turn with the chat's name, agent, model, thinking and mode. Its agent
+ * reads the failed chat itself. The message goes through the new chat's queue, so one that
+ * cannot start waits there with its reason.
+ */
+export function retryInNewChat(sessionId: string) {
+  const db = getDatabase();
+  const failed = localChat(sessionId) && getSessionRaw(db, sessionId);
+  const [latest] = recentTurns(db, sessionId, 1);
+  if (!failed || holdingTurn(sessionId) || !canRetryInNewChat(failed, latest))
+    throw new ConflictError("This chat has no failed turn to retry.");
+  const { workspace_id: workspaceId } = failed;
+  const settings = {
+    ...continuedSettings(sessionId),
+    permissionMode: continuedPermissionMode(sessionId),
+  };
+  const id = db.transaction(() => {
+    const chat = createChat(db, workspaceId, { harness: settings.agentHarness, select: true });
+    if (failed.title) rename(db, "sessions", chat, failed.title);
+    return chat;
+  })();
+  invalidate(["workspaces", "sessions"]);
+  const content = `Continue the work from ${workspaceLink({ workspaceId, sessionId })}, which stopped with an error.
+
+Read that chat with read_session first: what was asked, what is done and what is left. Its file changes are in this workspace. Then go on from where it stopped.`;
+  append({ sessionId: id, turnId: uuidv7(), content, ...settings }, undefined, localChat(id)!);
+  const { agentHarness, model, gatewayRevision, thinkingLevel, permissionMode } = settings;
+  return {
+    sessionId: id,
+    model: model && modelValue(agentHarness, model, gatewayRevision),
+    thinkingLevel,
+    planMode: permissionMode === "plan",
+  };
 }
 
 export function continueAfterLimit(sessionId: string, on: boolean) {

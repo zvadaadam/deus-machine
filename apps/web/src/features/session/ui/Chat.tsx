@@ -11,6 +11,7 @@ import { tempo } from "@/shared/lib/tempo";
 import { match } from "ts-pattern";
 import type { Compaction, Message, SessionTurn, SessionStatus } from "@/shared/types";
 import { ACTIVE_TURN_STATUSES, type WorkspaceKind } from "@shared/enums";
+import { canRetryInNewChat, canRetry, newestTurn } from "@shared/session";
 import { MessageItem } from "./MessageItem";
 import { TurnFooterSlot } from "./TurnFooter";
 import { AssistantTurn } from "./AssistantTurn";
@@ -342,6 +343,39 @@ export function Chat({
     </TurnFooterSlot>
   );
   const showSessionError = !!errorMessage && (sessionStatus === "error" || active);
+  const latestTurn = newestTurn(turns);
+  const errorCard = showSessionError && (
+    <div className="w-fit max-w-[min(100%,36rem)]" role="alert" aria-live="assertive">
+      <SessionErrorCard
+        sessionId={sessionId}
+        message={errorMessage}
+        category={errorCategory}
+        agentHarness={agentHarness}
+        cloud={isCloud}
+        onNewChat={openNewChat}
+        retry={
+          !isCloud && session
+            ? {
+                here: canRetry(session, latestTurn),
+                newChatIn: canRetryInNewChat(session, latestTurn)
+                  ? session.workspace_id
+                  : undefined,
+              }
+            : undefined
+        }
+      />
+    </div>
+  );
+  // The failed turn shows the card itself, above its footer. An error with no such turn follows the transcript.
+  const lastRow = timeline.at(-1);
+  const failedRow =
+    errorCard &&
+    sessionStatus === "error" &&
+    lastRow?.type === "assistant" &&
+    lastRow.footerGroups &&
+    lastRow.record?.stopReason === "error"
+      ? lastRow
+      : undefined;
 
   return (
     <div className={cn("relative min-h-0 flex-1", className)}>
@@ -483,6 +517,7 @@ export function Chat({
                               agentMessages={agentMessages && active && !t.ended}
                               progressSlot={t.isStreaming ? progressSlot : undefined}
                               startedAt={t.startedAt}
+                              failure={(t === failedRow && errorCard) || undefined}
                               asks={asked?.get(t.turnId)}
                             />
                           ))
@@ -530,9 +565,9 @@ export function Chat({
                     role="status"
                     aria-live="polite"
                   >
-                    <div className="border-warning/20 border-l-warning bg-warning/5 flex items-center gap-2.5 rounded-lg border border-l-2 px-3 py-2">
+                    <div className="bg-warning/10 flex items-center gap-2 rounded-lg px-3 py-2">
                       <TriangleAlert
-                        className="text-warning/60 h-3.5 w-3.5 shrink-0"
+                        className="text-warning size-3.5 shrink-0"
                         aria-hidden="true"
                       />
                       <span className="text-warning text-sm font-medium">
@@ -554,29 +589,16 @@ export function Chat({
               </AnimatePresence>
 
               {/* Session-level error — rendered inline in the chat flow (law of locality) */}
-              <AnimatePresence>
-                {showSessionError && (
-                  <m.div
-                    key="session-error"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0, transition: tempo.moderate.exit }}
-                    transition={tempo.moderate}
-                    className={cn("mr-auto", "mt-1 w-fit max-w-[min(100%,36rem)]")}
-                    role="alert"
-                    aria-live="assertive"
-                  >
-                    <SessionErrorCard
-                      sessionId={sessionId}
-                      message={errorMessage}
-                      category={errorCategory}
-                      agentHarness={agentHarness}
-                      cloud={isCloud}
-                      onNewChat={openNewChat}
-                    />
-                  </m.div>
-                )}
-              </AnimatePresence>
+              {errorCard && !failedRow && (
+                <m.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={tempo.moderate}
+                  className="mt-1 px-2"
+                >
+                  {errorCard}
+                </m.div>
+              )}
               {awaitingReply && working && progressSlot}
             </div>
           </>

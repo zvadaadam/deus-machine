@@ -287,6 +287,14 @@ export const sessionComposerActions = {
     });
   },
 
+  /** The composer shows what its chat was started with. A draft stays. */
+  startedWith(target: Target, settings: Omit<ComposerState, keyof StagedContent>) {
+    sessionComposerActions.seedIfAbsent(target, { ...stagedContent(), ...settings });
+    editSettings(target, (c) => {
+      Object.assign(c, settings);
+    });
+  },
+
   setDraft: (key: Target, draft: string) =>
     edit(key, (c) => {
       c.draft = draft;

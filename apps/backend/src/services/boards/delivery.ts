@@ -139,8 +139,7 @@ async function deliver(boardId: string, post: BoardPost, retry = false) {
     recipient = null;
     const { name, chat, model } = store.beginDelivery(boardId, post.seq);
     recipient = chat;
-    const permissionMode = continuedPermissionMode(chat);
-    if (permissionMode === "plan")
+    if (continuedPermissionMode(chat) === "plan")
       throw new ConflictError(
         "The coordinator chat is in Plan mode, so it can read but not answer on the board. Turn Plan off there with /plan, send a message in the chat, then choose Send again."
       );
@@ -160,7 +159,8 @@ async function deliver(boardId: string, post: BoardPost, retry = false) {
       preserveTurnId: true,
       content,
       ...continuedSettings(chat, { model }),
-      permissionMode,
+      // The answer goes on the board, which Plan mode cannot write to.
+      permissionMode: "bypass_permissions",
     });
     // The chat has it now, so a Stop there shows at once.
     attempt.preparing = false;

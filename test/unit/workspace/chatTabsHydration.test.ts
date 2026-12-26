@@ -456,7 +456,7 @@ it("marks and notifies nothing when a bot's chat answering an ask ends or fails,
   vi.advanceTimersByTime(1500);
   expect(useUnreadStore.getState().unreadSessionIds).toEqual({ mine: true });
   expect(vi.mocked(sendNotification).mock.calls.map(([sent]) => sent.title)).toEqual([
-    "Agent Error",
+    "Agent error",
     "Agent needs input",
     "Agent finished",
   ]);

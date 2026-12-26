@@ -151,7 +151,7 @@ type Chat = {
   pendingStops: number;
   turn?: Turn;
   last?: Last;
-  setupStop?: { turnId: string; by: Origin };
+  setupStop?: { turnId: string; by: Origin; requested?: Turn["requested"] };
   deadline?: { kind: "settle" | "warn"; timer: NodeJS.Timeout };
 };
 const chats = new Map<string, Chat>();
@@ -370,7 +370,7 @@ export function releaseTurn(id: string, turnId: string, reason: Release) {
     .with({ type: "cancelled" }, () => {
       if (turn.phase !== "preparing" || !by) return endLocally("cancelled");
       // A Stop in app setup leaves the engine's last turn free to report its late end.
-      chat.setupStop = { turnId, by };
+      chat.setupStop = { turnId, by, requested: turn.requested };
       writeStatus(prior ?? "stopped");
       turnNotices().recover(id, turnId, true);
       reportInterruption(id, turnId, true, "cancelled", by);
