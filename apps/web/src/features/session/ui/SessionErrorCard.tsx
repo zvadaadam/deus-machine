@@ -6,7 +6,7 @@
  */
 import { useRef, useState, type ReactNode } from "react";
 import { match } from "ts-pattern";
-import { LogIn, MessageSquarePlus, RotateCw } from "lucide-react";
+import { ArrowUpRight, LogIn, RotateCw } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@shared/api";
 import { getErrorMessage } from "@shared/lib/errors";
@@ -69,7 +69,7 @@ interface RetryProps {
 
 function Retry({ sessionId, here, newChatIn }: RetryProps) {
   const { pending, run } = usePending();
-  const button = { variant: "ghost", size: "xs", disabled: pending, className: ACTION } as const;
+  const button = { size: "xs", disabled: pending, className: ACTION } as const;
   return (
     <>
       {here && (
@@ -77,13 +77,14 @@ function Retry({ sessionId, here, newChatIn }: RetryProps) {
           {...button}
           onClick={() => void run(() => call(api.resumeQueuedMessages, { sessionId }))}
         >
-          <RotateCw className="size-3.5" />
+          <RotateCw className="size-3" />
           Retry
         </Button>
       )}
       {newChatIn && (
         <Button
           {...button}
+          variant={here ? "outline" : "default"}
           onClick={() =>
             void run(() =>
               call(api.retryInNewChat, { sessionId }).then((chat) =>
@@ -92,8 +93,8 @@ function Retry({ sessionId, here, newChatIn }: RetryProps) {
             )
           }
         >
-          <MessageSquarePlus className="size-3.5" />
           Retry in new chat
+          <ArrowUpRight className="size-3 opacity-60" />
         </Button>
       )}
     </>
@@ -112,7 +113,7 @@ function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "session
       <>
         The provider is rate limiting this chat. You can try again when it is ready.
         <ErrorDetails message={message} />
-        <div className="mt-1 -ml-2.5">
+        <div className="mt-2">
           <Retry sessionId={sessionId} here />
         </div>
       </>
@@ -204,18 +205,18 @@ export function SessionErrorCard({
     action = <Retry sessionId={sessionId} {...retry} />;
   } else if (category === "context_limit" && onNewChat) {
     action = (
-      <Button variant="ghost" size="xs" className={ACTION} onClick={() => onNewChat()}>
-        <MessageSquarePlus className="size-3.5" />
+      <Button size="xs" className={ACTION} onClick={() => onNewChat()}>
         New chat
+        <ArrowUpRight className="size-3 opacity-60" />
       </Button>
     );
   }
 
   return (
-    <div className="bg-destructive-tint rounded-lg px-3 py-2">
+    <div className="bg-destructive-tint rounded-lg px-3 py-2.5">
       <p className="text-destructive text-sm font-medium">{title}</p>
       <div className="text-foreground mt-0.5 text-sm break-words">{description}</div>
-      {action && <div className="mt-1 -ml-2.5 flex flex-wrap items-center">{action}</div>}
+      {action && <div className="mt-2 flex flex-wrap items-center gap-2">{action}</div>}
     </div>
   );
 }
