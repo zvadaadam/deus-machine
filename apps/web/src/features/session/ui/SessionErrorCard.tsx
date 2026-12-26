@@ -5,7 +5,6 @@
  * offers no retry, since a retry cannot help until the account is fixed.
  */
 import { useRef, useState, type ReactNode } from "react";
-import { match } from "ts-pattern";
 import { ArrowUpRight, LogIn, RotateCw } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@shared/api";
@@ -17,7 +16,6 @@ import { PROVIDER_ACCOUNT_CATEGORY } from "@shared/lib/send-refusal";
 
 import type { AgentHarness } from "@shared/enums";
 import { knownHarness } from "@shared/harnesses";
-import { getAgentLabel } from "@/shared/agents";
 import { useAgentAuth } from "@/features/settings/api/settings.queries";
 import {
   localSignIn,
@@ -26,11 +24,10 @@ import {
 } from "@/features/settings/lib/local-agent-login";
 import { LoginCodeForm } from "@/features/settings/ui/sections/LoginCodeForm";
 import { useQueuedMessages } from "../api/session.queries";
+import { errorTitle } from "../lib/errorTitle";
 import { openChat } from "../lib/openChat";
 import { useLimitReset } from "../lib/queuedMessages";
 import { limitTime } from "@/shared/lib/formatters";
-
-const ACTION = "pointer-coarse:min-h-11";
 
 function ErrorDetails({ message }: { message: string }) {
   return (
@@ -61,7 +58,7 @@ function usePending() {
 
 interface RetryProps {
   sessionId: string;
-  /** The chat's failed last turn can go on here (`canTryAgain`). */
+  /** The chat's failed last turn can go on here (`canRetry`). */
   here?: boolean;
   /** A new chat in this workspace can take it over (`canRetryInNewChat`). */
   newChatIn?: string;
@@ -69,7 +66,7 @@ interface RetryProps {
 
 function Retry({ sessionId, here, newChatIn }: RetryProps) {
   const { pending, run } = usePending();
-  const button = { size: "xs", disabled: pending, className: ACTION } as const;
+  const button = { size: "xs", disabled: pending } as const;
   return (
     <>
       {here && (
@@ -128,7 +125,7 @@ function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "session
       {hasReset ? "Reset" : "Resets"} at {limitTime(limit.resetsAt)}.
       <span className="text-muted-foreground mt-1.5 flex flex-wrap items-center gap-2 text-xs">
         {scheduled && `Continues at ${at} while Deus stays open.`}
-        <Button variant="outline" size="xs" disabled={pending} className={ACTION} onClick={toggle}>
+        <Button variant="outline" size="xs" disabled={pending} onClick={toggle}>
           {scheduled ? "Cancel" : continueLabel}
         </Button>
       </span>
@@ -164,20 +161,6 @@ export function SessionErrorCard({
   onNewChat,
   retry,
 }: SessionErrorCardProps) {
-  const agent = agentHarness ? getAgentLabel(agentHarness) : "Agent";
-  const title = match(category)
-    .with("auth", () => "Sign-in error")
-    .with("usage_limit", () => "Usage limit reached")
-    .with("rate_limit", () => "Rate limited")
-    .with("context_limit", () => "Context limit reached")
-    .with("network", () => "Connection error")
-    .with("db_write", () => "Database error")
-    .with("process_exit", () => `${agent} crashed`)
-    .with("_gateway", () => "Gateway")
-    .with("_install", () => `Couldn’t install ${agentHarness ? agent : "the agent"}`)
-    .with(PROVIDER_ACCOUNT_CATEGORY, () => "AI account needed")
-    .otherwise(() => `${agent} error`);
-
   const aiSettingsScope: AISettingsScope =
     cloud || category === PROVIDER_ACCOUNT_CATEGORY ? "cloud" : "local";
 
@@ -205,7 +188,7 @@ export function SessionErrorCard({
     action = <Retry sessionId={sessionId} {...retry} />;
   } else if (category === "context_limit" && onNewChat) {
     action = (
-      <Button size="xs" className={ACTION} onClick={() => onNewChat()}>
+      <Button size="xs" onClick={() => onNewChat()}>
         New chat
         <ArrowUpRight className="size-3 opacity-60" />
       </Button>
@@ -213,8 +196,8 @@ export function SessionErrorCard({
   }
 
   return (
-    <div className="bg-destructive-tint rounded-lg px-3 py-2.5">
-      <p className="text-destructive text-sm font-medium">{title}</p>
+    <div className="bg-destructive-tint rounded-lg px-3 py-2.5 pointer-coarse:[&_button]:min-h-11">
+      <p className="text-destructive text-sm font-medium">{errorTitle(category, agentHarness)}</p>
       <div className="text-foreground mt-0.5 text-sm break-words">{description}</div>
       {action && <div className="mt-2 flex flex-wrap items-center gap-2">{action}</div>}
     </div>
@@ -238,7 +221,7 @@ function LoginAction({ harness }: { harness: AgentHarness }) {
         void signInLocalAgent(harness, signIn.auth).finally(() => setBusy(false));
       }}
     >
-      <LogIn className="mr-1.5 size-3.5" />
+      <LogIn className="size-3" />
       Sign in
     </Button>
   );

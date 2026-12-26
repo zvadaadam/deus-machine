@@ -36,7 +36,7 @@ const OWN_REMEDY: readonly string[] = [
  * a send refused before its turn began is still in the composer or the queue. And the agent
  * must have a conversation to go on with.
  */
-export function canTryAgain(
+export function canRetry(
   chat: Pick<Session, "status" | "error_category" | "agent_session_id">,
   latest: Pick<SessionTurn, "stopReason"> | undefined
 ) {

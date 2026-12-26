@@ -732,7 +732,7 @@ describe("stopping the current turn", () => {
     expect(await view()).toMatchObject({ running: starts()[0], status: "working" });
   });
 
-  describe("Try again after a failed turn", () => {
+  describe("Retry after a failed turn", () => {
     const fail = (turnId: string, category: string, stopReason: "error" | "end_turn" = "error") =>
       emit({
         type: "turn.ended",
@@ -799,7 +799,7 @@ describe("stopping the current turn", () => {
         await send("A");
         inConversation();
         fail("A", category);
-        // A usage limit with no reset keeps its own hold and its own Try again.
+        // A usage limit with no reset keeps its own hold and its own Retry.
         if (category === "usage_limit")
           await agent.shutdown().then(() => agent.init({ turnWatch }));
         await resumeInWindow();

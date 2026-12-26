@@ -1,4 +1,4 @@
-import { canRetryInNewChat, canTryAgain, chatHasStarted } from "@shared/session";
+import { canRetryInNewChat, canRetry, chatHasStarted } from "@shared/session";
 import { workspaceLink } from "@shared/workspace-link";
 import { knownHarness } from "@shared/harnesses";
 import { inputToText, type Origin } from "@zvada/agent-server/protocol";
@@ -606,12 +606,12 @@ export async function resumeQueuedMessages(sessionId: string, by?: Origin) {
 }
 
 /** The person's Resume or Retry. A failed turn with nothing queued leaves no hold to release. */
-export async function resumeOrTryAgain(sessionId: string) {
+export async function resumeOrRetry(sessionId: string) {
   const { outcome } = await resumeQueuedMessages(sessionId);
   if (outcome !== "open" || queues.get(sessionId)?.length || holdingTurn(sessionId)) return;
   const chat = localChat(sessionId);
   const [latest] = recentTurns(getDatabase(), sessionId, 1);
-  if (chat && canTryAgain(chat, latest)) await sendContinue(sessionId);
+  if (chat && canRetry(chat, latest)) await sendContinue(sessionId);
 }
 
 /**

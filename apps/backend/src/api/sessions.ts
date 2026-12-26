@@ -134,7 +134,7 @@ export default [
   ),
   handle(api.removeQueuedMessage, ({ sessionId, id }) => queue.removeQueuedMessage(sessionId, id)),
   handle(api.resumeQueuedMessages, ({ sessionId }) =>
-    queue.resumeOrTryAgain(sessionId).then(emptyReply)
+    queue.resumeOrRetry(sessionId).then(emptyReply)
   ),
   handle(api.retryInNewChat, ({ sessionId }) => queue.retryInNewChat(sessionId)),
   handle(api.continueAfterLimit, ({ sessionId, on }) => queue.continueAfterLimit(sessionId, on)),

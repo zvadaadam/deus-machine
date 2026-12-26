@@ -30,7 +30,6 @@
 
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { match } from "ts-pattern";
 import { toast } from "sonner";
 import { capabilities } from "@/platform/capabilities";
 import { sendNotification } from "@/platform/notifications";
@@ -42,6 +41,7 @@ import { useWorkspaceStore } from "@/features/workspace/store";
 import { markStartedIn } from "@/features/workspace/store/workspaceStartStore";
 import { workspaceLayoutActions } from "@/features/workspace/store/workspaceLayoutStore";
 import { show as showWindow } from "@/platform/native/window";
+import { errorTitle } from "@/features/session/lib/errorTitle";
 import { openChat } from "@/features/session/lib/openChat";
 import type { SessionStatus } from "@shared/types/session";
 import {
@@ -190,17 +190,8 @@ export function useGlobalSessionNotifications() {
         });
 
         if (canNotify && !asked && !isWindowFocused()) {
-          const title = match(category)
-            .with("auth", () => "Authentication Error")
-            .with("usage_limit", () => "Usage limit reached")
-            .with("rate_limit", () => "Rate Limited")
-            .with("context_limit", () => "Context Limit Reached")
-            .with("network", () => "Network Error")
-            .with("db_write", () => "Database Error")
-            .with("process_exit", () => "Agent Process Crashed")
-            .otherwise(() => "Agent Error");
           sendNotification({
-            title,
+            title: errorTitle(category),
             body: formatBody(repoName, ws),
             sound: "Basso",
             onClick: () => navigateToWorkspace(ws.id, sessionId),

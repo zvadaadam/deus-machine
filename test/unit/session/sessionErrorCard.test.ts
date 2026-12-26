@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionErrorCard } from "@/features/session/ui/SessionErrorCard";
 import { useUIStore } from "@/shared/stores/uiStore";
 import { isGenericTurnFailure, readSendRefusal } from "@shared/lib/send-refusal";
-import { canRetryInNewChat, canTryAgain } from "@shared/session";
+import { canRetryInNewChat, canRetry } from "@shared/session";
 import type { QueuedMessages } from "@shared/api/sessions";
 
 const queued = vi.hoisted(() => vi.fn());
@@ -154,7 +154,7 @@ describe("Retry and Retry in new chat", () => {
         category: category ?? undefined,
         onNewChat: vi.fn(),
         retry: {
-          here: canTryAgain(chat(category), failed),
+          here: canRetry(chat(category), failed),
           newChatIn: canRetryInNewChat(chat(category), failed) ? "workspace" : undefined,
         },
       })
@@ -185,8 +185,8 @@ describe("Retry and Retry in new chat", () => {
   });
 
   it("needs a failed latest turn, and a bot keeps its one chat", () => {
-    expect(canTryAgain({ ...chat("network"), agent_session_id: null }, failed)).toBe(false);
-    for (const can of [canTryAgain, canRetryInNewChat]) {
+    expect(canRetry({ ...chat("network"), agent_session_id: null }, failed)).toBe(false);
+    for (const can of [canRetry, canRetryInNewChat]) {
       expect(can(chat("network"), { stopReason: "end_turn" })).toBe(false);
       expect(can(chat("network"), undefined)).toBe(false);
       expect(can({ ...chat("network"), status: "working" }, failed)).toBe(false);

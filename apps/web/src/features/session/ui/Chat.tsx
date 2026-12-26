@@ -11,7 +11,7 @@ import { tempo } from "@/shared/lib/tempo";
 import { match } from "ts-pattern";
 import type { Compaction, Message, SessionTurn, SessionStatus } from "@/shared/types";
 import { ACTIVE_TURN_STATUSES, type WorkspaceKind } from "@shared/enums";
-import { canRetryInNewChat, canTryAgain } from "@shared/session";
+import { canRetryInNewChat, canRetry } from "@shared/session";
 import { MessageItem } from "./MessageItem";
 import { TurnFooterSlot } from "./TurnFooter";
 import { AssistantTurn } from "./AssistantTurn";
@@ -356,7 +356,7 @@ export function Chat({
         retry={
           !isCloud && session
             ? {
-                here: canTryAgain(session, latestTurn),
+                here: canRetry(session, latestTurn),
                 newChatIn: canRetryInNewChat(session, latestTurn)
                   ? session.workspace_id
                   : undefined,
