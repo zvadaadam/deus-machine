@@ -159,6 +159,7 @@ export const removeQueuedMessage = write({
   output: out<{ removed: boolean }>(),
 });
 
+/** Send the held messages. With none, a chat whose last turn failed goes on with "Continue.". */
 export const resumeQueuedMessages = write({
   name: "resumeQueuedMessages",
   input: sessionId,

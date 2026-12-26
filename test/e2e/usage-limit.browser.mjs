@@ -21,6 +21,7 @@ const proof = path.join(root, ".context/proof/8");
 const start = Date.UTC(2026, 10, 24, 5, 9);
 const reset = start + 60_000;
 const limitMessage = "Your plan limit resets at 5:10am.";
+const crashMessage = "Codex exited with code 1.";
 const harness = "codex-app-server";
 const model = "gpt-5.4";
 
@@ -97,6 +98,14 @@ async function engine() {
         error: { category: "usage_limit", message: limitMessage },
       });
     }
+    if (type === "crash") {
+      const turn = starts.findLast((entry) => entry.sessionId === sessionId);
+      emit(turn, "session.created", { nativeSessionId: "native", harness });
+      emit(turn, "turn.ended", {
+        stopReason: "error",
+        error: { category: "process_exit", message: crashMessage },
+      });
+    }
     if (type === "tick") mock.timers.tick(milliseconds);
     process.send(starts.map(({ sessionId, input }) => ({ sessionId, input: personText(input) })));
   });
@@ -122,6 +131,7 @@ async function journey() {
       "No reset time",
       "Automatic",
       "Opened after reset",
+      "Crashed",
     ].map((title) => [title, crypto.randomUUID()])
   );
   db.prepare(
@@ -203,11 +213,11 @@ async function journey() {
       return page;
     }
     const page = await windowFor("light");
-    const visit = async (window, sessionId) => {
+    const visit = async (window, sessionId, title = "Usage limit reached") => {
       await window.bringToFront();
       await window.goto(base + "/w/" + workspace + "?session=" + sessionId);
       const card = window.getByRole("log").getByRole("alert");
-      await card.getByText("Usage limit reached", { exact: true }).waitFor();
+      await card.getByText(title, { exact: true }).waitFor();
       return card;
     };
     const screenshot = async (window, filename, card) => {
@@ -359,8 +369,26 @@ async function journey() {
     }
     await dark.getByRole("log").getByText(followup, { exact: true }).waitFor();
     await phone.getByRole("log").getByText("Continue.", { exact: true }).waitFor();
+
+    // The two-minute tick ran heartbeats the driver could not answer, so the host closed its socket.
+    backend.close();
+    backend = await connectBackend("http://127.0.0.1:" + port);
+    const crashed = chats.Crashed;
+    await send(crashed, first);
+    await drive({ type: "crash", sessionId: crashed });
+    const phoneCrash = await visit(phone, crashed, "Process Crashed");
+    const retry = await phoneCrash.getByRole("button", { name: "Try again" }).boundingBox();
+    assert(retry.height >= 44 && retry.x >= 0 && retry.x + retry.width <= 390);
+    await screenshot(phone, "crash-phone.png", phoneCrash);
+    await screenshot(dark, "crash-dark.png", await visit(dark, crashed, "Process Crashed"));
+    const crash = await visit(page, crashed, "Process Crashed");
+    await crash.getByText(crashMessage).waitFor();
+    await screenshot(page, "crash-light.png", crash);
+    await crash.getByRole("button", { name: "Try again" }).click();
+    await page.getByRole("log").getByText("Continue.", { exact: true }).waitFor();
+    await crash.waitFor({ state: "detached" });
     console.log(
-      "PASS scheduled chats, Cancel, a person's send, empty queues, unknown resets and an immediate Continue after reset; light, dark and phone."
+      "PASS scheduled chats, Cancel, a person's send, empty queues, unknown resets, an immediate Continue after reset and Try again after a crash; light, dark and phone."
     );
   } finally {
     await browser?.close();

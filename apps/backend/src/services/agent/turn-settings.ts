@@ -20,7 +20,7 @@ import { runAsThisComputer as run } from "../query-engine";
 import { getSessionRaw, getTurn, recentTurns } from "../../db";
 import { getDatabase } from "../../lib/database";
 import { AgentServerDisconnectedError } from "../../lib/errors";
-import { holdingTurn } from "./chat-turn";
+import { holdingTurn, setupStop } from "./chat-turn";
 import { getSetting } from "../settings.service";
 
 export interface TurnSettings {
@@ -97,7 +97,7 @@ export async function startSettings(
 export function continuedSettings(
   sessionId: string,
   choice: { model?: string; fallback?: string } = {}
-): TurnSettings {
+): TurnSettings & { continuesMode: true } {
   const db = getDatabase();
   const session = getSessionRaw(db, sessionId);
   if (!session) throw new OperatorError("not_found", "That session is gone. Nothing was sent.");
@@ -132,6 +132,7 @@ export function continuedSettings(
   return {
     agentHarness: harness,
     model,
+    continuesMode: true,
     ...(gatewayRevision && { gatewayRevision }),
     thinkingLevel:
       readThinkingLevel(requested?.thinkingLevel) ??
@@ -140,11 +141,20 @@ export function continuedSettings(
   };
 }
 
-/** A mode belongs to the active turn as soon as it is requested, then to its recorded execution. */
+/**
+ * A chat is in Plan mode or has full access. Its mode is the active turn's as soon as it is
+ * requested, else that of the latest turn: one stopped in app setup, or one that recorded a mode.
+ * Undefined when no turn names one, which a send runs with full access.
+ */
 export function continuedPermissionMode(sessionId: string) {
   const db = getDatabase();
   const active = holdingTurn(sessionId);
-  if (!active) return recentTurns(db, sessionId, 1)[0]?.execution?.permissionMode;
-  const execution = getTurn(db, sessionId, active.turnId)?.execution;
-  return execution ? execution.permissionMode : active.requested?.permissionMode;
+  const latest = active
+    ? (getTurn(db, sessionId, active.turnId)?.execution ?? active.requested)
+    : (setupStop(sessionId)?.requested ??
+      recentTurns(db, sessionId).find((turn) => turn.execution?.permissionMode)?.execution);
+  const mode = latest?.permissionMode;
+  // An approved plan leaves the harness in a mode between the two, which Deus does not offer.
+  if (!mode) return undefined;
+  return mode === "plan" ? "plan" : "bypass_permissions";
 }

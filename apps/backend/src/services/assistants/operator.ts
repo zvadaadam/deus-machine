@@ -61,7 +61,7 @@ import {
 } from "./host";
 import * as store from "./store";
 
-/** One file's diff is cut here: enough to review a change, not a whole regenerated file. */
+/** One answer shows this much of a file's diff, in whole lines, and names the call that reads on. */
 const DIFF_LIMIT = 20_000;
 /** Files listed by `read_changes` before it says how many more there are. */
 const FILES_LIMIT = 100;
@@ -234,7 +234,11 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
       }),
   });
   const readChanges = tool<
-    { session: typeof sessionArg; file: z.ZodOptional<z.ZodString> },
+    {
+      session: typeof sessionArg;
+      file: z.ZodOptional<z.ZodString>;
+      from: z.ZodOptional<z.ZodNumber>;
+    },
     Caller
   >({
     name: "read_changes",
@@ -248,10 +252,17 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
         .min(1)
         .optional()
         .describe("A file as read_changes lists it, to see its diff"),
+      from: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe("With file: the diff line to read on from, as a long diff's answer names it"),
     },
     effect: "read",
-    run: ({ session, file }, caller) =>
+    run: ({ session, file, from = 1 }, caller) =>
       refusing(async () => {
+        if (!file && from > 1) throw refuse.invalidInput("read_changes", "from", "use with file");
         const entry = await operator().find(caller, session);
         const workspaceId = entry.workspace.id;
         const name = quoted(entry.workspace.name);
@@ -280,11 +291,27 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
             }
             return `${quoted(listed.file)} has no content patch.`;
           }
-          const cut = diff.length > DIFF_LIMIT;
+          const lines = diff.replace(/\n$/, "").split("\n");
+          const total = lines.length;
+          if (from > total)
+            throw refuse.invalidInput("read_changes", "from", `the diff has ${total} lines now`);
+          let end = from - 1;
+          for (let size = 0; end < total; end++) {
+            size += lines[end]!.length;
+            if (size > DIFF_LIMIT) break;
+            size++;
+          }
+          // A line longer than an answer is cut, so the next one can still be read.
+          const long = end < from;
+          if (long) end = from;
+          const shown = lines.slice(from - 1, end).join("\n");
+          const next = { session, file: listed.file, from: end + 1 };
           return [
             `diff of ${quoted(listed.file)} (+${listed.additions} -${listed.deletions}):`,
-            quote(cut ? diff.slice(0, DIFF_LIMIT) : diff),
-            ...(cut ? [`(cut at ${DIFF_LIMIT} of ${diff.length} characters)`] : []),
+            quote(shown.slice(0, DIFF_LIMIT)),
+            ...(long ? [`(line ${from} cut at ${DIFF_LIMIT} of ${shown.length} characters)`] : []),
+            ...(from > 1 || end < total ? [`(lines ${from} to ${end} of ${total})`] : []),
+            ...(end < total ? [`  ${callHint("read_changes", next)}`] : []),
           ].join("\n");
         }
         if (files.length === 0) return `${name}: no changes`;

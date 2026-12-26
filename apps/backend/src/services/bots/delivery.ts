@@ -149,7 +149,7 @@ async function flush(asker: string, next: () => NextAgentMessage) {
   };
   if (told.some(moved)) return delivery.schedule(asker);
   if (!botsEnabled() || !chatFree(asker)) return;
-  const { turnId, permissionMode, settings } = next();
+  const { turnId, settings } = next();
   const mark = db.prepare(
     "UPDATE bot_asks SET answers_turn_id = ? WHERE rowid = ? AND answers_turn_id IS NULL"
   );
@@ -162,7 +162,7 @@ async function flush(asker: string, next: () => NextAgentMessage) {
   try {
     // An agent's message: it counts against the agents' five.
     await enqueueMessage(
-      { sessionId: asker, turnId, content, ownTurn: true, ...settings, permissionMode },
+      { sessionId: asker, turnId, content, ownTurn: true, ...settings },
       { kind: "session", sessionId: carried[0]!.botChat }
     );
   } catch (error) {

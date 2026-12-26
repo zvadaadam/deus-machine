@@ -292,6 +292,21 @@ export function persistTurn(
   }
 }
 
+/** An approved plan takes its turn out of Plan mode: the chat goes on in the mode it left for. */
+export function persistPlanLeft(id: string, turnId: string, mode: string): WriteResult<void> {
+  try {
+    getDatabase()
+      .prepare(
+        `UPDATE turns SET execution = json_set(execution, '$.permissionMode', ?)
+         WHERE session_id = ? AND turn_id = ? AND json_extract(execution, '$.permissionMode') = 'plan'`
+      )
+      .run(mode, id, turnId);
+    return { ok: true, value: undefined };
+  } catch (error) {
+    return failed("turn mode", error);
+  }
+}
+
 // ============================================================================
 // Session state
 // ============================================================================

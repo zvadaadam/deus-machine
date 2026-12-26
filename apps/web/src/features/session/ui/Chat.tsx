@@ -11,6 +11,7 @@ import { tempo } from "@/shared/lib/tempo";
 import { match } from "ts-pattern";
 import type { Compaction, Message, SessionTurn, SessionStatus } from "@/shared/types";
 import { ACTIVE_TURN_STATUSES, type WorkspaceKind } from "@shared/enums";
+import { canTryAgain } from "@shared/session";
 import { MessageItem } from "./MessageItem";
 import { TurnFooterSlot } from "./TurnFooter";
 import { AssistantTurn } from "./AssistantTurn";
@@ -573,6 +574,7 @@ export function Chat({
                       agentHarness={agentHarness}
                       cloud={isCloud}
                       onNewChat={openNewChat}
+                      retry={!isCloud && !!session && canTryAgain(session, turns.at(-1))}
                     />
                   </m.div>
                 )}

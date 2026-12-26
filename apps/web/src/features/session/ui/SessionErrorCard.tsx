@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { api } from "@shared/api";
 import { getErrorMessage } from "@shared/lib/errors";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/shared/lib/utils";
 import { call } from "@/platform/ws";
 import { uiActions, type AISettingsScope } from "@/shared/stores/uiStore";
 import { PROVIDER_ACCOUNT_CATEGORY } from "@shared/lib/send-refusal";
@@ -38,14 +39,10 @@ function ErrorDetails({ message }: { message: string }) {
   );
 }
 
-function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "sessionId" | "message">) {
-  const limit = useQueuedMessages(sessionId).data?.limit;
-  const hasReset = useLimitReset(limit?.resetsAt);
+/** One request at a time, its failure in a toast. */
+function usePending() {
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
-
-  if (!limit) return message;
-
   const run = (action: () => Promise<unknown>) => {
     if (pendingRef.current) return;
     pendingRef.current = true;
@@ -57,21 +54,37 @@ function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "session
         setPending(false);
       });
   };
+  return { pending, run };
+}
+
+function TryAgain({ sessionId, className }: { sessionId: string; className?: string }) {
+  const { pending, run } = usePending();
+  return (
+    <Button
+      variant="outline"
+      size="xs"
+      disabled={pending}
+      className={cn("pointer-coarse:min-h-11", className)}
+      onClick={() => void run(() => call(api.resumeQueuedMessages, { sessionId }))}
+    >
+      Try again
+    </Button>
+  );
+}
+
+function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "sessionId" | "message">) {
+  const limit = useQueuedMessages(sessionId).data?.limit;
+  const hasReset = useLimitReset(limit?.resetsAt);
+  const { pending, run } = usePending();
+
+  if (!limit) return message;
 
   if (limit.resetsAt === undefined) {
     return (
       <>
         The provider is rate limiting this chat. You can try again when it is ready.
         <ErrorDetails message={message} />
-        <Button
-          variant="outline"
-          size="xs"
-          disabled={pending}
-          className="mt-1.5 pointer-coarse:min-h-11"
-          onClick={() => void run(() => call(api.resumeQueuedMessages, { sessionId }))}
-        >
-          Try again
-        </Button>
+        <TryAgain sessionId={sessionId} className="mt-1.5" />
       </>
     );
   }
@@ -114,6 +127,8 @@ interface SessionErrorCardProps {
   agentHarness?: string | null;
   cloud?: boolean;
   onNewChat?: () => void;
+  /** The chat's failed last turn can go on (`canTryAgain`). */
+  retry?: boolean;
 }
 
 export function SessionErrorCard({
@@ -123,6 +138,7 @@ export function SessionErrorCard({
   agentHarness,
   cloud,
   onNewChat,
+  retry,
 }: SessionErrorCardProps) {
   const title = match(category)
     .with("auth", () => "Authentication Error")
@@ -170,6 +186,8 @@ export function SessionErrorCard({
         New chat
       </Button>
     );
+  } else if (retry) {
+    action = <TryAgain sessionId={sessionId} />;
   }
 
   return (
@@ -179,7 +197,7 @@ export function SessionErrorCard({
         <div className="text-foreground/80 mt-0.5 text-sm break-words">{description}</div>
         {category === "process_exit" && (
           <p className="text-muted-foreground mt-1 text-xs">
-            The agent process exited unexpectedly. Try sending your message again.
+            The agent process exited unexpectedly.
           </p>
         )}
       </div>

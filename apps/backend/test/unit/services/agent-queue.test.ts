@@ -732,6 +732,213 @@ describe("stopping the current turn", () => {
     expect(await view()).toMatchObject({ running: starts()[0], status: "working" });
   });
 
+  describe("Try again after a failed turn", () => {
+    const fail = (turnId: string, category: string, stopReason: "error" | "end_turn" = "error") =>
+      emit({
+        type: "turn.ended",
+        sessionId,
+        turnId,
+        stopReason,
+        error: { category, message: "It failed" },
+        timestamp: seq,
+        execution: {
+          harness: "codex-app-server",
+          model: "model-A",
+          thinkingLevel: "high",
+          permissionMode: "plan",
+        },
+      });
+    const inConversation = () =>
+      emit({
+        type: "session.created",
+        sessionId,
+        nativeSessionId: "native",
+        harness: "codex-app-server",
+        timestamp: seq,
+      });
+    const words = () => engine.startTurn.mock.calls.map(([p]) => personText(p.input));
+
+    it.each(["process_exit", "network", "internal", "overloaded", "rate_limit"])(
+      "goes on with the chat's settings after %s, once for two presses",
+      async (category) => {
+        await send("A");
+        inConversation();
+        fail("A", category);
+        expect(starts()).toEqual(["A"]);
+        await Promise.all([resumeInWindow(), resumeInWindow()]);
+        expect(words()).toEqual(["Message A", "Continue."]);
+        expect(engine.startTurn.mock.lastCall![0].config).toMatchObject({
+          model: "model-A",
+          thinkingLevel: "high",
+          permissionMode: "plan",
+        });
+      }
+    );
+
+    it("goes on after Deus quit mid-turn", async () => {
+      await send("A");
+      inConversation();
+      await agent.shutdown();
+      await agent.init({ turnWatch });
+      expect(await run(api.session, { sessionId })).toMatchObject({ status: "error" });
+      await resumeInWindow();
+      expect(words()).toEqual(["Message A", "Continue."]);
+    });
+
+    it("sends the first waiting message instead when one is held", async () => {
+      await sendInOrder("A", "B");
+      inConversation();
+      fail("A", "process_exit");
+      await resumeInWindow();
+      expect(words()).toEqual(["Message A", "Message B"]);
+    });
+
+    it.each(["auth", "context_limit", "invalid_request", "resume_failed", "usage_limit"])(
+      "sends nothing after %s",
+      async (category) => {
+        await send("A");
+        inConversation();
+        fail("A", category);
+        // A usage limit with no reset keeps its own hold and its own Try again.
+        if (category === "usage_limit")
+          await agent.shutdown().then(() => agent.init({ turnWatch }));
+        await resumeInWindow();
+        expect(words()).toEqual(["Message A"]);
+      }
+    );
+
+    it("sends nothing when the agent never began a conversation, or the last turn did not fail", async () => {
+      await send("A");
+      fail("A", "process_exit");
+      await resumeInWindow();
+      expect(starts()).toEqual(["A"]);
+      await send("B");
+      inConversation();
+      end("B");
+      engine.startTurn.mockRejectedValueOnce(new Error("No engine"));
+      await expect(send("C")).rejects.toThrow("No engine");
+      expect(await run(api.session, { sessionId })).toMatchObject({ status: "error" });
+      await resumeInWindow();
+      expect(starts()).toEqual(["A", "B", "C"]);
+    });
+
+    it("is the person's: an agent's resume finds nothing to resume", async () => {
+      await send("A");
+      inConversation();
+      fail("A", "process_exit");
+      expect(await queueTool("resume")).toBe("There is nothing to resume.");
+      expect(starts()).toEqual(["A"]);
+    });
+  });
+
+  describe("a send from a chat runs in the chat's mode", () => {
+    const sendIn = (id: string, permissionMode?: "plan") =>
+      run(api.sendMessage, { ...message(id), turnId: id, permissionMode });
+    const endIn = (turnId: string, permissionMode: "plan" | "bypass_permissions") =>
+      emit({
+        type: "turn.ended",
+        sessionId,
+        turnId,
+        stopReason: "end_turn",
+        timestamp: seq,
+        execution: { harness: "codex-app-server", model: `model-${turnId}`, permissionMode },
+      });
+    const tell = (when: "steer" | "queue" | "interrupt") =>
+      operator.call(
+        "send_message",
+        { session: sessionId, message: "Go on", when, wait: 0 },
+        chatCaller
+      );
+    const lastStart = () => {
+      const { input, config } = engine.startTurn.mock.lastCall![0];
+      return [personText(input), config.permissionMode];
+    };
+
+    beforeEach(() => {
+      engine.startTurn.mockImplementation(async ({ turnId, input, origin, config }) => {
+        const { harness, permissionMode } = config;
+        const execution = { harness, permissionMode };
+        emit({ type: "turn.started", sessionId, turnId, timestamp: seq, execution });
+        echo(turnId, undefined, input, origin);
+      });
+    });
+
+    it("starts a new turn in Plan mode after a Plan turn", async () => {
+      await sendIn("A", "plan");
+      endIn("A", "plan");
+      await tell("steer");
+      expect(lastStart()).toEqual(["Go on", "plan"]);
+    });
+
+    it("keeps Plan mode when it interrupts a Plan turn in app setup", async () => {
+      const release = holdAppSetup();
+      const starting = sendIn("A", "plan").catch(() => {});
+      await tell("interrupt");
+      release();
+      await starting;
+      expect(starts()).toHaveLength(1);
+      expect(lastStart()).toEqual(["Go on", "plan"]);
+    });
+
+    it("keeps Plan mode when it interrupts a Plan turn", async () => {
+      await sendIn("A", "plan");
+      engine.cancelTurn.mockImplementationOnce(async () => {
+        end("A", "cancelled");
+        return { outcome: "cancelled", turnId: "A" };
+      });
+      await tell("interrupt");
+      expect(lastStart()).toEqual(["Go on", "plan"]);
+    });
+
+    it.each(["queue", "steer", "send_now"] as const)(
+      "keeps Plan mode through a queued row (%s)",
+      async (path) => {
+        await sendIn("A", "plan");
+        engine.steerTurn.mockResolvedValue({ outcome: "no_active_turn" });
+        await tell(path === "steer" ? "steer" : "queue");
+        if (path === "send_now") await queueTool("send_now", (await ids())[0]);
+        endIn("A", "plan");
+        await vi.waitFor(() => expect(lastStart()).toEqual(["Go on", "plan"]));
+      }
+    );
+
+    it("runs a queued row in the mode the person has chosen by its start", async () => {
+      await sendIn("A");
+      await sendIn("B", "plan");
+      await tell("queue");
+      endIn("A", "bypass_permissions");
+      await vi.waitFor(() => expect(starts()).toEqual(["A", "B"]));
+      echo("B");
+      endIn("B", "plan");
+      await vi.waitFor(() => expect(lastStart()).toEqual(["Go on", "plan"]));
+    });
+
+    it.each(["before", "after"] as const)(
+      "has full access once the plan is approved (sent %s the turn ends)",
+      async (sent) => {
+        await sendIn("A", "plan");
+        if (sent === "before") await tell("queue");
+        emit({
+          type: "session.mode",
+          sessionId,
+          turnId: "A",
+          permissionMode: "default",
+          timestamp: seq,
+        });
+        endIn("A", "plan");
+        if (sent === "after") await tell("queue");
+        await vi.waitFor(() => expect(lastStart()).toEqual(["Go on", "bypass_permissions"]));
+      }
+    );
+
+    it("starts a new chat with full access", async () => {
+      const { release } = await startHeldFirstTask();
+      release();
+      await vi.waitFor(() => expect(starts()).toEqual(["first-task"]));
+      expect(lastStart()[1]).toBe("bypass_permissions");
+    });
+  });
+
   it("O4: an ended turn is settled and cannot be stopped while its lost start reply is pending", async () => {
     const wire = pendingStart();
     const lost = expect(send("A")).rejects.toThrow("A lost its start reply");

@@ -183,7 +183,7 @@ async function flush(coordinator: string, next: (model?: string) => NextAgentMes
         : [`read_session any of them for the rest, e.g. read_session ${named}.`]),
   ].join("\n");
   // An agent's message: it joins a standing hold, and counts against the agents' five.
-  const { turnId, permissionMode, settings } = next(coordinatorTeam(caller)?.model);
+  const { turnId, settings } = next(coordinatorTeam(caller)?.model);
   const reports = carried.filter(([, entry]) => !entry.asked).map(([worker]) => worker);
   await enqueueMessage(
     {
@@ -192,7 +192,6 @@ async function flush(coordinator: string, next: (model?: string) => NextAgentMes
       content,
       ownTurn: reports.length ? true : undefined,
       ...settings,
-      permissionMode,
     },
     { kind: "session", sessionId: first.worker },
     reports.length

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionErrorCard } from "@/features/session/ui/SessionErrorCard";
 import { useUIStore } from "@/shared/stores/uiStore";
 import { isGenericTurnFailure, readSendRefusal } from "@shared/lib/send-refusal";
+import { canTryAgain } from "@shared/session";
 import type { QueuedMessages } from "@shared/api/sessions";
 
 const queued = vi.hoisted(() => vi.fn());
@@ -145,6 +146,49 @@ it("explains the recorded install failure without checking today's login or offe
   expect(html).not.toMatch(/Authentication Error|<button/);
   expect(card("network")).toContain("Connection Error");
   expect(card("network")).not.toContain("install");
+});
+
+it("offers Try again only for a failure whose turn can go on, and never beside its own action", () => {
+  const chat = (error_category: string | null) =>
+    ({ status: "error", error_category, agent_session_id: "native" }) as const;
+  const failed = { stopReason: "error" } as const;
+  const offers = (category: string) =>
+    renderToStaticMarkup(
+      createElement(SessionErrorCard, {
+        sessionId: "chat",
+        message: "It failed",
+        category,
+        onNewChat: vi.fn(),
+        retry: canTryAgain(chat(category), failed),
+      })
+    ).includes(">Try again<");
+  for (const category of [
+    "rate_limit",
+    "overloaded",
+    "network",
+    "abort",
+    "process_exit",
+    "resume_busy",
+    "mcp_unavailable",
+    "server_restart",
+    "internal",
+  ])
+    expect(offers(category), category).toBe(true);
+  for (const category of [
+    "auth",
+    "context_limit",
+    "invalid_request",
+    "resume_failed",
+    "_gateway",
+    "_install",
+    "_provider_account",
+  ])
+    expect(offers(category), category).toBe(false);
+  expect(canTryAgain(chat(null), failed)).toBe(false);
+  expect(canTryAgain(chat("network"), { stopReason: "end_turn" })).toBe(false);
+  expect(canTryAgain(chat("network"), undefined)).toBe(false);
+  expect(canTryAgain({ ...chat("network"), status: "working" }, failed)).toBe(false);
+  expect(canTryAgain({ ...chat("network"), agent_session_id: null }, failed)).toBe(false);
 });
 
 it.each(["process_exit", "rate_limit"])("keeps a %s error in the current chat", (category) => {

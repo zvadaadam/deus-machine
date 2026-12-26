@@ -549,21 +549,6 @@ describe("sending and starting", () => {
     });
   });
 
-  it("leaves mode to the engine default on an operator follow-up after a Plan turn", async () => {
-    state.db
-      .prepare(
-        "INSERT INTO turns (session_id, turn_id, ended_at, execution) VALUES ('s-lead', 'plan', 1, ?)"
-      )
-      .run(JSON.stringify({ harness: "claude-code", model: "sonnet", permissionMode: "plan" }));
-    await createOperator(createDeusHost()).call(
-      "send_message",
-      { session: "lead:1", message: "continue", wait: 0 },
-      assistantWho()
-    );
-    expect(state.sent).toHaveLength(1);
-    expect(state.sent[0]!.input).not.toHaveProperty("permissionMode");
-  });
-
   it("a send is the app's, with the minted turn id and the sender; a busy chat is refused as busy", async () => {
     const host = createDeusHost();
     await host.send(LEAD as never, "s-lead", { turnId: "t9", message: "hi", origin: LEAD });
@@ -2450,6 +2435,39 @@ describe("what still lives in Deus (H18, H19)", () => {
     const id = sent.text.match(/\(thread (".*?")\)\./)?.[1];
     expect(id && JSON.parse(id)).toBe("thread  1\u202e\nfrom");
     expect(state.feedback).toHaveLength(1);
+  });
+
+  it("reads a long diff to its end in whole lines, each answer naming the next call", async () => {
+    const lines = Array.from({ length: 1500 }, (_, i) => `+line ${i + 1} ${"x".repeat(20)}`);
+    lines[700] = `+${"y".repeat(30_000)}`;
+    const file = "big.ts";
+    state.ops.diffFiles = () => ({
+      files: [{ file, status: "modified", additions: 1500, deletions: 0 }],
+    });
+    state.ops.diffFile = () => ({ diff: lines.join("\n") });
+    const read = (from?: number) =>
+      call(LOCAL_CALLER, "read_changes", { session: "lead", file, ...(from && { from }) });
+    const seen: string[] = [];
+    let next: number | undefined;
+    do {
+      const { text, isError } = await read(next);
+      expect(isError).toBe(false);
+      expect(text.length).toBeLessThan(25_000);
+      seen.push(...[...text.matchAll(/^ {2}\| (.*)$/gm)].map((match) => match[1]!));
+      const hint = text.match(/-> read_changes\(session: "lead", file: "big\.ts", from: (\d+)\)$/);
+      next = hint ? Number(hint[1]) : undefined;
+      expect(text).toContain(`to ${next ? next - 1 : 1500} of 1500`);
+    } while (next);
+    expect(seen).toHaveLength(1500);
+    expect(seen.filter((line, i) => line !== lines[i])).toEqual([lines[700]!.slice(0, 20_000)]);
+    expect(await read(1501)).toMatchObject({
+      isError: true,
+      text: expect.stringContaining("1500 lines"),
+    });
+    expect(await call(LOCAL_CALLER, "read_changes", { session: "lead", from: 2 })).toMatchObject({
+      isError: true,
+      text: expect.stringContaining("use with file"),
+    });
   });
 
   it("lists a rename in outcomes and read_changes, which opens its destination", async () => {

@@ -63,6 +63,7 @@ import {
   announceCloudEnv,
   pushCloudSessionFacts,
 } from "./cloud/driver";
+import { continuedPermissionMode } from "./turn-settings";
 import { refreshWorkspaceGithubToken } from "../cloud-workspace-init.service";
 import { rollbackSendWake, setCloudWakeStage, watchCloudReports } from "../workspace-lifecycle";
 
@@ -196,6 +197,8 @@ export type LocalSend = ParsedInputOf<typeof api.sendMessage> & {
   preserveTurnId?: true;
   /** It runs only as its own turn, never as a steer; `preserveTurnId` implies it and also keeps the id. */
   ownTurn?: true;
+  /** With no mode named, it runs in the chat's mode when it starts, not with full access. */
+  continuesMode?: true;
   /** Original queued turn id when a retry runs under a fresh engine turn id. */
   requestedTurnId?: string;
 };
@@ -287,7 +290,9 @@ async function sendMessageOnce(
   const own = agentService.ownSettings(sent.sessionId);
   const input = own ? { ...sent, ...own, gatewayRevision: undefined } : sent;
   const { sessionId, content, model, agentHarness } = input;
-  const permissionMode = readPermissionMode(input.permissionMode);
+  const permissionMode =
+    readPermissionMode(input.permissionMode) ??
+    (input.continuesMode ? continuedPermissionMode(sessionId) : undefined);
   if (input.permissionMode !== undefined && permissionMode === undefined) {
     throw new ValidationError("Unsupported permission mode");
   }
