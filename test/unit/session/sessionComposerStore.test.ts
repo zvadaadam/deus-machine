@@ -612,15 +612,12 @@ describe("a model change before the model list is live", () => {
   });
 });
 
-it("shows a chat that takes over another with its settings, its mode and its own draft", () => {
-  actions.seedIfAbsent("failed", { ...emptyComposer(model, "high"), draft: "Unsent" });
+it("shows the settings a chat was started with, and keeps what was typed there", () => {
+  const settings = { model, thinkingLevel: "high", planModeEnabled: true } as const;
   actions.setDraft("fresh", "Typed here");
-  actions.takeOver("failed", "fresh", true);
-  expect(store.getState().composers.fresh).toMatchObject({
-    model,
-    thinkingLevel: "high",
-    planModeEnabled: true,
-    draft: "Typed here",
-  });
-  expect(store.getState().composers.failed).toMatchObject({ draft: "Unsent" });
+  actions.startedWith("fresh", settings);
+  expect(store.getState().composers.fresh).toMatchObject({ ...settings, draft: "Typed here" });
+  actions.seedIfAbsent("open", emptyComposer(undefined, "low"));
+  actions.startedWith("open", settings);
+  expect(store.getState().composers.open).toMatchObject(settings);
 });

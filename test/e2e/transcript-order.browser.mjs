@@ -1116,6 +1116,7 @@ async function run() {
         full.error("context_limit", "Conversation is full."),
         full.end("error")
       );
+      await card.getByText("Conversation is full.", { exact: true }).waitFor();
       assert.equal(await card.getByRole("button", { name: "Retry", exact: true }).count(), 0);
       await card.getByRole("button", { name: "Retry in new chat", exact: true }).click();
       await page.waitForURL((url) => ![null, session].includes(url.searchParams.get("session")));

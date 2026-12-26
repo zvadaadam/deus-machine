@@ -830,8 +830,12 @@ describe("stopping the current turn", () => {
         await run(api.updateSessionTitle, { sessionId, title: "Fix the parser" });
         // The mock's own events are all the first chat's.
         engine.startTurn.mockResolvedValueOnce(undefined);
-        const { sessionId: fresh, planMode } = await run(api.retryInNewChat, { sessionId });
-        expect(planMode).toBe(true);
+        const { sessionId: fresh, ...settings } = await run(api.retryInNewChat, { sessionId });
+        expect(settings).toEqual({
+          model: "codex-app-server:model-A",
+          thinkingLevel: "high",
+          planMode: true,
+        });
         await vi.waitFor(() => expect(engine.startTurn).toHaveBeenCalledTimes(2));
         const [turn] = engine.startTurn.mock.lastCall!;
         expect(turn.sessionId).toBe(fresh);

@@ -287,13 +287,11 @@ export const sessionComposerActions = {
     });
   },
 
-  /** The composer of a chat that takes over another shows its model, thinking and mode. The draft stays. */
-  takeOver(from: string, to: string, planMode: boolean) {
-    const failed = composerStore().getState().composers[from];
-    if (!failed) return;
-    sessionComposerActions.seedIfAbsent(to, emptyComposer(failed.model, failed.thinkingLevel));
-    editSettings(to, (c) => {
-      c.planModeEnabled = planMode;
+  /** The composer shows what its chat was started with. A draft stays. */
+  startedWith(target: Target, settings: Omit<ComposerState, keyof StagedContent>) {
+    sessionComposerActions.seedIfAbsent(target, { ...stagedContent(), ...settings });
+    editSettings(target, (c) => {
+      Object.assign(c, settings);
     });
   },
 

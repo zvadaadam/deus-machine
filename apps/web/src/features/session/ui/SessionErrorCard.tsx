@@ -86,7 +86,12 @@ function Retry({ sessionId, here, newChatIn }: RetryProps) {
           onClick={() =>
             void run(() =>
               call(api.retryInNewChat, { sessionId }).then((chat) => {
-                sessionComposerActions.takeOver(sessionId, chat.sessionId, chat.planMode);
+                const { model, thinkingLevel, planMode: planModeEnabled } = chat;
+                sessionComposerActions.startedWith(chat.sessionId, {
+                  model,
+                  thinkingLevel,
+                  planModeEnabled,
+                });
                 openChat(newChatIn, chat.sessionId);
               })
             )

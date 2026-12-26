@@ -1,4 +1,5 @@
 import { canRetryInNewChat, canRetry, chatHasStarted } from "@shared/session";
+import { modelValue } from "@shared/models";
 import { workspaceLink } from "@shared/workspace-link";
 import { knownHarness } from "@shared/harnesses";
 import { inputToText, type Origin } from "@zvada/agent-server/protocol";
@@ -640,7 +641,13 @@ export function retryInNewChat(sessionId: string) {
 
 Read that chat with read_session first: what was asked, what is done and what is left. Its file changes are in this workspace. Then go on from where it stopped.`;
   append({ sessionId: id, turnId: uuidv7(), content, ...settings }, undefined, localChat(id)!);
-  return { sessionId: id, planMode: settings.permissionMode === "plan" };
+  const { agentHarness, model, gatewayRevision, thinkingLevel, permissionMode } = settings;
+  return {
+    sessionId: id,
+    model: model && modelValue(agentHarness, model, gatewayRevision),
+    thinkingLevel,
+    planMode: permissionMode === "plan",
+  };
 }
 
 export function continueAfterLimit(sessionId: string, on: boolean) {
