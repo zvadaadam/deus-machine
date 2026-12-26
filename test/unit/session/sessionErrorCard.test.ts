@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionErrorCard } from "@/features/session/ui/SessionErrorCard";
 import { useUIStore } from "@/shared/stores/uiStore";
 import { isGenericTurnFailure, readSendRefusal } from "@shared/lib/send-refusal";
-import { canRetryInNewChat, canRetry } from "@shared/session";
+import { canRetryInNewChat, canRetry, newestTurn } from "@shared/session";
 import type { QueuedMessages } from "@shared/api/sessions";
+import type { SessionTurn } from "@shared/types/session";
 
 const queued = vi.hoisted(() => vi.fn());
 vi.mock("@/features/session/api/session.queries", () => ({ useQueuedMessages: queued }));
@@ -193,6 +194,16 @@ describe("Retry and Retry in new chat", () => {
     }
     expect(canRetryInNewChat({ ...chat("network"), bot_id: "scout" }, failed)).toBe(false);
   });
+});
+
+it("reads the latest turn when an older page or a replay put an earlier one last", () => {
+  const turns = [
+    { turnId: "c", endedAt: 30 },
+    { turnId: "d", startedAt: 40, endedAt: 41 },
+    { turnId: "a", startedAt: 10, endedAt: 60 },
+  ] as SessionTurn[];
+  expect(newestTurn(turns)?.turnId).toBe("d");
+  expect(newestTurn([])).toBeUndefined();
 });
 
 it("offers New chat for a context limit when the chat can open a tab", () => {

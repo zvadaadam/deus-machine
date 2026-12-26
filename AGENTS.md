@@ -799,6 +799,7 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   This window and paired devices speak as the person and may change any row.
   A message sent with `continuedSettings` (from a chat, an assistant or Deus itself) runs in the
   mode the chat has when it starts (`continuedPermissionMode`). An approved plan ends Plan mode.
+  A board post is refused by a coordinator in Plan mode and otherwise runs with full access.
   A new chat starts with full access.
   A chat runs with full access or in plan mode, nothing
   between: Deus approves a chat's tool requests itself. A mode between the

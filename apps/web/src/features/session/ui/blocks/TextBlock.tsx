@@ -31,15 +31,16 @@ interface TextBlockProps {
 /** The person's `@Name` tags of their bots as chips; the bots' list is read only for text with "@". */
 const mentions = (text: string) => (text.includes("@") ? <BotMentions text={text} /> : text);
 
-/** The person's words, with a chat's link as a chip that opens it. */
-const words = (text: string) =>
-  text
-    .split(CHAT_LINKS)
-    .map((piece, i) => (
-      <Fragment key={i}>
-        {i % 2 ? <ChatName sessionId={piece} name="another chat" /> : mentions(piece)}
-      </Fragment>
-    ));
+/** The person's words, with a chat's link as a chip that opens it. A chat not found here keeps its link. */
+const words = (text: string) => {
+  const pieces = text.split(CHAT_LINKS);
+  return pieces.map((piece, i) => (
+    <Fragment key={i}>
+      {i % 3 === 0 && mentions(piece)}
+      {i % 3 === 1 && <ChatName sessionId={pieces[i + 1]!} link={piece} />}
+    </Fragment>
+  ));
+};
 
 export function TextBlock({
   block: text,

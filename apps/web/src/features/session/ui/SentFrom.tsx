@@ -39,7 +39,16 @@ export function OriginCaption({
   );
 }
 
-export function ChatName({ sessionId, name }: { sessionId: string; name?: string }) {
+export function ChatName({
+  sessionId,
+  name,
+  link,
+}: {
+  sessionId: string;
+  name?: string;
+  /** What the person wrote, shown as it is when the chat cannot be opened here. */
+  link?: string;
+}) {
   const { data: session } = useSession(sessionId);
   const { data: groups } = useWorkspacesByRepo();
   const selected = useWorkspaceStore((state) => state.selectedWorkspaceId);
@@ -48,7 +57,9 @@ export function ChatName({ sessionId, name }: { sessionId: string; name?: string
     .find((w) => w.id === session?.workspace_id);
   const { label, canOpen } = chatReference(workspace, session, workspace?.id === selected, name);
   if (!canOpen || !workspace)
-    return (
+    return link ? (
+      link
+    ) : (
       <span className="truncate" title={label}>
         {label}
       </span>

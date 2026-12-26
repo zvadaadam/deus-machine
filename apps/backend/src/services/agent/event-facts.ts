@@ -44,7 +44,7 @@ export interface SessionFacts {
   deliveryFailure?: { turnId: string; message: string };
 }
 
-/** A session-column write `applySessionFacts` performed. */
+/** A write `applySessionFacts` performed. */
 export interface SessionFactWrite {
   fact: "agent-session-id" | "plan-left" | "session-error" | "session-working";
   result: WriteResult<void>;

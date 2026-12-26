@@ -27,6 +27,7 @@ import { useQueuedMessages } from "../api/session.queries";
 import { errorTitle } from "../lib/errorTitle";
 import { openChat } from "../lib/openChat";
 import { useLimitReset } from "../lib/queuedMessages";
+import { sessionComposerActions } from "../store/sessionComposerStore";
 import { limitTime } from "@/shared/lib/formatters";
 
 function ErrorDetails({ message }: { message: string }) {
@@ -84,9 +85,10 @@ function Retry({ sessionId, here, newChatIn }: RetryProps) {
           variant={here ? "outline" : "default"}
           onClick={() =>
             void run(() =>
-              call(api.retryInNewChat, { sessionId }).then((chat) =>
-                openChat(newChatIn, chat.sessionId)
-              )
+              call(api.retryInNewChat, { sessionId }).then((chat) => {
+                sessionComposerActions.takeOver(sessionId, chat.sessionId, chat.planMode);
+                openChat(newChatIn, chat.sessionId);
+              })
             )
           }
         >

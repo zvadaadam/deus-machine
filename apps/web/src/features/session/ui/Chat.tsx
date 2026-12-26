@@ -11,7 +11,7 @@ import { tempo } from "@/shared/lib/tempo";
 import { match } from "ts-pattern";
 import type { Compaction, Message, SessionTurn, SessionStatus } from "@/shared/types";
 import { ACTIVE_TURN_STATUSES, type WorkspaceKind } from "@shared/enums";
-import { canRetryInNewChat, canRetry } from "@shared/session";
+import { canRetryInNewChat, canRetry, newestTurn } from "@shared/session";
 import { MessageItem } from "./MessageItem";
 import { TurnFooterSlot } from "./TurnFooter";
 import { AssistantTurn } from "./AssistantTurn";
@@ -343,7 +343,7 @@ export function Chat({
     </TurnFooterSlot>
   );
   const showSessionError = !!errorMessage && (sessionStatus === "error" || active);
-  const latestTurn = turns.at(-1);
+  const latestTurn = newestTurn(turns);
   const errorCard = showSessionError && (
     <div className="w-fit max-w-[min(100%,36rem)]" role="alert" aria-live="assertive">
       <SessionErrorCard

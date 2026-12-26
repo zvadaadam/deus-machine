@@ -170,7 +170,7 @@ export const resumeQueuedMessages = write({
 export const retryInNewChat = write({
   name: "retryInNewChat",
   input: sessionId,
-  output: out<{ sessionId: string }>(),
+  output: out<{ sessionId: string; planMode: boolean }>(),
 });
 
 /** Schedule the local chat for one minute after its reset, continue now if it has reset, or cancel. */

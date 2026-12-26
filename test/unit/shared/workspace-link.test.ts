@@ -39,9 +39,12 @@ describe("a desktop workspace link", () => {
     const link = workspaceLink({ workspaceId, sessionId });
     expect(`Go on from ${link}, then ${address}.`.split(CHAT_LINKS)).toEqual([
       "Go on from ",
+      link,
       sessionId,
       `, then ${address}.`,
     ]);
+    for (const longer of [`${link}&tab=diff`, `${link}0`, `${link}#top`])
+      expect(longer.split(CHAT_LINKS)).toEqual([longer]);
   });
 
   it("accepts the ids the host mints", () => {

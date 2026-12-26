@@ -9,6 +9,18 @@ export function chatHasStarted(chat: {
   return !!(chat.message_count || chat.last_user_message_at || chat.gateway_revision);
 }
 
+/** The chat's latest turn, in the host's order (`recentTurns`). An older page or a replay can put an earlier one last. */
+export function newestTurn(turns: readonly SessionTurn[]) {
+  const at = (turn: SessionTurn) => turn.startedAt ?? turn.endedAt ?? 0;
+  return turns.reduce<SessionTurn | undefined>(
+    (newest, turn) =>
+      !newest || at(turn) > at(newest) || (at(turn) === at(newest) && turn.turnId > newest.turnId)
+        ? turn
+        : newest,
+    undefined
+  );
+}
+
 /** Failures that can pass by themselves. The others fail again until something is fixed or changed. */
 const PASSING_FAILURES: readonly string[] = [
   "rate_limit",

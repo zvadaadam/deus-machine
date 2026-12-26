@@ -640,7 +640,7 @@ export function retryInNewChat(sessionId: string) {
 
 Read that chat with read_session first: what was asked, what is done and what is left. Its file changes are in this workspace. Then go on from where it stopped.`;
   append({ sessionId: id, turnId: uuidv7(), content, ...settings }, undefined, localChat(id)!);
-  return { sessionId: id };
+  return { sessionId: id, planMode: settings.permissionMode === "plan" };
 }
 
 export function continueAfterLimit(sessionId: string, on: boolean) {

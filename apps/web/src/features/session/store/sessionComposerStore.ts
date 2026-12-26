@@ -287,6 +287,16 @@ export const sessionComposerActions = {
     });
   },
 
+  /** The composer of a chat that takes over another shows its model, thinking and mode. The draft stays. */
+  takeOver(from: string, to: string, planMode: boolean) {
+    const failed = composerStore().getState().composers[from];
+    if (!failed) return;
+    sessionComposerActions.seedIfAbsent(to, emptyComposer(failed.model, failed.thinkingLevel));
+    editSettings(to, (c) => {
+      c.planModeEnabled = planMode;
+    });
+  },
+
   setDraft: (key: Target, draft: string) =>
     edit(key, (c) => {
       c.draft = draft;

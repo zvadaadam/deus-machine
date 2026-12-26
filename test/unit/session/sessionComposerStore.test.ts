@@ -611,3 +611,16 @@ describe("a model change before the model list is live", () => {
     expect(store.getState().composers.chat!.thinkingLevel).toBe("xhigh");
   });
 });
+
+it("shows a chat that takes over another with its settings, its mode and its own draft", () => {
+  actions.seedIfAbsent("failed", { ...emptyComposer(model, "high"), draft: "Unsent" });
+  actions.setDraft("fresh", "Typed here");
+  actions.takeOver("failed", "fresh", true);
+  expect(store.getState().composers.fresh).toMatchObject({
+    model,
+    thinkingLevel: "high",
+    planModeEnabled: true,
+    draft: "Typed here",
+  });
+  expect(store.getState().composers.failed).toMatchObject({ draft: "Unsent" });
+});

@@ -830,7 +830,8 @@ describe("stopping the current turn", () => {
         await run(api.updateSessionTitle, { sessionId, title: "Fix the parser" });
         // The mock's own events are all the first chat's.
         engine.startTurn.mockResolvedValueOnce(undefined);
-        const { sessionId: fresh } = await run(api.retryInNewChat, { sessionId });
+        const { sessionId: fresh, planMode } = await run(api.retryInNewChat, { sessionId });
+        expect(planMode).toBe(true);
         await vi.waitFor(() => expect(engine.startTurn).toHaveBeenCalledTimes(2));
         const [turn] = engine.startTurn.mock.lastCall!;
         expect(turn.sessionId).toBe(fresh);
@@ -3634,6 +3635,33 @@ describe("messages held for a local chat", () => {
       await vi.waitFor(() => expect(receipt(board, 1)).toBe("not_delivered"));
       expect(boardStore.getPost(board, 1).delivery_refusal).toMatch(/Plan mode/);
       expect(starts()).toEqual(["plan"]);
+    });
+
+    it("runs an accepted post with full access when a Plan message is queued ahead of it", async () => {
+      const release = holdAppSetup();
+      const first = run(api.sendMessage, {
+        ...message("A"),
+        agentHarness: codex,
+        model: "gpt-a",
+        turnId: "A",
+      });
+      await run(api.sendMessage, { ...message("plan"), turnId: "plan", permissionMode: "plan" });
+      const post = crypto.randomUUID();
+      postBoardMessage(board, post, { body: "Status?" });
+      release();
+      await first;
+      end("A");
+      await vi.waitFor(() => expect(starts()).toEqual(["A", "plan"]));
+      emit({
+        type: "turn.ended",
+        sessionId,
+        turnId: "plan",
+        stopReason: "end_turn",
+        timestamp: seq,
+        execution: { harness: codex, model: "gpt-a", permissionMode: "plan" },
+      });
+      await vi.waitFor(() => expect(starts()).toEqual(["A", "plan", post]));
+      expect(engine.startTurn.mock.lastCall![0].config.permissionMode).not.toBe("plan");
     });
 
     it("opens another chat while this one's first gateway turn is still being set up", async () => {
