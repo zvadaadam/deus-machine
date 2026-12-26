@@ -1116,13 +1116,15 @@ async function run() {
         full.error("context_limit", "Conversation is full."),
         full.end("error")
       );
-      const count = () =>
-        db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE workspace_id=?").get(workspace).n;
-      const before = count();
       assert.equal(await card.getByRole("button", { name: "Retry", exact: true }).count(), 0);
       await card.getByRole("button", { name: "Retry in new chat", exact: true }).click();
-      await until("the new local chat", () => count() === before + 1);
-      await page.getByRole("tab", { name: "New chat", exact: true, selected: true }).waitFor();
+      await page.waitForURL((url) => ![null, session].includes(url.searchParams.get("session")));
+      const fresh = new URL(page.url()).searchParams.get("session");
+      const chat = db.prepare("SELECT workspace_id, title FROM sessions WHERE id=?");
+      assert.deepEqual(chat.get(fresh), {
+        workspace_id: workspace,
+        title: chat.get(session).title,
+      });
     });
     const hostedPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     hostedPage.setDefaultTimeout(12_000);
