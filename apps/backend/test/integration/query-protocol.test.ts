@@ -66,6 +66,7 @@ import { api } from "@shared/api";
 import { AgentServerDisconnectedError } from "../../src/lib/errors";
 import { publish } from "../../src/services/streams";
 import * as queries from "../../src/db";
+import type { Caller } from "../../src/api/registry";
 import { handleFrame, invalidate, runAsThisComputer } from "../../src/services/query-engine";
 import * as agentService from "../../src/services/agent/service";
 import { saveSetting } from "../../src/services/settings.service";
@@ -1201,7 +1202,7 @@ describe("Error handling", () => {
 });
 
 describe("invalidation sharing and filtered deltas", () => {
-  function viewer(deviceId: string | null = "same-device", virtual = true) {
+  function viewer(caller: Caller = { kind: "relay-device", deviceId: "same-device" }) {
     const frames: Array<{
       type: string;
       id: string;
@@ -1210,8 +1211,7 @@ describe("invalidation sharing and filtered deltas", () => {
     }> = [];
     const id = addConnection(
       { send: (raw) => frames.push(JSON.parse(String(raw))), close: () => {} },
-      deviceId,
-      virtual
+      caller
     );
     return {
       frames,
@@ -1253,7 +1253,12 @@ describe("invalidation sharing and filtered deltas", () => {
   });
 
   it("never shares query work between device or transport authorization scopes", () => {
-    const viewers = [viewer("device-a"), viewer("device-b"), viewer(null), viewer(null, false)];
+    const viewers = [
+      viewer({ kind: "relay-device", deviceId: "device-a" }),
+      viewer({ kind: "relay-device", deviceId: "device-b" }),
+      viewer({ kind: "local-device", deviceId: "device-a" }),
+      viewer({ kind: "window" }),
+    ];
     const read = vi.spyOn(queries, "getWorkspacesByRepo");
     try {
       viewers.forEach((v) => v.subscribe("same-id", "workspaces"));

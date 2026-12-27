@@ -19,10 +19,8 @@ import { getDatabase } from "../../lib/database";
 import { holdingTurn, type Released, type TurnWatch } from "../agent/chat-turn";
 import { enqueueMessage, limitHoldOf } from "../agent/queue";
 import { agentDelivery, type NextAgentMessage } from "../agent/agent-delivery";
-import { closingWords, closingWordsOf, clip } from "../assistants/closing-words";
 import { onInvalidate } from "../query-engine";
-import { limitNote } from "../assistants/host";
-import { operatorHost } from "../assistants/operator";
+import { clip, closingWords, closingWordsOf, limitNote, operatorHost } from "../operator";
 import { coordinatorState } from "./coordinator";
 import { coordinatorTeam } from "./team";
 

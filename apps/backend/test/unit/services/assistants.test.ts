@@ -42,17 +42,20 @@ vi.mock("../../../src/services/query-engine", () => ({ invalidate: state.invalid
 import {
   _resetLabels,
   admitAssistant,
+  assertMayWrite,
   AssistantRefusedError,
+  storedAssistant,
   forgetUnusedAssistants,
   listAssistants,
   removeAssistant,
   setAssistantAccess,
 } from "../../../src/services/assistants";
 import { fallbackName } from "../../../src/services/assistants/label";
-import { isAssistantToken, useAssistantKeys } from "../../../src/services/assistants/token";
+import { READ_ONLY } from "../../../src/services/assistants/sentences";
+import { useAssistantKeys } from "../../../src/services/assistants/token";
 import { ASSISTANT_ISSUER } from "../../../src/lib/network";
 import { addConnection, closeAll, getConnection } from "../../../src/services/ws.service";
-import { ASSISTANT_HOST } from "../../helpers";
+import { assistantCaller } from "../../helpers";
 
 const MACHINE = "0123456789abcdef";
 const AUDIENCE = `https://cloud.test/mcp/${MACHINE}`;
@@ -127,25 +130,17 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-describe("telling an assistant from a device", () => {
-  it("reads a three-part token as an access token, anything else as a device grant", () => {
-    expect(isAssistantToken("a.b.c")).toBe(true);
-    expect(isAssistantToken("deus_device_grant")).toBe(false);
-  });
-});
-
 describe("admission", () => {
   it("admits a token signed by the issuer for this computer and account, as pending", async () => {
     // Recorded at admission, before its first message: one that only ever
     // sends `initialize` is listed as waiting all the same.
     await expect(admitAssistant(await token(), HOST)).resolves.toEqual({
       // Its approval is the account's and machine's it was verified for.
-      assistant: {
-        clientId: CLAUDE,
-        access: "pending",
-        host: { accountId: "user_a", machineId: "0123456789abcdef" },
-      },
-      signInEndsAt: expect.any(Number),
+      kind: "assistant",
+      clientId: CLAUDE,
+      admittedAs: "pending",
+      host: { accountId: "user_a", machineId: "0123456789abcdef" },
+      endsAt: expect.any(Number),
     });
     expect(listAssistants()).toEqual([
       expect.objectContaining({ clientId: CLAUDE, access: "pending" }),
@@ -181,14 +176,15 @@ describe("admission", () => {
 
   it("accepts a one-entry audience list, as Deus Cloud does", async () => {
     await expect(admitAssistant(await token({ aud: [AUDIENCE] }), HOST)).resolves.toMatchObject({
-      assistant: { clientId: CLAUDE },
+      kind: "assistant",
+      clientId: CLAUDE,
     });
   });
 
   it("says when the sign-in ends, with the clock tolerance, so its connection ends then", async () => {
     const exp = Math.floor(Date.now() / 1000) + 600;
-    const { signInEndsAt } = await admitAssistant(await token({ expiresIn: exp }), HOST);
-    expect(signInEndsAt).toBe((exp + 30) * 1000);
+    const { endsAt } = await admitAssistant(await token({ expiresIn: exp }), HOST);
+    expect(endsAt).toBe((exp + 30) * 1000);
   });
 
   it("refuses a token whose signature was altered", async () => {
@@ -217,7 +213,7 @@ describe("admission", () => {
     useAssistantKeys(async () => elliptic.publicKey);
     await expect(
       admitAssistant(await claims("ES256").sign(elliptic.privateKey), HOST)
-    ).resolves.toMatchObject({ assistant: { clientId: CLAUDE } });
+    ).resolves.toMatchObject({ kind: "assistant", clientId: CLAUDE });
 
     // A key set that hands out a secret must still not admit a token signed with it.
     const secret = new TextEncoder().encode("a secret anyone with the key set could sign with");
@@ -314,7 +310,8 @@ describe("the assistant's name and host", () => {
   it("falls back to something readable when Deus Cloud cannot say, without holding up admission", async () => {
     fetchMock.mockImplementation(async () => new Response("nope", { status: 502 }));
     await expect(admitAssistant(await token(), HOST)).resolves.toMatchObject({
-      assistant: { clientId: CLAUDE },
+      kind: "assistant",
+      clientId: CLAUDE,
     });
     expect(listAssistants()[0]?.name).toBe("claude.ai");
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
@@ -364,8 +361,8 @@ describe("what the person allows", () => {
     const connect = async () => {
       const admission = await admitAssistant(await token(), HOST);
       const close = vi.fn();
-      const id = addConnection({ send: vi.fn(), close }, null, true, admission);
-      return { id, access: admission.assistant.access, close };
+      const id = addConnection({ send: vi.fn(), close }, admission);
+      return { id, access: admission.admittedAs, close };
     };
 
     const first = await connect();
@@ -394,10 +391,7 @@ describe("what the person allows", () => {
     await admitAssistant(await token(), HOST);
     await vi.waitFor(() => expect(listAssistants()[0]?.name).toBe("Claude"));
     const close = vi.fn();
-    const id = addConnection({ send: vi.fn(), close }, null, true, {
-      assistant: { clientId: CLAUDE, access: "operate", host: ASSISTANT_HOST },
-      signInEndsAt: Infinity,
-    });
+    const id = addConnection({ send: vi.fn(), close }, assistantCaller("operate", CLAUDE));
     const seen = listAssistants()[0]!.lastSeenAt;
     state.invalidate.mockClear();
 
@@ -416,17 +410,21 @@ describe("what the person allows", () => {
 
     expect(removeAssistant(CLAUDE)).toBe(true);
     await expect(admitAssistant(await token(), HOST)).resolves.toMatchObject({
-      assistant: { access: "pending" },
+      kind: "assistant",
+      admittedAs: "pending",
     });
   });
 
   it("does not touch other assistants' or devices' connections", async () => {
     await admitAssistant(await token(), HOST);
-    const other = addConnection({ send: vi.fn(), close: vi.fn() }, null, true, {
-      assistant: { clientId: "other", access: "operate", host: ASSISTANT_HOST },
-      signInEndsAt: Infinity,
-    });
-    const phone = addConnection({ send: vi.fn(), close: vi.fn() }, "phone", true);
+    const other = addConnection(
+      { send: vi.fn(), close: vi.fn() },
+      assistantCaller("operate", "other")
+    );
+    const phone = addConnection(
+      { send: vi.fn(), close: vi.fn() },
+      { kind: "relay-device", deviceId: "phone" }
+    );
     setAssistantAccess(CLAUDE, "operate");
     expect(getConnection(other)).toBeDefined();
     expect(getConnection(phone)).toBeDefined();
@@ -446,7 +444,40 @@ describe("what the person allows", () => {
       ...HOST,
       accountId: "user_b",
     });
-    expect(asB.assistant.access).toBe("pending");
+    expect(asB.admittedAs).toBe("pending");
+  });
+
+  it("refuses a write admitted as read even after the person grants operate access", async () => {
+    await admitAssistant(await token(), HOST);
+    setAssistantAccess(CLAUDE, "read");
+    const caller = await admitAssistant(await token(), HOST);
+    expect(caller.admittedAs).toBe("read");
+
+    setAssistantAccess(CLAUDE, "operate");
+    expect(storedAssistant(caller)?.access).toBe("operate");
+    expect(() => assertMayWrite(caller)).toThrow(
+      expect.objectContaining({ statusCode: 403, message: READ_ONLY })
+    );
+  });
+
+  it("keeps a held call tied to the account and machine that admitted it", async () => {
+    await admitAssistant(await token(), HOST);
+    setAssistantAccess(CLAUDE, "operate");
+    const caller = await admitAssistant(await token(), HOST);
+    expect(() => assertMayWrite(caller)).not.toThrow();
+    const otherHosts = [
+      { ...HOST, accountId: "user_b" },
+      { ...HOST, machineId: "other" },
+    ];
+    for (const host of otherHosts) {
+      state.session = { ...state.session!, accountId: host.accountId };
+      state.machineId = host.machineId;
+      const aud = `${host.cloudUrl}/mcp/${host.machineId}`;
+      await admitAssistant(await token({ sub: host.accountId, aud }), host);
+      expect(setAssistantAccess(CLAUDE, "operate")).toBe(true);
+      expect(storedAssistant(caller)).toBeUndefined();
+      expect(() => assertMayWrite(caller)).toThrow(expect.objectContaining({ statusCode: 403 }));
+    }
   });
 
   it("answers false for an assistant it does not know", () => {
@@ -491,7 +522,7 @@ describe("approvals that are not used", () => {
     vi.setSystemTime(Date.now() + 31 * DAY);
     state.invalidate.mockClear();
     const again = await admitAssistant(await token({ client_id: CODEX }), HOST);
-    expect(again.assistant.access).toBe("pending");
+    expect(again.admittedAs).toBe("pending");
     expect(state.invalidate).toHaveBeenCalledWith(["assistants"]);
   });
 

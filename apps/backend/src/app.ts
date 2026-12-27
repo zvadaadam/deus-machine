@@ -11,10 +11,11 @@ import {
   removeConnection,
   handleProtocolMessage,
   sendFrame,
+  setProtocolHandlers,
 } from "./services/ws.service";
-import { serveOperations } from "./services/query-engine";
+import { handleFrame, removeSubs, serveOperations } from "./services/query-engine";
 import { registry } from "./api";
-import { getRelayStatus } from "./services/relay.service";
+import { getRelayStatus, relayClientCount } from "./services/relay.service";
 import { getRecentRelayEvents, getRelayLogPath } from "./services/relay-log";
 import { getPreviewDiagnostics } from "./services/preview";
 import { getLocalServerScanDiagnostics } from "./services/local-servers.service";
@@ -34,6 +35,7 @@ import { deviceHub } from "./services/device-hub";
 
 export function createApp() {
   serveOperations(registry);
+  setProtocolHandlers(handleFrame, removeSubs);
   const app = new Hono();
   const { upgradeWebSocket, injectWebSocket } = createNodeWebSocket({ app });
 
@@ -65,16 +67,16 @@ export function createApp() {
     deviceHubRoutes(() => deviceHub.endpoint, upgradeWebSocket)
   );
 
-  // The tunnel's state, for the `deus` CLI and scripts on this computer. The
-  // app itself asks the `relayStatus` operation.
-  app.get("/api/relay/status", (c) => c.json(getRelayStatus()));
+  // The CLI and local diagnostics also report the number of open relay connections.
+  const relayStatus = () => ({ ...getRelayStatus(), clients: relayClientCount() });
+  app.get("/api/relay/status", (c) => c.json(relayStatus()));
   // Recent allowlisted relay lifecycle transitions + disk log location, for local debugging & agents.
   app.get("/api/relay/diagnostics", (c) => {
     if (!isLocalhost(getClientIp(c))) {
       return c.json({ error: "This endpoint is only available from localhost" }, 403);
     }
     return c.json({
-      status: getRelayStatus(),
+      status: relayStatus(),
       preview: {
         ...getPreviewDiagnostics(),
         portScan: getLocalServerScanDiagnostics(),
@@ -98,7 +100,7 @@ export function createApp() {
         onOpen(_evt, ws) {
           if (isLocal) {
             // Desktop/localhost connections skip token auth
-            connectionId = addConnection(ws, null);
+            connectionId = addConnection(ws, { kind: "window" });
             sendFrame(connectionId, { type: "connected", connectionId });
           }
           // Remote clients stay unauthenticated until initialize message
@@ -118,7 +120,7 @@ export function createApp() {
             if (msg.type === "initialize" && typeof msg.token === "string") {
               const device = validateDirectDeviceToken(msg.token);
               if (device) {
-                connectionId = addConnection(ws, device.id);
+                connectionId = addConnection(ws, { kind: "local-device", deviceId: device.id });
                 sendFrame(connectionId, { type: "connected", connectionId });
               } else {
                 ws.send(JSON.stringify({ type: "error", message: "Invalid token" }));

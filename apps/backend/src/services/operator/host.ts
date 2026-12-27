@@ -1,4 +1,4 @@
-// backend/src/services/assistants/host.ts
+// backend/src/services/operator/host.ts
 // This computer as the operator tools' host (`@zvada/agent-server/operator`,
 // LLP 0019): what a session is here, how one is read, and how a turn is
 // started, stopped and answered. The tools, their words, waits, rules and
@@ -57,7 +57,6 @@ import { agentReadiness, signedOutStart } from "@shared/agent-readiness";
 import type { AnyOp, InputOf, OutputOf } from "@shared/api/op";
 import * as sessions from "@shared/api/sessions";
 import { agentAuth, agentModels } from "@shared/api/settings";
-import { uuidv7 } from "@shared/lib/uuid";
 import * as workspaces from "@shared/api/workspaces";
 import type { FileChange } from "@shared/types/workspace";
 import type { SessionTurn } from "@shared/types/session";
@@ -73,7 +72,7 @@ import {
 } from "@shared/models";
 import { coordinatorNote, coordinatorTeam, workerModel } from "../boards/team";
 import { assignWorker, assignedModel } from "../boards/store";
-import { LOCAL_CALLER, type Caller } from "../../api/registry";
+import type { Caller } from "../../api/registry";
 import { closeBrowserSession } from "../agent";
 import { archiveWorkspace } from "../workspace-archive.service";
 import { createLocalWorkspace } from "../workspace-init.service";
@@ -106,7 +105,7 @@ import { continuedSettings, startSettings, type TurnSettings } from "../agent/tu
 import { sendMessage, stopSession } from "../agent/turns";
 import { invalidate, onInvalidate, runAsThisComputer as run } from "../query-engine";
 import { getServerName } from "../server-name";
-import { assertMayWrite, refusalFor, storedAccess } from "./access";
+import { assertMayWrite, refusalFor, storedAssistant } from "../assistants";
 import { viewMessage } from "./closing-words";
 import { homeRelative } from "./home-relative";
 import { replyFor, waitingOf } from "./waiting";
@@ -121,10 +120,6 @@ const STOP_WAIT_MS = 10_000;
 /** A caller of the tools here: an outside caller carrying the app's own, or a session. */
 export type Who = OperatorCaller<Caller>;
 const PERSON: Origin = { kind: "person" };
-
-/** The app's caller a call acts as: an outside caller's own; a session's acts as this computer. */
-const appCaller = (caller: Who): Caller =>
-  caller.kind === "external" ? caller.auth : LOCAL_CALLER;
 
 const originOf = (caller: Who): Origin =>
   caller.kind === "session"
@@ -193,7 +188,7 @@ const ROWS = `
     s.error_message AS s_error, s.error_category, s.message_count
   FROM workspaces w JOIN repositories r ON r.id = w.repository_id
   LEFT JOIN sessions s ON s.workspace_id = w.id
-  WHERE w.kind != 'cloud'`;
+  WHERE (s.id IS NOT NULL OR w.first_session_id IS NOT NULL) AND w.kind != 'cloud'`;
 
 function savedOutcome(
   text: string | null
@@ -397,8 +392,8 @@ export function queueView(caller: Who, sessionId: string) {
  * access is read again, and a bot's chat only reads (it answers its asker; it never operates chats).
  */
 function mayWrite(caller: Who) {
-  assertMayWrite(appCaller(caller));
-  if (caller.kind === "session" && getSessionRaw(getDatabase(), caller.sessionId)?.bot_id)
+  if (caller.kind === "external") return assertMayWrite(caller.auth);
+  if (getSessionRaw(getDatabase(), caller.sessionId)?.bot_id)
     throw new OperatorError(
       "unsupported",
       "A bot does not start, message, stop, rename or archive chats. Nothing was done."
@@ -445,24 +440,11 @@ export function createDeusHost(): DeusHost {
     return run(op, input);
   }
 
-  /**
-   * The rows, a workspace with neither a chat nor a first chat's id given one
-   * now (stored once), so it is listed, retried and removed like any other.
-   */
+  /** List only workspaces with a chat or the id reserved for their first chat. */
   function rows(where = "", ...args: unknown[]): Row[] {
-    const db = getDatabase();
-    const query = () =>
-      db
-        .prepare(`${ROWS} ${where} ORDER BY w.id, COALESCE(s.chat, 1e9), s.id`)
-        .all(...args) as Row[];
-    const found = query();
-    const missing = found.filter((r) => !r.session_id && !r.first_session_id);
-    if (!missing.length) return found;
-    for (const r of missing)
-      db.prepare(
-        "UPDATE workspaces SET first_session_id = ? WHERE id = ? AND first_session_id IS NULL"
-      ).run(uuidv7(), r.workspace_id);
-    return query();
+    return getDatabase()
+      .prepare(`${ROWS} ${where} ORDER BY w.id, COALESCE(s.chat, 1e9), s.id`)
+      .all(...args) as Row[];
   }
 
   /** Each chat's last ended turn, in one read. */
@@ -595,10 +577,16 @@ export function createDeusHost(): DeusHost {
   // ---- the commit checks: each re-reads, synchronously, right before its write ----
 
   /**
-   * A start may be made now: the caller still allowed, a starting chat not
-   * archived, an agent's new workspace under the cap, a chat's workspace ready.
+   * A start may be made now: the call not given up, the caller still allowed, a starting
+   * chat not archived, an agent's new workspace under the cap, a chat's workspace ready.
    */
   function mayStart(caller: Who, input: StartInput) {
+    // The agent check and the model read were awaited since the package last looked.
+    if (caller.signal?.aborted)
+      throw new OperatorError(
+        "unsupported",
+        "The call ended before this was done. Nothing was started."
+      );
     mayWrite(caller);
     if (caller.kind === "session" && entryById(caller.sessionId)?.status === "archived")
       throw new Refused({ code: "archived", sessions: [caller.sessionId] });
@@ -1111,22 +1099,18 @@ export function createDeusHost(): DeusHost {
     },
 
     authorize(caller, { effect, tool }) {
-      const { assistant } = caller.auth;
-      if (!assistant) return undefined;
+      if (caller.auth.kind !== "assistant") return undefined;
       // Feedback to the Deus team changes nothing here: an assistant allowed to read may send it.
       const wanted = effect === "read" || tool === "send_feedback" ? "read" : "operate";
-      // What its connection was admitted with, and what is stored now: the lower one holds.
-      const refusal =
-        refusalFor(assistant.access, wanted) ?? refusalFor(storedAccess(assistant), wanted);
+      const refusal = refusalFor(caller.auth, wanted);
       return refusal ? { code: "access", detail: refusal } : undefined;
     },
 
     // whoami adds only the context the caller can act on.
     async describe(caller) {
       if (caller.kind === "session") return coordinatorNote(caller);
-      const assistant = caller.auth.assistant;
-      const access = assistant ? `access: ${storedAccess(assistant) ?? "none"}. ` : "";
-      return `${access}${whereSentence()}`;
+      if (caller.auth.kind !== "assistant") return whereSentence();
+      return `access: ${storedAssistant(caller.auth)?.access ?? "none"}. ${whereSentence()}`;
     },
 
     async outcome(caller, entry) {

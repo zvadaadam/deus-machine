@@ -489,6 +489,21 @@ Logs, Worker state, the run's database and `results.json` (each check's
 evidence includes the tools' own words and what was skipped) go
 to `.context/assistants-e2e/`.
 
+### Real assistant CLIs (manual, spends model usage)
+
+With the same lab prerequisites and your CLI logins, run
+`AGNT_WORKSPACE=/path/to/agnt bun run test:e2e:assistants:agents`.
+Append `haiku`, `sonnet` or `codex` for one model. Each invocation runs six prompts
+per available model (18 total), skips missing or signed-out CLIs and takes
+`/tmp/deus-heavy-job.lock` until the stack is down. Only the fixture signs in
+to Deus. Codex needs a file login, symlinked into a temporary home.
+
+The runner checks the computer and the CLI answer for reads, a refused rename,
+a rename and reply, revocation during a stream, first contact and offline access.
+A failed check exits nonzero. Inspect the printed calls and words too: a model's
+wording varies, and a passing text check can hide a misleading clause. Keep this
+out of gates.
+
 ### `controls.browser.mjs`
 
 Runs the shared buttons, joined controls, menus, selects and tabs in an isolated

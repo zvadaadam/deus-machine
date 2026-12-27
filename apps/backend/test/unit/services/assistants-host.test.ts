@@ -9,7 +9,7 @@ import Database from "better-sqlite3";
 import { captureException } from "@sentry/node";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { z } from "zod";
 import { WireRequestError } from "@zvada/agent-server/client";
 import { createOperator, Refused } from "@zvada/agent-server/operator";
@@ -114,7 +114,7 @@ vi.mock("../../../src/services/workspace-checkout", () => ({
   initializeWorkspace: async () => {},
 }));
 vi.mock("../../../src/services/settings.service", () => ({ getSetting: vi.fn() }));
-vi.mock("../../../src/services/assistants/feedback", () => ({
+vi.mock("../../../src/services/operator/feedback", () => ({
   FEEDBACK_CATEGORIES: ["tool", "mcp", "ux", "docs", "model", "other"],
   FeedbackNotSent: class extends Error {},
   sendFeedback: async (report: unknown) => {
@@ -135,7 +135,7 @@ vi.mock("../../../src/services/assistants/store", () => ({
       : undefined,
 }));
 
-import { LOCAL_CALLER, type Caller } from "../../../src/api/registry";
+import { LOCAL_CALLER, Registry, type Caller } from "../../../src/api/registry";
 import handlers from "../../../src/api/assistants";
 import sessionHandlers from "../../../src/api/sessions";
 import workspaceHandlers from "../../../src/api/workspaces";
@@ -157,16 +157,17 @@ import {
   finishLocalStart,
   runWorkspaceAttempt,
 } from "../../../src/services/workspace-lifecycle";
-import { createDeusHost } from "../../../src/services/assistants/host";
+import { createDeusHost } from "../../../src/services/operator/host";
 import * as boards from "../../../src/services/boards/store";
 import * as access from "../../../src/services/assistants/access";
 import { getSetting } from "../../../src/services/settings.service";
-import { _resetOperator } from "../../../src/services/assistants/operator";
+import { _resetOperator, theOperator } from "../../../src/services/operator";
 import { READ_ONLY } from "../../../src/services/assistants/sentences";
 import { wireTestTurnNotices } from "../../fixtures/turn-notices";
 import { assistantCaller, insertBoard, operations } from "../../helpers";
 
 const LEAD = { kind: "session", sessionId: "s-lead" } as const;
+const totalChanges = () => state.db.prepare("SELECT total_changes()").pluck().get();
 
 function insertWorkspace(
   id: string,
@@ -808,8 +809,13 @@ describe("archiving a workspace with a running turn", () => {
 });
 
 describe("through MCP and as a chat's own tools", () => {
-  const mcp = (message: unknown, caller: Caller) =>
-    operations(handlers, caller)(api.agentMcp, { message }) as Promise<{
+  const mcp = (message: unknown, caller: Caller, signal?: AbortSignal) =>
+    new Registry(handlers).run(
+      api.agentMcp.name,
+      api.agentMcp.kind,
+      { message },
+      { caller, signal }
+    ) as Promise<{
       result: {
         content: Array<{ text: string }>;
         isError?: boolean;
@@ -817,11 +823,14 @@ describe("through MCP and as a chat's own tools", () => {
         instructions?: string;
       };
     }>;
+  const toolCall = (id: number, name: string, args: Record<string, unknown>) => ({
+    jsonrpc: "2.0",
+    id,
+    method: "tools/call",
+    params: { name, arguments: args },
+  });
   const call = async (caller: Caller, name: string, args: Record<string, unknown>) => {
-    const reply = await mcp(
-      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
-      caller
-    );
+    const reply = await mcp(toolCall(1, name, args), caller);
     return { text: reply.result.content[0].text as string, isError: reply.result.isError === true };
   };
 
@@ -937,6 +946,80 @@ describe("through MCP and as a chat's own tools", () => {
       ).toBeNull();
     });
 
+    it.each([
+      assistantCaller(),
+      LOCAL_CALLER,
+      { kind: "local-device", deviceId: "phone" } as const,
+      { kind: "relay-device", deviceId: "phone" } as const,
+    ])(
+      "ends a held wait and skips the batch's rename when the $kind disconnects",
+      async (caller) => {
+        vi.useFakeTimers();
+        onTestFinished(() => {
+          vi.useRealTimers();
+        });
+        state.live.set("s-lead", "running");
+        const connection = new AbortController();
+        const batch = mcp(
+          [
+            toolCall(1, "wait_for_sessions", { sessions: ["lead:1"], wait: 60 }),
+            toolCall(2, "rename", { session: "lead:1", name: "Too late" }),
+          ],
+          caller,
+          connection.signal
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(state.listeners.size).toBe(1);
+        connection.abort();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(state.listeners.size).toBe(0);
+        expect(await batch).toMatchObject([
+          {
+            id: 1,
+            result: { content: [{ text: expect.stringContaining("caller gave up the wait") }] },
+          },
+          {
+            id: 2,
+            result: {
+              isError: true,
+              content: [{ text: expect.stringContaining("The call ended") }],
+            },
+          },
+        ]);
+        expect(
+          state.db.prepare("SELECT title FROM sessions WHERE id = 's-lead'").pluck().get()
+        ).toBeNull();
+      }
+    );
+
+    it("keeps a batch read-only when the person grants more access between calls", async () => {
+      state.stored.claude = "read";
+      const batch = mcp(
+        [
+          { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_sessions" } },
+          {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "rename", arguments: { session: "lead:1", name: "Too early" } },
+          },
+        ],
+        assistantCaller("read")
+      );
+      // Closing the socket stops new frames. This batch is already running.
+      state.stored.claude = "operate";
+      expect(await batch).toMatchObject([
+        { id: 1, result: { content: [{ text: expect.stringContaining('"lead"') }] } },
+        {
+          id: 2,
+          result: { isError: true, content: [{ text: expect.stringContaining(READ_ONLY) }] },
+        },
+      ]);
+      expect(
+        state.db.prepare("SELECT title FROM sessions WHERE id = 's-lead'").pluck().get()
+      ).toBeNull();
+    });
+
     it("checks the assistant's current access again at the write", async () => {
       const assertMayWrite = access.assertMayWrite;
       vi.spyOn(access, "assertMayWrite").mockImplementationOnce((caller) => {
@@ -951,6 +1034,26 @@ describe("through MCP and as a chat's own tools", () => {
         state.db.prepare("SELECT title FROM sessions WHERE id = 's-lead'").pluck().get()
       ).toBeNull();
     });
+  });
+
+  it("sends a held first task when setup finishes after the assistant disconnects", async () => {
+    const connection = new AbortController();
+    const reply = await mcp(
+      toolCall(1, "start_session", { project: "demo-shop", message: "build", wait: 0 }),
+      assistantCaller(),
+      connection.signal
+    );
+    expect(reply.result.content[0].text).toContain("setting up");
+    connection.abort();
+    expect(state.sent).toEqual([]);
+    const entry = await theOperator().find(assistantWho(), "new1:1");
+    ready(entry);
+    expect(state.sent).toMatchObject([
+      {
+        input: { sessionId: entry.id, content: "build" },
+        origin: { kind: "assistant", id: "assistant:claude" },
+      },
+    ]);
   });
 
   it("shows the home-relative folder when a workspace fails to start and keeps the stored error", async () => {
@@ -1175,6 +1278,33 @@ describe("through MCP and as a chat's own tools", () => {
     }
   );
 
+  it.each<{ workspace?: string }>([{ workspace: "lead" }, {}])(
+    "makes nothing for a start whose caller is gone before the commit: %o",
+    async (where) => {
+      const connection = new AbortController();
+      // The host reads the model list after the package's last look and before its commit.
+      state.ops.agentModels = () => {
+        connection.abort();
+        return { lists: CATALOG_MODEL_LISTS };
+      };
+      const rows = () =>
+        ["sessions", "workspaces"].map(
+          (table) => state.db.prepare(`SELECT id FROM ${table}`).all().length
+        );
+      const before = rows();
+      await expect(
+        createOperator(createDeusHost()).call(
+          "start_session",
+          { project: "demo-shop", message: "go", model: "opus", wait: 0, ...where },
+          assistantWho(connection.signal)
+        )
+      ).rejects.toMatchObject({ code: "unsupported" });
+      expect(connection.signal.aborted).toBe(true);
+      expect(rows()).toEqual(before);
+      expect(state.sent).toHaveLength(0);
+    }
+  );
+
   it("surfaces the engine-down Restart Deus refusal on explicit-model start_session when the engine is disconnected", async () => {
     state.ops.agentModels = () => {
       throw new AgentServerDisconnectedError();
@@ -1272,6 +1402,31 @@ describe("through MCP and as a chat's own tools", () => {
     state.stored.claude = "read";
     const who = await call(assistantCaller("read"), "whoami", {});
     expect(who.text.split("\n").slice(1)).toEqual([`note: access: read. ${where}`]);
+  });
+
+  it("changes no SQLite row for any read-only tool called by a read-only assistant", async () => {
+    state.stored.claude = "read";
+    state.ops.agentAuth = () => ({ auth: [], clis: [], logins: [] });
+    insertWorkspace("w-old", "old", { state: "error" });
+    const reader = assistantCaller("read");
+    const args: Record<string, Record<string, unknown>> = {
+      whoami: {},
+      list_sessions: {},
+      read_session: { session: "lead:1" },
+      wait_for_sessions: { wait: 0 },
+      list_models: {},
+      read_queue: { session: "lead:1" },
+      read_changes: { session: "lead:1" },
+    };
+    for (const { name, readOnly } of theOperator().tools()) {
+      if (!readOnly) continue;
+      if (!Object.hasOwn(args, name))
+        throw new Error(`Missing arguments for read-only tool ${name}`);
+      const before = totalChanges();
+      const result = await call(reader, name, args[name]);
+      expect(totalChanges(), name).toBe(before);
+      expect(result.isError, `${name}: ${result.text}`).toBe(false);
+    }
   });
 
   it("an assistant allowed to read reads, is refused a write, and may send feedback's write", async () => {
@@ -1514,13 +1669,14 @@ describe("through MCP and as a chat's own tools", () => {
   });
 });
 
-const assistantWho = (access = "operate") =>
+const assistantWho = (signal?: AbortSignal) =>
   ({
     kind: "external",
     id: "assistant:claude",
     speaksAs: "assistant",
     name: "Claude",
-    auth: assistantCaller(access as never),
+    auth: assistantCaller(),
+    signal,
   }) as never;
 const startInput = (extra: Record<string, unknown> = {}) =>
   ({
@@ -1794,17 +1950,13 @@ describe("the first task's hand-off, numbers, and what a view shows (H7, H8, H12
     expect(w.current_session_id).toBe("zz-second");
   });
 
-  it("H12: a workspace with neither a chat nor a first chat's id is given one, stored once", async () => {
+  it("H12: a workspace with neither a chat nor a first chat's id is omitted and listing changes no row", async () => {
     const host = createDeusHost();
     insertWorkspace("w-old", "old", { state: "error" });
-    const first = (await host.list(LOCAL_CALLER as never, {})).find(
-      (e) => e.workspace.id === "w-old"
-    );
-    expect(first).toMatchObject({ status: "error" });
-    const again = (await host.list(LOCAL_CALLER as never, {})).find(
-      (e) => e.workspace.id === "w-old"
-    );
-    expect(again?.id).toBe(first?.id);
+    const before = totalChanges();
+    const listed = await host.list(LOCAL_CALLER as never, {});
+    expect(listed.map((entry) => entry.id)).toEqual(["s-lead"]);
+    expect(totalChanges()).toBe(before);
   });
 
   it("H15: an agent the start names that does not run here makes no chat", async () => {

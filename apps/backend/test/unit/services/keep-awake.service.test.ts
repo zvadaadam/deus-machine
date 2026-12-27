@@ -44,7 +44,7 @@ afterEach(() => {
 
 describe("keep the Mac awake for a connected device", () => {
   it("asks while a paired device is connected, and stops a while after it leaves", () => {
-    const id = addConnection(socket, "device-1", true);
+    const id = addConnection(socket, { kind: "relay-device", deviceId: "device-1" });
     removeConnection(id);
     expect(written).toEqual(["DEUS_KEEP_AWAKE:1\n"]);
     vi.advanceTimersByTime(KEEP_AWAKE_GRACE_MS);
@@ -52,16 +52,16 @@ describe("keep the Mac awake for a connected device", () => {
   });
 
   it("stays awake through a reconnect inside the grace period", () => {
-    removeConnection(addConnection(socket, "device-1", true));
+    removeConnection(addConnection(socket, { kind: "relay-device", deviceId: "device-1" }));
     vi.advanceTimersByTime(KEEP_AWAKE_GRACE_MS / 2);
-    const back = addConnection(socket, "device-1", true);
+    const back = addConnection(socket, { kind: "relay-device", deviceId: "device-1" });
     vi.advanceTimersByTime(KEEP_AWAKE_GRACE_MS);
     expect(written).toEqual(["DEUS_KEEP_AWAKE:1\n"]);
     removeConnection(back);
   });
 
   it("ignores the desktop's own window, which has no device, without reading settings", () => {
-    const id = addConnection(socket, null);
+    const id = addConnection(socket, { kind: "window" });
     removeConnection(id);
     syncKeepAwake();
     expect(written).toEqual(["DEUS_KEEP_AWAKE:0\n"]);
@@ -69,8 +69,8 @@ describe("keep the Mac awake for a connected device", () => {
   });
 
   it("reports only changes, however many devices come and go", () => {
-    const a = addConnection(socket, "device-1", true);
-    const b = addConnection(socket, "device-2");
+    const a = addConnection(socket, { kind: "relay-device", deviceId: "device-1" });
+    const b = addConnection(socket, { kind: "local-device", deviceId: "device-2" });
     removeConnection(a);
     removeConnection(b);
     vi.advanceTimersByTime(KEEP_AWAKE_GRACE_MS);
@@ -78,7 +78,7 @@ describe("keep the Mac awake for a connected device", () => {
   });
 
   it("turning the setting off releases it at once, while a device stays connected", () => {
-    const id = addConnection(socket, "device-1", true);
+    const id = addConnection(socket, { kind: "relay-device", deviceId: "device-1" });
     settings.values.remote_keep_awake = false;
     syncKeepAwake();
     expect(written).toEqual(["DEUS_KEEP_AWAKE:1\n", "DEUS_KEEP_AWAKE:0\n"]);
@@ -86,9 +86,9 @@ describe("keep the Mac awake for a connected device", () => {
   });
 
   it("turning remote access off releases it and disconnects the local network", () => {
-    const relayed = addConnection(socket, "phone", true);
+    const relayed = addConnection(socket, { kind: "relay-device", deviceId: "phone" });
     const close = vi.fn();
-    addConnection({ send: vi.fn(), close }, "laptop");
+    addConnection({ send: vi.fn(), close }, { kind: "local-device", deviceId: "laptop" });
     settings.values.remote_access_enabled = false;
     disconnectDirectDevices();
     syncKeepAwake();

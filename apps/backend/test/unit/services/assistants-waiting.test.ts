@@ -1,12 +1,12 @@
 // What a chat's agent waits on, in the operator's words, and an answer back
-// as the app's own cards give it (services/assistants/waiting.ts).
+// as the app's own cards give it (services/operator/waiting.ts).
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../src/services/agent/tool-relay", () => ({
   isPrompt: (method: string) => method === "askUserQuestion" || method === "exitPlanMode",
 }));
 
-import { replyFor, waitingOf } from "../../../src/services/assistants/waiting";
+import { replyFor, waitingOf } from "../../../src/services/operator/waiting";
 
 const question = {
   requestId: "q1",

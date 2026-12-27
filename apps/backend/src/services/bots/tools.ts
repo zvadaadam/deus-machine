@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { HostToolSource } from "@zvada/agent-server/core";
 import type { SessionCaller } from "@zvada/agent-server/operator";
 import { tool } from "@shared/host-tool";
-import { runTool } from "../assistants/operator";
+import { runTool } from "../operator";
 import { askBot } from "./asks";
 import { watchAsks } from "./delivery";
 import { activeLocalChat } from "./chats";

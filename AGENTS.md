@@ -595,7 +595,7 @@ A send to a bot's chat runs on the bot's agent, model and thinking whatever the 
 When the person tags `@Name`, the chat's agent writes the ask and its `ask_bot` call (`askBot` in `services/bots/asks.ts`) records a `bot_asks` row and queues the ask in the bot's chat. The asking chat's conversation goes with it (`shared/bot-messages.ts`), read from its last 40 messages: the person's words of each turn, steers included, and its agent's closing words, each clipped to 800 characters, the newest kept up to 6,000 in all. A call made in Plan mode, while off, or after its turn was stopped records nothing.
 An ask's state is derived from the bot's turn and queue; only why an ask may never have run is stored (`bot_asks.skipped`: its queued send removed, or its turn stopped). A bot's turn a restart cut off carries the engine's `server_restart` category (`RESTART_CUT`, written by `settleInterruptedSessions`); it and an ask that left no trace read as not answered and may be asked again. Stopping an ask stops that ask (`stopAsk`); the asks queued behind it run.
 When all of an asking turn's asks have settled, `services/bots/delivery.ts` sends the asking chat one message with their closing words, each read from the bot's turn that answered, through `services/agent/agent-delivery.ts` as the coordinator's wake does. It sends only when the chat is free (`chatFree`: no turn holds it, nothing is queued and the queue is not held), so the message starts at once, as its own turn (never a steer), with the chat's settings and mode of that moment; every ask is checked again, and the chat's freedom too, in the step that marks them and queues it. A start that fails leaves the message in the chat's queue, held with its reason, like any agent's message; Resume runs it. At startup and when Bots turns on, a marked delivery whose user message's text is not stored and that is not on its way is un-marked and sent again: one a quit lost, and one the person removed from the queue, which stays removed until then. The person sees "Asked" and who answered as two quiet lines (`features/bots/BotLines.tsx`), and the tray above the composer while the bots work. While an answers message is being sent, the window hides its row in the queue. A waiting one from a bot's chat reads "Answers from the bots you asked", a waiting ask in a bot's chat reads as its question (`queuedWords` in `shared/bot-messages.ts`), and neither can be edited. Remove on a waiting ask in a bot's chat stops that ask (`stopAsk`), so it reads as stopped.
-A bot never asks another bot. `mayWrite` in `services/assistants/host.ts` refuses every write a bot's chat makes through the session tools; it may still send feedback. No other chat can send to, stop, rename or archive a bot's chat (`mayReachBotChat`).
+A bot never asks another bot. `mayWrite` in `services/operator/host.ts` refuses every write a bot's chat makes through the session tools; it may still send feedback. No other chat can send to, stop, rename or archive a bot's chat (`mayReachBotChat`).
 Whether a chat has `ask_bot` is decided the first time its tools are asked and kept for the process, so its tools and its words agree when the setting changes: chats already running get bots after Deus restarts, new chats at once. Turned off, a chat that already has `ask_bot` keeps the tool until Deus restarts, while `chatBots.canAsk` reads false; a call made while off is refused in words before a bot's chat, an ask row or a repository is made. A bot's chat has no tools of its own, so its rules and folder follow the setting turn by turn.
 One shortcut remains: there is no screen to make, edit or remove a bot (Customize only reads them).
 
@@ -623,16 +623,53 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   and creates the relay object if needed, even for a machine id never registered.
   Enough requests can slow that machine's chat. Checking the key at the edge would
   need a secret there. A previously paired device keeps the key until the Mac restarts.
-- **The Mac** approves each device once (pairing code, or the QR link
-  `/s/<machine>#pair=CODE`, whose fragment never reaches a server) and binds the
-  grant to the relay-verified account and this machine id
-  (`paired_devices.account_id`, `machine_id`). Relay grants work only through the
+- **The Mac** gives each device a grant bound to the relay-verified account and
+  this machine id (`paired_devices.account_id`, `machine_id`). A browser signed
+  in to the same account gets one with no code, unless "Require code for new
+  browsers" (`remote_require_approval`) is on; otherwise a device pairs once
+  with a code (typed, or in the QR link `/s/<machine>#pair=CODE`, whose fragment
+  never reaches a server). Relay grants work only through the
   relay; local-network (direct) grants only directly. The tunnel follows the
   desktop's account: sign-out closes it, switching accounts replaces it. A
   computer removed from the account stays off (and its relay grants are retired)
   until remote access is turned on again. Only the desktop process that spawned
   the backend (the spawn token it wrote on the backend's stdin) may hand it
   account credentials.
+- **Who a relay client is** is decided by one function, `decideAdmission`
+  (`services/relay-admission.ts`), which issues no grant and opens no
+  connection (the grant on file and the approval setting are handed to it as
+  functions): an assistant's sign-in still to be verified, the account's own
+  browser asking for a grant, a paired device, or a refusal with its reason.
+  Whatever a client offers, the account the relay verified must be the one the
+  tunnel serves. On the wire every offer travels in
+  `client_connected.deviceToken`: a grant (64 hex characters), an
+  assistant's sign-in token (a JWT; Deus Cloud declares no `mode`, so its
+  three-part shape tells it, and the Mac then verifies it), or nothing with
+  `mode: "account"`, which alone asks for a new grant. A revoked grant is
+  refused, never replaced. `relay.service.ts` carries the decision out. A
+  client id gets one decision: the relay forwards every sign-in frame a client
+  sends before the first answer, and only the first is acted on, refused or
+  not, until the relay says that client left. A pairing request is answered
+  once as well.
+- **Who is calling.** An admitted connection carries one `Caller`
+  (`api/registry.ts`) to the handler its frame asks for and to the tools: this
+  computer's window, a device on the local network, a device through the relay,
+  or an assistant. Handlers ask `caller.kind`; only a device has a device id,
+  only an assistant an end time. An operation a tool runs for its caller runs
+  as this computer (`runAsThisComputer`), so the tool checks the caller first.
+  An asynchronous read or a write also gets a `signal` that aborts when its
+  connection is gone (`Ctx` in `api/registry.ts`); a live read answers in one
+  step and gets none. A listener that throws when a connection opens or closes
+  is logged and never stops the transport (`ws.service.ts`).
+  `createApp` wires both transports to the query engine.
+- **Tunnel status.** The live `relayStatus` says how the tunnel stands and
+  nothing about who is connected, so a client coming or going pushes nothing.
+  The device list is its own live read (`pairedDevices`). How many relay
+  clients are open, assistants' requests included, is `relayClientCount()`:
+  for `GET /api/relay/status` (`deus status`), the diagnostics and the relay log.
+  The diagnostics keep the events of clients coming and going (`client.*`) in
+  a ring of their own (`relay-log.ts`), so they cannot push out the tunnel's
+  history.
 - **The browser** signs in with its own `deus-web` session, lists computers at
   `/connect`, and stores grants per account and computer, so signing out keeps
   them and signing back in reconnects without a code. Every dial fetches a fresh
@@ -661,7 +698,16 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   denied (`store.forgetUnused`, run at admission and at startup, never on a
   timer; the list, a pure read, leaves such rows out until then), so a client
   that registers itself anew at each sign-in (Codex) leaves no allowed entries
-  behind. A change or removal closes its connections. Its `name` and `host`
+  behind. A change or removal closes its connections. A batch already running
+  still reaches its next call, so each call may do only what its connection was
+  admitted with (`admittedAs`) and what is stored now, whichever is lower
+  (`refusalFor` in `services/assistants/access.ts`). Once its connection is
+  gone the call's `signal` is aborted: a held wait answers at once and the
+  package begins no further write, inside one call too (an interrupt that has
+  asked for the stop sends nothing after it, as when its wait runs out). The
+  host makes no chat or workspace for a start given up before its commit
+  (`mayStart`). The connection ending does not by itself drop a first task
+  already held for a workspace that is still setting up. Its `name` and `host`
   (where its sign-in returns to, shown because a name can be faked) come from
   Deus Cloud (`GET /me/assistants/<clientId>`, never blocking admission; a
   failed lookup is tried again on a later contact, at most every five
@@ -681,7 +727,7 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
 - **What an assistant reaches**: one operation, `agentMcp` (one MCP JSON-RPC
   message or a batch in, the response, an array or null out). This computer
   answers MCP itself: the handler is `createMcpHandler` from
-  `@zvada/agent-server/operator`, built once in `services/assistants/operator.ts`
+  `@zvada/agent-server/operator`, built once in `services/operator/index.ts`
   (server `deus`, titled "Deus on <computer name>", `services/server-name.ts`).
   `tools/list` is the same for every caller, since assistants keep it from when
   they connect. The registry refuses an assistant everything else
@@ -700,20 +746,26 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   assistant's access also closes its connections. A refusal is the package's
   `refused (<code>): <sentence>`; any other failure is reported by the host
   and reaches a model as the package's one generic sentence, never its text.
-- **The tools** (LLP 0019 in `@zvada/agent-server`): the package's `whoami`,
+- **The tools** (LLP 0019 in `@zvada/agent-server`) live in
+  `services/operator/`, whose `index.ts` is what the MCP handler, chats, boards
+  and bots import. `services/assistants/` holds only who may come in (the
+  sign-in check, approvals, labels) and is asked for an assistant's name and
+  access. The package supplies `whoami`,
   `list_sessions`, `read_session`, `wait_for_sessions`, `list_models`,
   `start_session`, `send_message`, `answer_request`, `stop_sessions` and
-  `archive`, their words, waits, rules and limits; Deus is their host
-  (`services/assistants/host.ts`) and adds `read_queue`, `manage_queue`, `read_changes`,
+  `archive`, with their words, waits, rules and limits. Deus hosts them
+  (`services/operator/host.ts`) and adds `read_queue`, `manage_queue`, `read_changes`,
   `rename` for a chat or workspace, `add_project` and `send_feedback` (a report about Deus
   itself to the Deus team's Hivenet board,
-  `services/assistants/feedback.ts`: the report alone,
+  `services/operator/feedback.ts`: the report alone,
   `consent.telemetry: false`). The registry refuses project removal as an assistant operation.
   Neither the assistant nor the chat tool list offers it.
   A session is one chat of one of this computer's
   own workspaces (`workspace:N`, numbered by creation; cloud workspaces are
   not listed); a workspace being set up is its first chat under the id minted
-  with it (`first_session_id`). Who started each workspace, chat and message
+  with it (`first_session_id`). A tool that reads changes no row
+  (`assistants-host.test.ts` holds every read-only tool to SQLite's change
+  count). Who started each workspace, chat and message
   is kept (`started_by`, `messages.origin`), and the agent reading a message
   is told who sent it. `list_sessions` dates a working chat by its last agent event, or
   its send until one arrives. Other chats use their last prompt or turn end, whichever is later.
@@ -748,7 +800,7 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   in the engine catalog (which can differ from the composer's account default because a send does not wait for a model list) or refuses the
   follow-up if the catalog has none. A project only in the cloud is refused
   at start with the `add_project` call that puts it here.
-  `add_project(repository)` (`services/assistants/add-project.ts`, a write)
+  `add_project(repository)` (`services/operator/add-project.ts`, a write)
   takes a GitHub `owner/name` or an https or ssh address and nothing else. It
   returns the project already here for that repository, adopts
   `~/Developer/<name>` when that folder is already its clone, refuses any other

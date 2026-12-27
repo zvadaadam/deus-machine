@@ -1,4 +1,4 @@
-// backend/src/services/assistants/operator.ts
+// backend/src/services/operator/index.ts
 // The operator tools this computer offers (`@zvada/agent-server/operator`,
 // LLP 0019): the package's session tools over this computer's chats
 // (./host.ts), and Deus's workspace changes, queue controls, project cloning and feedback.
@@ -39,13 +39,13 @@ import { updateSessionTitle } from "@shared/api/sessions";
 import * as workspaces from "@shared/api/workspaces";
 import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
 import { TitleSchema } from "@shared/title";
-import type { Caller } from "../../api/registry";
+import type { Caller, Ctx } from "../../api/registry";
 import { sameOrigin } from "../../db";
 import { NotFoundError } from "../../lib/errors";
 import { removeQueuedMessage, resumeQueuedMessages, steerQueuedMessage } from "../agent/queue";
 import { holdingTurn } from "../agent/chat-turn";
 import { getServerName } from "../server-name";
-import { currentHost } from "./access";
+import { storedAssistant } from "../assistants";
 import { addProjectTool } from "./add-project";
 import { FEEDBACK_CATEGORIES, FeedbackNotSent, sendFeedback } from "./feedback";
 import {
@@ -59,7 +59,9 @@ import {
   type DeusHost,
   type Who,
 } from "./host";
-import * as store from "./store";
+
+export { clip, closingWords, closingWordsOf } from "./closing-words";
+export { limitNote } from "./host";
 
 /** One answer shows this much of a file's diff, in whole lines, and names the call that reads on. */
 const DIFF_LIMIT = 20_000;
@@ -410,7 +412,7 @@ export function theOperator(): Operator<Caller> {
       // What failed is reported here; the caller is told only the package's sentence.
       onError: (error, tool) => {
         Sentry.captureException(error, { tags: { operatorTool: tool } });
-        console.error(`[Assistants] ${tool} failed:`, error);
+        console.error(`[Operator] ${tool} failed:`, error);
       },
     });
     operator = made;
@@ -425,37 +427,40 @@ export function operatorHost(): DeusHost {
 }
 
 /** An outside caller as the package knows it: an assistant speaks as itself, a device or the window as the person. */
-function external(caller: Caller): ExternalCaller<Caller> {
-  const assistant = caller.assistant;
-  const host = assistant && currentHost();
-  const name = host ? store.findAssistant(host, assistant.clientId)?.name : undefined;
+function external({ caller, signal }: Ctx): ExternalCaller<Caller> {
+  if (caller.kind === "assistant") {
+    return {
+      kind: "external",
+      id: `assistant:${caller.clientId}`,
+      speaksAs: "assistant",
+      name: storedAssistant(caller)?.name ?? caller.clientId,
+      endsAt: caller.endsAt,
+      signal,
+      auth: caller,
+    };
+  }
   return {
     kind: "external",
-    id: assistant
-      ? `assistant:${assistant.clientId}`
-      : caller.deviceId
-        ? `device:${caller.deviceId}`
-        : "window",
-    speaksAs: assistant ? "assistant" : "person",
-    ...(assistant ? { name: name ?? assistant.clientId } : {}),
-    ...(caller.endsAt !== undefined ? { endsAt: caller.endsAt } : {}),
+    id: caller.kind === "window" ? "window" : `device:${caller.deviceId}`,
+    speaksAs: "person",
+    signal,
     auth: caller,
   };
 }
 
-let handler: McpHandler<Caller> | null = null;
+let handler: McpHandler<Ctx> | null = null;
 
 /**
- * Answer one MCP message (or a batch) for `caller`: the JSON-RPC response, an
+ * Answer one MCP message (or a batch) for `ctx.caller`: the JSON-RPC response, an
  * array for a batch, or null when there is nothing to answer. A refusal is an
  * `isError` tool result in words the model can act on; any other failure is
  * one generic sentence (the package's `refused (failed)`), reported by the host.
  */
-export function answerMcp(message: unknown, caller: Caller): Promise<unknown> {
-  handler ??= createMcpHandler(
+export function answerMcp(message: unknown, ctx: Ctx): Promise<unknown> {
+  handler ??= createMcpHandler<Ctx>(
     {
       tools: () => theOperator().tools(),
-      call: (name, args, from: Caller) => theOperator().call(name, args, external(from)),
+      call: (name, args, from) => theOperator().call(name, args, external(from)),
     },
     {
       name: "deus",
@@ -464,7 +469,7 @@ export function answerMcp(message: unknown, caller: Caller): Promise<unknown> {
       instructions: `${whereSentence()} Start with list_sessions to see them; what you may do here is decided by the person on this computer.`,
     }
   );
-  return handler(message, caller);
+  return handler(message, ctx);
 }
 
 /**

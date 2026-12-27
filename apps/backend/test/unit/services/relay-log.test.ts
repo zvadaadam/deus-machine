@@ -22,6 +22,18 @@ afterEach(async () => {
 });
 
 describe("relay-log", () => {
+  it("keeps tunnel events while client events fill their own ring, in arrival order", () => {
+    _resetRelayLogForTest(null);
+    recordRelayEvent({ event: "tunnel.open", state: "connecting" });
+    for (let i = 0; i < 150; i++) recordRelayEvent({ event: `client.${i}`, state: "connected" });
+    recordRelayEvent({ event: "tunnel.ping", state: "connected" });
+
+    const events = getRecentRelayEvents().map(({ event }) => event);
+    expect(events).toHaveLength(102);
+    expect(events.slice(0, 2)).toEqual(["tunnel.open", "client.50"]);
+    expect(events.slice(-2)).toEqual(["client.149", "tunnel.ping"]);
+  });
+
   it("keeps a bounded ring buffer and appends NDJSON events to disk", async () => {
     tempDir = await mkdtemp(path.join(tmpdir(), "deus-relay-log-"));
     const logPath = path.join(tempDir, "logs", "relay.jsonl");

@@ -14,8 +14,7 @@ import { getDatabase } from "../../lib/database";
 import { agentDelivery, type NextAgentMessage } from "../agent/agent-delivery";
 import type { TurnWatch } from "../agent/chat-turn";
 import { enqueueMessage, isSendPending, removeQueuedMessage } from "../agent/queue";
-import { clip, closingWordsOf } from "../assistants/closing-words";
-import { operatorHost } from "../assistants/operator";
+import { clip, closingWordsOf, operatorHost } from "../operator";
 import { onInvalidate } from "../query-engine";
 import {
   askRows,

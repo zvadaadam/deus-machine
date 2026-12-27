@@ -107,7 +107,8 @@ vi.mock("../../../src/services/remote-machine.service", () => ({
   },
 }));
 
-vi.mock("../../../src/services/assistants", () => ({
+vi.mock(import("../../../src/services/assistants"), async (original) => ({
+  ...(await original()),
   admitAssistant: (...args: unknown[]) => transport.admitAssistant(...args),
 }));
 
@@ -120,12 +121,13 @@ vi.mock("../../../src/services/query-engine", () => ({
 import {
   disconnectFromRelay,
   getRelayStatus,
+  relayClientCount,
   probeRelayTunnel,
   reconcileRelay,
 } from "../../../src/services/relay.service";
 import { _resetRelayLogForTest } from "../../../src/services/relay-log";
 import { _clearAll } from "../../../src/services/remote-auth.service";
-import { closeAll } from "../../../src/services/ws.service";
+import { closeAll, setProtocolHandlers } from "../../../src/services/ws.service";
 import {
   CloudRequestError,
   MachineRemovedError,
@@ -151,6 +153,7 @@ async function flushMicrotasks(rounds = 5) {
 
 describe("Relay tunnel model-based state-machine simulation", () => {
   beforeEach(() => {
+    setProtocolHandlers(transport.query, transport.unsubscribe);
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -271,7 +274,7 @@ describe("Relay tunnel model-based state-machine simulation", () => {
 
         // 2. When off, signed_out, or removed: zero clients and no live open socket
         if (status.state === "off" || status.state === "signed_out" || status.state === "removed") {
-          expect(status.clients, `clients leaked while ${status.state}: ${ctx}`).toBe(0);
+          expect(relayClientCount(), `clients leaked while ${status.state}: ${ctx}`).toBe(0);
           const openSockets = transport.sockets.filter((s) => s.readyState === 1);
           expect(openSockets.length, `open socket leaked while ${status.state}: ${ctx}`).toBe(0);
         }
@@ -314,7 +317,7 @@ describe("Relay tunnel model-based state-machine simulation", () => {
         if (roll < 0.14) {
           // Mutate settings / account and reconcile
           const sub = rng();
-          if (statusBefore.clients > 0 && sub < 0.75) resetsWithLiveClients++;
+          if (relayClientCount() > 0 && sub < 0.75) resetsWithLiveClients++;
           if (sub < 0.25) {
             transport.remoteAccess = !transport.remoteAccess;
             trace.push(`toggle(${transport.remoteAccess})`);
@@ -388,7 +391,7 @@ describe("Relay tunnel model-based state-machine simulation", () => {
                 type: "client_connected",
                 clientId: cid,
                 accountId: targetAcct,
-                // JWT shape (`a.b.c`) triggers `isAssistantToken`
+                // Deus Cloud sends a three-part token without a mode.
                 deviceToken: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1In0.sig",
               }
             : {
@@ -407,7 +410,10 @@ describe("Relay tunnel model-based state-machine simulation", () => {
           if (rng() < 0.7) {
             trace.push(`asst.ok(${pending!.accountId})`);
             pending!.resolve({
-              assistant: { clientId: pending!.clientId, access: "operate" },
+              kind: "assistant",
+              clientId: pending!.clientId,
+              host: { accountId: pending!.accountId, machineId: `machine-${pending!.accountId}` },
+              admittedAs: "operate",
               endsAt: Date.now() + 60_000,
             });
           } else {
@@ -446,6 +452,7 @@ describe("Relay tunnel model-based state-machine simulation", () => {
           // Stale socket interference — MUST have zero effect on status or current clients
           const stale = transport.sockets[Math.floor(rng() * (transport.sockets.length - 1))]!;
           const before = getRelayStatus();
+          const clientsBefore = relayClientCount();
           if (before.connected) staleOnConnectedSteps++;
           trace.push("stale_socket_event");
           stale.handlers.get("open")?.();
@@ -456,7 +463,7 @@ describe("Relay tunnel model-based state-machine simulation", () => {
             getRelayStatus().state,
             `stale socket changed state: ${trace.slice(-6).join("->")}`
           ).toBe(before.state);
-          expect(getRelayStatus().clients).toBe(before.clients);
+          expect(relayClientCount()).toBe(clientsBefore);
         } else {
           const dt = pick(rng, [5_000, 15_000, 30_000, 70_000]);
           trace.push(`tick(${dt}ms)`);
@@ -471,7 +478,7 @@ describe("Relay tunnel model-based state-machine simulation", () => {
       disconnectFromRelay();
       await flushMicrotasks();
       const statusAfter = getRelayStatus();
-      expect(statusAfter.clients).toBe(0);
+      expect(relayClientCount()).toBe(0);
       expect(statusAfter.connected).toBe(false);
       const ticketsAtTeardown = ticketCalls;
       const socketsAtTeardown = transport.sockets.length;

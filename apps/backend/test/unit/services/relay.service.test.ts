@@ -153,16 +153,18 @@ vi.mock("../../../src/services/remote-machine.service", () => ({
   },
 }));
 // Only admission is stood in for: which credential is an assistant's is the real check.
-vi.mock("../../../src/services/assistants", () => ({ admitAssistant: transport.admitAssistant }));
+vi.mock(import("../../../src/services/assistants"), async (original) => ({
+  ...(await original()),
+  admitAssistant: transport.admitAssistant,
+}));
 vi.mock("../../../src/services/query-engine", () => ({
-  handleFrame: transport.query,
-  removeSubs: transport.unsubscribe,
   invalidate: transport.invalidate,
 }));
 
 import {
   disconnectFromRelay,
   getRelayStatus,
+  relayClientCount,
   probeRelayTunnel,
   reconcileRelay,
 } from "../../../src/services/relay.service";
@@ -171,23 +173,21 @@ import {
   flushRelayLog,
   getRecentRelayEvents,
 } from "../../../src/services/relay-log";
-import {
-  _clearAll,
-  generatePairCode,
-  revokeDevice,
-} from "../../../src/services/remote-auth.service";
+import * as auth from "../../../src/services/remote-auth.service";
 import {
   addConnection,
   closeAll,
   getConnection,
   handleProtocolMessage,
   sendFrame,
+  setProtocolHandlers,
 } from "../../../src/services/ws.service";
 import {
   CloudRequestError,
   MachineRemovedError,
 } from "../../../src/services/remote-machine.service";
-import { AssistantRefusedError } from "../../../src/services/assistants/token";
+import { AssistantRefusedError } from "../../../src/services/assistants";
+import { assistantCaller } from "../../helpers";
 import { connectedDeviceIds } from "../../../src/services/ws.service";
 import { resolveBrowserFile } from "../../../src/services/browser-files";
 import { fileHandles } from "../../../src/services/relay-file-handles";
@@ -229,7 +229,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   _resetRelayLogForTest(null);
   randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
-  _clearAll();
+  auth._clearAll();
   transport.sockets.length = 0;
   transport.deleted = false;
   transport.remoteAccess = true;
@@ -250,6 +250,7 @@ beforeEach(async () => {
     machineId: MACHINE,
     ticket: `ticket-for-${session.accountId}`,
   }));
+  setProtocolHandlers(transport.query, transport.unsubscribe);
   await openTunnel();
   transport.invalidate.mockReset();
 });
@@ -374,7 +375,7 @@ describe("account-bound tunnel", () => {
       deviceToken: "t",
       accountId: "user_a",
     });
-    expect(getRelayStatus().clients).toBe(1);
+    expect(relayClientCount()).toBe(1);
 
     transport.session = {
       cloudUrl: "https://cloud.test",
@@ -387,7 +388,8 @@ describe("account-bound tunnel", () => {
     await vi.waitFor(() => expect(transport.sockets).toHaveLength(2));
     const second = tunnel();
     expect(second.protocols).toEqual([RELAY_PROTOCOL, "ticket-for-user_b"]);
-    expect(getRelayStatus()).toMatchObject({ accountId: "user_b", clients: 0 });
+    expect(getRelayStatus().accountId).toBe("user_b");
+    expect(relayClientCount()).toBe(0);
 
     // Neither a late close nor a late registration belongs to the replacement.
     first.handlers.get("close")!(1000, "");
@@ -551,6 +553,20 @@ describe("account-bound device grants", () => {
     expect(frames().at(-1)).toEqual({ type: "auth_response", clientId: "c1", allowed: true });
   });
 
+  it("ignores a wrong token for a device that is already attached", () => {
+    receive({ type: "client_connected", clientId: "c1", deviceToken: "t", accountId: "user_a" });
+    const device = connectionOf("c1")!;
+    expect(device.caller).toEqual({ kind: "relay-device", deviceId: "phone" });
+
+    transport.deleted = true; // The second token would find no grant.
+    receive({ type: "client_connected", clientId: "c1", deviceToken: "bad", accountId: "user_a" });
+    expect(frames().filter((f) => f.type === "auth_response")).toEqual([
+      { type: "auth_response", clientId: "c1", allowed: true },
+    ]);
+    expect(connectionOf("c1")).toBe(device);
+    expect(transport.query).toHaveBeenCalledTimes(2);
+  });
+
   it("admits an escaped text envelope at the byte limit and refuses one more byte", () => {
     const clientId = "phone";
     receive({ type: "client_connected", clientId, deviceToken: "t", accountId: "user_a" });
@@ -616,7 +632,7 @@ describe("account-bound device grants", () => {
   });
 
   it("binds a relay pairing to the relay-verified account", () => {
-    const { code } = generatePairCode();
+    const { code } = auth.generatePairCode();
     receive({ type: "pair_request", pairId: "p1", code, deviceName: "Phone", accountId: "user_a" });
     expect(frames().at(-1)).toMatchObject({ type: "pair_response", pairId: "p1", success: true });
     const insert = transport.run.mock.calls.find(([sql]) => String(sql).includes("INSERT"))!;
@@ -632,9 +648,15 @@ describe("account-bound device grants", () => {
   });
 
   it("refuses a pairing for an account this computer is not signed in to", () => {
-    const { code } = generatePairCode();
+    const { code } = auth.generatePairCode();
     receive({ type: "pair_request", pairId: "p1", code, deviceName: "Phone", accountId: "user_b" });
-    expect(frames().at(-1)).toMatchObject({ type: "pair_response", success: false });
+    expect(frames().at(-1)).toMatchObject({
+      type: "pair_response",
+      pairId: "p1",
+      success: false,
+      reason: "This computer is signed in to another Deus account",
+    });
+    expect(getRecentRelayEvents().map((entry) => entry.event)).not.toContain("client.rejected");
     expect(transport.run).not.toHaveBeenCalled();
     // No device was added, so no list is read again.
     expect(transport.invalidate).not.toHaveBeenCalled();
@@ -648,8 +670,8 @@ describe("assistants through the relay", () => {
 
   it("verifies the token for this computer and account, then admits an assistant, not a device", async () => {
     transport.admitAssistant.mockResolvedValue({
-      assistant: { clientId: "claude", access: "read" },
-      signInEndsAt: Date.now() + 600_000,
+      ...assistantCaller("read"),
+      endsAt: Date.now() + 600_000,
     });
     connect();
     await vi.waitFor(() =>
@@ -662,9 +684,7 @@ describe("assistants through the relay", () => {
     });
     const connection = connectionOf("a1");
     expect(connection).toMatchObject({
-      deviceId: null,
-      isVirtual: true,
-      assistant: { clientId: "claude", access: "read" },
+      caller: { ...assistantCaller("read"), endsAt: expect.any(Number) },
     });
     // Not a paired device: it keeps no Mac awake and is not in the device list.
     expect(connectedDeviceIds().size).toBe(0);
@@ -674,8 +694,8 @@ describe("assistants through the relay", () => {
 
   it("closes the assistant's relay client when its sign-in ends", async () => {
     transport.admitAssistant.mockResolvedValue({
-      assistant: { clientId: "claude", access: "operate" },
-      signInEndsAt: Date.now() + 50,
+      ...assistantCaller(),
+      endsAt: Date.now() + 50,
     });
     connect();
     await vi.waitFor(() =>
@@ -702,6 +722,10 @@ describe("assistants through the relay", () => {
         reason: "The assistant's sign-in has expired.",
       })
     );
+    expect(getRecentRelayEvents().at(-1)).toMatchObject({
+      event: "client.rejected",
+      reason: "The assistant's sign-in has expired.",
+    });
   });
 
   it("refuses an assistant the relay names under another account without checking its token", () => {
@@ -710,31 +734,140 @@ describe("assistants through the relay", () => {
     expect(transport.admitAssistant).not.toHaveBeenCalled();
   });
 
+  it("ignores a valid grant after refusing the same client's assistant sign-in", async () => {
+    const reason = "The assistant's sign-in has expired.";
+    transport.admitAssistant.mockRejectedValueOnce(new AssistantRefusedError(reason));
+    connect();
+    await vi.waitFor(() => expect(frames().at(-1)).toMatchObject({ allowed: false, reason }));
+
+    receive({ type: "client_connected", clientId: "a1", deviceToken: "t", accountId: "user_a" });
+    expect(frames().filter((f) => f.type === "auth_response")).toEqual([
+      { type: "auth_response", clientId: "a1", allowed: false, reason },
+    ]);
+    expect(relayClientCount()).toBe(0);
+    expect(transport.run).not.toHaveBeenCalled();
+  });
+
   it("admits nothing for a client that left while its sign-in was checked", async () => {
     let finish!: (value: unknown) => void;
     transport.admitAssistant.mockReturnValue(new Promise((resolve) => (finish = resolve)));
     connect();
     receive({ type: "client_disconnected", clientId: "a1" });
     finish({
-      assistant: { clientId: "claude", access: "operate" },
-      signInEndsAt: Date.now() + 600_000,
+      ...assistantCaller(),
+      endsAt: Date.now() + 600_000,
     });
     await Promise.resolve();
     await Promise.resolve();
     expect(frames().some((f) => f.type === "auth_response")).toBe(false);
   });
 
+  it("keeps the new sign-in when the old check finishes after disconnect and id reuse", async () => {
+    const old = Promise.withResolvers<ReturnType<typeof assistantCaller>>();
+    transport.admitAssistant
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(assistantCaller("read", "new"));
+    connect();
+    receive({ type: "client_disconnected", clientId: "a1" });
+    connect();
+    await vi.waitFor(() => expect(relayClientCount()).toBe(1));
+    const current = connectionOf("a1")!;
+    expect(current.caller).toMatchObject({
+      kind: "assistant",
+      clientId: "new",
+      admittedAs: "read",
+    });
+
+    old.resolve(assistantCaller("operate", "old"));
+    await old.promise;
+    expect(frames().filter((f) => f.type === "auth_response")).toEqual([
+      { type: "auth_response", clientId: "a1", allowed: true },
+    ]);
+    expect(relayClientCount()).toBe(1);
+    expect(connectionOf("a1")).toBe(current);
+    expect(transport.query).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops the check if the desktop account changes before the tunnel catches up", async () => {
+    const signIn = Promise.withResolvers<ReturnType<typeof assistantCaller>>();
+    transport.admitAssistant.mockReturnValue(signIn.promise);
+    connect();
+    transport.session = { ...transport.session!, accountId: "user_b" };
+    signIn.resolve(assistantCaller());
+    await signIn.promise;
+    expect(relayClientCount()).toBe(0);
+    expect(frames().some((f) => f.type === "auth_response")).toBe(false);
+  });
+
+  it("ignores a grant for a client whose assistant sign-in is still pending", async () => {
+    const signIn = Promise.withResolvers<ReturnType<typeof assistantCaller>>();
+    transport.admitAssistant.mockReturnValue(signIn.promise);
+    connect();
+    receive({ type: "client_connected", clientId: "a1", deviceToken: "t", accountId: "user_a" });
+    expect(frames().some((f) => f.type === "auth_response")).toBe(false);
+    expect(transport.run).not.toHaveBeenCalled();
+
+    signIn.resolve(assistantCaller("read"));
+    await signIn.promise;
+    expect(frames().filter((f) => f.type === "auth_response")).toEqual([
+      { type: "auth_response", clientId: "a1", allowed: true },
+    ]);
+    expect(connectionOf("a1")?.caller).toMatchObject({
+      kind: "assistant",
+      clientId: "claude",
+      admittedAs: "read",
+    });
+    expect(relayClientCount()).toBe(1);
+  });
+
   it("keeps admitting device grants exactly as before", () => {
     receive({ type: "client_connected", clientId: "c1", deviceToken: "t", accountId: "user_a" });
     expect(frames().at(-1)).toEqual({ type: "auth_response", clientId: "c1", allowed: true });
-    expect(connectionOf("c1")).toMatchObject({ deviceId: "phone", assistant: null });
+    expect(connectionOf("c1")?.caller).toEqual({ kind: "relay-device", deviceId: "phone" });
     expect(transport.admitAssistant).not.toHaveBeenCalled();
   });
 });
 
 describe("relay pairing", () => {
+  it("checks the code and answers only once when the relay repeats a request", () => {
+    const check = vi.spyOn(auth, "authorizePairing");
+    const { code } = auth.generatePairCode();
+    const request = {
+      type: "pair_request",
+      pairId: "p1",
+      code,
+      deviceName: "Phone",
+      accountId: "user_a",
+    } as const;
+    receive(request);
+    receive(request);
+    expect(check).toHaveBeenCalledExactlyOnceWith(code, "relay");
+    expect(frames().filter((frame) => frame.type === "pair_response")).toMatchObject([
+      { pairId: "p1", success: true },
+    ]);
+  });
+
+  it("asks the browser to try a new code when saving the grant fails", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failure = new Error("database full");
+    transport.run.mockImplementationOnce(() => {
+      throw failure;
+    });
+    const { code } = auth.generatePairCode();
+    receive({ type: "pair_request", pairId: "p1", code, deviceName: "Phone", accountId: "user_a" });
+    expect(frames().filter((frame) => frame.type === "pair_response")).toEqual([
+      {
+        type: "pair_response",
+        pairId: "p1",
+        success: false,
+        reason: "This computer could not save the pairing. Try again with a new code.",
+      },
+    ]);
+    expect(log).toHaveBeenCalledWith("[Relay] Could not save the pairing:", failure);
+  });
+
   it("keeps the failed-attempt budget across pair sockets and unlocks after five minutes", () => {
-    const { code } = generatePairCode();
+    const { code } = auth.generatePairCode();
     for (let i = 0; i < 10; i++) {
       receive({
         type: "pair_request",
@@ -756,6 +889,7 @@ describe("relay pairing", () => {
       success: false,
       reason: "Too many failed attempts. Try again later.",
     });
+    expect(getRecentRelayEvents().map((entry) => entry.event)).not.toContain("client.rejected");
     expect(transport.run).not.toHaveBeenCalled();
     expect(transport.invalidate).not.toHaveBeenCalled();
 
@@ -789,8 +923,8 @@ describe("device revocation", () => {
   it("disconnects all of the device's transports and rejects buffered frames", async () => {
     const direct = { send: vi.fn(), close: vi.fn() };
     const other = { send: vi.fn(), close: vi.fn() };
-    const directId = addConnection(direct, "phone");
-    const otherId = addConnection(other, "another-phone");
+    const directId = addConnection(direct, { kind: "local-device", deviceId: "phone" });
+    const otherId = addConnection(other, { kind: "local-device", deviceId: "another-phone" });
     receive({
       type: "client_connected",
       clientId: "relay-phone",
@@ -803,21 +937,21 @@ describe("device revocation", () => {
       payload: JSON.stringify({ type: "q:subscribe" }),
     });
     const relayId = transport.query.mock.calls[0][0] as string;
-    expect(getRelayStatus().clients).toBe(1);
+    expect(relayClientCount()).toBe(1);
     expect(transport.run).toHaveBeenCalledWith(
       expect.stringContaining("UPDATE paired_devices"),
       "hash"
     );
-    expect(transport.invalidate.mock.calls).toEqual([[["relayStatus"]]]);
+    expect(transport.invalidate).not.toHaveBeenCalled();
     transport.invalidate.mockClear();
 
-    expect(revokeDevice("phone")).toBe(true);
-    expect(transport.invalidate.mock.calls).toEqual([[["relayStatus"]], [["pairedDevices"]]]);
+    expect(auth.revokeDevice("phone")).toBe(true);
+    expect(transport.invalidate.mock.calls).toEqual([[["pairedDevices"]]]);
     expect(getConnection(directId)).toBeUndefined();
     expect(getConnection(relayId)).toBeUndefined();
     expect(direct.close).toHaveBeenCalledWith(4001, "Device access revoked");
     expect(transport.unsubscribe.mock.calls).toEqual([[directId], [relayId]]);
-    expect(getRelayStatus().clients).toBe(0);
+    expect(relayClientCount()).toBe(0);
     expect(frames().at(-1)).toEqual({
       type: "auth_response",
       clientId: "relay-phone",
@@ -849,9 +983,25 @@ describe("device revocation", () => {
 });
 
 describe("relay client liveness", () => {
-  it("publishes the client count when a silent viewer is forgotten", () => {
+  it.each([
+    ["an assistant request", "header.payload.signature"],
+    ["a paired device", "t"],
+  ])("counts %s without pushing relayStatus when it opens or closes", async (_, deviceToken) => {
+    transport.admitAssistant.mockResolvedValue({
+      ...assistantCaller("read"),
+      endsAt: Date.now() + 600_000,
+    });
+    receive({ type: "client_connected", clientId: "a1", deviceToken, accountId: "user_a" });
+    await vi.waitFor(() => expect(relayClientCount()).toBe(1));
+    expect(getRelayStatus()).not.toHaveProperty("clients");
+    receive({ type: "client_disconnected", clientId: "a1" });
+    expect(relayClientCount()).toBe(0);
+    expect(transport.invalidate).not.toHaveBeenCalledWith(expect.arrayContaining(["relayStatus"]));
+  });
+
+  it("forgets a silent viewer without pushing relayStatus", () => {
     receive({ type: "client_connected", clientId: "phone", deviceToken: "t", accountId: "user_a" });
-    expect(getRelayStatus().clients).toBe(1);
+    expect(relayClientCount()).toBe(1);
     transport.invalidate.mockClear();
     // Relay heartbeats keep the tunnel alive while the viewer itself stays silent for 90s.
     for (let i = 0; i < 3; i++) {
@@ -859,8 +1009,8 @@ describe("relay client liveness", () => {
       receive({ type: "ping" });
     }
     expect(getRelayStatus().connected).toBe(true);
-    expect(transport.invalidate).toHaveBeenCalledExactlyOnceWith(["relayStatus"]);
-    expect(getRelayStatus().clients).toBe(0);
+    expect(transport.invalidate).not.toHaveBeenCalledWith(expect.arrayContaining(["relayStatus"]));
+    expect(relayClientCount()).toBe(0);
   });
 
   it("answers the probe through a virtual authenticated connection", () => {
@@ -917,7 +1067,48 @@ describe("same-account relay auto-authentication", () => {
       "user_a",
       "0123456789abcdef"
     );
-    expect(getRelayStatus().clients).toBe(1);
+    expect(relayClientCount()).toBe(1);
+  });
+
+  it("ignores an account sign-in after refusing the same client's device token", () => {
+    transport.requireApproval = false;
+    transport.deleted = true;
+    receive({ type: "client_connected", clientId: "web", deviceToken: "bad", accountId: "user_a" });
+    transport.deleted = false;
+    receive({
+      type: "client_connected",
+      clientId: "web",
+      accountId: "user_a",
+      mode: "account",
+      deviceToken: "",
+    });
+
+    expect(frames().filter((f) => f.type === "auth_response")).toEqual([
+      { type: "auth_response", clientId: "web", allowed: false, reason: "Invalid device token" },
+    ]);
+    expect(transport.run).not.toHaveBeenCalled();
+    expect(relayClientCount()).toBe(0);
+  });
+
+  it("keeps the same connection and issues only one grant for repeated account sign-in", () => {
+    const browser: RelayFrame = {
+      type: "client_connected",
+      clientId: "web",
+      accountId: "user_a",
+      mode: "account",
+      deviceToken: "",
+    };
+    receive(browser);
+    const id = connectionOf("web")!.id;
+
+    receive(browser);
+    expect(transport.run).toHaveBeenCalledOnce();
+    expect(frames().filter((f) => f.type === "auth_response")).toEqual([
+      { type: "auth_response", clientId: "web", allowed: true, deviceToken: expect.any(String) },
+    ]);
+    expect(transport.unsubscribe).not.toHaveBeenCalled();
+    expect(connectionOf("web")?.id).toBe(id);
+    expect(transport.query).toHaveBeenCalledTimes(2);
   });
 
   it("rejects same-account auto-connect with approval_required when remote_require_approval is enabled", () => {
@@ -937,7 +1128,7 @@ describe("same-account relay auto-authentication", () => {
       allowed: false,
       reason: "approval_required",
     });
-    expect(getRelayStatus().clients).toBe(0);
+    expect(relayClientCount()).toBe(0);
   });
 
   it("rejects account-mode connections from a different account", () => {
@@ -957,7 +1148,7 @@ describe("same-account relay auto-authentication", () => {
       allowed: false,
       reason: "This computer is signed in to another Deus account",
     });
-    expect(getRelayStatus().clients).toBe(0);
+    expect(relayClientCount()).toBe(0);
   });
 });
 
@@ -978,7 +1169,8 @@ describe("host-side relay liveness watchdog", () => {
   it("tears down a silent half-open socket after 75s, clears registered, drops clients, and reconnects", async () => {
     const stale = tunnel();
     receive({ type: "client_connected", clientId: "phone", deviceToken: "t", accountId: "user_a" });
-    expect(getRelayStatus()).toMatchObject({ state: "connected", connected: true, clients: 1 });
+    expect(getRelayStatus()).toMatchObject({ state: "connected", connected: true });
+    expect(relayClientCount()).toBe(1);
 
     // 74s of silence: still open.
     await vi.advanceTimersByTimeAsync(74_000);
@@ -991,9 +1183,9 @@ describe("host-side relay liveness watchdog", () => {
     expect(getRelayStatus()).toMatchObject({
       state: "connecting",
       connected: false,
-      clients: 0,
       error: "Connection to relay timed out",
     });
+    expect(relayClientCount()).toBe(0);
 
     // Reconnects cleanly after backoff (stable >60s reset backoff to 1s).
     await vi.advanceTimersByTimeAsync(1_000);
@@ -1051,9 +1243,9 @@ describe("wake probe (probeRelayTunnel)", () => {
     expect(getRelayStatus()).toMatchObject({
       state: "connecting",
       connected: false,
-      clients: 0,
       error: "Connection to relay timed out after wake",
     });
+    expect(relayClientCount()).toBe(0);
 
     // Backoff was reset on wake teardown, so redial happens after 1s.
     await vi.advanceTimersByTimeAsync(1_000);
@@ -1297,7 +1489,8 @@ describe("tunnel disconnect diagnostics (relay.jsonl)", () => {
     _resetRelayLogForTest(logPath);
 
     receive({ type: "client_connected", clientId: "phone", deviceToken: "t", accountId: "user_a" });
-    expect(getRelayStatus()).toMatchObject({ state: "connected", serverId: MACHINE, clients: 1 });
+    expect(getRelayStatus()).toMatchObject({ state: "connected", serverId: MACHINE });
+    expect(relayClientCount()).toBe(1);
 
     transport.session = null;
     reconcileRelay();

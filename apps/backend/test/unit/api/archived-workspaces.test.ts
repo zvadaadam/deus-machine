@@ -16,11 +16,10 @@ let rootDir: string;
 const sendFrame = vi.hoisted(() => vi.fn());
 vi.mock("../../../src/lib/database", () => ({ getDatabase: () => db }));
 vi.mock("../../../src/services/ws.service", () => ({
-  getConnection: () => ({ deviceId: "phone" }),
+  getConnection: (id: string) => ({ id, caller: { kind: "local-device", deviceId: id } }),
   sendFrame,
 }));
 vi.mock("../../../src/services/agent", () => ({
-  answerToolRequest: vi.fn(),
   closeBrowserSession: vi.fn().mockResolvedValue(undefined),
 }));
 const registry = new Registry(operations);
@@ -68,7 +67,7 @@ it("records the person and time, retains both on restore, and replaces both on t
     "archiveWorkspace",
     "write",
     { workspaceId: "w" },
-    { caller: { ...LOCAL_CALLER, deviceId: "phone" } }
+    { caller: { kind: "local-device", deviceId: "phone" } }
   );
   expect(last()).toEqual({ archived_at: now, archived_by: null });
 });

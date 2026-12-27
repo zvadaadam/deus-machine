@@ -79,9 +79,9 @@ import { LOCAL_CALLER, Registry, type Caller } from "../../../src/api/registry";
 import handlers from "../../../src/api/assistants";
 import repoHandlers from "../../../src/api/repos";
 import * as api from "@shared/api/assistants";
-import { _resetOperator } from "../../../src/services/assistants/operator";
+import { _resetOperator } from "../../../src/services/operator";
 import { NOT_ALLOWED_YET, READ_ONLY } from "../../../src/services/assistants/sentences";
-import { homeRelative } from "../../../src/services/assistants/home-relative";
+import { homeRelative } from "../../../src/services/operator/home-relative";
 import { CLONE_REFUSALS } from "../../../src/lib/clone-address";
 import { AppError, ConflictError } from "../../../src/lib/errors";
 import { assistantCaller as assistant, operations } from "../../helpers";
@@ -267,8 +267,14 @@ describe("who may run it", () => {
   });
 
   it("is refused, just before the clone, to one admitted to operate but lowered to read since", async () => {
-    state.stored.claude = "read";
+    // Let authorization pass, then withdraw write access after the last read before gitClone.
+    state.ops.repos = vi.fn(async () => {
+      const repos = await state.run({ name: "repos", kind: "read" }, {});
+      state.stored.claude = "read";
+      return repos;
+    });
     await expect(addProject("acme/widget", assistant("operate"))).rejects.toThrow(READ_ONLY);
+    expect(state.ops.repos).toHaveBeenCalledOnce();
     expect(clones()).toEqual([]);
     expect(fs.existsSync(developer)).toBe(false);
     expect(projects()).toEqual([]);

@@ -53,6 +53,7 @@ vi.mock("../../src/server", () => ({
 import fs from "fs";
 import { SCHEMA_SQL } from "@shared/schema";
 import { createApp } from "../../src/app";
+import * as relay from "../../src/services/relay.service";
 import {
   _clearAll as clearAuthState,
   createDeviceToken,
@@ -210,6 +211,21 @@ describe("WebSocket: token validation via real hash path", () => {
   });
 });
 
+it("reports the live relay client count in CLI status and local diagnostics", async () => {
+  const local = { headers: { host: "localhost", "x-forwarded-for": "127.0.0.1" } };
+  const count = vi.spyOn(relay, "relayClientCount");
+  for (const clients of [2, 0]) {
+    count.mockReturnValue(clients);
+    const status = await app.request("/api/relay/status", local);
+    const diagnostics = await app.request("/api/relay/diagnostics", local);
+    expect(status.status).toBe(200);
+    expect(diagnostics.status).toBe(200);
+    const snapshot = await status.json();
+    expect(snapshot).toMatchObject({ clients });
+    expect(await diagnostics.json()).toMatchObject({ status: snapshot });
+  }
+});
+
 describe("WebSocket: protocol messages", () => {
   it("handles subscribe and pong messages", async () => {
     const { ws, firstMessage } = connectWs();
@@ -266,7 +282,10 @@ describe("WebSocket: connection lifecycle", () => {
       const initialized = once(remote, "message");
       remote.send(JSON.stringify({ type: "initialize", token }));
       const connected = JSON.parse(String((await initialized)[0]));
-      expect(getConnection(connected.connectionId)?.deviceId).toBe(device.id);
+      expect(getConnection(connected.connectionId)?.caller).toEqual({
+        kind: "local-device",
+        deviceId: device.id,
+      });
 
       const snapshot = once(remote, "message");
       remote.send(

@@ -72,18 +72,19 @@ import {
 } from "../../../src/services/query-engine";
 import * as streams from "../../../src/services/streams";
 import { addConnection, closeAll } from "../../../src/services/ws.service";
-import { createDeusHost, queueView } from "../../../src/services/assistants/host";
+import { createDeusHost, queueView } from "../../../src/services/operator/host";
 import * as workspaceInit from "../../../src/services/workspace-init.service";
 import {
   archiveRepoWorkspaces,
   reviewRepoRemoval,
 } from "../../../src/services/workspace-archive.service";
-import { answerMcp, operatorHost } from "../../../src/services/assistants/operator";
-import * as access from "../../../src/services/assistants/access";
+import { answerMcp, operatorHost } from "../../../src/services/operator";
+import * as account from "../../../src/services/account-session";
+import * as machines from "../../../src/services/remote-machine.service";
 import * as settings from "../../../src/services/settings.service";
 import * as toolRelay from "../../../src/services/agent/tool-relay";
 import { resolveTurnApps } from "../../../src/services/integrations";
-import { assistantCaller, insertBoard, operations } from "../../helpers";
+import { ASSISTANT_HOST, assistantCaller, insertBoard, operations } from "../../helpers";
 import { noteText, personText } from "../../fixtures/turn-input";
 
 const engine = vi.hoisted(() => ({
@@ -177,6 +178,20 @@ const read = (id: string) => run(api.queuedMessage, { sessionId, id });
 const remove = (id: string) => run(api.removeQueuedMessage, { sessionId, id });
 const resumeInWindow = () => run(api.resumeQueuedMessages, { sessionId });
 const stop = () => run(api.stopSession, { sessionId });
+function approvedAssistant(access: "read" | "operate", clientId = "claude") {
+  const { accountId, machineId } = ASSISTANT_HOST;
+  vi.spyOn(account, "currentAccountSession").mockReturnValue({
+    accountId,
+    cloudUrl: "https://cloud.test",
+    sessionToken: "test",
+  });
+  vi.spyOn(machines, "getMachineId").mockReturnValue(machineId);
+  db.prepare(
+    `INSERT INTO assistants (client_id, account_id, machine_id, name, access, created_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, 1, 1)`
+  ).run(clientId, accountId, machineId, clientId, access);
+  return assistantCaller(access, clientId);
+}
 function callQueueMcp(caller: typeof LOCAL_CALLER, name: string, args: Record<string, unknown>) {
   return answerMcp(
     {
@@ -185,7 +200,7 @@ function callQueueMcp(caller: typeof LOCAL_CALLER, name: string, args: Record<st
       method: "tools/call",
       params: { name, arguments: { session: sessionId, ...args } },
     },
-    caller
+    { caller }
   );
 }
 function stopped(turnId: string, by?: Origin) {
@@ -547,7 +562,7 @@ describe("stopping the current turn", () => {
     const frames: { type: string }[] = [];
     const window = addConnection(
       { close() {}, send: (frame) => frames.push(JSON.parse(String(frame))) },
-      null
+      LOCAL_CALLER
     );
     streams.subscribe(window, "transcript", api.sessionEvents, { sessionId });
     const release = holdAppSetup();
@@ -2278,7 +2293,7 @@ describe("messages held for a local chat", () => {
     const frames: { type: string; id: string; data?: api.SessionEvent }[] = [];
     const window = addConnection(
       { close() {}, send: (frame) => frames.push(JSON.parse(String(frame))) },
-      null
+      LOCAL_CALLER
     );
     streams.subscribe(window, "transcript", api.sessionEvents, { sessionId });
     streams.subscribe(window, "other", api.sessionEvents, { sessionId: crypto.randomUUID() });
@@ -2331,7 +2346,7 @@ describe("messages held for a local chat", () => {
     const frames: unknown[] = [];
     const window = addConnection(
       { close() {}, send: (frame) => frames.push(JSON.parse(String(frame))) },
-      null
+      LOCAL_CALLER
     );
     streams.subscribe(window, "transcript", api.sessionEvents, { sessionId });
     await sendInOrder("first", "A", "tail");
@@ -3102,7 +3117,7 @@ describe("messages held for a local chat", () => {
       const frames: unknown[] = [];
       const window = addConnection(
         { close() {}, send: (frame) => frames.push(JSON.parse(String(frame))) },
-        null
+        LOCAL_CALLER
       );
       streams.subscribe(window, "cards", api.toolRequests, { sessionId });
       await send("first");
@@ -3513,7 +3528,7 @@ describe("messages held for a local chat", () => {
     const first = insertBoard(db, sessionId, "First").id;
     const other = insertBoard(db, "other-chat", "Other").id;
     const send = vi.fn();
-    const connection = addConnection({ close() {}, send }, null);
+    const connection = addConnection({ close() {}, send }, LOCAL_CALLER);
     for (const boardId of [first, other]) {
       boardStore.savePost(boardId, { body: "Ready" }, { kind: "bot" });
       for (const resource of ["boardChannel", "boardThread"])
@@ -3562,7 +3577,7 @@ describe("messages held for a local chat", () => {
     function follow(...boards: string[]) {
       serveOperations(new Registry([...sessionHandlers, ...boardHandlers]));
       const send = vi.fn();
-      const connection = addConnection({ close() {}, send }, null);
+      const connection = addConnection({ close() {}, send }, LOCAL_CALLER);
       const subscribeTo = (id: string, resource: string, params = {}) =>
         handleFrame(connection, { type: "q:subscribe", id, resource, params });
       subscribeTo("list", "boards");
@@ -4224,7 +4239,7 @@ describe("messages held for a local chat", () => {
       }[] = [];
       const id = addConnection(
         { close() {}, send: (frame) => frames.push(JSON.parse(String(frame))) },
-        null
+        LOCAL_CALLER
       );
       for (const resource of ["queuedMessages", "sessionEvents", "session"]) {
         handleFrame(id, {
@@ -4294,7 +4309,7 @@ describe("messages held for a local chat", () => {
 
   it("a workspace's sessions subscription keeps its scope when a caller passes an extra sessionId", () => {
     const send = vi.fn();
-    const connection = addConnection({ close() {}, send }, null);
+    const connection = addConnection({ close() {}, send }, LOCAL_CALLER);
     handleFrame(connection, {
       type: "q:subscribe",
       id: "workspaceChats",
@@ -4314,7 +4329,7 @@ describe("messages held for a local chat", () => {
     const perChat = { ...api.sessions, input: api.session.input };
     const snapshot = vi.fn(() => []);
     serveOperations(new Registry([handle(perChat, snapshot)]));
-    const connection = addConnection({ close() {}, send() {} }, null);
+    const connection = addConnection({ close() {}, send() {} }, LOCAL_CALLER);
     handleFrame(connection, {
       type: "q:subscribe",
       id: "rows",
@@ -5781,12 +5796,9 @@ describe("operating another chat's queue", () => {
     await task("chat");
     await task("mine", { kind: "assistant", id: "assistant:reviewer", name: "Reviewer" });
     await task("theirs", fromAssistant);
-    vi.spyOn(access, "currentHost").mockReturnValue(null);
-    vi.spyOn(access, "storedAccess").mockReturnValue("operate");
-    vi.spyOn(access, "assertMayWrite").mockImplementation(() => {});
     const manage = (caller: typeof LOCAL_CALLER, action: string, message?: string) =>
       callQueueMcp(caller, "manage_queue", { action, message });
-    const assistant = assistantCaller("operate", "reviewer");
+    const assistant = approvedAssistant("operate", "reviewer");
     for (const id of ["chat", "theirs"]) {
       expect(await manage(assistant, "remove", id)).toMatchObject({
         result: {
@@ -6537,10 +6549,8 @@ describe("operating another chat's queue", () => {
   it("allows only read_queue in plan mode and with read-only assistant access", async () => {
     expect(await queueTool("read_queue", undefined, "lead", "plan")).toContain("queue is empty");
     expect(await queueTool("resume", undefined, "lead", "plan")).toContain("refused (read_only)");
-    vi.spyOn(access, "currentHost").mockReturnValue(null);
-    vi.spyOn(access, "storedAccess").mockReturnValue("read");
-    const call = (name: string, args: Record<string, unknown>) =>
-      callQueueMcp(assistantCaller("read"), name, args);
+    const reader = approvedAssistant("read");
+    const call = (name: string, args: Record<string, unknown>) => callQueueMcp(reader, name, args);
     expect(await call("read_queue", {})).toMatchObject({
       result: { content: [{ text: expect.stringContaining("queue is empty") }] },
     });
@@ -7233,7 +7243,7 @@ describe("continuing a chat after a usage limit", () => {
     vi.clearAllTimers();
     vi.resetModules();
     const fresh = await import("../../../src/services/agent/queue");
-    const { createDeusHost } = await import("../../../src/services/assistants/host");
+    const { createDeusHost } = await import("../../../src/services/operator/host");
     expect(fresh.queuedMessages(sessionId)).toEqual({ paused: null, items: [] });
     expect(() => fresh.continueAfterLimit(sessionId, true)).toThrow(/reset time/i);
     const [entry] = await createDeusHost().list(caller, {});

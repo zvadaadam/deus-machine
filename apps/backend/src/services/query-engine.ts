@@ -11,8 +11,7 @@
 //   q:subscribe → a live read       → q:snapshot, then q:snapshot / q:delta
 //               → a stream          → q:event (see services/streams.ts)
 //
-// Works the same for the local window, a device on the local network and a
-// device behind the relay: all three are connections in ws.service.
+// All four kinds of caller reach the registry with the identity on the connection.
 
 import * as Sentry from "@sentry/node";
 import { match } from "ts-pattern";
@@ -21,15 +20,14 @@ import { subscriptionKey } from "@deus/runtime-client";
 import { streams, type LiveName } from "@shared/api";
 import type { QServerFrame } from "@shared/types/query-protocol";
 import type { AnyOp, InputOf, OutputOf } from "@shared/api/op";
-import { LOCAL_CALLER, type Caller, type Registry } from "../api/registry";
+import { ASSISTANT_TOOLS_ONLY, LOCAL_CALLER, type Caller, type Registry } from "../api/registry";
 import { getDatabase } from "../lib/database";
 import { AppError } from "../lib/errors";
 import { toWorkspace } from "../lib/workspace-grouping";
 import { getWorkspacesBySessionIds } from "../db";
-import { answerToolRequest } from "./agent";
-import { ASSISTANT_FAILURE, ASSISTANT_TOOLS_ONLY } from "./assistants/sentences";
+import { answer as answerToolRequest } from "./agent/tool-relay";
 import * as streamHub from "./streams";
-import { getConnection, sendFrame } from "./ws.service";
+import { getConnection, sendFrame, type WsConnection } from "./ws.service";
 
 type Params = Record<string, unknown>;
 
@@ -62,16 +60,8 @@ export function runAsThisComputer<O extends AnyOp>(op: O, input: InputOf<O>): Pr
 
 const streamsByName = new Map(streams.map((stream) => [stream.name, stream]));
 
-/** Who a connection speaks for: this computer's own window, a paired device, or an assistant. */
-function callerOf(connectionId: string): Caller {
-  const connection = getConnection(connectionId);
-  return {
-    deviceId: connection?.deviceId ?? null,
-    relayed: connection?.isVirtual === true,
-    assistant: connection?.assistant ?? null,
-    ...(connection?.endsAt !== undefined ? { endsAt: connection.endsAt } : {}),
-  };
-}
+export const ASSISTANT_FAILURE =
+  "Something went wrong on the computer. Nothing more is known; try again.";
 
 /**
  * What to tell a client about a failure. A refusal (`AppError`) is the
@@ -88,7 +78,7 @@ function describeFailure(error: unknown, fallback: string, caller?: Caller) {
   }
   return {
     message:
-      !refusal && caller?.assistant
+      !refusal && caller?.kind === "assistant"
         ? ASSISTANT_FAILURE
         : error instanceof Error
           ? error.message
@@ -113,12 +103,17 @@ const subs = new Map<string, Map<string, Sub>>();
 
 /** Handle one q:* frame from an admitted connection. */
 export function handleFrame(connectionId: string, msg: Params): void {
+  const connection = getConnection(connectionId);
+  if (!connection) return;
   const type = typeof msg.type === "string" ? msg.type : "unknown";
   const id = typeof msg.id === "string" ? msg.id : "unknown";
   // An assistant asks and is answered (q:request, q:mutate, checked by the
   // registry). It follows no live read or stream, and answers no agent's
   // question directly: the operator tools do that on its behalf.
-  if ((type === "q:subscribe" || type === "q:tool_response") && callerOf(connectionId).assistant) {
+  if (
+    (type === "q:subscribe" || type === "q:tool_response") &&
+    connection.caller.kind === "assistant"
+  ) {
     sendAnswer(connectionId, {
       type: "q:error",
       id,
@@ -129,9 +124,9 @@ export function handleFrame(connectionId: string, msg: Params): void {
   }
   try {
     match(type)
-      .with("q:request", () => void handleRequest(connectionId, parseCall(msg, "resource")))
-      .with("q:mutate", () => void handleMutate(connectionId, parseCall(msg, "action")))
-      .with("q:subscribe", () => handleSubscribe(connectionId, parseCall(msg, "resource"), msg))
+      .with("q:request", () => void handleRequest(connection, parseCall(msg, "resource")))
+      .with("q:mutate", () => void handleMutate(connection, parseCall(msg, "action")))
+      .with("q:subscribe", () => handleSubscribe(connection, parseCall(msg, "resource"), msg))
       .with("q:unsubscribe", () => handleUnsubscribe(connectionId, requireString(msg.id, "id")))
       .with("q:tool_response", () => handleToolResponse(msg))
       .otherwise(() => {
@@ -164,14 +159,16 @@ interface Call {
   params: Params;
 }
 
-async function handleRequest(connectionId: string, { id, name, params }: Call): Promise<void> {
-  const caller = callerOf(connectionId);
+async function handleRequest(
+  { id: connectionId, caller, signal }: WsConnection,
+  { id, name, params }: Call
+): Promise<void> {
   try {
     const ops = registry();
     // Send a live value in this tick, before a later write can push a newer snapshot.
     const data = ops.find(name)?.live
       ? ops.runLive(name, params, { caller })
-      : await ops.run(name, "read", params, { caller });
+      : await ops.run(name, "read", params, { caller, signal });
     sendAnswer(connectionId, { type: "q:response", id, data });
   } catch (error) {
     const { message } = describeFailure(error, "Query failed", caller);
@@ -179,10 +176,12 @@ async function handleRequest(connectionId: string, { id, name, params }: Call): 
   }
 }
 
-async function handleMutate(connectionId: string, { id, name, params }: Call): Promise<void> {
-  const caller = callerOf(connectionId);
+async function handleMutate(
+  { id: connectionId, caller, signal }: WsConnection,
+  { id, name, params }: Call
+): Promise<void> {
   try {
-    const data = await registry().run(name, "write", params, { caller });
+    const data = await registry().run(name, "write", params, { caller, signal });
     sendAnswer(connectionId, { type: "q:mutate_result", id, success: true, data });
   } catch (error) {
     const { message, status, details } = describeFailure(error, "Mutation failed", caller);
@@ -197,7 +196,11 @@ async function handleMutate(connectionId: string, { id, name, params }: Call): P
   }
 }
 
-function handleSubscribe(connectionId: string, { id, name, params }: Call, msg: Params): void {
+function handleSubscribe(
+  { id: connectionId, caller }: WsConnection,
+  { id, name, params }: Call,
+  msg: Params
+): void {
   try {
     const stream = streamsByName.get(name);
     if (stream) {
@@ -207,7 +210,7 @@ function handleSubscribe(connectionId: string, { id, name, params }: Call, msg: 
     }
 
     const resource = name as LiveName;
-    const data = registry().runLive(name, params, liveCtx(connectionId));
+    const data = registry().runLive(name, params, { caller });
 
     let connSubs = subs.get(connectionId);
     if (!connSubs) subs.set(connectionId, (connSubs = new Map()));
@@ -267,7 +270,8 @@ export function invalidate(resources: LiveName[], ctx?: InvalidateContext): void
   for (const listener of [...invalidationListeners]) listener(resources, ctx);
 
   for (const [connectionId, connSubs] of subs) {
-    if (!getConnection(connectionId)) {
+    const connection = getConnection(connectionId);
+    if (!connection) {
       removeSubs(connectionId);
       continue;
     }
@@ -305,11 +309,11 @@ export function invalidate(resources: LiveName[], ctx?: InvalidateContext): void
       if (
         sub.resource === "workspaces" &&
         ctx?.sessionIds?.length &&
-        pushWorkspaceDelta(connectionId, subId, sub, ctx.sessionIds, reads)
+        pushWorkspaceDelta(connection, subId, sub, ctx.sessionIds, reads)
       ) {
         continue;
       }
-      pushSnapshot(connectionId, subId, sub, reads);
+      pushSnapshot(connection, subId, sub, reads);
     }
   }
 }
@@ -329,12 +333,15 @@ export function onInvalidate(
   return () => invalidationListeners.delete(listener);
 }
 
-const liveCtx = (connectionId: string) => ({ caller: callerOf(connectionId) });
-
-function pushSnapshot(connectionId: string, subId: string, sub: Sub, reads: Map<string, unknown>) {
+function pushSnapshot(
+  { id: connectionId, caller }: WsConnection,
+  subId: string,
+  sub: Sub,
+  reads: Map<string, unknown>
+) {
   try {
-    const data = sharedRead(reads, connectionId, [sub.resource, sub.params], () =>
-      registry().runLive(sub.resource, sub.params, liveCtx(connectionId))
+    const data = sharedRead(reads, caller, [sub.resource, sub.params], () =>
+      registry().runLive(sub.resource, sub.params, { caller })
     );
     sendAnswer(connectionId, { type: "q:snapshot", id: subId, data });
   } catch (error) {
@@ -344,7 +351,7 @@ function pushSnapshot(connectionId: string, subId: string, sub: Sub, reads: Map<
 
 /** The changed workspaces only. False when a snapshot is needed instead. */
 function pushWorkspaceDelta(
-  connectionId: string,
+  { id: connectionId, caller }: WsConnection,
   subId: string,
   sub: Sub,
   sessionIds: string[],
@@ -354,7 +361,7 @@ function pushWorkspaceDelta(
     const filter =
       typeof sub.params.state === "string" ? sub.params.state : "ready,initializing,error";
     const shown = new Set(filter.split(",").map((state) => state.trim()));
-    const changed = sharedRead(reads, connectionId, ["workspace-delta", sessionIds], () =>
+    const changed = sharedRead(reads, caller, ["workspace-delta", sessionIds], () =>
       getWorkspacesBySessionIds(getDatabase(), sessionIds)
     );
     // Several chats can share a row. A deleted or hidden chat needs a fresh snapshot.
@@ -380,12 +387,11 @@ function pushWorkspaceDelta(
 /** One read per caller's view within an invalidation, however many subscriptions ask. */
 function sharedRead<T>(
   reads: Map<string, unknown>,
-  connectionId: string,
+  caller: Caller,
   query: unknown,
   read: () => T
 ): T {
-  const { deviceId, relayed } = callerOf(connectionId);
-  const key = subscriptionKey([deviceId, relayed, query]);
+  const key = subscriptionKey([caller, query]);
   if (reads.has(key)) return reads.get(key) as T;
   const value = read();
   reads.set(key, value);

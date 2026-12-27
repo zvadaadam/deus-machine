@@ -1,6 +1,6 @@
 import type { HostToolSource } from "@zvada/agent-server/core";
 import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
-import { operatorTools } from "./assistants/operator";
+import { operatorTools } from "./operator";
 import { boardSource } from "./boards/tools";
 import { botTools } from "./bots";
 

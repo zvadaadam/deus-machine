@@ -648,7 +648,7 @@ describe("agentService.startTurn", () => {
         send: (data) => frames.push(JSON.parse(String(data))),
         close: vi.fn(),
       },
-      null
+      { kind: "window" }
     );
     const subscribe = (resource: string, params: Record<string, string>) =>
       handleFrame(connection, { type: "q:subscribe", id: resource, resource, params });

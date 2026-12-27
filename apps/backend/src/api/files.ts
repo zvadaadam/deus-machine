@@ -29,7 +29,7 @@ openWith(api.fileChanges, () => [null]);
 
 export default [
   handle(api.fileUrl, async (input, { caller }) => {
-    if (!caller.relayed) {
+    if (caller.kind === "window" || caller.kind === "local-device") {
       if (input.kind === "preview") await resolveBrowserFile(input);
       const route =
         input.kind === "recording"
@@ -40,7 +40,8 @@ export default [
       return { url: `${route}?path=${encodeURIComponent(input.path)}` };
     }
     const { serverId, relayUrl } = getRelayStatus();
-    if (!caller.deviceId || !serverId) throw new AppError(403, "A paired device is required.");
+    if (caller.kind !== "relay-device" || !serverId)
+      throw new AppError(403, "A paired device is required.");
     const file = await resolveBrowserFile(input);
     if (!connectedDeviceIds().has(caller.deviceId))
       throw new AppError(403, "Device disconnected while opening the file.");
