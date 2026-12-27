@@ -146,6 +146,8 @@ export async function start(options: StartOptions): Promise<void> {
     env: {
       DATABASE_PATH: dbPath,
       PORT: "0",
+      // Only an installed CLI is a real install, whose backend reports errors.
+      NODE_ENV: devRoot === undefined ? "production" : "development",
       ...extraEnv,
     },
     onUnexpectedExit: (code, signal) => {

@@ -1,4 +1,5 @@
 // Both journeys and the command line drive these same loopback processes and clients.
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { QueryClient } from "@tanstack/react-query";
@@ -41,9 +42,27 @@ function waitForState(device, wanted, signal) {
   });
 }
 
-export function createLab({ root, agnt, directory }) {
-  if (!agnt) throw new Error("Set AGNT_WORKSPACE to the local AGNT checkout.");
-  const stack = createStack({ root, agnt, directory });
+// Neither git that seeds a fixture nor git run by the host should see a
+// developer's checkout, hooks, remote rewrites or credential helpers.
+export function gitEnv(directory) {
+  return {
+    ...Object.fromEntries(
+      Object.keys(process.env)
+        .filter((key) => key.startsWith("GIT_"))
+        .map((key) => [key, undefined])
+    ),
+    HOME: directory,
+    TMPDIR: directory,
+    XDG_CONFIG_HOME: directory,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_ALLOW_PROTOCOL: "file",
+    GIT_CEILING_DIRECTORIES: directory,
+  };
+}
+
+export function createLab({ root, agnt, directory, standin }) {
+  if (!standin && !agnt) throw new Error("Set AGNT_WORKSPACE to the local AGNT checkout.");
+  const processes = createStack({ root, agnt, directory });
   const lifetime = new AbortController();
   const started = performance.now();
   const jwtSecret = crypto.randomUUID(),
@@ -52,6 +71,21 @@ export function createLab({ root, agnt, directory }) {
   const sessionAccounts = new Map();
   const devices = new Map(),
     assistants = [];
+  // Cover every lab host, including the remote journey's second computer.
+  const stack = {
+    ...processes,
+    host: (options) =>
+      processes.host({
+        ...options,
+        env: {
+          ...options.env,
+          ...gitEnv(directory),
+          NODE_OPTIONS: `--import=${new URL("./loopback-only.mjs", import.meta.url)}`,
+          // The credential handoff also refreshes the platform's organization list.
+          DEUS_CLOUD_AGNT_URL: cloudUrl,
+        },
+      }),
+  };
   const lab = {
     stack,
     devices,
@@ -60,14 +94,16 @@ export function createLab({ root, agnt, directory }) {
     async up({ host, seed } = {}) {
       lab.issuer = await startIssuer();
       lab.issuer.signInAs("user_alice", "org_e2e");
-      lab.pg = await stack.postgres();
-      lab.pg.sql(`INSERT INTO accounts (id, name, email, created_at) VALUES
+      if (!standin) {
+        lab.pg = await stack.postgres();
+        lab.pg.sql(`INSERT INTO accounts (id, name, email, created_at) VALUES
         ('user_alice', 'Alice', 'alice@example.com', now()::text),
         ('user_bob', 'Bob', 'bob@example.com', now()::text)`);
+      }
       ({ jwks, signingKey: lab.signingKey } = await stack.keys());
       relayPort = await freePort();
       await lab.startRelay();
-      cloudPort = await freePort();
+      if (!standin) cloudPort = await freePort();
       await lab.startCloud();
       lab.sessions = {};
       for (const account of ["alice", "bob"]) {
@@ -85,7 +121,21 @@ export function createLab({ root, agnt, directory }) {
       seed?.(lab.hostDb);
       if (host === "board") hostEntry = "test/e2e/remote-access/board-agent.mjs";
       await lab.startHost();
-      if (host === "board") lab.boardChatId = await seedBoard(lab.host, lab.hostDb);
+      if (host === "board") {
+        lab.boardChatId = await seedBoard(lab.host, lab.hostDb);
+        // files.mjs seeds a recording in the driver's tmpdir. The host only
+        // serves recordings from its own tmpdir or /tmp (distinct on macOS).
+        const previous = process.env.TMPDIR;
+        process.env.TMPDIR = directory;
+        lifetime.signal.addEventListener(
+          "abort",
+          () => {
+            if (previous === undefined) delete process.env.TMPDIR;
+            else process.env.TMPDIR = previous;
+          },
+          { once: true }
+        );
+      }
     },
     async startRelay() {
       lab.relay = await stack.relay({
@@ -95,14 +145,19 @@ export function createLab({ root, agnt, directory }) {
       });
     },
     async startCloud() {
-      lab.cloud = await stack.cloud({
-        port: cloudPort,
-        databaseUrl: lab.pg.url,
+      const options = {
         jwtSecret,
         signingKey: lab.signingKey,
-        persist: path.join(directory, "cloud-state"),
         vars: { ASSISTANT_ISSUER: lab.issuer.url, RELAY_URL: lab.relay.ws },
-      });
+      };
+      lab.cloud = standin
+        ? await standin({ ...options, sessionAccounts })
+        : await stack.cloud({
+            ...options,
+            port: cloudPort,
+            databaseUrl: lab.pg.url,
+            persist: path.join(directory, "cloud-state"),
+          });
       cloudUrl = lab.cloud.base;
     },
     async startHost() {
@@ -112,12 +167,15 @@ export function createLab({ root, agnt, directory }) {
         ...lab.hostDb,
         relayUrl: lab.relay.ws,
         authToken: spawnToken,
-        env: { DEUS_ASSISTANT_ISSUER: lab.issuer.url, HOME: directory },
+        env: {
+          DEUS_ASSISTANT_ISSUER: lab.issuer.url,
+        },
       });
     },
     async stop(part) {
       if (!lab[part]) throw new Error(part + " is already down");
-      await stack.stop(lab[part]);
+      if (part === "cloud" && standin) await lab.cloud.close();
+      else await stack.stop(lab[part]);
       lab[part] = null;
     },
     signIn(session = lab.sessions.aliceDesktop, host = lab.host) {
@@ -332,15 +390,16 @@ export function createLab({ root, agnt, directory }) {
     async close() {
       lifetime.abort();
       for (const { runtime } of devices.values()) runtime.dispose();
-      try {
-        await Promise.allSettled(assistants.map((a) => a.close()));
-      } finally {
-        try {
-          await stack.close();
-        } finally {
-          await lab.issuer?.close();
-        }
-      }
+      const results = await Promise.allSettled(assistants.map((a) => a.close()));
+      results.push(...(await Promise.allSettled([stack.close()])));
+      results.push(
+        ...(await Promise.allSettled([lab.issuer?.close(), standin && lab.cloud?.close()]))
+      );
+      const errors = results.filter((r) => r.status === "rejected").map((r) => r.reason.message);
+      if (standin && lab.cloud) errors.push(...lab.cloud.failures);
+      const outbound = path.join(directory, "outbound.log");
+      if (existsSync(outbound)) errors.push(readFileSync(outbound, "utf8"));
+      if (errors.length) throw new Error(errors.join("\n"));
     },
   };
   return lab;

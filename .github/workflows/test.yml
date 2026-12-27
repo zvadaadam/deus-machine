@@ -89,6 +89,9 @@ jobs:
       - *node
       - *bun
       - *install
+      - name: Install relay dependencies
+        run: bun install --frozen-lockfile
+        working-directory: apps/cloud-relay
       - name: Install preview relay dependencies
         run: bun install --frozen-lockfile
         working-directory: apps/preview-relay

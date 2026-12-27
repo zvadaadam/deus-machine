@@ -84,6 +84,7 @@
     "icons": "node scripts/generate-icons.mjs",
     "test:e2e:runtime-client": "node --import tsx test/e2e/runtime-client-network.runtime.mjs",
     "test:e2e:workspace-start": "node --import tsx test/e2e/workspace-start.runtime.mjs",
+    "test:e2e:operate": "node --import tsx test/e2e/operate.runtime.mjs",
     "test:e2e:workspace-layout": "bun test/e2e/workspace-layout.browser.mjs",
     "test:e2e:remote-preview": "bunx tsx --tsconfig apps/backend/tsconfig.json test/e2e/remote-local-preview.browser.mjs",
     "test:e2e:workspace-links": "node --import tsx test/e2e/workspace-links.desktop.mjs",
@@ -92,6 +93,8 @@
     "test:e2e:remote-access": "node --import tsx test/e2e/remote-access/run.mjs",
     "test:e2e:cloud": "node --import tsx test/e2e/cloud/mac-lane.browser.mjs && node --import tsx test/e2e/cloud/direct-lane.browser.mjs && node --import tsx test/e2e/cloud/organizations.runtime.mjs && node --import tsx test/e2e/cloud/organizations.browser.mjs && node --import tsx test/e2e/cloud/cloud-project.browser.mjs && node --import tsx test/e2e/cloud/reach.browser.mjs",
     "test:e2e:assistants:agents": "node --import tsx test/e2e/assistants/agents.mjs",
+    "test:e2e:assistants:scripted": "node --import tsx test/e2e/assistants/agents.mjs --scripted",
+    "test:e2e:assistants:standin": "node --import tsx test/e2e/assistants/run.mjs --standin",
     "test:e2e:assistants": "node --import tsx test/e2e/assistants/run.mjs"
   },
   "dependencies": {

@@ -798,7 +798,9 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   recorded model as its composer would (`turn-settings.ts`). Without a recorded model, the host
   uses the model chosen for a board's worker (`assignedModel`), else the agent's default
   in the engine catalog (which can differ from the composer's account default because a send does not wait for a model list) or refuses the
-  follow-up if the catalog has none. A project only in the cloud is refused
+  follow-up if the catalog has none. That refusal is worded for its reader (`continuedSettings`): a tool
+  passes its name (`send_message`, `ask_bot`) and gets the tool's words, and the person's Continue, Retry
+  and board post get a plain sentence as an ordinary refusal. A project only in the cloud is refused
   at start with the `add_project` call that puts it here.
   `add_project(repository)` (`services/operator/add-project.ts`, a write)
   takes a GitHub `owner/name` or an https or ssh address and nothing else. It
@@ -1170,9 +1172,12 @@ The desktop, npm CLI and hosted web ship together from a release tag. See [docs/
 
 Run `bun run check` before pushing. It runs the CI groups for this platform and
 reports each command. Use `bun run check <group>` for one group.
-Its `journeys` group runs `test:e2e:workspace-start` and its `cloud` group `test:e2e:cloud`. The other `test:e2e:*` runners are outside the gate, so run the ones your change touches (see [test/e2e/README.md](test/e2e/README.md)).
+Its `journeys` group runs `test:e2e:workspace-start` and `test:e2e:operate` (the session tools against the real backend with a scripted model), its `cloud` group `test:e2e:cloud`, `test:e2e:remote-preview` and `test:e2e:assistants:standin` (an assistant through the real relay with a stand-in for Deus Cloud), and its `runtime-macos` group `test:e2e:artifact-protocol`. Its `app` and `journeys` groups also run browser journeys by file (`scripts/check.mjs` lists them). A `test:e2e:*` runner in no group is outside the gate, so run the ones your change touches (see [test/e2e/README.md](test/e2e/README.md)).
 Desktop checks launch the app through `test/e2e/lib/launch-in-background.mjs` and browsers run headless so every local test leaves the foreground to the person.
 The gate runs the packaged Electron smoke only in CI because it opens a window.
+Only a backend running with `NODE_ENV=production` reports errors. `server.ts` reads it when it runs, in the CLI's bundle too (`apps/backend/build.ts`).
+A real install's launcher sets it (the packaged desktop, the installed CLI). `dev:web` and a checkout's `deus start` set `development`, the remote lab's hosts `test`, and the other test runners leave it unset.
+The smokes of a packaged build run a real install, so they can report.
 
 Vitest with `vi.mock()` and `vi.hoisted()`. Tests live outside `src/` — never colocate.
 

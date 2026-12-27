@@ -762,7 +762,10 @@ export function createDeusHost(): DeusHost {
     return refusing(async () => {
       if (firsts.get(sessionId)?.claimed === false)
         throw new Refused({ code: "busy", detail: "This chat is being set up." });
-      const settings = continuedSettings(sessionId, { fallback: assignedModel(sessionId) });
+      const settings = continuedSettings(sessionId, {
+        fallback: assignedModel(sessionId),
+        tool: "send_message",
+      });
       mayTouch(caller, sessionId);
       try {
         return await write({ sessionId, content: message, turnId, ...settings }, origin);

@@ -38,8 +38,14 @@ export const groups = {
     "node --import tsx test/e2e/terminals.browser.mjs",
     "node --import tsx test/e2e/usage-limit.browser.mjs",
     "bun run test:e2e:workspace-start",
+    "bun run test:e2e:operate",
   ],
-  cloud: ["bun run native:node", "bun run test:e2e:cloud", "bun run test:e2e:remote-preview"],
+  cloud: [
+    "bun run native:node",
+    "bun run test:e2e:cloud",
+    "bun run test:e2e:remote-preview",
+    "bun run test:e2e:assistants:standin",
+  ],
   backend: ["bun run test:backend"],
   "agent-server": ["bun run test:agent-server"],
   "runtime-macos": [
