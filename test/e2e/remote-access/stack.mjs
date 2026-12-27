@@ -192,7 +192,18 @@ export function createStack({ root, agnt, directory }) {
       {
         cwd,
         env: {
+          // Wrangler is a test tool here. It gets no Cloudflare credential (a login in its home,
+          // a token in the shell) and asks nothing of the internet (a newer version, `request.cf`).
+          ...Object.fromEntries(
+            Object.keys(process.env)
+              .filter((key) => /^(CLOUDFLARE|CF)_/.test(key))
+              .map((key) => [key, undefined])
+          ),
           ...env,
+          HOME: directory,
+          XDG_CONFIG_HOME: directory,
+          WRANGLER_HIDE_BANNER: "true",
+          CLOUDFLARE_CF_FETCH_ENABLED: "false",
           WRANGLER_SEND_METRICS: "false",
           CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "true",
           CLOUDFLARE_INCLUDE_PROCESS_ENV: "false",
@@ -303,6 +314,8 @@ export function createStack({ root, agnt, directory }) {
   }) {
     const owned = run(process.execPath, ["--import", "tsx", entry], name, {
       env: {
+        // Never a real install, whatever the shell says: its error reports stay off.
+        NODE_ENV: "test",
         PORT: "0",
         DATABASE_PATH: database,
         DEUS_RELAY_URL: relayUrl,

@@ -62,6 +62,8 @@ function startBackend(): Promise<{ process: ChildProcess; port: number } | null>
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
+        // Never a real install, whatever the shell says: its backend reports no errors.
+        NODE_ENV: "development",
         PORT: "0",
         // The web app Vite serves (port 1420, or the next free one).
         [WEB_ORIGINS_ENV]: LOOPBACK_WEB_ORIGINS,

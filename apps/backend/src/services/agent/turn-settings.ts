@@ -19,7 +19,7 @@ import { readThinkingLevel, type ThinkingLevel } from "@shared/protocol";
 import { runAsThisComputer as run } from "../query-engine";
 import { getSessionRaw, getTurn, recentTurns } from "../../db";
 import { getDatabase } from "../../lib/database";
-import { AgentServerDisconnectedError } from "../../lib/errors";
+import { AgentServerDisconnectedError, ConflictError, NotFoundError } from "../../lib/errors";
 import { holdingTurn, setupStop } from "./chat-turn";
 import { getSetting } from "../settings.service";
 
@@ -96,17 +96,23 @@ export async function startSettings(
 /** An explicit model is for this send. A fallback is only for a chat without a recorded choice. */
 export function continuedSettings(
   sessionId: string,
-  choice: { model?: string; fallback?: string } = {}
+  choice: { model?: string; fallback?: string; tool?: string } = {}
 ): TurnSettings & { continuesMode: true } {
   const db = getDatabase();
   const session = getSessionRaw(db, sessionId);
-  if (!session) throw new OperatorError("not_found", "That session is gone. Nothing was sent.");
+  if (!session) {
+    if (!choice.tool) throw new NotFoundError("This chat is gone.");
+    throw new OperatorError("not_found", "That session is gone. Nothing was sent.");
+  }
   const harness = knownHarness(session.agent_harness);
-  if (!harness)
+  if (!harness) {
+    const agent = JSON.stringify(session.agent_harness);
+    if (!choice.tool) throw new ConflictError(`This chat's agent ${agent} does not run here.`);
     throw new OperatorError(
       "unsupported",
-      `send_message: this chat's agent ${JSON.stringify(session.agent_harness)} does not run here. Nothing was sent.`
+      `${choice.tool}: this chat's agent ${agent} does not run here. Nothing was sent.`
     );
+  }
   const active = holdingTurn(sessionId);
   const turns = recentTurns(db, sessionId);
   const recorded = active && turns.find((turn) => turn.turnId === active.turnId)?.execution;
@@ -124,11 +130,17 @@ export function continuedSettings(
     (gatewayRevision
       ? undefined
       : (choice.fallback ?? defaultModelId(CATALOG_MODEL_LISTS, harness)));
-  if (!model)
+  if (!model) {
+    const label = HARNESSES[harness].label;
+    if (!choice.tool)
+      throw new ConflictError(
+        `This chat has no model recorded. Choose a model for ${label} in the chat and send your message again.`
+      );
     throw new OperatorError(
       "unsupported",
-      `send_message: this chat has no recorded model. Ask the person to choose a model for ${HARNESSES[harness].label} in the chat, or use start_session with a model. Nothing was sent.`
+      `${choice.tool}: this chat has no recorded model. Ask the person to choose a model for ${label} in the chat, or use start_session with a model. Nothing was sent.`
     );
+  }
   return {
     agentHarness: harness,
     model,

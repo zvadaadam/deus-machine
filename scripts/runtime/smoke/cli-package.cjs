@@ -45,6 +45,15 @@ async function main() {
       installDir
     );
 
+    // The installed backend decides when it runs whether it is a real install, which
+    // alone reports errors. A bundle with the build's answer written in never would.
+    const backend = readFileSync(
+      path.join(installDir, "node_modules/deus-machine/bundles/server.bundled.cjs"),
+      "utf8"
+    );
+    if (!backend.includes('enabled: process.env.NODE_ENV === "production"'))
+      throw new Error("the installed backend does not read NODE_ENV when it runs");
+
     const deus = path.join(installDir, "node_modules", ".bin", "deus");
     const printed = execFileSync(deus, ["--version"], { encoding: "utf8", timeout: 30_000 }).trim();
     console.log(`$ deus --version\n${printed}`);

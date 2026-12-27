@@ -43,6 +43,10 @@ const result = Bun.spawnSync({
     `import.meta.url=${IMPORT_META_URL}`,
     "--banner",
     `var ${IMPORT_META_URL} = require("node:url").pathToFileURL(__filename).href;`,
+    // Bun writes the build's NODE_ENV in for every read. Leave it to the process
+    // that runs the bundle: only a real install is "production" and reports errors.
+    "--define",
+    "process.env.NODE_ENV=process.env.NODE_ENV",
     ...external.flatMap((dependency) => ["--external", dependency]),
   ],
   stdout: "inherit",

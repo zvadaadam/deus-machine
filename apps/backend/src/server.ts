@@ -51,6 +51,8 @@ import { stopWhenStdinEnds } from "./lib/parent-stdin";
 // DSN is a public, write-only ingest token — safe to hardcode.
 Sentry.init({
   dsn: "https://7d01f9d51458e372a7e6f48649842653@o4510970844020736.ingest.us.sentry.io/4510971283898368",
+  // Only production builds report, as in the web app. Dev and test backends stay silent.
+  enabled: process.env.NODE_ENV === "production",
   environment: process.env.NODE_ENV === "production" ? "production" : "development",
   sendDefaultPii: false,
   // The name is the computer's, which is often its owner's.

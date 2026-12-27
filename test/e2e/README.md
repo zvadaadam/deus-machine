@@ -104,6 +104,51 @@ The default command runs `test:e2e:workspace-start` in a disposable repository a
 
 Screenshots and `results.json` land in `.context/workspace-start/`.
 
+### Operating a computer through the session tools
+
+`operate.runtime.mjs` starts the real backend with its agent engine, an isolated
+SQLite database and a scratch Git repository, and operates it through the session
+tools: a client on the backend's socket calls `agentMcp`, and one chat's agent
+calls the same tools as its own. Only the model is scripted (the engine's test
+agent, told what to do one step at a time over the process's IPC channel). The
+journey checks tool responses against the app's reads, SQLite, Git and the inputs
+the scripted model received. It covers, in order:
+
+- What an empty computer lists, who the socket caller is and which models the
+  engine offers.
+- A Git hook holds the checkout while the first task waits, and the task runs
+  once. The driver waits for the backend to observe a running turn before ending
+  it and checks that named, unnamed and all-session waits wake before their
+  deadlines.
+- `read_session` and its cursor; `read_changes` shows listed files, refuses an
+  ignored one and reads a long diff to its end.
+- A message to an idle chat, a steer the turn reads, a steer it does not (it runs
+  as its own turn), the queue, an interrupt, a question and its card's arrival and
+  withdrawal on a subscribed socket, a stop and resume, rename, a second chat on
+  another agent, and who is recorded as stopping a turn.
+- A chat starts a chat, waits, reads, messages, steers, queues, stops, renames,
+  answers and archives it: who sent each message, what the other agent is told,
+  the cap on waiting agent messages, the limit on workspaces being set up, a
+  question that is the person's to answer, and putting one chat away.
+- Plan mode allows listing and refuses sending a message and starting a session.
+  The agent revises a plan and approval ends plan mode.
+- A stop during setup drops only the first task. A failed checkout leaves no
+  registered worktree and archiving removes the failed row. Archiving a busy
+  workspace stops its chat and keeps the branch.
+
+It does not cover an assistant's sign-in, approval or the relay (the assistants
+journey does: in CI with a stand-in for Deus Cloud, by hand with the full stack),
+a real harness, `add_project`, `send_feedback`, cloud workspaces or the desktop's
+Bun backend.
+
+```sh
+bun run native:node
+bun run test:e2e:operate
+```
+
+Each run keeps `backend.log` and `results.json` in `.context/operate/run-*/`. A
+failed run also keeps its `scratch/` folder.
+
 ### Workspace tabs and layout
 
 `bun run test:e2e:workspace-layout` opens each tool from New Tab, checks tab
@@ -385,9 +430,9 @@ takes about 13 seconds with the Postgres image pulled. It checks, in order:
   the `resource_metadata` challenge, and the metadata names the sign-in; GET is
   405 and a web page's `Origin` is 403, with no origins configured.
 - `initialize` is answered by the computer itself ("Deus on <computer>", with
-  instructions that name the computer and say cloud workspaces are not listed),
-  and right after it alone (no `tools/list`) the assistant is
-  listed on the computer as pending.
+  instructions that name the computer and say cloud workspaces are not listed).
+  After `initialize` and its notification, before `tools/list`, the computer
+  lists the assistant as pending.
 - From the URL alone the SDK client meets the 401, reads the metadata,
   registers, signs in and connects; it is offered exactly the package's ten
   tools (`whoami`, `list_sessions`, `read_session`, `wait_for_sessions`,
@@ -396,9 +441,11 @@ takes about 13 seconds with the Postgres image pulled. It checks, in order:
   `rename`, `add_project` and `send_feedback`, with `readOnlyHint` on the seven that read, `destructiveHint`
   on `stop_sessions` and `archive`, and `openWorldHint` on `add_project` and
   `send_feedback`.
-- Pending: every call (a read, `whoami`, `send_feedback`, a write) is refused
-  with `refused (access)` and the not-allowed-yet sentence, and nothing changes
-  (the list is read over the computer's local socket, as its own window).
+- Pending: `list_sessions`, `whoami` and `archive` are refused with
+  `refused (access)` and the not-allowed-yet sentence, and Harbor stays ready
+  (the list is read over the computer's local socket, as its own window). The
+  one-process test (`assistant-path.test.ts`) holds the `send_feedback` refusal,
+  with `fetch` stubbed, so a regression cannot post to the live board.
 - The label: Deus Cloud's lookup asks WorkOS at a fixed URL, which cannot be
   stubbed; with no WorkOS key it answers 503 (403 to a web session), and the
   computer shows the fallback (name = client id, `host` null).
@@ -408,10 +455,11 @@ takes about 13 seconds with the Postgres image pulled. It checks, in order:
   workspace as `(no sessions)`; `read_session` shows a seeded conversation (the
   person's words, the agent's, a tool it ran, a message an assistant sent under
   its name, how each turn ended), the same by reference and by id;
-  `wait_for_sessions` on two settled chats answers at once; `read_changes`
-  lists the changed file. `archive`, `stop_sessions`, `send_message`,
-  `start_session`, `add_project` and `answer_request` are refused with the read-only sentence,
-  and nothing changes.
+  `wait_for_sessions` reports two settled chats; `read_changes` lists the
+  changed file. `archive`, `stop_sessions`, `send_message`, `manage_queue`,
+  `start_session`, `rename`, `add_project` (a loopback address nothing can
+  clone) and `answer_request` are refused with the read-only sentence. Harbor
+  stays ready and Quarry keeps one chat.
 - `read_changes` on a file that is not on the changed list (a seeded `.env`) is
   refused, showing none of its content, for a read-only and an operate assistant.
 - A chat title with a line break and a fake list line is one JSON-quoted line in
@@ -419,9 +467,9 @@ takes about 13 seconds with the Postgres image pulled. It checks, in order:
 - `read_session`'s cursor: read again with it, nothing new reads as nothing
   new; after a turn ends, only that turn's messages and a new cursor; a cursor
   that is not this computer's is refused as stale.
-- Changing the access closes the assistant's connections: a
-  `wait_for_sessions` held on a working chat ends at once, and the model reads
-  that the computer ended the connection because the access changed.
+- Changing the access closes a connection carrying a 60-second
+  `wait_for_sessions`, still unanswered after 300 ms, within 20 seconds. With the real Deus Cloud the model
+  reads that the computer ended the connection because the access changed.
 - Operate: `archive` archives one workspace by name and another by id (checked
   in the database) and they leave the list (`status: ["archived"]` lists them);
   `stop_sessions` on two idle chats says nothing was running for each;
@@ -444,18 +492,17 @@ takes about 13 seconds with the Postgres image pulled. It checks, in order:
   workspace, stored with that agent and title and `started_by` naming the
   assistant, without renaming the workspace; `list_sessions` says the assistant
   started it, and the assistant puts that chat away itself. In a project with no workspace it makes a
-  new workspace, set up for real, with `started_by` and the title; the same call
-  made twice at once makes one workspace and the second answer is the first's
-  result. A start whose setup fails (a project folder that is not a
+  new workspace, set up for real, with `started_by`, the title, one matching chat
+  and a registered Git worktree (two identical starts at once are the one-process
+  test's, which holds the first open). A start whose setup fails (a project folder that is not a
   repository) leaves the workspace in error. The start and `wait_for_sessions`
   both give the stored reason with a home-relative folder, and `archive` removes the workspace.
-- The starts-per-minute limit: the eleventh start within a minute is refused
-  (`limit_rate`) and makes no chat.
-- `wait_for_sessions` on a settled and a working chat: `until: any` answers at
-  once and offers the wait on the other; `until: all` waits out its two seconds
-  and says which still works. `send_message` to a working chat sends nothing and
-  says so.
-- A second assistant on the same account waits for its own approval.
+- Both wait modes report Voyager and Forge settled, Forge with its stale working
+  status. A message to Forge reports that the agent engine is not running and
+  stores nothing.
+- A second assistant on the same account waits for its own approval. Once
+  approved, it starts ten chats in an existing workspace within a minute; the
+  eleventh is refused (`limit_rate`) with a retry time and makes no chat.
 - The connector refuses with 401 a token for another computer's address, an
   expired, a forged and another issuer's token. Another account's token for the
   right address is stopped at Deus Cloud (the computer is not on that account);
@@ -485,9 +532,72 @@ It prints `SKIP` for what needs the engine's model lists (`list_models` and a
 start naming a model). The engine's echo stores a message an assistant sends,
 so the unit tests cover `messages.origin`.
 
-Logs, Worker state, the run's database and `results.json` (each check's
-evidence includes the tools' own words and what was skipped) go
-to `.context/assistants-e2e/`.
+Both modes hold the lab's backends to loopback TCP and local Git
+(`remote-access/loopback-only.mjs`), and a blocked dial fails the run, an error
+report included: only a real install's backend sends those. Each run prints its own
+`.context/assistants-e2e/real-*/results.json` or `standin-*/results.json` (each
+check's id and evidence, the tools' own words and what was skipped) and removes
+the temporary stack: logs, databases, repositories and Worker state.
+
+#### Hosted assistants without Docker or a platform checkout
+
+From the repository root with its frozen install, run
+
+```sh
+(cd apps/cloud-relay && bun install --frozen-lockfile)
+bun run native:node
+bun run test:e2e:assistants:standin
+```
+
+This runs the same `assistants/run.mjs` with `--standin`. The usual
+`bun run test:e2e:assistants` still requires Docker and `AGNT_WORKSPACE`.
+Both use the SDK client, fixture sign-in, local Wrangler Worker and Durable
+Object, and a fresh agentless backend. No browser, model, login or deployment
+is needed. The stand-in also serves the background organization read on loopback.
+
+`assistants/standin.mjs` keeps registrations in memory and signs a fresh
+ticket per dial. For each signed MCP POST it opens a client socket, presents
+the assistant's own token and forwards one `agentMcp` write. The backend
+fetches the issuer's keys, verifies that token, records first contact, enforces
+the person's approvals and answers MCP. Only that answer can reach the SDK.
+
+**23 of the 34 checks** exercise the computer independently of Cloud.
+The other 11 print `SKIP` with reasons, including mixed checks. The runner
+still asserts the address, tool hints, label fallback, the computer's own
+rejections, connection closure on access change and approval after restart.
+It gives no credit for the connector's discovery, token or account checks,
+label service, error wording or offline memory. Both runs also skip the two
+live model cases outside the 34. The runner asserts the ordered check ids and
+the skip count for its mode, so a check that goes missing fails the run.
+
+When changing this path, run both commands. The Worker verifies the tickets,
+and the stand-in checks the relay's `clientAuthFrameSchema` and the shared
+`agentMcp` input. Unexpected requests fail the run, including background ones.
+There is no published connector schema here. After the journey,
+`assistants/contract.mjs` uses a separate fixture tunnel on both stacks to
+check the account and original token, the exact write envelopes, an empty 202
+for a notification, a correlated Unicode request with its exact response, and
+both disconnects. This probe adds no pass to the count. Only running
+against a current Deus Cloud checkout can detect a change made there alone.
+
+### Real assistant CLIs with scripted model replies
+
+`AGNT_WORKSPACE=/path/to/agnt bun run test:e2e:assistants:scripted` runs the six
+tasks below with Claude Code and Codex. Append `sonnet` or `codex` to run one.
+Use the hosted assistant prerequisites above, `bun run native:node` and
+`(cd apps/cloud-relay && bun install --frozen-lockfile)`. This run needs macOS
+with `sandbox-exec` and both CLIs on PATH (tested with Claude Code 2.1.358 and
+Codex 0.180.0-alpha.5.1). A missing requested CLI fails the run.
+
+Each prompt starts in a fresh home. The CLI can connect only to loopback.
+It sends the lab's fixture bearer to Deus Cloud and its model requests to
+`assistants/scripted-model.mjs`, which logs each request and returns one tool
+call or a final marker. No login, API key, browser or paid model is needed.
+The lab scripts Release room too. The runner compares the CLI's tool events
+with the results in its next model requests, checks exact refusal text and
+checks the computer's titles, access and new messages. It takes the same
+machine lock as the manual run. Use the manual run to assess a model's choice
+of tools, recovery and answer.
 
 ### Real assistant CLIs (manual, spends model usage)
 

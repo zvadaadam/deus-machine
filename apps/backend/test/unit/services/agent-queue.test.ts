@@ -6,6 +6,7 @@ import {
   turnWatch,
 } from "../../../src/services/boards/coordinator-wake";
 import Database from "better-sqlite3";
+import { captureException } from "@sentry/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventGapError, WireRequestError } from "@zvada/agent-server/client";
 import { createOperator } from "@zvada/agent-server/operator";
@@ -870,6 +871,35 @@ describe("stopping the current turn", () => {
         expect(await run(api.session, { sessionId })).toMatchObject({ status: "error" });
       }
     );
+
+    it.each([
+      [
+        "gemini",
+        "This chat has no model recorded. Choose a model for Gemini in the chat and send your message again.",
+      ],
+      ["future-agent", `This chat's agent "future-agent" does not run here.`],
+    ])("tells the person why neither Retry can run on %s", async (harness, error) => {
+      db.prepare(
+        `UPDATE sessions SET status = 'error', error_category = 'network',
+         agent_session_id = 'native', agent_harness = ? WHERE id = ?`
+      ).run(harness, sessionId);
+      db.prepare(
+        `INSERT INTO turns (session_id, turn_id, started_at, ended_at, outcome)
+         VALUES (?, 'A', 1, 2, '{"stopReason":"error"}')`
+      ).run(sessionId);
+      const replies: unknown[] = [];
+      const window = addConnection(
+        { close() {}, send: (frame) => replies.push(JSON.parse(String(frame))) },
+        LOCAL_CALLER
+      );
+      const actions = [api.resumeQueuedMessages.name, api.retryInNewChat.name];
+      for (const action of actions)
+        handleFrame(window, { type: "q:mutate", id: action, action, params: { sessionId } });
+      await vi.waitFor(() => expect(replies).toHaveLength(actions.length));
+      const refusal = { type: "q:mutate_result", success: false, status: 409, error };
+      for (const id of actions) expect(replies).toContainEqual({ id, ...refusal });
+      expect(captureException).not.toHaveBeenCalled();
+    });
 
     it("keeps the new chat's message when its turn cannot start", async () => {
       await send("A");
@@ -3635,6 +3665,15 @@ describe("messages held for a local chat", () => {
         sessionId: recipient(),
         config: { model: "gpt-a", harness: codex },
       });
+    });
+
+    it("keeps the person's refusal on a post to a chat on the old Codex agent", () => {
+      db.exec("UPDATE sessions SET agent_harness = 'codex'");
+      configure("codex:legacy");
+      const { seq } = postBoardMessage(board, crypto.randomUUID(), { body: "Status?" });
+      expect(boardStore.getPost(board, seq).delivery_refusal).toBe(
+        `This chat's agent "codex" does not run here.`
+      );
     });
 
     it("starts nothing in a workspace archived while a paste was read", async () => {
