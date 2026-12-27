@@ -705,8 +705,9 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   gone the call's `signal` is aborted: a held wait answers at once and the
   package begins no further write, inside one call too (an interrupt that has
   asked for the stop sends nothing after it, as when its wait runs out). The
-  connection ending does not by itself drop a first task already held for a
-  workspace that is still setting up. Its `name` and `host`
+  host makes no chat or workspace for a start given up before its commit
+  (`mayStart`). The connection ending does not by itself drop a first task
+  already held for a workspace that is still setting up. Its `name` and `host`
   (where its sign-in returns to, shown because a name can be faked) come from
   Deus Cloud (`GET /me/assistants/<clientId>`, never blocking admission; a
   failed lookup is tried again on a later contact, at most every five

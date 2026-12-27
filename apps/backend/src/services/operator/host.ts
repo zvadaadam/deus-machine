@@ -577,10 +577,16 @@ export function createDeusHost(): DeusHost {
   // ---- the commit checks: each re-reads, synchronously, right before its write ----
 
   /**
-   * A start may be made now: the caller still allowed, a starting chat not
-   * archived, an agent's new workspace under the cap, a chat's workspace ready.
+   * A start may be made now: the call not given up, the caller still allowed, a starting
+   * chat not archived, an agent's new workspace under the cap, a chat's workspace ready.
    */
   function mayStart(caller: Who, input: StartInput) {
+    // The agent check and the model read were awaited since the package last looked.
+    if (caller.signal?.aborted)
+      throw new OperatorError(
+        "unsupported",
+        "The call ended before this was done. Nothing was started."
+      );
     mayWrite(caller);
     if (caller.kind === "session" && entryById(caller.sessionId)?.status === "archived")
       throw new Refused({ code: "archived", sessions: [caller.sessionId] });

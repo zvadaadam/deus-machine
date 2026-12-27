@@ -1278,6 +1278,33 @@ describe("through MCP and as a chat's own tools", () => {
     }
   );
 
+  it.each<{ workspace?: string }>([{ workspace: "lead" }, {}])(
+    "makes nothing for a start whose caller is gone before the commit: %o",
+    async (where) => {
+      const connection = new AbortController();
+      // The host reads the model list after the package's last look and before its commit.
+      state.ops.agentModels = () => {
+        connection.abort();
+        return { lists: CATALOG_MODEL_LISTS };
+      };
+      const rows = () =>
+        ["sessions", "workspaces"].map(
+          (table) => state.db.prepare(`SELECT id FROM ${table}`).all().length
+        );
+      const before = rows();
+      await expect(
+        createOperator(createDeusHost()).call(
+          "start_session",
+          { project: "demo-shop", message: "go", model: "opus", wait: 0, ...where },
+          assistantWho(connection.signal)
+        )
+      ).rejects.toMatchObject({ code: "unsupported" });
+      expect(connection.signal.aborted).toBe(true);
+      expect(rows()).toEqual(before);
+      expect(state.sent).toHaveLength(0);
+    }
+  );
+
   it("surfaces the engine-down Restart Deus refusal on explicit-model start_session when the engine is disconnected", async () => {
     state.ops.agentModels = () => {
       throw new AgentServerDisconnectedError();
@@ -1642,13 +1669,14 @@ describe("through MCP and as a chat's own tools", () => {
   });
 });
 
-const assistantWho = () =>
+const assistantWho = (signal?: AbortSignal) =>
   ({
     kind: "external",
     id: "assistant:claude",
     speaksAs: "assistant",
     name: "Claude",
     auth: assistantCaller(),
+    signal,
   }) as never;
 const startInput = (extra: Record<string, unknown> = {}) =>
   ({
