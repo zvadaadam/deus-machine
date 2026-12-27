@@ -32,6 +32,8 @@ export interface AssistantCaller {
 
 export interface Ctx {
   caller: Caller;
+  /** Aborts when the connection carrying this call is gone. */
+  signal?: AbortSignal;
 }
 
 /** This computer's own window: what code that is not answering a frame acts as. */

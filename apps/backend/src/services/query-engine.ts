@@ -160,7 +160,7 @@ interface Call {
 }
 
 async function handleRequest(
-  { id: connectionId, caller }: WsConnection,
+  { id: connectionId, caller, signal }: WsConnection,
   { id, name, params }: Call
 ): Promise<void> {
   try {
@@ -168,7 +168,7 @@ async function handleRequest(
     // Send a live value in this tick, before a later write can push a newer snapshot.
     const data = ops.find(name)?.live
       ? ops.runLive(name, params, { caller })
-      : await ops.run(name, "read", params, { caller });
+      : await ops.run(name, "read", params, { caller, signal });
     sendAnswer(connectionId, { type: "q:response", id, data });
   } catch (error) {
     const { message } = describeFailure(error, "Query failed", caller);
@@ -177,11 +177,11 @@ async function handleRequest(
 }
 
 async function handleMutate(
-  { id: connectionId, caller }: WsConnection,
+  { id: connectionId, caller, signal }: WsConnection,
   { id, name, params }: Call
 ): Promise<void> {
   try {
-    const data = await registry().run(name, "write", params, { caller });
+    const data = await registry().run(name, "write", params, { caller, signal });
     sendAnswer(connectionId, { type: "q:mutate_result", id, success: true, data });
   } catch (error) {
     const { message, status, details } = describeFailure(error, "Mutation failed", caller);

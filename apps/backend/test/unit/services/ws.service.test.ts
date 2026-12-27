@@ -7,7 +7,10 @@ import {
   FrameTooLarge,
   getConnection,
   handleProtocolMessage,
+  onDeviceConnectionsChange,
+  removeConnection,
   sendFrame,
+  setProtocolHandlers,
 } from "../../../src/services/ws.service";
 import { assistantCaller } from "../../helpers";
 
@@ -16,8 +19,54 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  onDeviceConnectionsChange(null);
+  setProtocolHandlers(vi.fn(), vi.fn());
   closeAll();
   vi.useRealTimers();
+});
+
+describe("connection lifetime", () => {
+  it("aborts a connection's signal when removed", () => {
+    const id = addConnection({ send: vi.fn(), close: vi.fn() }, { kind: "window" });
+    const { signal } = getConnection(id)!;
+    expect(signal.aborted).toBe(false);
+    removeConnection(id);
+    expect(signal.aborted).toBe(true);
+  });
+
+  it("returns the registered id even if the device listener throws", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failure = new Error("device listener");
+    onDeviceConnectionsChange(() => {
+      throw failure;
+    });
+    const id = addConnection(
+      { send: vi.fn(), close: vi.fn() },
+      { kind: "relay-device", deviceId: "phone" }
+    );
+    expect(getConnection(id)).toMatchObject({ id, caller: { deviceId: "phone" } });
+    expect(log).toHaveBeenCalledWith("[WS] A connection listener failed:", failure);
+  });
+
+  it("removes the route and tells the device listener even if the disconnect listener throws", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failure = new Error("disconnect listener");
+    setProtocolHandlers(vi.fn(), () => {
+      throw failure;
+    });
+    const onRemove = vi.fn();
+    const id = addConnection(
+      { send: vi.fn(), close: vi.fn(), onRemove },
+      { kind: "relay-device", deviceId: "phone" }
+    );
+    const changed = vi.fn();
+    onDeviceConnectionsChange(changed);
+    removeConnection(id);
+    expect(getConnection(id)).toBeUndefined();
+    expect(onRemove).toHaveBeenCalledOnce();
+    expect(changed).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledWith("[WS] A connection listener failed:", failure);
+  });
 });
 
 describe("sending frames", () => {

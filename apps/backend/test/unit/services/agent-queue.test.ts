@@ -200,7 +200,7 @@ function callQueueMcp(caller: typeof LOCAL_CALLER, name: string, args: Record<st
       method: "tools/call",
       params: { name, arguments: { session: sessionId, ...args } },
     },
-    caller
+    { caller }
   );
 }
 function stopped(turnId: string, by?: Origin) {

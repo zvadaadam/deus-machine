@@ -20,6 +20,7 @@ export interface WsConnection {
   id: string;
   ws: WsSendable;
   readonly caller: Caller;
+  readonly signal: AbortSignal;
   /** When the client was last heard from: a pong, or any frame it sent. */
   lastPong: number;
   /** An assistant's connection is closed by this timer, whatever its traffic. */
@@ -28,7 +29,8 @@ export interface WsConnection {
 
 // ---- State ----
 
-const connections = new Map<string, WsConnection>();
+type ManagedConnection = WsConnection & { controller: AbortController };
+const connections = new Map<string, ManagedConnection>();
 let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
 let deviceListener: (() => void) | null = null;
 
@@ -43,6 +45,14 @@ const VIRTUAL_SILENCE_MS = 2 * HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOUT_MS;
  *  bounds one it never closed. It ends sooner when its sign-in does. */
 const ASSISTANT_CONNECTION_MS = 200_000;
 
+function notifyListener(tell: () => void): void {
+  try {
+    tell();
+  } catch (error) {
+    console.error("[WS] A connection listener failed:", error);
+  }
+}
+
 // ---- Public API ----
 
 /** Register a new WebSocket connection. Returns the connection ID. */
@@ -52,7 +62,15 @@ export function addConnection(ws: WsSendable, caller: Caller): string {
   if (caller.kind === "assistant") {
     caller = { ...caller, endsAt: Math.min(caller.endsAt, now + ASSISTANT_CONNECTION_MS) };
   }
-  const conn: WsConnection = { id, ws, caller, lastPong: now };
+  const controller = new AbortController();
+  const conn: ManagedConnection = {
+    id,
+    ws,
+    caller,
+    controller,
+    signal: controller.signal,
+    lastPong: now,
+  };
   connections.set(id, conn);
   if (caller.kind === "assistant") {
     // Neither a ping nor a request extends it.
@@ -72,7 +90,7 @@ export function addConnection(ws: WsSendable, caller: Caller): string {
   }
 
   startHeartbeat();
-  if ("deviceId" in caller) deviceListener?.();
+  if ("deviceId" in caller) notifyListener(() => deviceListener?.());
   return id;
 }
 
@@ -81,11 +99,12 @@ export function removeConnection(id: string): void {
   const conn = connections.get(id);
   if (!conn) return;
   connections.delete(id);
+  conn.controller.abort();
   if (conn.endTimer) clearTimeout(conn.endTimer);
   if (connections.size === 0) stopHeartbeat();
-  onDisconnect?.(id);
+  notifyListener(() => onDisconnect?.(id));
   conn.ws.onRemove?.();
-  if ("deviceId" in conn.caller) deviceListener?.();
+  if ("deviceId" in conn.caller) notifyListener(() => deviceListener?.());
 }
 
 /** Paired devices with a live connection (relay or local network). The desktop's own window has none. */

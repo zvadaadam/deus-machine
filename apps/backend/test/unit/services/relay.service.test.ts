@@ -173,11 +173,7 @@ import {
   flushRelayLog,
   getRecentRelayEvents,
 } from "../../../src/services/relay-log";
-import {
-  _clearAll,
-  generatePairCode,
-  revokeDevice,
-} from "../../../src/services/remote-auth.service";
+import * as auth from "../../../src/services/remote-auth.service";
 import {
   addConnection,
   closeAll,
@@ -233,7 +229,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   _resetRelayLogForTest(null);
   randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
-  _clearAll();
+  auth._clearAll();
   transport.sockets.length = 0;
   transport.deleted = false;
   transport.remoteAccess = true;
@@ -636,7 +632,7 @@ describe("account-bound device grants", () => {
   });
 
   it("binds a relay pairing to the relay-verified account", () => {
-    const { code } = generatePairCode();
+    const { code } = auth.generatePairCode();
     receive({ type: "pair_request", pairId: "p1", code, deviceName: "Phone", accountId: "user_a" });
     expect(frames().at(-1)).toMatchObject({ type: "pair_response", pairId: "p1", success: true });
     const insert = transport.run.mock.calls.find(([sql]) => String(sql).includes("INSERT"))!;
@@ -652,7 +648,7 @@ describe("account-bound device grants", () => {
   });
 
   it("refuses a pairing for an account this computer is not signed in to", () => {
-    const { code } = generatePairCode();
+    const { code } = auth.generatePairCode();
     receive({ type: "pair_request", pairId: "p1", code, deviceName: "Phone", accountId: "user_b" });
     expect(frames().at(-1)).toMatchObject({
       type: "pair_response",
@@ -833,8 +829,45 @@ describe("assistants through the relay", () => {
 });
 
 describe("relay pairing", () => {
+  it("checks the code and answers only once when the relay repeats a request", () => {
+    const check = vi.spyOn(auth, "authorizePairing");
+    const { code } = auth.generatePairCode();
+    const request = {
+      type: "pair_request",
+      pairId: "p1",
+      code,
+      deviceName: "Phone",
+      accountId: "user_a",
+    } as const;
+    receive(request);
+    receive(request);
+    expect(check).toHaveBeenCalledExactlyOnceWith(code, "relay");
+    expect(frames().filter((frame) => frame.type === "pair_response")).toMatchObject([
+      { pairId: "p1", success: true },
+    ]);
+  });
+
+  it("asks the browser to try a new code when saving the grant fails", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failure = new Error("database full");
+    transport.run.mockImplementationOnce(() => {
+      throw failure;
+    });
+    const { code } = auth.generatePairCode();
+    receive({ type: "pair_request", pairId: "p1", code, deviceName: "Phone", accountId: "user_a" });
+    expect(frames().filter((frame) => frame.type === "pair_response")).toEqual([
+      {
+        type: "pair_response",
+        pairId: "p1",
+        success: false,
+        reason: "This computer could not save the pairing. Try again with a new code.",
+      },
+    ]);
+    expect(log).toHaveBeenCalledWith("[Relay] Could not save the pairing:", failure);
+  });
+
   it("keeps the failed-attempt budget across pair sockets and unlocks after five minutes", () => {
-    const { code } = generatePairCode();
+    const { code } = auth.generatePairCode();
     for (let i = 0; i < 10; i++) {
       receive({
         type: "pair_request",
@@ -912,7 +945,7 @@ describe("device revocation", () => {
     expect(transport.invalidate).not.toHaveBeenCalled();
     transport.invalidate.mockClear();
 
-    expect(revokeDevice("phone")).toBe(true);
+    expect(auth.revokeDevice("phone")).toBe(true);
     expect(transport.invalidate.mock.calls).toEqual([[["pairedDevices"]]]);
     expect(getConnection(directId)).toBeUndefined();
     expect(getConnection(relayId)).toBeUndefined();

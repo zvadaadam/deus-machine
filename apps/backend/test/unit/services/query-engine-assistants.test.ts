@@ -212,6 +212,28 @@ describe("an assistant's failures", () => {
 });
 
 describe("a paired device's frames", () => {
+  it("passes the connection's signal to reads and writes", () => {
+    const seen: unknown[] = [];
+    serveOperations(
+      new Registry([
+        handle(greet, (_input, { signal }) => {
+          seen.push(signal);
+          return "hello";
+        }),
+        handle(agentMcp, (_input, { signal }) => {
+          seen.push(signal);
+        }),
+      ])
+    );
+    const { id } = connect(false);
+    const { signal } = getConnection(id)!;
+    handleFrame(id, { type: "q:request", id: "r", resource: "greet" });
+    handleFrame(id, { type: "q:mutate", id: "m", action: "agentMcp", params: { message: 1 } });
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toBe(signal);
+    expect(seen[1]).toBe(signal);
+  });
+
   it("gets a correlated error for an oversized read, subscription or write result", async ({
     onTestFinished,
   }) => {

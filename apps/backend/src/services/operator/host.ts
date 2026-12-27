@@ -57,7 +57,6 @@ import { agentReadiness, signedOutStart } from "@shared/agent-readiness";
 import type { AnyOp, InputOf, OutputOf } from "@shared/api/op";
 import * as sessions from "@shared/api/sessions";
 import { agentAuth, agentModels } from "@shared/api/settings";
-import { uuidv7 } from "@shared/lib/uuid";
 import * as workspaces from "@shared/api/workspaces";
 import type { FileChange } from "@shared/types/workspace";
 import type { SessionTurn } from "@shared/types/session";
@@ -189,7 +188,7 @@ const ROWS = `
     s.error_message AS s_error, s.error_category, s.message_count
   FROM workspaces w JOIN repositories r ON r.id = w.repository_id
   LEFT JOIN sessions s ON s.workspace_id = w.id
-  WHERE w.kind != 'cloud'`;
+  WHERE (s.id IS NOT NULL OR w.first_session_id IS NOT NULL) AND w.kind != 'cloud'`;
 
 function savedOutcome(
   text: string | null
@@ -441,24 +440,11 @@ export function createDeusHost(): DeusHost {
     return run(op, input);
   }
 
-  /**
-   * The rows, a workspace with neither a chat nor a first chat's id given one
-   * now (stored once), so it is listed, retried and removed like any other.
-   */
+  /** List only workspaces with a chat or the id reserved for their first chat. */
   function rows(where = "", ...args: unknown[]): Row[] {
-    const db = getDatabase();
-    const query = () =>
-      db
-        .prepare(`${ROWS} ${where} ORDER BY w.id, COALESCE(s.chat, 1e9), s.id`)
-        .all(...args) as Row[];
-    const found = query();
-    const missing = found.filter((r) => !r.session_id && !r.first_session_id);
-    if (!missing.length) return found;
-    for (const r of missing)
-      db.prepare(
-        "UPDATE workspaces SET first_session_id = ? WHERE id = ? AND first_session_id IS NULL"
-      ).run(uuidv7(), r.workspace_id);
-    return query();
+    return getDatabase()
+      .prepare(`${ROWS} ${where} ORDER BY w.id, COALESCE(s.chat, 1e9), s.id`)
+      .all(...args) as Row[];
   }
 
   /** Each chat's last ended turn, in one read. */

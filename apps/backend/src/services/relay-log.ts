@@ -1,5 +1,5 @@
 // backend/src/services/relay-log.ts
-// Local structured diagnostics for the relay tunnel: an in-memory ring buffer
+// Local structured diagnostics for the relay tunnel: in-memory ring buffers
 // plus a best-effort rotating NDJSON file beside the SQLite database
 // (`<dataDir>/logs/relay.jsonl`). Only records allowlisted lifecycle metadata —
 // never tokens, tickets, pairing codes, route keys, or chat payloads.
@@ -32,7 +32,12 @@ const MAX_FILE_BYTES = 512 * 1024;
 const MAX_STRING_LENGTH = 240;
 const MAX_PENDING_WRITES = 200;
 
-const ring: RelayLogEvent[] = [];
+// Client churn must not evict tunnel history, so each kind has its own ring.
+// `order` is arrival order across both: a clock can repeat or step back.
+type RecentEvent = { entry: RelayLogEvent; order: number };
+const tunnelEvents: RecentEvent[] = [];
+const clientEvents: RecentEvent[] = [];
+let order = 0;
 let pathOverride: string | null | undefined = undefined;
 let ensuredDir: string | null = null;
 let currentBytes: number | null = null;
@@ -102,7 +107,8 @@ export function recordRelayEvent(input: Omit<RelayLogEvent, "ts">): void {
     ...(clip(input.error) !== undefined ? { error: clip(input.error) } : {}),
   };
 
-  ring.push(entry);
+  const ring = entry.event.startsWith("client.") ? clientEvents : tunnelEvents;
+  ring.push({ entry, order: order++ });
   if (ring.length > MAX_RING_EVENTS) ring.shift();
 
   const filePath = getRelayLogPath();
@@ -124,7 +130,9 @@ export function recordRelayEvent(input: Omit<RelayLogEvent, "ts">): void {
 
 /** Copy of the most recent relay lifecycle transitions (oldest to newest). */
 export function getRecentRelayEvents(): RelayLogEvent[] {
-  return [...ring];
+  return [...tunnelEvents, ...clientEvents]
+    .sort((a, b) => a.order - b.order)
+    .map(({ entry }) => entry);
 }
 
 /** Wait for pending disk appends (for shutdown or tests). */
@@ -134,7 +142,9 @@ export function flushRelayLog(): Promise<void> {
 
 /** Test helper: clear ring state and optionally override the disk target path. */
 export function _resetRelayLogForTest(overridePath?: string | null): void {
-  ring.length = 0;
+  tunnelEvents.length = 0;
+  clientEvents.length = 0;
+  order = 0;
   pathOverride = overridePath;
   ensuredDir = null;
   currentBytes = null;

@@ -649,19 +649,27 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   refused, never replaced. `relay.service.ts` carries the decision out. A
   client id gets one decision: the relay forwards every sign-in frame a client
   sends before the first answer, and only the first is acted on, refused or
-  not, until the relay says that client left.
+  not, until the relay says that client left. A pairing request is answered
+  once as well.
 - **Who is calling.** An admitted connection carries one `Caller`
   (`api/registry.ts`) to the handler its frame asks for and to the tools: this
   computer's window, a device on the local network, a device through the relay,
   or an assistant. Handlers ask `caller.kind`; only a device has a device id,
   only an assistant an end time. An operation a tool runs for its caller runs
   as this computer (`runAsThisComputer`), so the tool checks the caller first.
+  An asynchronous read or a write also gets a `signal` that aborts when its
+  connection is gone (`Ctx` in `api/registry.ts`); a live read answers in one
+  step and gets none. A listener that throws when a connection opens or closes
+  is logged and never stops the transport (`ws.service.ts`).
   `createApp` wires both transports to the query engine.
 - **Tunnel status.** The live `relayStatus` says how the tunnel stands and
   nothing about who is connected, so a client coming or going pushes nothing.
   The device list is its own live read (`pairedDevices`). How many relay
   clients are open, assistants' requests included, is `relayClientCount()`:
   for `GET /api/relay/status` (`deus status`), the diagnostics and the relay log.
+  The diagnostics keep the events of clients coming and going (`client.*`) in
+  a ring of their own (`relay-log.ts`), so they cannot push out the tunnel's
+  history.
 - **The browser** signs in with its own `deus-web` session, lists computers at
   `/connect`, and stores grants per account and computer, so signing out keeps
   them and signing back in reconnects without a code. Every dial fetches a fresh
@@ -693,7 +701,12 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   behind. A change or removal closes its connections. A batch already running
   still reaches its next call, so each call may do only what its connection was
   admitted with (`admittedAs`) and what is stored now, whichever is lower
-  (`refusalFor` in `services/assistants/access.ts`). Its `name` and `host`
+  (`refusalFor` in `services/assistants/access.ts`). Once its connection is
+  gone the call's `signal` is aborted: a held wait answers at once and the
+  package begins no further write, inside one call too (an interrupt that has
+  asked for the stop sends nothing after it, as when its wait runs out). The
+  connection ending does not by itself drop a first task already held for a
+  workspace that is still setting up. Its `name` and `host`
   (where its sign-in returns to, shown because a name can be faked) come from
   Deus Cloud (`GET /me/assistants/<clientId>`, never blocking admission; a
   failed lookup is tried again on a later contact, at most every five
@@ -749,7 +762,9 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   A session is one chat of one of this computer's
   own workspaces (`workspace:N`, numbered by creation; cloud workspaces are
   not listed); a workspace being set up is its first chat under the id minted
-  with it (`first_session_id`). Who started each workspace, chat and message
+  with it (`first_session_id`). A tool that reads changes no row
+  (`assistants-host.test.ts` holds every read-only tool to SQLite's change
+  count). Who started each workspace, chat and message
   is kept (`started_by`, `messages.origin`), and the agent reading a message
   is told who sent it. `list_sessions` dates a working chat by its last agent event, or
   its send until one arrives. Other chats use their last prompt or turn end, whichever is later.

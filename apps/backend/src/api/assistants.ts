@@ -9,7 +9,7 @@ import { handle } from "./registry";
 export default [
   // The operator tools over MCP: the only operation an assistant may ask for
   // (ASSISTANT_OPERATIONS). Each tool call is checked against its access.
-  handle(api.agentMcp, ({ message }, { caller }) => answerMcp(message, caller)),
+  handle(api.agentMcp, ({ message }, ctx) => answerMcp(message, ctx)),
 
   // Managing assistants: never reached by one.
   handle(api.assistants, () => listAssistants()),

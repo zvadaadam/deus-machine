@@ -94,6 +94,8 @@ let lastError: string | null = null;
 const clientToConn = new Map<string, string>();
 /** Each relay client's one sign-in, kept until the relay reports a disconnect or the tunnel resets. */
 const signIns = new Map<string, symbol>();
+/** Pairing requests this tunnel has answered. The relay closes a pairer at its first answer. */
+const answeredPairs = new Set<string>();
 
 const MAX_RECONNECT_DELAY = 30_000;
 const BASE_RECONNECT_DELAY = 1_000;
@@ -635,6 +637,7 @@ function dropClients(): void {
   clientToConn.clear();
   for (const id of connections) removeConnection(id);
   signIns.clear();
+  answeredPairs.clear();
 }
 
 /** Admit a relay client: a virtual connection whose data goes back through the tunnel. */
@@ -797,6 +800,9 @@ function handlePairRequest(
   deviceName: string,
   accountId: string
 ): void {
+  // The relay can forward a repeat before it sees our answer. Check the code only once.
+  if (answeredPairs.has(pairId)) return;
+  answeredPairs.add(pairId);
   const host = tunnelHost();
   if (host?.accountId !== accountId) {
     sendToRelay({ type: "pair_response", pairId, success: false, reason: OTHER_ACCOUNT });
@@ -820,7 +826,19 @@ function handlePairRequest(
     return;
   }
 
-  const { token } = createDeviceToken(deviceName || "Web Portal", null, "relay-paired", host);
+  let token: string;
+  try {
+    token = createDeviceToken(deviceName || "Web Portal", null, "relay-paired", host).token;
+  } catch (error) {
+    console.error("[Relay] Could not save the pairing:", error);
+    sendToRelay({
+      type: "pair_response",
+      pairId,
+      success: false,
+      reason: "This computer could not save the pairing. Try again with a new code.",
+    });
+    return;
+  }
   sendToRelay({ type: "pair_response", pairId, success: true, deviceToken: token });
   console.log(`[Relay] Pair request ${pairId} succeeded, device "${deviceName}" paired`);
 }
