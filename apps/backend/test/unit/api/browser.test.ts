@@ -9,12 +9,26 @@ vi.mock("../../../src/services/local-servers.service", () => servers);
 
 const cloud = vi.hoisted(() => ({ readCloudPreviewTemplate: vi.fn() }));
 vi.mock("../../../src/services/agent/cloud/driver", () => cloud);
+vi.mock("../../../src/services/browser-import.service");
 
 import handlers from "../../../src/api/browser";
 
 const run = operations(handlers);
 
 beforeEach(() => vi.resetAllMocks());
+
+it.each(["local-device", "relay-device"] as const)(
+  "refuses browserCookies for a %s",
+  async (kind) => {
+    const call = operations(handlers, { kind, deviceId: "phone" });
+    await expect(
+      call(api.browserCookies, { browserId: "chrome", profileDir: "Default" })
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      message: "Browser import works only on this computer.",
+    });
+  }
+);
 
 describe("local dev servers", () => {
   const snapshot: LocalServersSnapshot = {

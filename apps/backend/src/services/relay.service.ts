@@ -1,7 +1,6 @@
 // backend/src/services/relay.service.ts
 // Manages the outbound WebSocket tunnel to the cloud relay.
 // Creates virtual WsConnections in ws.service for relay-forwarded clients.
-// Registers the query-engine protocol handler for q:* frames.
 //
 // Remote access belongs to the Deus account the desktop is signed in to. The
 // tunnel opens with a Deus Cloud host ticket for this computer's machine in
@@ -35,9 +34,15 @@ import {
   createDeviceToken,
   updateLastSeen,
 } from "./remote-auth.service";
-import { admitAssistant } from "./assistants";
-import { SIGN_IN_UNCHECKED } from "./assistants/sentences";
-import { assistantAddress, AssistantRefusedError, isAssistantToken } from "./assistants/token";
+import type { Caller } from "../api/registry";
+import {
+  admitAssistant,
+  assistantAddress,
+  AssistantRefusedError,
+  type Host,
+  SIGN_IN_UNCHECKED,
+} from "./assistants";
+import { decideAdmission, OTHER_ACCOUNT } from "./relay-admission";
 import {
   CloudRequestError,
   currentAccountSession,
@@ -52,16 +57,10 @@ import {
   addConnection,
   FrameTooLarge,
   removeConnection,
-  setProtocolHandlers,
   handleProtocolMessage,
-  type AssistantAdmission,
   type WsSendable,
 } from "./ws.service";
-import {
-  handleFrame as handleQueryFrame,
-  invalidate,
-  removeSubs as removeQuerySubs,
-} from "./query-engine";
+import { invalidate } from "./query-engine";
 
 // ---- Tunnel State ----
 
@@ -93,8 +92,8 @@ let lastError: string | null = null;
 // ---- Relay clients ----
 
 const clientToConn = new Map<string, string>();
-/** Relay clients whose assistant sign-in is being checked (the latest check each); gone once they disconnect. */
-const admitting = new Map<string, symbol>();
+/** Each relay client's one sign-in, kept until the relay reports a disconnect or the tunnel resets. */
+const signIns = new Map<string, symbol>();
 
 const MAX_RECONNECT_DELAY = 30_000;
 const BASE_RECONNECT_DELAY = 1_000;
@@ -115,14 +114,6 @@ const WAKE_PROBE_TIMEOUT_MS = 5_000;
 const SESSION_REFRESH_MIN_INTERVAL_MS = 30_000;
 /** The relay's close reason when another tunnel for this machine replaced ours. */
 const DISPLACED = "New tunnel connection";
-
-// ---- Protocol Handler ----
-// Registered once at module load. Routes q:* frames to the query engine.
-
-setProtocolHandlers({
-  onQueryFrame: handleQueryFrame,
-  onDisconnect: removeQuerySubs,
-});
 
 // ---- Public API ----
 
@@ -400,6 +391,11 @@ function resetTunnel(reason?: TunnelDisconnectReason): void {
   dropClients();
 }
 
+/** The account the tunnel serves and this machine's id in it, or null until both are known. */
+function tunnelHost(): Host | null {
+  return hostAccount && machineId ? { accountId: hostAccount, machineId } : null;
+}
+
 /** This computer's address for assistants: it reaches the computer only through the tunnel it hosts. */
 function assistantUrlOf(enabled: boolean): string | null {
   const session = enabled && hostAccount && machineId ? currentAccountSession() : null;
@@ -425,13 +421,12 @@ function currentRelayState(): { enabled: boolean; connected: boolean; state: Rel
   return { enabled, connected, state };
 }
 
-/** What Settings shows about the tunnel (`relayStatus`, and `GET /api/relay/status`). */
+/** The tunnel state followed by Settings. */
 export function getRelayStatus(): RelayStatus {
   const { enabled, connected, state } = currentRelayState();
   return {
     state,
     connected,
-    clients: clientToConn.size,
     serverId: machineId,
     // Shown beside the pairing code so a code is typed into this computer only.
     serverName: getServerName(),
@@ -447,6 +442,11 @@ export function getRelayStatus(): RelayStatus {
     platform: process.platform,
     assistantUrl: assistantUrlOf(enabled),
   };
+}
+
+/** Only diagnostics need the count. One assistant request would push the live read twice. */
+export function relayClientCount(): number {
+  return clientToConn.size;
 }
 
 // ---- Tunnel Lifecycle ----
@@ -634,22 +634,15 @@ function dropClients(): void {
   const connections = [...clientToConn.values()];
   clientToConn.clear();
   for (const id of connections) removeConnection(id);
-  admitting.clear();
+  signIns.clear();
 }
 
 /** Admit a relay client: a virtual connection whose data goes back through the tunnel. */
 function attachClient(
   clientId: string,
-  deviceId: string | null,
-  admission: AssistantAdmission | null = null,
+  caller: Extract<Caller, { kind: "relay-device" | "assistant" }>,
   issuedDeviceToken?: string
 ): void {
-  // Clean up existing connection (idempotent on tunnel reconnect)
-  const existingConnId = clientToConn.get(clientId);
-  if (existingConnId) {
-    removeConnection(existingConnId);
-  }
-
   // Virtual WsSendable routes data back through the relay tunnel
   const virtualWs: WsSendable = {
     send(data: string | ArrayBuffer) {
@@ -661,68 +654,58 @@ function attachClient(
       sendToRelay({ type: "auth_response", clientId, allowed: false, reason });
     },
     onRemove() {
-      if (clientToConn.delete(clientId)) invalidate(["relayStatus"]);
+      clientToConn.delete(clientId);
     },
   };
-  clientToConn.set(clientId, addConnection(virtualWs, deviceId, true, admission));
+  clientToConn.set(clientId, addConnection(virtualWs, caller));
   sendToRelay({
     type: "auth_response",
     clientId,
     allowed: true,
     ...(issuedDeviceToken ? { deviceToken: issuedDeviceToken } : {}),
   });
-  invalidate(["relayStatus"]);
-  logRelay("client.admitted", { reason: admission ? "assistant" : "device" });
+  logRelay("client.admitted", { reason: caller.kind === "assistant" ? "assistant" : "device" });
 }
 
-/**
- * A relay client that offered an access token: an assistant. Verified here,
- * asynchronously; the tunnel, its account or the client may change meanwhile,
- * and then nothing is admitted.
- */
+// The reason goes to relay.jsonl. Use only a fixed sentence from here or
+// AssistantRefusedError, never text supplied from outside.
+function refuseClient(clientId: string, reason: string): void {
+  sendToRelay({ type: "auth_response", clientId, allowed: false, reason });
+  logRelay("client.rejected", { reason });
+  console.log(`[Relay] Client ${clientId} refused: ${reason}`);
+}
+
+/** The tunnel, its account or the client can change while the Mac checks the sign-in. */
 async function admitAssistantClient(
-  f: Extract<RelayFrame, { type: "client_connected" }>
+  clientId: string,
+  token: string,
+  host: Host,
+  signIn: symbol
 ): Promise<void> {
-  const refuse = (reason: string) =>
-    sendToRelay({ type: "auth_response", clientId: f.clientId, allowed: false, reason });
   const socket = tunnelWs;
-  const account = hostAccount;
-  const machine = machineId;
   const session = currentAccountSession();
-  if (
-    !socket ||
-    !account ||
-    !machine ||
-    f.accountId !== account ||
-    session?.accountId !== account
-  ) {
-    refuse("This computer is signed in to another Deus account");
+  if (!socket || session?.accountId !== host.accountId) {
+    refuseClient(clientId, OTHER_ACCOUNT);
     return;
   }
-  const check = Symbol(f.clientId);
-  admitting.set(f.clientId, check);
-  const current = () => admitting.get(f.clientId) === check && tunnelWs === socket;
+  const current = () =>
+    signIns.get(clientId) === signIn &&
+    tunnelWs === socket &&
+    hostAccount === host.accountId &&
+    machineId === host.machineId &&
+    currentAccountSession()?.accountId === host.accountId;
   try {
-    const admission = await admitAssistant(f.deviceToken, {
-      accountId: account,
-      machineId: machine,
-      cloudUrl: session.cloudUrl,
-    });
-    if (!current() || hostAccount !== account) return;
-    attachClient(f.clientId, null, admission);
-    const { assistant } = admission;
+    const assistant = await admitAssistant(token, { ...host, cloudUrl: session.cloudUrl });
+    if (!current()) return;
+    attachClient(clientId, assistant);
     console.log(
-      `[Relay] Client ${f.clientId} admitted as assistant ${assistant.clientId} (${assistant.access})`
+      `[Relay] Client ${clientId} admitted as assistant ${assistant.clientId} (${assistant.admittedAs})`
     );
   } catch (error) {
     if (!current()) return;
-    if (!(error instanceof AssistantRefusedError)) {
-      console.error("[Relay] Assistant admission failed:", error);
-    }
-    refuse(error instanceof AssistantRefusedError ? error.message : SIGN_IN_UNCHECKED);
-    console.log(`[Relay] Client ${f.clientId} assistant sign-in refused`);
-  } finally {
-    if (admitting.get(f.clientId) === check) admitting.delete(f.clientId);
+    const refused = error instanceof AssistantRefusedError;
+    if (!refused) console.error("[Relay] Assistant admission failed:", error);
+    refuseClient(clientId, refused ? error.message : SIGN_IN_UNCHECKED);
   }
 }
 
@@ -747,69 +730,33 @@ function handleRelayFrame(frame: RelayFrame, socket: WebSocket): void {
       );
     })
     .with({ type: "client_connected" }, (f) => {
-      if (f.deviceToken && isAssistantToken(f.deviceToken)) {
-        void admitAssistantClient(f);
-        return;
-      }
-      // Same-account auto-grant applies ONLY on the relay path (where the relay
-      // verified the Deus Cloud ticket for this account + machine) and only when
-      // the user has not required a pairing code for new browsers.
-      if (!f.deviceToken && f.mode === "account") {
-        if (!machineId || f.accountId !== hostAccount) {
-          sendToRelay({
-            type: "auth_response",
-            clientId: f.clientId,
-            allowed: false,
-            reason: "This computer is signed in to another Deus account",
-          });
-          console.log(`[Relay] Client ${f.clientId} account auth rejected (account mismatch)`);
-          return;
-        }
-        if (getSetting("remote_require_approval") === true) {
-          sendToRelay({
-            type: "auth_response",
-            clientId: f.clientId,
-            allowed: false,
-            reason: "approval_required",
-          });
-          console.log(`[Relay] Client ${f.clientId} requires pairing code approval`);
-          return;
-        }
-        const name = f.deviceName?.trim().slice(0, 120) || "Web browser";
-        const { token, device } = createDeviceToken(name, null, "account-auto", {
-          accountId: f.accountId,
-          machineId,
-        });
-        attachClient(f.clientId, device.id, null, token);
-        console.log(`[Relay] Client ${f.clientId} auto-authenticated as "${device.name}"`);
-        return;
-      }
-      const device = f.deviceToken ? validateDeviceToken(f.deviceToken) : null;
-      // A pairing works only for the account and machine it was made for, on this
-      // account's tunnel: removing the computer from the account retires its grants.
-      if (
-        device &&
-        machineId &&
-        device.account_id === f.accountId &&
-        device.machine_id === machineId &&
-        f.accountId === hostAccount
-      ) {
-        attachClient(f.clientId, device.id);
-        updateLastSeen(device.token_hash);
-        console.log(`[Relay] Client ${f.clientId} authenticated as device ${device.name}`);
-      } else {
-        sendToRelay({
-          type: "auth_response",
-          clientId: f.clientId,
-          allowed: false,
-          reason: "Invalid device token",
-        });
-        logRelay("client.rejected", { reason: "Invalid device token" });
-        console.log(`[Relay] Client ${f.clientId} auth rejected`);
-      }
+      const { clientId } = f;
+      // The relay can forward several sign-ins before it gets our answer.
+      // Claim the first before checking it and ignore the rest even after a refusal.
+      if (signIns.has(clientId)) return;
+      const signIn = Symbol(clientId);
+      signIns.set(clientId, signIn);
+      const requireApproval = () => getSetting("remote_require_approval") === true;
+      match(decideAdmission(f, tunnelHost(), requireApproval, validateDeviceToken))
+        .with({ as: "assistant" }, ({ host }) => {
+          void admitAssistantClient(clientId, f.deviceToken, host, signIn);
+        })
+        .with({ as: "new-browser" }, ({ host }) => {
+          const name = f.deviceName?.trim().slice(0, 120) || "Web browser";
+          const { token, device } = createDeviceToken(name, null, "account-auto", host);
+          attachClient(clientId, { kind: "relay-device", deviceId: device.id }, token);
+          console.log(`[Relay] Client ${clientId} auto-authenticated as "${device.name}"`);
+        })
+        .with({ as: "device" }, ({ device }) => {
+          attachClient(clientId, { kind: "relay-device", deviceId: device.id });
+          updateLastSeen(device.token_hash);
+          console.log(`[Relay] Client ${clientId} authenticated as device ${device.name}`);
+        })
+        .with({ as: "refused" }, ({ reason }) => refuseClient(clientId, reason))
+        .exhaustive();
     })
     .with({ type: "client_disconnected" }, (f) => {
-      admitting.delete(f.clientId);
+      signIns.delete(f.clientId);
       const connId = clientToConn.get(f.clientId);
       if (connId) {
         removeConnection(connId);
@@ -850,16 +797,14 @@ function handlePairRequest(
   deviceName: string,
   accountId: string
 ): void {
-  if (accountId !== hostAccount || !machineId) {
-    sendToRelay({
-      type: "pair_response",
-      pairId,
-      success: false,
-      reason: "This computer is signed in to another Deus account",
-    });
+  const host = tunnelHost();
+  if (host?.accountId !== accountId) {
+    sendToRelay({ type: "pair_response", pairId, success: false, reason: OTHER_ACCOUNT });
+    console.log(`[Relay] Pair request ${pairId} rejected: ${OTHER_ACCOUNT}`);
     return;
   }
-  // The relay supplies no trustworthy client IP; redialing must not reset this budget.
+
+  // The relay supplies no trustworthy client IP. Redialing must not reset this budget.
   const error = authorizePairing(code, "relay");
   if (error) {
     sendToRelay({
@@ -875,10 +820,7 @@ function handlePairRequest(
     return;
   }
 
-  const { token } = createDeviceToken(deviceName || "Web Portal", null, "relay-paired", {
-    accountId,
-    machineId,
-  });
+  const { token } = createDeviceToken(deviceName || "Web Portal", null, "relay-paired", host);
   sendToRelay({ type: "pair_response", pairId, success: true, deviceToken: token });
   console.log(`[Relay] Pair request ${pairId} succeeded, device "${deviceName}" paired`);
 }
@@ -922,7 +864,7 @@ function logRelay(
     event,
     state,
     machineId,
-    clients: clientToConn.size,
+    clients: relayClientCount(),
     ...rest,
   });
 }

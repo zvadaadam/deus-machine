@@ -18,7 +18,6 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { api } from "@shared/api";
-import { LOCAL_CALLER } from "../../../../src/api/registry";
 import { ValidationError } from "../../../../src/lib/errors";
 import { claimTurn, forgetChatTurns } from "../../../../src/services/agent/chat-turn";
 import { gatewayCredential } from "../../../../src/services/gateways/turn";
@@ -317,10 +316,10 @@ it("validates a gateway destination and a request from this computer before touc
       revision: null,
     };
     for (const caller of [
-      { ...LOCAL_CALLER, relayed: true },
-      { ...LOCAL_CALLER, deviceId: "paired" },
+      { kind: "relay-device", deviceId: "paired" },
+      { kind: "local-device", deviceId: "paired" },
       assistantCaller(),
-    ]) {
+    ] as const) {
       const remote = operations(gatewayHandlers, caller);
       await expect(remote(api.connectGateway, input)).rejects.toMatchObject({ statusCode: 403 });
       await expect(

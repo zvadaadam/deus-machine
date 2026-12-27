@@ -28,8 +28,7 @@ import {
 import { RESTART_CUT } from "../agent/persistence";
 import { continuedSettings } from "../agent/turn-settings";
 import { stopSession } from "../agent/turns";
-import { clip, closingWords } from "../assistants/closing-words";
-import { operatorHost } from "../assistants/operator";
+import { clip, closingWords, operatorHost } from "../operator";
 import { invalidate } from "../query-engine";
 import { initRepository } from "./commits";
 import { activeLocalChat, botChatIn, botSettings } from "./chats";

@@ -114,7 +114,7 @@ vi.mock("../../../src/services/workspace-checkout", () => ({
   initializeWorkspace: async () => {},
 }));
 vi.mock("../../../src/services/settings.service", () => ({ getSetting: vi.fn() }));
-vi.mock("../../../src/services/assistants/feedback", () => ({
+vi.mock("../../../src/services/operator/feedback", () => ({
   FEEDBACK_CATEGORIES: ["tool", "mcp", "ux", "docs", "model", "other"],
   FeedbackNotSent: class extends Error {},
   sendFeedback: async (report: unknown) => {
@@ -157,11 +157,11 @@ import {
   finishLocalStart,
   runWorkspaceAttempt,
 } from "../../../src/services/workspace-lifecycle";
-import { createDeusHost } from "../../../src/services/assistants/host";
+import { createDeusHost } from "../../../src/services/operator/host";
 import * as boards from "../../../src/services/boards/store";
 import * as access from "../../../src/services/assistants/access";
 import { getSetting } from "../../../src/services/settings.service";
-import { _resetOperator } from "../../../src/services/assistants/operator";
+import { _resetOperator } from "../../../src/services/operator";
 import { READ_ONLY } from "../../../src/services/assistants/sentences";
 import { wireTestTurnNotices } from "../../fixtures/turn-notices";
 import { assistantCaller, insertBoard, operations } from "../../helpers";
@@ -937,6 +937,34 @@ describe("through MCP and as a chat's own tools", () => {
       ).toBeNull();
     });
 
+    it("keeps a batch read-only when the person grants more access between calls", async () => {
+      state.stored.claude = "read";
+      const batch = mcp(
+        [
+          { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_sessions" } },
+          {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "rename", arguments: { session: "lead:1", name: "Too early" } },
+          },
+        ],
+        assistantCaller("read")
+      );
+      // Closing the socket stops new frames. This batch is already running.
+      state.stored.claude = "operate";
+      expect(await batch).toMatchObject([
+        { id: 1, result: { content: [{ text: expect.stringContaining('"lead"') }] } },
+        {
+          id: 2,
+          result: { isError: true, content: [{ text: expect.stringContaining(READ_ONLY) }] },
+        },
+      ]);
+      expect(
+        state.db.prepare("SELECT title FROM sessions WHERE id = 's-lead'").pluck().get()
+      ).toBeNull();
+    });
+
     it("checks the assistant's current access again at the write", async () => {
       const assertMayWrite = access.assertMayWrite;
       vi.spyOn(access, "assertMayWrite").mockImplementationOnce((caller) => {
@@ -1514,13 +1542,13 @@ describe("through MCP and as a chat's own tools", () => {
   });
 });
 
-const assistantWho = (access = "operate") =>
+const assistantWho = () =>
   ({
     kind: "external",
     id: "assistant:claude",
     speaksAs: "assistant",
     name: "Claude",
-    auth: assistantCaller(access as never),
+    auth: assistantCaller(),
   }) as never;
 const startInput = (extra: Record<string, unknown> = {}) =>
   ({

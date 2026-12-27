@@ -5,8 +5,7 @@ import { handle, type Ctx } from "./registry";
 
 function fromThisComputer<Input, Result>(run: (input: Input) => Result) {
   return (input: Input, { caller }: Ctx) => {
-    if (caller.relayed || caller.deviceId !== null || caller.assistant !== null)
-      throw new AppError(403, "Manage gateways on this computer.");
+    if (caller.kind !== "window") throw new AppError(403, "Manage gateways on this computer.");
     return run(input);
   };
 }

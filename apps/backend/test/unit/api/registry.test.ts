@@ -3,8 +3,7 @@ import { z } from "zod";
 import { live, out, read, write } from "@shared/api/op";
 import { boards, postBoardMessage } from "@shared/api/boards";
 import { removeRepo } from "@shared/api/repos";
-import type { AssistantAccess } from "@shared/types/assistants";
-import { handle, LOCAL_CALLER, Registry } from "../../../src/api/registry";
+import { handle, LOCAL_CALLER, Registry, type AssistantCaller } from "../../../src/api/registry";
 import { assistantCaller } from "../../helpers";
 
 const greet = read({
@@ -83,17 +82,12 @@ describe("operation registry", () => {
     const whoami = read({ name: "whoami", output: out<string>() });
     const ops = new Registry([
       handle(whoami, (_input, { caller }) =>
-        caller.relayed ? `device ${caller.deviceId}` : "this computer"
+        caller.kind === "relay-device" ? `device ${caller.deviceId}` : "this computer"
       ),
     ]);
     expect(await ops.run("whoami", "read", {}, ctx)).toBe("this computer");
     expect(
-      await ops.run(
-        "whoami",
-        "read",
-        {},
-        { caller: { deviceId: "phone", relayed: true, assistant: null } }
-      )
+      await ops.run("whoami", "read", {}, { caller: { kind: "relay-device", deviceId: "phone" } })
     ).toBe("device phone");
   });
 
@@ -120,7 +114,7 @@ describe("an assistant's reach", () => {
     handle(count, () => 3),
     handle(agentMcp, ({ message }) => ({ answered: message })),
   ]);
-  const assistant = (access: AssistantAccess) => ({ caller: assistantCaller(access) });
+  const assistant = (level: AssistantCaller["admittedAs"]) => ({ caller: assistantCaller(level) });
 
   it.each(["pending", "read", "operate"] as const)(
     "refuses a %s assistant everything but the operator tools, reads, writes and live reads alike",
@@ -171,7 +165,7 @@ describe("an assistant's reach", () => {
 
   it("leaves this computer's window and paired devices as they were", async () => {
     expect(await ops.run("greet", "read", { name: "Ada" }, ctx)).toBe("hello Ada");
-    const phone = { caller: { deviceId: "phone", relayed: true, assistant: null } };
+    const phone = { caller: { kind: "relay-device", deviceId: "phone" } } as const;
     expect(await ops.run("greet", "read", { name: "Ada" }, phone)).toBe("hello Ada");
     // They may speak MCP to the operator tools too.
     expect(await ops.run("agentMcp", "write", { message: [] }, phone)).toEqual({ answered: [] });

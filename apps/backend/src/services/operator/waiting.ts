@@ -1,4 +1,4 @@
-// backend/src/services/assistants/waiting.ts
+// backend/src/services/operator/waiting.ts
 // What a chat's agent waits on, in the operator module's words, and a person's
 // answer back in the words the app's own cards use.
 //

@@ -3,8 +3,13 @@ import type { Mock } from "vitest";
 import type { AnyOp, InputOf, OutputOf } from "@shared/api/op";
 import type { AnyStream, EventOf, ScopeOf } from "@shared/api/stream";
 import { uuidv7 } from "@shared/lib/uuid";
-import type { AssistantAccess } from "@shared/types/assistants";
-import { LOCAL_CALLER, Registry, type Caller, type Handler } from "../src/api/registry";
+import {
+  LOCAL_CALLER,
+  Registry,
+  type AssistantCaller,
+  type Caller,
+  type Handler,
+} from "../src/api/registry";
 import type { PublishOptions } from "../src/services/streams";
 
 /**
@@ -28,9 +33,12 @@ export function published<S extends AnyStream>(
 /** The account and machine the tests' assistants are admitted for. */
 export const ASSISTANT_HOST = { accountId: "user_a", machineId: "0123456789abcdef" };
 
-/** A hosted assistant's caller, admitted with `access`, as its relayed connection carries it. */
-export function assistantCaller(access: AssistantAccess = "operate", clientId = "claude"): Caller {
-  return { deviceId: null, relayed: true, assistant: { clientId, access, host: ASSISTANT_HOST } };
+/** A hosted assistant at admission, before the connection caps its lifetime. */
+export function assistantCaller(
+  admittedAs: AssistantCaller["admittedAs"] = "operate",
+  clientId = "claude"
+): AssistantCaller {
+  return { kind: "assistant", clientId, admittedAs, host: ASSISTANT_HOST, endsAt: Infinity };
 }
 
 /**

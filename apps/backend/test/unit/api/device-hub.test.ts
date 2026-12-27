@@ -6,7 +6,7 @@ import { subscribe } from "../../../src/services/streams";
 import { operations } from "../../helpers";
 
 vi.mock("../../../src/services/ws.service", () => ({
-  getConnection: () => ({ deviceId: "phone", isVirtual: true }),
+  getConnection: () => ({ caller: { kind: "relay-device", deviceId: "phone" } }),
   sendFrame: vi.fn(),
 }));
 
@@ -25,9 +25,9 @@ describe("Device Hub access", () => {
   });
 
   it.each([
-    { deviceId: "phone", assistant: null, relayed: false },
-    { deviceId: null, assistant: null, relayed: true },
-  ])("answers remote Settings without host details for %o", async (caller) => {
+    { kind: "local-device", deviceId: "phone" },
+    { kind: "relay-device", deviceId: "phone" },
+  ] as const)("answers remote Settings without host details for %o", async (caller) => {
     const call = operations(handlers, caller);
     expect(await call(api.deviceSupport, {})).toEqual({
       liveView: "remote",
@@ -36,7 +36,7 @@ describe("Device Hub access", () => {
   });
 
   it("refuses device operations from a paired viewer", async () => {
-    const call = operations(handlers, { deviceId: "phone", assistant: null, relayed: false });
+    const call = operations(handlers, { kind: "local-device", deviceId: "phone" });
     await expect(call(api.deviceHubDevices, {})).rejects.toThrow("on this computer");
     await expect(
       call(api.startHubDevice, { platform: "android", identity: "phone", boot: true })

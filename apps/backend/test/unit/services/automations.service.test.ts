@@ -55,10 +55,10 @@ vi.mock("../../../src/lib/database", () => ({ getDatabase: mockGetDatabase }));
 vi.mock("../../../src/services/query-engine", () => ({ invalidate: mockInvalidate }));
 const sendFrame = vi.hoisted(() => vi.fn());
 vi.mock("../../../src/services/ws.service", () => ({
-  getConnection: (id: string) => ({ deviceId: id }),
+  getConnection: (id: string) => ({ id, caller: { kind: "local-device", deviceId: id } }),
   sendFrame,
 }));
-vi.mock("../../../src/services/agent", () => ({ answerToolRequest: vi.fn() }));
+vi.mock("../../../src/services/agent/tool-relay", () => ({ answer: vi.fn() }));
 vi.mock("../../../src/services/streams", () => ({
   resetSubscribers: mockResetSubscribers,
   dropConnection: vi.fn(),

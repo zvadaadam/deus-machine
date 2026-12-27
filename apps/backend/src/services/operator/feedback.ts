@@ -1,4 +1,4 @@
-// backend/src/services/assistants/feedback.ts
+// backend/src/services/operator/feedback.ts
 // An assistant's feedback about Deus itself, sent to the Deus team's Hivenet
 // board: the project `deus`, where `deus feedback` (apps/cli) and the agents
 // that follow AGENTS.md send theirs. Posting is keyless (the project slug is

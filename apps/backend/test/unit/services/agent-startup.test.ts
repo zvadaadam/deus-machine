@@ -142,7 +142,7 @@ describe("starting the engine", () => {
     const sent: Array<Record<string, unknown>> = [];
     const window = addConnection(
       { send: (data) => sent.push(JSON.parse(String(data))), close() {} },
-      null
+      { kind: "window" }
     );
     const question = relay({
       requestId: "q1",

@@ -14,7 +14,7 @@ import { AppError } from "../../lib/errors";
 import * as store from "./store";
 import { coordinatorState, pinBoardTools } from "./coordinator";
 import { COORDINATOR_GUIDE } from "./guide";
-import { runTool, theOperator, workspaceArg } from "../assistants/operator";
+import { runTool, theOperator, workspaceArg } from "../operator";
 
 export function boardSource(sessionId: string): HostToolSource | undefined {
   if (!pinBoardTools(sessionId) || coordinatorState(sessionId) !== "ready") return;

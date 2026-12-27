@@ -3,7 +3,7 @@
 import * as api from "@shared/api/assistants";
 import { NotFoundError } from "../lib/errors";
 import { listAssistants, removeAssistant, setAssistantAccess } from "../services/assistants";
-import { answerMcp } from "../services/assistants/operator";
+import { answerMcp } from "../services/operator";
 import { handle } from "./registry";
 
 export default [

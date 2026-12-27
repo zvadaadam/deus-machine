@@ -16,7 +16,8 @@ export default [
   handle(api.browserProfiles, () => listBrowserProfiles()),
   // Decrypted sign-ins: never for a paired device (assistants the registry refuses).
   handle(api.browserCookies, ({ browserId, profileDir }, { caller }) => {
-    if (caller.deviceId) throw new AppError(403, "Browser import works only on this computer.");
+    if (caller.kind !== "window")
+      throw new AppError(403, "Browser import works only on this computer.");
     return readProfileCookies(browserId, profileDir);
   }),
   handle(api.openLocalPreview, ({ port, rotate }) => openLocalPreview(port, { rotate })),

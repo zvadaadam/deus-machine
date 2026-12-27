@@ -37,7 +37,7 @@ it("delivers checkout changes with a bounded descriptor cost", async () => {
       },
       close: () => {},
     },
-    null
+    { kind: "window" }
   );
   onFollow(fileChanges, ({ workspaceId }) => watchWorkspace(workspaceId, root));
   const start = () => subscribe(connection, "files", fileChanges, { workspaceId: "w" });

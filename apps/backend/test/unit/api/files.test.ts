@@ -194,7 +194,7 @@ describe("fileUrl", () => {
   it("drops a file URL request when its device disconnects during the disk lookup", async () => {
     const pending = Promise.withResolvers<string>();
     realpath.mockReturnValueOnce(pending.promise);
-    const relayed = operations(fileHandlers, { relayed: true, deviceId: "phone", assistant: null });
+    const relayed = operations(fileHandlers, { kind: "relay-device", deviceId: "phone" });
     const result = relayed(api.fileUrl, { kind: "preview", ...workspace, path: "a.png" });
     await vi.waitFor(() => expect(realpath).toHaveBeenCalled());
     relay.devices.delete("phone");
@@ -208,7 +208,7 @@ describe("fileUrl", () => {
     ["http://relay.test", "http://relay.test"],
   ])("uses the file origin configured by %s", async (override, origin) => {
     relay.relayUrl = override;
-    const relayed = operations(fileHandlers, { relayed: true, deviceId: "phone", assistant: null });
+    const relayed = operations(fileHandlers, { kind: "relay-device", deviceId: "phone" });
     const { url } = await relayed(api.fileUrl, { kind: "preview", ...workspace, path: "a.png" });
     expect(new URL(url).origin).toBe(origin);
   });
@@ -222,14 +222,14 @@ describe("fileUrl", () => {
   });
 
   it("issues an opaque reusable URL to a relayed device and refuses HTML previews", async () => {
-    const relayed = operations(fileHandlers, { relayed: true, deviceId: "phone", assistant: null });
+    const relayed = operations(fileHandlers, { kind: "relay-device", deviceId: "phone" });
     const input = { kind: "preview" as const, workspaceId: "ws-123", path: "assets/file.png" };
     const { url } = await relayed(api.fileUrl, input);
     expect(url).toMatch(
       /^https:\/\/relay\.test\/api\/servers\/0123456789abcdef\/files\/[\w-]{22}\/[\w-]{22}$/
     );
     expect(await relayed(api.fileUrl, input)).toEqual({ url });
-    const other = operations(fileHandlers, { relayed: true, deviceId: "tablet", assistant: null });
+    const other = operations(fileHandlers, { kind: "relay-device", deviceId: "tablet" });
     expect((await other(api.fileUrl, input)).url).not.toBe(url);
     for (const path of ["site.html", "site.htm"])
       await expect(relayed(api.fileUrl, { ...input, path })).rejects.toThrow(/HTML previews/);

@@ -22,7 +22,6 @@ export type RelayState = "off" | "signed_out" | "connecting" | "connected" | "re
 export interface RelayStatus {
   state: RelayState;
   connected: boolean;
-  clients: number;
   /** This computer's id in the signed-in account (its relay routing id). */
   serverId: string | null;
   /** The name other devices see for this computer. */

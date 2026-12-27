@@ -15,17 +15,27 @@ vi.mock("../../../src/lib/database", () => ({ getDatabase: vi.fn() }));
 vi.mock("../../../src/db", () => ({
   getWorkspacesBySessionIds: vi.fn(),
 }));
-vi.mock("../../../src/services/agent", () => ({
-  answerToolRequest: agent.answer,
+vi.mock("../../../src/services/agent/tool-relay", () => ({
+  answer: agent.answer,
 }));
 vi.mock("@sentry/node", () => ({ captureException: agent.report }));
 
 import { handle, Registry } from "../../../src/api/registry";
 import { AppError } from "../../../src/lib/errors";
-import { ASSISTANT_FAILURE } from "../../../src/services/assistants/sentences";
-import { handleFrame, removeSubs, serveOperations } from "../../../src/services/query-engine";
-import { addConnection, closeAll, FrameTooLarge } from "../../../src/services/ws.service";
-import { ASSISTANT_HOST } from "../../helpers";
+import {
+  ASSISTANT_FAILURE,
+  handleFrame,
+  removeSubs,
+  serveOperations,
+} from "../../../src/services/query-engine";
+import {
+  addConnection,
+  closeAll,
+  FrameTooLarge,
+  getConnection,
+  removeConnection,
+} from "../../../src/services/ws.service";
+import { assistantCaller } from "../../helpers";
 
 const count = live({ name: "count", output: out<number>() });
 const greet = read({ name: "greet", input: z.object({}), output: out<string>() });
@@ -40,14 +50,7 @@ function connect(assistant: boolean) {
   const sent: Record<string, unknown>[] = [];
   const id = addConnection(
     { send: (data) => sent.push(JSON.parse(String(data))), close: vi.fn() },
-    assistant ? null : "phone",
-    true,
-    assistant
-      ? {
-          assistant: { clientId: "claude", access: "operate", host: ASSISTANT_HOST },
-          signInEndsAt: Infinity,
-        }
-      : null
+    assistant ? assistantCaller() : { kind: "relay-device", deviceId: "phone" }
   );
   return { id, sent };
 }
@@ -90,6 +93,15 @@ describe("an assistant's frames", () => {
     ]);
   });
 
+  it("ignores frames after removal instead of treating them as this computer's", () => {
+    const { id } = connect(true);
+    removeConnection(id);
+    handleFrame(id, { type: "q:tool_response", requestId: "req", result: { approved: true } });
+    handleFrame(id, { type: "q:mutate", id: "m", action: "agentMcp", params: { message: 1 } });
+    expect(agent.answer).not.toHaveBeenCalled();
+    expect(agent.callers).toEqual([]);
+  });
+
   it("refuses its answers to an agent's questions", () => {
     const { id, sent } = connect(true);
     handleFrame(id, {
@@ -125,16 +137,24 @@ describe("when an assistant's connection is cut", () => {
   it("is on its caller: the sooner of its sign-in's end and the connection's cap", async () => {
     vi.useFakeTimers({ now: Date.parse("2026-11-15T12:00:00Z"), toFake: ["Date"] });
     const now = Date.now();
-    const soon = addConnection({ send: vi.fn(), close: vi.fn() }, null, true, {
-      assistant: { clientId: "claude", access: "operate", host: ASSISTANT_HOST },
-      signInEndsAt: now + 60_000,
-    });
-    const later = addConnection({ send: vi.fn(), close: vi.fn() }, null, true, {
-      assistant: { clientId: "codex", access: "operate", host: ASSISTANT_HOST },
-      signInEndsAt: now + 3_600_000,
-    });
+    const soon = addConnection(
+      { send: vi.fn(), close: vi.fn() },
+      {
+        ...assistantCaller(),
+        endsAt: now + 60_000,
+      }
+    );
+    const later = addConnection(
+      { send: vi.fn(), close: vi.fn() },
+      {
+        ...assistantCaller("operate", "codex"),
+        endsAt: now + 3_600_000,
+      }
+    );
     ask(soon);
     ask(later);
+    expect(agent.callers[0]).toBe(getConnection(soon)?.caller);
+    expect(agent.callers[1]).toBe(getConnection(later)?.caller);
     await vi.waitFor(() => expect(agent.callers).toHaveLength(2));
     expect(agent.callers).toEqual([
       expect.objectContaining({ endsAt: now + 60_000 }),
@@ -144,7 +164,7 @@ describe("when an assistant's connection is cut", () => {
 
   it("is absent for this computer's window and paired devices", async () => {
     ask(connect(false).id);
-    ask(addConnection({ send: vi.fn(), close: vi.fn() }, null));
+    ask(addConnection({ send: vi.fn(), close: vi.fn() }, { kind: "window" }));
     await vi.waitFor(() => expect(agent.callers).toHaveLength(2));
     for (const caller of agent.callers) expect(caller).not.toHaveProperty("endsAt");
   });
@@ -210,8 +230,7 @@ describe("a paired device's frames", () => {
         },
         close: vi.fn(),
       },
-      "phone",
-      true
+      { kind: "relay-device", deviceId: "phone" }
     );
     onTestFinished(() => removeSubs(id));
     handleFrame(id, { type: "q:request", id: "read", resource: "value" });

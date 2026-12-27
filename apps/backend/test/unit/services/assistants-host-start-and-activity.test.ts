@@ -14,7 +14,7 @@ import type { LocalAgents } from "../../../src/services/agent/local-agents";
 import * as ownership from "../../../src/services/agent/chat-turn";
 import * as agent from "../../../src/services/agent/service";
 import * as turns from "../../../src/services/agent/turns";
-import { createDeusHost } from "../../../src/services/assistants/host";
+import { createDeusHost } from "../../../src/services/operator/host";
 import { invalidate, serveOperations } from "../../../src/services/query-engine";
 
 vi.mock("node:timers/promises", { spy: true });

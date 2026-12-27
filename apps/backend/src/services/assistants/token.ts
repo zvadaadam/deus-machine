@@ -20,11 +20,6 @@ export function assistantAddress(cloudUrl: string, machineId: string): string {
   return `${cloudUrl}/mcp/${machineId}`;
 }
 
-/** A relay client's credential is an access token (a JWT), not a device grant. */
-export function isAssistantToken(token: string): boolean {
-  return token.split(".").length === 3;
-}
-
 /** A refusal whose message a person can act on. */
 export class AssistantRefusedError extends Error {
   constructor(message: string) {

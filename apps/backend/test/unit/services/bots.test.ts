@@ -27,7 +27,7 @@ import { botSettings } from "../../../src/services/bots/chats";
 import { _resetGiven, botTools } from "../../../src/services/bots/tools";
 import { joinSources, sessionTools } from "../../../src/services/session-tools";
 import { commitWatch, _commitsDone, initRepository } from "../../../src/services/bots/commits";
-import { operatorHost } from "../../../src/services/assistants/operator";
+import { operatorHost } from "../../../src/services/operator";
 import { runGit } from "@shared/lib/git-process";
 import { hasAgentMessages } from "../../../src/services/agent/agent-messages";
 import {
@@ -43,7 +43,7 @@ import { queuedMessages } from "../../../src/services/agent/queue";
 import { settleInterruptedSessions } from "../../../src/services/agent/persistence";
 import { OPERATOR_GUIDANCE, quote } from "@zvada/agent-server/operator";
 import { getWorkspaceById, hideChat } from "../../../src/db";
-import { operatorTools } from "../../../src/services/assistants/operator";
+import { operatorTools } from "../../../src/services/operator";
 import * as settings from "../../../src/services/settings.service";
 import * as integrations from "../../../src/services/integrations";
 import { pinBoardTools } from "../../../src/services/boards/coordinator";

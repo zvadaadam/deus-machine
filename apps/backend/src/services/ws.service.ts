@@ -4,7 +4,7 @@
 
 import { match } from "ts-pattern";
 import type { QServerFrame } from "@shared/types/query-protocol";
-import type { AdmittedAssistant } from "../api/registry";
+import type { Caller } from "../api/registry";
 
 /** Minimal interface for sending/closing WebSocket-like connections.
  *  WSContext already satisfies this — used to also accept virtual relay connections. */
@@ -19,27 +19,11 @@ export interface WsSendable {
 export interface WsConnection {
   id: string;
   ws: WsSendable;
-  deviceId: string | null;
+  readonly caller: Caller;
   /** When the client was last heard from: a pong, or any frame it sent. */
   lastPong: number;
-  /** True for relay-tunneled connections (skip direct heartbeat pings) */
-  isVirtual?: boolean;
-  /**
-   * A hosted assistant that signed in with the account (never a paired
-   * device: `deviceId` is null). Its access is fixed for the connection's
-   * life: changing it closes the connection (`closeAssistantConnections`).
-   */
-  assistant?: AdmittedAssistant | null;
   /** An assistant's connection is closed by this timer, whatever its traffic. */
   endTimer?: ReturnType<typeof setTimeout>;
-  /** Epoch ms the timer closes it: the sooner of its sign-in's end and the cap. */
-  endsAt?: number;
-}
-
-/** An assistant let in: who it is, and when its sign-in ends (epoch ms, with the clock tolerance). */
-export interface AssistantAdmission {
-  assistant: AdmittedAssistant;
-  signInEndsAt: number;
 }
 
 // ---- State ----
@@ -62,21 +46,17 @@ const ASSISTANT_CONNECTION_MS = 200_000;
 // ---- Public API ----
 
 /** Register a new WebSocket connection. Returns the connection ID. */
-export function addConnection(
-  ws: WsSendable,
-  deviceId: string | null,
-  isVirtual = false,
-  admission: AssistantAdmission | null = null
-): string {
+export function addConnection(ws: WsSendable, caller: Caller): string {
   const id = crypto.randomUUID();
   const now = Date.now();
-  const assistant = admission?.assistant ?? null;
-  const conn: WsConnection = { id, ws, deviceId, lastPong: now, isVirtual, assistant };
+  if (caller.kind === "assistant") {
+    caller = { ...caller, endsAt: Math.min(caller.endsAt, now + ASSISTANT_CONNECTION_MS) };
+  }
+  const conn: WsConnection = { id, ws, caller, lastPong: now };
   connections.set(id, conn);
-  if (admission) {
-    // Neither a ping nor a request extends it: the end is fixed when it opens.
-    const end = Math.min(admission.signInEndsAt, now + ASSISTANT_CONNECTION_MS);
-    conn.endsAt = end;
+  if (caller.kind === "assistant") {
+    // Neither a ping nor a request extends it.
+    const end = caller.endsAt;
     conn.endTimer = setTimeout(
       () =>
         closeConnection(
@@ -92,7 +72,7 @@ export function addConnection(
   }
 
   startHeartbeat();
-  if (deviceId) deviceListener?.();
+  if ("deviceId" in caller) deviceListener?.();
   return id;
 }
 
@@ -103,15 +83,15 @@ export function removeConnection(id: string): void {
   connections.delete(id);
   if (conn.endTimer) clearTimeout(conn.endTimer);
   if (connections.size === 0) stopHeartbeat();
-  extendedHandlers.onDisconnect?.(id);
+  onDisconnect?.(id);
   conn.ws.onRemove?.();
-  if (conn.deviceId) deviceListener?.();
+  if ("deviceId" in conn.caller) deviceListener?.();
 }
 
 /** Paired devices with a live connection (relay or local network). The desktop's own window has none. */
 export function connectedDeviceIds(): Set<string> {
   const ids = new Set<string>();
-  for (const conn of connections.values()) if (conn.deviceId) ids.add(conn.deviceId);
+  for (const { caller } of connections.values()) if ("deviceId" in caller) ids.add(caller.deviceId);
   return ids;
 }
 
@@ -133,14 +113,15 @@ function closeConnection(conn: WsConnection, code: number, reason: string): void
 /** Revoke every live connection belonging to a paired device. */
 export function closeDeviceConnections(deviceId: string): void {
   for (const conn of connections.values()) {
-    if (conn.deviceId === deviceId) closeConnection(conn, 4001, "Device access revoked");
+    if ("deviceId" in conn.caller && conn.caller.deviceId === deviceId)
+      closeConnection(conn, 4001, "Device access revoked");
   }
 }
 
 /** An assistant's access changed or it was removed: its connections end now, not at their next request. */
 export function closeAssistantConnections(clientId: string): void {
   for (const conn of connections.values()) {
-    if (conn.assistant?.clientId === clientId)
+    if (conn.caller.kind === "assistant" && conn.caller.clientId === clientId)
       closeConnection(conn, 4001, "Assistant access changed");
   }
 }
@@ -152,7 +133,8 @@ export function closeAssistantConnections(clientId: string): void {
  */
 export function disconnectDirectDevices(): void {
   for (const conn of connections.values()) {
-    if (conn.deviceId && !conn.isVirtual) closeConnection(conn, 1001, "Remote access turned off");
+    if (conn.caller.kind === "local-device")
+      closeConnection(conn, 1001, "Remote access turned off");
   }
 }
 
@@ -217,15 +199,15 @@ function stopHeartbeat(): void {
 function checkHeartbeats(): void {
   const now = Date.now();
   for (const [id, conn] of connections) {
+    // An assistant's connection ends by its own timer.
+    if (conn.caller.kind === "assistant") continue;
     // The relay tunnel carries a virtual connection's pings: the viewer probes
     // and this end answers (handleProtocolMessage). One whose probes stopped
     // (a half-open phone the relay never saw leave, a suspended tab) is
     // forgotten here, not closed: the relay's only way to close one viewer is
     // a denial, which revokes its grant. A viewer that comes back finds its
     // probes unanswered and reconnects with the same grant.
-    if (conn.isVirtual) {
-      // An assistant's connection ends by its own timer (`addConnection`).
-      if (conn.assistant) continue;
+    if (conn.caller.kind === "relay-device") {
       if (now - conn.lastPong > VIRTUAL_SILENCE_MS) {
         console.log(`[WS] Forgetting silent relay connection: ${id}`);
         removeConnection(id);
@@ -250,17 +232,16 @@ function checkHeartbeats(): void {
 
 // ---- Protocol Dispatch ----
 
-/** Query protocol dispatch and subscription cleanup. */
-export interface WsProtocolHandlers {
-  onQueryFrame?: (connectionId: string, msg: Record<string, unknown>) => void;
-  onDisconnect?: (connectionId: string) => void;
-}
+let onQueryFrame: ((connectionId: string, msg: Record<string, unknown>) => void) | undefined;
+let onDisconnect: ((connectionId: string) => void) | undefined;
 
-let extendedHandlers: WsProtocolHandlers = {};
-
-/** Register handlers for extended protocol messages. Called once at startup. */
-export function setProtocolHandlers(handlers: WsProtocolHandlers): void {
-  extendedHandlers = { ...extendedHandlers, ...handlers };
+/** Wire both transports to the query engine when the app starts. */
+export function setProtocolHandlers(
+  handleFrame: NonNullable<typeof onQueryFrame>,
+  removeSubs: NonNullable<typeof onDisconnect>
+): void {
+  onQueryFrame = handleFrame;
+  onDisconnect = removeSubs;
 }
 
 /**
@@ -286,7 +267,7 @@ export function handleProtocolMessage(connectionId: string, msg: Record<string, 
     .otherwise(() => {
       // Route q:* frames to query engine handler
       if (typeof msg.type === "string" && msg.type.startsWith("q:")) {
-        extendedHandlers.onQueryFrame?.(connectionId, msg);
+        onQueryFrame?.(connectionId, msg);
       }
     });
 }

@@ -1,4 +1,4 @@
-// backend/src/services/assistants/add-project.ts
+// backend/src/services/operator/add-project.ts
 // `add_project`: put a repository on this computer as a project, so
 // `start_session` can start work in it. The app's own clone does it
 // (`gitClone`, then `addRepo`, through the host's `act`), into the folder its

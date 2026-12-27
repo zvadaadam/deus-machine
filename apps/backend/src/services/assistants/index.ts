@@ -13,7 +13,8 @@
 import type { Assistant, AssistantDecision } from "@shared/types/assistants";
 import { currentAccountSession } from "../account-session";
 import { invalidate } from "../query-engine";
-import { closeAssistantConnections, type AssistantAdmission } from "../ws.service";
+import type { AssistantCaller } from "../../api/registry";
+import { closeAssistantConnections } from "../ws.service";
 import { currentHost } from "./access";
 import { DENIED } from "./sentences";
 import { fallbackName, lookUpLabel, urlHost } from "./label";
@@ -25,7 +26,10 @@ import {
   verifyAssistantToken,
 } from "./token";
 
-export { AssistantRefusedError } from "./token";
+export type { Host } from "./store";
+export { assistantAddress, AssistantRefusedError } from "./token";
+export { SIGN_IN_UNCHECKED } from "./sentences";
+export { assertMayWrite, refusalFor, storedAssistant } from "./access";
 
 /** A label lookup that failed or said nothing is tried again on a contact after this long. */
 const LABEL_RETRY_MS = 5 * 60_000;
@@ -42,7 +46,7 @@ function changed(): void {
 export async function admitAssistant(
   token: string,
   host: store.Host & { cloudUrl: string }
-): Promise<AssistantAdmission> {
+): Promise<AssistantCaller> {
   const { clientId, exp } = await verifyAssistantToken(token, {
     audience: assistantAddress(host.cloudUrl, host.machineId),
     accountId: host.accountId,
@@ -50,10 +54,9 @@ export async function admitAssistant(
   // One unused for a month is a stranger again (a first contact).
   forgetUnusedAssistants();
   // Denied stays denied: not seen again, not a first contact.
-  if (store.findAssistant(host, clientId)?.access === "denied") {
-    throw new AssistantRefusedError(DENIED);
-  }
-  const { assistant, first } = store.recordContact(host, clientId, {
+  const admittedAs = store.findAssistant(host, clientId)?.access ?? "pending";
+  if (admittedAs === "denied") throw new AssistantRefusedError(DENIED);
+  const first = store.recordContact(host, clientId, {
     name: fallbackName(clientId),
     host: urlHost(clientId),
   });
@@ -65,12 +68,11 @@ export async function admitAssistant(
   }
   if (wantsLabel(host, clientId)) void labelAssistant(host, clientId);
   return {
-    assistant: {
-      clientId,
-      access: assistant.access,
-      host: { accountId: host.accountId, machineId: host.machineId },
-    },
-    signInEndsAt: (exp + CLOCK_TOLERANCE_S) * 1000,
+    kind: "assistant",
+    clientId,
+    host: { accountId: host.accountId, machineId: host.machineId },
+    admittedAs,
+    endsAt: (exp + CLOCK_TOLERANCE_S) * 1000,
   };
 }
 

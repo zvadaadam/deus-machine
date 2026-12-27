@@ -95,7 +95,6 @@ const answer = (resource) => {
     return {
       state: host.signedIn ? "connected" : "signed_out",
       connected: host.signedIn,
-      clients: 0,
       serverId: "mac-7f3a9c21",
       serverName: "Studio Mac",
       accountId: host.signedIn ? "user-a" : null,

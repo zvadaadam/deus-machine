@@ -17,7 +17,7 @@ import handlers from "../../../src/api/devices";
 
 const run = operations(handlers);
 // A device that reached this computer through the relay asks the same operations.
-const runRelayed = operations(handlers, { deviceId: "dev2", relayed: true, assistant: null });
+const runRelayed = operations(handlers, { kind: "relay-device", deviceId: "dev2" });
 
 const PHONE = {
   id: "dev1",
@@ -49,7 +49,6 @@ describe("relayStatus", () => {
     const status = {
       state: "connected",
       connected: true,
-      clients: 1,
       serverId: "machine-1",
       serverName: "Adam's MacBook",
       accountId: "user_a",
@@ -59,6 +58,7 @@ describe("relayStatus", () => {
     };
     devices.relayStatus.mockReturnValue(status);
     expect(await run(api.relayStatus)).toBe(status);
+    expect(devices.relayStatus).toHaveBeenCalledExactlyOnceWith();
   });
 });
 

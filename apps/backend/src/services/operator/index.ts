@@ -1,4 +1,4 @@
-// backend/src/services/assistants/operator.ts
+// backend/src/services/operator/index.ts
 // The operator tools this computer offers (`@zvada/agent-server/operator`,
 // LLP 0019): the package's session tools over this computer's chats
 // (./host.ts), and Deus's workspace changes, queue controls, project cloning and feedback.
@@ -45,7 +45,7 @@ import { NotFoundError } from "../../lib/errors";
 import { removeQueuedMessage, resumeQueuedMessages, steerQueuedMessage } from "../agent/queue";
 import { holdingTurn } from "../agent/chat-turn";
 import { getServerName } from "../server-name";
-import { currentHost } from "./access";
+import { storedAssistant } from "../assistants";
 import { addProjectTool } from "./add-project";
 import { FEEDBACK_CATEGORIES, FeedbackNotSent, sendFeedback } from "./feedback";
 import {
@@ -59,7 +59,9 @@ import {
   type DeusHost,
   type Who,
 } from "./host";
-import * as store from "./store";
+
+export { clip, closingWords, closingWordsOf } from "./closing-words";
+export { limitNote } from "./host";
 
 /** One answer shows this much of a file's diff, in whole lines, and names the call that reads on. */
 const DIFF_LIMIT = 20_000;
@@ -410,7 +412,7 @@ export function theOperator(): Operator<Caller> {
       // What failed is reported here; the caller is told only the package's sentence.
       onError: (error, tool) => {
         Sentry.captureException(error, { tags: { operatorTool: tool } });
-        console.error(`[Assistants] ${tool} failed:`, error);
+        console.error(`[Operator] ${tool} failed:`, error);
       },
     });
     operator = made;
@@ -426,19 +428,20 @@ export function operatorHost(): DeusHost {
 
 /** An outside caller as the package knows it: an assistant speaks as itself, a device or the window as the person. */
 function external(caller: Caller): ExternalCaller<Caller> {
-  const assistant = caller.assistant;
-  const host = assistant && currentHost();
-  const name = host ? store.findAssistant(host, assistant.clientId)?.name : undefined;
+  if (caller.kind === "assistant") {
+    return {
+      kind: "external",
+      id: `assistant:${caller.clientId}`,
+      speaksAs: "assistant",
+      name: storedAssistant(caller)?.name ?? caller.clientId,
+      endsAt: caller.endsAt,
+      auth: caller,
+    };
+  }
   return {
     kind: "external",
-    id: assistant
-      ? `assistant:${assistant.clientId}`
-      : caller.deviceId
-        ? `device:${caller.deviceId}`
-        : "window",
-    speaksAs: assistant ? "assistant" : "person",
-    ...(assistant ? { name: name ?? assistant.clientId } : {}),
-    ...(caller.endsAt !== undefined ? { endsAt: caller.endsAt } : {}),
+    id: caller.kind === "window" ? "window" : `device:${caller.deviceId}`,
+    speaksAs: "person",
     auth: caller,
   };
 }

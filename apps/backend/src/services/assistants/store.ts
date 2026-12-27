@@ -62,22 +62,23 @@ export function findAssistant(host: Host, clientId: string): Assistant | undefin
 }
 
 /**
- * An assistant connected. A first contact is remembered as `pending` under
- * `label`; a known one is only marked seen, at most once a minute.
+ * Remember a first contact as pending and return true. A known assistant
+ * is only marked seen, at most once a minute.
  */
 export function recordContact(
   host: Host,
   clientId: string,
   label: { name: string; host: string | null },
   now = Date.now()
-): { assistant: Assistant; first: boolean } {
+): boolean {
   const db = getDatabase();
   const first =
     db
       .prepare(
-        `INSERT OR IGNORE INTO assistants
+        `INSERT INTO assistants
            (client_id, account_id, machine_id, name, host, access, created_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
+         ON CONFLICT(client_id, account_id, machine_id) DO NOTHING`
       )
       .run(clientId, host.accountId, host.machineId, label.name, label.host, now, now).changes > 0;
   if (!first) {
@@ -85,9 +86,7 @@ export function recordContact(
       `UPDATE assistants SET last_seen_at = ? WHERE ${WHERE_ONE} AND last_seen_at <= ?`
     ).run(now, clientId, host.accountId, host.machineId, now - SEEN_EVERY_MS);
   }
-  const assistant = findAssistant(host, clientId);
-  if (!assistant) throw new Error(`Assistant ${clientId} was not recorded`);
-  return { assistant, first };
+  return first;
 }
 
 /** Returns whether the assistant exists. (`denied` keeps the row: it is refused, not forgotten.) */
