@@ -246,6 +246,7 @@ describe("locked agent-browser launcher", () => {
   });
 
   it.each([
+    "auth",
     "batch",
     "connect",
     "profiles",
@@ -324,15 +325,18 @@ describe("locked agent-browser launcher", () => {
     const { launcher } = await createLauncherFixture();
     for (const args of [
       ["open", "http://localhost:3000"],
+      ["open", "https://example.com/auth"],
       ["snapshot", "-i"],
       ["snapshot", "-i", "--json"],
       ["--json", "snapshot"],
       ["--json", "false", "snapshot"],
       ["click", "@e1"],
       ["fill", "@e3", "true"],
+      ["fill", "@e3", "auth"],
       ["fill", "@e2", "--", "--cdp"],
       ["type", "@e1", "record"],
       ["find", "text", "list"],
+      ["find", "text", "auth"],
       ["--json", "open", "http://localhost:3000"],
       ["--hide-scrollbars", "false", "screenshot", "out.png"],
       ["--max-output", "500", "read"],
