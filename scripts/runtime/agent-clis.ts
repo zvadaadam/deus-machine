@@ -182,7 +182,7 @@ if [ -n "\${DEUS_AGENT_BROWSER_SESSION:-}" ]; then
     # We deliberately refuse these names even as real values like --screenshot-dir dashboard.
     if [ -z "$command" ]; then
       case "$arg" in
-        batch|connect|profiles|dashboard|plugin|plugins|record) refuse "$arg" ;;
+        auth|batch|connect|profiles|dashboard|plugin|plugins|record) refuse "$arg" ;;
       esac
     elif [ "$command" = "session" ] && [ "$arg" = "list" ]; then
       refuse "session list"

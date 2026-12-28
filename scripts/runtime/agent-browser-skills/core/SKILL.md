@@ -54,7 +54,7 @@ explains a command.
 ## What this session refuses
 
 Deus refuses these in words and does nothing: `--session`, `--profile`, `--cdp`,
-`--headed`, `--proxy`, `--extension`, `--restore`, `connect`, `batch`,
+`--headed`, `--proxy`, `--extension`, `--restore`, `auth`, `connect`, `batch`,
 `profiles`, `dashboard`, `plugin`, `record`, `session list`. Do not look for a
 way around a refusal: say what you needed.
 
