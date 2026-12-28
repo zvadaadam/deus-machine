@@ -63,6 +63,7 @@ mac:
         - "rg"
         - "agent-browser"
         - "agent-browser-bin"
+        - "agent-browser-skills/**/*"
         - "agent-device"
         - "agent-device-package/**/*"
   target:
@@ -99,6 +100,7 @@ linux:
         - "rg"
         - "agent-browser"
         - "agent-browser-bin"
+        - "agent-browser-skills/**/*"
         - "agent-device"
         - "agent-device-package/**/*"
 publish:

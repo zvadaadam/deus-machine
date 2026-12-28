@@ -194,6 +194,8 @@ bun run test:e2e:workspace-links
 `bun run test:e2e:agent-browser` runs the built desktop app in the background.
 Use the same native setup and build as for workspace links above. The pinned
 `agent-browser` CLI drives a loopback page through a local chat's real config.
+The launcher and its guide are covered by `test/unit/runtime/agent-clis.test.ts`
+and `smoke:packaged-runtime`.
 A fixture replaces Claude Code and calls `BrowserShow` without a login or
 model call. The journey checks that an agent's first tab opens behind and
 that its parked page, at the pane's own size, takes a snapshot, a click,
@@ -216,8 +218,9 @@ main process and stops a download the app left to the person. For
 or resize, is only marked unseen while the person is in another page, and
 that a shown tab is reused on its origin and left alone after it leaves. A bare page must be white with its loading bar across the
 pane. It also checks that cookie reads and clears exclude a framed second
-host and that the CLI refuses performance tracing. It then relaunches the
-app on the same profile and counts requests at the fixture server: a
+host and that the CLI refuses performance tracing. A full-page screenshot is
+taken of a page that fits one screen and refused for a larger one. It then
+relaunches the app on the same profile and counts requests at the fixture server: a
 remembered tab behind has no page and asks for nothing until it is
 selected, the tab in front loads once, and a Command-clicked link loads in a
 tab behind at once.
