@@ -16,7 +16,7 @@ import type { ParsedInputOf } from "@shared/api/op";
 import { uuidv7 } from "@shared/lib/uuid";
 import { readPermissionMode, readThinkingLevel } from "@shared/protocol";
 import { readCloudTurnSelection, type CloudTurnSelection } from "@shared/cloud-models";
-import { canPlan, HARNESSES } from "@shared/harnesses";
+import { canPlan, canSwitchAgent, HARNESSES } from "@shared/harnesses";
 import { hasPastedTextTag } from "@shared/pasted-text";
 import { ACTIVE_TURN_STATUSES } from "@shared/enums";
 import { chatHasStarted } from "@shared/session";
@@ -300,21 +300,38 @@ async function sendMessageOnce(
   const db = getDatabase();
   const session = getSessionRaw(db, sessionId);
 
-  // Harness lock: once a session has messages, its agent harness is bound to
-  // a specific SDK process. Reject cross-harness switches to keep the server
-  // authoritative; the UI disables these options too, but this is the source
-  // of truth.
-  if (session && chatHasStarted(session)) requireSameHarness(session.agent_harness, agentHarness);
-
   if (session?.is_hidden) throw new ConflictError("That chat is archived; it takes no messages.");
   // The workspace decides the transport and local cwd before a send changes the chat.
   const workspace = session ? getWorkspaceForMiddleware(db, session.workspace_id) : undefined;
   const isCloud = workspace?.kind === "cloud";
+  const { switchFrom } = input;
+  if (switchFrom) {
+    if (
+      origin ||
+      own ||
+      workspace?.kind !== "worktree" ||
+      !session ||
+      session.bot_id ||
+      session.gateway_revision ||
+      input.gatewayRevision ||
+      !chatHasStarted(session) ||
+      session.agent_harness !== switchFrom ||
+      !canSwitchAgent(switchFrom, agentHarness)
+    )
+      throw new ConflictError(
+        "This chat can't switch agents. Check the selected model and try again."
+      );
+  } else if (session && chatHasStarted(session)) {
+    requireSameHarness(session.agent_harness, agentHarness);
+  }
   const holder = holdingTurn(sessionId);
   if (holder && holder.phase !== "running")
     throw new ChatBusyError("The agent is starting another turn — wait for it to begin.");
   // Another client can start a cloud turn before this backend receives its events.
-  if (holder || (isCloud && session && ACTIVE_TURN_STATUSES.includes(session.status))) {
+  if (
+    holder ||
+    ((isCloud || switchFrom) && session && ACTIVE_TURN_STATUSES.includes(session.status))
+  ) {
     throw new ChatBusyError(
       session?.status === "needs_response" || session?.status === "needs_plan_response"
         ? "The agent is waiting for your response — answer the pending prompt first."
@@ -354,7 +371,12 @@ async function sendMessageOnce(
 
   // Until the first user echo, message_count is still zero. Check the holder before binding
   // the harness so a second send cannot switch it underneath the first turn.
-  if (session && session.message_count === 0 && session.agent_harness !== agentHarness) {
+  if (
+    !switchFrom &&
+    session &&
+    session.message_count === 0 &&
+    session.agent_harness !== agentHarness
+  ) {
     const result = db
       .prepare(
         `
@@ -397,6 +419,7 @@ async function sendMessageOnce(
       gateway,
       {
         harness: agentHarness,
+        switchFrom,
         model,
         thinkingLevel: input.thinkingLevel,
         permissionMode,
@@ -482,7 +505,7 @@ async function sendMessageOnce(
         model,
         thinkingLevel: readThinkingLevel(input.thinkingLevel),
         permissionMode,
-        resume: session?.agent_session_id || undefined,
+        resume: switchFrom ? undefined : session?.agent_session_id || undefined,
         ...(origin ? { origin } : {}),
       });
       if (ack?.terminal) {
@@ -506,7 +529,8 @@ async function sendMessageOnce(
           winner
         );
       }
-      refuseTurn(sessionId, turnId, startError(err));
+      // A refused switch left the previous agent's conversation intact.
+      refuseTurn(sessionId, turnId, switchFrom ? undefined : startError(err));
       throw err;
     } finally {
       start.resolve();

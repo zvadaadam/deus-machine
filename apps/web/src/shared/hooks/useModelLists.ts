@@ -1,7 +1,7 @@
 import { gatewaySupports, gatewayThinking } from "@shared/gateways";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@shared/api";
-import { CLOUD_HARNESSES, LOCAL_HARNESSES, knownHarness } from "@shared/harnesses";
+import { CLOUD_HARNESSES, LOCAL_HARNESSES, canSwitchAgent, knownHarness } from "@shared/harnesses";
 import type { GatewayCatalog, GatewayModel } from "@shared/gateways";
 import type { AgentHarness } from "@shared/enums";
 import type { SessionTurn } from "@shared/types/session";
@@ -33,6 +33,7 @@ interface ModelListsState {
 
 export interface ChatModelSelection extends ModelListsState {
   agentHarness?: AgentHarness;
+  switchFrom?: AgentHarness;
   model?: string;
   picked?: string;
   gatewayModel?: GatewayModel;
@@ -46,12 +47,14 @@ export interface ChatModelSelection extends ModelListsState {
 /** A pick belongs to its lane. Without one the chat follows its history and its harness's list. */
 export function useChatModel({
   picked,
+  beforeSwitch,
   harness: storedHarness = DEFAULT_AGENT_HARNESS,
   turns = [],
   gatewayRevision,
   ...scope
 }: ModelScope & {
   picked?: string;
+  beforeSwitch?: string;
   harness?: string;
   turns?: readonly SessionTurn[];
   gatewayRevision?: string | null;
@@ -65,13 +68,22 @@ export function useChatModel({
       unavailable: `This chat's agent, "${storedHarness}", is not one this version of Deus runs.`,
     };
   const selection = picked ? parseModelValue(picked) : undefined;
+  // A stale model in another window must never switch a started chat back.
+  const switching =
+    beforeSwitch &&
+    !scope.cloud &&
+    gatewayRevision === null &&
+    selection &&
+    !selection.gatewayRevision &&
+    parseModelValue(beforeSwitch)?.harness === harness &&
+    canSwitchAgent(harness, selection.harness);
   const sameRoute =
     gatewayRevision === undefined ||
     (selection?.harness === harness && (selection.gatewayRevision ?? null) === gatewayRevision);
   const eligible =
     selection &&
     (!selection.gatewayRevision || !scope.cloud) &&
-    sameRoute &&
+    (sameRoute || switching) &&
     state.lists.some((list) => list.harness === selection.harness);
   const agentHarness = eligible ? selection.harness : harness;
   const revision = eligible ? selection.gatewayRevision : gatewayRevision;
@@ -95,6 +107,7 @@ export function useChatModel({
   return {
     ...state,
     agentHarness,
+    switchFrom: eligible && switching ? harness : undefined,
     gatewayModel,
     gatewayThinking: thinking,
     previousGateway:

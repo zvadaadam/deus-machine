@@ -248,6 +248,7 @@ export type SendMessageVariables = {
   content: string;
   model: string;
   agentHarness: AgentHarness;
+  switchFrom?: AgentHarness;
   gatewayRevision?: string;
   permissionMode?: string;
   /** Cloud turns require a level. A local gateway model may expose no effort control. */

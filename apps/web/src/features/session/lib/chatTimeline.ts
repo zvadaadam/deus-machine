@@ -8,6 +8,8 @@ import {
 import { echoMessageId } from "@zvada/agent-server/protocol/factories";
 import type { QueuedMessages } from "@shared/api/sessions";
 import { isBotAnswers } from "@shared/bot-messages";
+import type { AgentHarness } from "@shared/enums";
+import { canSwitchAgent, knownHarness } from "@shared/harnesses";
 import type { ConversationState } from "@shared/protocol-types";
 import { cn } from "@/shared/lib/utils";
 import { conversationView } from "./conversationView";
@@ -22,6 +24,7 @@ export type UserTurn = {
   type: "user";
   message: Message;
   messageIndex: number;
+  agentSwitch?: { from: AgentHarness; to: AgentHarness };
   /** Present while an in-flight steer or sending queue row waits for its engine echo. */
   pending?: PendingMessageState;
   /** Image count carried on the queue summary before the echo's image parts arrive. */
@@ -423,6 +426,7 @@ function groupTurns(
   const splitReplies = new Map<string, Message[][]>();
   let index = 0;
   let user: Message | undefined;
+  let previousAgent: AgentHarness | undefined;
   let startedAt: string | null = null;
 
   for (const group of groupIntoTurns(conversation)) {
@@ -435,7 +439,15 @@ function groupTurns(
         if (!message.turn_id || message.turn_id !== user?.turn_id)
           startedAt = message.sent_at ?? null;
         user = message;
-        turns.push({ type: "user", message, messageIndex: start + offset });
+        const row: UserTurn = { type: "user", message, messageIndex: start + offset };
+        const agent =
+          message.turn_id && knownHarness(unplaced.get(message.turn_id)?.execution?.harness);
+        if (agent) {
+          if (previousAgent && canSwitchAgent(previousAgent, agent))
+            row.agentSwitch = { from: previousAgent, to: agent };
+          previousAgent = agent;
+        }
+        turns.push(row);
       });
       continue;
     }
@@ -541,7 +553,7 @@ function turnSpacingClasses(
     if (turn.type === "compaction") return "pb-0";
     if (turn.type === "cloudEnv" || turn.type === "start") return "pb-0";
     if (isUser) {
-      if (nextTurn?.type === "user") {
+      if (nextTurn?.type === "user" && !nextTurn.agentSwitch) {
         if (turn.pending) return "pb-3";
         if (nextTurn.pending) return "pb-2";
         return TIGHT_PADDING_CLASS;

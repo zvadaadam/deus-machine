@@ -1,18 +1,22 @@
 import type { OpenChatWithModel } from "@/shared/agents/picker";
 import { chatHasStarted } from "@shared/session";
 import { forwardRef, useEffect, useImperativeHandle, type ReactNode } from "react";
-import type { WorkspaceKind } from "@shared/enums";
+import { ACTIVE_TURN_STATUSES, type WorkspaceKind } from "@shared/enums";
 import { useStore } from "zustand";
 import { Button } from "@/components/ui/button";
 import { MessageInput } from "./MessageInput";
 import { useSessionActions } from "../hooks";
-import { useSessionWithMessages } from "../api/session.queries";
+import { useQueuedMessages, useSessionWithMessages } from "../api/session.queries";
 import { openConversationTurn } from "../lib/conversationView";
 import { useProjectEnvironment } from "@/features/workspace/api/workspace.queries";
 import { useDefaultThinkingLevel } from "@/features/settings/api";
 import { type AgentHarness, getThinkingForSession } from "@/shared/agents";
 import { useChatModel } from "@/shared/hooks/useModelLists";
-import { composerStore } from "../store/sessionComposerStore";
+import {
+  composerStore,
+  composerTarget,
+  sessionComposerActions,
+} from "../store/sessionComposerStore";
 
 export interface SessionComposerRef {
   /** Send a message bypassing the UI event path (header actions that ask
@@ -108,29 +112,43 @@ const ActiveSessionComposer = forwardRef<SessionComposerRef, ActiveProps>(
       ? getThinkingForSession(session.agent_harness, turns ?? [], defaultThinking)
       : defaultThinking;
 
-    const pickedModel = useStore(composerStore(), (s) => s.composers[sessionId]?.model);
+    const store = composerStore();
+    const pickedModel = useStore(store, (s) => s.composers[sessionId]?.model);
+    const beforeSwitch = useStore(store, (s) => s.composers[sessionId]?.beforeSwitch);
     const started = chatHasStarted(session ?? {});
     const hasMessages = started || messages.length > 0;
+    const local =
+      workspaceKind === "worktree" && started && !session?.gateway_revision && !session?.bot_id;
+    const queued = useQueuedMessages(sessionId, local);
+    const hasQueue = !!queued.data?.items.length;
+    const switchable = local && !hasQueue && !ACTIVE_TURN_STATUSES.includes(sessionStatus);
     const selection = useChatModel({
       cloud: workspaceKind === "cloud",
       workspaceId,
       harness: session?.agent_harness,
+      beforeSwitch: local ? beforeSwitch?.model : undefined,
       turns,
       gatewayRevision: started ? (session?.gateway_revision ?? null) : undefined,
       picked: pickedModel ?? initialModel,
     });
-    const { agentHarness } = selection;
+    const { agentHarness, switchFrom, picked } = selection;
+    // Another window can complete the switch. Retire Undo once the chat uses the pick.
+    useEffect(() => {
+      if (local && beforeSwitch && picked && !switchFrom)
+        sessionComposerActions.switchAccepted(composerTarget(sessionId, store), picked);
+    }, [local, beforeSwitch, picked, switchFrom, sessionId, store]);
     const loadFailed = !!error || !!historyConnection?.error;
     const needsHistory =
       (!session || turns === undefined) && (!selection.picked || (loadFailed && !initialModel));
     useEffect(() => {
-      if (agentHarness) onAgentHarnessChange?.(agentHarness);
-    }, [agentHarness, onAgentHarnessChange]);
+      if (agentHarness) onAgentHarnessChange?.(switchFrom ?? agentHarness);
+    }, [agentHarness, switchFrom, onAgentHarnessChange]);
 
     const { sendMessage, stopSession, compactConversation, createPR, sending } = useSessionActions({
       sessionId,
       steerTurnId,
       model: needsHistory || selection.unavailable ? undefined : selection.model,
+      switchFrom,
       gatewayThinking: selection.gatewayThinking,
       workspaceId: workspaceId ?? undefined,
       workspaceKind,
@@ -142,7 +160,7 @@ const ActiveSessionComposer = forwardRef<SessionComposerRef, ActiveProps>(
     useImperativeHandle(
       ref,
       () => ({
-        sendMessage: (content) => sendMessage(content),
+        sendMessage: (content) => sendMessage(content, "action"),
         stopSession,
         compactConversation,
         createPR,
@@ -184,6 +202,15 @@ const ActiveSessionComposer = forwardRef<SessionComposerRef, ActiveProps>(
         workspaceId={workspaceId}
         workspacePath={workspacePath}
         selection={selection}
+        // Returning to the original agent only undoes a pick, even if the chat got busy.
+        switchable={(switchable || !!switchFrom) && !sending}
+        sendDisabledReason={
+          switchFrom && !switchable && !sending
+            ? hasQueue
+              ? "Send or remove queued messages before switching agents."
+              : "Wait for this chat to finish before switching agents."
+            : undefined
+        }
         initialThinking={seedThinking}
         defaultThinking={defaultThinking}
         sending={sending}
@@ -196,7 +223,7 @@ const ActiveSessionComposer = forwardRef<SessionComposerRef, ActiveProps>(
         environmentUnconfigured={environmentUnconfigured}
         showCompactButton={showCompactButton}
         onSend={sendMessage}
-        onCompact={compactConversation}
+        onCompact={switchFrom ? undefined : compactConversation}
         onStop={stopSession}
         onOpenNewTab={onOpenNewTab}
         className={className}

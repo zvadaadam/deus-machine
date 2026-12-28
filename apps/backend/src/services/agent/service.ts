@@ -11,7 +11,7 @@
 
 import type { ThinkingLevel } from "@shared/protocol";
 import type { AgentHarness } from "@shared/enums";
-import { LOCAL_HARNESSES } from "@shared/harnesses";
+import { HARNESSES, LOCAL_HARNESSES } from "@shared/harnesses";
 import { WireRequestError } from "@zvada/agent-server/client";
 import type { HostToolSource } from "@zvada/agent-server/core";
 import { echoMessageId, WIRE_ERROR_CODES } from "@zvada/agent-server/protocol";
@@ -49,7 +49,7 @@ import { AgentLink } from "./client";
 import { LocalAgents } from "./local-agents";
 import { initCloudDriver, shutdownCloudDriver } from "./cloud/driver";
 import { createAgentEventHandler, type AgentEventHandler } from "./event-handler";
-import { forgetTurnContext, fromEngine } from "./turn-context";
+import { forgetTurnContext, fromEngine, recentChatText } from "./turn-context";
 import { buildTurnStartParams, withoutImageParts, type DeusTurnOptions } from "./run-config";
 import { toolRequests } from "@shared/api/sessions";
 import { cancelSessionRelays, isPrompt, pendingFor, relay } from "./tool-relay";
@@ -263,10 +263,12 @@ export async function startTurn(
   signal?.addEventListener("abort", onAbort);
   const holder = holdingTurn(sessionId);
   const gateway = holder?.turnId === turnId ? holder.gateway : undefined;
+  const switching = holder?.turnId === turnId && !!holder.requested?.switchFrom;
   const [apps] = await Promise.race([
     Promise.all([
       turnApps(agentHarness),
       gateway && prepareGatewayTurn(gateway, run.thinkingLevel, signal),
+      switching && getLocalAgents().prepareSwitch(agentHarness, signal),
     ]),
     stopped.promise,
   ]).finally(() => signal?.removeEventListener("abort", onAbort));
@@ -274,19 +276,28 @@ export async function startTurn(
   signal?.throwIfAborted();
   const row = getDatabase()
     .prepare(
-      `SELECT w.title AS workspace_title
+      `SELECT w.title AS workspace_title, s.message_count
        FROM sessions s
        LEFT JOIN workspaces w ON w.id = s.workspace_id
        WHERE s.id = ?`
     )
-    .get(sessionId) as { workspace_title: string | null } | undefined;
+    .get(sessionId) as { workspace_title: string | null; message_count: number } | undefined;
   if (!row) {
     throw new NotFoundError("This chat no longer exists.");
   }
   const device = agentDeviceFor(sessionId);
   const tools = toolkit?.(sessionId);
+  // An admitted switch can fail before session.created. Keep the handoff on a retry
+  // until the new agent has a native conversation to resume.
+  const needsHistory =
+    !run.resume &&
+    row.message_count > 0 &&
+    !gateway &&
+    !tools?.botChat &&
+    HARNESSES[agentHarness].supportsAgentSwitch;
   const params = buildTurnStartParams(sessionId, turnId, agentHarness, prompt, {
     ...run,
+    previousMessages: needsHistory ? recentChatText(sessionId) : undefined,
     ...(gateway && { thinkingLevel: gateway.thinkingLevel }),
     ...apps,
     agentMessages: hasAgentMessages(sessionId),
@@ -306,6 +317,12 @@ export async function startTurn(
   if (gateway) {
     requireRevision(gateway.binding.revision);
     params.config.retryPolicy = "failFast";
+  }
+  // The in-memory engine binds an id to one harness until session/close.
+  // Closing the old agent is still setup. Stop can withdraw the send until turn/start.
+  if (switching) {
+    await link.engine.closeSession(sessionId);
+    signal?.throwIfAborted();
   }
   wireTurn(sessionId, turnId);
   return await link.startTurn(params);

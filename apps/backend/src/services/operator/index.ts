@@ -60,7 +60,8 @@ import {
   type Who,
 } from "./host";
 
-export { clip, closingWords, closingWordsOf } from "./closing-words";
+export { clip } from "../../lib/message-text";
+export { closingWords, closingWordsOf } from "./closing-words";
 export { limitNote } from "./host";
 
 /** One answer shows this much of a file's diff, in whole lines, and names the call that reads on. */
