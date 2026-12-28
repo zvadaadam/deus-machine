@@ -38,10 +38,15 @@ desktop runtime under `dist/runtime`. The desktop's `Resources/bin` contains
 `apps/runtime/index.ts` puts the packaged bin folder first on PATH, followed
 by system folders. In `bun run dev` and `dev:web`, `prepare-dev-agent-clis.ts`
 stages the host's tools. The engine keeps that folder first and adds login
-shell paths (`apps/agent-server/agents/environment`). In terminals and local
-agent shells, Deus puts `cli-launchers` beside the database last on PATH.
-A personal `claude`, `codex` or `agy` takes precedence if Deus saw its folder
-on PATH at startup.
+shell paths (`apps/agent-server/agents/environment`). A Codex chat runs each
+command in a non-login shell (since `@zvada/agent-server` 0.3.39), so this
+order holds for the whole chat: before, Codex replaced it a few seconds in
+with the PATH of the person's interactive shell, and a personal
+`agent-browser` ran in place of the one shipped. A `.zshenv` that puts a
+folder first still wins, since zsh reads it for every shell. In terminals and
+local agent shells, Deus puts `cli-launchers` beside the database last on
+PATH. A personal `claude`, `codex` or `agy` takes precedence if Deus saw its
+folder on PATH at startup.
 
 At startup and after each install, `apps/agent-server/agents/core/cli-launchers.ts`
 asks the engine which CLIs are ready. Each launcher disables self-updates

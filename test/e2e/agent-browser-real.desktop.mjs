@@ -744,7 +744,7 @@ function toolEvidence(part) {
   const { state } = part;
   const input = state.input ?? {};
   const name = toolCardName(part);
-  // The engine removes Codex's outer /bin/zsh -lc '…' in part.command.
+  // The engine removes Codex's outer shell (`sh -c '…'` or `sh -lc '…'`) in part.command.
   // The raw tool input still has the closing quote attached to the last flag.
   const command = String(part.command ?? input.command ?? input.CommandLine ?? "");
   const actions = browserActions(command);
