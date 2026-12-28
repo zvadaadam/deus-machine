@@ -686,6 +686,23 @@ describe("the window's agent tabs", () => {
     expect(tabs.list().map((tab) => tab.id)).toEqual(["tab-10"]);
   });
 
+  it("logs a failed popup load by its code, never its address", async () => {
+    const { guest, host, open, ready, registry, log } = await setup();
+    const opener = guest(10);
+    await open(10);
+    const url = "https://example.com/callback?code=one-time";
+    const popup = registry.openPopup(opener as unknown as WebContents, url);
+    const page = guest(11);
+    page.loadURL.mockRejectedValueOnce(
+      Object.assign(new Error(`ERR_ABORTED (-3) loading '${url}'`), { code: "ERR_ABORTED" })
+    );
+    expect(ready(11, host.send.mock.lastCall![1].requestId)).toEqual({ ok: true });
+    await popup;
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      "[agent-browser] Could not open popup: ERR_ABORTED"
+    );
+  });
+
   it("counts pending popups toward a hard cap of twelve even during a hold", async () => {
     const { guest, host, invoke, open, ready, registry, tabs, log } = await setup();
     const opener = guest(10);

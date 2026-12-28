@@ -77,6 +77,9 @@ describe("what moves the agent's pointer", () => {
     at(10, 20, true);
     browserRuntimeActions.updateTab(tab.id, { selectorActive: true });
     expect(pointer()).toBeNull();
+    // A move main sent before it heard of the hold.
+    at(30, 20);
+    expect(pointer()).toBeNull();
     browserRuntimeActions.updateTab(tab.id, { selectorActive: false });
     stop();
     expect(pointer()).toBeNull();

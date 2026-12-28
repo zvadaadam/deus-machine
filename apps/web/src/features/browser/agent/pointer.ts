@@ -25,7 +25,9 @@ export const useAgentPointer = create<{ pointer: AgentPointerState | null }>(() 
 let rest: ReturnType<typeof setTimeout> | undefined;
 
 export function movePointer({ tabId, x, y, pressed }: AppEventMap["agent-browser:pointer"]): void {
-  if (!webviewManager.get(tabId)?.isOnScreen()) return;
+  const page = webviewManager.get(tabId);
+  // A move sent just before a hold began would draw over the person's inspector.
+  if (!page?.isOnScreen() || page.held) return;
   const before = useAgentPointer.getState().pointer;
   const last = before?.tabId === tabId ? before.press : null;
   const press = pressed ? { id: (last?.id ?? 0) + 1, x, y } : last;

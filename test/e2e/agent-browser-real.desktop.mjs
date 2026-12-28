@@ -264,6 +264,9 @@ const environment = {
   SHELL: "/bin/sh",
   ...(process.env.USER && { USER: process.env.USER }),
   ...(process.env.LANG && { LANG: process.env.LANG }),
+  // Linux draws the app on the display these name.
+  ...(process.env.DISPLAY && { DISPLAY: process.env.DISPLAY }),
+  ...(process.env.XAUTHORITY && { XAUTHORITY: process.env.XAUTHORITY }),
 };
 async function seed(ctx) {
   const { directory, data, tmp, project, database, sessionId, workspaceId, harness } = ctx;

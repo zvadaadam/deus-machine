@@ -178,7 +178,9 @@ export class AgentBrowserTabs {
       announced = true;
       await loading;
     } catch (error) {
-      this.log(`[agent-browser] Could not open popup: ${error}`);
+      // Electron's words for a failed load hold the whole address, and a sign-in's holds its code.
+      const { code } = error as { code?: string };
+      this.log(`[agent-browser] Could not open popup: ${code ?? error}`);
     } finally {
       // Once announced, a subsequent navigation can legitimately abort this load.
       if (tab && this.tabs.get(tab.id) === tab && !tab.page.isDestroyed()) {
