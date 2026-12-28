@@ -130,6 +130,15 @@ async function smokePackagedRuntime(options) {
     console.log(`[runtime-smoke] packaged ${name} --version: ${output.split("\n")[0]}`);
   }
 
+  const browser = path.join(binDir, "agent-browser");
+  const guide = await runRuntimeCommand(browser, ["skills", "get", "core"], binDir, {
+    env: { DEUS_AGENT_BROWSER_SESSION: "deus-smoke" },
+  });
+  const heading = guide.match(/^# .+$/m)?.[0];
+  if (heading !== "# agent-browser in Deus")
+    throw new Error(`Unexpected guide heading: ${heading}`);
+  console.log(`[runtime-smoke] packaged agent-browser skills get core: ${heading}`);
+
   const selfTest = JSON.parse(await runRuntimeCommand(runtimeBin, ["self-test"], binDir));
   assertRuntimeSelfTest(selfTest, {
     label: "Packaged runtime",
