@@ -21,7 +21,7 @@ import { isUnknownEvent, type DecodedWireEventEnvelope } from "@shared/protocol-
 import { TELL_USER } from "@shared/agent-message";
 import { attachParts, type MessageRow } from "../../db";
 import { getDatabase } from "../../lib/database";
-import { clip, viewMessage } from "../operator/closing-words";
+import { clip, viewMessage } from "../../lib/message-text";
 import {
   getEnabledArtifactTemplateBriefSync,
   listArtifactTemplatesSync,

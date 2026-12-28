@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clip } from "../../../src/services/operator/closing-words";
+import { clip } from "../../../src/lib/message-text";
 
 describe("clip", () => {
   it("leaves a text within the limit as written", () => {
