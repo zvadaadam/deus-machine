@@ -61,7 +61,9 @@ it("refuses call 121 before running it and counts down to one minute from the fi
   const run = vi.spyOn(theOperator(), "call");
   await accept(alpha, 120);
   vi.advanceTimersByTime(15_000);
+  vi.mocked(accountSession.currentAccountSession).mockClear();
   const refused = await call(alpha, 121);
+  expect(accountSession.currentAccountSession).not.toHaveBeenCalled();
   expect(refused.result.isError).toBe(true);
   expect(refused.result.content[0].text).toBe(
     "refused (limit_rate): You made 120 calls in the last minute (the limit). Nothing was done. Try again in 45s."

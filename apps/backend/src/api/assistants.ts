@@ -3,8 +3,11 @@
 import * as api from "@shared/api/assistants";
 import { NotFoundError } from "../lib/errors";
 import { listAssistants, removeAssistant, setAssistantAccess } from "../services/assistants";
+import { configureLocalApps, localApps, localAppsAddress } from "../services/assistants/local-apps";
 import { answerMcp } from "../services/operator";
-import { handle } from "./registry";
+import { fromThisComputer, handle } from "./registry";
+
+const windowOnly = fromThisComputer("Manage local apps on this computer.");
 
 export default [
   // The operator tools over MCP: the only operation an assistant may ask for
@@ -19,4 +22,12 @@ export default [
   handle(api.removeAssistant, ({ clientId }) => {
     if (!removeAssistant(clientId)) throw new NotFoundError("Assistant not found");
   }),
+
+  handle(api.localApps, windowOnly(localApps)),
+  handle(api.localAppsAddress, windowOnly(localAppsAddress)),
+  handle(api.setLocalAppsAccess, windowOnly(configureLocalApps)),
+  handle(
+    api.resetLocalAppsAddress,
+    windowOnly(() => configureLocalApps("reset"))
+  ),
 ];

@@ -46,9 +46,9 @@ function writePreferences(settings: Record<string, unknown>): void {
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  // Atomic write: write to temp file, then rename
+  // Preferences also hold private addresses and machine secrets.
   const tmpPath = file + ".tmp";
-  fs.writeFileSync(tmpPath, JSON.stringify(settings, null, 2));
+  fs.writeFileSync(tmpPath, JSON.stringify(settings, null, 2), { mode: 0o600 });
   fs.renameSync(tmpPath, file);
   cached = null;
 }

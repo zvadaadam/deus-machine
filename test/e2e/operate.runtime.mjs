@@ -1,4 +1,4 @@
-// Drive the real backend over agentMcp and through a chat's own tools. In --backend the
+// Drive the real backend over agentMcp, local HTTP and a chat's own tools. In --backend the
 // engine runs its scripted agent, one step at a time over IPC. The driver checks what it
 // receives against the app's reads, SQLite, and Git. No browser, login or live model.
 import assert from "node:assert/strict";
@@ -19,6 +19,7 @@ const root = path.resolve(import.meta.dirname, "../..");
 /** What the model `say`s to have read a steer, and to propose a plan. */
 const READ = "\u0000read:";
 const PLAN = "\u0000plan:";
+const LOCAL_PREFIX = `[From an outside assistant the person connected, not typed by the person: "Local app", id "local-app". It acts for the person but is not the person; the person's own messages never carry this line.]\n\n`;
 
 async function serveBackend() {
   process.once("disconnect", () => process.kill(process.pid, "SIGTERM"));
@@ -164,7 +165,7 @@ async function journey() {
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_ALLOW_PROTOCOL: "file",
   };
-  const gitIn =(cwd, ...args) =>
+  const gitIn = (cwd, ...args) =>
     execFileSync("git", args, { cwd, env, encoding: "utf8", timeout: 30_000 }).trim();
   const git = (...args) => gitIn(repo, ...args);
   const gate = (name) => path.join(repo, ".git", name + "-checkout");
@@ -233,6 +234,7 @@ done
       env: {
         ...env,
         PORT: "0",
+        DEUS_LOCAL_APPS_PORT: "0",
         DATABASE_PATH: path.join(scratch, "deus.db"),
         DEUS_USER_DATA_DIR: scratch,
         DEUS_SKILLS_HOME: home,
@@ -407,11 +409,12 @@ done
       until("the chat to be idle", async () => (await chat(sessionId)).status === "idle");
 
     checking("an empty computer is listed as the app's reads have it");
-    const hello = await rpc("initialize", {
+    const client = {
       protocolVersion: "2025-06-18",
       capabilities: {},
       clientInfo: { name: "operate", version: "1" },
-    });
+    };
+    const hello = await rpc("initialize", client);
     assert.equal(hello.serverInfo.name, "deus");
     await backend.write("addRepo", { root_path: repo });
     assert.match(await ok("whoami"), /the person's own window or device/);
@@ -1000,6 +1003,43 @@ done
     await refused("send_message", { session: lead.ref, message: "Still there?" }, /\(archived\)/);
     assert.doesNotMatch(await ok("list_sessions"), /Greeting work/);
     assert.match(await ok("list_sessions", { status: ["archived"] }), /Greeting work/);
+
+    checking("a local app reads over HTTP and can start a task only after the person allows it");
+    await backend.write("setLocalAppsAccess", { access: "read" });
+    const address = await backend.read("localAppsAddress");
+    assert.ok(address);
+    const local = async (method, params) => {
+      const response = await fetch(address, {
+        method: "POST",
+        body: JSON.stringify({ jsonrpc: "2.0", id: ++requests, method, params }),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
+      });
+      assert.equal(response.status, 200);
+      return (await response.json()).result;
+    };
+    assert.equal((await local("initialize", client)).serverInfo.name, "deus");
+    assert.ok((await local("tools/list")).tools.some((t) => t.name === "start_session"));
+    const who = await local("tools/call", { name: "whoami" });
+    assert.match(who.content[0].text, /assistant "Local app"[\s\S]*access: read/);
+    const message = "Check the local build";
+    const start = () =>
+      local("tools/call", {
+        name: "start_session",
+        arguments: { project: "app", message, wait: 0 },
+      });
+    const blocked = await start();
+    assert.equal(blocked.isError, true);
+    assert.match(blocked.content[0].text, /^refused \(access\)/);
+    await backend.write("setLocalAppsAccess", { access: "operate" });
+    const task = startedIn((await start()).content[0].text);
+    const localTurn = await turnOf(task, LOCAL_PREFIX + message);
+    const origin = { kind: "assistant", id: "local-app", name: "Local app" };
+    assert.deepEqual(startedBy("workspaces", workspaceIdOf(task.id)), origin);
+    assert.deepEqual(startedBy("sessions", task.id), origin);
+    await reply(localTurn, "Checked.");
+    await idle(task.id);
+    assert.deepEqual((await prompts(task.id))[0].origin, origin);
+    await backend.write("setLocalAppsAccess", { access: "off" });
     checking("the model was given no turn or message the journey did not expect");
   } catch (error) {
     fail(error);
@@ -1028,10 +1068,10 @@ done
     assert.equal(dialed, "", "the backend dialed outside this computer");
     // A missed steer has no echo under its original turn. Its retry has a normal user row.
     const sql = `SELECT coalesce(m.steer_id,m.session_id),m.turn_id,
-      (CASE WHEN m.origin IS NULL THEN '' ELSE ? END) || json_extract(p.data,'$.text')
+      (CASE WHEN m.origin IS NULL THEN '' WHEN json_extract(m.origin,'$.kind')='assistant' THEN ? ELSE ? END) || json_extract(p.data,'$.text')
       FROM messages m JOIN parts p ON p.message_id=m.id
       WHERE m.role='user' AND p.type='text'`;
-    const expected = database.prepare(sql).raw().all(leadPrefix);
+    const expected = database.prepare(sql).raw().all(LOCAL_PREFIX, leadPrefix);
     expected.push(unreadSteer);
     const delivery = (m) => m.kind === "turn" || m.kind === "steer";
     assert.deepEqual(inbox.filter(delivery), []);

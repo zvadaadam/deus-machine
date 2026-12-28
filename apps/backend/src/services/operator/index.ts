@@ -4,8 +4,8 @@
 // (./host.ts), and Deus's changes, pull requests, queues, project cloning and feedback.
 //
 // Two kinds of caller reach them. Outside callers (an assistant, a paired
-// device, this computer's window) through MCP (`answerMcp`, the `agentMcp`
-// operation): the list is the same for everyone, and the host's `authorize`
+// device, this computer's window or a local app) through MCP (`answerMcp`):
+// the list is the same for everyone, and the host's `authorize`
 // reads an assistant's access per call. Every chat on this computer, as its
 // own tools (`sessionTools`): the engine delivers them with the Deus
 // tools in one source, and the session's agent is the caller.
@@ -449,15 +449,20 @@ export function operatorHost(): DeusHost {
   return deusHost!;
 }
 
+function assistantId(caller: Extract<Caller, { admittedAs: string }>) {
+  return caller.kind === "local-app" ? "local-app" : `assistant:${caller.clientId}`;
+}
+
 /** An outside caller as the package knows it: an assistant speaks as itself, a device or the window as the person. */
 function external({ caller, signal }: Ctx): ExternalCaller<Caller> {
-  if (caller.kind === "assistant") {
+  if ("admittedAs" in caller) {
+    const local = caller.kind === "local-app";
     return {
       kind: "external",
-      id: `assistant:${caller.clientId}`,
+      id: assistantId(caller),
       speaksAs: "assistant",
-      name: storedAssistant(caller)?.name ?? caller.clientId,
-      endsAt: caller.endsAt,
+      name: local ? "Local app" : (storedAssistant(caller)?.name ?? caller.clientId),
+      ...(!local && { endsAt: caller.endsAt }),
       signal,
       auth: caller,
     };
@@ -506,7 +511,7 @@ export function answerMcp(message: unknown, ctx: Ctx): Promise<unknown> {
     {
       tools: () => theOperator().tools(),
       call: (name, args, from) => {
-        if (from.caller.kind === "assistant") countAssistantCall(from.caller.clientId);
+        if ("admittedAs" in from.caller) countAssistantCall(assistantId(from.caller));
         return theOperator().call(name, args, external(from));
       },
     },

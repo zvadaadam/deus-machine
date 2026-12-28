@@ -17,6 +17,12 @@ export type Caller =
   | { readonly kind: "window" }
   | { readonly kind: "local-device"; readonly deviceId: string }
   | { readonly kind: "relay-device"; readonly deviceId: string }
+  | {
+      readonly kind: "local-app";
+      readonly admittedAs: "read" | "operate";
+      /** The address was closed or replaced, even if access is the same again. */
+      readonly revoked: AbortSignal;
+    }
   | AssistantCaller;
 
 /** An assistant signs in through the relay for one account on one machine. */
@@ -32,7 +38,7 @@ export interface AssistantCaller {
 
 export interface Ctx {
   caller: Caller;
-  /** Aborts when the connection carrying this call is gone. */
+  /** Aborts when the WebSocket closes or the local MCP address is revoked. */
   signal?: AbortSignal;
 }
 
@@ -64,6 +70,14 @@ export interface Handler {
 /** Pair an operation with the function that answers it. The pairing is what types both. */
 export function handle<O extends AnyOp>(op: O, run: Run<O>): Handler {
   return { op, run: run as Handler["run"] };
+}
+
+export function fromThisComputer(sentence: string) {
+  return <Input, Result>(run: (input: Input) => Result) =>
+    (input: Input, { caller }: Ctx) => {
+      if (caller.kind !== "window") throw new AppError(403, sentence);
+      return run(input);
+    };
 }
 
 export class Registry {
@@ -105,7 +119,7 @@ export class Registry {
     input: unknown,
     caller: Caller
   ): { handler: Handler; data: unknown } {
-    if (caller.kind === "assistant" && !ASSISTANT_OPERATIONS.includes(name)) {
+    if ("admittedAs" in caller && !ASSISTANT_OPERATIONS.includes(name)) {
       throw new AppError(403, `${ASSISTANT_TOOLS_ONLY}, not ${name}`);
     }
     const handler = this.handlers.get(name);

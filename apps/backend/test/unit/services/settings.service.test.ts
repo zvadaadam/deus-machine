@@ -79,7 +79,8 @@ describe("saveSetting", () => {
 
     expect(mockFs.writeFileSync).toHaveBeenCalledWith(
       EXPECTED_TMP_PATH,
-      JSON.stringify({ chat_view: "full", server_name: "Studio" }, null, 2)
+      JSON.stringify({ chat_view: "full", server_name: "Studio" }, null, 2),
+      { mode: 0o600 }
     );
     expect(mockFs.renameSync).toHaveBeenCalledWith(EXPECTED_TMP_PATH, EXPECTED_PREFS_PATH);
     expect(invalidate).toHaveBeenCalledExactlyOnceWith(["settings", "relayStatus"]);
