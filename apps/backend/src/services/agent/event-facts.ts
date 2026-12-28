@@ -170,6 +170,13 @@ export function applySessionFacts(
         : persistAgentSessionId(sessionId, e.nativeSessionId);
       return [{ fact: "agent-session-id", result }];
     })
+    .with({ type: "turn.ended" }, (): SessionFactWrite[] => {
+      // Startup can fail before session.created gets a chance to retry the switch.
+      if (!owner?.unsavedSwitch || conversation.nativeSessionId) return [];
+      return [
+        { fact: "agent-session-id", result: persistAgentSwitch(sessionId, owner.unsavedSwitch) },
+      ];
+    })
     .with({ type: "turn.started" }, (e): SessionFactWrite[] => {
       if (
         owner?.turnId !== e.turnId ||

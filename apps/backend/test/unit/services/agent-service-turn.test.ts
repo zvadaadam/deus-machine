@@ -223,17 +223,28 @@ describe("agentService.startTurn", () => {
       }
     );
 
-    it("saves the agent and its native id together if the first switch write fails", async () => {
-      db.exec(`CREATE TEMP TRIGGER simulate_locked BEFORE UPDATE OF agent_harness ON sessions
-               BEGIN SELECT RAISE(FAIL, 'one unavailable write'); END`);
-      mockLinkStartTurn.mockResolvedValue({ sessionId: SESSION, turnId: TURN });
+    async function startSwitch(write: "saved" | "failed") {
+      if (write === "failed")
+        db.exec(`CREATE TEMP TRIGGER simulate_locked BEFORE UPDATE OF agent_harness ON sessions
+                 BEGIN SELECT RAISE(FAIL, 'one unavailable write'); END`);
+      const turn = { sessionId: SESSION, turnId: TURN, timestamp: Date.now() };
+      mockLinkStartTurn.mockResolvedValue(turn);
       await sendOrQueue(change);
-      db.exec("DROP TRIGGER simulate_locked");
+      if (write === "failed") db.exec("DROP TRIGGER simulate_locked");
       events.handle({
         sessionId: SESSION,
         seq: 1,
-        event: { type: "turn.started", sessionId: SESSION, turnId: TURN, timestamp: Date.now() },
+        event: {
+          ...turn,
+          type: "turn.started",
+          execution: { harness: change.agentHarness, model: change.model },
+        },
       });
+      return turn;
+    }
+
+    it("saves the agent and its native id together if the first switch write fails", async () => {
+      const turn = await startSwitch("failed");
       events.handle({
         sessionId: SESSION,
         seq: 2,
@@ -244,6 +255,11 @@ describe("agentService.startTurn", () => {
           harness: change.agentHarness,
           timestamp: Date.now(),
         },
+      });
+      events.handle({
+        sessionId: SESSION,
+        seq: 3,
+        event: { ...turn, type: "turn.ended", stopReason: "end_turn" },
       });
       expect(current()).toMatchObject({
         agent_harness: change.agentHarness,
@@ -382,37 +398,31 @@ describe("agentService.startTurn", () => {
       expect(history).not.toContain("internal");
     });
 
-    it("repeats the handoff if setup failed before the new agent created a conversation", async () => {
-      const turn = { sessionId: SESSION, turnId: TURN, timestamp: Date.now() };
-      mockLinkStartTurn.mockResolvedValue(turn);
-      await sendOrQueue(change);
-      events.handle({
-        sessionId: SESSION,
-        seq: 1,
-        event: {
-          ...turn,
-          type: "turn.started",
-          execution: { harness: change.agentHarness, model: change.model },
-        },
-      });
-      events.handle({
-        sessionId: SESSION,
-        seq: 2,
-        event: {
-          ...turn,
-          type: "turn.ended",
-          stopReason: "error",
-          error: { category: "auth", message: "Sign in" },
-        },
-      });
-      expect(current()).toMatchObject({
-        agent_harness: change.agentHarness,
-        agent_session_id: null,
-      });
-      await sendOrQueue({ ...change, turnId: "again", switchFrom: undefined });
-      expect(noteText(mockLinkStartTurn.mock.calls[1]![0].input)).toContain("user: Remember lime");
-      expect(closeSession).toHaveBeenCalledOnce();
-    });
+    it.each(["saved", "failed"] as const)(
+      "repeats the handoff after an early exit before session.created (switch write %s)",
+      async (write) => {
+        const turn = await startSwitch(write);
+        events.handle({
+          sessionId: SESSION,
+          seq: 2,
+          event: {
+            ...turn,
+            type: "turn.ended",
+            stopReason: "error",
+            error: { category: "auth", message: "Sign in" },
+          },
+        });
+        expect(current()).toMatchObject({
+          agent_harness: change.agentHarness,
+          agent_session_id: null,
+        });
+        await sendOrQueue({ ...change, turnId: "again", switchFrom: undefined });
+        expect(noteText(mockLinkStartTurn.mock.calls[1]![0].input)).toContain(
+          "user: Remember lime"
+        );
+        expect(closeSession).toHaveBeenCalledOnce();
+      }
+    );
 
     it("refuses stale switches and never queues a switch behind another turn", async () => {
       await expect(sendOrQueue({ ...change, switchFrom: "gemini" })).rejects.toThrow(

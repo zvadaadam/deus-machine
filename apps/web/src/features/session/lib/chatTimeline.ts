@@ -553,7 +553,7 @@ function turnSpacingClasses(
     if (turn.type === "compaction") return "pb-0";
     if (turn.type === "cloudEnv" || turn.type === "start") return "pb-0";
     if (isUser) {
-      if (nextTurn?.type === "user") {
+      if (nextTurn?.type === "user" && !nextTurn.agentSwitch) {
         if (turn.pending) return "pb-3";
         if (nextTurn.pending) return "pb-2";
         return TIGHT_PADDING_CLASS;

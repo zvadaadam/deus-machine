@@ -106,6 +106,14 @@ When the engine reports a failed install during a local turn, `services/agent/ev
 records `_install` on that chat. Recovery elsewhere leaves the explanation intact.
 See `docs/runtime-agent-cli-ownership.md` for the tools shipped with the app.
 
+An idle local chat with no queued messages can switch between Claude Code and Codex
+on Send. A pick stays in the composer until then. The backend checks the new agent's
+installation and sign-in before closing the old session, and saves the switch when
+the engine accepts the turn. The transcript stays in the chat. The new agent starts
+a fresh conversation with recent text from `recentChatText` in `turn-context.ts`.
+If startup fails before the agent supplies a resume ID, the next turn gets that text
+again. Cloud, gateway and bot chats keep their existing agent.
+
 **Gemini** runs locally through Antigravity's `agy`. The engine downloads its pinned CLI on first use.
 Google's terms do not grant redistribution. The engine's catalog has no Gemini models.
 For a first Gemini chat, the person installs `agy` and signs in to their own Antigravity account
