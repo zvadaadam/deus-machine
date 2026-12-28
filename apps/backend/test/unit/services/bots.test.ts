@@ -1401,7 +1401,12 @@ describe("a bot's chat", () => {
       "send_feedback",
     ]);
     expect(tools.map((tool) => tool.name)).toEqual(
-      expect.arrayContaining(["list_sessions", "read_session", "read_changes"])
+      expect.arrayContaining([
+        "list_sessions",
+        "read_session",
+        "read_changes",
+        "read_pull_requests",
+      ])
     );
     expect(sessionTools(botChat).instructions).not.toContain(OPERATOR_GUIDANCE);
     const [started] = startsOf(botChat);

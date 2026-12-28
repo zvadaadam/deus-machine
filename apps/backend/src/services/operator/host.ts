@@ -146,7 +146,7 @@ function readOrigin(text: string | null | undefined): Origin {
 }
 
 /** SQLite's `datetime('now')` is UTC without a zone. */
-function epochMs(text: string | null | undefined): number | undefined {
+export function epochMs(text: string | null | undefined): number | undefined {
   if (!text) return undefined;
   const ms = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(text) ? text : `${text.replace(" ", "T")}Z`);
   return Number.isNaN(ms) ? undefined : ms;

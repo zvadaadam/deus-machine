@@ -1,7 +1,7 @@
 // backend/src/services/operator/index.ts
 // The operator tools this computer offers (`@zvada/agent-server/operator`,
 // LLP 0019): the package's session tools over this computer's chats
-// (./host.ts), and Deus's workspace changes, queue controls, project cloning and feedback.
+// (./host.ts), and Deus's changes, pull requests, queues, project cloning and feedback.
 //
 // Two kinds of caller reach them. Outside callers (an assistant, a paired
 // device, this computer's window) through MCP (`answerMcp`, the `agentMcp`
@@ -59,6 +59,7 @@ import {
   type DeusHost,
   type Who,
 } from "./host";
+import { workspacePullRequests } from "./pull-request";
 
 export { clip } from "../../lib/message-text";
 export { closingWords, closingWordsOf } from "./closing-words";
@@ -68,6 +69,8 @@ export { limitNote } from "./host";
 const DIFF_LIMIT = 20_000;
 /** Files listed by `read_changes` before it says how many more there are. */
 const FILES_LIMIT = 100;
+/** Tool calls per assistant client in the minute from its first call. */
+const ASSISTANT_CALLS_PER_MINUTE = 120;
 /** The version of the tools this server offers, not of the app. */
 const SERVER_VERSION = "2.0.0";
 
@@ -236,6 +239,24 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
         return `Waiting at position ${index + 1}.`;
       }),
   });
+  const pullRequestInput = {
+    sessions: z
+      .array(words)
+      .min(1)
+      .max(20)
+      .describe("1 to 20 sessions, as list_sessions prints them"),
+  };
+  const readPullRequests = tool<typeof pullRequestInput, Caller>({
+    name: "read_pull_requests",
+    title: "Read pull requests",
+    description:
+      "Check GitHub now for the pull request link and state (open, merged or closed). Open pull requests also show draft status, review, conflicts and checks. For an overview, pass one session per workspace together in one call. Each workspace appears once, in request order.",
+    input: pullRequestInput,
+    effect: "read",
+    openWorld: true,
+    run: ({ sessions }, caller, call) =>
+      workspacePullRequests(sessions, (ref) => operator().find(caller, ref), call),
+  });
   const readChanges = tool<
     {
       session: typeof sessionArg;
@@ -393,6 +414,7 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
 
   return [
     readChanges,
+    readPullRequests,
     readQueueTool,
     manageQueueTool,
     rename,
@@ -449,6 +471,28 @@ function external({ caller, signal }: Ctx): ExternalCaller<Caller> {
   };
 }
 
+const assistantCalls = new Map<string, { resetsAt: number; count: number }>();
+
+/** Count each tools/call in a batch before looking up the assistant or running the tool. */
+function countAssistantCall(clientId: string) {
+  const now = performance.now();
+  const calls = assistantCalls.get(clientId);
+  if (!calls || now >= calls.resetsAt) {
+    for (const [id, entry] of assistantCalls) if (now >= entry.resetsAt) assistantCalls.delete(id);
+    assistantCalls.set(clientId, { resetsAt: now + 60_000, count: 1 });
+    return;
+  }
+  if (calls.count >= ASSISTANT_CALLS_PER_MINUTE) {
+    const retryAfter = Math.ceil((calls.resetsAt - now) / 1000);
+    throw new OperatorError(
+      "limit_rate",
+      `You made ${ASSISTANT_CALLS_PER_MINUTE} calls in the last minute (the limit). Nothing was done. Try again in ${retryAfter}s.`,
+      { retryAfter }
+    );
+  }
+  calls.count++;
+}
+
 let handler: McpHandler<Ctx> | null = null;
 
 /**
@@ -461,7 +505,10 @@ export function answerMcp(message: unknown, ctx: Ctx): Promise<unknown> {
   handler ??= createMcpHandler<Ctx>(
     {
       tools: () => theOperator().tools(),
-      call: (name, args, from) => theOperator().call(name, args, external(from)),
+      call: (name, args, from) => {
+        if (from.caller.kind === "assistant") countAssistantCall(from.caller.clientId);
+        return theOperator().call(name, args, external(from));
+      },
     },
     {
       name: "deus",
@@ -494,6 +541,7 @@ export function _resetOperator(): void {
   operator = null;
   deusHost = null;
   handler = null;
+  assistantCalls.clear();
 }
 
 /**

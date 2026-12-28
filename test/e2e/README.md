@@ -130,7 +130,8 @@ the scripted model received. It covers, in order:
   answers and archives it: who sent each message, what the other agent is told,
   the cap on waiting agent messages, the limit on workspaces being set up, a
   question that is the person's to answer, and putting one chat away.
-- Plan mode allows listing and refuses sending a message and starting a session.
+- Plan mode allows listing and `read_pull_requests` (two chats, one workspace
+  with no Git remote) and refuses sending a message and starting a session.
   The agent revises a plan and approval ends plan mode.
 - A stop during setup drops only the first task. A failed checkout leaves no
   registered worktree and archiving removes the failed row. Archiving a busy
@@ -507,10 +508,10 @@ takes about 13 seconds with the Postgres image pulled. It checks, in order:
   registers, signs in and connects; it is offered exactly the package's ten
   tools (`whoami`, `list_sessions`, `read_session`, `wait_for_sessions`,
   `list_models`, `start_session`, `send_message`, `answer_request`,
-  `stop_sessions`, `archive`) and Deus's `read_changes`, `read_queue`, `manage_queue`,
-  `rename`, `add_project` and `send_feedback`, with `readOnlyHint` on the seven that read, `destructiveHint`
-  on `stop_sessions` and `archive`, and `openWorldHint` on `add_project` and
-  `send_feedback`.
+  `stop_sessions`, `archive`) and Deus's `read_changes`, `read_pull_requests`, `read_queue`,
+  `manage_queue`, `rename`, `add_project` and `send_feedback`, with `readOnlyHint`
+  on the eight that read, `destructiveHint` on `stop_sessions` and `archive`,
+  and `openWorldHint` on `read_pull_requests`, `add_project` and `send_feedback`.
 - Pending: `list_sessions`, `whoami` and `archive` are refused with
   `refused (access)` and the not-allowed-yet sentence, and Harbor stays ready
   (the list is read over the computer's local socket, as its own window). The
@@ -526,7 +527,8 @@ takes about 13 seconds with the Postgres image pulled. It checks, in order:
   person's words, the agent's, a tool it ran, a message an assistant sent under
   its name, how each turn ended), the same by reference and by id;
   `wait_for_sessions` reports two settled chats; `read_changes` lists the
-  changed file. `archive`, `stop_sessions`, `send_message`, `manage_queue`,
+  changed file and `read_pull_requests` reports that the checkout has no Git remote.
+  `archive`, `stop_sessions`, `send_message`, `manage_queue`,
   `start_session`, `rename`, `add_project` (a loopback address nothing can
   clone) and `answer_request` are refused with the read-only sentence. Harbor
   stays ready and Quarry keeps one chat.
@@ -683,6 +685,21 @@ a rename and reply, revocation during a stream, first contact and offline access
 A failed check exits nonzero. Inspect the printed calls and words too: a model's
 wording varies, and a passing text check can hide a misleading clause. Keep this
 out of gates.
+
+### Real assistant CLIs against a local Deus (manual, spends model usage, no Docker or cloud)
+
+`bun run test:e2e:assistants:local [haiku|sonnet|codex] [prompt]` spends real
+model usage on the CLI's own login. It starts only the fixture Mac with the
+board (`remote-access/lab.mjs`) and exposes `agentMcp` over loopback HTTP
+(`lib/mcp-bridge.mjs`), with no Docker, AGNT checkout, relay or Deus Cloud.
+With no prompt it runs the read and rename+send checks for each signed-in
+model (or the named one). With a prompt after the model name it runs once and
+prints each tool call, the first 300 characters of each result and the answer.
+The bridge connects as this computer, so every tool is allowed: assistant
+access and connection ends are tested by `agents.mjs` and the stand-in runner,
+and the call ceiling by
+`apps/backend/test/unit/services/assistant-rate-limit.test.ts`. Keep this out
+of gates.
 
 ### `controls.browser.mjs`
 
