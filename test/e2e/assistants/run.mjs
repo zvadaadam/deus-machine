@@ -207,12 +207,13 @@ function seedConversations(db, stackWorkspace) {
   chat(stackWorkspace, { title: "Seeded workspace" });
   const voyager = workspace("voyager", "Totals for the cart", "idle");
   // Its folder: a git checkout with one changed file, and a secret beside it that is not changed.
+  // Its .git is a file, as a linked worktree's is.
   const { root_path: rootPath } = db.prepare("SELECT root_path FROM repositories").get();
   const folder = path.join(rootPath, ".deus", "voyager");
   mkdirSync(folder, { recursive: true });
   const identity = ["-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid"];
   const commit = (cwd) => git(cwd, ...identity, "commit", "-m", "Initial");
-  git(folder, "init", "-b", "main");
+  git(folder, "init", "-b", "main", "--separate-git-dir", path.join(directory, "voyager.git"));
   writeFileSync(path.join(folder, ".gitignore"), ".env\n");
   writeFileSync(path.join(folder, "price.js"), "export const zero = 0;\n");
   git(folder, "add", ".");
