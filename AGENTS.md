@@ -864,7 +864,9 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   they connect. The registry refuses an assistant everything else
   (`ASSISTANT_OPERATIONS`) and the query engine its `q:subscribe` and
   `q:tool_response`; this computer's window and paired devices may call
-  `agentMcp` too. A first contact is recorded at admission, so one that has
+  `agentMcp` too. Each assistant client may make 120 tool calls in the minute
+  from its first call, counting each call in a batch.
+  A first contact is recorded at admission, so one that has
   only sent `initialize` is already listed. The host's `authorize` decides per
   call: `pending` and `denied` run no tool, `read` only the tools that read
   (and `send_feedback`); the window and paired devices run every tool. A
@@ -886,8 +888,8 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   `start_session`, `send_message`, `answer_request`, `stop_sessions` and
   `archive`, with their words, waits, rules and limits. Deus hosts them
   (`services/operator/host.ts`) and adds `read_queue`, `manage_queue`, `read_changes`,
-  `rename` for a chat or workspace, `add_project` and `send_feedback` (a report about Deus
-  itself to the Deus team's Hivenet board,
+  `read_pull_requests`, `rename` for a chat or workspace, `add_project` and `send_feedback`
+  (a report about Deus itself to the Deus team's Hivenet board,
   `services/operator/feedback.ts`: the report alone,
   `consent.telemetry: false`). The registry refuses project removal as an assistant operation.
   Neither the assistant nor the chat tool list offers it.
@@ -896,7 +898,15 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   not listed); a workspace being set up is its first chat under the id minted
   with it (`first_session_id`). A tool that reads changes no row
   (`assistants-host.test.ts` holds every read-only tool to SQLite's change
-  count). Who started each workspace, chat and message
+  count). `read_pull_requests` asks GitHub now for up to 20 session references,
+  three lookups at a time. It answers once per workspace it resolves, in the
+  order asked, and changes no row. If time runs out while finding the sessions,
+  the last line counts unread session references. When it cannot check a workspace,
+  it says why if known, including when there is no local checkout or the call
+  ran out of time. It marks any saved state "not checked now" and says how
+  long ago it was saved. Before the first check it can still give the link
+  from the GitHub picker.
+  Who started each workspace, chat and message
   is kept (`started_by`, `messages.origin`), and the agent reading a message
   is told who sent it. `list_sessions` dates a working chat by its last agent event, or
   its send until one arrives. Other chats use their last prompt or turn end, whichever is later.

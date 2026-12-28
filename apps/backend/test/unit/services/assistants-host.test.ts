@@ -7,7 +7,10 @@ import { sessionTools } from "../../../src/services/session-tools";
 
 import Database from "better-sqlite3";
 import { captureException } from "@sentry/node";
-import { homedir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { setImmediate } from "node:timers/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { z } from "zod";
@@ -136,10 +139,12 @@ vi.mock("../../../src/services/assistants/store", () => ({
 }));
 
 import { LOCAL_CALLER, Registry, type Caller } from "../../../src/api/registry";
+import * as db from "../../../src/db";
 import handlers from "../../../src/api/assistants";
 import sessionHandlers from "../../../src/api/sessions";
 import workspaceHandlers from "../../../src/api/workspaces";
 import * as api from "@shared/api/assistants";
+import * as gh from "../../../src/services/gh.service";
 import * as turns from "../../../src/services/agent/turns";
 import {
   AgentServerDisconnectedError,
@@ -834,6 +839,461 @@ describe("through MCP and as a chat's own tools", () => {
     return { text: reply.result.content[0].text as string, isError: reply.result.isError === true };
   };
 
+  function projectWithCheckout() {
+    const project = mkdtempSync(join(tmpdir(), "deus-operator-"));
+    onTestFinished(() => rmSync(project, { recursive: true, force: true }));
+    state.db.prepare("UPDATE repositories SET root_path=? WHERE id='r-shop'").run(project);
+    mkdirSync(join(project, ".deus", "lead", ".git"), { recursive: true });
+    return project;
+  }
+
+  describe("read_pull_requests", () => {
+    let project: string;
+    const reader = assistantCaller("read");
+    const read = (sessions: string[]) => call(reader, "read_pull_requests", { sessions });
+    const absent = { has_pr: false, conclusive: true };
+    const hostileUrl = 'https://github.com/acme/atlas/pull/42"\nchecked now';
+    const quotedUrl = JSON.stringify(hostileUrl.replace("\n", " "));
+    const saveSnapshot = () =>
+      state.db.exec(`UPDATE workspaces SET pr_number=42, pr_state='open',
+      pr_url='https://github.com/acme/atlas/pull/42', pr_ci_status='passing',
+      pr_checked_at=datetime('now', '-3 hours') WHERE id='w-lead'`);
+    beforeEach(() => {
+      state.stored.claude = "read";
+      project = projectWithCheckout();
+    });
+
+    function addWorktree(name: string, slug = name) {
+      insertWorkspace("w-" + name, slug);
+      insertChat("s-" + name, "w-" + name);
+      const root = join(project, ".deus", slug);
+      mkdirSync(root);
+      writeFileSync(join(root, ".git"), "gitdir: ../../.git/worktrees/" + name + "\n");
+    }
+
+    it("offers a read and refuses empty or oversized lists before a lookup", async () => {
+      expect(
+        theOperator()
+          .tools()
+          .find((tool) => tool.name === "read_pull_requests")?.readOnly
+      ).toBe(true);
+      const live = vi.spyOn(gh, "getPrStatus").mockResolvedValue(absent);
+      for (const refs of [[], [" "], Array(21).fill("lead")]) {
+        expect((await read(refs)).isError).toBe(true);
+      }
+      expect(live).not.toHaveBeenCalled();
+    });
+
+    it("resolves distinct references one at a time and checks each workspace only once", async () => {
+      insertChat("s-other", "w-lead");
+      const find = theOperator().find;
+      let active = 0,
+        peak = 0;
+      const resolve = vi.spyOn(theOperator(), "find").mockImplementation(async (...args) => {
+        peak = Math.max(peak, ++active);
+        const entry = await find(...args);
+        active--;
+        return entry;
+      });
+      const live = vi.spyOn(gh, "getPrStatus").mockResolvedValue(absent);
+      const result = await read(["lead:1", "lead:2", ...Array(18).fill("lead")]);
+      expect(resolve).toHaveBeenCalledTimes(3);
+      expect(peak).toBe(1);
+      expect(result.text).toBe('"lead" in "demo-shop"\nno pull request · checked now');
+      expect(live).toHaveBeenCalledExactlyOnceWith(join(project, ".deus", "lead"));
+    });
+
+    it("refuses the whole list before any lookup if one reference is unknown", async () => {
+      const live = vi.spyOn(gh, "getPrStatus").mockResolvedValue(absent);
+      const result = await read(["lead:1", "missing"]);
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("refused (not_found)");
+      expect(live).not.toHaveBeenCalled();
+    });
+
+    it("keeps the first requested order and quotes each heading even when lookups finish out of order", async () => {
+      addWorktree("two", 'two"words');
+      const finished: string[] = [];
+      vi.spyOn(gh, "getPrStatus").mockImplementation(async (path) => {
+        if (path.endsWith("lead")) await setImmediate();
+        finished.push(path);
+        return absent;
+      });
+      const result = await read(["lead", "s-two", "lead:1"]);
+      expect(result.text.split("\n\n").map((block) => block.split("\n")[0])).toEqual([
+        '"lead" in "demo-shop"',
+        '"two\\"words" in "demo-shop"',
+      ]);
+      expect(finished[0]).toContain('two"words');
+    });
+
+    it("distinguishes identically named workspaces and quotes the project too", async () => {
+      insertWorkspace("w-cloud", "lead", { repo: "r-cloud" });
+      insertChat("s-cloud", "w-cloud");
+      state.db.prepare("UPDATE repositories SET name=? WHERE id='r-cloud'").run('my "docs"');
+      vi.spyOn(gh, "getPrStatus").mockResolvedValue(absent);
+      const { text } = await read(["s-cloud", "s-lead"]);
+      expect(text.split("\n\n").map((block) => block.split("\n")[0])).toEqual([
+        '"lead" in "my \\"docs\\""',
+        '"lead" in "demo-shop"',
+      ]);
+    });
+
+    function sixWorkspaces() {
+      const refs = ["one", "two", "three", "four", "five", "six"];
+      for (const name of refs) addWorktree(name);
+      return refs;
+    }
+
+    it("shares at most three active lookups even across overlapping calls", async () => {
+      const refs = sixWorkspaces();
+      let active = 0,
+        peak = 0;
+      const live = vi.spyOn(gh, "getPrStatus").mockImplementation(async () => {
+        peak = Math.max(peak, ++active);
+        await setImmediate();
+        active--;
+        return absent;
+      });
+      await Promise.all([read(refs.slice(0, 4)), read(refs.slice(4))]);
+      expect(live).toHaveBeenCalledTimes(6);
+      expect(peak).toBe(3);
+    });
+
+    function shortCall() {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      // The operator reserves 5s before disconnect, then gives a read 1s of grace.
+      return { ...reader, endsAt: Date.now() + 6_000 };
+    }
+
+    it("keeps finished blocks and gives both running and queued checks a reason at the deadline", async () => {
+      const refs = sixWorkspaces();
+      saveSnapshot();
+      const slow = Promise.withResolvers<typeof absent>();
+      const live = vi
+        .spyOn(gh, "getPrStatus")
+        .mockReturnValue(slow.promise)
+        .mockResolvedValueOnce(absent);
+      const caller = shortCall();
+      const before = totalChanges();
+      const start = Date.now();
+      const answer = call(caller, "read_pull_requests", { sessions: [...refs, "lead"] }).then(
+        (reply) => ({ ...reply, elapsed: Date.now() - start })
+      );
+      await vi.advanceTimersByTimeAsync(2_000);
+      slow.resolve(absent);
+      const { text, isError, elapsed } = await answer;
+      expect(elapsed).toBe(1_000);
+      expect(isError).toBe(false);
+      const blocks = text.split("\n\n");
+      expect(blocks).toHaveLength(7);
+      expect(blocks[0]).toBe('"one" in "demo-shop"\nno pull request · checked now');
+      for (const block of blocks.slice(1, 6)) {
+        expect(block).toContain("this call ran out of time · could not check for a pull request");
+      }
+      expect(blocks[6]).toContain("this call ran out of time · not checked now · saved 3h ago");
+      expect(blocks[6]).toContain('checks passing · "https://github.com/acme/atlas/pull/42"');
+      expect(live).toHaveBeenCalledTimes(4);
+      expect(totalChanges()).toBe(before);
+    });
+
+    it.each(["deadline", "disconnect"])(
+      "after a %s starts no queued checks and holds all three slots until the lookups settle",
+      async (end) => {
+        const refs = sixWorkspaces();
+        const slow = Promise.withResolvers<typeof absent>();
+        const live = vi.spyOn(gh, "getPrStatus").mockReturnValue(slow.promise);
+        const controller = new AbortController();
+        const first = mcp(
+          toolCall(1, "read_pull_requests", { sessions: refs }),
+          shortCall(),
+          controller.signal
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(live).toHaveBeenCalledTimes(3);
+        if (end === "disconnect") controller.abort();
+        await vi.advanceTimersByTimeAsync(2_000);
+        const { result } = await first;
+
+        const next = Promise.withResolvers<typeof absent>();
+        live.mockReturnValue(next.promise);
+        const second = read(["one", "two", "lead", "three"]);
+        await vi.advanceTimersByTimeAsync(0);
+        const whileBusy = live.mock.calls.length;
+        slow.resolve(absent);
+        await vi.advanceTimersByTimeAsync(0);
+        const started = live.mock.calls.slice(3).map(([root]) => root.split("/").at(-1));
+        next.resolve(absent);
+        await second;
+        expect(whileBusy).toBe(3);
+        expect(started).toEqual(["one", "two", "lead"]);
+        expect(live).toHaveBeenCalledTimes(7);
+        expect(!!result.isError).toBe(end === "disconnect");
+      }
+    );
+
+    it("starts no queued lookups after a saved-state read ends the call", async () => {
+      const refs = ["lead", ...sixWorkspaces(), "extra", "cloud"];
+      addWorktree("extra");
+      insertWorkspace("w-cloud", "cloud", { repo: "r-cloud" });
+      insertChat("s-cloud", "w-cloud");
+      const slow = Promise.withResolvers<typeof absent>();
+      const live = vi.spyOn(gh, "getPrStatus").mockReturnValue(slow.promise);
+      vi.spyOn(db, "getWorkspaceRaw").mockImplementationOnce(() => {
+        throw new Error("Cannot read the saved state");
+      });
+      const reply = await read(refs);
+      const started = live.mock.calls.length;
+      slow.resolve(absent);
+      await setImmediate();
+      expect(reply.isError).toBe(true);
+      expect(started).toBe(3);
+      expect(live).toHaveBeenCalledTimes(3);
+    });
+
+    it("keeps live results that beat the timer at the deadline without starting the next checks", async () => {
+      const refs = sixWorkspaces();
+      const slow = Promise.withResolvers<typeof absent>();
+      const live = vi.spyOn(gh, "getPrStatus").mockReturnValue(slow.promise);
+      const first = call(shortCall(), "read_pull_requests", { sessions: refs });
+      await vi.advanceTimersByTimeAsync(0);
+      vi.setSystemTime(Date.now() + 1_000);
+      slow.resolve(absent);
+      const { text } = await first;
+      expect(live).toHaveBeenCalledTimes(3);
+      expect(text.match(/no pull request · checked now/g)).toHaveLength(3);
+      expect(text.match(/this call ran out of time/g)).toHaveLength(3);
+    });
+
+    it("skips all twenty listings when the call has already run out of time", async () => {
+      const sessions = Array.from({ length: 20 }, (_, i) => {
+        const name = "room" + i;
+        insertWorkspace("w-" + name, name);
+        insertChat("s-" + name, "w-" + name);
+        return name;
+      });
+      const find = vi.spyOn(theOperator(), "find");
+      const live = vi.spyOn(gh, "getPrStatus").mockResolvedValue(absent);
+      const caller = { ...reader, endsAt: Date.now() + 5_000 };
+      const result = await call(caller, "read_pull_requests", { sessions });
+      expect(find).not.toHaveBeenCalled();
+      expect(live).not.toHaveBeenCalled();
+      expect(result.text).toBe(
+        "20 session references were not read because this call ran out of time."
+      );
+    });
+
+    it("keeps resolved workspaces and counts unread references once when a listing stalls", async () => {
+      saveSnapshot();
+      const resolve = theOperator().find;
+      const find = vi
+        .spyOn(theOperator(), "find")
+        .mockImplementationOnce(resolve)
+        .mockImplementationOnce(() => new Promise(() => {}));
+      const live = vi.spyOn(gh, "getPrStatus").mockResolvedValue(absent);
+      const reply = call(shortCall(), "read_pull_requests", {
+        sessions: ["lead", "lead:1", "lead:1", "s-lead"],
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      const { text, isError } = await reply;
+      expect(isError).toBe(false);
+      expect(find).toHaveBeenCalledTimes(2);
+      expect(live).not.toHaveBeenCalled();
+      expect(text).toContain(
+        '"lead" in "demo-shop"\nthis call ran out of time · not checked now · saved 3h ago'
+      );
+      expect(text.split("\n").at(-1)).toBe(
+        "2 session references were not read because this call ran out of time."
+      );
+    });
+
+    it("returns all three slots after a rejected lookup or a synchronous throw", async () => {
+      const refs = sixWorkspaces();
+      const next = Promise.withResolvers<typeof absent>();
+      const live = vi
+        .spyOn(gh, "getPrStatus")
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockImplementationOnce(() => {
+          throw new Error("failed to start");
+        })
+        .mockReturnValue(next.promise);
+      const failed = await read(["one", "two"]);
+      const retry = read(refs.slice(2));
+      await setImmediate();
+      const started = live.mock.calls.length;
+      next.resolve(absent);
+      await retry;
+      expect(failed.text.match(/could not check/g)).toHaveLength(2);
+      expect(started).toBe(5);
+    });
+
+    it.each([
+      [{ error: "gh_not_installed" }, "GitHub CLI (gh) is not installed"],
+      [{ error: "gh_not_authenticated" }, "GitHub CLI (gh) is not signed in"],
+      [{ error: "timeout" }, "GitHub CLI timed out"],
+      [{ no_remote: true }, "no Git remote"],
+    ] as const)(
+      "says why a check failed (%s), even alongside a saved state",
+      async (failure, reason) => {
+        vi.spyOn(gh, "getPrStatus").mockResolvedValue({ has_pr: false, ...failure });
+        const { text } = await read(["lead"]);
+        expect(text).toContain("could not check for a pull request");
+        expect(text).toContain(reason);
+        saveSnapshot();
+        const saved = await read(["lead"]);
+        expect(saved.text).toContain(reason);
+        expect(saved.text).toContain("not checked now · saved 3h ago · pull request #42 open");
+        expect(saved.text).toContain('checks passing · "https://github.com/acme/atlas/pull/42"');
+      }
+    );
+
+    async function expectNoCheckout() {
+      saveSnapshot();
+      const live = vi.spyOn(gh, "getPrStatus").mockResolvedValue(absent);
+      const before = totalChanges();
+      const { text } = await read(["lead"]);
+      expect(live).not.toHaveBeenCalled();
+      expect(text).toContain(
+        "no local checkout · not checked now · saved 3h ago · pull request #42 open"
+      );
+      expect(text).toContain(
+        "not a draft · no review decision · no conflicts reported · checks passing"
+      );
+      expect(totalChanges()).toBe(before);
+    }
+
+    it("dates the saved state without a local root and leaves it alone", async () => {
+      state.db.exec("UPDATE repositories SET root_path=NULL WHERE id='r-shop'");
+      await expectNoCheckout();
+    });
+
+    it("uses the saved state when the workspace folder is missing", async () => {
+      rmSync(join(project, ".deus", "lead"), { recursive: true });
+      await expectNoCheckout();
+    });
+
+    it("never looks up the enclosing project when the workspace has no .git entry", async () => {
+      const root = join(project, ".deus", "lead");
+      rmSync(join(root, ".git"), { recursive: true });
+      const env = { PATH: process.env.PATH, HOME: project, GIT_CONFIG_NOSYSTEM: "1" };
+      execFileSync("git", ["init", "-q", "--template=", project], { env });
+      const prefix = execFileSync("git", ["rev-parse", "--show-prefix"], { cwd: root, env });
+      expect(prefix.toString().trim()).toBe(".deus/lead/");
+      await expectNoCheckout();
+    });
+
+    it("checks for a lost checkout when a queued workspace gets its slot", async () => {
+      const refs = sixWorkspaces();
+      saveSnapshot();
+      const first = Promise.withResolvers<typeof absent>();
+      const rest = Promise.withResolvers<typeof absent>();
+      const live = vi
+        .spyOn(gh, "getPrStatus")
+        .mockReturnValue(rest.promise)
+        .mockReturnValueOnce(first.promise);
+      const answer = read([...refs.slice(0, 3), "lead"]);
+      await setImmediate();
+      expect(live).toHaveBeenCalledTimes(3);
+
+      const root = join(project, ".deus", "lead");
+      rmSync(join(root, ".git"), { recursive: true });
+      first.resolve(absent);
+      await setImmediate();
+      rest.resolve(absent);
+      const { text } = await answer;
+      expect(live).not.toHaveBeenCalledWith(root);
+      expect(text.split("\n\n")[3]).toContain(
+        '"lead" in "demo-shop"\nno local checkout · not checked now · saved 3h ago · pull request #42 open'
+      );
+
+      const next = Promise.withResolvers<typeof absent>();
+      live.mockClear().mockReturnValue(next.promise);
+      const retry = read(refs);
+      await setImmediate();
+      const started = live.mock.calls.length;
+      next.resolve(absent);
+      await retry;
+      expect(started).toBe(3);
+    });
+
+    it("quotes the link from the picker before the first check without claiming a saved state", async () => {
+      state.db
+        .prepare("UPDATE workspaces SET pr_number=42, pr_url=? WHERE id='w-lead'")
+        .run(hostileUrl);
+      vi.spyOn(gh, "getPrStatus").mockResolvedValue({ has_pr: false, error: "timeout" });
+      expect((await read(["lead"])).text).toBe(
+        '"lead" in "demo-shop"\nGitHub CLI timed out · linked pull request #42 · not yet checked · ' +
+          quotedUrl
+      );
+    });
+
+    it("keeps an unavailable workspace distinct from a confirmed absence, even with a retained URL", async () => {
+      saveSnapshot();
+      addWorktree("new");
+      state.db.exec(
+        "UPDATE workspaces SET pr_url='old', pr_number=42, pr_checked_at=datetime('now') WHERE id='w-new'"
+      );
+      vi.spyOn(gh, "getPrStatus").mockImplementation(async (path) => {
+        if (path.endsWith("new")) throw new Error("offline");
+        return absent;
+      });
+      expect((await read(["new", "lead"])).text).toBe(
+        '"new" in "demo-shop"\ncould not check for a pull request\n\n"lead" in "demo-shop"\nno pull request · checked now'
+      );
+    });
+
+    it("reports the draft, review, conflicts and checks of an open pull request", async () => {
+      vi.spyOn(gh, "getPrStatus").mockResolvedValue({
+        has_pr: true,
+        pr_state: "open",
+        merge_status: "ready",
+        is_draft: true,
+        review_status: "changes_requested",
+        ci_status: "failing",
+      });
+      expect((await read(["lead"])).text).toContain(
+        "pull request open · draft · changes requested · no conflicts reported · checks failing"
+      );
+    });
+
+    it.each(["closed", "merged"] as const)(
+      "shows only the live %s state and link ahead of stale facts",
+      async (prState) => {
+        saveSnapshot();
+        const before = totalChanges();
+        vi.spyOn(gh, "getPrStatus").mockResolvedValue({
+          has_pr: true,
+          pr_number: 42,
+          pr_state: prState,
+          pr_url: hostileUrl,
+          ci_status: prState === "closed" ? "unknown" : "passing",
+          review_status: prState === "closed" ? "none" : "approved",
+          has_conflicts: false,
+        });
+        const { text } = await read(["lead"]);
+        expect(text).toBe(
+          `"lead" in "demo-shop"\npull request #42 ${prState}\n${quotedUrl}\nchecked now`
+        );
+        expect(totalChanges()).toBe(before);
+      }
+    );
+
+    it.each(["closed", "merged"] as const)(
+      "shows only the saved %s state and link after a failed check",
+      async (prState) => {
+        saveSnapshot();
+        state.db.prepare("UPDATE workspaces SET pr_state=? WHERE id='w-lead'").run(prState);
+        vi.spyOn(gh, "getPrStatus").mockResolvedValue({ has_pr: false, error: "timeout" });
+        expect((await read(["lead"])).text).toBe(
+          `"lead" in "demo-shop"\nGitHub CLI timed out · not checked now · saved 3h ago · pull request #42 ${prState} · "https://github.com/acme/atlas/pull/42"`
+        );
+      }
+    );
+  });
+
   describe("rename", () => {
     const chatCaller = {
       ...LEAD,
@@ -1405,7 +1865,9 @@ describe("through MCP and as a chat's own tools", () => {
   });
 
   it("changes no SQLite row for any read-only tool called by a read-only assistant", async () => {
+    projectWithCheckout();
     state.stored.claude = "read";
+    vi.spyOn(gh, "getPrStatus").mockResolvedValue({ has_pr: false, conclusive: true });
     state.ops.agentAuth = () => ({ auth: [], clis: [], logins: [] });
     insertWorkspace("w-old", "old", { state: "error" });
     const reader = assistantCaller("read");
@@ -1417,6 +1879,7 @@ describe("through MCP and as a chat's own tools", () => {
       list_models: {},
       read_queue: { session: "lead:1" },
       read_changes: { session: "lead:1" },
+      read_pull_requests: { sessions: ["lead:1"] },
     };
     for (const { name, readOnly } of theOperator().tools()) {
       if (!readOnly) continue;
@@ -1500,7 +1963,14 @@ describe("through MCP and as a chat's own tools", () => {
       saveWorkers(["claude-code:sonnet"]);
       return lists(input);
     };
-    expect(await source.call("start_session", there, caller, signal)).toMatchObject({
+    expect(
+      await source.call(
+        "start_session",
+        { ...there, title: "After the list changed" },
+        caller,
+        signal
+      )
+    ).toMatchObject({
       isError: true,
       content: [{ text: expect.stringContaining('{"agent":"claude-code","model":"sonnet"}') }],
     });

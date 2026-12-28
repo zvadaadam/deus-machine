@@ -83,6 +83,7 @@ const TOOLS = [
   "stop_sessions",
   "archive",
   "read_changes",
+  "read_pull_requests",
   "read_queue",
   "manage_queue",
   "rename",
@@ -97,12 +98,13 @@ const READ_ONLY_TOOLS = [
   "wait_for_sessions",
   "list_models",
   "read_changes",
+  "read_pull_requests",
   "read_queue",
 ];
 /** The tools that may undo or lose work: MCP's destructiveHint. */
 const DESTRUCTIVE_TOOLS = ["stop_sessions", "archive"];
 /** The tools that reach outside this computer: MCP's openWorldHint. */
-const OPEN_WORLD_TOOLS = ["add_project", "send_feedback"];
+const OPEN_WORLD_TOOLS = ["read_pull_requests", "add_project", "send_feedback"];
 
 /** A line in a file that is not changed: no assistant may read it. */
 const SECRET = "STRIPE_SECRET_KEY=sk_live_e2e_must_never_leak";
@@ -572,6 +574,8 @@ try {
   const sameById = ok(await chatgpt.call("read_session", { session: seeded.voyager.sessionId }));
   assert.equal(sameById, read, "by its id, the same conversation");
   assert.match(ok(await chatgpt.call("read_queue", { session: "voyager:1" })), /queue is empty/);
+  const pullRequests = ok(await chatgpt.call("read_pull_requests", { sessions: ["voyager:1"] }));
+  assert.match(pullRequests, /^"voyager" in "Remote test"\nno Git remote/);
   const changedRead = ok(await chatgpt.call("read_changes", { session: "voyager:1" }));
   assert.match(changedRead, /"price\.js"/);
   assert.doesNotMatch(changedRead, /\.env/);
@@ -624,7 +628,7 @@ try {
   check(
     "read",
     "Read only identifies the caller, lists local chats and an empty project, reads the same conversation by id and reference, and reports two settled chats",
-    { whoami: who, list, read, wait: waitedRead }
+    { whoami: who, list, read, pullRequests, wait: waitedRead }
   );
   check(
     "read-only",

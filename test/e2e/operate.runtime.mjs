@@ -900,6 +900,10 @@ done
     assert.match(await says("whoami"), /mode plan/);
     const before = (await prompts(parallel[0].id)).length;
     await says("list_sessions");
+    assert.equal(
+      await says("read_pull_requests", { sessions: [lead.ref, reviewer.ref] }),
+      `"${workspace.slug}" in "app"\nno Git remote · could not check for a pull request`
+    );
     const readOnly = /^refused \(read_only\).*plan mode/;
     await denied("send_message", { session: parallel[0].ref, message: "Go on" }, readOnly);
     await denied("start_session", { project: "app", message: "Another", wait: 0 }, readOnly);
