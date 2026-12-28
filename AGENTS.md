@@ -935,6 +935,9 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   default. If the turn ends before reading the message, it goes first in the queue.
   A kept steer runs only as its own turn, even with `send_now`. The host finds read
   steers in `messages.steer_id` and kept ones in `turns.outcome.undeliveredSteers`.
+  A `start_session` the same caller repeats unchanged within 30 seconds names the session
+  the first one made and starts nothing (the package's rule, so a retry after a lost answer
+  makes no second workspace). A different `title` starts the task again.
   For a new workspace, `start` holds the first task until its chat is ready and sends
   it as the turn the package minted. A stop drops it. If setup takes over 30 minutes
   or the first send fails, the chat says so unless another turn took it. At its commit, in one synchronous step, the host refuses

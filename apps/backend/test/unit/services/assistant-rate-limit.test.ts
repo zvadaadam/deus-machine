@@ -38,7 +38,8 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  // Control the rate limit's clock and let MCP yield between calls with setImmediate.
+  vi.useFakeTimers({ toFake: ["performance"] });
   vi.spyOn(accountSession, "currentAccountSession").mockReturnValue({
     accountId: ASSISTANT_HOST.accountId,
     cloudUrl: "https://cloud.test",
