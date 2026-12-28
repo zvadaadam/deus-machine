@@ -1,11 +1,18 @@
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterAll, beforeEach, expect, it, vi } from "vitest";
-import type { HubDevice } from "@shared/types/device-hub";
-import { deviceHubDevices } from "@shared/api/device-hub";
-import { deviceKey } from "@/features/device/devices";
-import { startDeviceOptions, useDeviceSelection } from "@/features/device/useDeviceSelection";
+import { RuntimeError } from "@deus/runtime-client";
+import { afterAll, beforeEach, expect, it, vi, onTestFinished } from "vitest";
+import type { HubDevice, HubInventory } from "@shared/types/device-hub";
+import {
+  createWorkspaceSimulator,
+  deviceHubDevices,
+  simulatorPower,
+  startHubDevice,
+} from "@shared/api/device-hub";
+import { defaultDevice, deviceKey, withSimulator } from "@/features/device/devices";
+import { recoveryMs, startDeviceOptions, type Attachment } from "@/features/device/deviceQueries";
+import { useDeviceSelection } from "@/features/device/useDeviceSelection";
 import { workspaceLayoutActions } from "@/features/workspace/store/workspaceLayoutStore";
 
 const call = vi.hoisted(() => {
@@ -20,6 +27,8 @@ const call = vi.hoisted(() => {
   return vi.fn();
 });
 vi.mock("@/platform/ws", () => ({ call }));
+const stream = vi.hoisted(() => vi.fn());
+vi.mock("@/shared/hooks/useStream", () => ({ useStream: stream }));
 vi.mock("@/shared/config/api.config", () => ({ getBaseURL: async () => "http://localhost/api" }));
 
 const device: HubDevice = {
@@ -35,6 +44,7 @@ const replacement = { key: "ios:C0-D0", started: false };
 beforeEach(() => {
   workspaceLayoutActions.resetAll();
   call.mockReset();
+  stream.mockClear();
 });
 afterAll(() => vi.unstubAllGlobals());
 
@@ -59,58 +69,536 @@ it.each([
   client.clear();
 });
 
-it.each([
-  ["attaches its own Start without entering recovery", false],
-  ["recovers a Start that finishes after the panel reopens", true],
-] as const)("%s", async (_, reopen) => {
+const other = { ...device, id: "C0-D0" };
+const running = { ...device, booted: true };
+const inventory = (listed = device): HubInventory => ({
+  devices: [listed, other],
+  available: { ios: true, android: false },
+  detail: { ios: null, android: null },
+});
+
+async function mountPanel(
+  initial = inventory(),
+  choice: { key: string; started: boolean } | null = chosen
+) {
   const root = createRoot(Object.assign(new EventTarget(), { nodeType: 9 }) as Document);
   const client = new QueryClient();
-  const boot = Promise.withResolvers<HubDevice>();
-  const running = { ...device, booted: true };
-  let listed = device;
-  const inventory = () => ({
-    devices: [listed],
-    available: { ios: true, android: false },
-    detail: { ios: null, android: null },
+  onTestFinished(() => {
+    act(() => root.unmount());
+    client.clear();
   });
-  client.setQueryData([deviceHubDevices.name, "hub"], inventory());
-  workspaceLayoutActions.setLayout("origin", { deviceChoice: chosen });
+  const boot = Promise.withResolvers<HubDevice>();
+  client.setQueryData([deviceHubDevices.name, "origin", "hub"], initial);
+  workspaceLayoutActions.setLayout("origin", { deviceChoice: choice });
   call.mockImplementation(async (op, params) => {
-    if (op === deviceHubDevices) return inventory();
-    return params.boot ? boot.promise : running;
+    if (op === deviceHubDevices) return initial;
+    if (op !== startHubDevice) throw new Error("Unexpected operation");
+    return params.boot
+      ? boot.promise
+      : (initial.devices.find((d) => d.id === params.identity && d.booted) ?? running);
   });
   const onAttach = vi.fn();
   const recovering: boolean[] = [];
-  let selection: ReturnType<typeof useDeviceSelection>;
-  function Panel() {
-    selection = useDeviceSelection("origin", "hub", null, onAttach);
+  let selection!: ReturnType<typeof useDeviceSelection>;
+  let instance = "hub";
+  function Panel({ live }: { live: boolean }) {
+    const [attached, setAttached] = useState<Attachment | null>(null);
+    selection = useDeviceSelection(
+      "origin",
+      instance,
+      attached,
+      (next) => {
+        onAttach(next);
+        setAttached(next);
+      },
+      live ? (attached?.device ?? null) : null
+    );
     recovering.push(selection.recovering);
     return null;
   }
-  const mount = () =>
+  const render = (live = false) =>
     act(async () => {
-      root.render(createElement(QueryClientProvider, { client }, createElement(Panel)));
+      root.render(createElement(QueryClientProvider, { client }, createElement(Panel, { live })));
     });
-  try {
-    await mount();
-    await act(async () => selection.start());
-    if (reopen) {
+  await render();
+  return {
+    client,
+    onAttach,
+    recovering,
+    render,
+    get selection() {
+      return selection;
+    },
+    starts: () => call.mock.calls.filter(([op]) => op === startHubDevice).map(([, input]) => input),
+    start: () => act(async () => selection.start()),
+    leave: () => act(async () => root.render(null)),
+    async reopen(nextInstance = instance) {
       await act(async () => root.render(null));
-      listed = running;
-      await mount();
-      expect(onAttach).not.toHaveBeenCalled();
-    }
-    await act(async () => boot.resolve(running));
-    await vi.waitFor(async () => {
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 0));
+      instance = nextInstance;
+      await render();
+    },
+    async finishBoot() {
+      await act(async () => boot.resolve(running));
+      await vi.waitFor(async () => {
+        await flush();
+        expect(selection.viewing?.device).toEqual(running);
       });
       expect(onAttach).toHaveBeenCalledOnce();
+      expect(onAttach.mock.calls[0][0]).toMatchObject({ workspaceId: "origin", device: running });
+    },
+  };
+}
+
+const flush = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+it("shows a successful Start without waiting for another inventory", async () => {
+  const panel = await mountPanel();
+  await panel.start();
+  await panel.finishBoot();
+  expect(panel.recovering).not.toContain(true);
+  expect(call.mock.calls.filter(([op]) => op === deviceHubDevices)).toHaveLength(1);
+});
+
+it("ignores a late pre-boot inventory but honors the next picker refresh", async () => {
+  const pendingList = Promise.withResolvers<HubInventory>();
+  call.mockReturnValueOnce(pendingList.promise);
+  const panel = await mountPanel();
+  panel.client.setQueryData([deviceHubDevices.name, "origin", "other-hub"], inventory());
+  await panel.start();
+  await panel.finishBoot();
+  await act(async () => pendingList.resolve(inventory()));
+  expect(panel.client.getQueryData([deviceHubDevices.name, "origin", "hub"])).toEqual(
+    inventory(running)
+  );
+  expect(panel.client.getQueryData([deviceHubDevices.name, "origin", "other-hub"])).toEqual(
+    inventory()
+  );
+  await act(async () => {
+    await panel.selection.list.refetch();
+  });
+  await flush();
+  expect(panel.selection.viewing).toBeNull();
+  expect(panel.selection.selected).toEqual(device);
+  expect(panel.starts()).toHaveLength(1);
+});
+
+it("keeps a live iOS stream when a picker refresh disagrees with the screen", async () => {
+  const panel = await mountPanel();
+  await panel.start();
+  await panel.finishBoot();
+  await panel.render(true);
+  await act(async () => {
+    await panel.selection.list.refetch();
+  });
+  await flush();
+  expect(panel.selection.viewing?.device).toEqual(running);
+  expect(panel.selection.inventory).toEqual(inventory(running));
+  await act(async () => {
+    panel.client.setQueryData([deviceHubDevices.name, "origin", "hub"], {
+      ...inventory(),
+      devices: [other],
     });
-    expect(onAttach.mock.calls[0][0]).toMatchObject({ workspaceId: "origin", device: running });
-    expect(recovering.includes(true)).toBe(reopen);
+  });
+  await flush();
+  expect(panel.selection.inventory?.devices).toEqual([other, running]);
+  expect(panel.selection.viewing?.device).toEqual(running);
+  await panel.render(false);
+  expect(panel.selection.viewing).toBeNull();
+});
+
+it("drops a still-streaming phone on confirmed shutdown and connects on its next external boot", async () => {
+  const panel = await mountPanel();
+  await panel.start();
+  await panel.finishBoot();
+  await panel.render(true);
+  const power = (booted: boolean, deviceId = device.id) =>
+    act(async () => stream.mock.lastCall![2]({ deviceId, booted }));
+  expect(stream).toHaveBeenLastCalledWith(
+    simulatorPower,
+    { workspaceId: "origin", deviceId: device.id },
+    expect.any(Function)
+  );
+  await power(false, other.id);
+  expect(panel.selection.viewing?.device).toEqual(running);
+  await power(false);
+  expect(panel.selection.viewing).toBeNull();
+  expect(panel.selection.selected?.booted).toBe(false);
+  expect(panel.selection.inventory?.devices[0].booted).toBe(false);
+  await act(async () => {
+    panel.client.setQueryData([deviceHubDevices.name, "origin", "hub"], inventory(running));
+  });
+  await flush();
+  expect(panel.selection.selected?.booted).toBe(false);
+  expect(panel.starts()).toHaveLength(1);
+  call.mockResolvedValueOnce(inventory(running));
+  await power(true);
+  await vi.waitFor(async () => {
+    await flush();
+    expect(panel.selection.viewing?.device).toEqual(running);
+  });
+  expect(panel.starts().map(({ boot }) => boot)).toEqual([true, false]);
+});
+
+it("recovers a Start that outlives the panel and prevents a duplicate boot on return", async () => {
+  const panel = await mountPanel();
+  await panel.start();
+  await panel.reopen();
+  expect(panel.onAttach).not.toHaveBeenCalled();
+  expect(panel.selection.starting).toBe(true);
+  await panel.start();
+  await panel.finishBoot();
+  expect(panel.recovering).toContain(true);
+  expect(panel.starts().map(({ boot }) => boot)).toEqual([true, false]);
+});
+
+it("keeps a connection started just before recovery polling expires", async () => {
+  const panel = await mountPanel();
+  await panel.start();
+  await panel.finishBoot();
+  const refresh = Promise.withResolvers<HubInventory>();
+  const connection = Promise.withResolvers<HubDevice>();
+  call.mockReturnValueOnce(refresh.promise).mockReturnValueOnce(connection.promise);
+  vi.useFakeTimers();
+  try {
+    await act(async () => panel.selection.reconnect());
+    await act(() => vi.advanceTimersByTimeAsync(recoveryMs - 100));
+    await act(async () => {
+      refresh.resolve(inventory(running));
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(panel.starts().map(({ boot }) => boot)).toEqual([true, false]);
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(panel.selection.recovering).toBe(false);
+    await act(async () => {
+      connection.resolve(running);
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(panel.selection.viewing?.device).toEqual(running);
   } finally {
-    act(() => root.unmount());
-    client.clear();
+    vi.useRealTimers();
   }
 });
+
+it("waits for a slow iOS attachment after an external boot without sending a second start", async () => {
+  const panel = await mountPanel();
+  vi.useFakeTimers();
+  try {
+    call.mockImplementation(async (op, _input, options) => {
+      if (op === deviceHubDevices) return inventory(running);
+      return new Promise((resolve, reject) => {
+        setTimeout(
+          () => reject(new RuntimeError("unknown-outcome", "startHubDevice timed out")),
+          options.timeoutMs
+        );
+        setTimeout(() => resolve(running), 45_000);
+      });
+    });
+    await act(async () => panel.selection.reconnect());
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    await act(() => vi.advanceTimersByTimeAsync(46_000));
+    expect(panel.selection.viewing?.device).toEqual(running);
+    expect(panel.starts().map(({ boot }) => boot)).toEqual([false]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("explains a lost connection reply without exposing the operation name or retrying", async () => {
+  const panel = await mountPanel();
+  call.mockRejectedValueOnce(
+    new RuntimeError(
+      "unknown-outcome",
+      "startHubDevice timed out. The operation may have completed; check its result before retrying."
+    )
+  );
+  await act(async () => {
+    panel.client.setQueryData([deviceHubDevices.name, "origin", "hub"], inventory(running));
+  });
+  await vi.waitFor(async () => {
+    await flush();
+    expect(panel.selection.error?.message).toContain("Deus didn’t hear back");
+  });
+  expect(panel.selection.error?.message).not.toContain("startHubDevice");
+  expect(panel.starts()).toHaveLength(1);
+});
+
+it("drops a live Android stream if the same serial moves to another AVD", async () => {
+  const panel = await mountPanel();
+  const pixel: HubDevice = {
+    platform: "android",
+    name: "Pixel",
+    id: "emulator-5554",
+    version: "15",
+    booted: true,
+  };
+  const android = {
+    ...inventory(),
+    devices: [pixel],
+    available: { ios: true, android: true },
+  };
+  call.mockImplementation(async (op) => (op === deviceHubDevices ? android : pixel));
+  await act(async () => {
+    await panel.selection.list.refetch();
+  });
+  await flush();
+  await act(async () => panel.selection.select(deviceKey(pixel)));
+  await panel.render(true);
+  await flush();
+  expect(panel.selection.viewing?.device).toEqual(pixel);
+  expect(panel.starts()).toEqual([
+    { workspaceId: "origin", platform: "android", identity: "Pixel", boot: false },
+  ]);
+  call.mockResolvedValueOnce({ ...android, devices: [{ ...pixel, name: "Tablet" }] });
+  await act(async () => {
+    await panel.selection.list.refetch();
+  });
+  await flush();
+  expect(panel.selection.viewing).toBeNull();
+  expect(workspaceLayoutActions.getLayout("origin").deviceChoice).toBeNull();
+});
+
+it.each([true, false])(
+  "waits for a fresh inventory on reconnect and never boots (running %s)",
+  async (booted) => {
+    const panel = await mountPanel();
+    await panel.start();
+    await panel.finishBoot();
+    const refresh = Promise.withResolvers<HubInventory>();
+    call.mockReturnValueOnce(refresh.promise);
+    await act(async () => panel.selection.reconnect());
+    await flush();
+    expect(panel.starts()).toHaveLength(1);
+    expect(panel.selection.viewing).toBeNull();
+    await act(async () => refresh.resolve(inventory({ ...device, booted })));
+    await flush();
+    if (booted) {
+      await vi.waitFor(async () => {
+        await flush();
+        expect(panel.selection.viewing?.device).toEqual(running);
+      });
+      expect(panel.starts()[1]).toEqual({
+        workspaceId: "origin",
+        platform: "ios",
+        identity: device.id,
+        boot: false,
+      });
+    } else {
+      expect(panel.selection.selected).toEqual(device);
+      expect(panel.selection.viewing).toBeNull();
+      expect(panel.starts()).toHaveLength(1);
+    }
+  }
+);
+
+it("returns to Start without retrying when the pane clears the started flag after shutdown", async () => {
+  const panel = await mountPanel();
+  await panel.start();
+  await panel.finishBoot();
+  const refresh = Promise.withResolvers<HubInventory>();
+  call.mockReturnValueOnce(refresh.promise);
+  await act(async () => {
+    workspaceLayoutActions.setLayout("origin", { deviceChoice: chosen });
+    panel.selection.reconnect();
+  });
+  await flush();
+  expect(panel.selection.viewing).toBeNull();
+  await act(async () => refresh.resolve(inventory()));
+  await flush();
+  expect(panel.selection.recovering).toBe(false);
+  expect(panel.selection.selected).toEqual(device);
+  expect(panel.starts().map(({ boot }) => boot)).toEqual([true]);
+});
+
+const mine: HubDevice = { ...device, id: "mine", owner: { kind: "workspace" } };
+const theirs: HubDevice = { ...running, id: "theirs", owner: { kind: "other", name: "Catalog" } };
+
+it("chooses the newest iOS on a first visit without booting it or changing a saved choice", async () => {
+  const older = { ...device, version: "iOS 27.0" };
+  const newest = { ...other, version: "iOS 27.2" };
+  const list = { ...inventory(), devices: [older, newest] };
+  const panel = await mountPanel(list, null);
+  await flush();
+  expect(panel.selection.selected).toEqual(newest);
+  expect(panel.starts()).toEqual([]);
+  await act(async () => panel.selection.select(deviceKey(older)));
+  await panel.reopen();
+  await flush();
+  expect(panel.selection.selected).toEqual(older);
+});
+
+it("orders iOS versions numerically and prefers a running phone on the newest version", () => {
+  const older = { ...running, version: "iOS 27.2" };
+  const latest = { ...other, version: "iOS 27.10" };
+  const active = { ...latest, id: "active", booted: true };
+  expect(defaultDevice([older, latest])).toBe(latest);
+  expect(defaultDevice([older, latest, active])).toBe(active);
+  expect(defaultDevice([older, { ...mine, version: "iOS 26.4" }])).toMatchObject({ id: mine.id });
+});
+
+it("keeps a running Android default when the iOS simulators are off", () => {
+  const pixel: HubDevice = {
+    ...running,
+    platform: "android",
+    name: "Pixel",
+    version: "Android 16",
+  };
+  expect(defaultDevice([other, pixel])).toBe(pixel);
+});
+
+it("keeps Xcode's version when a start or a live frame updates the picker", () => {
+  const list = inventory({ ...device, version: "iOS 27.2" });
+  const updated = withSimulator(list, { ...running, version: "iOS 27" });
+  expect(updated.devices[0]).toMatchObject({ version: "iOS 27.2", booted: true });
+});
+
+it("defaults to the workspace copy ahead of a running personal simulator and never boots on selection", async () => {
+  const panel = await mountPanel({ ...inventory(), devices: [theirs, running, mine] }, null);
+  await flush();
+  expect(panel.selection.selected).toEqual(mine);
+  expect(panel.starts()).toEqual([]);
+  expect(call).toHaveBeenCalledWith(deviceHubDevices, { workspaceId: "origin" });
+  await act(async () => panel.selection.select(deviceKey(theirs)));
+  expect(panel.selection.selected).toEqual(mine);
+  expect(panel.starts()).toEqual([]);
+});
+
+it("automatically connects once to a running default after the first fresh list", async () => {
+  const fresh = Promise.withResolvers<HubInventory>();
+  call.mockReturnValueOnce(fresh.promise);
+  const panel = await mountPanel(inventory(running), null);
+  expect(panel.starts()).toEqual([]);
+  const active = { ...mine, booted: true };
+  call.mockResolvedValueOnce(active);
+  await act(async () => fresh.resolve({ ...inventory(), devices: [theirs, active] }));
+  await vi.waitFor(async () => {
+    await flush();
+    expect(panel.selection.viewing?.device).toEqual(active);
+  });
+  expect(panel.starts()).toEqual([
+    { workspaceId: "origin", platform: "ios", identity: mine.id, boot: false },
+  ]);
+});
+
+it("never restores another workspace’s simulator or silently switches when a remembered device is unavailable", async () => {
+  const panel = await mountPanel(
+    { ...inventory(), devices: [theirs, running] },
+    { key: deviceKey(theirs), started: true }
+  );
+  await flush();
+  expect(panel.selection.selected).toBeUndefined();
+  expect(panel.selection.viewing).toBeNull();
+  expect(panel.starts()).toEqual([]);
+});
+
+it("drops a live frame if the inventory identifies its UDID as another workspace’s", async () => {
+  const panel = await mountPanel();
+  await panel.start();
+  await panel.finishBoot();
+  await panel.render(true);
+  const reserved = { ...theirs, id: device.id };
+  await act(async () => {
+    panel.client.setQueryData([deviceHubDevices.name, "origin", "hub"], inventory(reserved));
+  });
+  await flush();
+  expect(panel.selection.viewing).toBeNull();
+  expect(panel.selection.selected).toBeUndefined();
+  expect(panel.selection.inventory?.devices[0]).toEqual(reserved);
+  expect(panel.starts()).toHaveLength(1);
+});
+
+it("doesn’t automatically repeat a failed connection on a fresh inventory", async () => {
+  const panel = await mountPanel();
+  call.mockRejectedValueOnce(new Error("No reply"));
+  await act(async () => {
+    panel.client.setQueryData([deviceHubDevices.name, "origin", "hub"], inventory(running));
+  });
+  await vi.waitFor(async () => {
+    await flush();
+    expect(panel.selection.error?.message).toBe("No reply");
+  });
+  call.mockResolvedValueOnce(inventory(running));
+  await act(async () => {
+    await panel.selection.list.refetch();
+  });
+  await flush();
+  expect(panel.starts().map(({ boot }) => boot)).toEqual([false]);
+});
+
+it("can use another workspace’s model to create a fresh, selected, stopped simulator", async () => {
+  const panel = await mountPanel({ ...inventory(), devices: [theirs] }, null);
+  const created = Promise.withResolvers<HubDevice>();
+  call.mockReturnValueOnce(created.promise);
+  const elsewhere = [deviceHubDevices.name, "another", "hub"];
+  panel.client.setQueryData(elsewhere, inventory());
+  await act(async () => {
+    panel.selection.createCopy(theirs);
+    panel.selection.createCopy(theirs);
+  });
+  await flush();
+  expect(panel.selection.creatingCopy).toBe(true);
+  expect(call.mock.calls.filter(([op]) => op === createWorkspaceSimulator)).toEqual([
+    [createWorkspaceSimulator, { workspaceId: "origin", sourceId: theirs.id }, expect.any(Object)],
+  ]);
+  await act(async () => created.resolve(mine));
+  await flush();
+  expect(panel.selection.creatingCopy).toBe(false);
+  expect(panel.selection.copyError).toBeNull();
+  expect(panel.selection.selected).toEqual(mine);
+  expect(panel.starts()).toEqual([]);
+  expect(panel.client.getQueryData(elsewhere)).toEqual(inventory());
+  expect(workspaceLayoutActions.getLayout("origin").deviceChoice).toEqual({
+    key: deviceKey(mine),
+    started: false,
+  });
+});
+
+it("leaves the selected device in place on copy failure and resets the error on switch", async () => {
+  const panel = await mountPanel();
+  call.mockRejectedValueOnce(new Error("Couldn’t create simulator"));
+  await act(async () => panel.selection.createCopy(device));
+  await flush();
+  expect(panel.selection.copyError?.message).toContain("Couldn’t create");
+  expect(panel.selection.selected).toEqual(device);
+  expect(panel.starts()).toEqual([]);
+  await act(async () => panel.selection.select(deviceKey(other)));
+  expect(panel.selection.copyError).toBeNull();
+  expect(panel.selection.selected).toEqual(other);
+});
+
+it("keeps the workspace copy selected if the hub restarts during creation", async () => {
+  const panel = await mountPanel();
+  const created = Promise.withResolvers<HubDevice>();
+  call.mockReturnValueOnce(created.promise);
+  await act(async () => panel.selection.createCopy(device));
+  await panel.reopen("new-hub");
+  await flush();
+  expect(panel.selection.creatingCopy).toBe(true);
+  expect(panel.selection.inventory).toEqual(inventory());
+  await act(async () => created.resolve(mine));
+  await flush();
+  expect(panel.selection.selected).toEqual(mine);
+  expect(panel.starts()).toEqual([]);
+});
+
+it.each([true, false])(
+  "keeps a completed copy in its original workspace after leaving the panel (choice changed %s)",
+  async (changed) => {
+    const panel = await mountPanel();
+    const created = Promise.withResolvers<HubDevice>();
+    call.mockReturnValueOnce(created.promise);
+    await act(async () => panel.selection.createCopy(device));
+    await panel.leave();
+    workspaceLayoutActions.setLayout("another", { deviceChoice: chosen });
+    if (changed) workspaceLayoutActions.setLayout("origin", { deviceChoice: replacement });
+    created.resolve(mine);
+    await vi.waitFor(() => expect(panel.client.isMutating()).toBe(0));
+    expect(workspaceLayoutActions.getLayout("origin").deviceChoice).toEqual(
+      changed ? replacement : { key: deviceKey(mine), started: false }
+    );
+    expect(workspaceLayoutActions.getLayout("another").deviceChoice).toEqual(chosen);
+    expect(panel.starts()).toEqual([]);
+  }
+);

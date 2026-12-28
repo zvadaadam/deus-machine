@@ -5,12 +5,20 @@ export type HubStatus =
   | { phase: "ready"; instance: string }
   | { phase: "error"; message: string; detail: string };
 
+/** Relative to the local workspace that asked for the inventory. */
+export type SimulatorOwner =
+  | { kind: "workspace" }
+  | { kind: "other"; name: string }
+  | { kind: "personal" };
+
 export interface HubDevice {
   platform: "ios" | "android";
   id: string;
   name: string;
   version: string;
   booted: boolean;
+  /** Only iOS simulators can belong to a workspace. */
+  owner?: SimulatorOwner;
 }
 
 export function deviceIdentity(device: HubDevice) {

@@ -1,0 +1,404 @@
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as api from "@shared/api/device-hub";
+import { SCHEMA_SQL } from "@shared/schema";
+import handlers from "../../../src/api/device-hub";
+import { deviceHub } from "../../../src/services/device-hub";
+import { shutDownArchivedSimulators } from "../../../src/services/device-hub/devices";
+import { deviceSets, listDevices } from "../../../src/services/device-hub/simctl";
+import {
+  pruneWorkspaceSimulators,
+  workspaceSimulators,
+} from "../../../src/services/device-hub/simulator-cleanup";
+import { subscribe } from "../../../src/services/streams";
+import { operations } from "../../helpers";
+
+let db: Database.Database;
+const simctl = vi.hoisted(() =>
+  vi.fn<(args: string[]) => Promise<{ stdout: string; stderr: string }>>()
+);
+vi.mock("../../../src/lib/database", () => ({ getDatabase: () => db }));
+vi.mock("../../../src/services/ws.service", () => ({
+  getConnection: () => ({ caller: { kind: "window" } }),
+  sendFrame: vi.fn(),
+}));
+vi.mock("../../../src/services/device-hub", () => ({
+  deviceHub: {
+    endpoint: { origin: "http://127.0.0.1:4000", token: "test-token" },
+    follow: vi.fn(),
+    forgetBoot: vi.fn(),
+    retireAfterArchive: vi.fn(),
+    viewedSimulators: vi.fn(() => new Set()),
+  },
+}));
+vi.mock("../../../src/services/device-hub/simctl", async (original) => ({
+  ...(await original<typeof import("../../../src/services/device-hub/simctl")>()),
+  deviceSets: vi.fn(),
+  shutDownSimulator: vi.fn(),
+  listDevices: vi.fn(),
+  simctl,
+}));
+vi.mock("../../../src/services/device-hub/support", () => ({
+  deviceToolchains: async () => ({ androidSdk: null }),
+  hasSimulatorToolchain: async () => true,
+}));
+
+const call = operations(handlers);
+const original = {
+  udid: "00000000-0000-4000-8000-000000000001",
+  name: "iPhone 17 Pro",
+  runtime: "iOS 27.0",
+  state: "Booted",
+  isAvailable: true,
+  deviceTypeIdentifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
+  runtimeIdentifier: "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
+};
+const copyId = "00000000-0000-4000-8000-00000000000A";
+const otherId = "00000000-0000-4000-8000-00000000000B";
+const create = (workspaceId: string, sourceId = original.udid) =>
+  call(api.createWorkspaceSimulator, { workspaceId, sourceId });
+const inventory = async (workspaceId: string) =>
+  (await call(api.deviceHubDevices, { workspaceId })).devices;
+const fetch = vi.fn();
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  db = new Database(":memory:");
+  db.exec(SCHEMA_SQL);
+  db.exec(`INSERT INTO repositories (id,name,root_path) VALUES ('r','App','/fixture');
+    INSERT INTO workspaces (id,repository_id,slug,title,state) VALUES
+     ('one','r','one','Checkout','ready'),('two','r','two',NULL,'ready'),
+     ('archived','r','old',NULL,'archived'), ('pending','r','new',NULL,'initializing');
+    INSERT INTO workspaces (id,repository_id,slug,kind,state) VALUES ('cloud','r','cloud','cloud','ready');`);
+  vi.stubGlobal("fetch", fetch);
+  fetch.mockImplementation(() => Response.json({ simulators: [], emulators: [], errors: [] }));
+  vi.mocked(listDevices).mockResolvedValue([original]);
+  simctl.mockResolvedValue({ stdout: copyId + "\n", stderr: "" });
+});
+afterEach(() => {
+  db.close();
+  vi.unstubAllGlobals();
+});
+
+it("creates only on request, reuses the workspace’s model and runtime, and never copies app data", async () => {
+  expect(await inventory("one")).toMatchObject([
+    { id: original.udid, owner: { kind: "personal" } },
+  ]);
+  expect(simctl).not.toHaveBeenCalled();
+  const [copy, same] = await Promise.all([create("one"), create("one")]);
+  expect(copy).toEqual({
+    id: copyId,
+    platform: "ios",
+    name: original.name,
+    version: original.runtime,
+    booted: false,
+    owner: { kind: "workspace" },
+  });
+  expect(same).toEqual(copy);
+  expect(simctl).toHaveBeenCalledExactlyOnceWith(
+    [
+      "create",
+      expect.stringMatching(/^iPhone 17 Pro \(Deus [0-9a-f]{8}\)$/),
+      original.deviceTypeIdentifier,
+      original.runtimeIdentifier,
+    ],
+    { timeout: 90_000 }
+  );
+  const first = { ...original, name: "Renamed in Xcode", udid: copyId, state: "Shutdown" };
+  vi.mocked(listDevices).mockResolvedValue([original, first]);
+  expect(await create("one")).toEqual({ ...copy, name: first.name });
+  expect(simctl).toHaveBeenCalledOnce();
+  expect(await inventory("two")).toMatchObject([
+    { id: original.udid, owner: { kind: "personal" } },
+    { id: copyId, owner: { kind: "other", name: "Checkout" } },
+  ]);
+  simctl.mockResolvedValueOnce({ stdout: otherId, stderr: "" });
+  const second = await create("two", copyId.toLowerCase());
+  expect(second).toMatchObject({ id: otherId, owner: { kind: "workspace" }, booted: false });
+  expect(simctl.mock.calls.map(([args]) => args[0])).toEqual(["create", "create"]);
+  vi.mocked(listDevices).mockResolvedValue([original, first, { ...first, udid: otherId }]);
+  expect((await inventory("one")).map((d) => d.owner)).toEqual([
+    { kind: "personal" },
+    { kind: "workspace" },
+    { kind: "other", name: "two" },
+  ]);
+});
+
+it("deletes a copy that Xcode finishes after its workspace is gone", async () => {
+  vi.mocked(deviceSets).mockResolvedValue([
+    [original.runtimeIdentifier, [original, { ...original, udid: copyId, state: "Shutdown" }]],
+  ]);
+  simctl.mockImplementationOnce(async () => {
+    db.prepare("DELETE FROM workspaces WHERE id='one'").run();
+    return { stdout: copyId, stderr: "" };
+  });
+  await expect(create("one")).rejects.toThrow("workspace on this Mac");
+  await vi.waitFor(() => expect(workspaceSimulators().udids).toEqual([]));
+  expect(simctl.mock.calls.map(([args]) => args).slice(1)).toEqual([["delete", copyId]]);
+});
+
+it("guards both starting and reporting another workspace’s simulator, even after it is removed", async () => {
+  await create("one");
+  const booted = {
+    id: copyId,
+    platform: "ios",
+    name: original.name,
+    version: original.runtime,
+    physical: false,
+    booted: true,
+  };
+  fetch.mockImplementation((url: string) =>
+    Response.json(
+      url.endsWith("/api/devices")
+        ? { simulators: [booted], emulators: [], errors: [] }
+        : { ok: true }
+    )
+  );
+  const target = { workspaceId: "two", platform: "ios", identity: copyId, boot: false } as const;
+  await expect(call(api.startHubDevice, target)).rejects.toThrow("another workspace");
+  await expect(call(api.startHubDevice, { ...target, boot: true })).rejects.toThrow(
+    "another workspace"
+  );
+  expect(fetch.mock.calls.every(([, options]) => options.method === "GET")).toBe(true);
+  expect(() =>
+    subscribe("window", "id", api.deviceHubStatus, {
+      workspaceId: "two",
+      platform: "ios",
+      deviceId: copyId.toLowerCase(),
+      displayedInstance: "hub",
+    })
+  ).toThrow("another workspace");
+  expect(deviceHub.follow).not.toHaveBeenCalled();
+  expect(() =>
+    subscribe("window", "power", api.simulatorPower, { workspaceId: "two", deviceId: copyId })
+  ).toThrow("another workspace");
+
+  const started = await call(api.startHubDevice, { ...target, workspaceId: "one" });
+  expect(started).toMatchObject({ id: copyId, owner: { kind: "workspace" }, booted: true });
+  expect(JSON.parse(fetch.mock.lastCall![1].body)).toEqual({ udid: copyId });
+
+  db.prepare("DELETE FROM workspaces WHERE id='one'").run();
+  expect((await inventory("two")).map((d) => d.id)).toEqual([original.udid]);
+  await expect(call(api.startHubDevice, target)).rejects.toThrow("pending deletion");
+  expect(simctl).toHaveBeenCalledOnce();
+});
+
+it("keeps a failed delete out of the picker and retries only unfinished work at startup", async () => {
+  await create("one");
+  const copy = {
+    ...original,
+    udid: copyId,
+    name: "Renamed",
+    state: "Shutdown",
+    isAvailable: false,
+  };
+  vi.mocked(deviceSets).mockResolvedValue([[original.runtimeIdentifier, [original, copy]]]);
+  vi.mocked(listDevices).mockResolvedValue([original, copy]);
+  simctl.mockRejectedValueOnce(new Error("busy"));
+  await call(api.deleteWorkspaceSimulators, { confirmed: [copyId] });
+  await vi.waitFor(() => expect(workspaceSimulators().deleting).toBe(false));
+  expect(await call(api.workspaceSimulators)).toMatchObject({ pending: 1, udids: [copyId] });
+  expect((await inventory("one")).map((d) => d.id)).toEqual([original.udid]);
+  await expect(
+    call(api.startHubDevice, { workspaceId: "one", platform: "ios", identity: copyId, boot: true })
+  ).rejects.toThrow("pending deletion");
+  vi.mocked(deviceSets).mockRejectedValueOnce(new Error("no Xcode"));
+  pruneWorkspaceSimulators();
+  await vi.waitFor(() => expect(workspaceSimulators().deleting).toBe(false));
+  expect(workspaceSimulators().pending).toBe(1);
+  pruneWorkspaceSimulators();
+  pruneWorkspaceSimulators();
+  await vi.waitFor(() => expect(workspaceSimulators().udids).toEqual([]));
+  expect(simctl.mock.calls.slice(1).map(([args]) => args)).toEqual([
+    ["delete", copyId],
+    ["delete", copyId],
+  ]);
+});
+
+it("refuses the whole Settings action on a stale confirmation, a viewer or a busy workspace", async () => {
+  await create("one");
+  simctl.mockResolvedValueOnce({ stdout: otherId, stderr: "" });
+  await create("two");
+  const remove = (confirmed = [copyId, otherId]) =>
+    call(api.deleteWorkspaceSimulators, { confirmed });
+  await expect(remove([copyId])).rejects.toThrow("changed");
+  await expect(remove([original.udid, otherId])).rejects.toThrow("changed");
+  vi.mocked(deviceHub.viewedSimulators).mockReturnValueOnce(new Set([copyId]));
+  await expect(remove()).rejects.toThrow("Nothing was deleted");
+  db.exec("INSERT INTO sessions (id,workspace_id,status) VALUES ('busy','two','working')");
+  await expect(remove()).rejects.toThrow("Nothing was deleted");
+  expect(workspaceSimulators()).toEqual({ udids: [copyId, otherId], pending: 0, deleting: false });
+  expect(deviceSets).not.toHaveBeenCalled();
+  expect(simctl).toHaveBeenCalledTimes(2);
+});
+
+it("lets archive return during a boot and retires the input channel after that boot", async () => {
+  await create("one");
+  vi.mocked(listDevices).mockResolvedValue([{ ...original, udid: copyId, state: "Shutdown" }]);
+  const boot = Promise.withResolvers<{ stdout: string; stderr: string }>();
+  simctl.mockReturnValueOnce(boot.promise);
+  fetch.mockImplementation((url: string) =>
+    Response.json(
+      url.endsWith("/api/devices") ? { simulators: [], emulators: [], errors: [] } : { ok: true }
+    )
+  );
+  const start = call(api.startHubDevice, {
+    workspaceId: "one",
+    platform: "ios",
+    identity: copyId,
+    boot: true,
+  });
+  await vi.waitFor(() => expect(simctl.mock.lastCall?.[0]).toEqual(["boot", copyId]));
+  try {
+    await expect(call(api.deleteWorkspaceSimulators, { confirmed: [copyId] })).rejects.toThrow(
+      "Nothing was deleted"
+    );
+    db.exec("UPDATE workspaces SET state='archived' WHERE id='one'");
+    shutDownArchivedSimulators(deviceHub, ["one"]);
+    expect(fetch).toHaveBeenCalledOnce();
+  } finally {
+    boot.resolve({ stdout: "", stderr: "" });
+    await start;
+  }
+  await vi.waitFor(() => expect(deviceHub.retireAfterArchive).toHaveBeenCalledOnce());
+  expect(deviceHub.forgetBoot).not.toHaveBeenCalled();
+  expect(new URL(fetch.mock.lastCall![0]).pathname).toBe("/vendor/serve-sim/grid/api/shutdown");
+  expect(JSON.parse(fetch.mock.lastCall![1].body)).toEqual({ udid: copyId });
+  expect(workspaceSimulators().udids).toEqual([copyId]);
+});
+
+it("keeps builds with the same iOS version separate and never adopts an unregistered copy by name", async () => {
+  await create("one");
+  const specific = {
+    ...original,
+    runtimeIdentifier: original.runtimeIdentifier + "-iPhone19-4",
+  };
+  const unclaimed = { ...original, udid: "unclaimed", name: "iPhone 17 Pro (Deus abcdef01)" };
+  vi.mocked(listDevices).mockResolvedValue([specific, { ...original, udid: copyId }, unclaimed]);
+  expect((await inventory("one"))[2].owner?.kind).toBe("other");
+  simctl.mockResolvedValueOnce({ stdout: otherId, stderr: "" });
+  expect(await create("one")).toMatchObject({ id: otherId, booted: false });
+  expect(simctl.mock.lastCall?.[0][3]).toBe(specific.runtimeIdentifier);
+});
+
+it("allows only the owning workspace to shut down its copy", async () => {
+  await create("one");
+  const simulator = {
+    id: copyId,
+    name: "iPhone 17 Pro (Deus abcdef01)",
+    version: original.runtime,
+    booted: true,
+    physical: false,
+    platform: "ios",
+  };
+  fetch.mockImplementation((url: string) =>
+    Response.json(
+      url.endsWith("/api/devices")
+        ? { simulators: [simulator], emulators: [], errors: [] }
+        : { ok: true, errors: [] }
+    )
+  );
+  const target = { identity: copyId, platform: "ios" } as const;
+  await expect(call(api.shutDownHubDevice, { ...target, workspaceId: "archived" })).rejects.toThrow(
+    "ready workspace"
+  );
+  await expect(call(api.shutDownHubDevice, { ...target, workspaceId: "two" })).rejects.toThrow(
+    "another workspace"
+  );
+  expect(fetch.mock.calls.map(([, options]) => options.method)).toEqual(["GET"]);
+  expect(deviceHub.forgetBoot).not.toHaveBeenCalled();
+  await expect(
+    call(api.shutDownHubDevice, { ...target, workspaceId: "one" })
+  ).resolves.toBeUndefined();
+  expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+    "/api/devices",
+    "/api/devices",
+    "/vendor/serve-sim/grid/api/shutdown",
+  ]);
+  expect(fetch.mock.lastCall![1].method).toBe("POST");
+  expect(JSON.parse(fetch.mock.lastCall![1].body)).toEqual({ udid: copyId });
+  expect(vi.mocked(deviceHub.forgetBoot).mock.calls).toEqual([[copyId]]);
+  expect(simctl).toHaveBeenCalledOnce();
+});
+
+it("keeps reboot detection when the simulator was already off outside Deus", async () => {
+  vi.mocked(listDevices).mockResolvedValue([{ ...original, state: "Shutdown" }]);
+  await call(api.shutDownHubDevice, {
+    workspaceId: "one",
+    platform: "ios",
+    identity: original.udid,
+  });
+  expect(fetch.mock.calls.map(([, options]) => options.method)).toEqual(["GET"]);
+  expect(deviceHub.forgetBoot).not.toHaveBeenCalled();
+});
+
+it("does not clear a replacement hub's boot when the previous hub finishes shutting down a simulator", async () => {
+  const previous = deviceHub.endpoint;
+  fetch
+    .mockImplementationOnce(() => Response.json({ simulators: [], emulators: [], errors: [] }))
+    .mockImplementationOnce(() => {
+      deviceHub.endpoint = { origin: "http://127.0.0.1:4001", token: "next-token" };
+      return Response.json({ ok: true });
+    });
+  try {
+    await call(api.shutDownHubDevice, {
+      workspaceId: "one",
+      platform: "ios",
+      identity: original.udid,
+    });
+    expect(fetch.mock.lastCall![1].method).toBe("POST");
+    expect(deviceHub.forgetBoot).not.toHaveBeenCalled();
+  } finally {
+    deviceHub.endpoint = previous;
+  }
+});
+
+it("keeps iOS boot tracking separate from AVD names when an emulator shuts down", async () => {
+  const pixel = {
+    id: "emulator-5554",
+    name: original.udid,
+    version: "Android 15",
+    platform: "android",
+    physical: false,
+    booted: true,
+  };
+  fetch
+    .mockResolvedValueOnce(Response.json({ simulators: [], emulators: [pixel], errors: [] }))
+    .mockResolvedValueOnce(Response.json({ ok: true, errors: [] }));
+  await call(api.shutDownHubDevice, {
+    workspaceId: "one",
+    platform: "android",
+    identity: pixel.name,
+  });
+  expect(fetch.mock.lastCall![1].method).toBe("POST");
+  expect(deviceHub.forgetBoot).not.toHaveBeenCalled();
+});
+
+it("rejects missing and invalid sources without issuing a command", async () => {
+  await expect(create("one", "unknown")).rejects.toThrow("model");
+  vi.mocked(listDevices).mockResolvedValue([{ ...original, deviceTypeIdentifier: undefined }]);
+  await expect(create("one")).rejects.toThrow("model");
+  expect(simctl).not.toHaveBeenCalled();
+});
+
+it.each(["cloud", "archived", "pending", "unknown"])(
+  "refuses a %s workspace before asking Xcode",
+  async (workspaceId) => {
+    await expect(create(workspaceId)).rejects.toThrow("workspace on this Mac");
+    expect(listDevices).not.toHaveBeenCalled();
+    expect(simctl).not.toHaveBeenCalled();
+  }
+);
+
+it("doesn’t reserve an existing UDID, retry a failed create, or poison a later explicit request", async () => {
+  simctl
+    .mockRejectedValueOnce(new Error("timed out"))
+    .mockResolvedValueOnce({ stdout: original.udid, stderr: "" })
+    .mockResolvedValueOnce({ stdout: "invalid", stderr: "" });
+  await expect(create("one")).rejects.toThrow("couldn’t create");
+  expect(simctl).toHaveBeenCalledOnce();
+  await expect(create("one")).rejects.toThrow("new simulator ID");
+  await expect(create("one")).rejects.toThrow("new simulator ID");
+  expect(db.prepare("SELECT udid FROM workspace_simulators").all()).toEqual([]);
+  expect(await create("one")).toMatchObject({ id: copyId, owner: { kind: "workspace" } });
+});

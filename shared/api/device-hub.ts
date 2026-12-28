@@ -24,19 +24,58 @@ export const deviceHubStatus = stream({
   event: out<HubStatus>(),
 });
 export type HubView = ScopeOf<typeof deviceHubStatus>;
+
+/** Changes observed by the hub while a pane follows this simulator. */
+export const simulatorPower = stream({
+  name: "simulatorPower",
+  scope: z.object({ workspaceId: z.string().min(1), deviceId: z.string().min(1).max(256) }),
+  event: out<{ deviceId: string; booted: boolean }>(),
+});
+
 export const retryDeviceHub = write({ name: "retryDeviceHub", output: out<void>() });
 
 export const deviceHubDevices = read({
   name: "deviceHubDevices",
+  input: z.object({ workspaceId: z.string().min(1) }),
   output: out<HubInventory>(),
+});
+
+export const createWorkspaceSimulator = write({
+  name: "createWorkspaceSimulator",
+  input: z.object({ workspaceId: z.string().min(1), sourceId: z.string().min(1).max(256) }),
+  output: out<HubDevice>(),
+});
+
+export const workspaceSimulators = live({
+  name: "workspaceSimulators",
+  output: out<{ udids: string[]; pending: number; deleting: boolean }>(),
+});
+
+export const workspaceSimulatorBytes = read({
+  name: "workspaceSimulatorBytes",
+  output: out<number | null>(),
+});
+
+export const deleteWorkspaceSimulators = write({
+  name: "deleteWorkspaceSimulators",
+  input: z.object({ confirmed: z.array(z.string()) }),
+  output: out<void>(),
+});
+
+const hubDeviceTarget = z.object({
+  workspaceId: z.string().min(1),
+  platform: z.enum(["ios", "android"]),
+  identity: z.string().min(1),
 });
 
 export const startHubDevice = write({
   name: "startHubDevice",
-  input: z.object({
-    platform: z.enum(["ios", "android"]),
-    identity: z.string().min(1),
-    boot: z.boolean(),
-  }),
+  input: hubDeviceTarget.extend({ boot: z.boolean() }),
   output: out<HubDevice>(),
+});
+
+export const shutDownHubDevice = write({
+  name: "shutDownHubDevice",
+  input: hubDeviceTarget,
+  output: out<void>(),
 });

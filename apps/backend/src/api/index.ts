@@ -6,6 +6,7 @@ import automations from "./automations";
 import boards from "./boards";
 import bots from "./bots";
 import browser from "./browser";
+import deviceControls from "./device-controls";
 import deviceHub from "./device-hub";
 import gateways from "./gateways";
 import devices from "./devices";
@@ -26,6 +27,7 @@ export const registry = new Registry([
   ...boards,
   ...bots,
   ...browser,
+  ...deviceControls,
   ...deviceHub,
   ...gateways,
   ...devices,

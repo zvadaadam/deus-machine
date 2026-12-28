@@ -6,10 +6,10 @@ import type { HubEndpoint } from "./manager";
 
 const prefix = "/api/device-hub";
 const getRoutes = [
-  /^\/vendor\/serve-sim\/(api|appstate|grid\/api)$/,
+  /^\/vendor\/serve-sim\/(api|appstate|ax|grid\/api)$/,
   /^\/vendor\/serve-sim\/helper\/[\da-f-]+\/(config|health|stream-settings|webrtc\/stats)$/i,
   /^\/vendor\/serve-emu\/(api|health|webrtc\/stats)$/,
-  /^\/vendor\/serve-emu\/api\/(devices|session|foreground|stream-mode|stream-settings)$/,
+  /^\/vendor\/serve-emu\/api\/(accessibility|devices|session|foreground|stream-mode|stream-settings)$/,
 ];
 const postRoutes = [
   /^\/vendor\/serve-(sim|emu)\/api\/screenshot$/,
@@ -29,7 +29,10 @@ function bridgeSocket(url: URL, headers: Record<string, string>): WSEvents<WebSo
       url.protocol = "ws:";
       upstream = new WebSocket(url, { headers, handshakeTimeout: 5000 });
       upstream.on("error", () => downstream.close(1011, "The device disconnected."));
-      upstream.on("close", () => downstream.close());
+      // The viewer says why its input was refused. 1005 and 1006 stand for a close without a code.
+      upstream.on("close", (code, reason) =>
+        downstream.close(code === 1005 || code === 1006 ? undefined : code, reason)
+      );
       upstream.on("message", (data, binary) => {
         if (downstream.bufferedAmount > 8 * 1024 * 1024)
           downstream.close(1013, "Viewer is too slow.");

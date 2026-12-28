@@ -168,7 +168,7 @@ function ComposerStagedContent({
     <div className="w-full px-3 pt-3">
       {hasPills && (
         <div className="flex flex-wrap items-start gap-2">
-          <AnimatePresence mode="popLayout" initial={false}>
+          <AnimatePresence initial={false}>
             {skillMentions.map((mention) => (
               <SkillMentionCard
                 key={mention.id}

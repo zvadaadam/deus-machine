@@ -216,6 +216,39 @@ it.each(LOCAL_HARNESSES)(
   }
 );
 
+it.each(LOCAL_HARNESSES)("directs %s to the workspace phone even for Settings", async (harness) => {
+  const ios = { platform: "ios", id: "FB02" } as const;
+  const targets = [
+    [ios, "the iOS simulator in this workspace's Device tab", "--platform ios --udid FB02"],
+    [
+      { ...ios, displayed: false },
+      "this workspace's iOS simulator (not on screen now)",
+      "--platform ios --udid FB02",
+    ],
+    [
+      { platform: "android", id: "emulator-1" },
+      "the Android emulator in this workspace's Device tab",
+      "--platform android --serial emulator-1",
+    ],
+  ] as const;
+  for (const [target, description, flags] of targets) {
+    vi.mocked(deviceHub.agentDeviceFor).mockReturnValue({ session: "w", target });
+    const { note, config } = await turn({ harness, text: "On the device, open Settings." });
+    for (const words of [note, config.systemPromptAppend]) {
+      expect(words).toContain('"the device", "the phone" and "the simulator" mean');
+      expect(words).toContain("Use only the `agent-device` CLI");
+      expect(words).toContain(
+        "Never use desktop tools, computer-use tools or the Mac's own apps (including System Settings)"
+      );
+    }
+    expect(note).toContain(`mean ${description}.`);
+    expect(note).toContain(`with \`${flags}\``);
+    if ("displayed" in target) expect(note).toContain("ask before using another");
+    expect(config.systemPromptAppend).toContain("Use its target flags.");
+    expect(config.systemPromptAppend).not.toContain(target.id);
+  }
+});
+
 it("sends a mentioned template's brief with its message only, and the person's words last", async () => {
   await turn();
   const command = "/review the @diagram";

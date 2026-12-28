@@ -20,7 +20,7 @@ You have screen recording tools available directly — just call them, do NOT se
 **When to record:** after completing a feature, bug fix, or PR with something visible, record a short walkthrough of the result. Record the deliberate demo, not the investigation.
 
 **How:**
-1. Open the page (\`agent-browser open <url>\`) or app first, then call recording_start (target "simulator" for the iOS Simulator).
+1. Open the page (\`agent-browser open <url>\`) or the app (\`agent-device open\`) first, then call recording_start (target "simulator" for the iOS Simulator).
 2. Use \`agent-browser\` or \`agent-device\` normally. Every action is captured automatically; you never report coordinates.
 3. Call recording_chapter at the start of each step ("Sign in", "Create a project").
 4. Results that appear after an action are found and framed automatically. Use recording_focus (with an element ref) only to point at something specific the video should show.

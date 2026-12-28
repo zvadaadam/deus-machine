@@ -143,11 +143,12 @@ export function MobileLayout({
     setActiveTab("chat");
   }, [workspace.id]);
 
+  const onSendAgentMessage = sendAgentMessageHandler ? handleSendAgentMessage : undefined;
   // Shared PR bar props -- avoids repeating the same prop bag twice.
   const prBarProps = {
     state: prState,
     onCreatePR,
-    onSendAgentMessage: sendAgentMessageHandler ? handleSendAgentMessage : undefined,
+    onSendAgentMessage,
     onArchive,
     targetBranch,
     onTargetBranchChange,
@@ -174,7 +175,7 @@ export function MobileLayout({
           setupStatus={workspace.setup_status}
           setupError={workspace.error_message}
           setupErrorDetail={workspace.error_detail}
-          onSendAgentMessage={sendAgentMessageHandler ? handleSendAgentMessage : undefined}
+          onSendAgentMessage={onSendAgentMessage}
           workspaceStatus={workspace.status}
           onStatusChange={onStatusChange}
           tasks={environmentTasks}
@@ -265,6 +266,7 @@ export function MobileLayout({
                 key={workspace.id}
                 workspaceId={workspace.id}
                 defaultSession={workspace.current_session_id ?? null}
+                onSendAgentMessage={onSendAgentMessage}
               />
             </Suspense>
           ) : cloudStage ? (

@@ -212,12 +212,14 @@ export function MainContent({
     if (sid) sessionComposerActions.appendDraft(sid, REVIEW_CODE);
   }, [selectedWorkspaceId]);
 
+  const onSendAgentMessage = sendAgentMessageHandler ? handleSendAgentMessage : undefined;
+
   // A pull request needs a branch, and a branch needs the checkout.
   const prActions = selectedWorkspace && hasCheckout(selectedWorkspace) && (
     <PRActions
       state={prState}
       onCreatePR={createPRHandler ? handleCreatePR : undefined}
-      onSendAgentMessage={sendAgentMessageHandler ? handleSendAgentMessage : undefined}
+      onSendAgentMessage={onSendAgentMessage}
       onArchive={onArchive}
       targetBranch={selectedTargetBranch}
       onTargetBranchChange={setSelectedTargetBranch}
@@ -315,9 +317,7 @@ export function MainContent({
                       setupStatus={selectedWorkspace.setup_status}
                       setupError={selectedWorkspace.error_message}
                       setupErrorDetail={selectedWorkspace.error_detail}
-                      onSendAgentMessage={
-                        sendAgentMessageHandler ? handleSendAgentMessage : undefined
-                      }
+                      onSendAgentMessage={onSendAgentMessage}
                       workspaceStatus={selectedWorkspace.status}
                       onStatusChange={
                         webDirect
@@ -393,6 +393,7 @@ export function MainContent({
                       onOpenTool={openTool}
                       isWatched={isWatched}
                       onReview={handleInsertReviewPrompt}
+                      onSendAgentMessage={onSendAgentMessage}
                       environmentTasks={environmentTasks}
                       onRunTask={handleRunTask}
                       prActions={prActions}

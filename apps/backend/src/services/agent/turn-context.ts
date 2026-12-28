@@ -30,7 +30,7 @@ import {
 } from "./workspace-context";
 
 export interface TurnFacts {
-  /** The device this workspace is showing when the turn starts. */
+  /** The displayed device, or the workspace's own simulator when none is shown. */
   device?: WorkspaceDevice | null;
   setup?: WorkspaceSetup | null;
   /** Whether the chat's workspace already has a non-empty title. */
@@ -60,7 +60,7 @@ const contextItems = (facts: TurnFacts): ContextItem[] => [
   {
     key: "device",
     text: deviceInstructions(facts.device),
-    gone: "This workspace's Device tab shows no device.",
+    gone: "This workspace's Device tab shows no device. No workspace simulator is assigned.",
   },
   { key: "rename", text: facts.botChat ? "" : renameInstructions(facts.workspaceHasTitle) },
   { key: "templates", text: templateList(), gone: "No artifact templates are enabled." },

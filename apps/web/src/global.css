@@ -270,6 +270,7 @@
   --animate-fade-in-up: fadeInUp var(--tempo-moderate) var(--tempo-ease);
   --animate-shimmer: shimmer 2s ease-in-out infinite;
   --animate-subtle-spin: subtle-spin 2s linear infinite;
+  --animate-phone-wait: phone-wait 1.5s ease-in-out infinite;
   --animate-drop-overlay-enter: drop-overlay-enter var(--tempo-slow) var(--tempo-ease);
 }
 
@@ -472,6 +473,16 @@
   from {
     opacity: 0;
     transform: var(--tempo-transform, scale(0.98));
+  }
+}
+
+/* The bar a dark phone shows while Deus works on it. */
+@keyframes phone-wait {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(260%);
   }
 }
 
@@ -755,6 +766,16 @@
   /* --- Elevated shadow (dropdowns, popovers, overlays) --- */
   --shadow-elevated: 0 24px 64px rgba(0, 0, 0, 0.28);
 
+  /* --- The phone in the Device tab. Only its shadow follows the theme. --- */
+  --phone-metal: #5c5c60;
+  --phone-metal-lit: #8f8f94;
+  --phone-metal-dim: #424246;
+  --phone-black: #000000;
+  --phone-glass: linear-gradient(158deg, #1b1b1f, #0a0a0b 34%, #060607 60%);
+  --phone-lens: radial-gradient(circle at 40% 35%, #27314a, #0a0c12 62%);
+  --phone-recording: oklch(0.72 0.18 25);
+  --phone-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), 0 18px 38px -16px rgba(0, 0, 0, 0.34);
+
   /* --- Diff viewer (light mode) --- */
   --diff-addition-bg: #e8f5e9;
   --diff-addition-gutter: #c8e6c9;
@@ -946,6 +967,7 @@
 
   /* --- Elevated shadow (dropdowns, popovers, overlays) --- */
   --shadow-elevated: 0 24px 64px rgba(0, 0, 0, 0.46);
+  --phone-shadow: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 18px 40px -14px rgba(0, 0, 0, 0.8);
 
   /* --- Diff viewer (muted, integrated) --- */
   --diff-addition-bg: #1a2a1a;
@@ -1344,6 +1366,7 @@ button:not(:disabled),
     --animate-pulse: none;
     --animate-shimmer: none;
     --animate-subtle-spin: none;
+    --animate-phone-wait: none;
   }
 
   *,

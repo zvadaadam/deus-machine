@@ -173,7 +173,7 @@ test(
 
     await viewer.goto(`${baseUrl}/w/${ws.id}`);
     await openWorkspaceTool(viewer, "Device");
-    await viewer.getByText("Setting up devices…", { exact: true }).waitFor();
+    await viewer.getByText("Setting up devices", { exact: true }).waitFor();
     await row.getByText("Setting up devices…", { exact: true }).waitFor();
     await writeFile(releaseDeviceInstall, "");
     await row.getByText("Ready", { exact: true }).waitFor();

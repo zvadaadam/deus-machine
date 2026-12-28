@@ -49,6 +49,8 @@ export const groups = {
   backend: ["bun run test:backend"],
   "agent-server": ["bun run test:agent-server"],
   "runtime-macos": [
+    "bun run native:node",
+    "bun run test:e2e:device-tab",
     "bun run test:bun",
     "bun run test:e2e:artifact-protocol",
     "bun run build:runtime",

@@ -25,6 +25,16 @@ describe("Device Hub proxy", () => {
     vendor = createServer((req, res) => {
       auth = req.headers.authorization;
       seenOrigin = req.headers.origin;
+      if (req.url === "/vendor/serve-sim/ax?device=a") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end('data: {"screen":{"width":320,"height":480},"elements":[]}\n\n');
+        return;
+      }
+      if (req.url === "/vendor/serve-emu/api/accessibility?device=emulator-5556") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, nodes: [], token }));
+        return;
+      }
       if (req.url?.includes("/webrtc/offer")) {
         res.writeHead(200, { "content-type": "application/json" });
         req.pipe(res);
@@ -67,6 +77,25 @@ describe("Device Hub proxy", () => {
     expect(res.headers.get("set-cookie")).toBeNull();
     expect(await res.json()).toEqual({ device: "a" });
   });
+  it("passes the selected device to the iOS accessibility stream and Android JSON read", async () => {
+    const ios = await fetch(base + "/vendor/serve-sim/ax?device=a&token=ignored");
+    expect(ios.headers.get("content-type")).toBe("text/event-stream");
+    expect(await ios.text()).toBe('data: {"screen":{"width":320,"height":480},"elements":[]}\n\n');
+    const android = await fetch(base + "/vendor/serve-emu/api/accessibility?device=emulator-5556");
+    expect(await android.json()).toEqual({ ok: true, nodes: [] });
+    expect(auth).toBe("Bearer " + token);
+  });
+  it("allows only reads at the two exact accessibility paths and keeps shutdown off the proxy", async () => {
+    for (const path of ["/vendor/serve-sim/ax", "/vendor/serve-emu/api/accessibility"]) {
+      expect((await fetch(base + path, { method: "POST" })).status).toBe(404);
+      expect((await fetch(base + path + "/extra")).status).toBe(404);
+      expect(
+        (await fetch(base + path, { headers: { Origin: "https://example.test" } })).status
+      ).toBe(403);
+    }
+    expect((await fetch(base + "/api/devices/shutdown", { method: "POST" })).status).toBe(404);
+    expect(auth).toBeUndefined();
+  });
   it("forwards WebRTC offers and preserves text and binary input frames", async () => {
     const res = await fetch(base + "/vendor/serve-sim/helper/abc/webrtc/offer", {
       method: "POST",
@@ -88,6 +117,25 @@ describe("Device Hub proxy", () => {
     expect(auth).toBe("Bearer " + token);
     ws.close();
     await once(ws, "close");
+  });
+  it("tells the viewer why the device service closed its socket", async () => {
+    const open = async () => {
+      const connected = once(sockets, "connection");
+      const ws = new WebSocket(
+        base.replace("http:", "ws:") + "/vendor/serve-sim/helper/ws?device=a"
+      );
+      const closed = once(ws, "close").then(([code, reason]) => [code, String(reason)]);
+      const [upstream] = (await connected) as [WebSocket];
+      return { upstream, closed };
+    };
+    const refused = await open();
+    // Expo distinguishes this exact refusal from a full input queue.
+    const reason = "Simulator input unavailable; retry after other clients disconnect";
+    refused.upstream.close(1013, reason);
+    expect(await refused.closed).toEqual([1013, reason]);
+    const cutOff = await open();
+    cutOff.upstream.terminate();
+    expect(await cutOff.closed).toEqual([1005, ""]);
   });
   it("withholds a response that contains the bearer in an unexpected field", async () => {
     const response = await fetch(base + "/vendor/serve-sim/helper/abc/webrtc/offer", {

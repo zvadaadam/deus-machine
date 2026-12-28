@@ -696,7 +696,11 @@ describe("agentService.startTurn", () => {
     }
   });
 
-  it("names the live device on a turn and drops it when the view is gone", async () => {
+  it("names the live device first, then the newest simulator still owned by this workspace", async () => {
+    const own = "00000000-0000-4000-8000-000000000002";
+    db.exec(`INSERT INTO workspace_simulators (udid, workspace_id) VALUES
+      ('00000000-0000-4000-8000-000000000001', 'w'), ('${own}', 'w'),
+      ('00000000-0000-4000-8000-000000000003', NULL)`);
     const hub = new DeviceHub({ directory: "/unused", changed: () => {}, setupChanged: () => {} });
     hub.status = { phase: "ready", instance: "hub" };
     hub.endpoint = { origin: "http://127.0.0.1", token: "fixture" };
@@ -715,7 +719,10 @@ describe("agentService.startTurn", () => {
       });
       const [shown, gone] = mockLinkStartTurn.mock.calls;
       expect(noteText(shown![0].input)).toContain("--platform android --serial emulator-5556");
+      expect(noteText(shown![0].input)).not.toContain(own);
       expect(noteText(gone![0].input)).not.toContain("emulator-5556");
+      expect(noteText(gone![0].input)).toContain("not on screen now");
+      expect(noteText(gone![0].input)).toContain("--platform ios --udid " + own);
     } finally {
       await hub.shutdown();
     }

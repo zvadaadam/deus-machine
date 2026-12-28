@@ -6,8 +6,10 @@ import type { HubView } from "@shared/api/device-hub";
 import { createBackendChildEnv } from "@shared/lib/child-env";
 import { HUB_STREAM_MODE, type DeviceSetup, type HubStatus } from "@shared/types/device-hub";
 import { getErrorMessage } from "@shared/lib/errors";
+import { request } from "./devices";
 import { launch } from "./process";
-import { bootIdentity } from "./simctl";
+import { bootIdentity, deviceSets } from "./simctl";
+import { pendingSimulatorActions } from "./simulator-cleanup";
 import { deviceToolchains, liveViewSupport } from "./support";
 import {
   cliPath,
@@ -63,6 +65,7 @@ async function discover(
 interface HubOptions {
   directory: string;
   changed: (status: HubStatus, view: HubView) => void;
+  powerChanged?: (workspaceId: string, deviceId: string, booted: boolean) => void;
   setupChanged: () => void;
   idleMs?: number;
 }
@@ -72,10 +75,13 @@ export class DeviceHub {
   endpoint: HubEndpoint | null = null;
   private readonly views = new Set<HubView>();
   private idle?: NodeJS.Timeout;
+  private retireWhenIdle = false;
   private controller?: AbortController;
   private running?: Promise<void>;
   private disposed = false;
   private installed?: boolean;
+  /** Last launchd PID (0 after our shutdown), or an external stop before/after input retirement. */
+  private readonly boots = new Map<string, number | "off" | "retired">();
 
   constructor(private readonly options: HubOptions) {}
 
@@ -87,10 +93,36 @@ export class DeviceHub {
     if (this.status.phase === "idle" || this.status.phase === "error") this.start();
     return () => {
       this.views.delete(view);
-      if (!this.views.size && !this.disposed) {
-        this.idle = setTimeout(() => this.controller?.abort(), this.options.idleMs ?? 180_000);
-      }
+      this.stopWhenIdle();
     };
+  }
+
+  private stopWhenIdle() {
+    if (this.views.size || this.disposed) return;
+    clearTimeout(this.idle);
+    if (!this.retireWhenIdle) {
+      this.idle = setTimeout(() => this.controller?.abort(), this.options.idleMs ?? 180_000);
+      return;
+    }
+    const pending = pendingSimulatorActions();
+    if (pending) void pending.then(() => this.stopWhenIdle());
+    else this.controller?.abort();
+  }
+
+  // When the viewer leaves during archive, a warm serve-sim can show the
+  // restored phone but drop every tap. Keep other viewers and actions alive.
+  retireAfterArchive() {
+    this.retireWhenIdle = true;
+    this.stopWhenIdle();
+  }
+
+  /** Include every window, even one waiting for its first frame. */
+  viewedSimulators() {
+    const ids = new Set<string>();
+    for (const view of this.views) {
+      if (view.platform === "ios" && view.deviceId) ids.add(view.deviceId.toUpperCase());
+    }
+    return ids;
   }
 
   displayedDevice(workspaceId: string) {
@@ -104,7 +136,8 @@ export class DeviceHub {
           v.workspaceId === workspaceId &&
           v.displayedInstance === status.instance &&
           v.platform &&
-          v.deviceId
+          v.deviceId &&
+          (v.platform !== "ios" || !this.isStopped(v.deviceId))
       );
     if (!view?.platform || !view.deviceId || !/^[a-zA-Z0-9_:.[\]-]+$/.test(view.deviceId))
       return null;
@@ -151,28 +184,80 @@ export class DeviceHub {
   retry() {
     if (this.status.phase !== "error") return;
     this.start();
-    if (!this.views.size) {
-      clearTimeout(this.idle);
-      this.idle = setTimeout(() => this.controller?.abort(), this.options.idleMs ?? 180_000);
+    this.stopWhenIdle();
+  }
+
+  /** Shut down from the bar retires the input channel while the viewer stays attached. */
+  forgetBoot(id: string) {
+    this.boots.set(id, 0);
+  }
+
+  isStopped(id: string) {
+    const boot = this.boots.get(id);
+    return boot === "off" || boot === "retired";
+  }
+
+  private reportPower(id: string, booted: boolean) {
+    const workspaces = new Set(
+      [...this.views]
+        .filter((v) => v.platform === "ios" && v.deviceId === id)
+        .map((v) => v.workspaceId)
+    );
+    for (const workspace of workspaces) this.options.powerChanged?.(workspace, id, booted);
+  }
+
+  private async observedShutdown(id: string, signal: AbortSignal) {
+    if (this.boots.get(id) === "retired") return;
+    if (!this.isStopped(id)) {
+      this.boots.set(id, "off");
+      this.reportPower(id, false);
     }
+    // serve-sim discovery closes a stopped phone's input and answers null. Until
+    // its five-second boot cache expires, try this read again on the next sweep.
+    // Never send shutdown here: the person could already have restarted the phone.
+    const path = "/vendor/serve-sim/api?device=" + encodeURIComponent(id);
+    const session = await request(this.endpoint, path, undefined, 5000).catch(() => false);
+    if (session === null && !signal.aborted && this.boots.get(id) === "off")
+      this.boots.set(id, "retired");
   }
 
   private async watchBoots(signal: AbortSignal) {
-    const boots = new Map<string, number>();
+    const { boots } = this;
+    boots.clear();
     while (!signal.aborted) {
       const shown = new Set(
         [...this.views].filter((v) => v.platform === "ios").map((v) => v.deviceId)
       );
+      let inventory: ReturnType<typeof deviceSets> | undefined;
       for (const id of shown) {
         if (!id) continue;
-        const pid = await bootIdentity(id).catch(() => null);
-        if (!pid || signal.aborted) continue;
-        if (boots.has(id) && boots.get(id) !== pid) {
+        const last = boots.get(id);
+        const stopped = this.isStopped(id);
+        const pid = stopped ? null : await bootIdentity(id).catch(() => null);
+        // A look that a shutdown overtook tells of the boot before it.
+        if (signal.aborted || boots.get(id) !== last) continue;
+        if (pid) {
           // The old native input channel continues to accept taps after reboot but drops them.
-          this.controller?.abort();
-          return;
+          if (last && last !== pid) return this.controller?.abort();
+          boots.set(id, pid);
+          continue;
         }
-        boots.set(id, pid);
+
+        // A busy Xcode can lose a PID probe. Only an explicit Shutdown is conclusive.
+        // Once off, watch the device list instead of spawning processes on a stopped phone.
+        inventory ??= deviceSets().catch(() => []);
+        const state = (await inventory)
+          .flatMap(([, rows]) => rows)
+          .find((d) => d.udid === id)?.state;
+        if (signal.aborted || boots.get(id) !== last) continue;
+        if (state === "Shutdown") {
+          await this.observedShutdown(id, signal);
+        } else if (state === "Booted" && stopped) {
+          // A fast reboot can beat discovery. Only reuse the hub after confirmed retirement.
+          if (last !== "retired") return this.controller?.abort();
+          boots.delete(id);
+          this.reportPower(id, true);
+        }
       }
       await delay(2500, undefined, { signal });
     }
@@ -194,6 +279,7 @@ export class DeviceHub {
 
   private start() {
     if (this.running || this.disposed) return;
+    this.retireWhenIdle = false;
     const controller = new AbortController();
     this.controller = controller;
     this.running = this.run(controller.signal)

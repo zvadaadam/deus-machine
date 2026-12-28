@@ -1,14 +1,22 @@
 import type { ReactNode } from "react";
 import { CheckCircle2, Circle } from "lucide-react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { deviceSetup, retryDeviceHub } from "@shared/api/device-hub";
+import {
+  deleteWorkspaceSimulators,
+  deviceHubDevices,
+  deviceSetup,
+  retryDeviceHub,
+  workspaceSimulatorBytes,
+  workspaceSimulators,
+} from "@shared/api/device-hub";
 import type { DeviceSetup, DeviceSupport } from "@shared/types/device-hub";
 import { getErrorMessage } from "@shared/lib/errors";
 import { Button } from "@/components/ui/button";
 import { useDeviceSupport } from "@/features/device/useDeviceSupport";
 import { DeviceSetupLink } from "@/features/device/DeviceSetupLink";
 import { isTabVisible } from "@/features/workspace-tabs/registry";
-import { call } from "@/platform/ws";
+import { native } from "@/platform";
+import { call, getRuntimeClient } from "@/platform/ws";
 import { useQuerySubscription } from "@/shared/hooks/useQuerySubscription";
 
 function Row({
@@ -47,6 +55,72 @@ function tabStatus(liveView: DeviceSupport["liveView"], setup: DeviceSetup["setu
     working: "Setting up devices…",
     failed: "Setup failed",
   }[setup];
+}
+
+function diskSize(bytes: number | null | undefined) {
+  if (bytes == null) return "Size unavailable";
+  if (bytes < 1_000_000_000) return Math.ceil(bytes / 1_000_000) + " MB";
+  return (bytes / 1_000_000_000).toFixed(1) + " GB";
+}
+
+function SimulatorStorage() {
+  const queryKey = [workspaceSimulators.name];
+  useQuerySubscription(workspaceSimulators, { queryKey });
+  const { data, error } = useQuery({
+    queryKey,
+    queryFn: () => call(workspaceSimulators),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+  });
+  const count = data?.udids.length ?? 0;
+  const bytes = useQuery({
+    queryKey: [workspaceSimulatorBytes.name, data?.udids],
+    queryFn: () => call(workspaceSimulatorBytes, {}, { timeoutMs: 35_000 }),
+    enabled: count > 0 && !data?.deleting,
+    retry: false,
+  });
+  const remove = useMutation({
+    mutationFn: async (confirmed: string[], { client }) => {
+      const host = getRuntimeClient();
+      const agreed = await native.dialog.confirm(
+        "Delete Deus simulators?",
+        "This deletes every simulator Deus created, with its apps and data. Your own simulators stay."
+      );
+      if (!agreed) return;
+      await host.call(deleteWorkspaceSimulators, { confirmed });
+      void client.invalidateQueries({ queryKey: [deviceHubDevices.name] });
+    },
+  });
+  if (!data) return error ? <p role="alert">{getErrorMessage(error)}</p> : null;
+  if (!count) return null;
+  const problem = remove.error
+    ? getErrorMessage(remove.error)
+    : data.pending && !data.deleting
+      ? "Xcode couldn’t finish deleting simulators. Deus will try again when it starts."
+      : null;
+  return (
+    <>
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span role="status">
+          {count} {count === 1 ? "simulator" : "simulators"} made by Deus ·{" "}
+          {data.deleting ? "Deleting…" : bytes.isPending ? "Measuring…" : diskSize(bytes.data)}
+        </span>
+        <Button
+          variant="outline"
+          size="xs"
+          disabled={data.deleting || remove.isPending}
+          onClick={() => remove.mutate(data.udids)}
+        >
+          Delete Deus simulators…
+        </Button>
+      </div>
+      {problem && (
+        <p role="alert" className="text-destructive mt-1 text-sm">
+          {problem}
+        </p>
+      )}
+    </>
+  );
 }
 
 export function DevicesSection() {
@@ -114,7 +188,12 @@ export function DevicesSection() {
             label="iOS Simulators"
             ready={data.xcode.available}
             status={data.xcode.available ? "Ready" : <DeviceSetupLink platform="ios" />}
-            detail={data.xcode.version && "Xcode " + data.xcode.version}
+            detail={
+              <>
+                {data.xcode.version && "Xcode " + data.xcode.version}
+                {(enabled || data.xcode.available) && <SimulatorStorage />}
+              </>
+            }
           />
           <Row
             label="Android emulators"
@@ -125,7 +204,7 @@ export function DevicesSection() {
             label="Agents can use devices"
             ready
             status="Built in"
-            detail={`Agents open apps, tap and check screens with agent-device ${data.agentDeviceVersion}. They use the device your Device tab shows.`}
+            detail={`Agents use agent-device ${data.agentDeviceVersion} with the device on screen. When none is shown, Deus points them to the workspace’s newest simulator, if it has one.`}
           />
         </div>
       ) : (
