@@ -1,4 +1,4 @@
-/** Browser: local dev servers found on this computer and a cloud workspace's preview address. */
+/** Browser: local dev servers found on this computer, a cloud workspace's preview address, browser sign-in import, and local previews. */
 
 import { z } from "zod";
 import type { BrowserId, BrowserProfile, ImportCookie } from "../types/browser-import";

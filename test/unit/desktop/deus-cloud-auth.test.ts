@@ -397,7 +397,7 @@ describe("desktop Deus Cloud auth flow", () => {
     await vi.waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(1));
 
     await expect(startDeusCloudLogin()).rejects.toThrow(
-      "Deus Cloud sign-in is already in progress"
+      "Sign-in is already in progress. Finish it in your browser or cancel it in Deus."
     );
 
     resolveConfig(
@@ -509,7 +509,7 @@ describe("desktop Deus Cloud auth flow", () => {
     await expect(originalFetch(callbackUrl)).resolves.toMatchObject({ status: 200 });
 
     await expect(loginResult).resolves.toMatchObject({
-      message: "Deus Cloud returned an invalid desktop session",
+      message: "Deus couldn't verify this sign-in. Start again from the app.",
     });
     await expect(getDeusCloudSessionStatus()).resolves.toMatchObject({ signedIn: false });
   });

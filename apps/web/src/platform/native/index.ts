@@ -12,6 +12,7 @@ import * as window_ from "./window";
 import * as apps from "./apps";
 import * as dialog from "./dialog";
 import * as browserViews from "./browser-views";
+import * as agentBrowser from "./agent-browser";
 import * as events from "./events";
 import * as files from "./files";
 import * as deusCloud from "./deus-cloud";
@@ -22,6 +23,7 @@ export const native = {
   apps,
   dialog,
   browserViews,
+  agentBrowser,
   events,
   files,
   deusCloud,

@@ -44,7 +44,7 @@ interface CloudPreviewPanelProps {
 
 function previewTab(workspaceId: string, url: string): BrowserTabState {
   const tab = createBrowserTab(workspaceId);
-  return { ...tab, title: "Preview", url, currentUrl: url, history: [url], historyIndex: 0 };
+  return { ...tab, title: "Preview", url, currentUrl: url };
 }
 
 export function CloudPreviewPanel({
@@ -197,13 +197,7 @@ export function CloudPreviewPanel({
             className={cn("bg-bg-base h-full w-full border-0", !visible && "hidden")}
           />
         ) : tab ? (
-          <BrowserTab
-            key={tab.id}
-            tab={tab}
-            onUpdateTab={onUpdateTab}
-            onAddLog={() => {}}
-            visible={visible}
-          />
+          <BrowserTab key={tab.id} tab={tab} onUpdateTab={onUpdateTab} visible={visible} />
         ) : (
           <div className="text-text-muted flex h-full items-center justify-center px-6 text-center text-xs">
             The computer hasn't reported its address yet — it appears once the sandbox is running.

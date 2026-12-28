@@ -23,6 +23,9 @@ import {
   setArtifactTemplateEnabled,
 } from "../../../src/services/artifacts/templates";
 import * as deviceHub from "../../../src/services/device-hub";
+import { configureBrowserLink } from "../../../src/services/agent-browser";
+import { withTurnContext } from "../../../src/services/agent/turn-context";
+import { closeAllBrowserSessions } from "../../../../agent-server";
 import * as environment from "../../../src/services/project-environment.service";
 import { sessionTools } from "../../../src/services/session-tools";
 import * as streams from "../../../src/services/streams";
@@ -159,9 +162,59 @@ beforeEach(async () => {
   await agent.init({ sessionTools });
 });
 afterEach(async () => {
+  configureBrowserLink(null);
+  await closeAllBrowserSessions();
   await agent.shutdown();
   db.close();
   fs.rmSync(data.dir, { recursive: true });
+});
+
+const TABS_IN_DEUS = "opens tabs in the person's Browser in Deus";
+const SIGNED_IN = "signed in to the person's accounts";
+const ASK_IN_CHAT = "say in chat what you need and on which page, then end your turn";
+const NO_PASSWORD = "Never ask for a password in chat.";
+
+it("tells a local chat with the desktop bridge how Browser tabs work, once", async () => {
+  configureBrowserLink({ port: 45123, token: "spawn-token" });
+  const firstTurn = await turn();
+  expect(firstTurn.note).toContain(TABS_IN_DEUS);
+  expect(firstTurn.note).toContain("can use them too");
+  expect(firstTurn.note).toContain(SIGNED_IN);
+  expect(firstTurn.note).toContain(ASK_IN_CHAT);
+  expect(firstTurn.note).toContain(NO_PASSWORD);
+  const cfgPath = firstTurn.config.env!.AGENT_BROWSER_CONFIG!;
+  expect(JSON.parse(fs.readFileSync(cfgPath, "utf8"))).toMatchObject({
+    cdp: expect.stringMatching(/^ws:\/\/127\.0\.0\.1:45123\/w\/chat\//),
+  });
+  expect((await turn()).input).toBe("Hello");
+});
+
+it("picks browser note text from TurnFacts.windowBrowser", () => {
+  const none = noteText(
+    withTurnContext({ sessionId: "facts-1", turnId: "t1", resumed: false }, "Hi", {
+      windowBrowser: false,
+    })
+  );
+  expect(none).not.toMatch(/Browser in Deus/);
+
+  const withBrowser = noteText(
+    withTurnContext({ sessionId: "facts-2", turnId: "t1", resumed: false }, "Hi", {
+      windowBrowser: true,
+    })
+  );
+  expect(withBrowser).toContain(TABS_IN_DEUS);
+  expect(withBrowser).toContain(ASK_IN_CHAT);
+  expect(withBrowser).toContain(NO_PASSWORD);
+});
+
+it("says nothing of the window browser without a desktop bridge port", async () => {
+  expect((await turn()).note).not.toMatch(/Browser in Deus/);
+});
+
+it("says nothing of the window browser in a cloud chat", async () => {
+  configureBrowserLink({ port: 45123, token: "spawn-token" });
+  db.exec("UPDATE workspaces SET kind = 'cloud'");
+  expect((await turn()).note).not.toMatch(/Browser in Deus/);
 });
 
 const TEMPLATES = ["diagram", "sequence-diagram", "performance"];

@@ -13,13 +13,11 @@
  * changes don't destroy the guest page, and the container stacks normally
  * alongside DOM (so dropdowns, overlays, and splitters layer above it).
  */
-import { isLoopbackHttpUrl, WEBVIEW_PARTITION } from "@shared/browser";
-import { BROWSER_LOOPBACK_LOCK_CLEARED } from "@shared/events";
+import { WEBVIEW_PARTITION } from "@shared/browser";
 import { native } from "@/platform/native";
-import { setLoopbackLock } from "@/platform/native/browser-views";
-import { BLANK_URL, isBlankUrl } from "./types";
-
-export type Bounds = { x: number; y: number; width: number; height: number };
+import { BLANK_URL } from "./types";
+import { keepFocusWithThePerson, type FocusKeeper } from "./webview-focus";
+import { placePage, UNMEASURED_PANE, type Bounds, type Size } from "./webview-placement";
 
 export interface WebviewState {
   bounds: Bounds | null;
@@ -28,11 +26,6 @@ export interface WebviewState {
 
 /** Re-exported so existing browser-feature imports keep their local source. */
 export { WEBVIEW_PARTITION };
-
-/** z-index reserved for <webview> guests and the overlays that must render
- *  on top of them (focus-mode composer, inspect overlays). */
-export const WEBVIEW_BASE_Z = 0;
-export const WEBVIEW_OVERLAY_Z = 20;
 
 // Global CSS override — beats Electron's UA `<webview>` rule
 // (`display: inline-flex; width: 300px; height: 300px`) with !important so the
@@ -47,6 +40,7 @@ if (typeof document !== "undefined") {
         display: flex !important;
         width: 100% !important;
         height: 100% !important;
+        background: var(--color-white);
       }
       webview[hidden] { display: none !important; }
     `;
@@ -54,46 +48,8 @@ if (typeof document !== "undefined") {
   }
 }
 
-// Module-level flag toggled by `WebviewManager.setPointerEventsEnabled`.
-// Read at every `applyVisible` call so a sync triggered mid-drag (by the
-// splitter's panel-resize → ResizeObserver → bounds-update chain) doesn't
-// clobber the drag's pointer-events:none guard. Without this, every drag
-// step would momentarily re-enable pointer events and the drag would
-// freeze as soon as the cursor crossed into the webview.
-let pointerEventsDisabled = false;
-
-const HIDDEN_STYLE: Partial<CSSStyleDeclaration> = {
-  position: "fixed",
-  top: "0",
-  left: "-10000px",
-  width: "1px",
-  height: "1px",
-  opacity: "0",
-  visibility: "hidden",
-  pointerEvents: "none",
-  zIndex: String(WEBVIEW_BASE_Z),
-};
-
-function applyHidden(el: HTMLElement): void {
-  Object.assign(el.style, HIDDEN_STYLE);
-}
-
-function applyVisible(el: HTMLElement, bounds: Bounds): void {
-  Object.assign(el.style, {
-    position: "fixed",
-    top: `${bounds.y}px`,
-    left: `${bounds.x}px`,
-    width: `${bounds.width}px`,
-    height: `${bounds.height}px`,
-    opacity: "1",
-    visibility: "visible",
-    pointerEvents: pointerEventsDisabled ? "none" : "auto",
-    zIndex: String(WEBVIEW_BASE_Z),
-  });
-}
-
 /** Decide what bounds to actually render:
- *   - hidden: null (apply HIDDEN_STYLE)
+ *   - hidden: null
  *   - visible + valid bounds: use them
  *   - visible but invalid (null or zero-dim): fall back to cached last-visible
  *     bounds so mid-transition flashes don't reset the container to hidden.
@@ -133,211 +89,138 @@ export class WebviewInstance {
   readonly webview: WebviewElement;
   private state: WebviewState = { bounds: null, isVisible: false };
   private lastVisibleBounds: Bounds | null = null;
-  private isAttached = false;
+  /** An agent's tab, and not one of the person's own, for its whole life. */
+  readonly isAgentPage: boolean;
+  /** The person's inspector is on, and the agent's input is refused. */
+  held = false;
+  /** Order of the agent's last use, for choosing between pages at the same address. */
+  lastUsed = 0;
+  private pointer: boolean;
+  private paneSize: Size;
+  private settleReady!: (webContentsId: number | null) => void;
   private domReady = false;
-  private autoHandoffLocked: boolean;
-  private lockGeneration: number;
-  private pendingAutoNavigation: (() => void) | null = null;
-  private onUnlock?: () => void;
-  private readonly onManagerUnlock?: () => void;
+  private readonly attached: Promise<unknown>;
+  /** The guest's webContents id once its page can be driven; null when the tab closed first. */
+  readonly ready = new Promise<number | null>((resolve) => {
+    this.settleReady = resolve;
+  });
 
   constructor(
     id: string,
     initialUrl: string,
     options?: {
-      autoHandoffLocked?: boolean;
-      onUnlock?: () => void;
-      onManagerUnlock?: () => void;
+      isAgentPage?: boolean;
+      pointer?: boolean;
+      paneSize?: Size;
     }
   ) {
     this.id = id;
-    this.autoHandoffLocked = Boolean(options?.autoHandoffLocked);
-    this.lockGeneration = this.autoHandoffLocked ? 1 : 0;
-    this.onUnlock = options?.onUnlock;
-    this.onManagerUnlock = options?.onManagerUnlock;
+    this.isAgentPage = options?.isAgentPage ?? false;
+    this.pointer = options?.pointer ?? true;
+    this.paneSize = options?.paneSize ?? UNMEASURED_PANE;
     this.container = document.createElement("div");
     this.container.dataset.browserTabId = id;
-    applyHidden(this.container);
     this.container.style.display = "flex";
     this.container.style.flexDirection = "column";
 
     this.webview = document.createElement("webview") as WebviewElement;
     this.webview.setAttribute("partition", WEBVIEW_PARTITION);
     this.webview.setAttribute("allowpopups", "");
+    // See-through by default, a page with no background of its own shows the window's colour
+    // where a browser shows white. Between two pages there is none, and the element's shows.
+    this.webview.setAttribute("webpreferences", "transparent=no");
+    this.place();
 
-    // For unclicked auto-handoff tabs, start on about:blank so we can arm the
-    // main-process `will-redirect` / `will-navigate` loopback lock on dom-ready
-    // BEFORE the loopback URL starts fetching (zero attach-time redirect race).
-    const safeInitialUrl = this.autoHandoffLocked ? BLANK_URL : initialUrl || BLANK_URL;
-    if (this.autoHandoffLocked && !isBlankUrl(initialUrl) && isLoopbackHttpUrl(initialUrl)) {
-      this.queueAutoNavigation(initialUrl);
-    }
-    this.webview.setAttribute("src", safeInitialUrl);
-
-    this.bindAutoHandoffGuards();
+    this.webview.setAttribute("src", initialUrl || BLANK_URL);
+    this.attached = new Promise((resolve) =>
+      this.webview.addEventListener("did-attach", resolve, { once: true })
+    );
+    this.webview.addEventListener(
+      "dom-ready",
+      () => {
+        this.domReady = true;
+        this.settleReady(this.webview.getWebContentsId());
+      },
+      { once: true }
+    );
 
     this.container.append(this.webview);
     document.body.append(this.container);
   }
 
-  private bindAutoHandoffGuards(): void {
-    const onExternalAttempt = (event: Event) => {
-      if (!this.autoHandoffLocked) return;
-      const url = (event as unknown as { url?: string }).url;
-      if (!url || isBlankUrl(url) || isLoopbackHttpUrl(url)) return;
-      event.preventDefault?.();
-      try {
-        this.webview.stop();
-      } catch {
-        // Guest may not be attached yet in non-Electron environments.
-      }
-    };
-
-    const onUserInteract = (event: Event) => {
-      if (!this.autoHandoffLocked) return;
-      if (event.type === "keydown") {
-        const key = (event as KeyboardEvent).key;
-        if (key !== "Enter" && key !== " ") return;
-      }
-      void this.setAutoHandoffLocked(false);
-    };
-
-    const onDomReady = () => {
-      this.domReady = true;
-      this.pendingAutoNavigation?.();
-      this.pendingAutoNavigation = null;
-    };
-
-    this.webview.addEventListener("dom-ready", onDomReady, { once: true });
-    this.webview.addEventListener("will-navigate", onExternalAttempt);
-    this.webview.addEventListener("did-redirect-navigation", onExternalAttempt);
-    this.container.addEventListener("pointerdown", onUserInteract, true);
-    this.container.addEventListener("keydown", onUserInteract, true);
+  /** Load a page, once there is a guest to load it in: not once a first page that may hang has. */
+  navigate(url: string): void {
+    void this.attached.then(() => this.webview.loadURL(url)).catch(() => {});
   }
 
-  private async syncMainLoopbackLock(locked: boolean, generation?: number): Promise<boolean> {
-    try {
-      const wcId = this.webview.getWebContentsId();
-      const res = await setLoopbackLock(wcId, locked, generation);
-      return res.success === true;
-    } catch {
-      return false;
-    }
-  }
-
-  setOnUnlock(callback?: () => void): void {
-    this.onUnlock = callback;
-  }
-
-  private notifyUnlock(): void {
-    this.onManagerUnlock?.();
-    this.onUnlock?.();
-  }
-
-  /**
-   * Clear renderer-side lock when main process notifies us of a guest click/key
-   * unlock — ignoring stale notifications from earlier handoff generations.
-   */
-  clearLockFromMain(generation: number): void {
-    if (!this.autoHandoffLocked || generation !== this.lockGeneration) return;
-    this.autoHandoffLocked = false;
-    this.pendingAutoNavigation = null;
-    this.notifyUnlock();
-  }
-
-  async setAutoHandoffLocked(locked: boolean): Promise<boolean> {
-    this.autoHandoffLocked = locked;
-    if (locked) {
-      const gen = ++this.lockGeneration;
-      return this.syncMainLoopbackLock(true, gen);
-    }
-    this.lockGeneration++;
-    this.pendingAutoNavigation = null;
-    this.notifyUnlock();
-    return this.syncMainLoopbackLock(false);
-  }
-
-  isAutoHandoffLocked(): boolean {
-    return this.autoHandoffLocked;
-  }
-
-  currentLockGeneration(): number {
-    return this.lockGeneration;
-  }
-
-  private queueAutoNavigation(url: string, onArmed?: () => void): void {
-    const generation = this.lockGeneration;
-    const load = () => {
-      void this.syncMainLoopbackLock(true, generation).then((armed) => {
-        if (!armed || !this.autoHandoffLocked || generation !== this.lockGeneration) return;
-        onArmed?.();
-        void this.webview.loadURL(url).catch(() => {});
-      });
-    };
-    if (this.domReady) load();
-    else this.pendingAutoNavigation = load;
-  }
-
-  navigate(url: string, options?: { autoHandoff?: boolean; onArmed?: () => void }): boolean {
-    if (options?.autoHandoff) {
-      if (!isLoopbackHttpUrl(url)) return false;
-      this.autoHandoffLocked = true;
-      this.lockGeneration++;
-      this.queueAutoNavigation(url, options.onArmed);
-      return true;
-    }
-
-    this.autoHandoffLocked = false;
-    this.lockGeneration++;
-    this.pendingAutoNavigation = null;
-    this.notifyUnlock();
-    void this.syncMainLoopbackLock(false).then(() => {
-      void this.webview.loadURL(url).catch(() => {});
-    });
-    return true;
-  }
-
-  /** Publish new bounds + visibility. Single place that writes style. */
+  /** Publish new bounds + visibility. */
   sync(next: WebviewState): void {
-    this.isAttached = true;
     this.state = next;
-    const target = resolveBounds(next, this.lastVisibleBounds);
-    if (target == null) {
-      applyHidden(this.container);
-      return;
-    }
-    this.lastVisibleBounds = target;
-    applyVisible(this.container, target);
+    this.place();
   }
 
   /** Hide without forgetting bounds — cheap "component unmounted but tab
    *  stays alive" path. Callers that truly close the tab use dispose(). */
   detach(): void {
-    this.isAttached = false;
-    this.state = { bounds: null, isVisible: false };
-    applyHidden(this.container);
+    this.sync({ bounds: null, isVisible: false });
   }
 
-  /** Re-apply last known bounds — called on window focus / visibilitychange
-   *  to recover from cases where Chromium drops our layout. */
-  resync(): void {
-    if (!this.isAttached) return;
-    const target = resolveBounds(this.state, this.lastVisibleBounds);
-    if (target == null) applyHidden(this.container);
-    else applyVisible(this.container, target);
+  /** Where the page is now. A tab's stored address follows only while its workspace is on screen. */
+  address(): string {
+    return this.domReady ? this.webview.getURL() : "";
+  }
+
+  isOnScreen(): boolean {
+    return this.state.isVisible;
+  }
+
+  /**
+   * Keep a parked page from the Tab key and from a screen reader: it is drawn
+   * then, out of sight. Not with `inert`, which could take the agent's own input too.
+   */
+  private limitAccess(isShown: boolean): void {
+    if (isShown) {
+      this.webview.removeAttribute("tabindex");
+      this.container.removeAttribute("aria-hidden");
+      return;
+    }
+    this.webview.setAttribute("tabindex", "-1");
+    this.container.setAttribute("aria-hidden", "true");
+    if (document.activeElement === this.webview) this.webview.blur();
+  }
+
+  setPointer(enabled: boolean): void {
+    this.pointer = enabled;
+    this.place();
+  }
+
+  setPaneSize(size: Size): void {
+    this.paneSize = size;
+    this.place();
+  }
+
+  /** The single place that writes style. Also run on window focus and visibility
+   *  changes, to recover from cases where Chromium drops our layout. */
+  place(): void {
+    const bounds = resolveBounds(this.state, this.lastVisibleBounds);
+    if (bounds) this.lastVisibleBounds = bounds;
+    const { isAgentPage, paneSize, pointer } = this;
+    Object.assign(this.container.style, placePage({ bounds, isAgentPage, paneSize, pointer }));
+    if (isAgentPage) this.limitAccess(bounds !== null);
   }
 
   dispose(): void {
-    this.lockGeneration++;
-    this.pendingAutoNavigation = null;
+    this.settleReady(null);
     this.container.remove();
   }
 }
 
 class WebviewManagerImpl {
   private instances = new Map<string, WebviewInstance>();
-  private autoHandoffTabs = new Set<string>();
   private globalListenersBound = false;
+  private focus: FocusKeeper | null = null;
+  private pointer = true;
+  private paneSize = UNMEASURED_PANE;
 
   /** Temporarily disable pointer events on every live webview container so
    *  the host can receive pointermove events during a panel-splitter drag.
@@ -349,53 +232,35 @@ class WebviewManagerImpl {
    *  crosses into the webview, those listeners stop firing and the drag
    *  freezes (feels "stuck"). Toggling pointer-events: none on the
    *  container makes the webview transparent to input, so events reach
-   *  the document and the drag completes. Restore on drag end.
-   *
-   *  The module-level `pointerEventsDisabled` flag is ALSO read by
-   *  `applyVisible` so a concurrent sync (triggered mid-drag by the
-   *  ResizeObserver chain that tracks panel size → bounds → sync) doesn't
-   *  restore pointer-events:auto and re-trap the drag. */
+   *  the document and the drag completes. Restore on drag end. Each instance
+   *  keeps the flag, so a sync mid-drag (panel size → bounds → sync) or a page
+   *  made mid-drag does not trap the drag again. */
   setPointerEventsEnabled(enabled: boolean): void {
-    pointerEventsDisabled = !enabled;
-    const value = enabled ? "auto" : "none";
-    for (const inst of this.instances.values()) {
-      inst.container.style.pointerEvents = value;
-    }
+    this.pointer = enabled;
+    for (const inst of this.instances.values()) inst.setPointer(enabled);
   }
 
-  /** Mark a tab as locked to loopback origins until explicit user interaction/navigation. */
-  markAutoHandoff(id: string): void {
-    this.autoHandoffTabs.add(id);
-    const inst = this.instances.get(id);
-    if (inst) void inst.setAutoHandoffLocked(true);
-  }
-
-  /** Lift the auto-handoff loopback lock (e.g. user typed a URL or clicked navigation). */
-  async clearAutoHandoffLock(id: string): Promise<void> {
-    this.autoHandoffTabs.delete(id);
-    const inst = this.instances.get(id);
-    if (inst) await inst.setAutoHandoffLocked(false);
-  }
-
-  isAutoHandoffLocked(id: string): boolean {
-    const inst = this.instances.get(id);
-    return inst ? inst.isAutoHandoffLocked() : this.autoHandoffTabs.has(id);
+  /** The Browser pane was measured: the pages behind take its size. A collapsed pane has none. */
+  setPaneSize(size: Size): void {
+    const { width, height } = this.paneSize;
+    if (size.width <= 0 || size.height <= 0) return;
+    if (size.width === width && size.height === height) return;
+    this.paneSize = size;
+    for (const inst of this.instances.values()) inst.setPaneSize(size);
   }
 
   getOrCreate(
     id: string,
     initialUrl: string,
-    options?: { autoHandoffLocked?: boolean; onUnlock?: () => void }
+    options?: { isAgentPage?: boolean }
   ): WebviewInstance {
     let inst = this.instances.get(id);
     if (inst) return inst;
     this.ensureGlobalListeners();
-    const locked = Boolean(options?.autoHandoffLocked) || this.autoHandoffTabs.has(id);
-    if (locked) this.autoHandoffTabs.add(id);
     inst = new WebviewInstance(id, initialUrl, {
-      autoHandoffLocked: locked,
-      onUnlock: options?.onUnlock,
-      onManagerUnlock: () => this.autoHandoffTabs.delete(id),
+      isAgentPage: options?.isAgentPage,
+      pointer: this.pointer,
+      paneSize: this.paneSize,
     });
     this.instances.set(id, inst);
     return inst;
@@ -405,21 +270,36 @@ class WebviewManagerImpl {
     return this.instances.get(id) ?? null;
   }
 
-  /** Navigate an already-mounted tab's webview in place; returns false if not mounted or blocked. */
-  navigate(
-    id: string,
-    url: string,
-    options?: { autoHandoff?: boolean; onArmed?: () => void }
-  ): boolean {
+  /** The person is in this agent's page, or it is held for them: what they type there is theirs. */
+  isPersonHere(id: string): boolean {
     const inst = this.instances.get(id);
-    if (!inst) return false;
-    if (options?.autoHandoff) {
-      if (!isLoopbackHttpUrl(url)) return false;
-      this.autoHandoffTabs.add(id);
-    } else {
-      this.autoHandoffTabs.delete(id);
-    }
-    return inst.navigate(url, options);
+    return !!inst && (inst.held || this.isPersonIn(id));
+  }
+
+  isPersonIn(id: string): boolean {
+    const inst = this.instances.get(id);
+    return !!inst && !!this.focus?.isPersonIn(inst.webview);
+  }
+
+  /** The person pressed an agent's page. */
+  enter(id: string): void {
+    const inst = this.instances.get(id);
+    if (inst) this.focus?.enter(inst.webview);
+  }
+
+  /** The tab whose page has the window's focus. */
+  focusedId(): string | undefined {
+    return [...this.instances.values()].find(({ webview }) => webview === document.activeElement)
+      ?.id;
+  }
+
+  private pageOf(element: Element | null): WebviewInstance | undefined {
+    return [...this.instances.values()].find((inst) => inst.webview === element);
+  }
+
+  /** Navigate a tab's page in place. A tab with no page yet loads its own address when it gets one. */
+  navigate(id: string, url: string): void {
+    this.instances.get(id)?.navigate(url);
   }
 
   /** The guest webContents id behind a tab's webview — null before the guest
@@ -435,7 +315,6 @@ class WebviewManagerImpl {
   }
 
   dispose(id: string): void {
-    this.autoHandoffTabs.delete(id);
     const inst = this.instances.get(id);
     if (!inst) return;
     inst.dispose();
@@ -443,7 +322,6 @@ class WebviewManagerImpl {
   }
 
   disposeAll(): void {
-    this.autoHandoffTabs.clear();
     for (const inst of this.instances.values()) inst.dispose();
     this.instances.clear();
   }
@@ -452,20 +330,20 @@ class WebviewManagerImpl {
     if (this.globalListenersBound) return;
     if (typeof window === "undefined") return;
     this.globalListenersBound = true;
+    this.focus = keepFocusWithThePerson({
+      isAgentPage: (element) => !!this.pageOf(element)?.isAgentPage,
+      isHeld: (element) => !!this.pageOf(element)?.held,
+      onPersonIn: (page, isIn) => {
+        const id = this.pageOf(page)?.id;
+        if (id) void native.agentBrowser.setPersonIn(id, isIn);
+      },
+    });
     const resyncAll = () => {
-      for (const inst of this.instances.values()) inst.resync();
+      for (const inst of this.instances.values()) inst.place();
     };
     window.addEventListener("focus", resyncAll);
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") resyncAll();
-    });
-    native.events.on(BROWSER_LOOPBACK_LOCK_CLEARED, ({ webContentsId, generation }) => {
-      for (const [tabId, inst] of this.instances.entries()) {
-        if (this.webContentsIdOf(tabId) === webContentsId) {
-          inst.clearLockFromMain(generation);
-          break;
-        }
-      }
     });
   }
 }

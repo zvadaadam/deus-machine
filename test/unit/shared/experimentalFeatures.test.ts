@@ -69,10 +69,11 @@ describe("experimental feature registry", () => {
         saveSetting: vi.fn().mockResolvedValue(true),
       })
     );
+    const decoded = html.replaceAll("&#x27;", "'");
 
     for (const [key, feature] of Object.entries(EXPERIMENTAL_FEATURES)) {
-      expect(html).toContain(feature.label);
-      expect(html).toContain(feature.description);
+      expect(decoded).toContain(feature.label);
+      expect(decoded).toContain(feature.description);
       expect(html).toContain(`id="${feature.id}"`);
       const checkedPattern = new RegExp(
         `id="${feature.id}"[^>]*aria-checked="${key === "experimental_automations" ? "true" : "false"}"`

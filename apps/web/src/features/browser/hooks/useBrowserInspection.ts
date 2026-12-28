@@ -17,7 +17,7 @@ import {
   type BrowserTabState,
   type ElementSelectedEvent,
 } from "../types";
-import type { Bounds } from "../webview-manager";
+import type { Bounds } from "../webview-placement";
 
 const INSPECT_SCREENSHOT_PADDING = 24;
 

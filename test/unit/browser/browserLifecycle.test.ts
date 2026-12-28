@@ -7,11 +7,8 @@ import type { Workspace } from "@/shared/types";
 const state = vi.hoisted(() => ({
   disposedIds: new Set<string>(),
   mountedTabs: new Map<string, BrowserTabState>(),
+  mountCounts: new Map<string, number>(),
   latestUpdateCallbacks: new Map<string, (id: string, updates: Partial<BrowserTabState>) => void>(),
-  latestLogCallbacks: new Map<
-    string,
-    (id: string, level: "log" | "info" | "warn" | "error", msg: string) => void
-  >(),
   autoUpdateOnMount: false,
 }));
 
@@ -22,7 +19,15 @@ vi.mock("@/platform/capabilities", () => ({
   capabilities: { nativeBrowser: true },
 }));
 vi.mock("@/features/browser/webview-manager", () => ({
-  webviewManager: { webContentsIdOf: () => undefined },
+  webviewManager: {
+    get: (id: string) => (state.mountedTabs.has(id) ? { id } : null),
+    focusedId: () => undefined,
+    navigate: vi.fn(),
+    dispose: (id: string) => {
+      state.disposedIds.add(id);
+    },
+    webContentsIdOf: () => undefined,
+  },
 }));
 vi.mock("@/features/browser/hooks/useBrowserInspection", () => ({
   useBrowserInspection: () => ({
@@ -55,23 +60,21 @@ vi.mock("@/features/browser/ui/BrowserTab", () => ({
     {
       tab,
       onUpdateTab,
-      onAddLog,
     }: {
       tab: BrowserTabState;
       onUpdateTab: (id: string, updates: Partial<BrowserTabState>) => void;
-      onAddLog: (id: string, level: "log" | "info" | "warn" | "error", msg: string) => void;
     },
     _ref
   ) {
     state.latestUpdateCallbacks.set(tab.id, onUpdateTab);
-    state.latestLogCallbacks.set(tab.id, onAddLog);
     useEffect(() => {
       state.mountedTabs.set(tab.id, tab);
     }, [tab]);
     useEffect(() => {
       state.mountedTabs.set(tab.id, tab);
+      state.mountCounts.set(tab.id, (state.mountCounts.get(tab.id) ?? 0) + 1);
       if (state.autoUpdateOnMount) {
-        onUpdateTab(tab.id, { loading: true, injected: true });
+        onUpdateTab(tab.id, { loading: true, inspectScriptLoaded: true });
       }
       return () => {
         state.mountedTabs.delete(tab.id);
@@ -88,9 +91,11 @@ import {
   useCloudPreviewStore,
 } from "@/features/browser/cloud/cloudPreviewStore";
 import {
+  layoutsForSave,
   useWorkspaceLayoutStore,
   workspaceLayoutActions,
 } from "@/features/workspace/store/workspaceLayoutStore";
+import { createBrowserTabItem } from "@/features/workspace-tabs/types";
 
 function makeWorkspace(id: string): Workspace {
   return {
@@ -124,15 +129,18 @@ function makeMockElement(tag: string) {
     tagName: tag.toUpperCase(),
     style: {},
     children: [] as unknown[],
-    appendChild(child: unknown) {
+    appendChild(child: { parentNode?: unknown }) {
+      child.parentNode = this;
       this.children.push(child);
       return child;
     },
-    insertBefore(child: unknown) {
+    insertBefore(child: { parentNode?: unknown }) {
+      child.parentNode = this;
       this.children.push(child);
       return child;
     },
-    removeChild(child: unknown) {
+    removeChild(child: { parentNode?: unknown }) {
+      child.parentNode = null;
       const idx = this.children.indexOf(child);
       if (idx >= 0) this.children.splice(idx, 1);
       return child;
@@ -150,8 +158,8 @@ describe("Browser lifecycle regressions", () => {
   beforeEach(() => {
     state.disposedIds.clear();
     state.mountedTabs.clear();
+    state.mountCounts.clear();
     state.latestUpdateCallbacks.clear();
-    state.latestLogCallbacks.clear();
     state.autoUpdateOnMount = false;
     useCloudPreviewStore.setState({ byWorkspace: {}, fromChat: {}, pending: null });
     useWorkspaceLayoutStore.setState({ layouts: {} });
@@ -176,12 +184,16 @@ describe("Browser lifecycle regressions", () => {
     vi.stubGlobal("requestAnimationFrame", () => 1);
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.spyOn(console, "error");
     root = createRoot(container as unknown as Element);
   });
 
   afterEach(() => {
     act(() => root.unmount());
     vi.unstubAllGlobals();
+    const errors = vi.mocked(console.error).mock.calls;
+    vi.restoreAllMocks();
+    expect(errors).toEqual([]);
   });
 
   it("CloudPreviewPanel under StrictMode mounts a live non-disposed tab, ignores stale updates, and consumes pending requests", () => {
@@ -227,7 +239,7 @@ describe("Browser lifecycle regressions", () => {
     expect(nextTab.url).toBe("https://5173-sandbox.e2b.app/dashboard");
   });
 
-  it("BrowserHost preserves all sibling tabs' mount runtime state and ignores closed tabs' late updates/logs", () => {
+  it("BrowserHost preserves all sibling tabs' mount runtime state and ignores closed tabs' late updates", () => {
     state.autoUpdateOnMount = true;
     const wsId = "ws-browser-multi";
     useWorkspaceLayoutStore.setState({
@@ -253,15 +265,14 @@ describe("Browser lifecycle regressions", () => {
       );
     });
 
-    // Both tab-1 and tab-2 mounted and wrote runtime state; tab-2's mount must NOT prune tab-1.
+    // Both sibling tabs mount with their runtime state intact (neither is pruned on mount).
     expect(state.mountedTabs.get("tab-1")?.loading).toBe(true);
-    expect(state.mountedTabs.get("tab-1")?.injected).toBe(true);
+    expect(state.mountedTabs.get("tab-1")?.inspectScriptLoaded).toBe(true);
     expect(state.mountedTabs.get("tab-2")?.loading).toBe(true);
-    expect(state.mountedTabs.get("tab-2")?.injected).toBe(true);
+    expect(state.mountedTabs.get("tab-2")?.inspectScriptLoaded).toBe(true);
 
-    // Capture callbacks before closing tab-1.
+    // Capture callback before closing tab-1.
     const tab1Update = state.latestUpdateCallbacks.get("tab-1")!;
-    const tab1Log = state.latestLogCallbacks.get("tab-1")!;
 
     // Close tab-1 from the store.
     act(() => {
@@ -284,11 +295,10 @@ describe("Browser lifecycle regressions", () => {
     // Late callbacks from closed tab-1 must be ignored without reviving its runtime state.
     act(() => {
       tab1Update("tab-1", { devtoolsOpen: true, loading: false });
-      tab1Log("tab-1", "info", "late log after close");
     });
 
     // Re-opening a tab with the same ID starts fresh with default runtime, proving tab-1 was pruned
-    // and late updates/logs were dropped.
+    // and late updates were dropped.
     state.autoUpdateOnMount = false;
     act(() => {
       useWorkspaceLayoutStore.setState({
@@ -306,6 +316,121 @@ describe("Browser lifecycle regressions", () => {
     });
 
     expect(state.mountedTabs.get("tab-1")?.devtoolsOpen).toBe(false);
-    expect(state.mountedTabs.get("tab-1")?.consoleLogs).toEqual([]);
+    expect(state.mountedTabs.get("tab-1")?.inspectScriptLoaded).toBe(false);
+  });
+
+  it("saves browser tabs asleep, wakes them on first view in a visible pane, and keeps them loaded", () => {
+    const wsId = "ws-asleep";
+    const frontId = workspaceLayoutActions.openBrowserTab(wsId, "http://localhost:3000/front");
+    const backId = workspaceLayoutActions.openBrowserTab(wsId, "http://localhost:3000/back");
+    const unusedId = workspaceLayoutActions.openBrowserTab(wsId, "http://localhost:3000/unused");
+    workspaceLayoutActions.selectWorkspaceTab(wsId, frontId);
+
+    // Saved layout marks every remembered browser tab asleep.
+    const saved = layoutsForSave(useWorkspaceLayoutStore.getState().layouts);
+    expect(saved[wsId]?.workspaceTabs.every((t) => t.kind === "browser" && t.asleep === true)).toBe(
+      true
+    );
+
+    // Simulate restart by hydrating the saved layout, plus an agent tab opened in the new visit.
+    useWorkspaceLayoutStore.setState({ layouts: saved });
+    const agentTab = createBrowserTabItem(wsId, "", { ownerSessionId: "chat-1" });
+    workspaceLayoutActions.addBackgroundBrowserTab(wsId, agentTab);
+
+    // Pane hidden: remembered tabs stay asleep; the agent tab mounts at once.
+    act(() => {
+      root.render(
+        createElement(BrowserHost, { workspaceId: wsId, activeTabId: frontId, panelVisible: false })
+      );
+    });
+    expect([...state.mountedTabs.keys()]).toEqual([agentTab.id]);
+
+    // Pane revealed with frontId in front: only frontId wakes and mounts with its saved URL.
+    act(() => {
+      root.render(
+        createElement(BrowserHost, { workspaceId: wsId, activeTabId: frontId, panelVisible: true })
+      );
+    });
+    expect(state.mountedTabs.get(frontId)?.currentUrl).toBe("http://localhost:3000/front");
+    expect(state.mountedTabs.has(backId)).toBe(false);
+    expect(state.mountedTabs.has(unusedId)).toBe(false);
+
+    // Switching to backId wakes it while frontId keeps its page without remounting.
+    act(() => {
+      root.render(
+        createElement(BrowserHost, { workspaceId: wsId, activeTabId: backId, panelVisible: true })
+      );
+    });
+    expect(state.mountedTabs.get(backId)?.currentUrl).toBe("http://localhost:3000/back");
+    expect(state.mountedTabs.has(frontId)).toBe(true);
+    expect(state.mountCounts.get(frontId)).toBe(1);
+    expect(state.mountCounts.get(backId)).toBe(1);
+
+    // Closing a still-asleep tab is harmless and never mounts it.
+    act(() => {
+      workspaceLayoutActions.closeWorkspaceTab(wsId, unusedId);
+    });
+    expect(state.mountCounts.get(unusedId)).toBeUndefined();
+    expect(state.disposedIds.has(unusedId)).toBe(true);
+  });
+
+  it("mounts background tabs opened in this visit at once, while BrowserShow reuses an asleep tab without waking it", () => {
+    const wsId = "ws-visit";
+    const activeId = workspaceLayoutActions.openBrowserTab(wsId, "http://localhost:3000/home");
+    const render = (activeTabId: string, panelVisible = true) =>
+      act(() => {
+        root.render(createElement(BrowserHost, { workspaceId: wsId, activeTabId, panelVisible }));
+      });
+    render(activeId);
+
+    // Command-click (background: true): mounts immediately behind the active tab.
+    let bgId = "";
+    act(() => {
+      bgId = workspaceLayoutActions.openBrowserTab(wsId, "http://localhost:3000/bg", {
+        background: true,
+      });
+    });
+    expect(state.mountedTabs.get(bgId)?.currentUrl).toBe("http://localhost:3000/bg");
+
+    // BrowserShow opening a new tab behind: mounts at once.
+    let shownNewId = "";
+    act(() => {
+      shownNewId = workspaceLayoutActions.showUrlInBrowserTab(wsId, "http://localhost:4000/app");
+    });
+    expect(state.mountedTabs.get(shownNewId)).toMatchObject({
+      currentUrl: "http://localhost:4000/app",
+    });
+
+    // Save & hydrate to simulate a restart where the agent-shown tab is asleep behind activeId.
+    const saved = layoutsForSave(useWorkspaceLayoutStore.getState().layouts);
+    act(() => {
+      useWorkspaceLayoutStore.setState({ layouts: saved });
+    });
+    expect(state.mountedTabs.has(shownNewId)).toBe(false);
+
+    // BrowserShow reusing the asleep tab: keeps it asleep + unseen until viewed.
+    act(() => {
+      const reusedId = workspaceLayoutActions.showUrlInBrowserTab(
+        wsId,
+        "http://localhost:4000/next"
+      );
+      expect(reusedId).toBe(shownNewId);
+    });
+    expect(state.mountedTabs.has(shownNewId)).toBe(false);
+    const asleepTab = workspaceLayoutActions
+      .getLayout(wsId)
+      .workspaceTabs.find((t) => t.id === shownNewId);
+    expect(asleepTab).toMatchObject({
+      kind: "browser",
+      url: "http://localhost:4000/next",
+      asleep: true,
+      unseen: true,
+    });
+
+    // Looking at the tab wakes it, mounting once with the shown URL.
+    render(shownNewId, true);
+    expect(state.mountedTabs.get(shownNewId)).toMatchObject({
+      currentUrl: "http://localhost:4000/next",
+    });
   });
 });

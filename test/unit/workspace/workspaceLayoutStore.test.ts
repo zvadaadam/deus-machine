@@ -4,7 +4,7 @@ import {
   useWorkspaceLayoutStore,
   workspaceLayoutActions,
 } from "@/features/workspace/store/workspaceLayoutStore";
-import { DEFAULT_NEW_TAB_ID } from "@/features/workspace-tabs/types";
+import { createBrowserTabItem, DEFAULT_NEW_TAB_ID } from "@/features/workspace-tabs/types";
 import { getWorkspaceTabTitle } from "@/features/workspace-tabs/registry";
 import { placeTerminals } from "@/features/workspace-tabs/lib/tabOperations";
 
@@ -145,6 +145,27 @@ describe("workspaceLayoutStore", () => {
     await useWorkspaceLayoutStore.persist.rehydrate();
     expect(workspaceLayoutActions.getLayout("first").deviceChoice).toEqual(deviceChoice);
     expect(workspaceLayoutActions.getLayout("second").deviceChoice).toBeNull();
+  });
+
+  it("keeps an agent's tab apart: never saved, and never the person's to reuse", () => {
+    const own = createBrowserTabItem("w", "", { ownerSessionId: "s1", unseen: true });
+    workspaceLayoutActions.addBackgroundBrowserTab("w", own);
+    // The first tab of an empty strip still opens behind what the person was looking at.
+    expect(resolveWorkspaceTabs(workspaceLayoutActions.getLayout("w")).activeTab.kind).toBe(
+      "new-tab"
+    );
+    const saved = JSON.parse(storage.setItem.mock.lastCall![1]);
+    expect(JSON.stringify(saved)).not.toContain(own.id);
+
+    workspaceLayoutActions.selectWorkspaceTab("w", own.id);
+    expect(workspaceLayoutActions.openToolTab("w", "browser")).not.toBe(own.id);
+    for (const singleton of [false, true]) {
+      workspaceLayoutActions.selectWorkspaceTab("w", own.id);
+      const shown = workspaceLayoutActions.showUrlInBrowserTab("w", "http://localhost:3000", {
+        singleton,
+      });
+      expect(shown).not.toBe(own.id);
+    }
   });
 
   it.each([12, 13])("resets v%i layouts before the next workspace write", async (version) => {

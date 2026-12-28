@@ -1,5 +1,5 @@
 import { native } from "@/platform";
-import type { BrowserTabHandle, ConsoleLog } from "../types";
+import type { BrowserTabHandle } from "../types";
 
 interface ClearSiteDataOutcome {
   success: boolean;
@@ -12,50 +12,40 @@ interface ClearSiteDataOutcome {
  * reload the tab only when the clear succeeds.
  */
 export async function clearBrowserSiteData(params: {
-  tabId: string;
   currentUrl: string;
   handle: Pick<BrowserTabHandle, "reload">;
-  addLog: (tabId: string, level: ConsoleLog["level"], message: string) => void;
   clearOriginData?: typeof native.browserViews.clearOriginData;
 }): Promise<ClearSiteDataOutcome> {
-  const {
-    tabId,
-    currentUrl,
-    handle,
-    addLog,
-    clearOriginData = native.browserViews.clearOriginData,
-  } = params;
+  const { currentUrl, handle, clearOriginData = native.browserViews.clearOriginData } = params;
 
   let parsed: URL;
   try {
     parsed = new URL(currentUrl);
   } catch {
-    const error = "Site data can only be cleared for http and https pages";
-    addLog(tabId, "error", error);
-    return { success: false, error };
+    return { success: false, error: "Site data can only be cleared for http and https pages" };
   }
 
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    const error = "Site data can only be cleared for http and https pages";
-    addLog(tabId, "error", error);
-    return { success: false, error };
+    return { success: false, error: "Site data can only be cleared for http and https pages" };
   }
 
-  addLog(tabId, "info", `Clearing site data for ${parsed.origin}...`);
   try {
     const result = await clearOriginData(parsed.origin);
     if (!result.success) {
-      const error = result.error ?? "Unable to clear site data";
-      addLog(tabId, "error", `Failed to clear site data: ${error}`);
-      return { success: false, hostname: parsed.hostname, error };
+      return {
+        success: false,
+        hostname: parsed.hostname,
+        error: result.error ?? "Unable to clear site data",
+      };
     }
 
     handle.reload();
-    addLog(tabId, "info", `Cleared site data for ${parsed.origin} and reloaded`);
     return { success: true, hostname: parsed.hostname };
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
-    addLog(tabId, "error", `Failed to clear site data: ${error}`);
-    return { success: false, hostname: parsed.hostname, error };
+    return {
+      success: false,
+      hostname: parsed.hostname,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }

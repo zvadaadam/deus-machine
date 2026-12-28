@@ -1,10 +1,11 @@
 /**
  * Live `BrowserShow` handoff handler for the desktop Browser tab.
  *
- * Security boundary: `persist:browser` holds imported Chrome cookies, so only
- * loopback URLs (`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`) auto-open
- * without a user click. External URLs still appear in the chat's `BrowserShow`
- * card with an explicit Open button.
+ * A page the chat's agent already has open in a tab of its own comes forward,
+ * whatever its origin. Security boundary for every other page: `persist:browser`
+ * holds imported Chrome cookies, so only loopback URLs (`localhost`,
+ * `127.0.0.1`, `[::1]`, `*.localhost`) auto-open without a user click. External
+ * URLs still appear in the chat's `BrowserShow` card with an explicit Open button.
  */
 import type { QueryClient } from "@tanstack/react-query";
 import { isExperimentalFeatureEnabled } from "@shared/experimental";
@@ -18,6 +19,7 @@ import { openAddress } from "@/features/workspace/lib/reach";
 import type { SessionFold } from "@/features/session/lib/agentEventFold";
 import { browserPageOf } from "@/features/session/lib/browserShow";
 import { chatPlaceNow } from "@/features/session/lib/openFromChat";
+import { showOwnTab } from "./agent/tabs";
 import { localPreviewActions } from "./local/localPreviewStore";
 
 const MAX_HANDLED_PART_IDS = 500;
@@ -29,6 +31,7 @@ interface ReplayedShow {
   turnId: string | undefined;
   url: string;
   title?: string;
+  isLoopback: boolean;
   getFold: () => SessionFold | undefined;
 }
 
@@ -92,6 +95,10 @@ function deliverShow(entry: ReplayedShow): void {
     queryKeys.sessions.detail(entry.sessionId)
   );
   if (!session?.workspace_id || session.provider_session_id) return;
+  if (showOwnTab(session.workspace_id, entry.sessionId, entry.url)) return;
+
+  // Security: only auto-open loopback origins in the cookie-bearing Browser tab.
+  if (!entry.isLoopback) return;
 
   const settings = entry.queryClient.getQueryData<Settings>(queryKeys.settings.all);
   const place = chatPlaceNow(
@@ -123,7 +130,7 @@ function deliverShow(entry: ReplayedShow): void {
 
 /**
  * Inspect a `sessionEvents` update after it has been folded.
- * - Live events (`options.replay !== true`): open loopback `BrowserShow`
+ * - Live events (`options.replay !== true`): deliver the `BrowserShow`
  *   immediately so a live `turn.ended` right afterward never cancels it.
  * - Replayed events (`options.replay === true`, before `q:subscribed`): buffer
  *   the show until `flushReplayedBrowserShows` runs on `q:subscribed`, and
@@ -161,15 +168,13 @@ export function handleLiveBrowserShow(
   // Never auto-open shows from an already-ended turn.
   if (isTurnAlreadyEnded(getFold(), event.turnId)) return;
 
-  // Security: only auto-open loopback origins in the cookie-bearing Browser tab.
-  if (!page.isLoopback) return;
-
   const entry: ReplayedShow = {
     queryClient,
     sessionId,
     turnId: event.turnId,
     url: page.url,
     title: page.title,
+    isLoopback: page.isLoopback,
     getFold,
   };
 

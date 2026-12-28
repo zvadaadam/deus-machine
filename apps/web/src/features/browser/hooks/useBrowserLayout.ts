@@ -4,7 +4,8 @@
  */
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Bounds } from "../webview-manager";
+import { webviewManager } from "../webview-manager";
+import type { Bounds } from "../webview-placement";
 import { MOBILE_PREVIEW_WIDTH } from "../types";
 
 // Splitter guard: react-resizable-panels' ResizableHandle has a 6px hit zone
@@ -23,7 +24,10 @@ export function useBrowserLayout(isMobileView: boolean, devtoolsOpen: boolean) {
     if (!el) return;
     const update = () => {
       const r = el.getBoundingClientRect();
-      setPanelRect({ x: r.x, y: r.y, width: r.width, height: r.height });
+      // Whole pixels, or a page's size would depend on where in the window it is.
+      const [x, y, width, height] = [r.x, r.y, r.width, r.height].map(Math.round);
+      setPanelRect({ x, y, width, height });
+      webviewManager.setPaneSize({ width: width - SPLITTER_GUARD * 2, height });
     };
     update();
     const ro = new ResizeObserver(update);

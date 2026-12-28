@@ -121,7 +121,7 @@ describe("browser_clear_origin_data", () => {
     const result = await call("browser_clear_origin_data", { origin });
     expect(result).toEqual({
       success: false,
-      error: "origin must be a valid http or https URL",
+      error: "Open an HTTP or HTTPS page before clearing its site data.",
     });
     expect(mocks.clearStorageData).not.toHaveBeenCalled();
     expect(mocks.cookiesGet).not.toHaveBeenCalled();

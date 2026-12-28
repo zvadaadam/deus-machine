@@ -1,5 +1,6 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { safeStorage } from "electron";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -45,11 +46,23 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   await rm(electronMocks.userDataDir, { recursive: true, force: true });
 });
 
 describe("cloud credential store", () => {
+  it.each([
+    ["darwin", /Keychain.*reopen Deus.*Always Allow/],
+    ["win32", /Windows.*Reopen Deus and sign in again/],
+    ["linux", /Unlock your system keyring.*reopen Deus/],
+  ] as const)("explains how to restore sign-in storage on %s", (platform, message) => {
+    vi.stubGlobal("process", Object.create(process, { platform: { value: platform } }));
+    vi.spyOn(safeStorage, "isEncryptionAvailable").mockReturnValue(false);
+    expect(() => credentialFile.encryptSecret("test")).toThrow(message);
+    expect(() => credentialFile.decryptSecret("test")).toThrow(message);
+  });
+
   it("round-trips a key per organization and never writes one in plaintext", async () => {
     await setOrgKey("org_a", "agnt_sk_live_a", { keyId: "key_1", label: "deus-desktop test" });
     await setOrgKey("org_b", "agnt_sk_live_b", { keyId: "key_2" });

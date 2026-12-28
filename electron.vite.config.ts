@@ -69,6 +69,13 @@ export default defineConfig({
   // Main process (apps/desktop/main/)
   // ---------------------------------------------------------------------------
   main: {
+    // Vite supplies an empty module for a missing optional peer. That makes
+    // ws think it can call native methods like bufferutil.unmask on long frames.
+    // Select its built-in implementations while bundling the desktop main.
+    define: {
+      "process.env.WS_NO_BUFFER_UTIL": "true",
+      "process.env.WS_NO_UTF_8_VALIDATE": "true",
+    },
     build: {
       target: targets.node,
       rollupOptions: {

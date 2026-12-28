@@ -21,26 +21,12 @@ export function disposeBrowserTab(tabId: string): void {
   browserRuntimeActions.removeTab(tabId);
 }
 
-/**
- * Coordinate a live `BrowserShow` auto-handoff for a browser tab.
- *
- * Returns `true` when an already-mounted guest accepted an in-place guarded
- * navigation (caller waits for `onArmed` before publishing the new URL to
- * persisted state), or `false` when the tab is not mounted yet and has been
- * pre-marked for auto-handoff locking on attach.
- */
-export function handoffBrowserTab(
-  tabId: string,
-  url: string,
-  options: { reusedExisting: boolean; onArmed: () => void }
-): boolean {
-  if (options.reusedExisting && webviewManager.get(tabId)) {
-    webviewManager.navigate(tabId, url, {
-      autoHandoff: true,
-      onArmed: options.onArmed,
-    });
-    return true;
-  }
-  webviewManager.markAutoHandoff(tabId);
-  return false;
+/** Load an address in a tab's page, when it has one already. */
+export function navigateBrowserTab(tabId: string, url: string): void {
+  webviewManager.navigate(tabId, url);
+}
+
+/** The Browser tab whose page has the window's focus. */
+export function focusedBrowserTab(): string | undefined {
+  return webviewManager.focusedId();
 }

@@ -128,11 +128,10 @@ export function MainContent({
   const workspaceKind = selectedWorkspace?.kind;
   const tabVisibility = useMemo(
     () =>
-      tabsFor(
-        workspaceKind ? { kind: workspaceKind } : null,
+      tabsFor(workspaceKind ? { kind: workspaceKind } : null, {
         deviceAvailable,
-        remotePreviewEnabled
-      ),
+        remotePreviewEnabled,
+      }),
     [workspaceKind, deviceAvailable, remotePreviewEnabled]
   );
 

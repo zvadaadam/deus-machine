@@ -16,6 +16,7 @@
  */
 
 import { ipcRenderer } from "electron";
+import { browserGuestShortcut, type BrowserGuestShortcut } from "../../../shared/browser";
 
 // -----------------------------------------------------------------------------
 // Keyboard shortcut routing — Cmd/Ctrl+R reload, Cmd/Ctrl+L focus URL bar,
@@ -23,19 +24,13 @@ import { ipcRenderer } from "electron";
 // Forwarded to the HOST webContents via sendToHost (no main process hop).
 // -----------------------------------------------------------------------------
 
-export type BrowserGuestShortcut = "reload" | "focus-url-bar" | "toggle-inspect-mode";
+export type { BrowserGuestShortcut };
 
 window.addEventListener(
   "keydown",
   (e: KeyboardEvent) => {
-    if (e.repeat) return;
-    const meta = e.metaKey || e.ctrlKey;
-    if (!meta) return;
-    let shortcut: BrowserGuestShortcut | null = null;
-    const key = e.key.toLowerCase();
-    if (e.shiftKey && key === "d") shortcut = "toggle-inspect-mode";
-    else if (key === "r") shortcut = "reload";
-    else if (key === "l") shortcut = "focus-url-bar";
+    if (!e.isTrusted || e.repeat) return;
+    const shortcut = browserGuestShortcut(e);
     if (!shortcut) return;
     e.preventDefault();
     e.stopPropagation();

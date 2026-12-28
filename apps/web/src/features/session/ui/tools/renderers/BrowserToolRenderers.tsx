@@ -22,13 +22,20 @@ import type { ToolRendererProps } from "../../chat-types";
 
 /** Trailing Open action that hands the URL to rule 2 (Browser tab, cloud preview, or external). */
 function BrowserOpenButton({ url }: { url: string | undefined }) {
-  const { workspaceId, workspacePath, cloud } = useSession();
+  const { sessionId, workspaceId, workspacePath, cloud } = useSession();
   if (!workspaceId || !isHttpUrl(url)) return null;
 
   return (
     <button
       type="button"
-      onClick={() => void openAddressFromChat(workspaceId, url, { cloud, folder: workspacePath })}
+      onClick={() =>
+        void openAddressFromChat(
+          workspaceId,
+          url,
+          { cloud, folder: workspacePath },
+          { agentOf: sessionId }
+        )
+      }
       className="control-interaction text-muted-foreground hover:text-foreground hover:bg-control-hover active:bg-control-pressed inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium"
       aria-label={`Open ${formatBrowserDomain(url)}`}
     >

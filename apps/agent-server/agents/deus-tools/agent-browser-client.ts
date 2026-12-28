@@ -1,20 +1,21 @@
 // Per-chat client and lifecycle coordinator for the agent-browser CLI.
 //
-// Agents drive their private headless browser directly with the bundled
-// `agent-browser` CLI on PATH (scoped via `buildAgentBrowserTurnEnv`), while
-// Deus uses this client for:
+// Agents drive `agent-browser` directly via the bundled CLI on PATH (scoped
+// via `buildAgentBrowserTurnEnv`), either against tabs in Deus's Browser (when
+// `setBrowserLink` supplies a signed loopback CDP address for that chat) or
+// against a private headless browser. Deus uses this client for:
 //   - `BrowserShow` (reading the active page URL/title when omitted)
 //   - `recording_*` (resolving CDP endpoint & element bounding boxes)
 //   - session cleanup (`closeBrowserSession`, `closeAllBrowserSessions`,
 //     `sweepStaleBrowserSessions`)
 //
-// Each chat's browser daemon is scoped to this Deus instance
-// (`deus-<instance hash>-<chat hash>`) with an empty Deus-owned config JSON
-// file and 15-minute idle timeout.
+// Each chat's daemon is scoped to this Deus instance
+// (`deus-<instance hash>-<chat hash>`) with its own 0600 config JSON file and
+// 15-minute idle timeout.
 
 import { spawn } from "child_process";
 import { createHash } from "crypto";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
@@ -58,7 +59,8 @@ interface ChildOutcome {
 
 const DEFAULT_TIMEOUT_MS = 35_000;
 const CLOSE_TIMEOUT_MS = 5_000;
-const IDLE_TIMEOUT_MS = 15 * 60_000;
+/** A chat's browser daemon ends after this long with no command and no stream input. */
+const BROWSER_IDLE_TIMEOUT_MS = 15 * 60_000;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 const KILL_GRACE_MS = 2_000;
 
@@ -91,9 +93,14 @@ const BINARY = (() => {
   return "agent-browser";
 })();
 
+const CONFIG_DIR_PREFIX = "deus-agent-browser-cfg-";
+
 let instancePrefix = "deus-";
+let hasInstanceScope = false;
 let emptyConfigPath: string | null = null;
 let activeSweep: Promise<void> | null = null;
+/** Session names this process created configs for or launched, used when no instance scope is set. */
+const ownedSessionNames = new Set<string>();
 
 /**
  * Lazily materialize a Deus-owned empty `{}` config JSON file in a private
@@ -104,11 +111,49 @@ let activeSweep: Promise<void> | null = null;
  */
 function ensureEmptyConfigPath(): string {
   if (emptyConfigPath && existsSync(emptyConfigPath)) return emptyConfigPath;
-  const dir = mkdtempSync(join(tmpdir(), "deus-agent-browser-cfg-"));
+  const dirPrefix = hasInstanceScope ? `${CONFIG_DIR_PREFIX}${instancePrefix}` : CONFIG_DIR_PREFIX;
+  const dir = mkdtempSync(join(tmpdir(), dirPrefix));
   const filePath = join(dir, "config.json");
   writeFileSync(filePath, "{}\n", { mode: 0o600 });
   emptyConfigPath = filePath;
   return filePath;
+}
+
+let linkOf: (sessionId: string) => string | null = () => null;
+
+/** Where a chat's tabs in the desktop window answer `agent-browser`; null keeps its own headless browser. */
+export function setBrowserLink(link: ((sessionId: string) => string | null) | null): void {
+  linkOf = link ?? (() => null);
+}
+
+/**
+ * Ensure this chat's 0600 config file exists (written once per process, since
+ * the browser link is fixed at startup). The address never goes in an
+ * environment, where `ps eww` shows it.
+ */
+function ensureChatConfigPath(sessionId: string): string {
+  const name = browserSessionName(sessionId);
+  const filePath = join(dirname(ensureEmptyConfigPath()), `${name}.json`);
+  ownedSessionNames.add(name);
+  if (existsSync(filePath)) return filePath;
+  const cdp = linkOf(sessionId);
+  const content = cdp ? `${JSON.stringify({ cdp })}\n` : "{}\n";
+  const tmp = `${filePath}.tmp`;
+  writeFileSync(tmp, content, { mode: 0o600 });
+  renameSync(tmp, filePath);
+  return filePath;
+}
+
+/** The chat's existing config file if one was already written, without creating it or its dir. */
+function existingConfigPathFor(sessionId: string): string | undefined {
+  if (!emptyConfigPath) return undefined;
+  const filePath = join(dirname(emptyConfigPath), `${browserSessionName(sessionId)}.json`);
+  return existsSync(filePath) ? filePath : undefined;
+}
+
+/** Whether this chat's browser opens tabs in Deus's Browser. */
+export function usesWindowBrowserLink(sessionId: string): boolean {
+  return linkOf(sessionId) !== null;
 }
 
 /**
@@ -119,10 +164,12 @@ function ensureEmptyConfigPath(): string {
 export function setBrowserInstanceScope(scope: string | null): void {
   if (!scope) {
     instancePrefix = "deus-";
+    hasInstanceScope = false;
     return;
   }
   const hash = createHash("sha256").update(scope).digest("hex").slice(0, 8);
   instancePrefix = `deus-${hash}-`;
+  hasInstanceScope = true;
 }
 
 export function browserInstancePrefix(): string {
@@ -137,18 +184,19 @@ export function browserSessionName(sessionId: string): string {
 /**
  * Build isolated subprocess env: strip ALL inherited `AGENT_BROWSER_*` vars
  * (preventing AUTO_CONNECT/CDP/PROFILE/ALLOW_FILE_ACCESS leaks) and point
- * `AGENT_BROWSER_CONFIG` at a Deus-owned empty `{}` config file so user config
- * in `~/.agent-browser/config.json` cannot hijack the session. Headless by default.
+ * `AGENT_BROWSER_CONFIG` at the chat's Deus-owned config file (or the shared
+ * empty `{}` file when no chat config is given) so user config in
+ * `~/.agent-browser/config.json` cannot hijack the session.
  */
-export function buildAgentBrowserEnv(sessionName?: string): NodeJS.ProcessEnv {
+export function buildAgentBrowserEnv(sessionName?: string, configPath?: string): NodeJS.ProcessEnv {
   const env = createBackendChildEnv();
   for (const key of Object.keys(env)) {
     if (key.startsWith("AGENT_BROWSER_") || key.startsWith("DEUS_AGENT_BROWSER_")) {
       delete env[key];
     }
   }
-  env.AGENT_BROWSER_CONFIG = ensureEmptyConfigPath();
-  env.AGENT_BROWSER_IDLE_TIMEOUT_MS = String(IDLE_TIMEOUT_MS);
+  env.AGENT_BROWSER_CONFIG = configPath ?? ensureEmptyConfigPath();
+  env.AGENT_BROWSER_IDLE_TIMEOUT_MS = String(BROWSER_IDLE_TIMEOUT_MS);
   env.AGENT_BROWSER_NO_VERSION_CHECK = "1";
   if (sessionName) env.AGENT_BROWSER_SESSION = sessionName;
   if (process.env.DEUS_AGENT_BROWSER_HEADED === "1") {
@@ -164,8 +212,8 @@ export function buildAgentBrowserEnv(sessionName?: string): NodeJS.ProcessEnv {
  */
 export function buildAgentBrowserTurnEnv(sessionId: string): Record<string, string> {
   const sessionName = browserSessionName(sessionId);
-  const configPath = ensureEmptyConfigPath();
-  const idleMs = String(IDLE_TIMEOUT_MS);
+  const configPath = ensureChatConfigPath(sessionId);
+  const idleMs = String(BROWSER_IDLE_TIMEOUT_MS);
   return {
     AGENT_BROWSER_SESSION: sessionName,
     AGENT_BROWSER_CONFIG: configPath,
@@ -239,7 +287,7 @@ function parsePageMeta(
 function runChild(
   sessionName: string | undefined,
   args: string[],
-  options: { stdinData?: string; timeoutMs: number; signal?: AbortSignal }
+  options: { stdinData?: string; timeoutMs: number; signal?: AbortSignal; configPath?: string }
 ): Promise<ChildOutcome> {
   if (options.signal?.aborted) {
     return Promise.resolve({
@@ -248,7 +296,7 @@ function runChild(
     });
   }
 
-  const env = buildAgentBrowserEnv(sessionName);
+  const env = buildAgentBrowserEnv(sessionName, options.configPath);
 
   return new Promise<ChildOutcome>((resolve, reject) => {
     const child = spawn(BINARY, args, {
@@ -378,11 +426,16 @@ async function waitForBarrier(barrier: Promise<void>, signal?: AbortSignal): Pro
 }
 
 /** Check whether a named `agent-browser` daemon is currently live without starting one. */
-async function isDaemonActive(sessionName: string, signal?: AbortSignal): Promise<boolean> {
+async function isDaemonActive(
+  sessionName: string,
+  signal?: AbortSignal,
+  configPath?: string
+): Promise<boolean> {
   try {
     const { result } = await runChild(sessionName, ["session", "info", "--json"], {
       timeoutMs: CLOSE_TIMEOUT_MS,
       signal,
+      configPath,
     });
     return result.success && result.data?.active === true;
   } catch {
@@ -430,7 +483,7 @@ export class AgentBrowser {
       if (this.inFlight > 0) return;
       this.started = false;
       this.onEvict?.();
-    }, IDLE_TIMEOUT_MS);
+    }, BROWSER_IDLE_TIMEOUT_MS);
     this.idleTimer.unref?.();
   }
 
@@ -469,14 +522,17 @@ export class AgentBrowser {
       return { success: false, data: null, error: "Command cancelled" };
     }
     this.started = true;
+    const configPath = ensureChatConfigPath(this.sessionId);
     const { result, needsDaemonReset } = await runChild(this.sessionName, args, {
       stdinData: options?.stdinData,
       timeoutMs,
       signal: options?.signal,
+      configPath,
     });
     if (needsDaemonReset) {
       await runChild(this.sessionName, ["close", "--json"], {
         timeoutMs: CLOSE_TIMEOUT_MS,
+        configPath,
       }).catch(() => null);
     }
     return result;
@@ -537,7 +593,10 @@ export class AgentBrowser {
   async getCurrentPage(signal?: AbortSignal): Promise<{ url: string; title?: string } | null> {
     try {
       return await this.enqueue(async () => {
-        if (!this.started && !(await isDaemonActive(this.sessionName, signal))) {
+        if (
+          !this.started &&
+          !(await isDaemonActive(this.sessionName, signal, ensureChatConfigPath(this.sessionId)))
+        ) {
           return null;
         }
         const batch = await this.batchQueued(
@@ -576,7 +635,10 @@ export class AgentBrowser {
   ): Promise<{ endpoint: string; targetId: string } | null> {
     try {
       return await this.enqueue(async () => {
-        if (!this.started && !(await isDaemonActive(this.sessionName, signal))) {
+        if (
+          !this.started &&
+          !(await isDaemonActive(this.sessionName, signal, ensureChatConfigPath(this.sessionId)))
+        ) {
           return null;
         }
         const batch = await this.batchQueued([["get", "cdp-url"], ["tab"]], {
@@ -601,13 +663,20 @@ export class AgentBrowser {
     }
   }
 
-  /** Close this chat's browser daemon, serialized through its queue. */
+  /** Close this chat's browser daemon, serialized through its queue. Never creates a new config file. */
   async close(checkExternal = false): Promise<void> {
     await this.enqueue(async () => {
-      if (!this.started && (!checkExternal || !(await isDaemonActive(this.sessionName)))) return;
+      const configPath = existingConfigPathFor(this.sessionId);
+      if (
+        !this.started &&
+        (!checkExternal || !(await isDaemonActive(this.sessionName, undefined, configPath)))
+      ) {
+        return;
+      }
       for (let attempt = 0; attempt < 2; attempt++) {
         const closed = await runChild(this.sessionName, ["close", "--json"], {
           timeoutMs: CLOSE_TIMEOUT_MS,
+          configPath,
         }).catch(() => null);
         if (closed?.result.success) {
           this.started = false;
@@ -642,8 +711,12 @@ export async function closeBrowserSession(sessionId: string): Promise<void> {
     return;
   }
   const name = browserSessionName(sessionId);
-  if (await isDaemonActive(name)) {
-    await runChild(name, ["close", "--json"], { timeoutMs: CLOSE_TIMEOUT_MS }).catch(() => null);
+  const configPath = existingConfigPathFor(sessionId);
+  if (await isDaemonActive(name, undefined, configPath)) {
+    await runChild(name, ["close", "--json"], {
+      timeoutMs: CLOSE_TIMEOUT_MS,
+      configPath,
+    }).catch(() => null);
   }
 }
 
@@ -652,9 +725,9 @@ export async function closeAllBrowserSessions(): Promise<void> {
     activeSweep,
     ...[...browsers.values()].map((browser) => browser.close(true)),
   ]);
-  // Also close any CLI-started daemons scoped to this Deus instance.
+  // Also close any CLI-started daemons belonging to this Deus instance (or started by this process).
   await sweepStaleBrowserSessions();
-  // A session started during shutdown can still be using the shared config.
+  // A session started during shutdown can still be using the config directory.
   if (
     emptyConfigPath &&
     !activeSweep &&
@@ -662,14 +735,32 @@ export async function closeAllBrowserSessions(): Promise<void> {
   ) {
     rmSync(dirname(emptyConfigPath), { recursive: true, force: true });
     emptyConfigPath = null;
+    ownedSessionNames.clear();
+  }
+}
+
+/** Remove temp config directories left behind by an earlier crashed backend for this same instance. */
+function pruneStaleConfigDirs(prefix: string): void {
+  try {
+    const currentDir = emptyConfigPath ? dirname(emptyConfigPath) : null;
+    const marker = `${CONFIG_DIR_PREFIX}${prefix}`;
+    for (const entry of readdirSync(tmpdir())) {
+      if (!entry.startsWith(marker)) continue;
+      const full = join(tmpdir(), entry);
+      if (full !== currentDir) rmSync(full, { recursive: true, force: true });
+    }
+  } catch {
+    // Best-effort temp cleanup.
   }
 }
 
 /**
  * Sweep leftover daemons belonging strictly to THIS Deus instance's prefix
- * (`browserInstancePrefix()`), leaving other Deus instances, user sessions,
- * and any sessions already registered in `browsers` untouched.
+ * (`browserInstancePrefix()`), or only sessions this process started when no
+ * instance scope is set — leaving other Deus instances, user sessions, and any
+ * sessions already registered in `browsers` untouched.
  *
+ * Calls serialize one after another so two sweeps never race over the same list.
  * The active sweep promise is awaited by `AgentBrowser` before launching its
  * first command so startup cleanup can never race and close a newly started
  * browser.
@@ -677,9 +768,13 @@ export async function closeAllBrowserSessions(): Promise<void> {
 export async function sweepStaleBrowserSessions(
   activeSessionIds?: ReadonlySet<string>
 ): Promise<void> {
-  const sweep = (async () => {
+  const run = async () => {
     try {
+      const scoped = hasInstanceScope;
       const prefix = browserInstancePrefix();
+      if (scoped) pruneStaleConfigDirs(prefix);
+      if (!scoped && ownedSessionNames.size === 0) return;
+
       const activeNames = new Set(
         activeSessionIds ? [...activeSessionIds].map((id) => browserSessionName(id)) : []
       );
@@ -696,22 +791,31 @@ export async function sweepStaleBrowserSessions(
 
       const stale = rawSessions.filter(
         (name): name is string =>
-          typeof name === "string" && name.startsWith(prefix) && !activeNames.has(name)
+          typeof name === "string" &&
+          (scoped ? name.startsWith(prefix) : ownedSessionNames.has(name)) &&
+          !activeNames.has(name)
       );
+      const configDir = emptyConfigPath ? dirname(emptyConfigPath) : null;
       await Promise.allSettled(
-        stale.map((name) =>
-          runChild(name, ["close", "--json"], { timeoutMs: CLOSE_TIMEOUT_MS }).catch(() => null)
-        )
+        stale.map((name) => {
+          const candidate = configDir ? join(configDir, `${name}.json`) : null;
+          const configPath = candidate && existsSync(candidate) ? candidate : undefined;
+          return runChild(name, ["close", "--json"], {
+            timeoutMs: CLOSE_TIMEOUT_MS,
+            configPath,
+          }).catch(() => null);
+        })
       );
     } catch {
       // Best-effort startup hygiene; never fail engine startup.
     }
-  })();
+  };
 
-  activeSweep = sweep;
+  const next = (activeSweep ?? Promise.resolve()).then(run, run);
+  activeSweep = next;
   try {
-    await sweep;
+    await next;
   } finally {
-    if (activeSweep === sweep) activeSweep = null;
+    if (activeSweep === next) activeSweep = null;
   }
 }

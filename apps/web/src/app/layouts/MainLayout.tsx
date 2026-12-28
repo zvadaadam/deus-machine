@@ -70,6 +70,7 @@ import {
   useHasWorkspaceChat,
 } from "@/features/workspace/lib/workspaceAddress";
 import { AutomationsPage, useAutomations } from "@/features/automations";
+import { AgentTabs } from "@/features/browser/agent";
 import { BoardPage } from "@/features/board/BoardPage";
 import { NEW_BOARD, useBoardAddress } from "@/features/board/address";
 import { NewBoard } from "@/features/board/NewBoard";
@@ -485,6 +486,7 @@ export function MainLayout() {
         } as React.CSSProperties
       }
     >
+      {capabilities.nativeBrowser && <AgentTabs />}
       {/* Sidebar — swap between app sidebar and settings sidebar; a new board has the window */}
       {settingsOpen ? (
         <SettingsSidebar />

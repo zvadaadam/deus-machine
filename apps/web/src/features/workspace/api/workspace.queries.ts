@@ -34,17 +34,13 @@ import { useWorkspaceStore } from "../store/workspaceStore";
 export const SIDEBAR_WORKSPACE_STATE = "ready,initializing,error";
 const removeWorkspaceKey = ["removeWorkspace"] as const;
 
+// The host's own list: what exists, whatever a pending write hides in the sidebar.
 // The query reads once for the first paint, and the subscription pushes each new value into the cache.
-export function useWorkspacesByRepo(state: string = SIDEBAR_WORKSPACE_STATE) {
+export function useHostWorkspaces(
+  state: string = SIDEBAR_WORKSPACE_STATE,
+  select?: (groups: RepoGroup[]) => RepoGroup[]
+) {
   const queryKey = queryKeys.workspaces.byRepo(state);
-  const pending = useMutationState({
-    filters: { mutationKey: removeWorkspaceKey, status: "pending" },
-    select: (mutation) => mutation.state.variables as string | string[],
-  }).flat();
-  const pendingProjects = useMutationState({
-    filters: { mutationKey: [api.removeRepo.name], status: "pending" },
-    select: (mutation) => (mutation.state.variables as InputOf<typeof api.removeRepo>).repoId,
-  });
   useQuerySubscription(api.workspaces, {
     queryKey,
     params: { state },
@@ -56,18 +52,32 @@ export function useWorkspacesByRepo(state: string = SIDEBAR_WORKSPACE_STATE) {
     queryFn: () => call(api.workspaces, { state }),
     staleTime: Infinity,
     refetchOnWindowFocus: false,
-    // The host publishes the removal before acknowledging it. Until then, hide it only in the view.
-    select:
-      pending.length || pendingProjects.length
-        ? (groups) =>
-            groups
-              .filter((group) => !pendingProjects.includes(group.repo_id))
-              .map((group) => ({
-                ...group,
-                workspaces: group.workspaces.filter((workspace) => !pending.includes(workspace.id)),
-              }))
-        : undefined,
+    select,
   });
+}
+
+// The host publishes the removal before acknowledging it. Until then, hide it only in the view.
+export function useWorkspacesByRepo(state: string = SIDEBAR_WORKSPACE_STATE) {
+  const pending = useMutationState({
+    filters: { mutationKey: removeWorkspaceKey, status: "pending" },
+    select: (mutation) => mutation.state.variables as string | string[],
+  }).flat();
+  const pendingProjects = useMutationState({
+    filters: { mutationKey: [api.removeRepo.name], status: "pending" },
+    select: (mutation) => (mutation.state.variables as InputOf<typeof api.removeRepo>).repoId,
+  });
+  return useHostWorkspaces(
+    state,
+    pending.length || pendingProjects.length
+      ? (groups) =>
+          groups
+            .filter((group) => !pendingProjects.includes(group.repo_id))
+            .map((group) => ({
+              ...group,
+              workspaces: group.workspaces.filter((workspace) => !pending.includes(workspace.id)),
+            }))
+      : undefined
+  );
 }
 
 /**

@@ -22,14 +22,14 @@ import {
   defaultBrowserRuntime,
   useBrowserRuntimeStore,
 } from "../store/browserRuntimeStore";
-import type { BrowserTabState, BrowserTabHandle, ConsoleLog } from "../types";
+import type { BrowserTabState, BrowserTabHandle } from "../types";
 import { deriveTitleFromUrl, isBlankUrl, FOCUS_URL_BAR_EVENT } from "../types";
 import {
   workspaceLayoutActions,
   useWorkspaceLayoutStore,
 } from "@/features/workspace/store/workspaceLayoutStore";
 import { normalizeNavigationUrl } from "@/features/workspace-tabs/lib/omnibox";
-import type { WorkspaceTab } from "@/features/workspace-tabs/types";
+import type { BrowserWorkspaceTab, WorkspaceTab } from "@/features/workspace-tabs/types";
 import { composerTarget } from "@/features/session/store/sessionComposerStore";
 import { attachScreenshotToComposer } from "../lib/attachScreenshotToComposer";
 import { clearBrowserSiteData } from "../lib/clearSiteData";
@@ -38,8 +38,6 @@ import { toast } from "sonner";
 import { BROWSER_NEW_TAB_REQUESTED } from "@shared/events";
 
 const EMPTY_TABS: WorkspaceTab[] = [];
-
-type PersistedBrowserTabItem = Extract<WorkspaceTab, { kind: "browser" }>;
 
 interface BrowserHostProps {
   workspaceId: string | null;
@@ -55,7 +53,7 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
   );
 
   const browserItems = useMemo(
-    () => workspaceTabs.filter((t): t is PersistedBrowserTabItem => t.kind === "browser"),
+    () => workspaceTabs.filter((t): t is BrowserWorkspaceTab => t.kind === "browser"),
     [workspaceTabs]
   );
 
@@ -78,25 +76,24 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
   const tabs: BrowserTabState[] = useMemo(
     () =>
       browserItems.map((item) => {
-        const rt = runtimeByTabId[item.id] ?? defaultBrowserRuntime(item.url);
+        const rt = runtimeByTabId[item.id] ?? defaultBrowserRuntime();
         const cleanUrl = isBlankUrl(item.url) ? "" : item.url;
         return {
           id: item.id,
           title: item.title || (cleanUrl ? deriveTitleFromUrl(cleanUrl) : "Browser"),
-          url: rt.urlDraft !== undefined ? rt.urlDraft : cleanUrl,
+          url: rt.urlDraft ?? cleanUrl,
           currentUrl: cleanUrl,
-          history: rt.history,
-          historyIndex: rt.historyIndex,
+          canGoBack: rt.canGoBack,
+          canGoForward: rt.canGoForward,
           loading: rt.loading,
           error: rt.error,
-          injected: rt.injected,
-          injectionFailed: rt.injectionFailed,
+          inspectScriptLoaded: rt.inspectScriptLoaded,
+          inspectScriptFailed: rt.inspectScriptFailed,
           selectorActive: rt.selectorActive,
           devtoolsOpen: rt.devtoolsOpen,
-          consoleLogs: rt.consoleLogs,
           isMobileView: item.isMobileView ?? false,
-          loopbackLocked: item.loopbackLocked,
           agentShown: item.agentShown,
+          ownerSessionId: item.ownerSessionId,
         };
       }),
     [browserItems, runtimeByTabId]
@@ -107,11 +104,30 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
     tabsRef.current = tabs;
   }, [tabs]);
 
+  const asleepTabIds = useMemo(
+    () => new Set(browserItems.filter((t) => t.asleep).map((t) => t.id)),
+    [browserItems]
+  );
+
+  // Wake a remembered tab the first time the person looks at it in a visible pane.
+  const activeAsleepTabId =
+    panelVisible && activeTabId && asleepTabIds.has(activeTabId) ? activeTabId : null;
+  useEffect(() => {
+    if (!workspaceId || !activeAsleepTabId) return;
+    workspaceLayoutActions.updateWorkspaceTab(workspaceId, activeAsleepTabId, "browser", (tab) => {
+      if (!tab.asleep) return tab;
+      const { asleep: _asleep, ...awake } = tab;
+      return awake;
+    });
+  }, [workspaceId, activeAsleepTabId]);
+
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? null,
     [tabs, activeTabId]
   );
   const activeSelectorActive = !!activeTab?.selectorActive;
+
+  const inAgentTab = !!activeTab?.ownerSessionId;
 
   // Workspace focus owns geometry. The browser supplies its floating composer overlay.
   const expanded = useWorkspaceLayoutStore(
@@ -145,18 +161,19 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
     return () => window.removeEventListener(FOCUS_URL_BAR_EVENT, onFocus);
   }, [panelVisible]);
 
-  // Auto-focus URL bar when landing on a blank browser tab
+  // Auto-focus URL bar when landing on a blank tab of the person's own. An agent's is blank only
+  // until its page comes.
   const activeTabUrl = activeTab?.currentUrl ?? "";
   const activeBrowserId = activeTab?.id ?? null;
   useEffect(() => {
-    if (!panelVisible || !activeBrowserId) return;
+    if (!panelVisible || !activeBrowserId || inAgentTab) return;
     if (!isBlankUrl(activeTabUrl)) return;
     const raf = requestAnimationFrame(() => {
       urlInputRef.current?.focus();
       urlInputRef.current?.select();
     });
     return () => cancelAnimationFrame(raf);
-  }, [activeBrowserId, activeTabUrl, panelVisible]);
+  }, [activeBrowserId, activeTabUrl, panelVisible, inAgentTab]);
 
   // --- Popup / OAuth new-tab requests from main process ---
   useEffect(() => {
@@ -180,12 +197,12 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
   // run before parent effects sync refs) and late callbacks from closed tabs both
   // observe the authoritative tab set.
   const findLiveBrowserTab = useCallback(
-    (tabId: string): PersistedBrowserTabItem | undefined => {
+    (tabId: string): BrowserWorkspaceTab | undefined => {
       if (!workspaceId) return undefined;
       const tabsForWorkspace =
         useWorkspaceLayoutStore.getState().layouts[workspaceId]?.workspaceTabs;
       return tabsForWorkspace?.find(
-        (t): t is PersistedBrowserTabItem => t.kind === "browser" && t.id === tabId
+        (t): t is BrowserWorkspaceTab => t.kind === "browser" && t.id === tabId
       );
     },
     [workspaceId]
@@ -196,20 +213,17 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
     (tabId: string, updates: Partial<BrowserTabState>) => {
       const hasRuntimeUpdate =
         updates.url !== undefined ||
-        updates.history !== undefined ||
-        updates.historyIndex !== undefined ||
+        updates.canGoBack !== undefined ||
+        updates.canGoForward !== undefined ||
         updates.loading !== undefined ||
         updates.error !== undefined ||
-        updates.injected !== undefined ||
-        updates.injectionFailed !== undefined ||
+        updates.inspectScriptLoaded !== undefined ||
+        updates.inspectScriptFailed !== undefined ||
         updates.selectorActive !== undefined ||
         updates.devtoolsOpen !== undefined;
 
-      if (hasRuntimeUpdate) {
-        const liveTab = findLiveBrowserTab(tabId);
-        if (liveTab) {
-          browserRuntimeActions.updateTab(tabId, liveTab.url, updates);
-        }
+      if (hasRuntimeUpdate && findLiveBrowserTab(tabId)) {
+        browserRuntimeActions.updateTab(tabId, updates);
       }
 
       if (
@@ -217,7 +231,6 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
         (updates.currentUrl !== undefined ||
           updates.title !== undefined ||
           updates.isMobileView !== undefined ||
-          updates.loopbackLocked !== undefined ||
           updates.agentShown !== undefined ||
           (updates.loading === false && !updates.error))
       ) {
@@ -234,15 +247,12 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
           }
           const nextMobile =
             updates.isMobileView !== undefined ? updates.isMobileView : tab.isMobileView;
-          const nextLocked =
-            updates.loopbackLocked !== undefined ? updates.loopbackLocked : tab.loopbackLocked;
           const nextAgentShown =
             updates.agentShown !== undefined ? updates.agentShown : tab.agentShown;
           if (
             tab.url === nextUrl &&
             tab.title === nextTitle &&
             tab.isMobileView === nextMobile &&
-            Boolean(tab.loopbackLocked) === Boolean(nextLocked) &&
             Boolean(tab.agentShown) === Boolean(nextAgentShown)
           ) {
             return tab;
@@ -252,7 +262,6 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
             url: nextUrl,
             title: nextTitle,
             ...(nextMobile ? { isMobileView: true } : { isMobileView: undefined }),
-            ...(nextLocked ? { loopbackLocked: true } : { loopbackLocked: undefined }),
             ...(nextAgentShown ? { agentShown: true } : { agentShown: undefined }),
           };
         });
@@ -261,13 +270,20 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
     [workspaceId, findLiveBrowserTab]
   );
 
-  const handleAddLog = useCallback(
-    (tabId: string, level: ConsoleLog["level"], message: string) => {
-      const liveTab = findLiveBrowserTab(tabId);
-      if (!liveTab) return;
-      browserRuntimeActions.addLog(tabId, liveTab.url, level, message);
+  // A page that moves by itself, as an agent's does, leaves an address being typed alone.
+  const handlePageUpdate = useCallback(
+    (tabId: string, updates: Partial<BrowserTabState>) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      const isTyping =
+        tabId === activeTabId &&
+        document.activeElement === urlInputRef.current &&
+        tab?.url !== tab?.currentUrl;
+      handleUpdateTab(
+        tabId,
+        isTyping && updates.currentUrl !== undefined ? { ...updates, url: tab?.url } : updates
+      );
     },
-    [findLiveBrowserTab]
+    [activeTabId, handleUpdateTab]
   );
 
   // --- Navigation handlers ---
@@ -293,49 +309,27 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
     if (!targetUrl) return;
 
     const fullUrl = normalizeNavigationUrl(targetUrl);
-    const title = deriveTitleFromUrl(fullUrl);
-    const newHistory = activeTab.history.slice(0, activeTab.historyIndex + 1);
-    newHistory.push(fullUrl);
-
     handleUpdateTab(activeTab.id, {
       url: fullUrl,
       currentUrl: fullUrl,
       loading: true,
       error: null,
-      injected: false,
-      title,
-      history: newHistory,
-      historyIndex: newHistory.length - 1,
+      inspectScriptLoaded: false,
+      title: deriveTitleFromUrl(fullUrl),
     });
 
-    handleAddLog(activeTab.id, "info", `Navigating to: ${fullUrl}`);
     tabRefs.current.get(activeTab.id)?.navigateToUrl(fullUrl);
-  }, [activeTab, handleUpdateTab, handleAddLog]);
+  }, [activeTab, handleUpdateTab]);
 
-  const navigateHistory = useCallback(
-    (delta: -1 | 1) => {
-      if (!activeTab) return;
-      const newIndex = activeTab.historyIndex + delta;
-      if (newIndex < 0 || newIndex >= activeTab.history.length) return;
-      const nextUrl = activeTab.history[newIndex];
-      handleUpdateTab(activeTab.id, {
-        url: nextUrl,
-        currentUrl: nextUrl,
-        historyIndex: newIndex,
-        loading: true,
-        error: null,
-        injected: false,
-        title: deriveTitleFromUrl(nextUrl),
-      });
-      const handle = tabRefs.current.get(activeTab.id);
-      if (delta === -1) handle?.goBack();
-      else handle?.goForward();
-    },
-    [activeTab, handleUpdateTab]
-  );
+  const handleGoBack = useCallback(() => {
+    if (!activeTab) return;
+    tabRefs.current.get(activeTab.id)?.goBack();
+  }, [activeTab]);
 
-  const handleGoBack = useCallback(() => navigateHistory(-1), [navigateHistory]);
-  const handleGoForward = useCallback(() => navigateHistory(1), [navigateHistory]);
+  const handleGoForward = useCallback(() => {
+    if (!activeTab) return;
+    tabRefs.current.get(activeTab.id)?.goForward();
+  }, [activeTab]);
 
   const handleReload = useCallback(() => {
     if (!activeTab) return;
@@ -394,18 +388,16 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
     if (!handle) return;
     const action = activeTab.devtoolsOpen ? handle.closeDevtools : handle.openDevtools;
     if (!action) return;
-    action().catch((err) => handleAddLog(activeTab.id, "error", `DevTools toggle failed: ${err}`));
-  }, [activeTab, handleAddLog]);
+    void action().catch(() => {});
+  }, [activeTab]);
 
   const handleClearCookies = useCallback(() => {
     if (!activeTab?.currentUrl) return;
     const handle = tabRefs.current.get(activeTab.id);
     if (!handle) return;
     void clearBrowserSiteData({
-      tabId: activeTab.id,
       currentUrl: activeTab.currentUrl,
       handle,
-      addLog: handleAddLog,
     }).then((outcome) => {
       if (outcome.success) {
         toast.success(`Cleared site data for ${outcome.hostname ?? "site"}`);
@@ -413,7 +405,7 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
         toast.error(outcome.error);
       }
     });
-  }, [activeTab, handleAddLog]);
+  }, [activeTab]);
 
   const setTabRef = useCallback(
     (tabId: string) => (handle: BrowserTabHandle | null) => {
@@ -458,18 +450,19 @@ export function BrowserHost({ workspaceId, activeTabId, panelVisible }: BrowserH
           />
         )}
         <div className="grid h-full min-h-0 w-full min-w-0">
-          {tabs.map((tab) => (
-            <BrowserTab
-              key={tab.id}
-              ref={setTabRef(tab.id)}
-              tab={tab}
-              workspaceId={workspaceId ?? undefined}
-              onUpdateTab={handleUpdateTab}
-              onAddLog={handleAddLog}
-              onElementSelected={handleElementSelected}
-              visible={panelVisible && tab.id === activeTabId}
-            />
-          ))}
+          {tabs
+            .filter((tab) => !asleepTabIds.has(tab.id))
+            .map((tab) => (
+              <BrowserTab
+                key={tab.id}
+                ref={setTabRef(tab.id)}
+                tab={tab}
+                workspaceId={workspaceId ?? undefined}
+                onUpdateTab={handlePageUpdate}
+                onElementSelected={handleElementSelected}
+                visible={panelVisible && tab.id === activeTabId}
+              />
+            ))}
         </div>
       </div>
     </div>
