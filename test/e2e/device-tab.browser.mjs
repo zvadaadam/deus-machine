@@ -698,7 +698,14 @@ async function run() {
       // Another model, by its name. A step back leads to the devices.
       const search = page.getByRole("combobox");
       const options = page.getByRole("option");
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      await writeFile(simulators("inventory-unavailable"), "");
       await button("Choose device").click();
+      await retry.waitFor();
+      await rm(simulators("inventory-unavailable"));
+      await retry.press("Enter");
+      await retry.waitFor({ state: "detached" });
+      assert.ok(await search.isVisible(), "Retry refreshes the list without choosing a phone");
       const rows = page.locator('[cmdk-item][data-value^="ios:"]');
       await rows.first().waitFor();
       const widths = await rows.evaluateAll((items) =>
@@ -711,7 +718,6 @@ async function run() {
       await writeFile(simulators("catalog-unavailable"), "");
       await search.fill("no such phone");
       await options.filter({ hasText: "New simulator…" }).click();
-      const retry = page.getByRole("button", { name: "Retry", exact: true });
       await retry.waitFor();
       await rm(simulators("catalog-unavailable"));
       await retry.press("Enter");

@@ -356,12 +356,17 @@ it("drops a live Android stream if the same serial moves to another AVD", async 
   expect(panel.starts()).toEqual([
     { workspaceId: "origin", platform: "android", identity: "Pixel", boot: false },
   ]);
-  call.mockResolvedValueOnce({ ...android, devices: [{ ...pixel, name: "Tablet" }] });
+  const moved = { ...android, devices: [{ ...pixel, name: "Tablet" }] };
+  const confirm = Promise.withResolvers<HubInventory>();
+  call.mockResolvedValueOnce(moved).mockReturnValueOnce(confirm.promise);
   await act(async () => {
     await panel.selection.list.refetch();
   });
   await flush();
   expect(panel.selection.viewing).toBeNull();
+  expect(workspaceLayoutActions.getLayout("origin").deviceChoice?.key).toBe(deviceKey(pixel));
+  await act(async () => confirm.resolve(moved));
+  await flush();
   expect(workspaceLayoutActions.getLayout("origin").deviceChoice).toBeNull();
 });
 
@@ -720,6 +725,111 @@ it.each(["Start", "copy", "shutdown", "erase"])(
     expect(panel.starts()).toHaveLength(action === "Start" ? 2 : 1);
   }
 );
+it.each(["missing", "off"])(
+  "recovers a show of the same phone when Start is superseded and the first row is %s",
+  async (state) => {
+    const panel = await mountPanel();
+    const pending = Promise.withResolvers<HubDevice>();
+    const stale = Promise.withResolvers<HubInventory>();
+    call.mockReturnValueOnce(pending.promise).mockReturnValueOnce(stale.promise);
+    await panel.start();
+    await flush();
+    expect(panel.selection.starting).toBe(true);
+    vi.useFakeTimers();
+    try {
+      await show(running);
+      await act(async () => pending.resolve(running));
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      call.mockResolvedValueOnce(inventory(running));
+      await act(async () =>
+        stale.resolve(state === "off" ? inventory() : { ...inventory(), devices: [other] })
+      );
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(panel.selection.recovering).toBe(true);
+      expect(panel.onAttach).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTimeAsync(2600));
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(panel.selection.viewing?.device).toEqual(running);
+      expect(panel.starts().map(({ boot }) => boot)).toEqual([true, false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+);
+
+it.each([true, false])(
+  "confirms a late miss after the recovery deadline (gone %s)",
+  async (gone) => {
+    vi.useFakeTimers();
+    try {
+      const saved = { ...chosen, started: true };
+      const missing = { ...inventory(), devices: [other] };
+      const first = Promise.withResolvers<HubInventory>();
+      const next = Promise.withResolvers<HubInventory>();
+      call.mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise);
+      const panel = await mountPanel(inventory(running), saved);
+      await act(() => vi.advanceTimersByTimeAsync(recoveryMs - 1000));
+      await act(async () => first.resolve(missing));
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(call).toHaveBeenCalledOnce();
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(workspaceLayoutActions.getLayout("origin").deviceChoice).toEqual(saved);
+      expect(call).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        next.resolve(gone ? missing : inventory(running));
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(workspaceLayoutActions.getLayout("origin").deviceChoice).toEqual(gone ? null : saved);
+      expect(panel.selection.viewing?.device).toEqual(gone ? undefined : running);
+      expect(panel.starts().map(({ boot }) => boot)).toEqual(gone ? [] : [false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+);
+
+it("clears an unstarted choice on the first complete miss", async () => {
+  await mountPanel({ ...inventory(), devices: [other] });
+  await flush();
+  expect(workspaceLayoutActions.getLayout("origin").deviceChoice).toBeNull();
+  expect(call).toHaveBeenCalledOnce();
+});
+
+it.each(["gone", "back", "incomplete"])(
+  "checks a second list before clearing a restored phone (%s)",
+  async (state) => {
+    vi.useFakeTimers();
+    // Distinct reads can have identical data and timestamps.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      const missing = { ...inventory(), devices: [other] };
+      const saved = { ...chosen, started: true };
+      const partial = { ...missing, detail: { ios: "Xcode timed out", android: null } };
+      call
+        .mockResolvedValueOnce(missing)
+        .mockResolvedValueOnce(
+          state === "gone" ? missing : state === "back" ? inventory(running) : partial
+        );
+      const panel = await mountPanel(inventory(running), saved);
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      await panel.render();
+      expect(workspaceLayoutActions.getLayout("origin").deviceChoice).toEqual(saved);
+      expect(panel.selection.recovering).toBe(true);
+      await act(() => vi.advanceTimersByTimeAsync(2600));
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(workspaceLayoutActions.getLayout("origin").deviceChoice).toEqual(
+        state === "gone" ? null : saved
+      );
+      expect(panel.selection.viewing?.device).toEqual(state === "back" ? running : undefined);
+      expect(panel.selection.recovering).toBe(state === "incomplete");
+    } finally {
+      clock.mockRestore();
+      vi.useRealTimers();
+    }
+  }
+);
+
 it.each(["missing", "off"])(
   "releases the old viewer on show and recovers after a %s row even if attach fails",
   async (state) => {

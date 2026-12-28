@@ -2,7 +2,7 @@
 // Stands in for expo-device-hub, which the backend starts with Bun. It has the same addresses and
 // frames, and the picture comes from a page (phone.html) in place of a simulator.
 import { execFile } from "node:child_process";
-import { renameSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -81,7 +81,11 @@ async function readTree(phone) {
 }
 
 const routes = {
-  "GET /api/devices": async () => ok({ simulators: await simulators(), emulators: [], errors: [] }),
+  "GET /api/devices": async () => {
+    if (existsSync(path.join(process.env.DEVICE_TAB_SIMULATORS, "inventory-unavailable")))
+      return new Response(null, { status: 503 });
+    return ok({ simulators: await simulators(), emulators: [], errors: [] });
+  },
   "POST /api/devices/boot": async ({ body }) => {
     await simctl("boot", body.id);
     return ok({ ok: true });

@@ -48,7 +48,8 @@ export class SimulatorActivity implements TurnWatch {
   }
 
   used(id: string) {
-    if (this.lastUse.has(id.toUpperCase())) this.started(id);
+    const key = id.toUpperCase();
+    if (!this.disposed && this.lastUse.has(key)) this.lastUse.set(key, Date.now());
   }
 
   stopped(id: string, order = ++this.order) {
@@ -62,14 +63,18 @@ export class SimulatorActivity implements TurnWatch {
 
   // Xcode can answer after a boot, a stop or a newer list. Retain even stops
   // until the last overlapping read completes. Time only measures idleness.
-  observe = async () => {
+  private async read(target?: string) {
     const order = ++this.order;
     this.reads++;
     try {
       const states = await simulatorStates();
-      if (this.disposed) return states;
+      if (this.disposed) return { states };
+      let superseded = false;
       for (const { udid } of ownedSimulators()) {
-        if ((this.changed.get(udid) ?? 0) > order) continue;
+        if ((this.changed.get(udid) ?? 0) > order) {
+          if (udid === target) superseded = true;
+          continue;
+        }
         const state = states.get(udid);
         if (state === "Shutdown" && !actionPending(udid)) this.stopped(udid, order);
         if (state === "Booted" || state === "Booting") {
@@ -77,12 +82,14 @@ export class SimulatorActivity implements TurnWatch {
           else this.changed.set(udid, order);
         }
       }
-      return states;
+      return { states, superseded };
     } finally {
       this.reads--;
       if (!this.reads) this.changed.clear();
     }
-  };
+  }
+
+  observe = async () => (await this.read()).states;
 
   asked() {}
   async released(sessionId: string, _turnId: string, { ended }: Released) {
@@ -152,17 +159,29 @@ export class SimulatorActivity implements TurnWatch {
   ) {
     const check = () => {
       signal?.throwIfAborted();
+      if (this.disposed) throw new ConflictError("Deus is quitting. Try again after it restarts.");
       requireLocalWorkspace(workspaceId);
       requireOwnSimulator(workspaceId, id);
     };
     const next = this.boots.then(async () => {
       check();
       if (caller === "agent" || ownedSimulators().length > SIMULATOR_LIMIT) {
-        const states = await this.observe().catch(() => {
-          throw new ConflictError("Xcode couldn’t check which simulators are running. Try again.");
-        });
+        const key = id.toUpperCase();
+        const read = () =>
+          this.read(key).catch(() => {
+            throw new ConflictError(
+              "Xcode couldn’t check which simulators are running. Try again."
+            );
+          });
+        let inventory = await read();
         check();
-        const state = states.get(id.toUpperCase());
+        if (inventory.superseded) {
+          inventory = await read();
+          check();
+          if (inventory.superseded)
+            throw new ConflictError("The simulator changed while Deus was checking it. Try again.");
+        }
+        const state = inventory.states.get(key);
         if (!state)
           throw new ConflictError("Xcode could not find this simulator. Check the Device tab.");
         if (state === "Booted" || state === "Booting") {

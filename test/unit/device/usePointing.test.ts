@@ -1,6 +1,6 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { Attachment } from "@/features/device/deviceQueries";
 import type { PhoneClient } from "@/features/device/usePhoneClient";
@@ -44,11 +44,11 @@ async function mountPhone() {
   });
   const screenshot = vi.fn(async () => ({ blob: new Blob(["frame"]) }));
   let pointing!: ReturnType<typeof usePointing>;
-  function Phone({ app }: { app: string }) {
+  function Phone({ app, label }: { app: string; label?: string }) {
     pointing = usePointing({
       client: {
         screenshot,
-        foregroundApp: { id: app, label: app, pid: 1 },
+        foregroundApp: { id: app, label, pid: 1 },
       } as unknown as PhoneClient,
       viewing: { baseUrl: "/sim", device: { platform: "ios", id: "A" } } as Attachment,
       glass: { width: 400, height: 800 },
@@ -58,10 +58,11 @@ async function mountPhone() {
     });
     return null;
   }
-  const render = (app: string) =>
+  const render = (app: string, label: string | null = app) =>
     act(async () => {
       now++;
-      root.render(createElement(QueryClientProvider, { client }, createElement(Phone, { app })));
+      const phone = createElement(Phone, { app, label: label ?? undefined });
+      root.render(createElement(QueryClientProvider, { client }, phone));
     });
   await render("Notes");
   expect(requests).toHaveLength(0);
@@ -82,7 +83,8 @@ async function mountPhone() {
           const off = client.getQueryCache().subscribe((event) => {
             if (event.type !== "updated" || event.action.type !== "success") return;
             off();
-            setTimeout(done, 0);
+            // Finish after the hook's notification in this same query batch.
+            notifyManager.schedule(done);
           });
           click?.();
           requests.at(-1)!.answer(app, top);
@@ -143,6 +145,46 @@ it("reads on demand, coalesces movement and cancels while hidden or finished", a
   await phone.render("Notes");
   phone.current.stir();
   expect(phone.requests).toHaveLength(4);
+});
+
+it("accepts a returning app's late label without asking for another reading", async () => {
+  const phone = await mountPhone();
+  await phone.answer("Notes");
+  await phone.render("Settings");
+  await phone.answer("Settings");
+  await phone.render("Notes", null);
+  await phone.answer("Notes");
+  expect(phone.current.things).toBeNull();
+  await phone.render("Notes");
+  expect(phone.current.things?.[0].name).toBe("Notes button");
+  expect(phone.requests).toHaveLength(3);
+});
+
+it("remembers Notes through two switches before the first reply", async () => {
+  const phone = await mountPhone();
+  await phone.render("Settings");
+  await phone.render("Maps");
+  await phone.answer("Notes");
+  await phone.answer("Notes");
+  expect(phone.current.things).toBeNull();
+  expect(phone.requests).toHaveLength(2);
+});
+
+it("keeps a waiting click on its captured screen when a different app comes forward", async () => {
+  const phone = await mountPhone();
+  await phone.answer("Notes");
+  await phone.render("Settings");
+  await phone.answer("Notes");
+  phone.screenshot.mockResolvedValueOnce({ blob: new Blob(["Settings"]) });
+  await act(async () => phone.current.pick({ x: 0.1, y: 0.05 }));
+  expect(phone.current.waiting).toBeTruthy();
+  await phone.render("Maps");
+  expect(phone.current.picked?.name).toBe("This spot");
+  await phone.answer("Notes");
+  await phone.answer("Maps");
+  expect(phone.current.picked?.name).toBe("This spot");
+  expect(phone.current.capture?.app).toBe("Settings");
+  expect(await (await phone.current.capture?.picture)?.text()).toBe("Settings");
 });
 
 it("drops both older names through two switches, without reading again at rest", async () => {

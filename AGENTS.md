@@ -205,11 +205,13 @@ shows the EAS viewer through the backend. Hosted web is chat-only.
 - **Pointing.** Command-Shift-D points by name (`usePointing.ts`). An iPhone
   reads `helper/<udid>/ax` once at a time, only while visible. Start and
   each app change ask once. Movement asks if a reading is missing, old or
-  over 1.5 s old. A reply from before a switch is stale. So is either
-  previous name for 20 s unless it matches the new app. No polling at rest.
+  over 1.5 s old. A reply from before a switch is stale. For 20 s after
+  each switch, so is any earlier name unless it matches the app in front.
+  No polling at rest.
   Android reads on start and on movement after a pause. A click picks a
   highlighted name immediately. An unnamed iPhone click waits for a new
-  request. Moving a pick keeps the words. Each pick captures the app and
+  request. If the app changes first, the click marks “This spot” on the
+  captured screen. Moving a pick keeps the words. Each pick captures the app and
   picture. Enter puts the words, thing and marked picture together in the
   draft. A failed picture leaves the words and thing. Nothing is sent.
 - **Who has the device.** `services/device-use.ts` reads agent-device’s own

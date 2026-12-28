@@ -87,10 +87,10 @@ export interface Reading {
   /** Whose screen it says it is. An alert or the Home Screen has no name. */
   app?: string | null;
 }
-/** The app that an iPhone says came to the front, and the one it came after. */
+/** The app in front and names that a delayed reading might still report. */
 export interface Front {
   name?: string;
-  before?: (string | null | undefined)[];
+  before: ReadonlySet<string>;
   since: number;
 }
 /** A loaded Mac needs up to eight seconds for a reading. After this long there is no answer to wait for. */
@@ -99,7 +99,7 @@ export const hungMs = 20_000;
 // An app can be reported in front before it is drawn, or without ever
 // appearing. Believe the phone if it still reports the old label 20 s later.
 export const isOld = ({ askedAt, app }: Reading, { name, before, since }: Front) =>
-  askedAt < since || (!!app && before?.includes(app) && app !== name && askedAt < since + hungMs);
+  askedAt < since || (!!app && before.has(app) && app !== name && askedAt < since + hungMs);
 
 /** Where the person clicked, before it is known what is there. */
 export interface Click {

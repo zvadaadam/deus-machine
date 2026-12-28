@@ -11,6 +11,7 @@ import {
   hungMs,
   iosThings,
   isOld,
+  spotAt,
   thingAt,
   type Click,
   type Front,
@@ -42,6 +43,7 @@ function useIosReading(url: string | null, app: PhoneClient["foregroundApp"]) {
   const [front, setFront] = useState<Front & { id: string | null; generation: number }>({
     id,
     name: app?.label,
+    before: new Set(),
     since: 0,
     generation: 0,
   });
@@ -78,15 +80,21 @@ function useIosReading(url: string | null, app: PhoneClient["foregroundApp"]) {
     staleTime: Infinity,
     gcTime: 0,
   });
+  let generation = front.generation;
   if (front.id !== id) {
+    generation++;
+    // Several apps can pass through the foreground before even the first reply.
+    const before = new Set(front.before);
+    if (front.name) before.add(front.name);
+    if (last?.app) before.add(last.app);
     setFront(() => ({
       id,
       name: app?.label,
-      before: [front.name, last?.app],
+      before,
       since: Date.now(),
-      generation: front.generation + 1,
+      generation,
     }));
-  }
+  } else if (app?.label && app.label !== front.name) setFront({ ...front, name: app.label });
   // One request per change, including a change during an earlier read.
   // A stale label alone never asks again while the pointer rests.
   const behind = !!last && last.generation !== front.generation;
@@ -97,6 +105,7 @@ function useIosReading(url: string | null, app: PhoneClient["foregroundApp"]) {
   }, [behind, ask, last]);
   return {
     reading,
+    generation,
     last,
     ask,
     pending: isFetching,
@@ -166,6 +175,7 @@ export function usePointing({
   const on = !!since;
   const [capture, setCapture] = useState<{
     target: Click | Target;
+    generation: number;
     app?: string;
     glass: Size;
     picture: Promise<Blob | null>;
@@ -185,11 +195,13 @@ export function usePointing({
   );
   const android = useAndroidReading(client, ios ? null : since);
   const reading = ios ? iphone.reading : android.reading;
-  const picked = !pick
-    ? null
-    : "box" in pick
-      ? pick
-      : clicked(pick, ios ? iphone.clickedReading : reading, glass);
+  let picked: Target | null = null;
+  if (capture) {
+    const { target, glass } = capture;
+    if ("box" in target) picked = target;
+    else if (capture.generation !== iphone.generation) picked = spotAt(target.at, glass);
+    else picked = clicked(target, ios ? iphone.clickedReading : reading, glass);
+  }
   // From here on the app may move on, and what was picked stays.
   if (capture && picked && picked !== pick) setCapture({ ...capture, target: picked });
   const waiting = pick && !picked && "at" in pick ? pick : null;
@@ -237,7 +249,13 @@ export function usePointing({
         (shot) => shot?.blob ?? null,
         () => null
       );
-      setCapture({ target, app: app?.label ?? app?.id, glass, picture });
+      setCapture({
+        target,
+        generation: iphone.generation,
+        app: app?.label ?? app?.id,
+        glass,
+        picture,
+      });
     },
     toggle,
     stop,

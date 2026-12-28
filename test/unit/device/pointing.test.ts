@@ -99,7 +99,7 @@ it.each([
   ["shows an alert", { askedAt: 100, app: "" }, false],
   ["insists on the app before it", { askedAt: 100 + 20_000, app: "Shop" }, false],
 ])("knows whether a reading that %s is old", (_, reading, old) => {
-  const front = { name: "Notes", before: ["Shop"], since: 100 };
+  const front = { name: "Notes", before: new Set(["Shop"]), since: 100 };
   expect(isOld({ things: [], request: 1, ...reading }, front)).toBe(old);
   // Two builds of one app have one name.
   expect(isOld({ things: [], request: 1, ...reading }, { ...front, name: "Shop" })).toBe(

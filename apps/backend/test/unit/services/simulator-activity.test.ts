@@ -224,6 +224,47 @@ it("does not revive a stop that finished in the same millisecond as a pending Bo
   expect(shutDownSimulator).not.toHaveBeenCalled();
 });
 
+it("accepts a running copy when a viewer leaves during every admission read", async () => {
+  booted.add(d);
+  activity.started(d);
+  vi.mocked(deviceSets).mockImplementation(async () => {
+    activity.used(d);
+    return list();
+  });
+  const boot = vi.fn(async () => {});
+  await activity.boot("Delta", d, "agent", boot);
+  expect(deviceSets).toHaveBeenCalledOnce();
+  expect(boot).not.toHaveBeenCalled();
+});
+
+it.each([1, 2])("rechecks the boot target once if it changes during %i reads", async (changes) => {
+  for (let i = 0; i < changes; i++) {
+    vi.mocked(deviceSets).mockImplementationOnce(async () => {
+      booted.add(d);
+      const stale = list();
+      booted.delete(d);
+      activity.stopped(d);
+      return stale;
+    });
+  }
+  if (changes === 1) await start(d);
+  else await expect(start(d)).rejects.toThrow(/try again/i);
+  expect(deviceSets).toHaveBeenCalledTimes(2);
+  expect(booted.has(d)).toBe(changes === 1);
+});
+
+it("neither makes room nor boots when Deus quits during admission", async () => {
+  for (const id of [a, b, c]) booted.add(id);
+  await activity.observe();
+  vi.mocked(deviceSets).mockImplementationOnce(async () => {
+    activity.dispose();
+    return list();
+  });
+  await expect(start(d)).rejects.toThrow(/quit/i);
+  expect(shutDownSimulator).not.toHaveBeenCalled();
+  expect(booted.has(d)).toBe(false);
+});
+
 it("does not evict anyone on a failed or incomplete boot check, then accepts another request", async () => {
   for (const id of [a, b, c]) booted.add(id);
   await activity.observe();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { simulatorPower } from "@shared/api/device-hub";
 import type { HubDevice, SimulatorModel } from "@shared/types/device-hub";
@@ -19,6 +19,7 @@ import {
   canClearMissingDevice,
   defaultDevice,
   deviceKey,
+  needsRecoveryPoll,
   usableDevices,
   withSimulator,
 } from "./devices";
@@ -49,13 +50,14 @@ export function useDeviceSelection(
   if (choice !== following) {
     follow(choice);
     const connecting =
-      start.data?.choice === choice ||
-      (start.isPending && deviceKey(start.variables.device) === id);
+      start.data?.choice === choice || (start.isPending && start.variables.choice === choice);
     setDeadline(choice?.started && !connecting ? "restore" : null);
   } else if (deadline === "restore" && choice && !starting)
     setDeadline(() => (choice.started ? Date.now() + recoveryMs : null));
   const recoverUntil = choice?.started && typeof deadline === "number" ? deadline : null;
-  const list = useQuery(inventoryOptions(workspaceId, instance, id, recoverUntil));
+  const query = inventoryOptions(workspaceId, instance, id, recoverUntil);
+  const list = useQuery(query);
+  const revision = client.getQueryState(query.queryKey)?.dataUpdateCount ?? 0;
   const { mutate, reset } = start;
   const { reset: resetCopy } = copy;
   const { refetch } = list;
@@ -119,6 +121,7 @@ export function useDeviceSelection(
       ? attached
       : null;
 
+  const missing = useRef<{ choice: Choice; revision: number } | null>(null);
   useEffect(() => {
     if (!recoverUntil) return;
     // Stop polling, but keep the listener for an in-flight connection.
@@ -128,10 +131,20 @@ export function useDeviceSelection(
   useEffect(() => {
     if (!list.isSuccess || list.isFetching || !list.isFetchedAfterMount || starting || creatingCopy)
       return;
+    if (selected) missing.current = null;
     if (!id) {
       if (preferred) choose(deviceKey(preferred));
     } else if (!selected) {
-      if (!recoverUntil && canClearMissingDevice(id, list.data)) choose(null);
+      if (!canClearMissingDevice(id, list.data)) return;
+      // The recovery deadline can end polling, but it can't confirm a missing phone.
+      const first = missing.current;
+      if (!choice.started || (first?.choice === choice && first.revision !== revision))
+        choose(null);
+      else {
+        missing.current = { choice, revision };
+        if (!recoverUntil || !needsRecoveryPoll(id, list.data))
+          void refetch({ cancelRefetch: false });
+      }
     } else if (selected.booted && !viewing && !tried) {
       // Initial pick, switch and restore can attach. Only a deliberate Start may boot.
       attach(selected, false, choice);
@@ -140,8 +153,10 @@ export function useDeviceSelection(
     attach,
     choice,
     recoverUntil,
+    refetch,
     id,
     list.data,
+    revision,
     list.isSuccess,
     list.isFetching,
     starting,
