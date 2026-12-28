@@ -843,7 +843,9 @@ describe("through MCP and as a chat's own tools", () => {
     const project = mkdtempSync(join(tmpdir(), "deus-operator-"));
     onTestFinished(() => rmSync(project, { recursive: true, force: true }));
     state.db.prepare("UPDATE repositories SET root_path=? WHERE id='r-shop'").run(project);
-    mkdirSync(join(project, ".deus", "lead", ".git"), { recursive: true });
+    const root = join(project, ".deus", "lead");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, ".git"), "gitdir: ../../.git/worktrees/lead\n");
     return project;
   }
 
@@ -1175,15 +1177,20 @@ describe("through MCP and as a chat's own tools", () => {
       await expectNoCheckout();
     });
 
-    it("never looks up the enclosing project when the workspace has no .git entry", async () => {
-      const root = join(project, ".deus", "lead");
-      rmSync(join(root, ".git"), { recursive: true });
-      const env = { PATH: process.env.PATH, HOME: project, GIT_CONFIG_NOSYSTEM: "1" };
-      execFileSync("git", ["init", "-q", "--template=", project], { env });
-      const prefix = execFileSync("git", ["rev-parse", "--show-prefix"], { cwd: root, env });
-      expect(prefix.toString().trim()).toBe(".deus/lead/");
-      await expectNoCheckout();
-    });
+    it.each(["no .git entry", "an empty .git directory"])(
+      "never looks up the enclosing project when the workspace has %s",
+      async (entry) => {
+        const root = join(project, ".deus", "lead");
+        const git = join(root, ".git");
+        rmSync(git);
+        if (entry === "an empty .git directory") mkdirSync(git);
+        const env = { PATH: process.env.PATH, HOME: project, GIT_CONFIG_NOSYSTEM: "1" };
+        execFileSync("git", ["init", "-q", "--template=", project], { env });
+        const prefix = execFileSync("git", ["rev-parse", "--show-prefix"], { cwd: root, env });
+        expect(prefix.toString().trim()).toBe(".deus/lead/");
+        await expectNoCheckout();
+      }
+    );
 
     it("checks for a lost checkout when a queued workspace gets its slot", async () => {
       const refs = sixWorkspaces();

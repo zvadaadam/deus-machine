@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import { quoted, type CallScope, type Entry } from "@zvada/agent-server/operator";
 import type { PRStatus } from "@shared/types/github";
@@ -84,8 +84,10 @@ const waiting = new Set<() => void>();
 async function lookup(root: string, stopped: () => boolean) {
   try {
     if (stopped()) return OUT_OF_TIME;
-    // The checkout can disappear while queued. Git would then walk up to the project.
-    if (!existsSync(join(root, ".git"))) return "no local checkout";
+    // A local workspace is a linked worktree, so its .git is a file.
+    // Without that file, Git can answer for the enclosing project.
+    if (!statSync(join(root, ".git"), { throwIfNoEntry: false })?.isFile())
+      return "no local checkout";
     return await getPrStatus(root);
   } catch {
     return undefined;
