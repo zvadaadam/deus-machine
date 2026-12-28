@@ -53,6 +53,7 @@ import { forgetTurnContext, fromEngine } from "./turn-context";
 import { buildTurnStartParams, withoutImageParts, type DeusTurnOptions } from "./run-config";
 import { toolRequests } from "@shared/api/sessions";
 import { cancelSessionRelays, isPrompt, pendingFor, relay } from "./tool-relay";
+import { usesWindowBrowser } from "../agent-browser";
 import { resolveTurnApps } from "../integrations";
 import {
   persistSessionNeedsPlanResponse,
@@ -294,6 +295,7 @@ export async function startTurn(
     additionalDirectories: tools?.directories,
     botChat: tools?.botChat,
     setup: setupForTurn(sessionId),
+    windowBrowser: usesWindowBrowser(sessionId),
     workspaceHasTitle: Boolean(row.workspace_title?.trim()),
     agentDeviceSession: device.session,
     device: device.target,

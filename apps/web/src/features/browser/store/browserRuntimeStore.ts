@@ -1,107 +1,77 @@
 /**
  * browserRuntimeStore — ephemeral, non-persisted per-tab browser runtime state.
  *
- * Kept outside React component state so navigation history, loading/error state,
- * DevTools status, and console logs survive BrowserHost unmount/remount while
- * the underlying <webview> remains alive in WebviewManager.
+ * Kept outside React component state so navigation capability, loading/error
+ * state, and DevTools status survive BrowserHost unmount/remount while the
+ * underlying <webview> remains alive in WebviewManager.
  *
- * Persisted tab metadata (url, title, isMobileView, loopbackLocked, agentShown)
+ * Persisted tab metadata (url, title, isMobileView, agentShown)
  * continues to live in workspaceLayoutStore.
  */
 
 import { create } from "zustand";
-import { isBlankUrl, type BrowserTabState, type ConsoleLog } from "../types";
-
-const MAX_LOGS = 500;
+import type { BrowserTabState } from "../types";
 
 export interface EphemeralBrowserRuntime {
   urlDraft?: string;
-  history: string[];
-  historyIndex: number;
+  canGoBack: boolean;
+  canGoForward: boolean;
   loading: boolean;
   error: string | null;
-  injected: boolean;
-  injectionFailed: boolean;
+  inspectScriptLoaded: boolean;
+  inspectScriptFailed: boolean;
   selectorActive: boolean;
   devtoolsOpen: boolean;
-  consoleLogs: ConsoleLog[];
 }
 
-export function defaultBrowserRuntime(url: string): EphemeralBrowserRuntime {
-  const cleanUrl = isBlankUrl(url) ? "" : url;
+export function defaultBrowserRuntime(): EphemeralBrowserRuntime {
   return {
-    history: cleanUrl ? [cleanUrl] : [],
-    historyIndex: cleanUrl ? 0 : -1,
+    canGoBack: false,
+    canGoForward: false,
     loading: false,
     error: null,
-    injected: false,
-    injectionFailed: false,
+    inspectScriptLoaded: false,
+    inspectScriptFailed: false,
     selectorActive: false,
     devtoolsOpen: false,
-    consoleLogs: [],
   };
 }
 
 interface BrowserRuntimeStoreState {
   byTabId: Record<string, EphemeralBrowserRuntime>;
-  updateTab: (tabId: string, fallbackUrl: string, updates: Partial<BrowserTabState>) => void;
-  addLog: (tabId: string, fallbackUrl: string, level: ConsoleLog["level"], message: string) => void;
-  removeTab: (tabId: string) => void;
-  pruneTabs: (liveIds: ReadonlySet<string>) => void;
-  resetAll: () => void;
 }
 
-export const useBrowserRuntimeStore = create<BrowserRuntimeStoreState>((set) => ({
-  byTabId: {},
+export const useBrowserRuntimeStore = create<BrowserRuntimeStoreState>(() => ({ byTabId: {} }));
 
-  updateTab: (tabId, fallbackUrl, updates) =>
-    set((state) => {
-      const existing = state.byTabId[tabId] ?? defaultBrowserRuntime(fallbackUrl);
-      const next: EphemeralBrowserRuntime = {
-        ...existing,
-        ...(updates.url !== undefined ? { urlDraft: updates.url } : {}),
-        ...(updates.currentUrl !== undefined && updates.url === undefined
-          ? { urlDraft: updates.currentUrl }
-          : {}),
-        ...(updates.history !== undefined ? { history: updates.history } : {}),
-        ...(updates.historyIndex !== undefined ? { historyIndex: updates.historyIndex } : {}),
-        ...(updates.loading !== undefined ? { loading: updates.loading } : {}),
-        ...(updates.error !== undefined ? { error: updates.error } : {}),
-        ...(updates.injected !== undefined ? { injected: updates.injected } : {}),
-        ...(updates.injectionFailed !== undefined
-          ? { injectionFailed: updates.injectionFailed }
-          : {}),
-        ...(updates.selectorActive !== undefined ? { selectorActive: updates.selectorActive } : {}),
-        ...(updates.devtoolsOpen !== undefined ? { devtoolsOpen: updates.devtoolsOpen } : {}),
-      };
-      return { byTabId: { ...state.byTabId, [tabId]: next } };
-    }),
+export const browserRuntimeActions = {
+  updateTab(tabId: string, updates: Partial<BrowserTabState>) {
+    const { byTabId } = useBrowserRuntimeStore.getState();
+    const current = byTabId[tabId] ?? defaultBrowserRuntime();
+    const next = { ...current };
+    const draft = updates.url ?? updates.currentUrl;
+    if (draft !== undefined) next.urlDraft = draft;
+    if (updates.canGoBack !== undefined) next.canGoBack = updates.canGoBack;
+    if (updates.canGoForward !== undefined) next.canGoForward = updates.canGoForward;
+    if (updates.loading !== undefined) next.loading = updates.loading;
+    if (updates.error !== undefined) next.error = updates.error;
+    if (updates.inspectScriptLoaded !== undefined)
+      next.inspectScriptLoaded = updates.inspectScriptLoaded;
+    if (updates.inspectScriptFailed !== undefined)
+      next.inspectScriptFailed = updates.inspectScriptFailed;
+    if (updates.selectorActive !== undefined) next.selectorActive = updates.selectorActive;
+    if (updates.devtoolsOpen !== undefined) next.devtoolsOpen = updates.devtoolsOpen;
+    useBrowserRuntimeStore.setState({ byTabId: { ...byTabId, [tabId]: next } });
+  },
 
-  addLog: (tabId, fallbackUrl, level, message) =>
-    set((state) => {
-      const existing = state.byTabId[tabId] ?? defaultBrowserRuntime(fallbackUrl);
-      const nextLogs = [...existing.consoleLogs, { timestamp: new Date(), level, message }];
-      return {
-        byTabId: {
-          ...state.byTabId,
-          [tabId]: {
-            ...existing,
-            consoleLogs:
-              nextLogs.length > MAX_LOGS ? nextLogs.slice(nextLogs.length - MAX_LOGS) : nextLogs,
-          },
-        },
-      };
-    }),
-
-  removeTab: (tabId) =>
-    set((state) => {
+  removeTab: (tabId: string) =>
+    useBrowserRuntimeStore.setState((state) => {
       if (!(tabId in state.byTabId)) return state;
       const { [tabId]: _removed, ...rest } = state.byTabId;
       return { byTabId: rest };
     }),
 
-  pruneTabs: (liveIds) =>
-    set((state) => {
+  pruneTabs: (liveIds: ReadonlySet<string>) =>
+    useBrowserRuntimeStore.setState((state) => {
       const keys = Object.keys(state.byTabId);
       if (keys.every((k) => liveIds.has(k))) return state;
       const next: Record<string, EphemeralBrowserRuntime> = {};
@@ -111,15 +81,5 @@ export const useBrowserRuntimeStore = create<BrowserRuntimeStoreState>((set) => 
       return { byTabId: next };
     }),
 
-  resetAll: () => set({ byTabId: {} }),
-}));
-
-export const browserRuntimeActions = {
-  updateTab: (tabId: string, fallbackUrl: string, updates: Partial<BrowserTabState>) =>
-    useBrowserRuntimeStore.getState().updateTab(tabId, fallbackUrl, updates),
-  addLog: (tabId: string, fallbackUrl: string, level: ConsoleLog["level"], message: string) =>
-    useBrowserRuntimeStore.getState().addLog(tabId, fallbackUrl, level, message),
-  removeTab: (tabId: string) => useBrowserRuntimeStore.getState().removeTab(tabId),
-  pruneTabs: (liveIds: ReadonlySet<string>) => useBrowserRuntimeStore.getState().pruneTabs(liveIds),
-  resetAll: () => useBrowserRuntimeStore.getState().resetAll(),
+  resetAll: () => useBrowserRuntimeStore.setState({ byTabId: {} }),
 };

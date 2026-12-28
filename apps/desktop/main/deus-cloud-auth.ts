@@ -29,6 +29,8 @@ import {
   parseDesktopAuthCallbackUrl,
   resolveDesktopRedirectUri,
   resolveDeusCloudUrl,
+  SIGN_IN_UNAVAILABLE,
+  SIGN_IN_UNVERIFIED,
 } from "./deus-cloud-auth-contract";
 
 const SESSION_FILE_NAME = "deus-cloud-session.json";
@@ -277,14 +279,14 @@ async function createDesktopCallbackServer(expectedState: string): Promise<Deskt
     try {
       const address = server.address();
       if (!address || typeof address === "string") {
-        throw new Error("Desktop callback server is unavailable");
+        throw new Error(SIGN_IN_UNAVAILABLE);
       }
 
       const callback = parseDesktopAuthCallbackUrl(
         `http://127.0.0.1:${address.port}${requestUrl.pathname}${requestUrl.search}`
       );
       if (callback.state !== expectedState) {
-        throw new Error("Deus Cloud sign-in state did not match");
+        throw new Error(SIGN_IN_UNVERIFIED);
       }
 
       settled = true;
@@ -300,7 +302,7 @@ async function createDesktopCallbackServer(expectedState: string): Promise<Deskt
     } catch (error) {
       settled = true;
       respondHtml(res, 400, "Sign-in failed");
-      rejectCallback(error instanceof Error ? error : new Error("Deus Cloud sign-in failed"));
+      rejectCallback(error instanceof Error ? error : new Error(SIGN_IN_UNVERIFIED));
     }
   });
 
@@ -315,7 +317,7 @@ async function createDesktopCallbackServer(expectedState: string): Promise<Deskt
   const address = server.address();
   if (!address || typeof address === "string") {
     await closeServer(server);
-    throw new Error("Could not start desktop callback server");
+    throw new Error(SIGN_IN_UNAVAILABLE);
   }
 
   return {
@@ -1022,19 +1024,16 @@ function parseDesktopAuthConfig(body: DesktopAuthConfigResponse | null): Desktop
     !body ||
     typeof body.authorization_endpoint !== "string" ||
     typeof body.client_id !== "string" ||
+    !body.client_id ||
     body.provider !== "authkit" ||
     typeof body.redirect_uri !== "string"
   ) {
-    throw new Error("Deus Cloud returned invalid desktop login configuration");
+    throw new Error(SIGN_IN_UNAVAILABLE);
   }
 
-  const endpoint = new URL(body.authorization_endpoint);
-  if (endpoint.protocol !== "https:" && endpoint.protocol !== "http:") {
-    throw new Error("Deus Cloud returned invalid WorkOS authorization endpoint");
-  }
-
-  if (body.client_id.length === 0) {
-    throw new Error("Deus Cloud returned an empty WorkOS client ID");
+  const endpoint = URL.parse(body.authorization_endpoint);
+  if (!endpoint || (endpoint.protocol !== "https:" && endpoint.protocol !== "http:")) {
+    throw new Error(SIGN_IN_UNAVAILABLE);
   }
   resolveDesktopRedirectUri(body.redirect_uri, 1);
 
@@ -1051,7 +1050,7 @@ async function fetchDesktopAuthConfig(cloudUrl: string): Promise<DesktopAuthConf
   const body = (await response.json().catch(() => null)) as DesktopAuthConfigResponse | null;
 
   if (!response.ok) {
-    throw new Error("Deus Cloud desktop login is not configured");
+    throw new Error(SIGN_IN_UNAVAILABLE);
   }
 
   return parseDesktopAuthConfig(body);
@@ -1073,7 +1072,7 @@ async function exchangeDesktopCode(input: {
 
   const body = (await response.json().catch(() => null)) as DesktopExchangeResponse | null;
   if (!response.ok) {
-    throw new Error("Deus Cloud rejected the desktop login");
+    throw new Error(SIGN_IN_UNVERIFIED);
   }
 
   if (
@@ -1087,7 +1086,7 @@ async function exchangeDesktopCode(input: {
     !Number.isFinite(body.expires_in_seconds) ||
     body.expires_in_seconds <= 0
   ) {
-    throw new Error("Deus Cloud returned an invalid desktop session");
+    throw new Error(SIGN_IN_UNVERIFIED);
   }
 
   const profile = await fetchAccountProfile(input.cloudUrl, body.session_token);
@@ -1261,7 +1260,9 @@ export async function cancelDeusCloudLogin(): Promise<void> {
 
 export async function startDeusCloudLogin(): Promise<DeusCloudAuthResult> {
   if (loginStartInProgress || pendingLogin) {
-    throw new Error("Deus Cloud sign-in is already in progress");
+    throw new Error(
+      "Sign-in is already in progress. Finish it in your browser or cancel it in Deus."
+    );
   }
 
   loginStartInProgress = true;
@@ -1302,7 +1303,11 @@ export async function startDeusCloudLogin(): Promise<DeusCloudAuthResult> {
     loginUrl: null,
     closeCallbackServer: callbackServer.close,
     timeout: setTimeout(() => {
-      finishPendingLogin(new Error("Deus Cloud sign-in timed out"), undefined, pending);
+      finishPendingLogin(
+        new Error("Your sign-in link expired. Start again from Deus."),
+        undefined,
+        pending
+      );
     }, LOGIN_TIMEOUT_MS),
     resolve: resolveLogin,
     reject: rejectLogin,
@@ -1328,7 +1333,7 @@ export async function startDeusCloudLogin(): Promise<DeusCloudAuthResult> {
       await shell.openExternal(loginUrl);
     } catch (error) {
       finishPendingLogin(
-        error instanceof Error ? error : new Error("Could not open Deus Cloud"),
+        error instanceof Error ? error : new Error(SIGN_IN_UNAVAILABLE),
         undefined,
         pending
       );
@@ -1341,7 +1346,7 @@ export async function startDeusCloudLogin(): Promise<DeusCloudAuthResult> {
       await completeDesktopLogin(callback);
     } catch (error) {
       finishPendingLogin(
-        error instanceof Error ? error : new Error("Deus Cloud sign-in failed"),
+        error instanceof Error ? error : new Error(SIGN_IN_UNVERIFIED),
         undefined,
         pending
       );
@@ -1361,7 +1366,7 @@ async function completeDesktopLogin(callback: DesktopAuthCallback): Promise<void
     activePending = pending;
     const generation = pending.generation;
     if (callback.state !== pending.state) {
-      throw new Error("Deus Cloud sign-in state did not match");
+      throw new Error(SIGN_IN_UNVERIFIED);
     }
 
     const stored = await exchangeDesktopCode({
@@ -1400,7 +1405,7 @@ async function completeDesktopLogin(callback: DesktopAuthCallback): Promise<void
       broadcastAuthChanged(await getDeusCloudSessionStatus());
     })();
   } catch (error) {
-    const normalized = error instanceof Error ? error : new Error("Deus Cloud sign-in failed");
+    const normalized = error instanceof Error ? error : new Error(SIGN_IN_UNVERIFIED);
     finishPendingLogin(normalized, undefined, activePending ?? undefined);
     if (activePending && activePending.generation === loginGeneration) {
       broadcastAuthChanged(await getDeusCloudSessionStatus());

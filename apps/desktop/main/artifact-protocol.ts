@@ -125,14 +125,13 @@ export class ArtifactPages {
   set(pageId: string, version: string | number, html: string): string {
     const normalizedPageId = String(pageId).toLowerCase();
     const normalizedVersion = String(version);
-    if (!VALID_PAGE_ID.test(normalizedPageId)) {
-      throw new Error(`Invalid artifact page id "${pageId}".`);
-    }
-    if (!VALID_VERSION.test(normalizedVersion)) {
-      throw new Error(`Invalid artifact version "${version}".`);
+    if (!VALID_PAGE_ID.test(normalizedPageId) || !VALID_VERSION.test(normalizedVersion)) {
+      throw new Error(
+        "Deus couldn't open this version of the artifact. Try reopening it from the chat."
+      );
     }
     if (Buffer.byteLength(html, "utf8") > MAX_STORED_HTML_BYTES) {
-      throw new Error("Artifact HTML exceeds the maximum supported size.");
+      throw new Error("This artifact is too large to open. Ask the agent to make it smaller.");
     }
 
     const key = `${normalizedPageId}/${normalizedVersion}`;
@@ -336,7 +335,7 @@ export function registerArtifactIpcHandlers(pages: ArtifactPages): void {
       (typeof args?.version !== "string" && typeof args?.version !== "number") ||
       typeof args?.html !== "string"
     ) {
-      throw new Error("artifact_set_page requires pageId, version, and html.");
+      throw new Error("This artifact is incomplete. Ask the agent to recreate it.");
     }
     const url = pages.set(args.pageId, args.version, args.html);
     return { url };
@@ -366,7 +365,9 @@ export function registerArtifactIpcHandlers(pages: ArtifactPages): void {
       width < 1 ||
       height < 1
     ) {
-      throw new Error("artifact_capture_region requires positive finite x, y, width, height.");
+      throw new Error(
+        "Deus couldn't capture that area. Select an area inside the artifact and try again."
+      );
     }
     const rect = {
       x: Math.max(0, Math.round(x)),

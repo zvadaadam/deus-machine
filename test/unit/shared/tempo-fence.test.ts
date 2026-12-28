@@ -31,8 +31,8 @@ it("uses tempo for interface transitions", () => {
   for (const entry of readdirSync(root, { recursive: true, encoding: "utf8" })) {
     const file = entry.split(path.sep).join("/");
     if (!/\.(?:css|[jt]sx?)$/.test(file) || file === "shared/lib/tempo.ts") continue;
-    // Guest scripts draw recording choreography on visited pages, outside the Deus UI.
-    if (file.startsWith("features/browser/automation/inject/")) continue;
+    // Guest scripts draw inspector overlays on visited pages, outside the Deus UI.
+    if (file.startsWith("features/browser/inspect/inject/")) continue;
     let src = readFileSync(path.join(root, entry), "utf8");
     src = src.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, (comment) => comment.replace(/[^\n]/g, ""));
     if (exceptions[file]) src = src.replace(exceptions[file], "");

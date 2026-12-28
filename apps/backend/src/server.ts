@@ -45,6 +45,7 @@ import { startIntegrations } from "./services/integrations";
 import { excludeExistingWorkspaceContext } from "./services/workspace-checkout";
 import { failInterruptedWorkspaces } from "./services/workspace-init.service";
 import { deleteEmptyUnnamedProjects } from "./services/workspace-lifecycle";
+import { initBrowserLink } from "./services/agent-browser";
 import { stopWhenStdinEnds } from "./lib/parent-stdin";
 
 // Initialize Sentry before anything else.
@@ -153,6 +154,9 @@ async function onListening(port: number): Promise<void> {
   setIgnoredLocalPort(port);
   // Customize: app sign-ins return here, and agents reach apps through its app proxy.
   void startIntegrations(port);
+
+  // Desktop window's agent-browser bridge (when DEUS_AGENT_BROWSER_PORT + spawn token are present).
+  await initBrowserLink();
 
   await agentService.init({
     agentless: allowAgentless,

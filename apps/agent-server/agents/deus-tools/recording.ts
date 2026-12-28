@@ -13,7 +13,7 @@ import {
 } from "@deus/screen-studio";
 import { type DeusTool, tool } from "@shared/host-tool";
 import { HostRpc } from "../../host-link";
-import { browserFor, browserSessionName } from "./agent-browser-client";
+import { browserFor, browserSessionName, usesWindowBrowserLink } from "./agent-browser-client";
 import { ensureRecordingMedia } from "./recording-media";
 
 type AgentTools = ReturnType<typeof createAgentTools>;
@@ -50,6 +50,9 @@ function toolsFor(sessionId: string, dir: string): AgentTools {
             udid: destination ?? device.udid ?? "booted",
             session: device.session,
           };
+        }
+        if (usesWindowBrowserLink(sessionId)) {
+          throw new Error("Recording is not available for a tab in Deus's Browser yet.");
         }
         const page = await browserFor(sessionId).getRecordingTarget();
         if (!page) {

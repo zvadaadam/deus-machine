@@ -1,4 +1,4 @@
-// src/features/browser/automation/inspect-mode.ts
+// src/features/browser/inspect/inspect-mode.ts
 // Re-exports the lazily injected inspect-mode IIFE for Electron <webview> pages.
 //
 // The source lives in inject/inspect-mode.js — a plain JavaScript IIFE

@@ -46,12 +46,12 @@ export function setupInstructions(setup?: WorkspaceSetup | null): string {
   return `Workspace setup failed.\n${quote(setup.reason)}\n${output}Deus runs setup with the project's environment and checks its required variables. Running it by hand skips that preparation and leaves this status unchanged.\nAfter a repair, ask the person to choose "Run again" on the workspace's start line.`;
 }
 
-/** How to drive the private headless browser: Deus ships a locked `agent-browser` CLI (scripts/runtime/agent-clis.ts). */
+/** How to drive the browser: Deus ships a locked `agent-browser` CLI (scripts/runtime/agent-clis.ts). */
 const AGENT_BROWSER =
-  "Test web apps in your private headless browser with the `agent-browser` CLI (the person does not see it; session and isolation are preconfigured). " +
-  "Start with `agent-browser open <url>`, then `agent-browser snapshot -i` to get `@refs`. " +
+  "Browse and test web apps with the `agent-browser` CLI (your session is preconfigured). " +
+  "Start with `agent-browser open <url>`, then `agent-browser snapshot -i` to get `@refs` for its controls (`agent-browser snapshot` with no flag also shows the page's text). " +
   "Act with `click|fill|type|press|scroll|wait` on `@refs`, inspect with `screenshot`, `console`, `network requests`, or `eval`, " +
-  "and call `BrowserShow` whenever you want to open a page for the person in Deus's Browser tab. " +
+  "and call `BrowserShow` whenever you want to leave or open a page for the person in Deus's Browser tab. " +
   "`agent-browser skills get core` prints the full CLI reference.\n";
 
 /** How to drive a simulator: Deus ships agent-device (scripts/runtime/agent-clis.ts), whose own help carries the rest. */

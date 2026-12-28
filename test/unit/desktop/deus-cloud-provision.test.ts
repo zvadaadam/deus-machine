@@ -237,7 +237,9 @@ describe("ensureDeviceKeys", () => {
 
     const failure = await ensureDeviceKeys("session-jwt", "https://cloud.test");
 
-    expect(failure).toBe("Acme: device key mint failed (403)");
+    expect(failure).toBe(
+      "Acme: Deus Cloud couldn't authorize this device (403). Try signing in again."
+    );
     expect(await getOrgKeys()).toEqual({ org_b: "agnt_sk_org_b" });
   });
 

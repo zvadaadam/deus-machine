@@ -8,10 +8,10 @@
  */
 
 import { forwardRef, useCallback, useImperativeHandle, useLayoutEffect, useRef } from "react";
-import { AlertCircle, Loader2 } from "lucide-react";
+import { createPortal } from "react-dom";
+import { AlertCircle } from "lucide-react";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/components/ui/button";
-import { getErrorMessage } from "@shared/lib/errors";
 import { useWebview } from "../hooks/useWebview";
 import { useBrowserLayout } from "../hooks/useBrowserLayout";
 import { useBrowserNavigation } from "../hooks/useBrowserNavigation";
@@ -23,9 +23,11 @@ import {
   isBlankUrl,
   type BrowserTabHandle,
   type BrowserTabState,
-  type ConsoleLog,
   type ElementSelectedEvent,
 } from "../types";
+import { WEBVIEW_BASE_Z } from "../webview-placement";
+import { AgentPointer } from "../agent/AgentPointer";
+import { AgentTabEmpty } from "../agent/AgentTabEmpty";
 import { BrowserEmptyState } from "./BrowserEmptyState";
 
 export { disposeBrowserTab };
@@ -34,13 +36,12 @@ interface BrowserTabProps {
   tab: BrowserTabState;
   workspaceId?: string;
   onUpdateTab: (tabId: string, updates: Partial<BrowserTabState>) => void;
-  onAddLog: (tabId: string, level: ConsoleLog["level"], message: string) => void;
   visible: boolean;
   onElementSelected?: (tabId: string, event: ElementSelectedEvent) => void;
 }
 
 export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function BrowserTab(
-  { tab, workspaceId, onUpdateTab, onAddLog, visible, onElementSelected },
+  { tab, workspaceId, onUpdateTab, visible, onElementSelected },
   ref
 ) {
   const tabId = tab.id;
@@ -52,18 +53,14 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
     devtoolsOpen
   );
 
-  const handleAutoHandoffUnlock = useCallback(() => {
-    onUpdateTab(tabId, { loopbackLocked: false });
-  }, [onUpdateTab, tabId]);
-
   const isOnEmptyState = isBlankUrl(tab.currentUrl) && !tab.loading && !tab.error;
+  // The page is over everything this component draws, so it makes way for the error.
+  const pageShown = visible && !isOnEmptyState && !tab.error;
   const { getWebview } = useWebview({
     id: tabId,
     initialUrl,
     bounds: pageBounds,
-    isVisible: visible && !isOnEmptyState,
-    autoHandoffLocked: !!tab.loopbackLocked,
-    onAutoHandoffUnlock: handleAutoHandoffUnlock,
+    isVisible: pageShown,
   });
 
   // Companion <webview> for docked DevTools — lazily allocated ONLY once
@@ -88,21 +85,20 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
       tabRef,
       getWebview,
       onUpdateTab,
-      onAddLog,
     });
 
   const { openDevtools, closeDevtools } = useBrowserDevtoolsAndEmulation({
     tabId,
     isMobileView: tab.isMobileView,
-    hasLoaded,
+    // The agent's link holds the page's debugger, which emulation would take.
+    hasLoaded: hasLoaded && !tab.ownerSessionId,
     getWebview,
     getDevtoolsWebview,
     onUpdateTab,
-    onAddLog,
   });
 
   const {
-    injectAutomation,
+    loadInspectScript,
     setElementSelectorActive,
     toggleElementSelector,
     setInspectOverlaysVisible,
@@ -112,7 +108,6 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
     tabRef,
     getWebview,
     onUpdateTab,
-    onAddLog,
     onElementSelected,
   });
 
@@ -128,12 +123,11 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
       try {
         const image = rect ? await wv.capturePage(rect) : await wv.capturePage();
         return image.toDataURL();
-      } catch (err) {
-        onAddLog(tabId, "error", `Screenshot failed: ${getErrorMessage(err)}`);
+      } catch {
         return null;
       }
     },
-    [getWebview, tabId, onAddLog]
+    [getWebview]
   );
 
   useImperativeHandle(
@@ -143,7 +137,7 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
       goBack,
       goForward,
       reload,
-      injectAutomation,
+      loadInspectScript,
       toggleElementSelector,
       setElementSelectorActive,
       captureScreenshot,
@@ -158,7 +152,7 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
       goBack,
       goForward,
       reload,
-      injectAutomation,
+      loadInspectScript,
       toggleElementSelector,
       setElementSelectorActive,
       captureScreenshot,
@@ -173,31 +167,47 @@ export const BrowserTab = forwardRef<BrowserTabHandle, BrowserTabProps>(function
   return (
     <div
       ref={panelContainerRef}
-      className="relative h-full min-h-0 w-full min-w-0 overflow-hidden [grid-area:1/1]"
+      className={cn(
+        "relative h-full min-h-0 w-full min-w-0 overflow-hidden [grid-area:1/1]",
+        // Every tab has the same place: one behind must not take the presses of the one in front.
+        !visible && "pointer-events-none"
+      )}
     >
-      {/* Top loading bar */}
-      {visible && (tab.loading || completingLoad) && (
-        <div
-          className={cn(
-            "bg-primary pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px] origin-left",
-            tab.loading
-              ? "motion-safe:animate-[browser-loading_8s_cubic-bezier(.19,1,.22,1)_forwards]"
-              : "motion-safe:animate-[browser-loading-complete_0.4s_ease-out_forwards] motion-reduce:animate-[fadeOut_var(--tempo-fast-exit)_var(--tempo-ease)_forwards]"
-          )}
-        />
+      {/* Top loading bar, in the body: a page is over anything drawn inside the app's root. */}
+      {visible &&
+        pageBounds &&
+        (tab.loading || completingLoad) &&
+        createPortal(
+          <div
+            data-slot="browser-loading"
+            className={cn(
+              "bg-primary pointer-events-none fixed h-[2px] origin-left",
+              tab.loading
+                ? "motion-safe:animate-[browser-loading_8s_cubic-bezier(.19,1,.22,1)_forwards]"
+                : "motion-safe:animate-[browser-loading-complete_0.4s_ease-out_forwards] motion-reduce:animate-[fadeOut_var(--tempo-fast-exit)_var(--tempo-ease)_forwards]"
+            )}
+            style={{
+              left: pageBounds.x,
+              top: pageBounds.y,
+              width: pageBounds.width,
+              zIndex: WEBVIEW_BASE_Z + 1,
+            }}
+          />,
+          document.body
+        )}
+
+      {pageShown && pageBounds && tab.ownerSessionId && (
+        <AgentPointer tabId={tabId} sessionId={tab.ownerSessionId} bounds={pageBounds} />
       )}
 
       {/* Empty state — shown whenever the tab has no real URL loaded. */}
-      {visible && isOnEmptyState && (
-        <BrowserEmptyState onOpen={navigateToUrl} workspaceId={workspaceId} />
-      )}
-
-      {/* Loading overlay during first page load */}
-      {visible && tab.loading && !hasLoaded && (
-        <div className="vibrancy-bg pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
-          <Loader2 className="text-primary h-8 w-8 animate-spin" />
-        </div>
-      )}
+      {visible &&
+        isOnEmptyState &&
+        (tab.ownerSessionId ? (
+          <AgentTabEmpty sessionId={tab.ownerSessionId} />
+        ) : (
+          <BrowserEmptyState onOpen={navigateToUrl} workspaceId={workspaceId} />
+        ))}
 
       {/* Error overlay */}
       {visible && tab.error && (

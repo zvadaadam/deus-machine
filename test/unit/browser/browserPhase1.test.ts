@@ -66,15 +66,14 @@ function makeTabState(overrides: Partial<BrowserTabState> = {}): BrowserTabState
     title: "App",
     url: "http://localhost:3000",
     currentUrl: "http://localhost:3000",
-    history: ["http://localhost:3000"],
-    historyIndex: 0,
+    canGoBack: false,
+    canGoForward: false,
     loading: false,
     error: null,
-    injected: false,
-    injectionFailed: false,
+    inspectScriptLoaded: false,
+    inspectScriptFailed: false,
     selectorActive: false,
     devtoolsOpen: false,
-    consoleLogs: [],
     isMobileView: false,
     ...overrides,
   };
@@ -143,7 +142,7 @@ describe("Phase 1 browser decoupling & lazy lifecycles", () => {
     expect(getOrCreateSpy).toHaveBeenCalledTimes(1);
     expect(webviewManager.get(dtId)).not.toBeNull();
 
-    browserRuntimeActions.updateTab(tabId, "http://localhost:3000", { devtoolsOpen: true });
+    browserRuntimeActions.updateTab(tabId, { devtoolsOpen: true });
     expect(useBrowserRuntimeStore.getState().byTabId[tabId]?.devtoolsOpen).toBe(true);
 
     disposeBrowserTab(tabId);
@@ -151,10 +150,9 @@ describe("Phase 1 browser decoupling & lazy lifecycles", () => {
     expect(useBrowserRuntimeStore.getState().byTabId[tabId]).toBeUndefined();
   });
 
-  it("lazily injects inspect-mode.js only on activation and receives push ipc-message events without polling", async () => {
+  it("lazily loads inspect-mode.js only on activation and receives push ipc-message events without polling", async () => {
     const fakeWv = makeFakeElement("webview");
     const onUpdateTab = vi.fn();
-    const onAddLog = vi.fn();
     const onElementSelected = vi.fn();
     let bridgeApi: ReturnType<typeof useBrowserInspectBridge> | null = null;
     let currentTab = makeTabState();
@@ -167,7 +165,6 @@ describe("Phase 1 browser decoupling & lazy lifecycles", () => {
         tabRef,
         getWebview: () => fakeWv as unknown as WebviewElement,
         onUpdateTab,
-        onAddLog,
         onElementSelected,
       });
       return null;
@@ -177,7 +174,7 @@ describe("Phase 1 browser decoupling & lazy lifecycles", () => {
       root.render(createElement(Harness, { tab: currentTab }));
     });
 
-    // Normal page load must NEVER inject inspect-mode.js.
+    // Normal page load must NEVER load inspect-mode.js.
     act(() => {
       fakeWv.emit("did-stop-loading", {});
     });
@@ -205,19 +202,19 @@ describe("Phase 1 browser decoupling & lazy lifecycles", () => {
     });
     expect(onElementSelected).not.toHaveBeenCalled();
 
-    // Activating inspect mode lazily injects + verifies + enables.
+    // Activating inspect mode lazily loads + verifies + enables.
     await act(async () => {
       await bridgeApi!.setElementSelectorActive(true);
     });
     expect(fakeWv.executeJavaScript).toHaveBeenCalledTimes(3); // SETUP, VERIFY, ENABLE
     expect(onUpdateTab).toHaveBeenCalledWith(currentTab.id, {
-      injected: true,
-      injectionFailed: false,
+      inspectScriptLoaded: true,
+      inspectScriptFailed: false,
     });
     expect(onUpdateTab).toHaveBeenCalledWith(currentTab.id, { selectorActive: true });
 
     // Once active, malformed element-event missing numeric rect is dropped safely.
-    currentTab = makeTabState({ injected: true, selectorActive: true });
+    currentTab = makeTabState({ inspectScriptLoaded: true, selectorActive: true });
     act(() => {
       root.render(createElement(Harness, { tab: currentTab }));
     });
@@ -246,6 +243,13 @@ describe("Phase 1 browser decoupling & lazy lifecycles", () => {
     });
     expect(onElementSelected).toHaveBeenCalledWith(currentTab.id, sampleEvent);
 
+    onUpdateTab.mockClear();
+    fakeWv.emit("did-start-loading", {});
+    fakeWv.emit("did-fail-load", { errorCode: -3, isMainFrame: true });
+    fakeWv.emit("did-stop-loading", {});
+    fakeWv.emit("did-navigate-in-page", { isMainFrame: true });
+    expect(onUpdateTab).not.toHaveBeenCalled();
+
     // Escape / disable event pushed from guest turns selectorActive off.
     act(() => {
       fakeWv.emit("ipc-message", {
@@ -254,33 +258,102 @@ describe("Phase 1 browser decoupling & lazy lifecycles", () => {
       });
     });
     expect(onUpdateTab).toHaveBeenCalledWith(currentTab.id, { selectorActive: false });
+
+    fakeWv.emit("did-navigate", { url: "http://localhost:3000/new" });
+    expect(onUpdateTab).toHaveBeenLastCalledWith(currentTab.id, {
+      selectorActive: false,
+      inspectScriptLoaded: false,
+      inspectScriptFailed: false,
+    });
   });
 
-  it("reconciles stale loading state and background URL navigation when a retained guest reattaches", () => {
+  it.each(["did-navigate", "did-stop-loading", "reattach"])(
+    "clears the previous site on a return to blank (%s)",
+    (when) => {
+      let url = "about:blank";
+      const wv = Object.assign(makeFakeElement("webview"), {
+        getURL: () => url,
+        isLoading: () => false,
+        canGoBack: () => true,
+        canGoForward: () => false,
+      });
+      const tab = makeTabState({ url: "draft", currentUrl: "", title: "Browser" });
+      function Page() {
+        useBrowserNavigation({
+          tabId: tab.id,
+          tabRef: { current: tab },
+          getWebview: () => wv as unknown as WebviewElement,
+          onUpdateTab: (_, update) => Object.assign(tab, update),
+        });
+        return null;
+      }
+      act(() => root.render(createElement(Page)));
+      act(() => {
+        wv.emit("did-navigate", { url });
+        wv.emit("did-stop-loading", {});
+      });
+      expect(tab).toMatchObject({ url: "draft", title: "Browser" });
+
+      url = "https://example.com/";
+      act(() => wv.emit("did-navigate", { url }));
+      expect(tab.currentUrl).toBe(url);
+      Object.assign(tab, {
+        error: "Offline",
+        canGoBack: false,
+        canGoForward: true,
+        agentShown: true,
+      });
+      url = "about:blank";
+      if (when === "reattach") {
+        act(() => root.render(null));
+        act(() => root.render(createElement(Page)));
+      } else {
+        act(() => wv.emit(when, { url }));
+      }
+      expect(tab).toMatchObject({
+        url: "",
+        currentUrl: "",
+        title: "New Tab",
+        error: null,
+        canGoBack: true,
+        canGoForward: false,
+        agentShown: false,
+      });
+      act(() => wv.emit("did-stop-loading", {}));
+      expect(tab.currentUrl).toBe("");
+    }
+  );
+
+  it("refreshes canGoBack / canGoForward from the page's own history on navigation and reattach", async () => {
+    let back = true;
+    let forward = false;
+    const goBackSpy = vi.fn();
+    const goForwardSpy = vi.fn();
     const fakeWv = Object.assign(makeFakeElement("webview"), {
       getURL: () => "http://localhost:3000/after-handoff",
       getTitle: () => "After Handoff",
       isLoading: () => false,
+      canGoBack: () => back,
+      canGoForward: () => forward,
+      goBack: goBackSpy,
+      goForward: goForwardSpy,
     });
     const onUpdateTab = vi.fn();
-    const onAddLog = vi.fn();
+    let navApi: ReturnType<typeof useBrowserNavigation> | null = null;
     const staleTab = makeTabState({
       url: "http://localhost:3000/before",
       currentUrl: "http://localhost:3000/before",
-      history: ["http://localhost:3000/before"],
-      historyIndex: 0,
       loading: true,
     });
 
     function NavHarness({ tab }: { tab: BrowserTabState }) {
       const tabRef = useRef(tab);
       tabRef.current = tab;
-      useBrowserNavigation({
+      navApi = useBrowserNavigation({
         tabId: tab.id,
         tabRef,
         getWebview: () => fakeWv as unknown as WebviewElement,
         onUpdateTab,
-        onAddLog,
       });
       return null;
     }
@@ -296,9 +369,65 @@ describe("Phase 1 browser decoupling & lazy lifecycles", () => {
         url: "http://localhost:3000/after-handoff",
         currentUrl: "http://localhost:3000/after-handoff",
         title: "After Handoff",
-        history: ["http://localhost:3000/before", "http://localhost:3000/after-handoff"],
-        historyIndex: 1,
+        canGoBack: true,
       })
     );
+
+    // Full navigation and in-page navigation both refresh canGoBack / canGoForward from the page.
+    onUpdateTab.mockClear();
+    back = false;
+    forward = true;
+    act(() => {
+      fakeWv.emit("did-navigate", { url: "http://localhost:3000/page-2" });
+    });
+    expect(onUpdateTab).toHaveBeenCalledWith(
+      staleTab.id,
+      expect.objectContaining({
+        url: "http://localhost:3000/page-2",
+        canGoBack: false,
+        canGoForward: true,
+      })
+    );
+
+    onUpdateTab.mockClear();
+    back = true;
+    forward = false;
+    act(() => {
+      fakeWv.emit("did-navigate-in-page", {
+        url: "http://localhost:3000/page-2#step1",
+        isMainFrame: true,
+      });
+    });
+    expect(onUpdateTab).toHaveBeenCalledWith(
+      staleTab.id,
+      expect.objectContaining({
+        url: "http://localhost:3000/page-2#step1",
+        canGoBack: true,
+        canGoForward: false,
+      })
+    );
+
+    // A step inside the document, and a reload, keep the title the page gave.
+    expect(onUpdateTab.mock.calls.at(-1)?.[1]).not.toHaveProperty("title");
+    onUpdateTab.mockClear();
+    act(() => {
+      fakeWv.emit("did-navigate", { url: staleTab.currentUrl });
+    });
+    expect(onUpdateTab.mock.calls.at(-1)?.[1]).toMatchObject({ url: staleTab.currentUrl });
+    expect(onUpdateTab.mock.calls.at(-1)?.[1]).not.toHaveProperty("title");
+
+    // goForward returns early when the page cannot go forward; goBack delegates to the page.
+    onUpdateTab.mockClear();
+    act(() => {
+      navApi!.goForward();
+    });
+    expect(goForwardSpy).not.toHaveBeenCalled();
+    expect(onUpdateTab).not.toHaveBeenCalled();
+
+    await act(async () => {
+      navApi!.goBack();
+      await Promise.resolve();
+    });
+    expect(goBackSpy).toHaveBeenCalledOnce();
   });
 });

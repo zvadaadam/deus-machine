@@ -17,100 +17,27 @@
  */
 
 import { ipcMain, webContents, type IpcMainInvokeEvent, type WebContents } from "electron";
-import { isLoopbackHttpUrl } from "../../../shared/browser";
-
-/**
- * Guest webContents currently locked to loopback origins because their latest
- * navigation came from an unclicked `BrowserShow` auto-handoff. Maps
- * `webContentsId -> monotonic handoff generation` so delayed unlock events
- * from an earlier handoff cannot clear a newer handoff's lock.
- */
-const loopbackLockedGuests = new Map<number, number>();
-
-/** Attach redirect/navigation/input guards for one `<webview>` guest. */
-export function attachAutoHandoffGuard(guestContents: WebContents): void {
-  const id = guestContents.id;
-
-  const liftLock = () => {
-    const generation = loopbackLockedGuests.get(id);
-    if (generation === undefined) return;
-    loopbackLockedGuests.delete(id);
-    const host = guestContents.hostWebContents;
-    if (host && !host.isDestroyed()) {
-      host.send("browser:loopback-lock-cleared", { webContentsId: id, generation });
-    }
-  };
-
-  // Electron 45 dispatches guest mouse input on `before-mouse-event` and
-  // keyboard input on `before-input-event`. Real click or Enter/Space
-  // activation inside the page lifts the lock and notifies the renderer.
-  guestContents.on("before-mouse-event", (_event, mouse) => {
-    if (mouse.type === "mouseDown") liftLock();
-  });
-
-  guestContents.on("before-input-event", (_event, input) => {
-    if (input.type === "keyDown" && (input.key === "Enter" || input.key === " ")) {
-      liftLock();
-    }
-  });
-
-  function guardNavigation(event: { url: string; preventDefault(): void }): void {
-    if (
-      loopbackLockedGuests.has(id) &&
-      event.url !== "about:blank" &&
-      !isLoopbackHttpUrl(event.url)
-    ) {
-      event.preventDefault();
-    }
-  }
-  guestContents.on("will-frame-navigate", guardNavigation);
-  guestContents.on("will-redirect", guardNavigation);
-
-  guestContents.on("destroyed", () => {
-    loopbackLockedGuests.delete(id);
-  });
-}
-
-/**
- * Decide whether a `<webview>` guest popup (`window.open` / `target="_blank"`)
- * may be forwarded to the renderer as a new Browser tab. While loopback-locked,
- * ALL popups (even loopback ones) are denied so an unclicked handoff cannot
- * escape into a fresh unlocked tab.
- */
-export function shouldAllowGuestWindowOpen(webContentsId: number, url: string): boolean {
-  if (loopbackLockedGuests.has(webContentsId)) return false;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
-export function isGuestLoopbackLocked(webContentsId: number): boolean {
-  return loopbackLockedGuests.has(webContentsId);
-}
-
-/** Update loopback lock state for a guest webContents (exported for tests). */
-export function setGuestLoopbackLocked(
-  webContentsId: number,
-  locked: boolean,
-  generation = 0
-): void {
-  if (locked) loopbackLockedGuests.set(webContentsId, generation);
-  else loopbackLockedGuests.delete(webContentsId);
-}
 
 /** The <webview> guest `id` names, if the window asking hosts it; otherwise null. */
-function ownGuest(event: IpcMainInvokeEvent, id: unknown): WebContents | null {
-  if (typeof id !== "number") return null;
+export function ownGuest(event: IpcMainInvokeEvent, id: unknown): WebContents | null {
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) return null;
   const wc = webContents.fromId(id);
   if (!wc || wc.isDestroyed()) return null;
   if (wc.getType() !== "webview" || wc.hostWebContents?.id !== event.sender.id) return null;
   return wc;
 }
 
-export function registerBrowserEmulationHandlers(): void {
+export function registerBrowserEmulationHandlers(
+  isAgentPage: (page: WebContents) => boolean
+): void {
+  const missing = {
+    success: false,
+    error: "Deus couldn't find that tab. Reopen it and try again.",
+  };
+  const unavailable = {
+    success: false,
+    error: "Device size and DevTools are unavailable on an agent's tab.",
+  };
   ipcMain.handle(
     "browser_webview_emulation_set",
     async (
@@ -132,7 +59,8 @@ export function registerBrowserEmulationHandlers(): void {
       }
     ): Promise<{ success: boolean; error?: string }> => {
       const wc = ownGuest(event, webContentsId);
-      if (!wc) return { success: false, error: "webContents not found" };
+      if (!wc) return missing;
+      if (isAgentPage(wc)) return unavailable;
 
       // Track what we did so a partial failure (attach OK but setDeviceMetrics
       // throws, or zoom set but setTouchEmulation throws) doesn't leave the
@@ -177,7 +105,7 @@ export function registerBrowserEmulationHandlers(): void {
             });
           }
           if (zoomChanged) wc.setZoomFactor(1);
-          if (attachedHere && wc.debugger.isAttached()) wc.debugger.detach();
+          if (attachedHere && !isAgentPage(wc) && wc.debugger.isAttached()) wc.debugger.detach();
         } catch (rollbackErr) {
           console.error("[browser-emulation] rollback failed:", rollbackErr);
         }
@@ -193,7 +121,8 @@ export function registerBrowserEmulationHandlers(): void {
       { webContentsId }: { webContentsId: number }
     ): Promise<{ success: boolean; error?: string }> => {
       const wc = ownGuest(event, webContentsId);
-      if (!wc) return { success: false, error: "webContents not found" };
+      if (!wc) return missing;
+      if (isAgentPage(wc)) return { success: true };
 
       try {
         if (wc.debugger.isAttached()) {
@@ -206,6 +135,8 @@ export function registerBrowserEmulationHandlers(): void {
           // the previous mobile dims until something else (navigation, zoom
           // change) invalidates layout. Detaching is the cleanest signal.
           // Next setEmulation call re-attaches (it checks isAttached()).
+          // The guest may have joined a chat during either command above.
+          if (isAgentPage(wc)) return { success: true };
           wc.debugger.detach();
         }
         wc.setZoomFactor(1);
@@ -234,13 +165,18 @@ export function registerBrowserEmulationHandlers(): void {
       }
     ): { success: boolean; error?: string } => {
       const wc = ownGuest(event, webContentsId);
-      if (!wc) return { success: false, error: "webContents not found" };
+      if (!wc) return missing;
+      if (isAgentPage(wc)) return unavailable;
       try {
         if (devtoolsWebContentsId !== undefined) {
           const dt = ownGuest(event, devtoolsWebContentsId);
           if (!dt) {
-            return { success: false, error: "devtools webContents not found" };
+            return {
+              success: false,
+              error: "Deus couldn't find the DevTools pane. Reopen DevTools and try again.",
+            };
           }
+          if (isAgentPage(dt)) return unavailable;
           // setDevToolsWebContents only takes effect when DevTools aren't
           // already attached to a different host — close any prior session
           // so reopening into the panel works after a detached-open attempt.
@@ -261,34 +197,13 @@ export function registerBrowserEmulationHandlers(): void {
     "browser_webview_devtools_close",
     (event, { webContentsId }: { webContentsId: number }): { success: boolean; error?: string } => {
       const wc = ownGuest(event, webContentsId);
-      if (!wc) return { success: false, error: "webContents not found" };
+      if (!wc) return missing;
       try {
         wc.closeDevTools();
         return { success: true };
       } catch (err) {
         return { success: false, error: String(err) };
       }
-    }
-  );
-
-  ipcMain.handle(
-    "browser_webview_loopback_lock",
-    (
-      event,
-      {
-        webContentsId,
-        locked,
-        generation,
-      }: { webContentsId: number; locked: boolean; generation?: number }
-    ): { success: boolean; error?: string } => {
-      const wc = ownGuest(event, webContentsId);
-      if (!wc) return { success: false, error: "webContents not found" };
-      setGuestLoopbackLocked(
-        wc.id,
-        Boolean(locked),
-        typeof generation === "number" ? generation : 0
-      );
-      return { success: true };
     }
   );
 }

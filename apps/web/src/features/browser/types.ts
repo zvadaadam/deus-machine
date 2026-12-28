@@ -1,12 +1,6 @@
-export interface ConsoleLog {
-  timestamp: Date;
-  level: "info" | "warn" | "error" | "debug";
-  message: string;
-}
-
 /** The guest-side blank page Electron's <webview> loads before any real
  *  navigation. It's an implementation detail of the embedder, not a
- *  user-facing URL — never show it in the URL bar, tab title, or history. */
+ *  user-facing URL — never show it in the URL bar or tab title. */
 export const BLANK_URL = "about:blank";
 
 /** True for URLs that should be treated as "no page loaded yet" in the UI —
@@ -39,33 +33,32 @@ export interface BrowserTabState {
   url: string;
   /** Currently loaded URL in the webview */
   currentUrl: string;
-  /** Navigation history stack */
-  history: string[];
-  /** Current position in history */
-  historyIndex: number;
+  /** Whether the guest page's own history can navigate back */
+  canGoBack: boolean;
+  /** Whether the guest page's own history can navigate forward */
+  canGoForward: boolean;
   /** Whether the guest page is loading (derived from <webview> did-start /
    *  did-stop-loading events) */
   loading: boolean;
   /** Error message if page load failed */
   error: string | null;
-  /** Whether automation script has been injected */
-  injected: boolean;
-  /** Whether automation injection failed (shown as error indicator) */
-  injectionFailed: boolean;
+  /** Whether the inspector's page script is loaded */
+  inspectScriptLoaded: boolean;
+  /** Whether the inspector's page script failed to load (shown as error indicator) */
+  inspectScriptFailed: boolean;
   /** Whether element selector mode is active */
   selectorActive: boolean;
   /** Whether DevTools inspector is docked (stolen NSView in main window) */
   devtoolsOpen: boolean;
-  /** Console logs for this tab */
-  consoleLogs: ConsoleLog[];
   /** Mobile preview mode: narrow centered frame + CDP mobile emulation (UA,
    *  touch, DPR). When false, the webview fills the panel and no emulation
    *  is applied — the page sees the panel's actual pixel dimensions. */
   isMobileView: boolean;
-  /** True while locked to loopback origins after an unclicked BrowserShow handoff. */
-  loopbackLocked?: boolean;
-  /** True while this tab is still owned by BrowserShow (cleared on explicit user navigation). */
+  /** True while a later BrowserShow may reuse this tab: until the person navigates it or its page
+   *  leaves the origin it showed. */
   agentShown?: boolean;
+  /** The chat whose agent opened this tab; absent on a tab of the person's own. */
+  ownerSessionId?: string;
 }
 
 /** Data emitted when user selects an element in inspect mode */
@@ -109,8 +102,8 @@ export interface BrowserTabHandle {
   /** Native session history forward — preserves scroll/form state */
   goForward: () => void;
   reload: () => void;
-  /** Inject inspect-mode scripts. Returns true on success. */
-  injectAutomation: () => Promise<boolean>;
+  /** Load the inspector's page script. Returns true on success. */
+  loadInspectScript: () => Promise<boolean>;
   toggleElementSelector: () => void;
   setElementSelectorActive: (active: boolean) => Promise<void>;
   /** Capture the current page — or a sub-rect of it — as a PNG data URL.
@@ -125,7 +118,7 @@ export interface BrowserTabHandle {
   /** Hide or restore the inspect-mode visuals (blue hover border, element
    *  label, custom cursor). Used to capture a clean screenshot of the
    *  selected element without the inspector painting on top. No-op when
-   *  inspect mode isn't active or automation hasn't been injected. */
+   *  inspect mode isn't active or the inspector's page script isn't loaded. */
   setInspectOverlaysVisible?: (visible: boolean) => Promise<void>;
   /** Release the pinned selection border. When `expectedSelectionKey` is
    *  provided, the guest only clears if that same click selection is still
@@ -140,6 +133,14 @@ export interface BrowserTabHandle {
   openDevtools?: () => Promise<void>;
   /** Close devtools. */
   closeDevtools?: () => Promise<void>;
+}
+
+export function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
 }
 
 /** Extract a readable title from a URL (domain or localhost:port) */
@@ -160,41 +161,24 @@ export function deriveTitleFromUrl(url: string): string {
 }
 
 /**
- * Compute the tab state update for a committed `<webview>` navigation.
- * Deduplicates against the last recorded history entry (`history[historyIndex]`)
- * rather than `currentUrl`, so reusing a mounted tab via `BrowserShow` (which
- * updates the persisted store URL before `did-navigate` fires) still appends the
- * new page to runtime history and keeps Back/Forward accurate.
+ * Compute the tab state update for a committed `<webview>` navigation. A reload
+ * and a step inside the document keep the title the page gave: Chromium sends
+ * `page-title-updated` only when the title changes.
  */
 export function computeNavigatedTabUpdate(
-  current: Pick<
-    BrowserTabState,
-    "currentUrl" | "history" | "historyIndex" | "agentShown" | "loopbackLocked"
-  >,
-  url: string
+  current: Pick<BrowserTabState, "currentUrl" | "agentShown">,
+  url: string,
+  sameDocument = false
 ): Partial<BrowserTabState> {
+  // A dev server that sends `/` to `/login` is still what BrowserShow showed.
   const relinquishOwnership =
     current.agentShown === true &&
-    !current.loopbackLocked &&
     !isBlankUrl(current.currentUrl) &&
-    current.currentUrl !== url;
-  const recordedUrl = current.history[current.historyIndex];
-  if (recordedUrl === url) {
-    return {
-      url,
-      currentUrl: url,
-      title: deriveTitleFromUrl(url),
-      ...(relinquishOwnership ? { agentShown: false } : {}),
-    };
-  }
-  const newHistory = current.history.slice(0, current.historyIndex + 1);
-  newHistory.push(url);
+    !sameOrigin(current.currentUrl, url);
   return {
     url,
     currentUrl: url,
-    title: deriveTitleFromUrl(url),
-    history: newHistory,
-    historyIndex: newHistory.length - 1,
+    ...(sameDocument || current.currentUrl === url ? {} : { title: deriveTitleFromUrl(url) }),
     ...(relinquishOwnership ? { agentShown: false } : {}),
   };
 }
@@ -212,15 +196,14 @@ export function createBrowserTab(workspaceId?: string | null): BrowserTabState {
     title: "New Tab",
     url: "",
     currentUrl: "",
-    history: [],
-    historyIndex: -1,
+    canGoBack: false,
+    canGoForward: false,
     loading: false,
     error: null,
-    injected: false,
-    injectionFailed: false,
+    inspectScriptLoaded: false,
+    inspectScriptFailed: false,
     selectorActive: false,
     devtoolsOpen: false,
-    consoleLogs: [],
     isMobileView: false,
   };
 }

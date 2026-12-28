@@ -7,7 +7,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { getRender, readManifest } from "@deus/screen-studio";
 import { afterEach, expect, it, vi } from "vitest";
 import { deusTools } from "../agents/deus-tools";
-import { browserFor, closeBrowserSession } from "../agents/deus-tools/agent-browser-client";
+import {
+  browserFor,
+  closeAllBrowserSessions,
+  closeBrowserSession,
+  setBrowserLink,
+} from "../agents/deus-tools/agent-browser-client";
 import { closeAllRecordingSessions, closeRecordingSession } from "../agents/deus-tools/recording";
 import { HostRpc } from "../host-link";
 
@@ -27,13 +32,23 @@ async function call(sessionId: string, name: string, args: Record<string, unknow
 }
 
 afterEach(async () => {
+  setBrowserLink(null);
   await closeAllRecordingSessions();
+  await closeAllBrowserSessions();
   vi.unstubAllEnvs();
 });
 
 it("limits status to bundles from this chat", async () => {
   await expect(call(randomUUID(), "recording_status", { bundle: tmpdir() })).rejects.toThrow(
     "this chat"
+  );
+});
+
+it("refuses browser recording for a chat using Deus's Browser tabs", async () => {
+  const sessionId = randomUUID();
+  setBrowserLink((id) => (id === sessionId ? "ws://127.0.0.1:45123/w1/c1/sig" : null));
+  await expect(call(sessionId, "recording_start")).rejects.toThrow(
+    "Recording is not available for a tab in Deus's Browser yet."
   );
 });
 

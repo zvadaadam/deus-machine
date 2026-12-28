@@ -15,7 +15,6 @@ import {
   MOBILE_PREVIEW_HEIGHT,
   MOBILE_PREVIEW_WIDTH,
   type BrowserTabState,
-  type ConsoleLog,
 } from "../types";
 import type { WebviewElement } from "../webview-manager";
 
@@ -55,7 +54,6 @@ interface UseBrowserDevtoolsAndEmulationOptions {
   getWebview: () => WebviewElement | null;
   getDevtoolsWebview: () => WebviewElement | null;
   onUpdateTab: (tabId: string, updates: Partial<BrowserTabState>) => void;
-  onAddLog: (tabId: string, level: ConsoleLog["level"], message: string) => void;
 }
 
 export function useBrowserDevtoolsAndEmulation({
@@ -65,7 +63,6 @@ export function useBrowserDevtoolsAndEmulation({
   getWebview,
   getDevtoolsWebview,
   onUpdateTab,
-  onAddLog,
 }: UseBrowserDevtoolsAndEmulationOptions) {
   // Incremented by each open/close request so a superseding close cancels any
   // pending open waiting for the lazily created DevTools <webview> to attach.
@@ -140,10 +137,9 @@ export function useBrowserDevtoolsAndEmulation({
     const result = await openDevtoolsMain(webContentsId, { devtoolsWebContentsId });
     if (requestId !== devtoolsRequestRef.current) return;
     if (!result.success) {
-      onAddLog(tabId, "error", `Open devtools failed: ${result.error ?? "unknown"}`);
       onUpdateTab(tabId, { devtoolsOpen: false });
     }
-  }, [getWebview, getDevtoolsWebview, tabId, onUpdateTab, onAddLog]);
+  }, [getWebview, getDevtoolsWebview, tabId, onUpdateTab]);
 
   const closeDevtools = useCallback(async () => {
     devtoolsRequestRef.current++;
@@ -161,12 +157,9 @@ export function useBrowserDevtoolsAndEmulation({
       return;
     }
     const result = await closeDevtoolsMain(webContentsId);
-    if (!result.success) {
-      onAddLog(tabId, "error", `Close devtools failed: ${result.error ?? "unknown"}`);
-      return;
-    }
+    if (!result.success) return;
     onUpdateTab(tabId, { devtoolsOpen: false });
-  }, [getWebview, tabId, onUpdateTab, onAddLog]);
+  }, [getWebview, tabId, onUpdateTab]);
 
   return { openDevtools, closeDevtools };
 }

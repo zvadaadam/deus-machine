@@ -468,6 +468,21 @@
 }
 
 /* Full-panel drop overlay — fade + subtle scale for the drop zone */
+/* An agent's press in the page the person watches: the ring opens, the pointer dips. */
+@keyframes agent-press-ring {
+  from {
+    transform: var(--tempo-transform, scale(0.4));
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes agent-pointer-press {
+  50% {
+    transform: var(--tempo-transform, scale(0.8));
+  }
+}
+
 @keyframes drop-overlay-enter {
   from {
     opacity: 0;

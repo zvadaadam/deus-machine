@@ -62,7 +62,7 @@ describe("desktop Deus Cloud auth contract", () => {
     expect(isDesktopRedirectUri("https://cloud.deusmachine.ai/auth/callback")).toBe(false);
     expect(() =>
       parseDesktopAuthCallbackUrl("http://127.0.0.1:54321/not-auth/callback?code=x&state=y")
-    ).toThrow("Unsupported Deus Cloud callback URL");
+    ).toThrow("Deus couldn't verify this sign-in. Start again from the app.");
   });
 
   it("resolves the WorkOS loopback redirect pattern to a concrete callback URI", () => {
@@ -70,7 +70,7 @@ describe("desktop Deus Cloud auth contract", () => {
       "http://127.0.0.1:54321/auth/callback"
     );
     expect(() => resolveDesktopRedirectUri("deus-machine://auth/callback", 54321)).toThrow(
-      "Invalid desktop redirect URI pattern"
+      "Deus Cloud couldn't start sign-in. Try again in a few minutes."
     );
   });
 

@@ -62,7 +62,7 @@ export async function retryDeviceKeyProvisioning(): Promise<{ ok: boolean; error
   // The session this run is for is the one current when Retry was pressed, before the token read.
   const generation = currentLoginGeneration();
   const sessionToken = await getStoredDeusCloudSessionToken().catch(() => null);
-  if (!sessionToken) return { ok: false, error: "Not signed in to Deus Cloud" };
+  if (!sessionToken) return { ok: false, error: "Sign in to Deus Cloud, then try again." };
   await provisionAfterLogin(sessionToken, resolveDeusCloudUrl(), generation);
   const error = getPlatformKeyError();
   return error ? { ok: false, error } : { ok: true };
@@ -116,11 +116,13 @@ async function fetchOrgs(sessionToken: string, cloudUrl: string): Promise<OrgRef
     signal: AbortSignal.timeout(PLATFORM_TIMEOUT_MS),
   });
   if (!response.ok) {
-    throw new Error(`org lookup failed (${response.status})`);
+    throw new Error(
+      `Deus couldn't load your organizations (${response.status}). Try again in a moment.`
+    );
   }
   const orgs = parseOrgList(await response.json());
   if (orgs.length === 0) {
-    throw new Error("no organization on this account — sign in again to auto-create one");
+    throw new Error("This account has no organization. Sign in again to create one.");
   }
   return orgs;
 }
@@ -147,11 +149,13 @@ async function mintDeviceKey(
     signal: AbortSignal.timeout(PLATFORM_TIMEOUT_MS),
   });
   if (!response.ok) {
-    throw new Error(`device key mint failed (${response.status})`);
+    throw new Error(
+      `Deus Cloud couldn't authorize this device (${response.status}). Try signing in again.`
+    );
   }
   const body = (await response.json()) as { id?: string; key?: string; label?: string };
   if (!body.key || !body.id) {
-    throw new Error("device key mint returned no key");
+    throw new Error("Deus Cloud couldn't authorize this device. Try signing in again.");
   }
   return { id: body.id, key: body.key, label: body.label ?? label };
 }
@@ -166,7 +170,11 @@ let lastPushedBackendSession: {
 } | null = null;
 let provisionStartupGeneration = 0;
 
-export function setBackendAuthToken(token: string): void {
+export function getBackendAuthToken(): string | null {
+  return backendAuthToken;
+}
+
+export function setBackendAuthToken(token: string | null): void {
   backendAuthToken = token;
   lastPushedBackendSession = null;
 }

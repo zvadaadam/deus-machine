@@ -7,16 +7,23 @@ import { create } from "zustand";
 import { createJSONStorage, devtools, persist, type StateStorage } from "zustand/middleware";
 import type { TerminalInfo } from "@shared/api/terminal";
 import { isBlankUrl } from "@/features/browser/types";
-import { disposeBrowserTab, handoffBrowserTab } from "@/features/browser/browserTabLifecycle";
+import {
+  disposeBrowserTab,
+  focusedBrowserTab,
+  navigateBrowserTab,
+} from "@/features/browser/browserTabLifecycle";
 import { normalizeWorkspaceRelativePath } from "@/features/workspace/lib/normalizeWorkspaceRelativePath";
 import {
   DEFAULT_NEW_TAB,
   DEFAULT_NEW_TAB_ID,
+  isAgentTab,
   type ContentTab,
+  type BrowserWorkspaceTab,
   type ToolTab,
   type WorkspaceTab,
 } from "@/features/workspace-tabs/types";
 import {
+  addBackgroundTabState,
   addNewTabState,
   clearTabUnseenState,
   closeTabState,
@@ -101,17 +108,22 @@ export const defaultLayout: WorkspaceLayoutState = {
   chatTabSequences: {},
 };
 
-export function stripEphemeralLayouts(
+export function layoutsForSave(
   layouts: Record<string, WorkspaceLayoutState>
 ): Record<string, WorkspaceLayoutState> {
   return Object.fromEntries(
     Object.entries(layouts).map(([id, layout]) => {
       const persistedTabs = layout.workspaceTabs
-        .filter((tab) => !(tab.kind === "browser" && !tab.cloud && isBlankUrl(tab.url)))
+        // Not saved: a blank page, and an agent's tab, whose page ends with the window.
+        .filter(
+          (tab) =>
+            !isAgentTab(tab) && !(tab.kind === "browser" && !tab.cloud && isBlankUrl(tab.url))
+        )
         .map((tab) => {
           if (tab.kind !== "browser") return tab;
           const { unseen: _unseen, ...clean } = tab;
-          return clean;
+          // Saved asleep, so after a restart its page loads when it is first looked at.
+          return { ...clean, asleep: true };
         });
       return [
         id,
@@ -299,7 +311,7 @@ export const useWorkspaceLayoutStore = create<WorkspaceLayoutStore>()(
         name: "workspace-layout-store",
         version: 15,
         storage: createJSONStorage(() => safeLocalStorage),
-        partialize: (state) => ({ layouts: stripEphemeralLayouts(state.layouts) }),
+        partialize: (state) => ({ layouts: layoutsForSave(state.layouts) }),
         // v14 -> v15 switches the Changes right sidebar default to hidden (minimap mode)
         // while keeping existing workspace tabs intact. Earlier pre-launch versions reset.
         migrate: (persisted, version) => {
@@ -526,7 +538,17 @@ export const workspaceLayoutActions = {
     return next.tabId;
   },
 
-  /** Non-focus-stealing handoff from a live local BrowserShow tool call. */
+  /** Add a Browser tab made elsewhere (an agent's) behind the one in front. */
+  addBackgroundBrowserTab: (workspaceId: string, tab: BrowserWorkspaceTab) => {
+    const store = useWorkspaceLayoutStore.getState();
+    const next = addBackgroundTabState(currentTabState(store.getLayout(workspaceId)), tab);
+    store.setLayout(workspaceId, {
+      workspaceTabs: next.tabs,
+      activeWorkspaceTabId: next.activeTabId,
+    });
+  },
+
+  /** Non-focus-stealing navigation from a live local BrowserShow tool call. */
   showUrlInBrowserTab: (
     workspaceId: string,
     url: string,
@@ -538,34 +560,13 @@ export const workspaceLayoutActions = {
       panelVisible: layout.panelMode !== "chat",
       title: options?.title,
       singleton: options?.singleton,
+      focusedTabId: focusedBrowserTab(),
     });
-    const target = next.tabs.find((tab) => tab.id === next.tabId);
-    if (
-      !options?.singleton &&
-      target?.kind === "browser" &&
-      handoffBrowserTab(next.tabId, url, {
-        reusedExisting: next.reusedExisting,
-        onArmed: () => {
-          const current = store.getLayout(workspaceId);
-          const visible =
-            current.panelMode !== "chat" && current.activeWorkspaceTabId === target.id;
-          workspaceLayoutActions.updateWorkspaceTab(workspaceId, target.id, "browser", (tab) => ({
-            ...tab,
-            url: target.url,
-            title: target.title,
-            agentShown: true,
-            loopbackLocked: true,
-            unseen: visible ? undefined : true,
-          }));
-        },
-      })
-    ) {
-      return next.tabId;
-    }
     store.setLayout(workspaceId, {
       workspaceTabs: next.tabs,
       activeWorkspaceTabId: next.activeTabId,
     });
+    if (next.reusedExisting && !options?.singleton) navigateBrowserTab(next.tabId, url);
     return next.tabId;
   },
 

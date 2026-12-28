@@ -19,6 +19,7 @@ import {
   cloudPreviewActions,
   useCloudPreviewStore,
 } from "@/features/browser/cloud/cloudPreviewStore";
+import { showOwnTab } from "@/features/browser/agent/tabs";
 import { localPreviewActions } from "@/features/browser/local/localPreviewStore";
 import { resolveLocalPreviewUrl } from "@/features/browser/lib/localPreview";
 import { workspaceLayoutActions } from "@/features/workspace/store/workspaceLayoutStore";
@@ -129,6 +130,9 @@ async function openLocalPreviewExternally(
 }
 
 /**
+ * With `agentOf`, a page that chat's agent already has open in a tab of its own
+ * comes forward and no second copy opens.
+ *
  * A browser allows a new tab during the original gesture. If an external action
  * must first ask for the cloud or Mac preview address, reserve that tab now.
  */
@@ -136,8 +140,13 @@ export async function openAddressFromChat(
   workspaceId: string,
   url: string,
   base: Pick<ChatPlace, "cloud" | "folder">,
-  { external = false, replaceTabId }: { external?: boolean; replaceTabId?: string } = {}
+  {
+    external = false,
+    replaceTabId,
+    agentOf,
+  }: { external?: boolean; replaceTabId?: string; agentOf?: string } = {}
 ) {
+  if (agentOf && !external && showOwnTab(workspaceId, agentOf, url)) return "browser-tab";
   const place = chatPlaceNow(workspaceId, base);
   if (!place.cloud) {
     const opening = openAddress(url, place, external);
@@ -180,11 +189,13 @@ export async function openAddressFromChat(
 export async function runChatAction(
   workspaceId: string,
   action: ResourceAction,
-  base: Pick<ChatPlace, "cloud" | "folder">
+  base: Pick<ChatPlace, "cloud" | "folder">,
+  agentOf?: string
 ): Promise<void> {
   if (action.kind === "deus-browser" || action.kind === "system-browser") {
     await openAddressFromChat(workspaceId, action.url, base, {
       external: action.kind === "system-browser",
+      agentOf,
     });
     return;
   }
