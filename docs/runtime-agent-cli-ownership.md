@@ -31,7 +31,10 @@ desktop runtime under `dist/runtime`. The desktop's `Resources/bin` contains
   pinned in `scripts/runtime/agent-clis.ts`. Both verify the release archive's
   SHA-256 for each target.
 - `agent-browser` and `agent-device`, staged from the lockfile by
-  `agent-clis.ts`. The former launches `agent-browser-bin`. The latter runs
+  `agent-clis.ts`. The former launches `agent-browser-bin` and, in a chat's
+  session, serves Deus's guide from `agent-browser-skills/` through
+  `agent-browser skills get core`. The npm CLI has no launcher and does not
+  carry the guide. The latter runs
   `agent-device-package/` with the adjacent `deus-runtime` as Bun
   (`BUN_BE_BUN=1`) or with `bun` from PATH in a checkout.
 
@@ -57,15 +60,15 @@ Typing the command starts no download. The cache itself stays off PATH.
 
 ## What proves it
 
-| Check                                                         | What it verifies                                                                                                                                                                                            |
-| ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| afterPack (`scripts/runtime/electron-builder-after-pack.cjs`) | The bin folder contains exactly the listed tools. The shipped binaries and canvas match the target. The runtime links only system libraries.                                                                |
-| `release.yml` → `smoke:packaged-runtime -- --install-codex`   | On macOS and Linux the packaged backend installs Codex through `agentPrepareClis`. The smoke runs the cached executable with `--version` and checks the engine pin.                                         |
-| `smoke:packaged-runtime`                                      | The tools report versions, including agent-device's pin. The runtime opens a terminal, draws with canvas, uses SQLite and starts the backend. With an empty cache the engine reports first use at each pin. |
-| `smoke:packaged-desktop`                                      | The desktop starts the backend and opens a window with a fresh home.                                                                                                                                        |
-| afterSign (`scripts/runtime/electron-builder-after-sign.cjs`) | The runtime has its entitlements and 4 KB pages.                                                                                                                                                            |
-| `release.yml` → Verify macOS artifacts                        | Signing, notarization, Gatekeeper acceptance and stapled DMGs.                                                                                                                                              |
-| `smoke:cli-package`                                           | The npm CLI installs and starts.                                                                                                                                                                            |
+| Check                                                         | What it verifies                                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| afterPack (`scripts/runtime/electron-builder-after-pack.cjs`) | The bin folder contains exactly the listed tools. The shipped binaries and canvas match the target. The runtime links only system libraries.                                                                                                                              |
+| `release.yml` → `smoke:packaged-runtime -- --install-codex`   | On macOS and Linux the packaged backend installs Codex through `agentPrepareClis`. The smoke runs the cached executable with `--version` and checks the engine pin.                                                                                                       |
+| `smoke:packaged-runtime`                                      | The tools report versions, including agent-device's pin. A chat's `agent-browser skills get core` prints Deus's guide. The runtime opens a terminal, draws with canvas, uses SQLite and starts the backend. With an empty cache the engine reports first use at each pin. |
+| `smoke:packaged-desktop`                                      | The desktop starts the backend and opens a window with a fresh home.                                                                                                                                                                                                      |
+| afterSign (`scripts/runtime/electron-builder-after-sign.cjs`) | The runtime has its entitlements and 4 KB pages.                                                                                                                                                                                                                          |
+| `release.yml` → Verify macOS artifacts                        | Signing, notarization, Gatekeeper acceptance and stapled DMGs.                                                                                                                                                                                                            |
+| `smoke:cli-package`                                           | The npm CLI installs and starts.                                                                                                                                                                                                                                          |
 
 `bun run package:mac:dir -- --arch <arm64|x64>` packages a macOS app directory
 through the same hooks as CI.

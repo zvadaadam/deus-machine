@@ -28,7 +28,8 @@ const BUNDLED_BINARIES = ["deus-runtime", "gh", "rg", "agent-browser-bin"];
 const BUNDLED_CLIS = [...BUNDLED_BINARIES, "agent-browser", "agent-device"];
 
 function assertPackagedBin(binDir) {
-  deepStrictEqual(fs.readdirSync(binDir).sort(), [...BUNDLED_CLIS, "agent-device-package"].sort());
+  const expected = [...BUNDLED_CLIS, "agent-browser-skills", "agent-device-package"];
+  deepStrictEqual(fs.readdirSync(binDir).sort(), expected.sort());
 }
 
 function resourcesDirForContext(context) {

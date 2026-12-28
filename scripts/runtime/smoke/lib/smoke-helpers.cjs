@@ -104,7 +104,7 @@ async function runRuntimeCommand(runtimeBin, args, binDir, options = {}) {
   const child = spawn(runtimeBin, args, {
     cwd: path.dirname(runtimeBin),
     detached: process.platform !== "win32",
-    env: runtimeEnv(binDir),
+    env: runtimeEnv(binDir, options.env),
     stdio: ["ignore", "pipe", "pipe"],
   });
 

@@ -144,7 +144,9 @@ async function stageRipgrep(
  * overrides, locks `AGENT_BROWSER_SESSION` and `AGENT_BROWSER_CONFIG` to the
  * Deus-managed values, and rejects flags/subcommands that could attach to the
  * person's Chrome, read host browser profiles, load extensions/files, or
- * affect other chats' sessions.
+ * affect other chats' sessions. It also refuses `record` because Deus's Browser
+ * cannot record a tab and `record start` reports success before the link can
+ * refuse it, after which the CLI loses its tab.
  */
 export const AGENT_BROWSER_LAUNCHER = `#!/bin/sh
 set -eu
@@ -157,6 +159,7 @@ if [ -n "\${DEUS_AGENT_BROWSER_SESSION:-}" ]; then
   done
 
   export AGENT_BROWSER_SESSION="$DEUS_AGENT_BROWSER_SESSION"
+  export AGENT_BROWSER_SKILLS_DIR="$here/agent-browser-skills"
   if [ -n "\${DEUS_AGENT_BROWSER_CONFIG:-}" ]; then
     export AGENT_BROWSER_CONFIG="$DEUS_AGENT_BROWSER_CONFIG"
   fi
@@ -166,63 +169,60 @@ if [ -n "\${DEUS_AGENT_BROWSER_SESSION:-}" ]; then
     export AGENT_BROWSER_HEADED="1"
   fi
 
+  refuse() {
+    echo "agent-browser: '$1' is not allowed in a managed Deus session." >&2
+    exit 2
+  }
+
   end_opts=0
   skip_next=0
-  pos1=""
-  pos2=""
+  command=""
   for arg in "$@"; do
+    # What looks like a flag value here may be a command to the CLI.
+    # We deliberately refuse these names even as real values like --screenshot-dir dashboard.
+    if [ -z "$command" ]; then
+      case "$arg" in
+        batch|connect|profiles|dashboard|plugin|plugins|record) refuse "$arg" ;;
+      esac
+    elif [ "$command" = "session" ] && [ "$arg" = "list" ]; then
+      refuse "session list"
+    fi
     if [ "$skip_next" -eq 1 ]; then
       skip_next=0
       continue
     fi
+    case "$arg" in
+      true|false) continue ;;
+    esac
     if [ "$end_opts" -eq 0 ]; then
       if [ "$arg" = "--" ]; then
         end_opts=1
         continue
       fi
       case "$arg" in
-        --cdp|--cdp=*|--cdp-headers|--cdp-headers=*|--auto-connect|--auto-connect=*|--profile|--profile=*)
-          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
-          exit 2
-          ;;
-        -p|--provider|--provider=*|--allow-file-access|--allow-file-access=*)
-          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
-          exit 2
-          ;;
-        --executable-path|--executable-path=*|--extension|--extension=*|--user-data-dir|--user-data-dir=*)
-          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
-          exit 2
-          ;;
-        --config|--config=*|--session|--session=*|--session-name|--session-name=*|--namespace|--namespace=*)
-          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
-          exit 2
-          ;;
-        --args|--args=*|--proxy|--proxy=*|--proxy-bypass|--proxy-bypass=*|--idle-timeout|--idle-timeout=*)
-          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
-          exit 2
-          ;;
-        --plugin|--plugin=*|--plugins|--plugins=*|--restore|--restore=*|--restore-*|--pin-tab|--pin-tab=*|--all)
-          echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
-          exit 2
-          ;;
+        --cdp|--cdp=*|--cdp-headers|--cdp-headers=*|--auto-connect|--auto-connect=*|--profile|--profile=*) refuse "$arg" ;;
+        -p|--provider|--provider=*|--allow-file-access|--allow-file-access=*) refuse "$arg" ;;
+        --executable-path|--executable-path=*|--extension|--extension=*|--user-data-dir|--user-data-dir=*) refuse "$arg" ;;
+        --config|--config=*|--session|--session=*|--session-name|--session-name=*|--namespace|--namespace=*) refuse "$arg" ;;
+        --args|--args=*|--proxy|--proxy=*|--proxy-bypass|--proxy-bypass=*|--idle-timeout|--idle-timeout=*) refuse "$arg" ;;
+        --plugin|--plugin=*|--plugins|--plugins=*|--restore|--restore=*|--restore-*|--pin-tab|--pin-tab=*|--all) refuse "$arg" ;;
         --headed|--headed=*)
           if [ "\${DEUS_AGENT_BROWSER_HEADED:-}" != "1" ]; then
-            echo "agent-browser: '$arg' is not allowed in a managed Deus session." >&2
-            exit 2
+            refuse "$arg"
           fi
           continue
           ;;
       esac
-      if [ -z "$pos1" ]; then
+      if [ -z "$command" ]; then
         case "$arg" in
-          --headers|--user-agent|--download-path|--max-output|--color-scheme|--screenshot-dir|--screenshot-quality|--screenshot-format|--input-mode|--device|--engine|--ca-cert|--init-script|--enable|--allowed-domains|--capture|--action-policy|--confirm-actions|--model|--state|--hide-scrollbars)
+          --headers|--user-agent|--download-path|--max-output|--color-scheme|--screenshot-dir|--screenshot-quality|--screenshot-format|--input-mode|--device|--engine|--ca-cert|--init-script|--enable|--allowed-domains|--capture|--action-policy|--confirm-actions|--model|--state)
             skip_next=1
             continue
             ;;
           --headers=*|--user-agent=*|--download-path=*|--max-output=*|--color-scheme=*|--screenshot-dir=*|--screenshot-quality=*|--screenshot-format=*|--input-mode=*|--device=*|--engine=*|--ca-cert=*|--init-script=*|--enable=*|--allowed-domains=*|--capture=*|--action-policy=*|--confirm-actions=*|--model=*|--state=*|--hide-scrollbars=*)
             continue
             ;;
-          --json|--debug|--annotate|--content-boundaries|--ignore-https-errors|--no-ca-cert|--use-system-ca|--webgpu|--no-webmcp|--no-auto-connect|--no-pin-tab|--no-auto-dialog|--relaunch|--version|-V|--help|-h|-v|--verbose|-q|--quiet)
+          --json|--hide-scrollbars|--debug|--annotate|--content-boundaries|--ignore-https-errors|--no-ca-cert|--use-system-ca|--webgpu|--no-webmcp|--no-auto-connect|--no-pin-tab|--no-auto-dialog|--relaunch|--version|-V|--help|-h|-v|--verbose|-q|--quiet)
             continue
             ;;
           -*)
@@ -230,33 +230,10 @@ if [ -n "\${DEUS_AGENT_BROWSER_SESSION:-}" ]; then
             exit 2
             ;;
         esac
-      else
-        case "$arg" in
-          -*)
-            continue
-            ;;
-        esac
       fi
     fi
-    if [ -z "$pos1" ]; then
-      pos1="$arg"
-    elif [ -z "$pos2" ]; then
-      pos2="$arg"
-    fi
+    if [ -z "$command" ]; then command="$arg"; fi
   done
-
-  case "$pos1" in
-    batch|connect|profiles|dashboard|plugin)
-      echo "agent-browser: '$pos1' is not allowed in a managed Deus session." >&2
-      exit 2
-      ;;
-    session)
-      if [ "$pos2" = "list" ]; then
-        echo "agent-browser: 'session list' is not allowed in a managed Deus session." >&2
-        exit 2
-      fi
-      ;;
-  esac
 fi
 
 exec "$bin" "$@"
@@ -326,6 +303,9 @@ export async function prepareAgentClis(options: PrepareAgentCliOptions = {}): Pr
         path.join(agentBrowserPackage.packageRoot, target.agentBrowser.entry),
         path.join(targetDir, "agent-browser-bin")
       );
+      const skills = path.join(targetDir, "agent-browser-skills");
+      rmSync(skills, { recursive: true, force: true });
+      cpSync(path.join(runtimeDir, "agent-browser-skills"), skills, { recursive: true });
       const launcher = path.join(targetDir, "agent-browser");
       // Unlink first so incremental staging never truncates a hard-linked native binary.
       rmSync(launcher, { force: true });

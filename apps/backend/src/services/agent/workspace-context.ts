@@ -49,10 +49,11 @@ export function setupInstructions(setup?: WorkspaceSetup | null): string {
 /** How to drive the browser: Deus ships a locked `agent-browser` CLI (scripts/runtime/agent-clis.ts). */
 const AGENT_BROWSER =
   "Browse and test web apps with the `agent-browser` CLI (your session is preconfigured). " +
-  "Start with `agent-browser open <url>`, then `agent-browser snapshot -i` to get `@refs` for its controls (`agent-browser snapshot` with no flag also shows the page's text). " +
+  "Start with `agent-browser open <url>`, then `agent-browser snapshot -i` to get `@refs` for its controls. " +
+  "`snapshot -i` leaves out the text around the controls: to read what a page says, run `agent-browser snapshot`. " +
   "Act with `click|fill|type|press|scroll|wait` on `@refs`, inspect with `screenshot`, `console`, `network requests`, or `eval`, " +
   "and call `BrowserShow` whenever you want to leave or open a page for the person in Deus's Browser tab. " +
-  "`agent-browser skills get core` prints the full CLI reference.\n";
+  "`agent-browser skills get core` prints its guide, and `agent-browser <command> --help` explains one command.\n";
 
 /** How to drive a simulator: Deus ships agent-device (scripts/runtime/agent-clis.ts), whose own help carries the rest. */
 const AGENT_DEVICE =
