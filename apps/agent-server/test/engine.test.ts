@@ -305,10 +305,20 @@ describe("the engine in the backend's process", () => {
     vi.useFakeTimers();
     try {
       host.request.mockReturnValueOnce(new Promise(() => {}));
+      const phone = Promise.withResolvers<string>();
+      host.request.mockReturnValueOnce(phone.promise);
       const late = HostRpc.requestGetDiff({ sessionId: "s" });
       const failed = expect(late).rejects.toThrow("getDiff timed out after 10000ms");
       await vi.advanceTimersByTimeAsync(10_000);
       await failed;
+      const opening = HostRpc.requestDeviceOpen({ sessionId: "s", model: "iPhone" });
+      expect(host.request).toHaveBeenLastCalledWith(
+        "deviceOpen",
+        expect.objectContaining({ sessionId: "s", model: "iPhone" })
+      );
+      await vi.advanceTimersByTimeAsync(240_000);
+      phone.resolve("Booted");
+      expect(await opening).toBe("Booted");
     } finally {
       vi.useRealTimers();
     }

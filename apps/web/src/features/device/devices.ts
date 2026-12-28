@@ -1,6 +1,8 @@
 import { deviceIdentity, type HubDevice, type HubInventory } from "@shared/types/device-hub";
 
-export const deviceKey = (device: HubDevice) => device.platform + ":" + deviceIdentity(device);
+export const keyFor = (platform: HubDevice["platform"], identity: string) =>
+  platform + ":" + identity;
+export const deviceKey = (device: HubDevice) => keyFor(device.platform, deviceIdentity(device));
 
 /** Other workspaces' models can be copied, but their screens cannot be attached. */
 export function usableDevices(inventory: HubInventory | undefined) {
@@ -47,16 +49,13 @@ export function canClearMissingDevice(key: string, { available, detail }: HubInv
 
 export function needsRecoveryPoll(key: string, inventory: HubInventory) {
   const device = inventory.devices.find((d) => deviceKey(d) === key);
-  return device
-    ? !device.booted && device.owner?.kind !== "other"
-    : !canClearMissingDevice(key, inventory);
+  return !device?.booted && device?.owner?.kind !== "other";
 }
 
 export const deviceSetup = {
   ios: {
     label: "Install Xcode",
     url: "https://apps.apple.com/app/xcode/id497799835",
-    create: "Create an iOS Simulator in Xcode’s Window → Devices and Simulators.",
   },
   android: {
     label: "Install Android Studio and create a virtual device",

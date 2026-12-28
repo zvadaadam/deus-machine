@@ -12,10 +12,14 @@ export interface Target {
   name: string;
   box: Box;
 }
-/** An iPhone’s screen as the device service tells it, in points. */
-export interface IosScreen {
-  screen: Size;
-  elements: { label?: string; value?: string; role?: string; type?: string; frame: Box }[];
+/** A thing on an iPhone’s screen, in points, with the things in it. The first is the app. */
+export interface IosNode {
+  AXLabel?: string | null;
+  AXValue?: unknown;
+  role_description?: string | null;
+  type?: string;
+  frame: Box;
+  children?: IosNode[];
 }
 
 const area = ({ width, height }: Size) => width * height;
@@ -29,21 +33,30 @@ function part(from: number, length: number, screen: number) {
   return [start, Math.min((from + length) / screen, 1) - start] as const;
 }
 
-export const iosThings = ({ screen, elements }: IosScreen) =>
-  named(
-    elements.map(({ label, value, role, type, frame }) => {
+const withAllIn = (nodes: IosNode[]): IosNode[] =>
+  nodes.flatMap((node) => [node, ...withAllIn(node.children ?? [])]);
+
+export function iosThings(nodes: IosNode[]) {
+  const screen = nodes[0].frame;
+  return named(
+    withAllIn(nodes).map(({ AXLabel, AXValue, role_description, type, frame }) => {
       const [x, width] = part(frame.x, frame.width, screen.width);
       const [y, height] = part(frame.y, frame.height, screen.height);
-      return { role: role || type || "", name: label || value || "", box: { x, y, width, height } };
+      return {
+        role: role_description || (type !== "GenericElement" && type) || "",
+        name: AXLabel || (typeof AXValue === "string" ? AXValue : ""),
+        box: { x, y, width, height },
+      };
     })
   );
+}
 export const androidThings = (nodes: readonly AccessibilityNode[]) =>
   named(nodes.map(({ role, label, frame }) => ({ role, name: label, box: frame })));
 
-/** The smallest thing under the pointer. Where nothing has a name, a fingertip’s worth of screen. */
-export function targetAt(at: Point, things: readonly Target[], glass: Size): Target {
+/** The smallest thing with a name under the pointer. */
+export function thingAt(at: Point, things: readonly Target[], glass: Size): Target | undefined {
   const near = { x: 4 / glass.width, y: 4 / glass.height };
-  const [hit] = things
+  return things
     .filter(
       ({ box: { x, y, width, height } }) =>
         at.x >= x - near.x &&
@@ -51,8 +64,11 @@ export function targetAt(at: Point, things: readonly Target[], glass: Size): Tar
         at.y >= y - near.y &&
         at.y <= y + height + near.y
     )
-    .sort((a, b) => area(a.box) - area(b.box));
-  if (hit) return hit;
+    .sort((a, b) => area(a.box) - area(b.box))[0];
+}
+
+/** A fingertip’s worth of screen, for where nothing has a name. */
+export function spotAt(at: Point, glass: Size): Target {
   const width = 44 / glass.width;
   const height = 44 / glass.height;
   const within = (value: number, size: number) => Math.min(Math.max(value - size / 2, 0), 1 - size);
@@ -61,6 +77,40 @@ export function targetAt(at: Point, things: readonly Target[], glass: Size): Tar
     name: "This spot",
     box: { x: within(at.x, width), y: within(at.y, height), width, height },
   };
+}
+
+/** The screen as it was when the phone was asked for it. Nothing is on it if the phone could not tell. */
+export interface Reading {
+  things: readonly Target[];
+  request: number;
+  askedAt: number;
+  /** Whose screen it says it is. An alert or the Home Screen has no name. */
+  app?: string | null;
+}
+/** The app that an iPhone says came to the front, and the one it came after. */
+export interface Front {
+  name?: string;
+  before?: (string | null | undefined)[];
+  since: number;
+}
+/** A loaded Mac needs up to eight seconds for a reading. After this long there is no answer to wait for. */
+export const hungMs = 20_000;
+
+// An app can be reported in front before it is drawn, or without ever
+// appearing. Believe the phone if it still reports the old label 20 s later.
+export const isOld = ({ askedAt, app }: Reading, { name, before, since }: Front) =>
+  askedAt < since || (!!app && before?.includes(app) && app !== name && askedAt < since + hungMs);
+
+/** Where the person clicked, before it is known what is there. */
+export interface Click {
+  at: Point;
+  after: number;
+}
+
+/** What was clicked, or null while the phone has to be asked. It is a spot once a later reading has no name for it. */
+export function clicked({ at, after }: Click, last: Reading | null, glass: Size): Target | null {
+  if (!last || last.request <= after) return null;
+  return thingAt(at, last.things, glass) ?? spotAt(at, glass);
 }
 
 /** The thing before or after this one, for the arrow keys. */

@@ -32,7 +32,8 @@ it.each([
       detail: { ios, android },
     };
     expect(canClearMissingDevice(key, inventory)).toBe(clear);
-    expect(needsRecoveryPoll(key, inventory)).toBe(!clear);
+    // Even a complete list can predate a show. Keep looking during bounded recovery.
+    expect(needsRecoveryPoll(key, inventory)).toBe(true);
   }
 );
 

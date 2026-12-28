@@ -34,7 +34,7 @@ it("has the size in points of a phone Expo has no shape for", () => {
 });
 
 it.each([
-  ["iPad (9th generation)", 1620, 2160, 3],
+  ["iPad (9th generation)", 1620, 2160, 0],
   ["iPad mini (A20 Pro)", 1512, 2316, 44],
 ])("keeps the shape of %s when it starts", (name, width, height, corner) => {
   const off = phoneOf(ios(name), null).glass;

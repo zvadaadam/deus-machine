@@ -380,8 +380,14 @@ export const sessionComposerActions = {
     edit(key, (c) => {
       c.pastedTexts = c.pastedTexts.filter((p) => p.id !== id);
     }),
-  addInspectedElement: (key: Target, element: Omit<InspectedElement, "id">) =>
+  addInspectedElement: (
+    key: Target,
+    element: Omit<InspectedElement, "id">,
+    note?: { text: string; image?: ImageAttachment }
+  ) =>
     edit(key, (c) => {
+      if (note) c.draft = appendText(c.draft, note.text);
+      if (note?.image) c.imageAttachments.push(note.image);
       c.inspectedElements.push({ ...element, id: crypto.randomUUID() });
     }),
   removeInspectedElement: (key: Target, id: string) =>

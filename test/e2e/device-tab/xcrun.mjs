@@ -1,7 +1,15 @@
 #!/usr/bin/env node
 // Stands in for Xcode's simctl. Each simulator is a JSON file in one folder.
 import { randomUUID } from "node:crypto";
-import { readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 
 const folder = process.env.DEVICE_TAB_SIMULATORS;
@@ -29,14 +37,37 @@ function refuse(what) {
 }
 
 if (command === "list") {
+  if (args[0] === "-j" && existsSync(path.join(folder, "catalog-unavailable"))) process.exit(1);
   const devices = {};
   for (const { runtime, ...device } of rows) (devices[runtime] ??= []).push(device);
-  console.log(JSON.stringify({ devices }));
+  const runtimes = Object.keys(devices).map((identifier) => ({
+    identifier,
+    isAvailable: true,
+    version: identifier.split("iOS-").at(-1).replaceAll("-", "."),
+    supportedDeviceTypes: ["iPhone 17 Pro", "iPhone 17e", "iPad Air 11-inch (M4)"].map((name) => ({
+      name,
+      productFamily: name.split(" ")[0],
+      identifier: "com.apple.CoreSimulator.SimDeviceType." + name.replaceAll(" ", "-"),
+    })),
+  }));
+  console.log(JSON.stringify({ devices, runtimes }));
 } else if (command === "create") {
+  const hold = path.join(folder, "hold-create");
+  if (existsSync(hold)) {
+    writeFileSync(path.join(folder, "creating"), "");
+    const until = Date.now() + 30_000;
+    while (existsSync(hold) && Date.now() < until)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    process.exit(1);
+  }
   const [name, deviceTypeIdentifier, runtime] = args;
   const udid = randomUUID().toUpperCase();
   const made = Date.now();
   save({ udid, name, deviceTypeIdentifier, runtime, made, state: "Shutdown", isAvailable: true });
+  if (path.dirname(folder) === process.env.HOME)
+    mkdirSync(path.join(process.env.HOME, "Library/Developer/CoreSimulator/Devices", udid), {
+      recursive: true,
+    });
   console.log(udid);
 } else if (command === "boot") {
   if (row.state !== "Shutdown") refuse("boot");
@@ -44,6 +75,9 @@ if (command === "list") {
 } else if (command === "shutdown") {
   if (row.state !== "Booted") refuse("shutdown");
   save({ ...row, state: "Shutdown" });
+} else if (command === "erase") {
+  if (row?.state !== "Shutdown") refuse("erase");
+  save({ ...row, look: undefined, erases: (row.erases ?? 0) + 1 });
 } else if (command === "delete") {
   if (row?.state !== "Shutdown") refuse("delete");
   unlinkSync(path.join(folder, `${row.udid}.json`));

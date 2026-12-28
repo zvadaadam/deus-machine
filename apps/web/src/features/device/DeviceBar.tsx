@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Camera,
   Ellipsis,
+  Eraser,
   ExternalLink,
   House,
   Layers2,
@@ -13,9 +14,7 @@ import {
   Power,
   RotateCwSquare,
 } from "lucide-react";
-import { toast } from "sonner";
 import * as api from "@shared/api/device-controls";
-import { getErrorMessage } from "@shared/lib/errors";
 import { deviceIdentity, type HubDevice } from "@shared/types/device-hub";
 import { Button } from "@/components/ui/button";
 import {
@@ -67,9 +66,18 @@ function Tool({
 }
 
 const sizes = { standard: "Standard", large: "Large", largest: "Largest" } as const;
+type Report = (title: string, error: unknown) => void;
 
 /** Dark mode and text size, to see the app as other people have it. */
-function Look({ workspaceId, device }: { workspaceId: string; device: HubDevice }) {
+function Look({
+  workspaceId,
+  device,
+  onFailure,
+}: {
+  workspaceId: string;
+  device: HubDevice;
+  onFailure: Report;
+}) {
   const client = useQueryClient();
   const target = { workspaceId, platform: device.platform, identity: deviceIdentity(device) };
   const queryKey = [api.deviceLook.name, target];
@@ -87,7 +95,7 @@ function Look({ workspaceId, device }: { workspaceId: string; device: HubDevice 
       client.setQueryData<api.DeviceLook>(queryKey, (was) => was && { ...was, ...next });
     },
     onError(error) {
-      toast.error(getErrorMessage(error));
+      onFailure("Couldn’t change the appearance", error);
       void client.invalidateQueries({ queryKey });
     },
   });
@@ -126,9 +134,11 @@ function Look({ workspaceId, device }: { workspaceId: string; device: HubDevice 
 
 export function DeviceBar({
   workspaceId,
+  onFailure,
   width,
   picker,
   device,
+  erasable,
   live,
   client,
   pointing,
@@ -136,14 +146,18 @@ export function DeviceBar({
   onShoot,
   onSwitchApps,
   onShutDown,
+  onErase,
   onMenu,
 }: {
   workspaceId: string;
+  onFailure: Report;
   /** Of the pane. What does not fit goes into the menu. */
   width: number;
   picker: ReactNode;
   /** The device that is running and free, if one is. */
   device?: HubDevice;
+  /** This workspace’s own simulator, on or off. */
+  erasable?: HubDevice;
   live: boolean;
   client: PhoneClient;
   pointing: boolean;
@@ -152,6 +166,7 @@ export function DeviceBar({
   onShoot?: () => void;
   onSwitchApps: () => void;
   onShutDown: (device: HubDevice) => void;
+  onErase: (device: HubDevice) => void;
   onMenu: () => void;
 }) {
   const { pressButton, orientation, screen, capabilities, setOrientation, rotate } = client;
@@ -167,7 +182,6 @@ export function DeviceBar({
   const turnFits = width >= 300;
   const show = useMutation({
     mutationFn: (deviceId: string) => call(api.openSimulator, { workspaceId, deviceId }),
-    onError: (error) => toast.error(getErrorMessage(error)),
   });
   return (
     <div
@@ -208,54 +222,72 @@ export function DeviceBar({
             variant="ghost"
             size="icon-xs"
             aria-label="More"
-            disabled={!device}
+            disabled={!device && !erasable}
             className={tool}
           >
             <Ellipsis className="size-3.5" />
           </Button>
         </DropdownMenuTrigger>
-        {device && (
-          <DropdownMenuContent
-            align="end"
-            className="w-52 pointer-coarse:[&_[role^=menuitem]]:min-h-11"
-          >
-            {!homeFits && (
-              <DropdownMenuItem disabled={!usable} onSelect={() => pressButton("home")}>
-                <House /> Home
+        <DropdownMenuContent
+          align="end"
+          className="w-52 pointer-coarse:[&_[role^=menuitem]]:min-h-11"
+        >
+          {device && (
+            <>
+              {!homeFits && (
+                <DropdownMenuItem disabled={!usable} onSelect={() => pressButton("home")}>
+                  <House /> Home
+                </DropdownMenuItem>
+              )}
+              {!turnFits && (
+                <DropdownMenuItem disabled={!canTurn} onSelect={turn}>
+                  <RotateCwSquare /> Rotate
+                </DropdownMenuItem>
+              )}
+              {android && (
+                <DropdownMenuItem disabled={!usable} onSelect={() => pressButton("back")}>
+                  <ArrowLeft /> Back
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem disabled={!usable} onSelect={onSwitchApps}>
+                <Layers2 /> Switch apps
               </DropdownMenuItem>
-            )}
-            {!turnFits && (
-              <DropdownMenuItem disabled={!canTurn} onSelect={turn}>
-                <RotateCwSquare /> Rotate
+              {/* The device service cannot press an iPhone’s side button on iOS 27. */}
+              {android && (
+                <DropdownMenuItem disabled={!usable} onSelect={() => pressButton("power")}>
+                  <Lock /> Lock or wake
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuSeparator />
+              <Look
+                key={device.id}
+                workspaceId={workspaceId}
+                device={device}
+                onFailure={onFailure}
+              />
+              <DropdownMenuSeparator />
+              {device.platform === "ios" && (
+                <DropdownMenuItem
+                  onSelect={() =>
+                    show.mutate(device.id, {
+                      onError: (error) => onFailure("Couldn’t open Simulator", error),
+                    })
+                  }
+                >
+                  <ExternalLink /> Open in Simulator
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem onSelect={() => onShutDown(device)}>
+                <Power /> Shut down
               </DropdownMenuItem>
-            )}
-            {android && (
-              <DropdownMenuItem disabled={!usable} onSelect={() => pressButton("back")}>
-                <ArrowLeft /> Back
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuItem disabled={!usable} onSelect={onSwitchApps}>
-              <Layers2 /> Switch apps
+            </>
+          )}
+          {erasable && (
+            <DropdownMenuItem variant="destructive" onSelect={() => onErase(erasable)}>
+              <Eraser /> Erase…
             </DropdownMenuItem>
-            {/* The device service cannot press an iPhone’s side button on iOS 27. */}
-            {android && (
-              <DropdownMenuItem disabled={!usable} onSelect={() => pressButton("power")}>
-                <Lock /> Lock or wake
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuSeparator />
-            <Look workspaceId={workspaceId} device={device} />
-            <DropdownMenuSeparator />
-            {device.platform === "ios" && (
-              <DropdownMenuItem onSelect={() => show.mutate(device.id)}>
-                <ExternalLink /> Open in Simulator
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuItem onSelect={() => onShutDown(device)}>
-              <Power /> Shut down
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        )}
+          )}
+        </DropdownMenuContent>
       </DropdownMenu>
     </div>
   );

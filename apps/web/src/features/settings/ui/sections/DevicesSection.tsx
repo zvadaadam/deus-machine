@@ -9,7 +9,12 @@ import {
   workspaceSimulatorBytes,
   workspaceSimulators,
 } from "@shared/api/device-hub";
-import type { DeviceSetup, DeviceSupport } from "@shared/types/device-hub";
+import {
+  SIMULATOR_IDLE_MINUTES,
+  SIMULATOR_LIMIT,
+  type DeviceSetup,
+  type DeviceSupport,
+} from "@shared/types/device-hub";
 import { getErrorMessage } from "@shared/lib/errors";
 import { Button } from "@/components/ui/button";
 import { useDeviceSupport } from "@/features/device/useDeviceSupport";
@@ -103,7 +108,9 @@ function SimulatorStorage() {
       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
         <span role="status">
           {count} {count === 1 ? "simulator" : "simulators"} made by Deus ·{" "}
-          {data.deleting ? "Deleting…" : bytes.isPending ? "Measuring…" : diskSize(bytes.data)}
+          <span className="inline-block min-w-[15ch] tabular-nums">
+            {data.deleting ? "Deleting…" : bytes.isPending ? "Measuring…" : diskSize(bytes.data)}
+          </span>
         </span>
         <Button
           variant="outline"
@@ -114,6 +121,10 @@ function SimulatorStorage() {
           Delete Deus simulators…
         </Button>
       </div>
+      <p className="text-text-muted mt-1 text-xs">
+        Deus shuts down its simulators after {SIMULATOR_IDLE_MINUTES} minutes without use. It
+        normally runs up to {SIMULATOR_LIMIT} at a time. Apps and data stay.
+      </p>
       {problem && (
         <p role="alert" className="text-destructive mt-1 text-sm">
           {problem}

@@ -6,8 +6,8 @@ import type { HubEndpoint } from "./manager";
 
 const prefix = "/api/device-hub";
 const getRoutes = [
-  /^\/vendor\/serve-sim\/(api|appstate|ax|grid\/api)$/,
-  /^\/vendor\/serve-sim\/helper\/[\da-f-]+\/(config|health|stream-settings|webrtc\/stats)$/i,
+  /^\/vendor\/serve-sim\/(api|appstate|grid\/api)$/,
+  /^\/vendor\/serve-sim\/helper\/[\da-f-]+\/(ax|config|health|stream-settings|webrtc\/stats)$/i,
   /^\/vendor\/serve-emu\/(api|health|webrtc\/stats)$/,
   /^\/vendor\/serve-emu\/api\/(accessibility|devices|session|foreground|stream-mode|stream-settings)$/,
 ];

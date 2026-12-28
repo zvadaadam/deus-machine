@@ -10,6 +10,7 @@ import {
   ArtifactTemplateToolRenderer,
   PublishArtifactToolRenderer,
 } from "@/features/artifacts/ui/PublishArtifactToolRenderer";
+import { DeviceOpenToolRenderer } from "./renderers/DeviceToolRenderer";
 import { toolRegistry } from "./ToolRegistry";
 import {
   DefaultToolRenderer,
@@ -93,6 +94,7 @@ export function registerAllTools() {
 
   // Deus MCP — Browser handoff tool
   toolRegistry.register("BrowserShow", BrowserShowToolRenderer);
+  toolRegistry.register("DeviceOpen", DeviceOpenToolRenderer);
 
   // Deus MCP — Workspace tools
   toolRegistry.register("AskUserQuestion", AskUserQuestionToolRenderer);

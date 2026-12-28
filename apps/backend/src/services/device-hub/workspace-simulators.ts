@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
+import type { api, ParsedInputOf } from "@shared/api";
+import { BACKEND_SHUTDOWN_TIMEOUT_MS } from "@shared/runtime";
 import type { HubDevice, SimulatorOwner } from "@shared/types/device-hub";
 import { getErrorMessage } from "@shared/lib/errors";
 import { getWorkspaceRaw } from "../../db/queries";
 import { getDatabase } from "../../lib/database";
 import { AppError, ConflictError } from "../../lib/errors";
 import { invalidate } from "../query-engine";
-import { listDevices, simctl, simulatorId } from "./simctl";
+import { simctl, simulatorId, simulatorInventory } from "./simctl";
 import { pruneWorkspaceSimulators } from "./simulator-cleanup";
 
 export function requireLocalWorkspace(workspaceId: string) {
@@ -20,7 +22,7 @@ export function simulatorIdsFor(workspaceIds: string[]) {
   return getDatabase()
     .prepare<[string], { udid: string }>(
       `SELECT udid FROM workspace_simulators
-       WHERE workspace_id IN (SELECT value FROM json_each(?))`
+       WHERE workspace_id IN (SELECT value FROM json_each(?)) ORDER BY rowid DESC`
     )
     .all(JSON.stringify(workspaceIds))
     .map(({ udid }) => udid)
@@ -40,6 +42,16 @@ function ownerFor(workspaceId: string, name: string, row?: OwnerRow): SimulatorO
 
 const ownershipQuery = `SELECT s.udid, s.workspace_id, COALESCE(NULLIF(w.title, ''), w.slug) AS name
   FROM workspace_simulators s LEFT JOIN workspaces w ON w.id = s.workspace_id`;
+
+export function ownedSimulators() {
+  return getDatabase()
+    .prepare<[], { udid: string; workspace_id: string; name: string }>(
+      ownershipQuery + " WHERE s.workspace_id IS NOT NULL"
+    )
+    .all()
+    .filter((row) => simulatorId.test(row.udid))
+    .map((row) => ({ ...row, udid: row.udid.toUpperCase() }));
+}
 
 function owners(workspaceId: string) {
   const records = getDatabase().prepare<[], OwnerRow>(ownershipQuery).all();
@@ -78,48 +90,81 @@ export function requireSimulatorAccess(workspaceId: string, udid: string, name =
   return owner;
 }
 
+export function requireOwnSimulator(workspaceId: string, udid: string) {
+  if (!simulatorId.test(udid) || requireSimulatorAccess(workspaceId, udid).kind !== "workspace")
+    throw new ConflictError("Choose this workspace’s own simulator.");
+  return udid.toUpperCase();
+}
+
 export function simulatorForControl(workspaceId: string, device: HubDevice) {
   return describe(device, requireSimulatorAccess(workspaceId, device.id, device.name));
 }
 
-async function makeCopy(workspaceId: string, sourceId: string): Promise<HubDevice> {
-  const devices = await listDevices().catch((error) => {
+type Create = ParsedInputOf<typeof api.createWorkspaceSimulator>;
+type Copy = { device: HubDevice; created: boolean };
+
+export function readSimulators() {
+  return simulatorInventory().catch((error) => {
     throw new AppError(503, "Xcode couldn’t list iOS simulators.", getErrorMessage(error));
   });
-  const source = devices.find((d) => d.udid.toUpperCase() === sourceId.toUpperCase());
-  if (!source?.deviceTypeIdentifier || !source.runtimeIdentifier) {
-    throw new ConflictError(
-      "Xcode could not find this simulator’s model and iOS version. Choose another device."
-    );
-  }
+}
 
+function sourceFor(input: Create, { devices, groups }: Awaited<ReturnType<typeof readSimulators>>) {
+  // Both paths take the arguments to Xcode from this inventory, never from a caller.
+  if ("sourceId" in input) {
+    const source = devices.find((d) => d.udid.toUpperCase() === input.sourceId.toUpperCase());
+    if (source?.deviceTypeIdentifier)
+      return {
+        name: source.name,
+        deviceType: source.deviceTypeIdentifier,
+        runtime: source.runtimeIdentifier,
+        version: source.runtime,
+      };
+  } else {
+    for (const { version, models } of groups) {
+      const model = models.find(
+        (m) => m.deviceType === input.model.deviceType && m.runtime === input.model.runtime
+      );
+      if (model) return { ...model, version };
+    }
+  }
+  throw new ConflictError(
+    "Xcode could not find this simulator’s model and iOS version. Choose another device."
+  );
+}
+
+async function makeCopy(input: Create): Promise<Copy> {
+  const { workspaceId } = input;
+  const inventory = await readSimulators();
+  const { devices } = inventory;
+  const { name: labelName, deviceType, runtime, version } = sourceFor(input, inventory);
   requireLocalWorkspace(workspaceId);
-  const owner = owners(workspaceId);
+  const own = new Set(simulatorIdsFor([workspaceId]));
   const existing = devices.find(
     (d) =>
-      d.deviceTypeIdentifier === source.deviceTypeIdentifier &&
-      d.runtimeIdentifier === source.runtimeIdentifier &&
-      owner(d.udid, d.name)?.kind === "workspace"
+      d.deviceTypeIdentifier === deviceType && d.runtimeIdentifier === runtime && own.has(d.udid)
   );
-  const name = (existing ?? source).name.replace(marker, "");
+  const name = (existing?.name ?? labelName).replace(marker, "");
   const device = {
     platform: "ios",
     name,
-    version: source.runtime,
+    version,
     owner: { kind: "workspace" },
   } as const;
-  if (existing) return { ...device, id: existing.udid, booted: existing.state === "Booted" };
+  if (existing)
+    return {
+      device: { ...device, id: existing.udid, booted: existing.state === "Booted" },
+      created: false,
+    };
 
+  requireNotQuitting();
   // Create from the installed model and runtime. Cloning the source would
   // bring along its apps, signed-in accounts and other workspace data.
   const label = name + " (Deus " + randomUUID().slice(-8) + ")";
   let id: string;
   try {
-    const { stdout } = await simctl(
-      ["create", label, source.deviceTypeIdentifier, source.runtimeIdentifier],
-      { timeout: 90_000 }
-    );
-    id = stdout.trim();
+    const { stdout } = await simctl(["create", label, deviceType, runtime], { timeout: 90_000 });
+    id = stdout.trim().toUpperCase();
   } catch (error) {
     throw new AppError(
       503,
@@ -141,20 +186,42 @@ async function makeCopy(workspaceId: string, sourceId: string): Promise<HubDevic
   if (row?.workspace_id) invalidate(["workspaceSimulators"]);
   else pruneWorkspaceSimulators();
   requireLocalWorkspace(workspaceId);
-  return { ...device, id, booted: false };
+  return { device: { ...device, id, booted: false }, created: true };
 }
 
 // The backend owns the database exclusively. Two windows can still ask it
 // for the same copy while Xcode is creating it.
-const pending = new Map<string, { sourceId: string; result: Promise<HubDevice> }>();
+const pending = new Map<string, { key: string; result: Promise<Copy> }>();
+let quitting = false;
 
-export function createWorkspaceSimulator(workspaceId: string, sourceId: string) {
+/** Leave time for the server to flush its log and close SQLite before the parent stops it. */
+export function finishSimulatorCreations() {
+  quitting = true;
+  if (!pending.size) return;
+  return new Promise<void>((done) => {
+    const timer = setTimeout(done, BACKEND_SHUTDOWN_TIMEOUT_MS - 2_000);
+    void Promise.allSettled([...pending.values()].map(({ result }) => result)).then(() => {
+      clearTimeout(timer);
+      done();
+    });
+  });
+}
+
+function requireNotQuitting() {
+  if (quitting) throw new ConflictError("Deus is quitting. Try again after it restarts.");
+}
+
+export function createWorkspaceSimulator(input: Create) {
+  requireNotQuitting();
+  const { workspaceId } = input;
+  requireLocalWorkspace(workspaceId);
+  const key = "sourceId" in input ? input.sourceId.toUpperCase() : JSON.stringify(input.model);
   const current = pending.get(workspaceId);
   if (current) {
-    if (current.sourceId === sourceId) return current.result;
+    if (current.key === key) return current.result;
     throw new ConflictError("Wait for this workspace’s simulator to finish creating.");
   }
-  const result = makeCopy(workspaceId, sourceId).finally(() => pending.delete(workspaceId));
-  pending.set(workspaceId, { sourceId, result });
+  const result = makeCopy(input).finally(() => pending.delete(workspaceId));
+  pending.set(workspaceId, { key, result });
   return result;
 }

@@ -108,7 +108,11 @@
         await new Promise((next) => peer.addEventListener("icegatheringstatechange", next));
       return { type: "answer", sdp: peer.localDescription.sdp };
     },
-    tree: () => ({ screen: phone.size(), elements: phone.things() }),
+    tree: () => ({
+      app: phone.app ?? "SpringBoard",
+      screen: phone.size(),
+      elements: phone.things(),
+    }),
     screenshot: () => canvas.toDataURL("image/png").split(",")[1],
     hangUp({ sessionId }) {
       phone.peers.get(sessionId)?.close();

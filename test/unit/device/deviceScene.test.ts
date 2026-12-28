@@ -44,6 +44,7 @@ interface Case {
   screen?: { status: string; framePresented?: boolean };
   wasOn?: boolean;
   stopping?: boolean;
+  erasing?: boolean;
   making?: string;
 }
 const sceneOf = ({ hub, selection, screen, ...rest }: Case) =>
@@ -128,8 +129,8 @@ it.each<[string, Case, string, string | undefined, string | undefined]>([
     "an Xcode without simulators",
     { selection: none(true, false) },
     "No devices yet",
-    undefined,
-    undefined,
+    "Make one of any iPhone or iPad that Xcode has.",
+    "create",
   ],
   [
     "an Android SDK without phones",
@@ -176,6 +177,7 @@ it("keeps the picture through a drop and a failed list", () => {
 
 it.each<[Case, string]>([
   [{ stopping: true }, "Shutting down iPhone 17 Pro"],
+  [{ erasing: true }, "Erasing iPhone 17 Pro"],
   [{ making: "iPhone 17e" }, "Making your own iPhone 17e"],
 ])("says what was asked for before what it shows: %o", (input, title) => {
   const live = { selection: { viewing }, screen: { status: "streaming", framePresented: true } };

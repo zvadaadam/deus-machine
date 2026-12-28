@@ -83,7 +83,7 @@ void deviceHub.initializeSetup();
 // Assistants unused for a month are forgotten (also whenever the list is read).
 forgetUnusedAssistants();
 deleteEmptyUnnamedProjects();
-pruneWorkspaceSimulators();
+void pruneWorkspaceSimulators(deviceHub.simulators.observe);
 pruneBoardAttachments();
 pruneArtifactSnapshots();
 void excludeExistingWorkspaceContext();
@@ -165,7 +165,7 @@ async function onListening(port: number): Promise<void> {
     agentless: allowAgentless,
     sessionTools,
     settings: botSettings,
-    turnWatch: watchAll(coordinatorWatch, botWatch, deviceUseWatch),
+    turnWatch: watchAll(coordinatorWatch, botWatch, deviceUseWatch, deviceHub.simulators),
   });
   // After interrupted chats are settled: chats still owed their bots' answers get them.
   restoreCoordinatorReports();

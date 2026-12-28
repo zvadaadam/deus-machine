@@ -16,18 +16,21 @@ describe("Device Hub proxy", () => {
   let server: ReturnType<typeof serve>;
   let sockets: WebSocketServer;
   let base: string;
+  let hits: number;
   let auth: string | undefined;
   let seenOrigin: string | undefined;
   let vendorOrigin: string;
   let app: Hono;
   beforeEach(async () => {
+    hits = 0;
     auth = undefined;
     vendor = createServer((req, res) => {
+      hits++;
       auth = req.headers.authorization;
       seenOrigin = req.headers.origin;
-      if (req.url === "/vendor/serve-sim/ax?device=a") {
-        res.writeHead(200, { "content-type": "text/event-stream" });
-        res.end('data: {"screen":{"width":320,"height":480},"elements":[]}\n\n');
+      if (req.url === "/vendor/serve-sim/helper/abc/ax") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end('[{"type":"Application","children":[]}]');
         return;
       }
       if (req.url === "/vendor/serve-emu/api/accessibility?device=emulator-5556") {
@@ -45,6 +48,7 @@ describe("Device Hub proxy", () => {
     });
     sockets = new WebSocketServer({ server: vendor });
     sockets.on("connection", (ws, req) => {
+      hits++;
       auth = req.headers.authorization;
       ws.on("message", (data, binary) => ws.send(data, { binary }));
     });
@@ -77,22 +81,23 @@ describe("Device Hub proxy", () => {
     expect(res.headers.get("set-cookie")).toBeNull();
     expect(await res.json()).toEqual({ device: "a" });
   });
-  it("passes the selected device to the iOS accessibility stream and Android JSON read", async () => {
-    const ios = await fetch(base + "/vendor/serve-sim/ax?device=a&token=ignored");
-    expect(ios.headers.get("content-type")).toBe("text/event-stream");
-    expect(await ios.text()).toBe('data: {"screen":{"width":320,"height":480},"elements":[]}\n\n');
+  it("passes on one reading of an iPhone’s screen and of an Android’s", async () => {
+    const ios = await fetch(base + "/vendor/serve-sim/helper/abc/ax?token=ignored");
+    expect(await ios.json()).toEqual([{ type: "Application", children: [] }]);
     const android = await fetch(base + "/vendor/serve-emu/api/accessibility?device=emulator-5556");
     expect(await android.json()).toEqual({ ok: true, nodes: [] });
     expect(auth).toBe("Bearer " + token);
   });
   it("allows only reads at the two exact accessibility paths and keeps shutdown off the proxy", async () => {
-    for (const path of ["/vendor/serve-sim/ax", "/vendor/serve-emu/api/accessibility"]) {
+    for (const path of ["/vendor/serve-sim/helper/abc/ax", "/vendor/serve-emu/api/accessibility"]) {
       expect((await fetch(base + path, { method: "POST" })).status).toBe(404);
       expect((await fetch(base + path + "/extra")).status).toBe(404);
       expect(
         (await fetch(base + path, { headers: { Origin: "https://example.test" } })).status
       ).toBe(403);
     }
+    expect((await fetch(base + "/vendor/serve-sim/ax?device=abc")).status).toBe(404);
+    expect(hits).toBe(0);
     expect((await fetch(base + "/api/devices/shutdown", { method: "POST" })).status).toBe(404);
     expect(auth).toBeUndefined();
   });

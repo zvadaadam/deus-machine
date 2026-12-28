@@ -292,7 +292,7 @@ describe("Device Hub lifecycle", () => {
       const previous = instance();
       if (first === "viewer") {
         leave();
-        hub.retireAfterArchive();
+        hub.retireAfterShutdown("A0-B0");
       } else {
         const other = hub.follow({
           workspaceId: "other",
@@ -300,7 +300,7 @@ describe("Device Hub lifecycle", () => {
           deviceId: "emulator-5554",
           displayedInstance: previous,
         });
-        hub.retireAfterArchive();
+        hub.retireAfterShutdown("A0-B0");
         leave();
         expect(hub.displayedDevice("other")?.id).toBe("emulator-5554");
         expect(instance()).toBe(previous);
@@ -319,7 +319,7 @@ describe("Device Hub lifecycle", () => {
     const other = Promise.withResolvers<void>();
     const shutdown = runSimulatorAction("other", () => other.promise);
     try {
-      hub.retireAfterArchive();
+      hub.retireAfterShutdown("A0-B0");
       leave();
       await new Promise((resolve) => setTimeout(resolve, 200));
       expect(hub.endpoint).not.toBeNull();
@@ -415,20 +415,26 @@ describe("Device Hub lifecycle", () => {
     expect(fetch.mock.calls[0][1].method).toBe("GET");
   }, 15000);
 
-  it("stays up when a simulator it shut down boots again, also if it was just being looked at", async () => {
-    bootIdentity.mockClear();
-    const look = Promise.withResolvers<number>();
-    bootIdentity.mockReturnValueOnce(look.promise).mockResolvedValue(456);
-    hub.follow({ ...view, platform: "ios", deviceId: "A0-B0" });
-    await wait("ready");
-    const first = hub.status;
-    await vi.waitFor(() => expect(bootIdentity).toHaveBeenCalledOnce());
-    hub.forgetBoot("A0-B0");
-    look.resolve(123);
-    await vi.waitFor(() => expect(bootIdentity).toHaveBeenCalledTimes(2), { timeout: 5000 });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(hub.status).toBe(first);
-  }, 10000);
+  it.each(["forgetBoot", "retireAfterShutdown"] as const)(
+    "keeps other viewers connected across a boot after %s, even during a probe",
+    async (retire) => {
+      bootIdentity.mockClear();
+      const look = Promise.withResolvers<number>();
+      bootIdentity.mockReturnValueOnce(look.promise).mockResolvedValue(456);
+      hub.follow({ ...view, platform: "ios", deviceId: "A0-B0" });
+      await wait("ready");
+      const first = hub.status;
+      await vi.waitFor(() => expect(bootIdentity).toHaveBeenCalledOnce());
+      const stopped = vi.spyOn(hub.simulators, "stopped");
+      hub[retire]("A0-B0");
+      look.resolve(123);
+      expect(stopped).toHaveBeenCalledWith("A0-B0");
+      await vi.waitFor(() => expect(bootIdentity).toHaveBeenCalledTimes(2), { timeout: 5000 });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(hub.status).toBe(first);
+    },
+    10000
+  );
 
   it("stops a stubborn monitor after the hub's group leader exits", async () => {
     vi.stubEnv("FIXTURE_MONITOR", "1");

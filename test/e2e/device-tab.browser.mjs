@@ -3,6 +3,7 @@
 // web app and Expo's client with its video. Only Xcode, Expo's server and the phones are stand-ins
 // (device-tab/), so nothing is installed and no simulator is touched. Two workspaces use a phone
 // each, at the same time: one in every way there is, the other loses it in every way there is.
+// In a third, an agent opens a phone, and the person makes another and erases it.
 // Run: node --import tsx test/e2e/device-tab.browser.mjs (macOS on Apple silicon, Node SQLite ABI)
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
@@ -39,6 +40,10 @@ async function backendFixture() {
       process.send({ working: sessionId });
       await once(process, "message");
       yield { say: "It runs." };
+    }
+    if (/Open the phone/.test(JSON.stringify(input))) {
+      yield { call: { server: "deus_chat_tools", tool: "DeviceOpen" } };
+      yield { say: "It is open." };
     }
     yield { end: true };
   }
@@ -369,30 +374,98 @@ async function run() {
       const names = pane
         .getByRole("application", { name: /^Point at something/ })
         .getByRole("status");
-      await press("Point at something");
+      await page.keyboard.press("Meta+Shift+d");
+      const layer = pane.getByRole("application", { name: /^Point at something/ });
+      await layer.waitFor();
+      assert.ok(
+        await layer.evaluate(
+          (el) => el.matches(":focus-visible") && window.getComputedStyle(el).boxShadow !== "none"
+        )
+      );
       await page.mouse.move(...(await spot(200, 192)));
       await capsuleSays("Click what to change");
       await names.filter({ hasText: "Buy milk" }).waitFor();
       await tap(200, 192);
       await page.keyboard.type("make this bold");
       await picture("05-pointing");
+      assert.equal(await phone.has("app"), "Notes", "Pointing does not touch the app");
+      await phone.do("open", null);
+      await page.waitForTimeout(300);
       await page.keyboard.press("Enter");
       await capsuleSays("Added to the chat");
       assert.equal(await composer.inputValue(), "make this bold");
       await chat.getByText("Buy milk", { exact: true }).waitFor();
       const attached = chat.getByLabel("Remove attachment");
       await attached.waitFor({ state: "attached" });
-      assert.equal(await phone.has("app"), "Notes", "Pointing does not touch the app");
+      // The draft has the white Notes frame even though Home is now on screen.
+      const pixels = await chat
+        .locator('img[alt="device-screenshot.png"]')
+        .evaluate(async (image) => {
+          await image.decode();
+          const canvas = image.ownerDocument.createElement("canvas");
+          canvas.width = image.naturalWidth;
+          canvas.height = image.naturalHeight;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(image, 0, 0);
+          const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).slice(0, 3);
+          return [pixel(300, 820), pixel(300, 232)];
+        });
+      assert.deepEqual(pixels[0], [246, 245, 242]);
+      assert.notDeepEqual(pixels[1], pixels[0], "The row is marked");
+      await phone.do("open", "Notes");
+      await until(async () => (await phone.has("app")) === "Notes");
 
-      // The next time the screen is known at once. When the app moves on, so do the outlines.
+      // The phone is read once, and again when the pointer moves after a while. Another app comes up
+      // during that reading. What it tells is not on the screen any more, so the click waits for the next.
+      let readings = 0;
+      page.on("request", (request) => {
+        if (request.url().endsWith("/ax")) {
+          assert.ok(request.url().endsWith("/helper/" + pro.udid + "/ax"));
+          readings++;
+        }
+      });
       await press("Point at something");
       await page.mouse.move(...(await spot(200, 264)));
-      await names.filter({ hasText: "Call the plumber" }).waitFor({ timeout: 800 });
+      await names.filter({ hasText: "Call the plumber" }).waitFor();
+      await page.waitForTimeout(1600);
+      assert.equal(readings, 1, "Nobody asks while the pointer rests");
+      await page.mouse.move(...(await spot(200, 260)));
+      await until(() => readings === 2);
+      await page.keyboard.press("ArrowDown");
+      await names.waitFor();
+      // The first reply requested AFTER the switch still names Notes.
+      // Keep that old tree even though its request time is fresh.
+      await page.route(
+        "**/ax",
+        async (route) => {
+          const reply = await route.fetch();
+          const tree = await reply.json();
+          tree[0].AXLabel = "Notes";
+          await route.fulfill({ response: reply, json: tree });
+        },
+        { times: 1 }
+      );
       await phone.do("open", null);
-      await page.mouse.move(...(await spot(343, 121)));
-      await names.filter({ hasText: "Notes" }).waitFor();
+      await until(() => readings === 3);
+      await capsuleSays("Reading the screen…");
+      assert.equal(await names.count(), 0, "A keyboard selection cannot outlive its app");
+      await capsuleSays("Click what to change");
+      assert.equal(await names.count(), 0, "An old reply by name is dropped");
+      assert.equal(readings, 3, "No automatic retry");
+      await tap(343, 121);
+      await pane.getByRole("dialog", { name: "Say what to change" }).getByText("Notes").waitFor();
+      await page.keyboard.type("keep this");
+      // What has no name is a spot, once the phone was asked about it.
+      await tap(200, 600);
+      await pane.getByRole("dialog").getByText("This spot").waitFor();
+      assert.equal(
+        await pane.getByRole("textbox", { name: "What to change" }).inputValue(),
+        "keep this"
+      );
+      await page.keyboard.press("Escape");
       await page.keyboard.press("Escape");
       await names.waitFor({ state: "detached" });
+      const afterPointing = readings;
       // The phone had the keyboard before the pointing, so it has it again.
       const screen = pane.getByLabel(/^Interactive device screen/);
       await until(() => screen.evaluate((el) => el === el.ownerDocument.activeElement));
@@ -410,6 +483,7 @@ async function run() {
       await page.keyboard.press("Escape");
 
       // The workspace gets a phone of its own, which starts by itself.
+      assert.equal(readings, afterPointing, "Reading ends when pointing ends");
       await press("Choose device");
       await pick("Give it its own iPhone 17 Pro");
       await until(() => made().length === 3, 20_000, "the workspace's own simulator");
@@ -538,9 +612,183 @@ async function run() {
       await fresh.is("streams", false);
     }
 
+    /** Those that Deus made, the newest last. */
+    const copies = () =>
+      made()
+        .map((name) => read(path.parse(name).name))
+        .filter(({ name }) => name.includes("(Deus "))
+        .sort((a, b) => a.made - b.made);
+
+    async function make(workspaceId) {
+      const page = await windows.newPage();
+      pages.push(page);
+      page.setDefaultTimeout(20_000);
+      await page.goto(`${vite.resolvedUrls.local[0]}s/local/w/${workspaceId}`, { timeout: 90_000 });
+      const pane = page.getByRole("region", { name: "Device panel" });
+      const composer = page.locator('[data-slot="main-content"]').getByRole("textbox").first();
+      const button = (name) => pane.getByRole("button", { name, exact: true });
+      const live = () =>
+        until(
+          () => button("Screenshot to chat").isEnabled({ timeout: 100 }),
+          30_000,
+          "the picture"
+        );
+      const before = copies().length;
+
+      // Nobody opened the Device tab. The agent does, on a phone made for this workspace, and the
+      // person goes on typing.
+      await composer.click();
+      await page.keyboard.type("Open the phone");
+      await page.keyboard.press("Enter");
+      await page.getByRole("paragraph").filter({ hasText: "Open the phone" }).waitFor();
+      await composer.click();
+      assert.equal(await pane.count(), 0);
+      await until(() => copies().length > before, 20_000, "the agent's simulator");
+      const opened = copies().at(-1).udid;
+      await pane.waitFor();
+      await page.keyboard.type("and then");
+      assert.equal(await composer.inputValue(), "and then", "The keyboard stays in the chat");
+      await plugIn(opened);
+      await live();
+      assert.ok(await composer.evaluate((el) => el === el.ownerDocument.activeElement));
+      assert.equal(read(opened).boots, 1, "The window starts nothing itself");
+      await page.getByRole("button", { name: /Expand activity, Worked/ }).click();
+      await page.getByRole("button", { name: /1 tool call/ }).click();
+      await page.getByText("Open device", { exact: true }).waitFor();
+      await page.getByText("iPhone 17 Pro (iOS 27.0)", { exact: true }).waitFor();
+      await page.screenshot({ path: path.join(evidence, "10-agent-opened.png") });
+
+      // Failed actions take precedence over a pointing hint, in the capsule alone.
+      const badPicture = (route) =>
+        route.fulfill({ contentType: "application/octet-stream", body: "no image" });
+      const screenshot = /\/api\/screenshot/;
+      await page.route(screenshot, badPicture, { times: 2 });
+      await button("Point at something").click();
+      await button("Screenshot to chat").click();
+      const title = "Couldn’t add the screenshot";
+      const error = pane.locator("[data-capsule]").getByRole("group", { name: title });
+      await error.waitFor();
+      await pane.getByRole("status").filter({ hasText: title }).waitFor({ state: "attached" });
+      assert.equal(await page.getByText(title, { exact: true }).count(), 1);
+      await error.getByRole("button", { name: "Dismiss" }).click();
+      await error.waitFor({ state: "detached" });
+      const layer = pane.getByRole("application", { name: /^Point at something/ });
+      await layer.focus();
+      await pane
+        .locator("[data-capsule]")
+        .getByText(/Click what to change|Click something/)
+        .waitFor();
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("Enter");
+      const field = pane.getByRole("textbox", { name: "What to change" });
+      await field.fill("fix the calendar");
+      await field.press("Enter");
+      await error.getByText(/words and the selection/).waitFor();
+      assert.match(await composer.inputValue(), /fix the calendar/);
+      await page.getByLabel("Remove inspected element").waitFor({ state: "attached" });
+      assert.equal(await page.getByLabel("Remove attachment").count(), 0);
+      await error.getByRole("button", { name: "Dismiss" }).click();
+      await error.waitFor({ state: "detached" });
+
+      // A failure from the old phone cannot follow the person to the new one.
+      const delayed = Promise.withResolvers();
+      await page.route(screenshot, (route) => delayed.resolve(route), { times: 1 });
+      await button("Screenshot to chat").click();
+      const pending = await delayed.promise;
+      // Another model, by its name. A step back leads to the devices.
+      const search = page.getByRole("combobox");
+      const options = page.getByRole("option");
+      await button("Choose device").click();
+      const rows = page.locator('[cmdk-item][data-value^="ios:"]');
+      await rows.first().waitFor();
+      const widths = await rows.evaluateAll((items) =>
+        items.map((row) => row.lastElementChild.lastElementChild?.offsetWidth)
+      );
+      assert.ok(
+        widths.length > 1 && widths[0] > 0 && widths.every((w) => w === widths[0]),
+        "Every row reserves the check width"
+      );
+      await writeFile(simulators("catalog-unavailable"), "");
+      await search.fill("no such phone");
+      await options.filter({ hasText: "New simulator…" }).click();
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      await retry.waitFor();
+      await rm(simulators("catalog-unavailable"));
+      await retry.press("Enter");
+      await options.filter({ hasText: "iPad Air 11-inch (M4)" }).waitFor();
+      await page.screenshot({ path: path.join(evidence, "11-models.png") });
+      await search.fill("iPad Air");
+      await options.filter({ hasText: "iPad Air" }).first().waitFor();
+      await page.getByRole("button", { name: "Back to devices" }).press("Enter");
+      await options.filter({ hasText: "New simulator…" }).waitFor();
+      assert.equal(copies().length, before + 1);
+      await options.filter({ hasText: "New simulator…" }).click();
+      await page.keyboard.type("17e");
+      await options.first().filter({ hasText: "iPhone 17e" }).waitFor();
+      await page.keyboard.press("Enter");
+      await until(() => copies().length === before + 2, 20_000, "the new simulator");
+      const { udid, deviceTypeIdentifier } = copies().at(-1);
+      assert.equal(deviceTypeIdentifier, small.deviceTypeIdentifier);
+      await plugIn(udid);
+      await live();
+      assert.equal(read(opened).state, "Booted", "The other one is left alone");
+      await badPicture(pending);
+      await page.waitForTimeout(500);
+      assert.equal(await error.count(), 0);
+
+      // Erased only after a yes, and back on as it was.
+      const erase = async (answer) => {
+        page.once("dialog", (dialog) => {
+          assert.match(dialog.message(), /Erase this iPhone 17e \(iOS 27\.0\)\?/);
+          return answer ? dialog.accept() : dialog.dismiss();
+        });
+        await button("More").click();
+        await page.getByRole("menuitem", { name: "Erase…" }).click();
+      };
+      await erase(false);
+      await button("Screenshot to chat").click();
+      assert.equal(read(udid).erases, undefined);
+      const holder = agentDevice(directory, workspaceId, udid);
+      holder.run("open");
+      await erase(true);
+      const refusal = pane.getByRole("group", { name: "Couldn’t erase the simulator" });
+      await refusal.getByText(/Wait for chats/).waitFor();
+      assert.equal(read(udid).erases, undefined);
+      await refusal.getByRole("button", { name: "Dismiss" }).click();
+      holder.close();
+      await erase(true);
+      await until(() => read(udid).erases === 1, 20_000, "the erase");
+      await until(() => read(udid).boots === 2, 20_000, "the start after it");
+      await plugIn(udid);
+      await live();
+
+      // An off copy stays off after erase and after an unrelated create fails across a remount.
+      await button("More").click();
+      await page.getByRole("menuitem", { name: "Shut down" }).click();
+      await button("Start").waitFor();
+      await erase(true);
+      await until(() => read(udid).erases === 2);
+      await button("Start").waitFor();
+      const hold = simulators("hold-create");
+      await writeFile(hold, "");
+      await button("Choose device").click();
+      await options.filter({ hasText: "New simulator…" }).click();
+      await options.filter({ hasText: "iPad Air" }).first().click();
+      await until(() => readdirSync(simulators()).includes("creating"));
+      await page.getByRole("button", { name: "New tab", exact: true }).click();
+      await pane.waitFor({ state: "detached" });
+      await page.getByRole("tab", { name: "Device", exact: true }).click();
+      await pane.getByText(/^Making your own/).waitFor();
+      await rm(hold);
+      await button("Start").waitFor();
+      assert.equal(read(udid).boots, 2);
+      assert.equal(read(udid).state, "Shutdown");
+    }
+
     const [shop, blog] = [await createWorkspace("Shop"), await createWorkspace("Blog")];
     const [used, off] = await Promise.all([use(shop), lose(blog)]);
     await reboot(off);
+    await make(await createWorkspace("News"));
 
     // A stream that is away is refused by its address. Nothing else went wrong.
     const isStream = (line) => /^503 .*\/webrtc\/offer$/.test(line);

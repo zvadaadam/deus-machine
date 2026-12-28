@@ -1,15 +1,21 @@
 import * as api from "@shared/api/device-hub";
 import { AppError } from "../lib/errors";
-import { listHubDevices, shutDownHubDevice, startHubDevice } from "../services/device-hub/devices";
+import {
+  eraseWorkspaceSimulator,
+  listHubDevices,
+  shutDownHubDevice,
+  startHubDevice,
+} from "../services/device-hub/devices";
 import { deviceHub, deviceSupport } from "../services/device-hub";
-import { simulatorBytes } from "../services/device-hub/simctl";
 import {
   deleteWorkspaceSimulators,
   runSimulatorAction,
   workspaceSimulators,
+  workspaceSimulatorBytes,
 } from "../services/device-hub/simulator-cleanup";
 import {
   createWorkspaceSimulator,
+  readSimulators,
   requireLocalWorkspace,
   requireSimulatorAccess,
   workspaceDevices,
@@ -31,6 +37,11 @@ onFollow(api.deviceHubStatus, (scope, connectionId) => {
   return deviceHub.follow(scope);
 });
 openWith(api.deviceHubStatus, () => [deviceHub.status]);
+
+onFollow(api.showDevice, (_, connectionId) => {
+  requireLocal(getConnection(connectionId)?.caller);
+  return () => {};
+});
 
 onFollow(api.simulatorPower, (scope, connectionId) => {
   requireLocal(getConnection(connectionId)?.caller);
@@ -54,7 +65,7 @@ export default [
   }),
   handle(api.workspaceSimulatorBytes, (_, { caller }) => {
     requireLocal(caller);
-    return simulatorBytes(workspaceSimulators().udids);
+    return workspaceSimulatorBytes();
   }),
   handle(api.deleteWorkspaceSimulators, ({ confirmed }, { caller }) => {
     requireLocal(caller);
@@ -66,16 +77,24 @@ export default [
     const inventory = await listHubDevices(deviceHub.endpoint);
     return { ...inventory, devices: workspaceDevices(workspaceId, inventory.devices) };
   }),
-  handle(api.createWorkspaceSimulator, ({ workspaceId, sourceId }, { caller }) => {
+  handle(api.simulatorModels, async (_, { caller }) => {
+    requireLocal(caller);
+    return (await readSimulators()).groups;
+  }),
+  handle(api.eraseWorkspaceSimulator, ({ workspaceId, udid }, { caller, signal }) => {
     requireLocal(caller);
     requireLocalWorkspace(workspaceId);
-    return createWorkspaceSimulator(workspaceId, sourceId);
+    return eraseWorkspaceSimulator(deviceHub, workspaceId, udid, signal);
+  }),
+  handle(api.createWorkspaceSimulator, async (input, { caller }) => {
+    requireLocal(caller);
+    return (await createWorkspaceSimulator(input)).device;
   }),
   handle(api.startHubDevice, (input, { caller, signal }) => {
     requireLocal(caller);
     const start = () => {
       requireLocalWorkspace(input.workspaceId);
-      return startHubDevice(deviceHub.endpoint, input, signal);
+      return startHubDevice(deviceHub, input, signal);
     };
     return input.platform === "ios" ? runSimulatorAction(input.identity, start) : start();
   }),

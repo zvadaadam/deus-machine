@@ -55,12 +55,12 @@ function claim(changes: object = {}, key = "local:apple:ios:PHONE") {
 }
 
 /** What the daemon keeps of a recording of the whole screen. Its session has no claim. */
-function recordingOf(id: string, daemon: object = {}) {
+function recordingOf(id: string, daemon: object = {}, lifecycle?: string) {
   const started = { pid: process.pid, processStartTime: "2026-12-28T11:00:00Z" };
   writeFileSync(join(root, "daemon.json"), JSON.stringify({ ...started, ...daemon }));
   writeFileSync(
     join(root, "sessions", "shop", "screen-recording.resource.json"),
-    JSON.stringify({ sessionId: "shop", device: { id } })
+    JSON.stringify({ sessionId: "shop", device: { id }, lifecycle })
   );
 }
 
@@ -361,4 +361,24 @@ describe("what an agent does with the device on screen", () => {
     expect(close).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
+});
+
+it("protects the copy while any living agent holds it, even with no viewer", async () => {
+  const { agentHoldsSimulator } = await import("../../../src/services/device-use");
+  const held = () => agentHoldsSimulator("PHONE");
+  expect(held()).toBe(false);
+  claim({ session: "other", stateDir: "elsewhere" }, "local:apple:ipados:PHONE");
+  expect(held()).toBe(true);
+  claim({ abandonedAtMs: Date.now() }, "local:apple:ipados:PHONE");
+  expect(held()).toBe(false);
+  recordingOf("PHONE");
+  expect(held()).toBe(true);
+  recordingOf("PHONE", {}, "completed");
+  expect(held()).toBe(false);
+  recordingOf("PHONE", { pid: 2 ** 30 });
+  expect(held()).toBe(false);
+  recordingOf("PHONE");
+  // An agent-device session with another name can record without taking a claim.
+  expect(agentHoldsSimulator("PHONE")).toBe(true);
+  expect(agentHoldsSimulator("OTHER")).toBe(false);
 });

@@ -6,6 +6,7 @@ import { canonicalDatabaseFile, getDatabase } from "../../lib/database";
 import { invalidate } from "../query-engine";
 import { publish } from "../streams";
 import { DeviceHub } from "./manager";
+import { simulatorIdsFor } from "./workspace-simulators";
 import { simulatorId } from "./simctl";
 import { agentDeviceVersion, deviceToolchains, hubVersion, liveViewSupport } from "./support";
 
@@ -18,8 +19,14 @@ export const deviceHub = new DeviceHub({
   },
   setupChanged: () => invalidate(["deviceSetup"]),
   changed: (status, scope) => publish(deviceHubStatus, scope, status),
-  powerChanged: (workspaceId, deviceId, booted) =>
-    publish(simulatorPower, { workspaceId, deviceId }, { deviceId, booted }),
+  powerChanged: (workspaceId, deviceId, booted) => {
+    if (!booted) deviceHub.simulators.stopped(deviceId);
+    else if (
+      simulatorIdsFor([workspaceId]).some((id) => id.toUpperCase() === deviceId.toUpperCase())
+    )
+      deviceHub.simulators.started(deviceId);
+    publish(simulatorPower, { workspaceId, deviceId }, { deviceId, booted });
+  },
 });
 
 export function agentDeviceFor(sessionId: string) {

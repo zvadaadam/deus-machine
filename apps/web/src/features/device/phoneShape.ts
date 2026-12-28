@@ -77,7 +77,7 @@ function uprightShape(device: Model | undefined, screen: ScreenSize | null): Scr
     (short && long ? byPixels(platform, short, long) : null);
   if (known) return known;
   // Expo has no shape for what has a Home button: a 9:16 or 3:4 screen with square corners.
-  const flat = { size: 3, n: 2.4 };
+  const flat = { size: 0, n: 2 };
   if (!short || !long) {
     if (!ios) return SCREEN_SHAPES.pixel10;
     if (/^iP(?:od|hone (?:SE|[5-8]))/.test(name)) return square(flat, 375, 667);

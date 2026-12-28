@@ -7,11 +7,15 @@ import type { HubDevice, HubInventory } from "@shared/types/device-hub";
 import {
   createWorkspaceSimulator,
   deviceHubDevices,
+  showDevice,
+  eraseWorkspaceSimulator,
+  shutDownHubDevice,
   simulatorPower,
   startHubDevice,
 } from "@shared/api/device-hub";
 import { defaultDevice, deviceKey, withSimulator } from "@/features/device/devices";
 import { recoveryMs, startDeviceOptions, type Attachment } from "@/features/device/deviceQueries";
+import { useAgentDevice } from "@/features/device/useAgentDevice";
 import { useDeviceSelection } from "@/features/device/useDeviceSelection";
 import { workspaceLayoutActions } from "@/features/workspace/store/workspaceLayoutStore";
 
@@ -59,7 +63,7 @@ it.each([
   workspaceLayoutActions.setLayout("origin", { deviceChoice: chosen });
   workspaceLayoutActions.setLayout("other", { deviceChoice: chosen });
   const mutation = client.getMutationCache().build(client, startDeviceOptions("origin", "hub"));
-  const finished = mutation.execute({ device, boot: true });
+  const finished = mutation.execute({ device, boot: true, choice: chosen });
   await vi.waitFor(() => expect(call).toHaveBeenCalledOnce());
   workspaceLayoutActions.setLayout("origin", { deviceChoice: choice });
   boot.resolve({ ...device, booted: true });
@@ -102,6 +106,7 @@ async function mountPanel(
   let selection!: ReturnType<typeof useDeviceSelection>;
   let instance = "hub";
   function Panel({ live }: { live: boolean }) {
+    useAgentDevice("origin");
     const [attached, setAttached] = useState<Attachment | null>(null);
     selection = useDeviceSelection(
       "origin",
@@ -527,7 +532,7 @@ it("doesn’t automatically repeat a failed connection on a fresh inventory", as
   expect(panel.starts().map(({ boot }) => boot)).toEqual([false]);
 });
 
-it("can use another workspace’s model to create a fresh, selected, stopped simulator", async () => {
+it("starts the returned simulator when copying another workspace’s model", async () => {
   const panel = await mountPanel({ ...inventory(), devices: [theirs] }, null);
   const created = Promise.withResolvers<HubDevice>();
   call.mockReturnValueOnce(created.promise);
@@ -547,7 +552,7 @@ it("can use another workspace’s model to create a fresh, selected, stopped sim
   expect(panel.selection.creatingCopy).toBe(false);
   expect(panel.selection.copyError).toBeNull();
   expect(panel.selection.selected).toEqual(mine);
-  expect(panel.starts()).toEqual([]);
+  expect(panel.starts()).toMatchObject([{ identity: mine.id, boot: true }]);
   expect(panel.client.getQueryData(elsewhere)).toEqual(inventory());
   expect(workspaceLayoutActions.getLayout("origin").deviceChoice).toEqual({
     key: deviceKey(mine),
@@ -602,3 +607,210 @@ it.each([true, false])(
     expect(panel.starts()).toEqual([]);
   }
 );
+
+it("creates a listed model using only its runtime and device type, then selects the result", async () => {
+  const panel = await mountPanel();
+  const model = {
+    name: "iPad Air",
+    family: "iPad",
+    deviceType: "type",
+    runtime: "iOS-27-2",
+  } as const;
+  call.mockResolvedValueOnce(mine);
+  await act(async () => panel.selection.createCopy(model));
+  await flush();
+  expect(call).toHaveBeenCalledWith(
+    createWorkspaceSimulator,
+    { workspaceId: "origin", model: { deviceType: "type", runtime: "iOS-27-2" } },
+    expect.any(Object)
+  );
+  expect(panel.selection.selected).toEqual(mine);
+});
+
+it("shows the phone an agent opened in place of the one the person started", async () => {
+  const opened = { ...other, booted: true };
+  const panel = await mountPanel({ ...inventory(), devices: [device, opened] });
+  await panel.start();
+  await panel.finishBoot();
+  const [, filter, onEvent] = stream.mock.calls.findLast(([op]) => op === showDevice)!;
+  expect(filter).toEqual({ workspaceId: "origin" });
+  await act(async () => onEvent({ platform: "ios", id: opened.id }));
+  await vi.waitFor(async () => {
+    await flush();
+    expect(panel.selection.viewing?.device).toEqual(opened);
+  });
+  // It runs already, so nothing is started.
+  expect(panel.starts().at(-1)).toMatchObject({ identity: opened.id, boot: false });
+  const { workspaceTabs, activeWorkspaceTabId } = workspaceLayoutActions.getLayout("origin");
+  expect(workspaceTabs.find(({ id }) => id === activeWorkspaceTabId)).toMatchObject({
+    kind: "device",
+  });
+});
+
+it("discards even the first inventory if it predates the agent's new phone", async () => {
+  const panel = await mountPanel();
+  const stale = Promise.withResolvers<HubInventory>();
+  const fresh = { ...inventory(), devices: [device, { ...other, booted: true }] };
+  call
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce(fresh)
+    .mockResolvedValueOnce(fresh.devices[1]);
+  await panel.reopen("new-hub");
+  const [, , show] = stream.mock.calls.findLast(([op]) => op === showDevice)!;
+  await act(async () => show({ platform: "ios", id: other.id }));
+  await act(async () => stale.resolve({ ...inventory(), devices: [device] }));
+  await vi.waitFor(async () => {
+    await flush();
+    expect(panel.selection.viewing?.device.id).toBe(other.id);
+  });
+});
+
+it("attaches after an agent opens the same phone that previously failed to start", async () => {
+  const panel = await mountPanel();
+  call.mockRejectedValueOnce(new Error("Start failed"));
+  await panel.start();
+  await vi.waitFor(async () => {
+    await flush();
+    expect(panel.selection.error).toBeTruthy();
+  });
+  call.mockResolvedValueOnce(inventory(running));
+  const [, , show] = stream.mock.calls.findLast(([op]) => op === showDevice)!;
+  await act(async () => show({ platform: "ios", id: running.id }));
+  await vi.waitFor(async () => {
+    await flush();
+    expect(panel.selection.viewing?.device).toEqual(running);
+  });
+  expect(panel.starts().map(({ boot }) => boot)).toEqual([true, false]);
+});
+
+const show = (next: HubDevice) =>
+  act(async () => {
+    stream.mock.calls.findLast(([op]) => op === showDevice)![2]({
+      platform: next.platform,
+      id: next.id,
+    });
+  });
+const opened = { ...other, booted: true };
+it.each(["Start", "copy", "shutdown", "erase"])(
+  "leaves a newer show and its pending read alone after %s",
+  async (action) => {
+    const panel = await mountPanel({ ...inventory(), devices: [device] });
+    const pending = Promise.withResolvers<HubDevice>();
+    const fresh = Promise.withResolvers<HubInventory>();
+    const result = { ...inventory(), devices: [running, opened] };
+    call.mockReturnValueOnce(pending.promise);
+    await act(async () => {
+      if (action === "copy") panel.selection.createCopy(device);
+      else if (action === "Start") panel.selection.start();
+      else panel.selection.power(action === "erase" ? "erase" : "shutdown", running);
+    });
+    await flush();
+    call.mockImplementation(async (op) => (op === deviceHubDevices ? fresh.promise : opened));
+    await show(opened);
+    await act(async () => pending.resolve(action === "copy" ? mine : running));
+    await flush();
+    expect(workspaceLayoutActions.getLayout("origin").deviceChoice?.key).toBe(deviceKey(opened));
+    expect(panel.onAttach.mock.calls.filter(([a]) => a)).toEqual([]);
+    await act(async () => fresh.resolve(result));
+    await vi.waitFor(async () => {
+      await flush();
+      expect(panel.selection.viewing?.device).toEqual(opened);
+    });
+    expect(panel.starts().at(-1)).toMatchObject({ identity: opened.id, boot: false });
+    expect(panel.starts()).toHaveLength(action === "Start" ? 2 : 1);
+  }
+);
+it.each(["missing", "off"])(
+  "releases the old viewer on show and recovers after a %s row even if attach fails",
+  async (state) => {
+    const panel = await mountPanel();
+    await panel.start();
+    await panel.finishBoot();
+    await panel.render(true);
+    vi.useFakeTimers();
+    try {
+      call
+        .mockResolvedValueOnce({
+          ...inventory(),
+          devices: state === "missing" ? [running] : [running, other],
+        })
+        .mockResolvedValueOnce({ ...inventory(), devices: [running, opened] })
+        .mockRejectedValueOnce(new Error("Cannot connect"));
+      await show(opened);
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(panel.onAttach).toHaveBeenLastCalledWith(null);
+      expect(stream.mock.calls.findLast(([op]) => op === simulatorPower)?.[1]).toBeNull();
+      expect(panel.selection.recovering).toBe(true);
+      expect(panel.starts()).toHaveLength(1);
+      await act(() => vi.advanceTimersByTimeAsync(2600));
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(panel.starts().at(-1)).toMatchObject({ identity: opened.id, boot: false });
+      expect(panel.selection.error?.message).toContain("Cannot connect");
+      expect(panel.onAttach).toHaveBeenLastCalledWith(null);
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+);
+it("leaves a focused terminal in front while choosing the agent's device", async () => {
+  await mountPanel();
+  workspaceLayoutActions.setLayout("origin", {
+    workspaceTabs: [{ id: "shell", kind: "terminal" }],
+    activeWorkspaceTabId: "shell",
+  });
+  const active = workspaceLayoutActions.getLayout("origin").activeWorkspaceTabId;
+  vi.stubGlobal("document", {
+    activeElement: {
+      closest: (selector: string) => (selector.includes("workspace-content-pane") ? {} : null),
+    },
+  });
+  try {
+    await show(other);
+    expect(workspaceLayoutActions.getLayout("origin")).toMatchObject({
+      activeWorkspaceTabId: active,
+      deviceChoice: { key: deviceKey(other), started: true },
+    });
+  } finally {
+    Reflect.deleteProperty(globalThis, "document");
+  }
+});
+it.each(["erase on", "erase off", "shutdown", "erase away"])(
+  "uses the result for %s without waiting for another inventory",
+  async (action) => {
+    const panel = await mountPanel();
+    if (action !== "erase off") {
+      await panel.start();
+      await panel.finishBoot();
+    }
+    const operation = Promise.withResolvers<void>();
+    call.mockReturnValueOnce(operation.promise);
+    await act(async () =>
+      panel.selection.power(action === "shutdown" ? "shutdown" : "erase", panel.selection.selected!)
+    );
+    expect(call.mock.calls.at(-1)?.[0]).toBe(
+      action === "shutdown" ? shutDownHubDevice : eraseWorkspaceSimulator
+    );
+    const old = Promise.withResolvers<HubInventory>();
+    call.mockImplementation(async (op) => (op === deviceHubDevices ? old.promise : running));
+    if (action === "erase away") await panel.leave();
+    await act(async () => operation.resolve());
+    await flush();
+    expect(panel.starts().map(({ boot }) => boot)).toEqual(
+      action === "erase on" ? [true, true] : action === "erase off" ? [] : [true]
+    );
+    if (action === "erase on") expect(panel.starts().at(-1)?.identity).toBe(device.id);
+    if (action === "shutdown" || action === "erase off")
+      expect(panel.selection.selected?.booted).toBe(false);
+    old.resolve(inventory(running));
+  }
+);
+it("never starts the previous choice when returning to a failed creation", async () => {
+  const panel = await mountPanel(inventory(mine), { key: deviceKey(mine), started: false });
+  const pending = Promise.withResolvers<HubDevice>();
+  call.mockReturnValueOnce(pending.promise);
+  await act(async () => panel.selection.createCopy(other));
+  await panel.reopen();
+  await act(async () => pending.reject(new Error("Cancelled")));
+  await flush();
+  expect(panel.starts()).toEqual([]);
+});

@@ -159,7 +159,7 @@ export function Capsule({
       style={{ top: cutout ? cutout.top * k : Math.max(8, 10 * k) }}
     >
       <span role="status" className="sr-only">
-        {say ? say.words[0] : news}
+        {say ? say.words[0] : card ? card.title + " " + card.text : news}
       </span>
       <m.div
         // Turned, the camera is at another edge. The capsule does not travel there.

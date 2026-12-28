@@ -1,8 +1,16 @@
 import { RuntimeError } from "@deus/runtime-client";
 import { mutationOptions, queryOptions, type QueryClient } from "@tanstack/react-query";
 import * as api from "@shared/api/device-hub";
-import { deviceIdentity, type HubDevice, type HubInventory } from "@shared/types/device-hub";
-import { workspaceLayoutActions } from "@/features/workspace/store/workspaceLayoutStore";
+import {
+  deviceIdentity,
+  type HubDevice,
+  type HubInventory,
+  type SimulatorModel,
+} from "@shared/types/device-hub";
+import {
+  workspaceLayoutActions,
+  type WorkspaceLayoutState,
+} from "@/features/workspace/store/workspaceLayoutStore";
 import { getBaseURL } from "@/shared/config/api.config";
 import { call } from "@/platform/ws";
 import { deviceKey, needsRecoveryPoll, withSimulator } from "./devices";
@@ -24,38 +32,89 @@ export type Attachment = {
   baseUrl: string;
 };
 
-function recordSimulator(
+export type Choice = WorkspaceLayoutState["deviceChoice"];
+export const currentChoice = (workspaceId: string) =>
+  workspaceLayoutActions.getLayout(workspaceId).deviceChoice;
+
+export function chooseDevice(workspaceId: string, key: string | null, started = false) {
+  const deviceChoice = key ? { key, started } : null;
+  workspaceLayoutActions.setLayout(workspaceId, { deviceChoice });
+  return deviceChoice;
+}
+
+export function refreshDevices(client: QueryClient, workspaceId: string, replace = false) {
+  const filter = { queryKey: inventoryKey(workspaceId) };
+  // Only a new show supersedes a pending first list. Late writes join the newer read.
+  if (replace) void client.cancelQueries(filter);
+  void client.invalidateQueries(filter, { cancelRefetch: false });
+}
+
+// The action can outlive its panel. Keep its result for a returning viewer,
+// unless somebody chose again (even the same phone) in the meantime.
+function completed(
   client: QueryClient,
   workspaceId: string,
+  previous: Choice,
   device: HubDevice,
   instance?: string
 ) {
-  // A new simulator belongs to the workspace even if the hub restarted
-  // during creation. A connection is only valid on the hub that started it.
-  const filter = { queryKey: inventoryKey(workspaceId, instance) };
-  for (const [queryKey, inventory] of client.getQueriesData<HubInventory>(filter)) {
-    // An older picker read may omit a new simulator or still show it stopped.
-    void client.cancelQueries({ queryKey, exact: true });
-    if (inventory) client.setQueryData(queryKey, withSimulator(inventory, device));
-    else void client.refetchQueries({ queryKey, exact: true, type: "active" });
+  if (currentChoice(workspaceId) !== previous) {
+    refreshDevices(client, workspaceId);
+    return;
   }
+  if (device.platform === "ios") {
+    const filter = { queryKey: inventoryKey(workspaceId, instance) };
+    for (const [queryKey, inventory] of client.getQueriesData<HubInventory>(filter)) {
+      void client.cancelQueries({ queryKey, exact: true });
+      if (inventory) client.setQueryData(queryKey, withSimulator(inventory, device));
+      else void client.refetchQueries({ queryKey, exact: true, type: "active" });
+    }
+  } else refreshDevices(client, workspaceId, true);
+  return chooseDevice(workspaceId, deviceKey(device), device.booted);
 }
 
 export function copySimulatorOptions(workspaceId: string) {
   return mutationOptions({
     mutationKey: [api.createWorkspaceSimulator.name, workspaceId],
-    onMutate: () => workspaceLayoutActions.getLayout(workspaceId).deviceChoice,
-    mutationFn: (sourceId: string) =>
-      call(api.createWorkspaceSimulator, { workspaceId, sourceId }, { timeoutMs: 135_000 }),
-    onSuccess(device, _source, previousChoice, { client }) {
-      recordSimulator(client, workspaceId, device);
-      // Creation can finish while a different workspace is visible. Keep a
-      // newer selection if the user has since changed the original workspace.
-      if (workspaceLayoutActions.getLayout(workspaceId).deviceChoice === previousChoice) {
-        workspaceLayoutActions.setLayout(workspaceId, {
-          deviceChoice: { key: deviceKey(device), started: false },
-        });
-      }
+    async mutationFn(
+      { source, choice }: { source: HubDevice | SimulatorModel; choice: Choice },
+      { client }
+    ) {
+      const device = await call(
+        api.createWorkspaceSimulator,
+        "id" in source
+          ? { workspaceId, sourceId: source.id }
+          : { workspaceId, model: { deviceType: source.deviceType, runtime: source.runtime } },
+        { timeoutMs: 135_000 }
+      );
+      return { device, choice: completed(client, workspaceId, choice, device) };
+    },
+  });
+}
+
+export function powerOptions(workspaceId: string) {
+  return mutationOptions({
+    async mutationFn(
+      {
+        action,
+        device,
+        choice,
+      }: { action: "erase" | "shutdown"; device: HubDevice; choice: Choice },
+      { client }
+    ) {
+      if (action === "erase")
+        await call(
+          api.eraseWorkspaceSimulator,
+          { workspaceId, udid: device.id },
+          { timeoutMs: 200_000 }
+        );
+      else
+        await call(
+          api.shutDownHubDevice,
+          { workspaceId, platform: device.platform, identity: deviceIdentity(device) },
+          { timeoutMs: 100_000 }
+        );
+      return completed(client, workspaceId, choice, { ...device, booted: false });
     },
   });
 }
@@ -63,7 +122,10 @@ export function copySimulatorOptions(workspaceId: string) {
 export function startDeviceOptions(workspaceId: string, instance: string) {
   return mutationOptions({
     mutationKey: [api.startHubDevice.name, workspaceId, instance],
-    mutationFn: async ({ device, boot }: { device: HubDevice; boot: boolean }) => {
+    mutationFn: async (
+      { device, boot, choice }: { device: HubDevice; boot: boolean; choice: Choice },
+      { client }
+    ) => {
       const [connected, apiBase] = await Promise.all([
         call(
           api.startHubDevice,
@@ -81,24 +143,13 @@ export function startDeviceOptions(workspaceId: string, instance: string) {
         getBaseURL(),
       ]);
       const vendor = connected.platform === "ios" ? "serve-sim" : "serve-emu";
-      return {
+      const attachment = {
         workspaceId,
         instance,
         device: connected,
         baseUrl: apiBase + "/device-hub/vendor/" + vendor,
       };
-    },
-    // Both updates must survive a workspace switch while the device is starting.
-    onSuccess(attachment, _variables, _result, { client }) {
-      const { workspaceId, device } = attachment;
-      if (device.platform === "ios")
-        recordSimulator(client, workspaceId, device, attachment.instance);
-      const choice = workspaceLayoutActions.getLayout(workspaceId).deviceChoice;
-      if (choice?.key === deviceKey(device) && !choice.started) {
-        workspaceLayoutActions.setLayout(workspaceId, {
-          deviceChoice: { ...choice, started: true },
-        });
-      }
+      return { attachment, choice: completed(client, workspaceId, choice, connected, instance) };
     },
   });
 }

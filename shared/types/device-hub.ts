@@ -1,4 +1,6 @@
 export const HUB_STREAM_MODE = "webrtc";
+export const SIMULATOR_IDLE_MINUTES = 30;
+export const SIMULATOR_LIMIT = 3;
 
 export type HubStatus =
   | { phase: "idle" | "installing" | "starting" }
@@ -25,10 +27,31 @@ export function deviceIdentity(device: HubDevice) {
   return device.platform === "ios" ? device.id : device.name;
 }
 
+export function deviceFlags(device: Pick<HubDevice, "platform" | "id">) {
+  return `--platform ${device.platform} ${device.platform === "ios" ? "--udid" : "--serial"} ${device.id}`;
+}
+
+/** DeviceOpen starts its reply with the label for the chat card, followed by instructions. */
+export function openedDeviceLabel(answer: string) {
+  return answer.split("\n", 1)[0] || undefined;
+}
+
 export interface HubInventory {
   devices: HubDevice[];
   available: { ios: boolean; android: boolean };
   detail: Record<HubDevice["platform"], string | null>;
+}
+
+export interface SimulatorModel {
+  name: string;
+  family: "iPhone" | "iPad";
+  deviceType: string;
+  runtime: string;
+}
+
+export interface SimulatorModelGroup {
+  version: string;
+  models: SimulatorModel[];
 }
 
 export interface DeviceSetup {

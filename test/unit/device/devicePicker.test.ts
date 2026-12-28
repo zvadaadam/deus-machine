@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { HubDevice, HubInventory } from "@shared/types/device-hub";
-import { deviceGroups } from "@/features/device/DevicePicker";
+import { deviceGroups, modelGroups, deviceLabel } from "@/features/device/DevicePicker";
 
 const ios = (id: string, version: string, rest: Partial<HubDevice> = {}): HubDevice => ({
   platform: "ios",
@@ -43,4 +43,40 @@ it("puts this workspace first, then what runs, then the newest, and other worksp
   ]);
   const noAndroid = { ...inventory, available: { ios: true, android: false } };
   expect(ids(noAndroid)[1]).toEqual(["Running now", ["on"]]);
+});
+
+it("lists iPhones then iPads, preserving the ordinary runtime first within each family", () => {
+  const model = (name: string, family: "iPhone" | "iPad") => ({
+    name,
+    family,
+    deviceType: name,
+    runtime: "27",
+  });
+  const groups = [
+    {
+      version: "iOS 27.2",
+      models: [
+        model("iPad mini", "iPad"),
+        model("iPhone 18", "iPhone"),
+        model("iPad Air", "iPad"),
+        model("iPhone SE", "iPhone"),
+        { ...model("iPhone Duo", "iPhone"), runtime: "27-2-iPhone19-4" },
+      ],
+    },
+    { version: "iOS 26.4", models: [model("iPhone 17", "iPhone")] },
+  ];
+  expect(
+    modelGroups(groups).map(({ version, models }) => [version, ...models.map(({ name }) => name)])
+  ).toEqual([
+    ["iOS 27.2", "iPhone 18", "iPhone SE", "iPhone Duo", "iPad mini", "iPad Air"],
+    ["iOS 26.4", "iPhone 17"],
+  ]);
+});
+
+it("identifies which of two identically named workspace phones will be erased", () => {
+  const twins = ["111111", "222222"].map((id) =>
+    ios("000" + id, "iOS 27.2", { owner: { kind: "workspace" } })
+  );
+  expect(deviceLabel(twins[1], twins)).toBe("iPhone 17 Pro · 222222");
+  expect(deviceLabel(twins[1], twins.slice(1))).toBe("iPhone 17 Pro");
 });

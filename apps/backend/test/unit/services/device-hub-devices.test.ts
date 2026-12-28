@@ -21,6 +21,7 @@ vi.mock("../../../src/services/device-hub/workspace-simulators", () => ({
 }));
 
 const hub = { origin: "http://127.0.0.1:4000", token: "test-device-hub" };
+const service = { endpoint: hub, simulators: { boot: vi.fn(), started: vi.fn() } };
 const ios = {
   physical: false,
   id: "a",
@@ -133,11 +134,13 @@ describe("Device inventory and startup", () => {
       .mockResolvedValueOnce(Response.json({ ...inventory, simulators: [] }))
       .mockResolvedValueOnce(Response.json({ ok: true }));
     vi.mocked(listDevices).mockResolvedValue([sim]);
-    expect(await startHubDevice(hub, startIos)).toMatchObject({
+    expect(await startHubDevice(service, startIos)).toMatchObject({
       id: ios.id,
       booted: true,
     });
     expect(simctl).toHaveBeenCalledWith(["boot", ios.id], { timeout: 90_000 });
+    expect(service.simulators.boot).not.toHaveBeenCalled();
+    expect(service.simulators.started).not.toHaveBeenCalled();
     expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
       "/api/devices",
       "/vendor/serve-sim/grid/api/start",
@@ -147,7 +150,7 @@ describe("Device inventory and startup", () => {
 
   it("reconnects only to a device that is already running", async () => {
     fetch.mockResolvedValueOnce(Response.json(inventory));
-    await expect(startHubDevice(hub, { ...startIos, boot: false })).rejects.toThrow(
+    await expect(startHubDevice(service, { ...startIos, boot: false })).rejects.toThrow(
       "The device is shut down."
     );
     expect(fetch).toHaveBeenCalledTimes(1);
@@ -159,7 +162,7 @@ describe("Device inventory and startup", () => {
       .mockResolvedValueOnce(Response.json(inventory))
       .mockResolvedValueOnce(Response.json({ ok: true }))
       .mockResolvedValueOnce(Response.json({ ok: true }));
-    expect(await startHubDevice(hub, startIos)).toEqual({
+    expect(await startHubDevice(service, startIos)).toEqual({
       ...ios,
       booted: true,
     });
@@ -177,7 +180,7 @@ describe("Device inventory and startup", () => {
     fetch.mockImplementation(async () => Response.json(devices));
     expect((await listHubDevices(hub)).devices).toEqual([ios, android]);
     for (const identity of [phone.id, phone.name])
-      await expect(startHubDevice(hub, { ...startAndroid, identity })).rejects.toThrow(
+      await expect(startHubDevice(service, { ...startAndroid, identity })).rejects.toThrow(
         "Choose a device again"
       );
     expect(fetch.mock.calls.every(([url]) => new URL(url).pathname === "/api/devices")).toBe(true);
@@ -194,12 +197,12 @@ describe("Device inventory and startup", () => {
       [[running, { ...other, name: running.name }], running.name],
     ] as const) {
       fetch.mockResolvedValueOnce(Response.json({ ...inventory, emulators }));
-      await expect(startHubDevice(hub, { ...target, identity })).rejects.toThrow(
+      await expect(startHubDevice(service, { ...target, identity })).rejects.toThrow(
         "Choose a device again"
       );
     }
     fetch.mockResolvedValueOnce(Response.json({ ...inventory, emulators: [other, running] }));
-    expect(await startHubDevice(hub, target)).toEqual(running);
+    expect(await startHubDevice(service, target)).toEqual(running);
   });
 
   it("uses Android's running serial for capture and input", async () => {
@@ -212,7 +215,7 @@ describe("Device inventory and startup", () => {
           emulators: [{ ...android, booted: true, id: "emulator-5556" }],
         })
       );
-    expect(await startHubDevice(hub, startAndroid)).toEqual({
+    expect(await startHubDevice(service, startAndroid)).toEqual({
       ...android,
       id: "emulator-5556",
       booted: true,
@@ -312,7 +315,7 @@ describe("bounded device startup recovery", () => {
         Response.json({ ...inventory, simulators: [{ ...ios, booted: true }] })
       )
       .mockResolvedValueOnce(Response.json({ ok: true }));
-    expect(await startHubDevice(hub, startIos)).toMatchObject({ id: ios.id, booted: true });
+    expect(await startHubDevice(service, startIos)).toMatchObject({ id: ios.id, booted: true });
     expect(paths()).toEqual([list, boot, list, stream]);
   });
 
@@ -323,7 +326,9 @@ describe("bounded device startup recovery", () => {
       )
       .mockResolvedValueOnce(refused())
       .mockResolvedValueOnce(Response.json(inventory));
-    await expect(startHubDevice(hub, { ...startIos, boot: false })).rejects.toThrow("shut down");
+    await expect(startHubDevice(service, { ...startIos, boot: false })).rejects.toThrow(
+      "shut down"
+    );
     expect(paths()).toEqual([list, stream, list]);
     expect(simctl).not.toHaveBeenCalled();
   });
@@ -337,7 +342,7 @@ describe("bounded device startup recovery", () => {
         Response.json({ ...inventory, simulators: [{ ...ios, booted: true }] })
       )
       .mockResolvedValueOnce(Response.json({ ok: true }));
-    expect(await startHubDevice(hub, startIos)).toMatchObject({ id: ios.id, booted: true });
+    expect(await startHubDevice(service, startIos)).toMatchObject({ id: ios.id, booted: true });
     expect(paths()).toEqual([list, boot, stream, list, stream]);
   });
 
@@ -350,7 +355,7 @@ describe("bounded device startup recovery", () => {
     vi.mocked(simctl)
       .mockRejectedValueOnce(Object.assign(new Error("Boot failed"), { code: 1 }))
       .mockResolvedValueOnce({ stdout: "", stderr: "" });
-    expect(await startHubDevice(hub, startIos)).toMatchObject({ id: ios.id, booted: true });
+    expect(await startHubDevice(service, startIos)).toMatchObject({ id: ios.id, booted: true });
     expect(simctl).toHaveBeenCalledTimes(2);
     expect(listDevices).toHaveBeenCalledTimes(3);
     expect(paths()).toEqual([list, list, stream]);
@@ -360,7 +365,7 @@ describe("bounded device startup recovery", () => {
     fetch.mockResolvedValueOnce(Response.json({ ...inventory, simulators: [] }));
     vi.mocked(listDevices).mockResolvedValue([sim]);
     vi.mocked(simctl).mockRejectedValueOnce(Object.assign(new Error("Timeout"), { code: null }));
-    await expect(startHubDevice(hub, startIos)).rejects.toThrow("could not boot");
+    await expect(startHubDevice(service, startIos)).rejects.toThrow("could not boot");
     expect(simctl).toHaveBeenCalledOnce();
     expect(paths()).toEqual([list]);
   });
@@ -372,7 +377,7 @@ describe("bounded device startup recovery", () => {
       .mockResolvedValueOnce(Response.json(inventory))
       .mockResolvedValueOnce(Response.json({ ok: true }))
       .mockResolvedValueOnce(refused());
-    await expect(startHubDevice(hub, startIos)).rejects.toMatchObject({
+    await expect(startHubDevice(service, startIos)).rejects.toMatchObject({
       message: expect.stringContaining("tried twice"),
       details: "The helper failed to initialize.",
     });
@@ -383,7 +388,7 @@ describe("bounded device startup recovery", () => {
     fetch
       .mockResolvedValueOnce(Response.json(inventory))
       .mockRejectedValueOnce(new Error("lost reply"));
-    await expect(startHubDevice(hub, startIos)).rejects.toThrow("did not answer");
+    await expect(startHubDevice(service, startIos)).rejects.toThrow("did not answer");
     expect(paths()).toEqual([list, boot]);
   });
 
@@ -393,7 +398,7 @@ describe("bounded device startup recovery", () => {
       controller.abort();
       return refused();
     });
-    await expect(startHubDevice(hub, startIos, controller.signal)).rejects.toThrow(
+    await expect(startHubDevice(service, startIos, controller.signal)).rejects.toThrow(
       "could not start"
     );
     expect(paths()).toEqual([list, boot]);
@@ -408,7 +413,7 @@ describe("bounded device startup recovery", () => {
         controller.abort();
         return Response.json(inventory);
       });
-    await expect(startHubDevice(hub, startIos, controller.signal)).rejects.toMatchObject({
+    await expect(startHubDevice(service, startIos, controller.signal)).rejects.toMatchObject({
       name: "AbortError",
     });
     expect(paths()).toEqual([list, boot, list]);

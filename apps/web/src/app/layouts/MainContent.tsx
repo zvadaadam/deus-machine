@@ -11,6 +11,7 @@ import type { ThinkingLevel } from "@/shared/agents";
 import { HomeView, type Repository } from "@/features/repository";
 import { useWorkspacePanelMode } from "@/features/workspace";
 import { useFileWatcher } from "@/features/file-browser/hooks/useFileWatcher";
+import { useAgentDevice } from "@/features/device/useAgentDevice";
 import { useDeviceSupport } from "@/features/device/useDeviceSupport";
 import { useWorkspaceLayoutStore, workspaceLayoutActions } from "@/features/workspace/store";
 import { sessionComposerActions } from "@/features/session/store/sessionComposerStore";
@@ -142,6 +143,12 @@ export function MainContent({
   const contentPaneAvailable =
     anyContentTabVisible(tabVisibility) && !(selectedWorkspace && failedToStart(selectedWorkspace));
   const view = contentPaneAvailable ? panelMode : "chat";
+
+  const isLocal = !!workspaceKind && workspaceKind !== "cloud";
+  // On a phone the tab would cover the chat.
+  useAgentDevice(
+    isLocal && deviceAvailable && contentPaneAvailable && !isMobile ? selectedWorkspaceId : null
+  );
 
   const connectionState = useConnectionState().state;
   const isDisconnected = connectionState === "disconnected";

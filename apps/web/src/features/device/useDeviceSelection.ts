@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { simulatorPower } from "@shared/api/device-hub";
-import type { HubDevice } from "@shared/types/device-hub";
+import type { HubDevice, SimulatorModel } from "@shared/types/device-hub";
 import { useStream } from "@/shared/hooks/useStream";
+import { useWorkspaceLayoutStore } from "@/features/workspace/store/workspaceLayoutStore";
 import {
-  useWorkspaceLayoutStore,
-  workspaceLayoutActions,
-} from "@/features/workspace/store/workspaceLayoutStore";
-import {
+  chooseDevice,
+  currentChoice,
   copySimulatorOptions,
+  powerOptions,
+  type Choice,
   inventoryOptions,
   recoveryMs,
   startDeviceOptions,
@@ -30,51 +31,67 @@ export function useDeviceSelection(
   shown: HubDevice | null
 ) {
   const client = useQueryClient();
-  const choice = useWorkspaceLayoutStore((state) => state.layouts[workspaceId]?.deviceChoice);
+  const choice = useWorkspaceLayoutStore(
+    (state) => state.layouts[workspaceId]?.deviceChoice ?? null
+  );
   const id = choice?.key;
   // A boot can outlive its panel. A returning viewer must not submit another one.
   const options = useMemo(() => startDeviceOptions(workspaceId, instance), [workspaceId, instance]);
+  const start = useMutation(options);
   const starting = useIsMutating({ mutationKey: options.mutationKey }) > 0;
   const copyOptions = copySimulatorOptions(workspaceId);
   const copy = useMutation(copyOptions);
+  const power = useMutation(powerOptions(workspaceId));
   const creatingCopy = useIsMutating({ mutationKey: copyOptions.mutationKey }) > 0;
   // Resolve the initial choice once any Start from the previous visit has finished.
   const [deadline, setDeadline] = useState<number | "restore" | null>("restore");
-  if (deadline === "restore" && choice && !starting)
+  const [following, follow] = useState(choice);
+  if (choice !== following) {
+    follow(choice);
+    const connecting =
+      start.data?.choice === choice ||
+      (start.isPending && deviceKey(start.variables.device) === id);
+    setDeadline(choice?.started && !connecting ? "restore" : null);
+  } else if (deadline === "restore" && choice && !starting)
     setDeadline(() => (choice.started ? Date.now() + recoveryMs : null));
   const recoverUntil = choice?.started && typeof deadline === "number" ? deadline : null;
   const list = useQuery(inventoryOptions(workspaceId, instance, id, recoverUntil));
-  const start = useMutation(options);
   const { mutate, reset } = start;
   const { reset: resetCopy } = copy;
   const { refetch } = list;
   const attach = useCallback(
-    (device: HubDevice, boot: boolean) => {
+    (device: HubDevice, boot: boolean, previous: Choice) => {
       if (client.isMutating({ mutationKey: options.mutationKey })) return;
       mutate(
-        { device, boot },
+        { device, boot, choice: previous },
         {
-          onSuccess: onAttach,
-          onSettled(result) {
+          onSuccess({ attachment, choice: next }) {
+            if (!next || next !== currentChoice(workspaceId)) return;
+            follow(next);
             setDeadline(null);
-            if (result?.device.platform !== "ios") void refetch();
+            onAttach(attachment);
+          },
+          onError() {
+            if (currentChoice(workspaceId) !== previous) return;
+            setDeadline(null);
+            void refetch();
           },
         }
       );
     },
-    [client, mutate, onAttach, options.mutationKey, refetch]
+    [client, mutate, onAttach, options.mutationKey, refetch, workspaceId]
   );
   const choose = useCallback(
     (key: string | null) => {
-      workspaceLayoutActions.setLayout(workspaceId, {
-        deviceChoice: key ? { key, started: false } : null,
-      });
-      onAttach(null);
+      chooseDevice(workspaceId, key);
       reset();
       resetCopy();
     },
-    [onAttach, reset, resetCopy, workspaceId]
+    [reset, resetCopy, workspaceId]
   );
+  useEffect(() => {
+    if (attached && deviceKey(attached.device) !== id) onAttach(null);
+  }, [attached, id, onAttach]);
   // Keep the subscription while the phone is off. Expo can keep streaming the
   // last frame after Xcode confirms shutdown, even through a picker refresh.
   const [stopped, setStopped] = useState<Attachment | null>(null);
@@ -92,6 +109,11 @@ export function useDeviceSelection(
   // Only an empty first visit gets a default. Losing an explicit choice
   // must not hand the viewer or the agent a different running device.
   const preferred = !id && deadline === "restore" ? defaultDevice(devices) : undefined;
+  // An agent can open a different phone or bring back the same one after a failed start.
+  const tried =
+    !!start.variables &&
+    deviceKey(start.variables.device) === id &&
+    (start.variables.choice === choice || start.data?.choice === choice);
   const viewing =
     selected?.booted && attached?.device.id === selected.id && deviceKey(attached.device) === id
       ? attached
@@ -109,13 +131,15 @@ export function useDeviceSelection(
     if (!id) {
       if (preferred) choose(deviceKey(preferred));
     } else if (!selected) {
-      if (canClearMissingDevice(id, list.data)) choose(null);
-    } else if (selected.booted && !viewing && start.isIdle) {
+      if (!recoverUntil && canClearMissingDevice(id, list.data)) choose(null);
+    } else if (selected.booted && !viewing && !tried) {
       // Initial pick, switch and restore can attach. Only a deliberate Start may boot.
-      attach(selected, false);
+      attach(selected, false, choice);
     }
   }, [
     attach,
+    choice,
+    recoverUntil,
     id,
     list.data,
     list.isSuccess,
@@ -127,7 +151,7 @@ export function useDeviceSelection(
     viewing,
     choose,
     selected,
-    start.isIdle,
+    tried,
   ]);
   const reconnect = useCallback(() => {
     onAttach(null);
@@ -152,25 +176,55 @@ export function useDeviceSelection(
     viewing,
     recovering: recoverUntil !== null,
     starting: starting || start.isPending,
-    error: start.error,
-    requestedBoot: start.variables?.boot,
+    error: tried ? start.error : null,
+    requestedBoot: tried && start.variables?.boot,
     reconnect,
     creatingCopy: creatingCopy || copy.isPending,
-    copyError: copy.error,
-    createCopy(device: HubDevice) {
+    copyError: copy.variables?.choice === choice ? copy.error : null,
+    powerPending:
+      power.isPending && power.variables.choice === choice ? power.variables.action : null,
+    power(
+      action: "erase" | "shutdown",
+      device: HubDevice,
+      onSuccess?: () => void,
+      onError?: (error: Error) => void
+    ) {
+      if (currentChoice(workspaceId) !== choice) return;
+      power.mutate(
+        { action, device, choice },
+        {
+          onSuccess(next) {
+            if (!next || next !== currentChoice(workspaceId)) return;
+            onAttach(null);
+            reset();
+            onSuccess?.();
+            if (action === "erase" && device.booted)
+              attach({ ...device, booted: false }, true, next);
+          },
+          onError(error) {
+            if (currentChoice(workspaceId) === choice) onError?.(error);
+          },
+        }
+      );
+    },
+    dismissCopyError: resetCopy,
+    createCopy(device: HubDevice | SimulatorModel) {
       if (
-        device.platform !== "ios" ||
+        ("platform" in device && device.platform !== "ios") ||
         starting ||
         client.isMutating({ mutationKey: copyOptions.mutationKey })
       )
         return;
-      copy.mutate(device.id, {
-        onSuccess: () => {
-          setDeadline(null);
-          onAttach(null);
-          reset();
-        },
-      });
+      copy.mutate(
+        { source: device, choice },
+        {
+          onSuccess({ device: made, choice: next }) {
+            if (!next || currentChoice(workspaceId) !== next) return;
+            onAttach(null);
+            attach(made, !made.booted, next);
+          },
+        }
+      );
     },
     select(key: string) {
       if (key !== id && !starting && !creatingCopy && devices.some((d) => deviceKey(d) === key)) {
@@ -181,7 +235,7 @@ export function useDeviceSelection(
     start() {
       if (selected && !starting && !creatingCopy && !viewing) {
         setDeadline(null);
-        attach(selected, !selected.booted);
+        attach(selected, !selected.booted, choice);
       }
     },
   };

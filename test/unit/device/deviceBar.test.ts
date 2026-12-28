@@ -20,27 +20,33 @@ vi.mock("@/components/ui/dropdown-menu", async (original) => {
   return { ...Object.fromEntries(names), DropdownMenuSeparator: () => null, DropdownMenuItem: row };
 });
 
-function menu(platform: "ios" | "android") {
+function menu(platform: "ios" | "android", { on = true, own = false } = {}) {
   row.mockClear();
+  const device = { platform, id: "PHONE", name: "Phone", version: "1", booted: on };
   const bar = createElement(DeviceBar, {
     workspaceId: "shop",
+    onFailure: vi.fn(),
     width: 400,
     picker: null,
-    device: { platform, id: "PHONE", name: "Phone", version: "1", booted: true },
+    device: on ? device : undefined,
+    erasable: own ? device : undefined,
     live: true,
     client: { capabilities: {} } as PhoneClient,
     pointing: false,
     onSwitchApps: vi.fn(),
     onShutDown: vi.fn(),
+    onErase: vi.fn(),
     onMenu: vi.fn(),
   });
-  renderToStaticMarkup(
+  const html = renderToStaticMarkup(
     createElement(
       QueryClientProvider,
       { client: new QueryClient() },
       createElement(TooltipProvider, null, bar)
     )
   );
+  // What the button does not open is not offered.
+  if (/<button[^>]*aria-label="More"[^>]* disabled=""/.test(html)) return [];
   return row.mock.calls.map(([{ children }]) =>
     renderToStaticMarkup(createElement(Fragment, null, children))
       .replace(/<svg.*<\/svg>/, "")
@@ -51,4 +57,9 @@ function menu(platform: "ios" | "android") {
 it("offers only the buttons that can be pressed", () => {
   expect(menu("ios")).toEqual(["Switch apps", "Open in Simulator", "Shut down"]);
   expect(menu("android")).toEqual(["Back", "Switch apps", "Lock or wake", "Shut down"]);
+});
+
+it("offers Erase only for the workspace’s own simulator, on or off", () => {
+  expect(menu("ios", { own: true }).at(-1)).toBe("Erase…");
+  expect(menu("ios", { own: true, on: false })).toEqual(["Erase…"]);
 });

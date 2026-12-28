@@ -5,6 +5,7 @@ import type {
   HubDevice,
   HubInventory,
   HubStatus,
+  SimulatorModelGroup,
 } from "../types/device-hub";
 import { live, out, read, write } from "./op";
 import { stream, type ScopeOf } from "./stream";
@@ -25,6 +26,12 @@ export const deviceHubStatus = stream({
 });
 export type HubView = ScopeOf<typeof deviceHubStatus>;
 
+export const showDevice = stream({
+  name: "showDevice",
+  scope: z.object({ workspaceId: z.string().min(1) }),
+  event: out<Pick<HubDevice, "platform" | "id">>(),
+});
+
 /** Changes observed by the hub while a pane follows this simulator. */
 export const simulatorPower = stream({
   name: "simulatorPower",
@@ -40,10 +47,29 @@ export const deviceHubDevices = read({
   output: out<HubInventory>(),
 });
 
+export const simulatorModels = read({
+  name: "simulatorModels",
+  output: out<SimulatorModelGroup[]>(),
+});
+
+const workspaceId = z.string().min(1);
+const identifier = z.string().min(1).max(256);
 export const createWorkspaceSimulator = write({
   name: "createWorkspaceSimulator",
-  input: z.object({ workspaceId: z.string().min(1), sourceId: z.string().min(1).max(256) }),
+  input: z.union([
+    z.strictObject({ workspaceId, sourceId: identifier }),
+    z.strictObject({
+      workspaceId,
+      model: z.strictObject({ deviceType: identifier, runtime: identifier }),
+    }),
+  ]),
   output: out<HubDevice>(),
+});
+
+export const eraseWorkspaceSimulator = write({
+  name: "eraseWorkspaceSimulator",
+  input: z.strictObject({ workspaceId, udid: identifier }),
+  output: out<void>(),
 });
 
 export const workspaceSimulators = live({

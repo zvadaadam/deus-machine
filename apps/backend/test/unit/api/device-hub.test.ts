@@ -5,8 +5,11 @@ import { deviceHub } from "../../../src/services/device-hub";
 import { subscribe } from "../../../src/services/streams";
 import { operations } from "../../helpers";
 
+const connection = vi.hoisted(() =>
+  vi.fn<() => { caller: unknown }>(() => ({ caller: { kind: "relay-device", deviceId: "phone" } }))
+);
 vi.mock("../../../src/services/ws.service", () => ({
-  getConnection: () => ({ caller: { kind: "relay-device", deviceId: "phone" } }),
+  getConnection: connection,
   sendFrame: vi.fn(),
 }));
 
@@ -64,4 +67,33 @@ describe("Device Hub access", () => {
     ).rejects.toThrow("on this computer");
     await expect(call(api.retryDeviceHub, {})).rejects.toThrow("on this computer");
   });
+});
+
+it.each([
+  { kind: "relay-device", deviceId: "paired" },
+  { kind: "local-device", deviceId: "paired" },
+  {
+    kind: "assistant",
+    clientId: "helper",
+    host: { machineId: "m", accountId: "a" },
+    admittedAs: "operate",
+    endsAt: Infinity,
+  },
+] as const)("keeps creation, catalog, erase and show local for $kind", async (caller) => {
+  connection.mockReturnValue({ caller });
+  const call = operations(handlers, caller);
+  const refused = caller.kind === "assistant" ? "Assistants can use only" : "on this computer";
+  await expect(
+    call(api.createWorkspaceSimulator, {
+      workspaceId: "w",
+      model: { deviceType: "phone", runtime: "x" },
+    })
+  ).rejects.toThrow(refused);
+  await expect(call(api.simulatorModels)).rejects.toThrow(refused);
+  await expect(
+    call(api.eraseWorkspaceSimulator, { workspaceId: "w", udid: "any" })
+  ).rejects.toThrow(refused);
+  expect(() => subscribe("relay", "open", api.showDevice, { workspaceId: "w" })).toThrow(
+    "on this computer"
+  );
 });

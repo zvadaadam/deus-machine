@@ -990,7 +990,8 @@ describe("agentService.startTurn", () => {
       expect(noteText(shown![0].input)).not.toContain(own);
       expect(noteText(gone![0].input)).not.toContain("emulator-5556");
       expect(noteText(gone![0].input)).toContain("not on screen now");
-      expect(noteText(gone![0].input)).toContain("--platform ios --udid " + own);
+      expect(noteText(gone![0].input)).toContain("iOS simulator " + own);
+      expect(noteText(gone![0].input)).toContain("Call `DeviceOpen` first");
     } finally {
       await hub.shutdown();
     }

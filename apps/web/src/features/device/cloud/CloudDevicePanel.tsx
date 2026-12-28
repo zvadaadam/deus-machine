@@ -23,7 +23,7 @@ import {
   EXEC_TIMEOUT_MS,
   cloudSimulatorService,
 } from "./cloudSimulator.service";
-import { useDocumentVisible } from "./useDocumentVisible";
+import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import {
   EMPTY_CLOUD_SIM_DEVICE,
   cloudSimulatorActions,

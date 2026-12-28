@@ -2,7 +2,7 @@
 // The instructions a local chat receives about Deus, its worktree and its project.
 
 import * as path from "path";
-import type { HubDevice } from "@shared/types/device-hub";
+import { deviceFlags, type HubDevice } from "@shared/types/device-hub";
 import { quote } from "@zvada/agent-server/operator";
 import { shellArg } from "@shared/lib/cli-path";
 import { TELL_USER } from "@shared/agent-message";
@@ -32,11 +32,13 @@ export function deviceInstructions(device?: WorkspaceDevice | null): string {
   const kind = ios ? "iOS simulator" : "Android emulator";
   const offscreen = device.displayed === false;
   const target = offscreen
-    ? `this workspace's ${kind} (not on screen now)`
+    ? `this workspace's ${kind} ${device.id} (not on screen now)`
     : `the ${kind} in this workspace's Device tab`;
-  const flags = `--platform ${device.platform} ${ios ? "--udid" : "--serial"} ${device.id}`;
+  const flags = offscreen ? "the flags it returns" : `\`${deviceFlags(device)}\``;
   return (
-    `Here, ${DEVICE_NAMES} mean ${target}. Use only the \`agent-device\` CLI with \`${flags}\`. ` +
+    `Here, ${DEVICE_NAMES} mean ${target}. ` +
+    (offscreen ? "Call `DeviceOpen` first to start it and show it to the person. " : "") +
+    `Use only the \`agent-device\` CLI with ${flags}. ` +
     DEVICE_BOUNDARY +
     (offscreen ? " If unavailable, ask before using another device." : "")
   );
@@ -71,11 +73,12 @@ const AGENT_BROWSER =
 /** How to drive a simulator: Deus ships agent-device (scripts/runtime/agent-clis.ts), whose own help carries the rest. */
 const AGENT_DEVICE =
   "Use only the `agent-device` CLI for iOS simulators and Android emulators. " +
-  `When the latest device note names a target, ${DEVICE_NAMES} mean that device. Use its target flags. ` +
+  `When the latest device note names a target, ${DEVICE_NAMES} mean that device. ` +
+  "For device tasks with no target on screen, call `DeviceOpen` first. It gives this workspace its own iOS simulator, shows it to the person and returns the target flags. " +
   `${DEVICE_BOUNDARY} ` +
   "Start with `agent-device open <app or bundle id> --foreground`, which prints a snapshot with `@refs`. " +
   'Act with `press|fill|longpress <@ref> --settle`, `scroll <direction> --settle` or `back --settle`, verify with `wait text "…"`, ' +
-  "and end with `agent-device close` (`close --shutdown` if you booted it) so another workspace can use the device. " +
+  "and end with `agent-device close` to release the device. " +
   "`agent-device help <topic>` has more (`dogfood` for exploratory QA, `debugging`, `react-native`).\n";
 
 const RENAME_BOTH_GUIDANCE =

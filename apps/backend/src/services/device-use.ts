@@ -5,7 +5,16 @@
  * the session did. Deus names a workspace's session after the workspace. Deus only reads them.
  */
 import { createHash } from "node:crypto";
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, watch } from "node:fs";
+import {
+  closeSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  watch,
+} from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { subscriptionKey } from "@deus/runtime-client";
@@ -60,7 +69,10 @@ const claimRecord = z.object({
 });
 
 const daemonRecord = z.object({ pid: z.number(), processStartTime: z.coerce.date() });
-const recordingRecord = z.object({ device: z.object({ id: z.string() }) });
+const recordingRecord = z.object({
+  device: z.object({ id: z.string() }),
+  lifecycle: z.string().optional(),
+});
 
 /** A record that is missing, or that this version does not know, counts as none. */
 function attempt<T>(read: () => T) {
@@ -74,8 +86,10 @@ function attempt<T>(read: () => T) {
 const readJson = (file: string): unknown => JSON.parse(readFileSync(file, "utf8"));
 const isRunning = (pid: number) => attempt(() => process.kill(pid, 0)) !== null;
 
+type HoldTarget = Omit<Device, "workspaceId"> & { workspaceId?: string };
+
 /** The hold of the workspace's session on the device. It can also hold another device. */
-function claimOn({ workspaceId, platform, deviceId }: Device) {
+function claimOn({ workspaceId, platform, deviceId }: HoldTarget) {
   const folder =
     process.env.AGENT_DEVICE_CLAIMS_DIR || path.join(homedir(), ".agent-device", "device-claims");
   const families = platform === "ios" ? ["apple:ios", "apple:ipados"] : ["android:none"];
@@ -84,8 +98,9 @@ function claimOn({ workspaceId, platform, deviceId }: Device) {
     const claim = attempt(() => claimRecord.parse(readJson(path.join(folder, `${name}.json`))));
     // Another Deus can have a workspace of this id, and a claim outlives a daemon that was cut off.
     if (
-      claim?.session === workspaceId &&
-      claim.stateDir === agentDeviceFolder() &&
+      claim &&
+      (workspaceId === undefined ||
+        (claim.session === workspaceId && claim.stateDir === agentDeviceFolder())) &&
       isRunning(claim.ownerPid)
     )
       return claim;
@@ -96,14 +111,29 @@ function claimOn({ workspaceId, platform, deviceId }: Device) {
  * A session that began with a recording, as those of `recording_start` do, never claims its
  * device, even once it opens an app. Only the recording's own record names the device.
  */
-function recordedOn({ workspaceId, deviceId }: Device, since: number) {
+function recordedOn({ workspaceId, deviceId }: HoldTarget, since: number) {
   const folder = agentDeviceFolder();
-  const file = path.join(folder, "sessions", workspaceId, "screen-recording.resource.json");
-  const recording = attempt(() => recordingRecord.parse(readJson(file)));
-  if (recording?.device.id !== deviceId) return false;
+  const sessions = path.join(folder, "sessions");
+  function matches(session: string) {
+    const file = path.join(sessions, session, "screen-recording.resource.json");
+    const recording = attempt(() => recordingRecord.parse(readJson(file)));
+    return recording?.device.id === deviceId && recording.lifecycle !== "completed";
+  }
+  if (workspaceId !== undefined && !matches(workspaceId)) return false;
   const daemon = attempt(() => daemonRecord.parse(readJson(path.join(folder, "daemon.json"))));
   // Sessions end with the daemon that has them.
-  return !!daemon && daemon.processStartTime.getTime() <= since && isRunning(daemon.pid);
+  if (!daemon || daemon.processStartTime.getTime() > since || !isRunning(daemon.pid)) return false;
+  if (workspaceId !== undefined) return true;
+  // The pane can attribute only this workspace's activity. Cleanup protects every
+  // recording on the device, including a CLI session with a different name.
+  const entries = attempt(() => readdirSync(sessions, { withFileTypes: true }));
+  return !!entries?.some((entry) => entry.isDirectory() && matches(entry.name));
+}
+
+/** Any live claim protects a simulator, even one held outside this Deus. */
+export function agentHoldsSimulator(deviceId: string) {
+  const device = { platform: "ios", deviceId } as const;
+  return !!claimOn(device) || recordedOn(device, Date.now());
 }
 
 /**

@@ -5,7 +5,7 @@ import { InputGroup, InputGroupButton } from "@/components/ui/input-group";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/shared/lib/utils";
 import type { Place, Size } from "./phoneShape";
-import { step, targetAt, type Point, type Target } from "./pointing";
+import { spotAt, step, thingAt, type Point, type Target } from "./pointing";
 
 const room = 5;
 
@@ -14,6 +14,7 @@ export function PointLayer({
   points,
   glass,
   picked,
+  waiting,
   onPick,
   onStir,
 }: {
@@ -23,6 +24,8 @@ export function PointLayer({
   points: Size;
   glass: Size;
   picked: Target | null;
+  /** A click that waits for its name. */
+  waiting: Point | null;
   onPick: (at: Point | Target) => void;
   onStir: () => void;
 }) {
@@ -42,8 +45,14 @@ export function PointLayer({
   useEffect(() => {
     if (idle) layer.current?.focus({ preventScroll: true });
   }, [idle]);
-  const over = stepped ?? (pointer && things && targetAt(pointer, things, points));
-  const shown = picked ?? over;
+  // An arrow-key choice belongs to the reading it came from, never the app that replaces it.
+  const over =
+    stepped && things?.includes(stepped)
+      ? stepped
+      : pointer && things && thingAt(pointer, things, points);
+  const shown =
+    picked ??
+    (waiting ? spotAt(waiting, points) : (over ?? (pointer && things && spotAt(pointer, points))));
   const box = shown && {
     left: shown.box.x * glass.width - room,
     top: shown.box.y * glass.height - room,
@@ -60,7 +69,7 @@ export function PointLayer({
       tabIndex={0}
       role="application"
       aria-label="Point at something. Arrow keys move, Return picks."
-      className="absolute inset-0 cursor-crosshair touch-none outline-none"
+      className="focus-visible:inset-ring-ring absolute inset-0 cursor-crosshair touch-none outline-none focus-visible:inset-ring-2"
       onPointerMove={(e) => {
         setStepped(null);
         setPointer(at(e));
@@ -79,9 +88,11 @@ export function PointLayer({
         if (inside && e.currentTarget.hasPointerCapture(e.pointerId)) onPick({ x, y });
       }}
       onKeyDown={(e) => {
+        if (!things || e.nativeEvent.isComposing) return;
         const by = /^Arrow(Down|Right)$/.test(e.key) ? 1 : /^Arrow(Up|Left)$/.test(e.key) ? -1 : 0;
-        if (by) setStepped(step(over, by, things ?? []));
-        else if (e.key === "Enter" && over) onPick(over);
+        const target = over ?? pointer;
+        if (by) setStepped(step(over ?? null, by, things));
+        else if (e.key === "Enter" && target) onPick(target);
         else return;
         e.preventDefault();
       }}
@@ -97,7 +108,7 @@ export function PointLayer({
               height: box.height,
             }}
           />
-          {!picked && (
+          {!picked && !waiting && (
             <span
               role="status"
               className="bg-primary text-primary-foreground pointer-events-none absolute left-0 flex h-5 max-w-[calc(100%-12px)] items-center gap-1 rounded-md px-1.5 text-xs font-medium whitespace-nowrap"
@@ -118,19 +129,23 @@ export function PointLayer({
 
 /** The Browser’s prompt, at the thing that was picked. */
 export function PointPrompt({
-  target: { name, box },
+  target,
   at: { body, glass },
   stage,
   onSubmit,
 }: {
-  target: Target;
+  target: Target | null;
   at: Place;
   stage: Size;
   onSubmit: (text: string) => void;
 }) {
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => field.current?.focus({ preventScroll: true }), []);
+  // Keep the words while another click waits for its name.
+  const ready = !!target;
+  useEffect(() => field.current?.focus({ preventScroll: true }), [ready]);
+  if (!target) return null;
+  const { name, box } = target;
   const top = body.top + glass.top + box.y * glass.height;
   const below = top + box.height * glass.height + 14;
   const above = below + 100 > stage.height - 8 && top > 120;

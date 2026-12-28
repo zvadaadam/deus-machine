@@ -9,6 +9,7 @@ import { getErrorMessage } from "@shared/lib/errors";
 import { request } from "./devices";
 import { launch } from "./process";
 import { bootIdentity, deviceSets } from "./simctl";
+import { SimulatorActivity } from "./simulator-activity";
 import { pendingSimulatorActions } from "./simulator-cleanup";
 import { deviceToolchains, liveViewSupport } from "./support";
 import {
@@ -20,6 +21,7 @@ import {
   withTempDirectory,
 } from "./storage";
 import { simulatorEnv } from "./xcode-env";
+import { finishSimulatorCreations } from "./workspace-simulators";
 
 export interface HubEndpoint {
   origin: string;
@@ -71,6 +73,7 @@ interface HubOptions {
 }
 
 export class DeviceHub {
+  readonly simulators = new SimulatorActivity(this);
   status: HubStatus = { phase: "idle" };
   endpoint: HubEndpoint | null = null;
   private readonly views = new Set<HubView>();
@@ -93,6 +96,7 @@ export class DeviceHub {
     if (this.status.phase === "idle" || this.status.phase === "error") this.start();
     return () => {
       this.views.delete(view);
+      if (view.platform === "ios" && view.deviceId) this.simulators.used(view.deviceId);
       this.stopWhenIdle();
     };
   }
@@ -109,9 +113,11 @@ export class DeviceHub {
     else this.controller?.abort();
   }
 
-  // When the viewer leaves during archive, a warm serve-sim can show the
+  // After a background shutdown, a warm serve-sim can show the
   // restored phone but drop every tap. Keep other viewers and actions alive.
-  retireAfterArchive() {
+  retireAfterShutdown(id: string) {
+    // Another viewer may keep this same process alive through the next boot.
+    this.forgetBoot(id);
     this.retireWhenIdle = true;
     this.stopWhenIdle();
   }
@@ -190,6 +196,7 @@ export class DeviceHub {
   /** Shut down from the bar retires the input channel while the viewer stays attached. */
   forgetBoot(id: string) {
     this.boots.set(id, 0);
+    this.simulators.stopped(id);
   }
 
   isStopped(id: string) {
@@ -265,9 +272,10 @@ export class DeviceHub {
 
   async shutdown() {
     this.disposed = true;
+    this.simulators.dispose();
     clearTimeout(this.idle);
     this.controller?.abort();
-    await this.running;
+    await Promise.all([this.running, finishSimulatorCreations()]);
   }
 
   private set(status: HubStatus) {

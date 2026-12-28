@@ -3,10 +3,16 @@ import type { api, ParsedInputOf } from "@shared/api";
 import { getErrorMessage } from "@shared/lib/errors";
 import { deviceIdentity, type HubDevice, type HubInventory } from "@shared/types/device-hub";
 import { AppError, ConflictError } from "../../lib/errors";
-import { listDevices, shutDownSimulator, simctl } from "./simctl";
-import { runSimulatorAction } from "./simulator-cleanup";
+import { agentHoldsSimulator } from "../device-use";
+import { deviceSets, listDevices, shutDownSimulator, simctl } from "./simctl";
+import { runSimulatorAction, workingWorkspaces } from "./simulator-cleanup";
 import { deviceToolchains, hasSimulatorToolchain } from "./support";
-import { simulatorForControl, simulatorIdsFor } from "./workspace-simulators";
+import {
+  requireLocalWorkspace,
+  requireOwnSimulator,
+  simulatorForControl,
+  simulatorIdsFor,
+} from "./workspace-simulators";
 import type { DeviceHub, HubEndpoint } from "./manager";
 
 const device = z.object({
@@ -175,25 +181,84 @@ async function shutDownViaHub(
   if (platform === "ios") return id;
 }
 
-// Archive is committed. Keep Xcode off the workspace queue and retire any
-// open input channel without starting a hub for a closed tab.
+/** Retire input through serve-sim when available. Never start a hub just to stop a copy. */
+async function shutDownCopy(hub: Pick<DeviceHub, "endpoint">, id: string) {
+  const endpoint = hub.endpoint;
+  if (endpoint) await shutDownViaHub(endpoint, { platform: "ios", id });
+  else await shutDownSimulator(id);
+  return endpoint;
+}
+
+export async function shutDownWorkspaceSimulator(
+  hub: Pick<DeviceHub, "endpoint" | "retireAfterShutdown">,
+  id: string
+) {
+  const endpoint = await runSimulatorAction(id, async () => {
+    try {
+      return await shutDownCopy(hub, id);
+    } catch (error) {
+      // An external shutdown makes simctl shutdown fail. Only a confirmed
+      // Shutdown ends tracking, and it says nothing about the input channel.
+      const sets = await deviceSets().catch(() => []);
+      const row = sets
+        .flatMap(([, rows]) => rows)
+        .find((d) => d.udid.toUpperCase() === id.toUpperCase());
+      if (row?.state !== "Shutdown") throw error;
+      return null;
+    }
+  });
+  if (endpoint && endpoint === hub.endpoint) hub.retireAfterShutdown(id);
+}
+
 export function shutDownArchivedSimulators(hub: DeviceHub, workspaceIds: string[]) {
   for (const id of simulatorIdsFor(workspaceIds)) {
-    void runSimulatorAction(id, async () => {
-      const endpoint = hub.endpoint;
-      if (!endpoint) {
-        await shutDownSimulator(id);
-        return null;
-      }
-      await shutDownViaHub(endpoint, { platform: "ios", id });
-      return endpoint;
-    }).then(
-      (endpoint) => {
-        if (endpoint && hub.endpoint === endpoint) hub.retireAfterArchive();
-      },
-      () => {} // Already off or unavailable.
-    );
+    void shutDownWorkspaceSimulator(hub, id)
+      .then(() => hub.simulators.stopped(id))
+      .catch(() => {}); // A failed shutdown must not block archive.
   }
+}
+
+export function eraseWorkspaceSimulator(
+  hub: DeviceHub,
+  workspaceId: string,
+  udid: string,
+  signal?: AbortSignal
+) {
+  const id = requireOwnSimulator(workspaceId, udid);
+  function check() {
+    signal?.throwIfAborted();
+    requireLocalWorkspace(workspaceId);
+    requireOwnSimulator(workspaceId, id);
+    if (workingWorkspaces().has(workspaceId) || agentHoldsSimulator(id)) {
+      throw new ConflictError(
+        "Wait for chats and agent-device sessions in this workspace to finish before erasing the simulator."
+      );
+    }
+  }
+  return runSimulatorAction(id, async () => {
+    check();
+    try {
+      const row = (await deviceSets()).flatMap(([, rows]) => rows).find((d) => d.udid === id);
+      if (!row)
+        throw new ConflictError("Xcode could not find this simulator. Choose another device.");
+      let endpoint: HubEndpoint | null = null;
+      if (row.state !== "Shutdown") {
+        check();
+        endpoint = await shutDownCopy(hub, id);
+      }
+      if (endpoint && endpoint === hub.endpoint) hub.forgetBoot(id);
+      else hub.simulators.stopped(id);
+      check();
+      await simctl(["erase", id], { timeout: 90_000 });
+    } catch (error) {
+      if (error instanceof AppError || signal?.aborted) throw error;
+      throw new AppError(
+        503,
+        "Xcode couldn’t erase the simulator. Check its state and try again.",
+        getErrorMessage(error)
+      );
+    }
+  });
 }
 
 // Only a negative answer is retryable. A timeout, a lost reply or an
@@ -206,7 +271,7 @@ async function perform(hub: HubEndpoint | null, path: string, body: object) {
   return result;
 }
 
-async function bootSimulator(id: string) {
+export async function bootSimulator(id: string) {
   // A simulator that has never booted has no hub inventory entry.
   try {
     await simctl(["boot", id], { timeout: 90_000 });
@@ -226,45 +291,60 @@ async function bootSimulator(id: string) {
   }
 }
 
+type StartService = {
+  endpoint: HubEndpoint | null;
+  simulators: Pick<DeviceHub["simulators"], "boot" | "started">;
+};
+
 async function ensureRunning(
-  hub: HubEndpoint | null,
+  { endpoint, simulators }: StartService,
   target: Start,
   signal?: AbortSignal
 ): Promise<HubDevice> {
-  const { device, row, inHub } = await resolveDevice(hub, target);
-  if (device.booted) return device;
+  const { device, row, inHub } = await resolveDevice(endpoint, target);
+  if (device.booted) {
+    if (device.owner?.kind === "workspace") simulators.started(device.id);
+    return device;
+  }
   if (!target.boot) throw new ConflictError("The device is shut down.");
   signal?.throwIfAborted();
-  if (!inHub) {
-    await bootSimulator(device.id);
-  } else {
-    const result = await perform(hub, "/api/devices/boot", row);
-    if (device.platform === "android") {
-      const running = (await hubInventory(hub)).emulators.find(
-        (d) => d.booted && d.name === target.identity
+  if (device.platform === "android") {
+    const result = await perform(endpoint, "/api/devices/boot", row);
+    const running = (await hubInventory(endpoint)).emulators.find(
+      (d) => d.booted && d.name === target.identity
+    );
+    if (!running || (result.serial && result.serial !== running.id))
+      throw new ConflictError(
+        "The running emulator could not be identified. Choose a device again."
       );
-      if (!running || (result.serial && result.serial !== running.id))
-        throw new ConflictError(
-          "The running emulator could not be identified. Choose a device again."
-        );
-      return running;
-    }
+    return running;
   }
+  const boot = async () => {
+    if (inHub) await perform(endpoint, "/api/devices/boot", row);
+    else await bootSimulator(device.id);
+  };
+  if (device.owner?.kind === "workspace")
+    await simulators.boot(target.workspaceId, device.id, "person", boot, signal);
+  else await boot();
   return { ...device, booted: true };
 }
 
-export async function startHubDevice(hub: HubEndpoint | null, target: Start, signal?: AbortSignal) {
+export async function startHubDevice(
+  { endpoint, simulators }: StartService,
+  target: Start,
+  signal?: AbortSignal
+) {
   // serve-sim's grid start can also boot a stopped simulator. After a
   // rejected stream start, recheck the device with boot disabled.
   let boot = target.boot;
   for (let attempt = 1; ; attempt++) {
     signal?.throwIfAborted();
     try {
-      const device = await ensureRunning(hub, { ...target, boot }, signal);
+      const device = await ensureRunning({ endpoint, simulators }, { ...target, boot }, signal);
       if (device.platform === "ios") {
         signal?.throwIfAborted();
         boot = false;
-        await perform(hub, "/vendor/serve-sim/grid/api/start", { udid: device.id });
+        await perform(endpoint, "/vendor/serve-sim/grid/api/start", { udid: device.id });
       }
       return device;
     } catch (error) {

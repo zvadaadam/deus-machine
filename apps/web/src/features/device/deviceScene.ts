@@ -6,7 +6,15 @@ import { OpError } from "@/platform/ws";
 import { deviceSetup } from "./devices";
 import type { useDeviceSelection } from "./useDeviceSelection";
 
-export type SceneAction = "start" | "hub" | "list" | "reconnect" | "choose" | "xcode" | "android";
+export type SceneAction =
+  | "start"
+  | "hub"
+  | "list"
+  | "reconnect"
+  | "choose"
+  | "create"
+  | "xcode"
+  | "android";
 
 export interface Words {
   id: string;
@@ -41,8 +49,9 @@ function nothingToShow({ available, detail }: HubInventory): Words {
     return {
       id: "empty",
       title: "No devices yet",
-      text: deviceSetup.ios.create,
+      text: "Make one of any iPhone or iPad that Xcode has.",
       detail: detail.ios,
+      actions: [{ label: "New simulator", does: "create" }],
     };
   if (available.android)
     return {
@@ -67,6 +76,7 @@ export function deviceScene({
   name = "the device",
   making,
   stopping,
+  erasing,
   wasOn,
 }: {
   hub: HubStatus;
@@ -77,10 +87,12 @@ export function deviceScene({
   /** The model this workspace is getting its own copy of. */
   making?: string | null;
   stopping?: boolean;
+  erasing?: boolean;
   /** Its picture has been here before, so it was shut down rather than never started. */
   wasOn?: boolean;
 }): Scene {
   if (stopping) return busy(`Shutting down ${name}`);
+  if (erasing) return busy(`Erasing ${name}`, "It comes back as new.");
   if (making) return busy(`Making your own ${making}`, "A clean one, for this workspace only.");
   if (hub.phase === "error")
     return dark({

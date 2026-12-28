@@ -2,37 +2,38 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { displayScreen } from "@expo/hub-client";
-import { toast } from "sonner";
 import { match } from "ts-pattern";
 import * as api from "@shared/api/device-hub";
 import { getErrorMessage } from "@shared/lib/errors";
-import { deviceIdentity, type HubDevice, type HubStatus } from "@shared/types/device-hub";
+import type { HubDevice, HubStatus } from "@shared/types/device-hub";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   attachImageFiles,
   composerTarget,
   sessionComposerActions,
-  type ComposerTarget,
 } from "@/features/session/store/sessionComposerStore";
-import { workspaceLayoutActions } from "@/features/workspace/store/workspaceLayoutStore";
+import { processImageFiles } from "@/features/session/lib/imageAttachments";
+import { native } from "@/platform";
 import { openExternal } from "@/platform/native/window";
 import { call } from "@/platform/ws";
 import { AgentTouch } from "./AgentTouch";
 import { Capsule, type Card, type Say } from "./Capsule";
 import { DarkGlass } from "./DarkGlass";
 import { DeviceBar } from "./DeviceBar";
-import { DevicePicker, deviceName } from "./DevicePicker";
+import { DevicePicker, deviceName, deviceLabel, type PickerPage } from "./DevicePicker";
 import { deviceScene, type SceneAction } from "./deviceScene";
 import { DeviceView } from "./DeviceView";
+import { currentChoice } from "./deviceQueries";
 import { deviceKey, deviceSetup } from "./devices";
 import { standOn, usePhone, type Size } from "./phoneShape";
-import { markShot, type Box } from "./pointing";
+import { markShot } from "./pointing";
 import { PointLayer, PointPrompt } from "./PointLayer";
 import type { useDeviceSelection } from "./useDeviceSelection";
 import { useChatAgent, useDeviceUse } from "./useDeviceUse";
 import { switchApps, usePhoneClient } from "./usePhoneClient";
 import { usePointing } from "./usePointing";
 
+const shotFile = (blob: Blob) => new File([blob], "device-screenshot.png", { type: blob.type });
 const added: Say = { icon: "done", words: ["Added to the chat", "Added"] };
 const noteMs = 2600;
 /** What a phone shows when no app is open. */
@@ -84,36 +85,31 @@ export function DevicePane({
   const at = useMemo(() => standOn(stage, phone), [stage, phone]);
   const streaming = !!shown && client.framePresented && client.status === "streaming";
   const noun = phone.tablet ? "tablet" : "phone";
+  const [failure, setFailure] = useState<{ id: string; title: string; text: string } | null>(null);
+  if (failure && failure.id !== id) setFailure(null);
+  const report = (title: string, error: unknown) => {
+    if (id && currentChoice(workspaceId)?.key !== id) return;
+    setFailure({ id, title, text: getErrorMessage(error) });
+  };
 
-  const shutDown = useMutation({
-    mutationFn: (target: HubDevice) =>
-      call(
-        api.shutDownHubDevice,
-        { workspaceId, platform: target.platform, identity: deviceIdentity(target) },
-        { timeoutMs: 100_000 }
-      ),
-    async onSuccess(_result, target) {
-      // It was turned off on purpose, so nothing waits for it to come back.
-      workspaceLayoutActions.setLayout(workspaceId, {
-        deviceChoice: { key: deviceKey(target), started: false },
-      });
-      selection?.reconnect();
-      await selection?.list.refetch({ cancelRefetch: false });
-    },
-    onError: (error) => toast.error(getErrorMessage(error)),
-  });
-
-  // A phone made for this workspace was asked for to be used, so it starts by itself.
   const making = !!selection?.creatingCopy;
   const [model, setModel] = useState("simulator");
-  const wasMaking = useRef(making);
-  useEffect(() => {
-    const made = wasMaking.current && !making;
-    wasMaking.current = making;
-    if (!made || !selection) return;
-    if (selection.copyError) toast.error(getErrorMessage(selection.copyError));
-    else if (selection.selected?.owner?.kind === "workspace") selection.start();
-  }, [making, selection]);
+  const stopping = selection?.powerPending === "shutdown";
+  const erasing = selection?.powerPending === "erase";
+  const askToErase = async (target: HubDevice) => {
+    const label = deviceLabel(target, selection?.inventory?.devices);
+    const agreed = await native.dialog.confirm(
+      `Erase this ${label} (${target.version})?`,
+      "This deletes its apps, data and settings. The simulator stays, as new."
+    );
+    if (agreed)
+      selection?.power(
+        "erase",
+        target,
+        () => setSettled(""),
+        (error) => report("Couldn’t erase the simulator", error)
+      );
+  };
 
   const [wasOn, setWasOn] = useState("");
   if (streaming && wasOn !== id) setWasOn(id);
@@ -123,7 +119,8 @@ export function DevicePane({
     screen: client,
     name,
     making: making ? model : null,
-    stopping: shutDown.isPending,
+    stopping,
+    erasing,
     wasOn: wasOn === id,
   });
   // The tools act on what the person sees, not on a phone that is on its way out.
@@ -136,7 +133,7 @@ export function DevicePane({
   }, [shown, streaming, onDisplay]);
   const reconnect = selection?.reconnect;
   const refetch = selection?.list.refetch;
-  const down = !!shown && !streaming && !shutDown.isPending;
+  const down = !!shown && !streaming && !stopping && !erasing;
   // A different AVD can take the serial while the stream is disconnected.
   const lostEmulator = down && shown.platform === "android" && client.framePresented;
   useEffect(() => {
@@ -187,57 +184,69 @@ export function DevicePane({
 
   const [flash, setFlash] = useState(0);
   const shoot = useMutation({
-    async mutationFn({ target, mark }: { target: ComposerTarget; mark?: Box }) {
+    async mutationFn(target: ReturnType<typeof composerTarget>) {
       const shot = await client.screenshot({ format: "png" });
       if (!shot) throw new Error("The device could not take a screenshot.");
-      const picture = mark ? await markShot(shot.blob, mark, phone.glass) : shot.blob;
-      const file = new File([picture], "device-screenshot.png", { type: picture.type });
-      if (!(await attachImageFiles(target, [file])))
+      if (!(await attachImageFiles(target, [shotFile(shot.blob)])))
         throw new Error("The screenshot could not be added to the chat.");
     },
     onMutate: () => setFlash((count) => count + 1),
-    onSuccess: () => setNote(added),
-    onError: (error) => toast.error(getErrorMessage(error)),
   });
-  const addPointed = (text: string) => {
-    if (!session || !pointing.picked) return;
-    const { role, name: innerText, box } = pointing.picked;
-    const { width, height } = phone.glass;
+  const addPointed = async (text: string) => {
+    const { picked, capture } = pointing;
+    if (!session || !picked || !capture) return;
+    const { role, name: innerText, box } = picked;
+    const { width, height } = capture.glass;
     const place = {
       x: box.x * width,
       y: box.y * height,
       width: box.width * width,
       height: box.height * height,
     };
-    const app = client.foregroundApp;
     const target = composerTarget(session);
-    sessionComposerActions.appendDraft(target, text);
-    sessionComposerActions.addInspectedElement(target, {
-      ref: "",
-      tagName: role,
-      path: [name, app?.label ?? app?.id].filter(Boolean).join(" > "),
-      innerText,
-      context: "local",
-      attributes: Object.entries(place)
-        .map(([side, points]) => `${side}=${Math.round(points)}`)
-        .join("; "),
-    });
     pointing.stop();
-    shoot.mutate({ target, mark: box });
+    const image = await capture.picture
+      .then(async (blob) => {
+        if (!blob) return;
+        const marked = await markShot(blob, box, capture.glass);
+        return (await processImageFiles([shotFile(marked)]))[0];
+      })
+      .catch(() => undefined);
+    sessionComposerActions.addInspectedElement(
+      target,
+      {
+        ref: "",
+        tagName: role,
+        path: [name, capture.app].filter(Boolean).join(" > "),
+        innerText,
+        context: "local",
+        attributes: Object.entries(place)
+          .map(([side, points]) => `${side}=${Math.round(points)}`)
+          .join("; "),
+      },
+      { text, image }
+    );
+    if (image) setNote(added);
+    else
+      report(
+        "Couldn’t add the screenshot",
+        new Error("The words and the selection are in the chat draft.")
+      );
   };
 
   const retry = useMutation({
     mutationFn: () => call(api.retryDeviceHub),
-    onError: (error) => toast.error(getErrorMessage(error)),
+    onError: (error) => report("Couldn’t restart the device service", error),
   });
-  const [choosing, setChoosing] = useState(false);
+  const [choosing, setChoosing] = useState<PickerPage | null>(null);
   const act = (does: SceneAction) =>
     match(does)
       .with("start", () => selection?.start())
       .with("hub", () => retry.mutate())
       .with("list", () => void refetch?.())
       .with("reconnect", () => reconnect?.())
-      .with("choose", () => setChoosing(true))
+      .with("choose", () => setChoosing("devices"))
+      .with("create", () => setChoosing("models"))
       .with("xcode", () => void openExternal(deviceSetup.ios.url))
       .with("android", () => void openExternal(deviceSetup.android.url))
       .exhaustive();
@@ -252,7 +261,14 @@ export function DevicePane({
   const [ignored, setIgnored] = useState<string | null>(null);
   if (ignored && !inputError) setIgnored(null);
   let card: Card | null = null;
-  if (live && inputError && inputError !== ignored)
+  if (failure) card = { ...failure, actions: [{ label: "Dismiss", run: () => setFailure(null) }] };
+  else if (selection?.copyError)
+    card = {
+      title: "Couldn’t make the simulator",
+      text: getErrorMessage(selection.copyError),
+      actions: [{ label: "Dismiss", run: selection.dismissCopyError }],
+    };
+  else if (live && inputError && inputError !== ignored)
     card = {
       title: `Taps don’t reach the ${noun}`,
       text: "You can still watch it.",
@@ -286,9 +302,10 @@ export function DevicePane({
   let say = note;
   if (scene.picture === "lost") say = { icon: "wait", words: ["Reconnecting…"] };
   if (pointing.on && !pointing.picked)
-    say = pointing.things
-      ? { icon: "point", words: ["Click what to change", "Click something"] }
-      : { icon: "wait", words: ["Reading the screen…", "Reading…"] };
+    say =
+      !pointing.reading && !pointing.waiting
+        ? { icon: "point", words: ["Click what to change", "Click something"] }
+        : { icon: "wait", words: ["Reading the screen…", "Reading…"] };
 
   // An iPhone counts in points. An Android phone counts in the pixels of its display.
   const space = shown?.platform === "ios" ? phone.glass : displayScreen(client.screen);
@@ -299,7 +316,7 @@ export function DevicePane({
   const touch = space && use?.touch;
   const { glass } = at;
   const { picked } = pointing;
-  const busy = !selection || selection.starting || making || shutDown.isPending;
+  const busy = !selection || selection.starting || making || stopping || erasing;
   return (
     <section
       ref={pane}
@@ -309,6 +326,7 @@ export function DevicePane({
       <TooltipProvider delayDuration={500} skipDelayDuration={300}>
         <DeviceBar
           workspaceId={workspaceId}
+          onFailure={report}
           width={stage.width}
           picker={
             <DevicePicker
@@ -318,10 +336,10 @@ export function DevicePane({
               disabled={busy}
               refreshFailed={!!selection?.list.error}
               showVersion={stage.width >= 340}
-              open={choosing}
-              onOpenChange={(open) => {
-                setChoosing(open);
-                if (open) pointing.stop();
+              page={choosing}
+              onPage={(page) => {
+                setChoosing(page);
+                if (page) pointing.stop();
               }}
               onRefresh={() => void refetch?.()}
               onSelect={(key) => selection?.select(key)}
@@ -332,19 +350,30 @@ export function DevicePane({
             />
           }
           device={!busy && selected?.booted ? selected : undefined}
+          erasable={!busy && selected?.owner?.kind === "workspace" ? selected : undefined}
           live={live}
           client={client}
           pointing={pointing.on}
           onPoint={session ? pointing.toggle : undefined}
           onShoot={
             session
-              ? () => shoot.isPending || shoot.mutate({ target: composerTarget(session) })
+              ? () =>
+                  shoot.isPending ||
+                  shoot.mutate(composerTarget(session), {
+                    onSuccess: () => setNote(added),
+                    onError: (error) => report("Couldn’t add the screenshot", error),
+                  })
               : undefined
           }
           onSwitchApps={() =>
             void switchApps(client, shown?.platform === "ios" && !phone.homeButton)
           }
-          onShutDown={shutDown.mutate}
+          onShutDown={(target) =>
+            selection?.power("shutdown", target, undefined, (error) =>
+              report(`Couldn’t shut down the ${noun}`, error)
+            )
+          }
+          onErase={(target) => void askToErase(target)}
           onMenu={pointing.stop}
         />
         <div ref={stageRef} className="relative min-h-0 flex-1 overflow-hidden">
@@ -378,7 +407,7 @@ export function DevicePane({
                   phone={phone}
                   k={at.k}
                   width={glass.width}
-                  say={say}
+                  say={failure || selection?.copyError ? null : say}
                   card={card}
                   holder={use && { agent: user, recordingSince: use.recordingSince }}
                 />
@@ -395,6 +424,7 @@ export function DevicePane({
                   points={phone.glass}
                   glass={glass}
                   picked={picked}
+                  waiting={pointing.waiting}
                   onPick={pointing.pick}
                   onStir={pointing.stir}
                 />
@@ -408,7 +438,9 @@ export function DevicePane({
               />
             </DeviceView>
           )}
-          {picked && <PointPrompt target={picked} at={at} stage={stage} onSubmit={addPointed} />}
+          {(picked || pointing.waiting) && (
+            <PointPrompt target={picked} at={at} stage={stage} onSubmit={addPointed} />
+          )}
         </div>
       </TooltipProvider>
     </section>

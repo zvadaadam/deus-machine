@@ -64,6 +64,7 @@ import {
 import { invalidate } from "../query-engine";
 import { openWith } from "../streams";
 import { agentDeviceFor } from "../device-hub";
+import { openDevice } from "../device-hub/open-device";
 import { setupForTurn } from "../project-environment.service";
 import { handleAutomationToolRequest } from "../automations";
 import { handleArtifactToolRequest } from "../artifacts";
@@ -74,7 +75,7 @@ import {
   NotFoundError,
   ValidationError,
 } from "../../lib/errors";
-import { requireParam } from "../../lib/query-params";
+import { readStringParam, requireParam } from "../../lib/query-params";
 
 // ---- Singleton ----
 
@@ -473,6 +474,13 @@ async function handleToolRequest(
   // Interactive HTML artifacts: publish, templates CRUD — answered in the backend.
   if (method === "artifact/rpc") {
     return handleArtifactToolRequest(params);
+  }
+  if (method === "deviceOpen") {
+    return openDevice(
+      requireParam(params, "sessionId", method),
+      readStringParam(params, "model"),
+      params.signal instanceof AbortSignal ? params.signal : undefined
+    );
   }
   // A simulator recording joins the workspace's agent-device session.
   if (method === "agentDevice") {

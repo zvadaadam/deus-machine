@@ -28,9 +28,16 @@ it("keeps disk usage and cleanup on this Mac, including after a failed deletion"
   const status = (deleting: boolean, pending: number) =>
     client.setQueryData([workspaceSimulators.name], { udids, deleting, pending });
   client.setQueryData([workspaceSimulators.name], { udids: [], deleting: false, pending: 0 });
-  expect(render()).not.toMatch(/made by Deus|Delete Deus simulators/);
+  expect(render()).not.toMatch(/made by Deus|Delete Deus simulators|shuts down/);
   status(false, 0);
-  expect(render()).toContain("2 simulators made by Deus · 5.2 GB");
+  expect(render()).toMatch(
+    /2 simulators made by Deus · <span class="[^"]*min-w-\[.*?">5.2 GB<\/span>/
+  );
+  client.removeQueries({ queryKey: [workspaceSimulatorBytes.name] });
+  expect(render()).toMatch(/<span class="[^"]*min-w-\[.*?">Measuring…<\/span>/);
+  expect(render()).toContain(
+    "Deus shuts down its simulators after 30 minutes without use. It normally runs up to 3 at a time. Apps and data stay."
+  );
   expect(render()).toContain("Delete Deus simulators…");
   status(true, 2);
   expect(render()).toMatch(/Deleting….*<button[^>]*disabled/);

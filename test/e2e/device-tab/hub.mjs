@@ -70,20 +70,14 @@ function events(onOpen) {
   return new Response(body, { headers: { "content-type": "text/event-stream" } });
 }
 
-/** What it knew comes at once. Then it looks for as long as somebody listens, and tells changes. */
-function followTree(phone, say) {
-  let listening = true;
-  const look = async () => {
-    // A look at a real simulator takes this long.
-    await Bun.sleep(900);
-    const tree = await ask(phone, { type: "tree" });
-    if (listening && tree && JSON.stringify(tree) !== JSON.stringify(phone.tree))
-      say((phone.tree = tree));
-    if (listening) setTimeout(look, 500);
-  };
-  if (phone.tree) say(phone.tree);
-  void look();
-  return () => (listening = false);
+/** The screen as it was when it was asked for. Like a real simulator’s, the answer takes a while. */
+async function readTree(phone) {
+  const tree = await ask(phone, { type: "tree" });
+  await Bun.sleep(900);
+  if (!tree) return ok({ error: "ax_unavailable" }, { status: 503 });
+  const node = ({ label, role, frame }) => ({ AXLabel: label, role_description: role, frame });
+  const app = { type: "Application", AXLabel: tree.app, frame: { x: 0, y: 0, ...tree.screen } };
+  return ok([{ ...app, children: tree.elements.map(node) }]);
 }
 
 const routes = {
@@ -140,7 +134,7 @@ const routes = {
       phone.apps.add(say);
       return () => phone.apps.delete(say);
     }),
-  [`GET ${sim}/ax`]: ({ phone }) => events((say) => followTree(phone, say)),
+  [`GET ${sim}/ax`]: ({ phone }) => readTree(phone),
   [`POST ${sim}/api/screenshot`]: async ({ phone }) => {
     const picture = Buffer.from(await ask(phone, { type: "screenshot" }), "base64");
     return new Response(picture, { headers: { "content-type": "image/png" } });
