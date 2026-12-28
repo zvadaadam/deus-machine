@@ -107,9 +107,9 @@ Screenshots and `results.json` land in `.context/workspace-start/`.
 ### Operating a computer through the session tools
 
 `operate.runtime.mjs` starts the real backend with its agent engine, an isolated
-SQLite database and a scratch Git repository, and operates it through the session
-tools: a client on the backend's socket calls `agentMcp`, and one chat's agent
-calls the same tools as its own. Only the model is scripted (the engine's test
+SQLite database and a scratch Git repository. It calls the session tools over
+the backend's socket (`agentMcp`), as one chat's agent and as a local app over
+HTTP. Only the model is scripted (the engine's test
 agent, told what to do one step at a time over the process's IPC channel). The
 journey checks tool responses against the app's reads, SQLite, Git and the inputs
 the scripted model received. It covers, in order:
@@ -136,6 +136,9 @@ the scripted model received. It covers, in order:
 - A stop during setup drops only the first task. A failed checkout leaves no
   registered worktree and archiving removes the failed row. Archiving a busy
   workspace stops its chat and keeps the branch.
+- A local app connects to the private MCP address, lists tools and reads its
+  access. Its first task is refused with `read` and runs with `operate`. The chat,
+  the workspace and the agent's input all name “Local app”.
 
 It does not cover an assistant's sign-in, approval or the relay (the assistants
 journey does: in CI with a stand-in for Deus Cloud, by hand with the full stack),
@@ -220,6 +223,8 @@ bun run test:e2e:workspace-links
 `bun run test:e2e:agent-browser` runs the built desktop app in the background.
 Use the same native setup and build as for workspace links above. The pinned
 `agent-browser` CLI drives a loopback page through a local chat's real config.
+The launcher and its guide are covered by `test/unit/runtime/agent-clis.test.ts`
+and `smoke:packaged-runtime`.
 A fixture replaces Claude Code and calls `BrowserShow` without a login or
 model call. The journey checks that an agent's first tab opens behind and
 that its parked page, at the pane's own size, takes a snapshot, a click,
@@ -242,8 +247,9 @@ main process and stops a download the app left to the person. For
 or resize, is only marked unseen while the person is in another page, and
 that a shown tab is reused on its origin and left alone after it leaves. A bare page must be white with its loading bar across the
 pane. It also checks that cookie reads and clears exclude a framed second
-host and that the CLI refuses performance tracing. It then relaunches the
-app on the same profile and counts requests at the fixture server: a
+host and that the CLI refuses performance tracing. A full-page screenshot is
+taken of a page that fits one screen and refused for a larger one. It then
+relaunches the app on the same profile and counts requests at the fixture server: a
 remembered tab behind has no page and asks for nothing until it is
 selected, the tab in front loads once, and a Command-clicked link loads in a
 tab behind at once.
@@ -719,16 +725,13 @@ out of gates.
 
 `bun run test:e2e:assistants:local [haiku|sonnet|codex] [prompt]` spends real
 model usage on the CLI's own login. It starts only the fixture Mac with the
-board (`remote-access/lab.mjs`) and exposes `agentMcp` over loopback HTTP
-(`lib/mcp-bridge.mjs`), with no Docker, AGNT checkout, relay or Deus Cloud.
-With no prompt it runs the read and rename+send checks for each signed-in
-model (or the named one). With a prompt after the model name it runs once and
-prints each tool call, the first 300 characters of each result and the answer.
-The bridge connects as this computer, so every tool is allowed: assistant
-access and connection ends are tested by `agents.mjs` and the stand-in runner,
-and the call ceiling by
-`apps/backend/test/unit/services/assistant-rate-limit.test.ts`. Keep this out
-of gates.
+board (`remote-access/lab.mjs`) and gives the CLI the backend's private
+`localAppsAddress` on a free loopback port. It needs no Docker, AGNT checkout,
+relay or Deus Cloud. Each signed-in model (or just the named one) lists the
+chats with `read` access, then renames a chat and sends a message with `operate`.
+The runner checks that “Local app” sent it. With a prompt after the model name
+it runs once with `operate` and prints each tool call, the first 300 characters
+of each result and the answer. Keep this out of gates.
 
 ### `controls.browser.mjs`
 

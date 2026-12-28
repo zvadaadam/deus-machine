@@ -54,7 +54,13 @@ describe.each(LOCAL_HARNESSES)("%s and bundled agent CLIs", (harness) => {
       "`agent-device open <app or bundle id> --foreground`"
     );
     expect(params.config.systemPromptAppend).toContain("`agent-browser open <url>`");
+    expect(params.config.systemPromptAppend).toContain(
+      "`snapshot -i` leaves out the text around the controls: to read what a page says, run `agent-browser snapshot`."
+    );
     expect(params.config.systemPromptAppend).toContain("`BrowserShow`");
+    expect(params.config.systemPromptAppend).toContain(
+      "`agent-browser skills get core` prints its guide, and `agent-browser <command> --help` explains one command."
+    );
     // Every harness has the Deus tools, so every one is briefed on them.
     expect(params.config.systemPromptAppend).toContain("# Screen Recording");
     // Workspace shares agent-device; chat gets its own locked agent-browser session.

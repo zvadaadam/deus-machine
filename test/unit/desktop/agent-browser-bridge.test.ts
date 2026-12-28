@@ -237,7 +237,7 @@ describe("a chat's agent-browser link", () => {
     );
   });
 
-  it("always captures the page surface and fits a full page without resizing the guest", async () => {
+  it("captures the page surface and allows one pixel of rounding for a full page", async () => {
     const { call, pages } = setup();
     await call("Target.attachToTarget", { targetId: "t1" });
     const send = pages[0].link.sendCommand.mockClear();
@@ -247,14 +247,32 @@ describe("a chat's agent-browser link", () => {
       { fromSurface: true, format: "png" },
       undefined
     );
-    send.mockResolvedValueOnce({ cssVisualViewport: { clientWidth: 1280, clientHeight: 800 } });
-    const clip = { width: 1280, height: 1600, x: 0, y: 0, scale: 1 };
-    await call("Page.captureScreenshot", { captureBeyondViewport: true, clip }, "t1");
-    expect(send).toHaveBeenLastCalledWith(
-      "Page.captureScreenshot",
-      { captureBeyondViewport: true, fromSurface: true, clip: { ...clip, scale: 0.5 } },
-      undefined
-    );
+    const cssVisualViewport = { clientWidth: 1280, clientHeight: 800 };
+    const fits = { width: 1281, height: 801, x: 0, y: 0 };
+    const tall = { ...fits, height: 802 };
+    const full = { captureBeyondViewport: true };
+    for (const [params, cssContentSize] of [
+      [{ ...full, clip: { ...fits, scale: 1 } }, tall],
+      [full, fits],
+    ] as const) {
+      send.mockClear().mockResolvedValueOnce({ cssVisualViewport, cssContentSize });
+      await call("Page.captureScreenshot", params, "t1");
+      expect(send.mock.calls).toEqual([
+        ["Page.getLayoutMetrics", {}, undefined],
+        ["Page.captureScreenshot", { ...params, fromSurface: true }, undefined],
+      ]);
+    }
+    for (const [params, cssContentSize] of [
+      [{ ...full, clip: { ...fits, width: 1282, scale: 0.5 } }, fits],
+      [{ ...full, clip: { ...tall, scale: 1 } }, fits],
+      [full, tall],
+    ] as const) {
+      send.mockClear().mockResolvedValueOnce({ cssVisualViewport, cssContentSize });
+      expect((await call("Page.captureScreenshot", params, "t1")).error?.message).toContain(
+        "larger than one screen"
+      );
+      expect(send).toHaveBeenCalledExactlyOnceWith("Page.getLayoutMetrics", {}, undefined);
+    }
   });
 
   it("uses the top address for cookie reads and clears, even in a frame", async () => {

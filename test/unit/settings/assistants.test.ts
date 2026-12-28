@@ -12,9 +12,10 @@ vi.mock("@/features/settings/api/assistants.queries", () => ({
   useSetAssistantAccess: () => ({ mutateAsync: vi.fn() }),
   useRemoveAssistant: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));
+// The block for apps on this computer has its own tests (localApps.test.ts).
+vi.mock("@/platform/ws/device-auth", () => ({ needsRemoteAuth: () => true }));
 
 import {
-  accessLabel,
   addAssistantState,
   arrivalDescription,
   createDialogArrivalWatch,
@@ -196,11 +197,8 @@ describe("the Add assistant dialog closing when the assistant arrives", () => {
   });
 });
 
-describe("labels", () => {
-  it("names the access levels and counts who waits", () => {
-    expect(accessLabel("read")).toBe("Read only");
-    expect(accessLabel("operate")).toBe("Operate");
-    expect(accessLabel("denied")).toBe("Denied");
+describe("waitingCount", () => {
+  it("counts who waits", () => {
     expect(waitingCount(undefined)).toBe(0);
     expect(
       waitingCount([

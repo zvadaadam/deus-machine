@@ -11,7 +11,7 @@
 //   q:subscribe → a live read       → q:snapshot, then q:snapshot / q:delta
 //               → a stream          → q:event (see services/streams.ts)
 //
-// All four kinds of caller reach the registry with the identity on the connection.
+// Each request reaches the registry with the identity on its connection.
 
 import * as Sentry from "@sentry/node";
 import { match } from "ts-pattern";
@@ -20,7 +20,8 @@ import { subscriptionKey } from "@deus/runtime-client";
 import { streams, type LiveName } from "@shared/api";
 import type { QServerFrame } from "@shared/types/query-protocol";
 import type { AnyOp, InputOf, OutputOf } from "@shared/api/op";
-import { ASSISTANT_TOOLS_ONLY, LOCAL_CALLER, type Caller, type Registry } from "../api/registry";
+import type { Caller, Ctx, Registry } from "../api/registry";
+import { ASSISTANT_TOOLS_ONLY, LOCAL_CALLER } from "../api/registry";
 import { getDatabase } from "../lib/database";
 import { AppError } from "../lib/errors";
 import { toWorkspace } from "../lib/workspace-grouping";
@@ -49,13 +50,18 @@ function registry(): Registry {
   return operations;
 }
 
+/** Run an operation without a socket frame, with the same admission checks. */
+export function runAs<O extends AnyOp>(ctx: Ctx, op: O, input: InputOf<O>): Promise<OutputOf<O>> {
+  return registry().run(op.name, op.kind, input, ctx) as Promise<OutputOf<O>>;
+}
+
 /**
  * Run an operation as this computer itself, validated like a frame. For code
  * that acts on someone's behalf after deciding itself what they may do (the
  * operator tools an assistant calls), not for answering a frame.
  */
 export function runAsThisComputer<O extends AnyOp>(op: O, input: InputOf<O>): Promise<OutputOf<O>> {
-  return registry().run(op.name, op.kind, input, { caller: LOCAL_CALLER }) as Promise<OutputOf<O>>;
+  return runAs({ caller: LOCAL_CALLER }, op, input);
 }
 
 const streamsByName = new Map(streams.map((stream) => [stream.name, stream]));

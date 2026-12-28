@@ -12,3 +12,15 @@ export function assistantPrompt(address: string, computerName?: string | null): 
     "I will sign in with my Deus account when it asks, then allow you on the computer. After that you can add a project from a git address, list, read and start sessions, send them messages, wait for results and answer their questions. Start by listing my sessions.",
   ].join("\n\n");
 }
+
+/**
+ * What a person pastes into an agent on this computer (Claude Code, Codex) so
+ * it adds Deus itself. The address holds a private key: never log it.
+ */
+export function localAppPrompt(address: string): string {
+  return [
+    "Add Deus as an MCP server so you can work with my coding sessions.",
+    `Name it "deus" and use this address (Streamable HTTP, no sign-in): ${address}`,
+    "It is Deus on this computer. The address contains a private key, so keep it in your own user settings and never in a repository. Once it is added, start with whoami and list_sessions. If its tools only appear after a restart, tell me.",
+  ].join("\n\n");
+}

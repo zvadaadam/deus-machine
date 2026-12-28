@@ -6,7 +6,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app";
 import { stopProcessGroups } from "@shared/lib/process-groups";
 import { allowAgentlessForEnv } from "@shared/lib/child-env";
-import { beforeBreadcrumb } from "@shared/lib/sentry-filters";
+import { beforeBreadcrumb, beforeSendBackend } from "@shared/lib/sentry-filters";
 import {
   closeAll as closeAllWsConnections,
   onDeviceConnectionsChange,
@@ -43,6 +43,7 @@ import {
 import { initAutomations } from "./services/automations";
 import { refreshCloudOrganizations } from "./services/cloud-settings.service";
 import { forgetUnusedAssistants } from "./services/assistants";
+import { configureLocalApps, stopLocalApps } from "./services/assistants/local-apps";
 import { startIntegrations } from "./services/integrations";
 import { excludeExistingWorkspaceContext } from "./services/workspace-checkout";
 import { failInterruptedWorkspaces } from "./services/workspace-init.service";
@@ -67,6 +68,7 @@ Sentry.init({
     }),
   ],
   beforeBreadcrumb,
+  beforeSend: beforeSendBackend,
   initialScope: { tags: { process: "backend" } },
 });
 
@@ -170,6 +172,7 @@ async function onListening(port: number): Promise<void> {
   // After interrupted chats are settled: chats still owed their bots' answers get them.
   restoreCoordinatorReports();
   startBots();
+  await configureLocalApps();
 
   // CRITICAL: Machine-readable port output for Electron main process and dev.
   // Emitted after the engine starts so launchers see a fully wired runtime.
@@ -263,8 +266,9 @@ function shutdown() {
   console.log("\nShutting down...");
   // First, so a checkout or a setup script stops while the rest shuts down.
   stopProcessGroups();
+  const localApps = stopLocalApps();
   const report = process.exitCode === 1 ? Sentry.close(2000) : undefined;
-  void Promise.allSettled([agentService.shutdown(), deviceHub.shutdown(), report]).then(
+  void Promise.allSettled([agentService.shutdown(), deviceHub.shutdown(), localApps, report]).then(
     async ([engine, devices]) => {
       try {
         try {

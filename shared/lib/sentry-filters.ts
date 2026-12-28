@@ -30,6 +30,15 @@ export function beforeSend(event: ErrorEvent): ErrorEvent | null {
   }
 }
 
+/** Node names a transaction after the request path even when request data excludes the URL. */
+export function beforeSendBackend(event: ErrorEvent): ErrorEvent {
+  return {
+    ...event,
+    transaction: undefined,
+    request: event.request && { method: event.request.method },
+  };
+}
+
 /** The rest of an address can name a person's file, hold a key, or be a whole picture (`data:`). */
 function schemeAndHost(address: string): string {
   try {

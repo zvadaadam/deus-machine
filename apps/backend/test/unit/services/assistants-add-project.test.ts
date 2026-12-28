@@ -10,7 +10,17 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { OperatorError } from "@zvada/agent-server/operator";
 import type { AnyOp } from "@shared/api/op";
 import { CATALOG_MODEL_LISTS } from "@shared/models";
@@ -22,12 +32,15 @@ const state = vi.hoisted(() => ({
   ops: {} as Record<string, (input: Record<string, unknown>) => unknown>,
   run: null as unknown as (op: { name: string; kind: string }, input: unknown) => Promise<unknown>,
   stored: {} as Record<string, string>,
+  settings: new Map<string, unknown>(),
   report: vi.fn(),
   uuid: 0,
 }));
 
 vi.mock("../../../src/lib/database", () => ({ getDatabase: () => state.db }));
 vi.mock("../../../src/services/query-engine", () => ({
+  runAs: (ctx: Ctx, op: AnyOp, input: unknown) =>
+    new Registry(handlers).run(op.name, op.kind, input, ctx),
   runAsThisComputer: (op: AnyOp, input: Record<string, unknown>) => {
     const standIn = state.ops[op.name];
     return standIn ? Promise.resolve(standIn(input ?? {})) : state.run(op, input);
@@ -38,7 +51,10 @@ vi.mock("../../../src/services/query-engine", () => ({
 vi.mock("../../../src/services/server-name", () => ({ getServerName: () => "Proof Mac" }));
 vi.mock("@sentry/node", () => ({ captureException: state.report }));
 vi.mock("../../../src/services/agent/service", () => ({}));
-vi.mock("../../../src/services/settings.service", () => ({ getSetting: () => undefined }));
+vi.mock("../../../src/services/settings.service", () => ({
+  getSetting: (key: string) => state.settings.get(key),
+  saveSetting: (key: string, value: unknown) => state.settings.set(key, value),
+}));
 vi.mock("../../../src/services/streams", () => ({ publish: vi.fn(), openWith: vi.fn() }));
 vi.mock("../../../src/services/account-session", () => ({
   currentAccountSession: () => ({ accountId: "user_a", cloudUrl: "https://cloud.test" }),
@@ -75,11 +91,16 @@ vi.mock("../../../src/services/project-environment.service", () => ({
 vi.mock("../../../src/services/recent-projects.service", () => ({ listRecentProjects: vi.fn() }));
 vi.mock("@shared/lib/uuid", () => ({ uuidv7: () => `repo-${++state.uuid}` }));
 
-import { LOCAL_CALLER, Registry, type Caller } from "../../../src/api/registry";
+import { LOCAL_CALLER, Registry, type Caller, type Ctx } from "../../../src/api/registry";
 import handlers from "../../../src/api/assistants";
 import repoHandlers from "../../../src/api/repos";
 import * as api from "@shared/api/assistants";
 import { _resetOperator } from "../../../src/services/operator";
+import {
+  configureLocalApps,
+  localAppsAddress,
+  stopLocalApps,
+} from "../../../src/services/assistants/local-apps";
 import { NOT_ALLOWED_YET, READ_ONLY } from "../../../src/services/assistants/sentences";
 import { homeRelative } from "../../../src/services/operator/home-relative";
 import { CLONE_REFUSALS } from "../../../src/lib/clone-address";
@@ -224,6 +245,7 @@ beforeEach(() => {
   fs.rmSync(release, { force: true });
   state.uuid = 0;
   state.stored = { claude: "operate" };
+  state.settings.clear();
   state.db = new Database(":memory:");
   state.db.exec(SCHEMA_SQL);
   const registry = new Registry(repoHandlers);
@@ -553,6 +575,35 @@ describe("a clone", () => {
     await expect(addProject("acme/missing")).rejects.toThrow("could not clone");
     expect(clones()).toHaveLength(2);
   });
+
+  it.each([
+    ["off", "Access for apps on this computer is off."],
+    ["reset", "This address was turned off or replaced."],
+    ["read", READ_ONLY],
+  ] as const)(
+    "refuses to add a local app's project after %s during the clone",
+    async (change, refusal) => {
+      vi.stubEnv("DEUS_LOCAL_APPS_PORT", "0");
+      onTestFinished(stopLocalApps);
+      await configureLocalApps({ access: "operate" });
+      const params = { name: "add_project", arguments: { repository: "acme/slow" } };
+      const call = fetch(localAppsAddress()!, {
+        method: "POST",
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params }),
+      }).catch(() => null);
+      await vi.waitFor(() => expect(clones()).toHaveLength(1), { timeout: 5000 });
+      await configureLocalApps(change === "reset" ? "reset" : { access: change });
+      // Off closes the connection and reset ends the call. Join the same clone
+      // from the window to hear the outcome of the original caller's addRepo.
+      const outcome = addProject("acme/slow");
+      fs.writeFileSync(release, "");
+      await expect(outcome).rejects.toThrow(`but could not add the project. ${refusal}`);
+      await call;
+      expect(clones()).toHaveLength(1);
+      expect(projects()).toEqual([]);
+    },
+    15_000
+  );
 
   it("still running at the caller's limit is said so; a second call joins it, and one after it ends hears the outcome", async () => {
     const first = await addProject("acme/slow", ending(7));

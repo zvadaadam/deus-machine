@@ -3,6 +3,7 @@
  * first, and each request to connect is announced once while the app is open.
  */
 
+import type { LocalAppsAccess } from "@shared/api/assistants";
 import type { Assistant, AssistantAccess, AssistantDecision } from "@shared/types/assistants";
 
 const RANK: Record<AssistantAccess, number> = { pending: 0, read: 1, operate: 1, denied: 2 };
@@ -23,11 +24,13 @@ export function sortAssistants(assistants: readonly Assistant[]): Assistant[] {
 /** The access a person allows an assistant: every decision but denying it. */
 export type AllowedAccess = Exclude<AssistantDecision, "denied">;
 
-export const ACCESS_CHOICES: {
-  value: AllowedAccess;
+export interface AccessChoice<Access extends string = AllowedAccess> {
+  value: Access;
   label: string;
   description: string;
-}[] = [
+}
+
+export const ACCESS_CHOICES: AccessChoice[] = [
   { value: "read", label: "Read only", description: "See workspaces, conversations and changes." },
   {
     value: "operate",
@@ -36,10 +39,11 @@ export const ACCESS_CHOICES: {
   },
 ];
 
-export function accessLabel(access: AssistantAccess): string {
-  if (access === "denied") return "Denied";
-  return ACCESS_CHOICES.find((choice) => choice.value === access)?.label ?? "Waiting";
-}
+/** The same choices for the apps on this computer, which share one access that can be off. */
+export const LOCAL_ACCESS_CHOICES: AccessChoice<LocalAppsAccess>[] = [
+  { value: "off", label: "Off", description: "No app on this computer can connect." },
+  ...ACCESS_CHOICES,
+];
 
 /** Shortens a long id in the middle, keeping both ends readable: `abcdefgh…uvwxyz`. */
 export function shortenMiddle(value: string, max = 20): string {

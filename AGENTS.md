@@ -74,7 +74,7 @@ Backend ⊃ Agent engine (apps/agent-server/) — in process, the standard wire 
 
 **Electron Main** — Thin shell. Window lifecycle, native dialogs, process spawning. No business logic. It starts the backend and restarts one that exits, five times at most unless one stays up a minute (`backend-process.ts`). The backend stops when the desktop does, however that ends: its stdin is a pipe the desktop holds (`apps/backend/src/lib/parent-stdin.ts`), whose first line is the backend's spawn token. The token is in no process's environment, where every child would inherit it and `ps eww` would show it; the desktop keeps it in memory (`deus-cloud-provision.ts`). The preload offers the window only what the web app calls, and never the backend's spawn token; `test/unit/desktop/ipc-surface.test.ts` holds the preload, the main handlers and the web app's calls equal, so an unused channel is deleted, not kept. Every renderer runs sandboxed, so both preloads are single CommonJS files that require only `electron`. The window's preload removes Electron's `Error invoking remote method …` wrapper from a failed call, so the person reads exactly the sentence main threw: write it for them, saying what happened and what to do. On macOS an unpackaged build names itself `Deus Dev <Electron version>` before `ready`, so its Keychain item is its own and a development run never asks for the password to another build's. A main-process handler answers only the window's own page, never a Browser-tab guest or a frame inside the window (`index.ts`); web permissions are refused unless listed (`permissions.ts`), so a page in the Browser tab gets no camera, microphone, location, notifications or other apps. Only the packaged app registers `deus://workspace?id=<workspace id>` (with `&session=<chat id>` for a chat). The main process keeps the latest link accepted by `shared/workspace-link.ts` until the window's own page asks, and hands it only the validated ids. The installed app cannot be run as Node, given Node flags or inspected, and loads only its own checked `app.asar` (the fuses in `electron-builder.yml`).
 
-**Backend (Hono)** — All business logic. DB reads/writes, config, agent event persistence, tool relay, PTY, file watching. Operations in `src/api/`, answered over the socket; the few HTTP routes under `/api`. The agent engine runs inside the backend process. A request from this computer needs no token, so it must be addressed to `localhost`, `127.0.0.1` or `[::1]` and come from no page or a page whose origin is in `DEUS_WEB_ORIGINS`, which the launcher sets (`shared/web-origins.ts`; `middleware/loopback-origin-gate.ts`): the desktop passes its window's origin (`app://deus` packaged, served by `apps/desktop/main/app-protocol.ts`; Vite's in dev), `dev:web` and the e2e runners `LOOPBACK_WEB_ORIGINS`. A backend started without it trusts no page. The app opens no remote-debugging port; agents drive the `agent-browser` CLI, one session per chat (instance-scoped `deus-<instance hash>-<chat hash>`, 15 min idle timeout, locked via a PATH launcher wrapper in `scripts/runtime/agent-clis.ts` that strips `AGENT_BROWSER_*` overrides and blocks unsafe flags). In the desktop app a local chat's CLI drives tabs of the person's Browser (see "One browser"); where there is no Deus window it runs a private headless browser. Agents open or leave a page with the person through the `BrowserShow` MCP tool (auto-opening loopback origins only; external origins wait for a click on the card's Open button).
+**Backend (Hono)** — All business logic. DB reads/writes, config, agent event persistence, tool relay, PTY, file watching. Operations in `src/api/`, answered over the socket; the few HTTP routes under `/api`. The agent engine runs inside the backend process. A request from this computer needs no token, so it must be addressed to `localhost`, `127.0.0.1` or `[::1]` and come from no page or a page whose origin is in `DEUS_WEB_ORIGINS`, which the launcher sets (`shared/web-origins.ts`; `middleware/loopback-origin-gate.ts`): the desktop passes its window's origin (`app://deus` packaged, served by `apps/desktop/main/app-protocol.ts`; Vite's in dev), `dev:web` and the e2e runners `LOOPBACK_WEB_ORIGINS`. A backend started without it trusts no page. The app opens no remote-debugging port; agents drive the `agent-browser` CLI, one session per chat (instance-scoped `deus-<instance hash>-<chat hash>`, 15 min idle timeout, locked via a PATH launcher wrapper in `scripts/runtime/agent-clis.ts` that strips `AGENT_BROWSER_*` overrides and blocks unsafe flags). In such a session `agent-browser skills get core` prints Deus's own guide (`scripts/runtime/agent-browser-skills/core/SKILL.md`, staged beside the binary); its test checks the commands, subcommands and flags the guide names against the pinned CLI's help and runs every refusal it lists through the launcher. The npm CLI has no launcher and does not carry the guide. In the desktop app a local chat's CLI drives tabs of the person's Browser (see "One browser"); where there is no Deus window it runs a private headless browser. Agents open or leave a page with the person through the `BrowserShow` MCP tool (auto-opening loopback origins only; external origins wait for a click on the card's Open button).
 
 **Agent engine** (`apps/agent-server/`) — Stateless. `@zvada/agent-server` with deus's seams: the Deus tools (one source, `deusTools`, with the session tools the backend adds beside them (`chatTools`), handed to the engine as `hostTools`: the engine gives them to every harness as the MCP server `deus_chat_tools`, in process for Claude and at its own loopback for Codex and Gemini, and each call names the session, the turn and its mode), the tool policy, checkpoint hooks and titles. No DB access, no direct frontend communication; the tools reach the backend through `host-link.ts`, which the backend registers (`startEngine`). Keep blocking work off it: it shares the backend's event loop. A turn does not survive the process (the engine keeps turns in memory), so at engine start every local chat the database still shows working or waiting is settled as an error saying Deus quit mid-turn (`settleInterruptedSessions` in `services/agent/persistence.ts`; cloud chats are the platform's to settle).
 
@@ -361,12 +361,13 @@ browser. The chat's turn note tells it where it browses (`windowBrowser` in
   in its page, takes a show of an address on its own origin, whoever opened it
   (`showUrlInBrowserTabState`). A show never changes the tab whose page holds the person's focus:
   it marks its own tab unseen, or opens another behind.
-- **Not yet.** A PDF of a page that embeds another site's frame (Electron 45 never finishes it),
-  recording and performance traces on an agent's tab, each refused in words where a command can
-  tell. `window.prompt()` throws in every Browser tab: Electron has none. A full-page screenshot
-  of a page taller than one screen is scaled down to fit one screen's surface, since Electron 45
-  repeats a guest's first screen in a larger capture. A popup has no `window.opener`, as in the
-  person's own tabs.
+- **Not yet.** A PDF of a page that embeds another site's frame (Electron 45 never finishes it)
+  and performance traces on an agent's tab are refused in words. So is recording, by the
+  launcher: `record start` reports success before the link can refuse it, and the CLI then
+  loses its tab. `window.prompt()` throws in every Browser tab: Electron has none. A full-page
+  screenshot of a page larger than one screen is refused in words: Electron 45 repeats a
+  guest's first screen in a larger capture, and one scaled to fit the surface came back
+  cropped nine times in ten. A popup has no `window.opener`, as in the person's own tabs.
 - `bun run test:e2e:agent-browser` runs the journey in the built desktop app, hidden, with the
   pinned CLI. `bun run test:e2e:agent-browser:real` puts real Claude Code, Codex and Gemini through
   a form, a sign-in step, a download, a confirm, a PDF and a field in another site's frame in that
@@ -874,7 +875,7 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   sends before the first answer, and only the first is acted on, refused or
   not, until the relay says that client left. A pairing request is answered
   once as well.
-- **Who is calling.** An admitted connection carries one `Caller`
+- **Who is calling.** An admitted WebSocket connection carries one `Caller`
   (`api/registry.ts`) to the handler its frame asks for and to the tools: this
   computer's window, a device on the local network, a device through the relay,
   or an assistant. Handlers ask `caller.kind`; only a device has a device id,
@@ -947,6 +948,18 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   `setAssistantAccess`, `removeAssistant` in `shared/api/assistants.ts`) is
   full access only. The address a person pastes into one is the tunnel's, on
   `relayStatus` (`assistantUrl`).
+- **Apps on this computer** (Experimental) use the same tools without an account
+  or relay. The private `local_apps` preference is off by default. With `read`
+  or `operate`, `services/assistants/local-apps.ts` answers only
+  `POST http://127.0.0.1:43870/mcp/<key>` (43871 in development,
+  `DEUS_LOCAL_APPS_PORT` in tests). It refuses any Origin and any Host outside
+  loopback. It calls `agentMcp` as “Local app”. All local apps share that
+  assistant and its call limit. Only this computer's window reads or changes
+  these settings. The live `localApps` read and both writes give access, state
+  and port. Only `localAppsAddress` gives the key. If the listener cannot start,
+  it reports `unavailable` and tries again on the next change or restart.
+  A request a local app abandons keeps running, but turning access off or
+  replacing the address ends it at once.
 - **What an assistant reaches**: one operation, `agentMcp` (one MCP JSON-RPC
   message or a batch in, the response, an array or null out). This computer
   answers MCP itself: the handler is `createMcpHandler` from
@@ -1006,6 +1019,9 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   default. If the turn ends before reading the message, it goes first in the queue.
   A kept steer runs only as its own turn, even with `send_now`. The host finds read
   steers in `messages.steer_id` and kept ones in `turns.outcome.undeliveredSteers`.
+  A `start_session` the same caller repeats unchanged within 30 seconds names the session
+  the first one made and starts nothing (the package's rule, so a retry after a lost answer
+  makes no second workspace). A different `title` starts the task again.
   For a new workspace, `start` holds the first task until its chat is ready and sends
   it as the turn the package minted. A stop drops it. If setup takes over 30 minutes
   or the first send fails, the chat says so unless another turn took it. At its commit, in one synchronous step, the host refuses
@@ -1367,7 +1383,7 @@ through `services/gateways/connections.ts`, one read at a time per revision. A t
 use the validated `retryAt` for Continue, and use `reason` for credential refusal. Never match gateway error text.
 `mergeProxyExclusions` in `shared/lib/child-env.ts` preserves loopback at backend start and when the login shell is merged, so gateway and engine relay traffic stays direct.
 The backend adds the loopback names to both `NO_PROXY` and `no_proxy` for itself and everything it starts, terminals included.
-`fromThisComputer` in `api/gateways.ts` limits changes to this computer, including its window. Paired devices and assistants can read the public list.
+`fromThisComputer` in `api/registry.ts` limits gateway changes to this computer's window. Paired devices can read the public list.
 `test/e2e/model-picker.browser.mjs` covers the gateway rail, agent tabs, model list and thinking column.
 
 ### Adding an operation or a stream
@@ -1420,10 +1436,10 @@ Vitest with `vi.mock()` and `vi.hoisted()`. Tests live outside `src/` — never 
 The backend unit tests run the checkout on Node. The desktop ships a Bun backend,
 with `bun:sqlite` behind `apps/backend/src/lib/sqlite.ts` and Bun's own terminal
 behind `openPty` in `services/pty.service.ts`. `bun run test:bun` runs
-`sqlite-parity.test.ts`, `pty-parity.test.ts`, `terminal-screen.test.ts` and
-`fs-watcher-parity.test.ts` on that runtime. The same files run on Node inside
-`test:backend`. Add a case there when the backend starts using another SQLite or
-terminal call.
+`sqlite-parity.test.ts`, `pty-parity.test.ts`, `terminal-screen.test.ts`,
+`fs-watcher-parity.test.ts`, `ws-parity.test.ts` and `local-apps-parity.test.ts`
+on that runtime. The same files run on Node inside `test:backend`. Add a case
+there when the backend starts using another SQLite, terminal or listener call.
 
 `bun run smoke:cli-package` packs the npm CLI, installs the
 tarball into an empty folder and runs `deus --version` and `deus start`. It

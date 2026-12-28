@@ -424,6 +424,31 @@ it("joins a held start within the caller’s deadline", { timeout: 45000 }, asyn
   expect(primary).toContain(checked);
 });
 
+it("reuses an answered start unless the title changes", { timeout: 45000 }, async () => {
+  const agent = await startEngine();
+  agent.release(0);
+  const start = { ...task, wait: 60 };
+  const first = await call("writer", "start_session", start);
+  expect(first).toContain(checked);
+
+  const repeat = await call("writer", "start_session", start);
+  const { session, sessionId, head } = checkout();
+  expect(first).toContain(head);
+  expect(repeat).toContain(
+    `Nothing new was started. An identical start from you already made "${session}" (id "${sessionId}")`
+  );
+  const turns = db.prepare("SELECT session_id FROM turns").pluck();
+  expect(turns.all()).toEqual([sessionId]);
+
+  const title = "Second price audit";
+  const second = await call("writer", "start_session", { ...start, title });
+  expect(second).toContain(checked);
+  await agent.started(1, task.message);
+  const titles = db.prepare("SELECT title FROM workspaces ORDER BY title").pluck().all();
+  expect(titles).toEqual([task.title, title]);
+  expect(new Set(turns.all()).size).toBe(2);
+});
+
 it("wakes on turn end and records senders and stopper", { timeout: 45000 }, async () => {
   const agent = await startEngine();
   await approve("reviewer");

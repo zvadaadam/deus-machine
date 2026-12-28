@@ -1102,7 +1102,6 @@ export function createDeusHost(): DeusHost {
     },
 
     authorize(caller, { effect, tool }) {
-      if (caller.auth.kind !== "assistant") return undefined;
       // Feedback to the Deus team changes nothing here: an assistant allowed to read may send it.
       const wanted = effect === "read" || tool === "send_feedback" ? "read" : "operate";
       const refusal = refusalFor(caller.auth, wanted);
@@ -1112,6 +1111,8 @@ export function createDeusHost(): DeusHost {
     // whoami adds only the context the caller can act on.
     async describe(caller) {
       if (caller.kind === "session") return coordinatorNote(caller);
+      if (caller.auth.kind === "local-app")
+        return `access: ${refusalFor(caller.auth, "operate") ? "read" : "operate"}. ${whereSentence()}`;
       if (caller.auth.kind !== "assistant") return whereSentence();
       return `access: ${storedAssistant(caller.auth)?.access ?? "none"}. ${whereSentence()}`;
     },
