@@ -102,7 +102,7 @@ it("joins published ids to the pinned client catalog, leaves unknowns in Setting
   const { DEFAULT_PINS } = await import("@zvada/agent-server/core");
   const publicRows = [
     { id: "gpt-6.2-astra", owned_by: "openai" },
-    { id: "claude-sonnet-4-6", owned_by: "anthropic" },
+    { id: "claude-sonnet-5-6", owned_by: "anthropic" },
     { id: "gpt-image-2", owned_by: "openai" },
     { id: "gpt-lookalike", owned_by: "openai" },
     {
@@ -144,7 +144,7 @@ it("joins published ids to the pinned client catalog, leaves unknowns in Setting
       runner: "codex-app-server",
       thinkingByFormat: { responses: { levels: ["medium", "high"], default: "medium" } },
     });
-    expect(models[1]).toMatchObject({ label: "Sonnet 4.6", runner: "claude-code" });
+    expect(models[1]).toMatchObject({ label: "Sonnet 5.6", runner: "claude-code" });
     expect(models[2]).toMatchObject({ excluded: "hidden" });
     expect(models[3]?.runner).toBeUndefined();
     expect(models[4]?.runner).toBe("codex-app-server");

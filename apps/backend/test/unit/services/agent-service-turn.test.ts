@@ -9,6 +9,8 @@ import {
   type HarnessCliProgress,
 } from "@zvada/agent-server/protocol";
 import { api } from "@shared/api";
+import { TELL_USER } from "@shared/agent-message";
+import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
 import { SCHEMA_SQL } from "@shared/schema";
 import repoHandlers from "../../../src/api/repos";
 import sessionHandlers from "../../../src/api/sessions";
@@ -23,7 +25,8 @@ import {
   sendOrQueue,
   userEcho,
 } from "../../../src/services/agent/queue";
-import { sendMessage } from "../../../src/services/agent/turns";
+import { sendMessage, stopSession } from "../../../src/services/agent/turns";
+import { persistPart } from "../../../src/services/agent/persistence";
 import * as agentEvents from "../../../src/services/agent/event-handler";
 import * as gateways from "../../../src/services/gateways/connections";
 import * as gatewayTurn from "../../../src/services/gateways/turn";
@@ -64,6 +67,9 @@ const start = () =>
   agentService.startTurn(SESSION, TURN, "claude-code", "hello", { cwd: "/tmp/nonexistent-ws" });
 
 describe("agentService.startTurn", () => {
+  const closeSession = vi.fn();
+  const prepareClis = vi.fn();
+  const authStatus = vi.fn();
   let events: agentEvents.AgentEventHandler;
   let progress: (update: HarnessCliProgress) => void;
   beforeEach(async () => {
@@ -84,12 +90,14 @@ describe("agentService.startTurn", () => {
       getAgents: () => [],
       isConnected: () => true,
       engine: {
+        closeSession,
         onAuthUpdated: () => () => {},
         onCliProgress(handler: typeof progress) {
           progress = handler;
           return () => {};
         },
-        prepareClis: async () => [{ harness: "claude-code", state: "failed", error: "Bad path" }],
+        prepareClis,
+        authStatus,
       },
       close: vi.fn().mockResolvedValue(undefined),
     });
@@ -175,6 +183,266 @@ describe("agentService.startTurn", () => {
     });
 
     expect(ownership.holdingTurn(SESSION)?.turnId).toBe(TURN);
+  });
+
+  describe("switching a chat on Send", () => {
+    const change = {
+      sessionId: SESSION,
+      turnId: TURN,
+      switchFrom: "claude-code",
+      agentHarness: "codex-app-server",
+      model: "gpt-6.3-astra",
+      content: "What was the word?",
+    } as const;
+    const current = () => db.prepare("SELECT * FROM sessions WHERE id = ?").get(SESSION);
+    beforeEach(() => {
+      prepareClis.mockResolvedValue([{ harness: change.agentHarness, state: "ready" }]);
+      authStatus.mockResolvedValue([{ harness: change.agentHarness, state: "signed_in" }]);
+      db.exec(`
+        UPDATE sessions SET agent_session_id = 'old', context_token_count = 400, context_used_percent = 10;
+        INSERT INTO messages (id, session_id, role) VALUES ('m', 'sess-1', 'user');
+        INSERT INTO parts (id, session_id, message_id, type, data)
+        VALUES ('p', 'sess-1', 'm', 'text', '{"id":"p","sessionId":"sess-1","messageId":"m","type":"text","text":"Remember lime","state":"done"}');
+      `);
+    });
+
+    it.each(["failed", "signed_out", "unknown"])(
+      "leaves the old agent open if the destination isn't ready (%s)",
+      async (state) => {
+        if (state === "failed") prepareClis.mockResolvedValueOnce([{ state }]);
+        else authStatus.mockResolvedValueOnce([{ state }]);
+        await expect(sendOrQueue(change)).rejects.toThrow("Settings → AI Providers");
+        expect(closeSession).not.toHaveBeenCalled();
+        expect(mockLinkStartTurn).not.toHaveBeenCalled();
+        expect(current()).toMatchObject({
+          status: "idle",
+          agent_harness: change.switchFrom,
+          agent_session_id: "old",
+          context_token_count: 400,
+        });
+      }
+    );
+
+    async function startSwitch(write: "saved" | "failed") {
+      if (write === "failed")
+        db.exec(`CREATE TEMP TRIGGER simulate_locked BEFORE UPDATE OF agent_harness ON sessions
+                 BEGIN SELECT RAISE(FAIL, 'one unavailable write'); END`);
+      const turn = { sessionId: SESSION, turnId: TURN, timestamp: Date.now() };
+      mockLinkStartTurn.mockResolvedValue(turn);
+      await sendOrQueue(change);
+      if (write === "failed") db.exec("DROP TRIGGER simulate_locked");
+      events.handle({
+        sessionId: SESSION,
+        seq: 1,
+        event: {
+          ...turn,
+          type: "turn.started",
+          execution: { harness: change.agentHarness, model: change.model },
+        },
+      });
+      return turn;
+    }
+
+    it("saves the agent and its native id together if the first switch write fails", async () => {
+      const turn = await startSwitch("failed");
+      events.handle({
+        sessionId: SESSION,
+        seq: 2,
+        event: {
+          type: "session.created",
+          sessionId: SESSION,
+          nativeSessionId: "new",
+          harness: change.agentHarness,
+          timestamp: Date.now(),
+        },
+      });
+      events.handle({
+        sessionId: SESSION,
+        seq: 3,
+        event: { ...turn, type: "turn.ended", stopReason: "end_turn" },
+      });
+      expect(current()).toMatchObject({
+        agent_harness: change.agentHarness,
+        agent_session_id: "new",
+        context_token_count: 0,
+      });
+    });
+
+    it("keeps the chat and its text, replacing the resume id only once even if events beat the reply", async () => {
+      closeSession.mockImplementationOnce(() => {
+        events.handle({
+          sessionId: SESSION,
+          seq: 1,
+          event: {
+            type: "session.ended",
+            sessionId: SESSION,
+            reason: "closed",
+            timestamp: Date.now(),
+          },
+        });
+      });
+      mockLinkStartTurn.mockImplementationOnce(() => {
+        expect(current()).toMatchObject({ agent_harness: "claude-code", agent_session_id: "old" });
+        events.handle({
+          sessionId: SESSION,
+          seq: 2,
+          event: {
+            type: "turn.started",
+            sessionId: SESSION,
+            turnId: TURN,
+            timestamp: Date.now(),
+            execution: { harness: change.agentHarness, model: change.model },
+          },
+        });
+        expect(current()).toMatchObject({
+          agent_harness: change.agentHarness,
+          agent_session_id: null,
+        });
+        events.handle({
+          sessionId: SESSION,
+          seq: 3,
+          event: {
+            type: "session.created",
+            sessionId: SESSION,
+            nativeSessionId: "new",
+            harness: change.agentHarness,
+            timestamp: Date.now(),
+          },
+        });
+        return { sessionId: SESSION, turnId: TURN };
+      });
+      await sendOrQueue(change);
+      await sendOrQueue(change);
+      expect(closeSession).toHaveBeenCalledExactlyOnceWith(SESSION);
+      expect(mockLinkStartTurn).toHaveBeenCalledOnce();
+      const { config, input } = mockLinkStartTurn.mock.calls[0]![0];
+      expect(config.resumeSessionId).toBeUndefined();
+      expect(config.harness).toBe(change.agentHarness);
+      expect(noteText(input)).toContain("user: Remember lime");
+      expect(personText(input)).toBe(change.content);
+      expect(current()).toMatchObject({
+        agent_harness: change.agentHarness,
+        agent_session_id: "new",
+        message_count: 1,
+        context_token_count: 0,
+        context_used_percent: 0,
+      });
+    });
+
+    it("keeps the original agent and resume id if the new start is refused", async () => {
+      mockLinkStartTurn.mockRejectedValue(
+        new WireRequestError(WIRE_ERROR_CODES.turnActive, "busy")
+      );
+      await expect(sendOrQueue(change)).rejects.toMatchObject({ name: "ChatBusyError" });
+      expect(current()).toMatchObject({
+        agent_harness: "claude-code",
+        agent_session_id: "old",
+        context_token_count: 400,
+      });
+      expect(queuedMessages(SESSION).items).toEqual([]);
+    });
+
+    it("honors Stop while closing the previous agent, before sending the new turn", async () => {
+      const closing = Promise.withResolvers<void>();
+      closeSession.mockReturnValueOnce(closing.promise);
+      const sending = sendOrQueue(change);
+      await vi.waitFor(() => expect(closeSession).toHaveBeenCalledOnce());
+      const stopping = stopSession({ sessionId: SESSION });
+      closing.resolve();
+      await expect(sending).rejects.toThrow("Stopped before it started.");
+      await stopping;
+      expect(mockLinkStartTurn).not.toHaveBeenCalled();
+      expect(current()).toMatchObject({
+        status: "idle",
+        agent_harness: "claude-code",
+        agent_session_id: "old",
+      });
+    });
+
+    it("keeps the person's words after a long run of tools and nested agents", async () => {
+      const add = db.prepare(
+        "INSERT INTO messages (id, session_id, role, parent_tool_call_id) VALUES (?, ?, 'assistant', ?)"
+      );
+      for (let i = 0; i < 24; i++) {
+        const id = `work-${i}`;
+        const base = { id, sessionId: SESSION, messageId: id };
+        const nested = i === 1;
+        const sent = i === 0;
+        add.run(id, SESSION, nested ? "task" : null);
+        persistPart(
+          SESSION,
+          id,
+          nested
+            ? { ...base, type: "text", text: "internal", state: "done" }
+            : {
+                ...base,
+                type: "tool",
+                toolCallId: id,
+                toolName: sent ? TELL_USER : "Read",
+                mcp: sent ? { server: DEUS_TOOLS_SERVER, tool: TELL_USER } : undefined,
+                state: {
+                  status: "completed",
+                  input: sent ? { message: "Working on it" } : {},
+                  output: "internal",
+                  time: { start: 1, end: 2 },
+                },
+              },
+          0
+        );
+      }
+      mockLinkStartTurn.mockResolvedValue({ sessionId: SESSION, turnId: TURN });
+      await sendOrQueue(change);
+      const history = noteText(mockLinkStartTurn.mock.calls[0]![0].input);
+      expect(history).toContain("user: Remember lime");
+      expect(history).toContain("assistant: Working on it");
+      expect(history).not.toContain("internal");
+    });
+
+    it.each(["saved", "failed"] as const)(
+      "repeats the handoff after an early exit before session.created (switch write %s)",
+      async (write) => {
+        const turn = await startSwitch(write);
+        events.handle({
+          sessionId: SESSION,
+          seq: 2,
+          event: {
+            ...turn,
+            type: "turn.ended",
+            stopReason: "error",
+            error: { category: "auth", message: "Sign in" },
+          },
+        });
+        expect(current()).toMatchObject({
+          agent_harness: change.agentHarness,
+          agent_session_id: null,
+        });
+        await sendOrQueue({ ...change, turnId: "again", switchFrom: undefined });
+        expect(noteText(mockLinkStartTurn.mock.calls[1]![0].input)).toContain(
+          "user: Remember lime"
+        );
+        expect(closeSession).toHaveBeenCalledOnce();
+      }
+    );
+
+    it("refuses stale switches and never queues a switch behind another turn", async () => {
+      await expect(sendOrQueue({ ...change, switchFrom: "gemini" })).rejects.toThrow(
+        "can't switch"
+      );
+      mockLinkStartTurn.mockResolvedValue({ sessionId: SESSION, turnId: "busy" });
+      const first = {
+        sessionId: SESSION,
+        turnId: "busy",
+        agentHarness: change.switchFrom,
+        model: "opus",
+        content: "first",
+      };
+      await sendOrQueue(first);
+      await expect(sendOrQueue(change)).rejects.toMatchObject({ name: "ChatBusyError" });
+      await sendOrQueue({ ...first, turnId: "later", content: "second" });
+      await expect(sendOrQueue(change)).rejects.toThrow("queued messages");
+      expect(closeSession).not.toHaveBeenCalled();
+      expect(queuedMessages(SESSION).items).toHaveLength(1);
+    });
   });
 
   describe("the cause of a local turn error", () => {

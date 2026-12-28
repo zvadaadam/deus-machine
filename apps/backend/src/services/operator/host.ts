@@ -95,6 +95,7 @@ import {
   ChatBusyError,
   DifferentTurnMessageError,
 } from "../../lib/errors";
+import { viewMessage } from "../../lib/message-text";
 import { computeWorkspacePath } from "../../middleware/workspace-loader";
 import { holdingTurn, setupStop } from "../agent/chat-turn";
 import { persistUndeliveredFirstTask } from "../agent/persistence";
@@ -106,7 +107,6 @@ import { sendMessage, stopSession } from "../agent/turns";
 import { invalidate, onInvalidate, runAsThisComputer as run } from "../query-engine";
 import { getServerName } from "../server-name";
 import { assertMayWrite, refusalFor, storedAssistant } from "../assistants";
-import { viewMessage } from "./closing-words";
 import { homeRelative } from "./home-relative";
 import { replyFor, waitingOf } from "./waiting";
 

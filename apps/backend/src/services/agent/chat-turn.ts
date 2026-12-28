@@ -7,6 +7,7 @@ import { ACTIVE_TURN_STATUSES, type AgentHarness } from "@shared/enums";
 import type { ThinkingLevel } from "@shared/protocol";
 import { invalidate } from "../query-engine";
 import {
+  persistAgentSwitch,
   persistSessionStatus,
   persistStopCredit,
   persistStopStatus,
@@ -126,10 +127,12 @@ export function gatewayExecution(gateway: GatewayAttribution) {
 type Turn = {
   turnId: string;
   requestedTurnId?: string;
+  unsavedSwitch?: AgentHarness;
   phase: "preparing" | "starting" | "running";
   sentAt?: number;
   requested?: {
     harness: AgentHarness;
+    switchFrom?: AgentHarness;
     model: string;
     thinkingLevel?: string;
     permissionMode?: string;
@@ -227,6 +230,12 @@ export function admitTurn(
   if (source === "start" && !holdingTurn(id)) claimTurn(id, turnId);
   const turn = chats.get(id)?.turn;
   if (turn?.turnId !== turnId || turn.phase === "preparing") return;
+  // Either the acknowledgement or the first event can arrive first. Bind once,
+  // before session.created can supply the new agent's native conversation id.
+  if (turn.phase === "starting" && turn.requested?.switchFrom) {
+    if (persistAgentSwitch(id, turn.requested.harness).ok) notify(id);
+    else turn.unsavedSwitch = turn.requested.harness;
+  }
   turn.phase = "running";
   if (source === "answer") delete turn.setup;
   if (outputAt !== undefined) turn.lastOutputAt = outputAt;

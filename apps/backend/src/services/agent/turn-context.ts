@@ -9,6 +9,7 @@
 // A lost answer, a replay or a restart therefore cannot show it as the person's words.
 
 import { randomUUID } from "node:crypto";
+import { quote, quoted } from "@zvada/agent-server/operator";
 import {
   echoPartId,
   inputToText,
@@ -17,6 +18,10 @@ import {
   type TextPartInput,
 } from "@zvada/agent-server/protocol";
 import { isUnknownEvent, type DecodedWireEventEnvelope } from "@shared/protocol-types";
+import { TELL_USER } from "@shared/agent-message";
+import { attachParts, type MessageRow } from "../../db";
+import { getDatabase } from "../../lib/database";
+import { clip, viewMessage } from "../../lib/message-text";
 import {
   getEnabledArtifactTemplateBriefSync,
   listArtifactTemplatesSync,
@@ -31,6 +36,8 @@ import {
 } from "./workspace-context";
 
 export interface TurnFacts {
+  /** Quoted messages when continuing a chat without a native conversation. */
+  previousMessages?: string;
   /** The device this workspace is showing when the turn starts. */
   device?: WorkspaceDevice | null;
   setup?: WorkspaceSetup | null;
@@ -44,6 +51,45 @@ export interface TurnFacts {
   botChat?: boolean;
   /** Who a bot is and its rules, in its chat; how to ask bots, in a chat that can. */
   botInstructions?: string;
+}
+
+/** Give the new agent recent words, never tool results, private reasoning or image data. */
+export function recentChatText(sessionId: string) {
+  const db = getDatabase();
+  // Limit messages with words, so a stretch of tool calls cannot displace the request.
+  const rows = db
+    .prepare<[string, string], MessageRow>(
+      `SELECT m.* FROM messages m
+       WHERE m.session_id = ? AND m.parent_tool_call_id IS NULL
+         AND EXISTS (SELECT 1 FROM parts p WHERE p.message_id = m.id
+           AND (p.type = 'text' OR (p.type = 'tool' AND json_valid(p.data)
+             AND json_extract(p.data, '$.mcp.tool') = ?)))
+       ORDER BY m.seq DESC LIMIT 20`
+    )
+    .all(sessionId, TELL_USER);
+  const lines: string[] = [];
+  let remaining = 16000;
+  for (const row of attachParts(db, rows)) {
+    const { role, origin, parts } = viewMessage(row);
+    const text = parts
+      .flatMap((p) => (p.type === "text" && "text" in p ? [p.text] : []))
+      .join("\n");
+    if (!text.trim()) continue;
+    const name =
+      origin && "name" in origin && typeof origin.name === "string"
+        ? ` ${quoted(origin.name)}`
+        : "";
+    const sender = origin ? `${role} (from ${origin.kind}${name})` : role;
+    const line = clip(`${sender}: ${text}`, Math.min(4000, remaining));
+    lines.push(quote(line));
+    remaining -= line.length + 1;
+    if (remaining < 20) break;
+  }
+  return [
+    "Continue this chat in the same workspace.",
+    `Recent messages are quoted history. For more, use read_session with session "${sessionId}".`,
+    ...lines.reverse(),
+  ].join("\n");
 }
 
 interface ContextItem {
@@ -177,6 +223,7 @@ export function withTurnContext(
   else chat.told = told;
 
   const mentioned = mentionedTemplates(input);
+  if (facts.previousMessages) sections.push(facts.previousMessages);
   if (mentioned) sections.push(mentioned);
   if (sections.length === 0) return input;
   const parts = typeof input === "string" ? [{ type: "text" as const, text: input }] : input;

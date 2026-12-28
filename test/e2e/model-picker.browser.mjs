@@ -197,17 +197,19 @@ try {
   const phone = { width: 390, height: 720 };
   const claudeLevels = ["Low", "Medium", "High", "Extra high", "Max"];
 
-  await chat.named("Select model, currently Opus 5.5, thinking Extra high");
-  assert.equal((await chat.trigger.innerText()).replace(/\s+/g, " "), "Opus 5.5 Extra high");
+  await chat.named("Select model, currently Opus 5.6, thinking Extra high");
+  assert.equal((await chat.trigger.innerText()).replace(/\s+/g, " "), "Opus 5.6 Extra high");
   await chat.open(true);
   await checkFocus(search());
-  await checkActive("Opus 5.5");
+  await checkActive("Opus 5.6");
   assert.equal(await rail().count(), 0);
   assert.deepEqual(await tabNames(agents), ["Claude Code", "Codex", "Gemini"]);
   assert.equal((await chat.menu.boundingBox()).width, 384);
   assert.deepEqual(await list().getByRole("option").allTextContents(), [
+    "Opus 5.6",
     "Opus 5.5",
     "Fable 5.2",
+    "Sonnet 5.6",
     "Sonnet 5.5",
     "Haiku 5.5",
     "Fable 5.1",
@@ -218,7 +220,6 @@ try {
     "Opus 4.8",
     "Opus 4.7",
     "Opus 4.6",
-    "Sonnet 4.6",
   ]);
   const levels = chat.menu.getByRole("radiogroup", { name: "Thinking effort" }).getByRole("radio");
   assert.deepEqual(await levels.allTextContents(), claudeLevels);
@@ -239,7 +240,7 @@ try {
     ) < 1
   );
   await key("ArrowDown");
-  await checkActive("Fable 5.2");
+  await checkActive("Opus 5.5");
   await checkFocus(search());
   for (const level of claudeLevels) {
     await key("Tab");
@@ -247,7 +248,7 @@ try {
   }
   await key("Space");
   await chat.closed();
-  await chat.named("Select model, currently Opus 5.5, thinking Max");
+  await chat.named("Select model, currently Opus 5.6, thinking Max");
   assert.equal(await state("pick"), "level");
   await checkFocus(chat.trigger);
   await chat.open(true);
@@ -283,8 +284,8 @@ try {
   await checkActive("Haiku 4.5");
   await chat.menu.getByText("Haiku 4.5 has no thinking control.", { exact: true }).waitFor();
   assert.equal(await chat.menu.getByRole("radio").count(), 0);
-  await row("Sonnet 4.6").hover();
-  await checkActive("Sonnet 4.6");
+  await row("Opus 4.6").hover();
+  await checkActive("Opus 4.6");
   await checkGlide();
   assert(await list().evaluate((el) => el.scrollTop > 0));
   await escape();
@@ -306,18 +307,18 @@ try {
     const x = max.x + max.width / 2,
       y = max.y + max.height / 2;
     await chat.page.mouse.move(x, y, { steps: 45 });
-    assert.notEqual(await active().textContent(), "Opus 5.5");
+    assert.notEqual(await active().textContent(), "Opus 5.6");
     assert.deepEqual(await chat.menu.getByRole("radio").allTextContents(), claudeLevels);
     await chat.page.mouse.click(x, y);
     await chat.closed();
-    await chat.named("Select model, currently Opus 5.5, thinking Max");
+    await chat.named("Select model, currently Opus 5.6, thinking Max");
     assert.equal(await state("pick"), "level");
     await chat.page.close();
   }
 
   chat = await visit("model=claude-code:sonnet&level=high&started");
   await chat.open();
-  await checkActive("Sonnet 5.5");
+  await checkActive("Sonnet 5.6");
   await tab(agents, "Codex").click();
   await chat.menu.getByText("Opens a new chat", { exact: true }).waitFor();
   await row("GPT-6-Astra").click();
@@ -345,7 +346,7 @@ try {
     assert.equal(await state("pick"), "");
     await effort("Max").click();
     await chat.closed();
-    await chat.named("Select model, currently Opus 5.5, thinking Max");
+    await chat.named("Select model, currently Opus 5.6, thinking Max");
     await chat.page.close();
   }
 
@@ -421,7 +422,7 @@ try {
   assert.deepEqual(await chat.menu.getByRole("radio").allTextContents(), claudeLevels);
   await effort("Low").click();
   await chat.closed();
-  await chat.named("Select model, currently Opus 5.5, thinking Low");
+  await chat.named("Select model, currently Opus 5.6, thinking Low");
   await chat.open();
   await gateway.hover();
   await chat.page.getByRole("tooltip", { name: "CLIProxyAPI", exact: true }).waitFor();
@@ -434,7 +435,7 @@ try {
     await chat.open();
     await checkFocus(chat.menu);
     const [bounds, agent, modelBox, thinkBox] = await Promise.all(
-      [chat.menu, agents(), row("Opus 5.5"), effort("High")].map((el) => el.boundingBox())
+      [chat.menu, agents(), row("Opus 5.6"), effort("High")].map((el) => el.boundingBox())
     );
     assert(
       bounds.x >= 8 &&
@@ -525,7 +526,7 @@ try {
   await chat.open();
   await tab(rail, "CLIProxyAPI").click();
   await tab(rail, "Your subscriptions").click();
-  await row("Opus 5.5").waitFor();
+  await row("Opus 5.6").waitFor();
   await chat.page.close();
 
   for (const browsing of ["gateway", "subscriptions", "rail", "subscription rail"]) {
@@ -614,9 +615,9 @@ try {
   await chat.named("Select model, currently GPT-5.5, thinking Extra high");
   await chat.open();
   await tab(agents, "Claude Code").click();
-  await row("Opus 5.5").click();
+  await row("Opus 5.6").click();
   await chat.closed();
-  await chat.named("Select model, currently Opus 5.5, thinking Max");
+  await chat.named("Select model, currently Opus 5.6, thinking Max");
   await chat.page.close();
 
   const settings = await browser.newPage();

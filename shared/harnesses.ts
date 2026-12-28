@@ -20,6 +20,8 @@ interface Harness {
   acceptsUnlistedOff: boolean;
   /** False when a planning turn can end without giving the person a plan to read. */
   supportsPlanMode: boolean;
+  /** The agent can continue a local chat from its recent messages. */
+  supportsAgentSwitch: boolean;
 }
 
 /** The harnesses Deus runs, in the order it offers them. */
@@ -36,6 +38,7 @@ export const HARNESSES = {
     // Off disables extended thinking on any model. The model rows list only effort levels.
     acceptsUnlistedOff: true,
     supportsPlanMode: true,
+    supportsAgentSwitch: true,
   },
   "codex-app-server": {
     label: "Codex",
@@ -49,6 +52,7 @@ export const HARNESSES = {
     // Codex lists off where a model takes it and runs an unlisted level as another.
     acceptsUnlistedOff: false,
     supportsPlanMode: true,
+    supportsAgentSwitch: true,
   },
   gemini: {
     label: "Gemini",
@@ -59,6 +63,7 @@ export const HARNESSES = {
     cloudProvider: null,
     acceptsUnlistedOff: false,
     supportsPlanMode: false,
+    supportsAgentSwitch: false,
   },
 } as const satisfies Partial<Record<EngineHarness, Harness>>;
 
@@ -67,6 +72,15 @@ export const LOCAL_HARNESSES = Object.keys(HARNESSES) as readonly (keyof typeof 
 
 /** The default agent harness when a chat, workspace, or setting does not name one. */
 export const DEFAULT_AGENT_HARNESS = "claude-code" satisfies keyof typeof HARNESSES;
+
+/** Both agents must support switching in the same chat. */
+export function canSwitchAgent(from: string, to: string) {
+  return (
+    from !== to &&
+    !!harnessInfo(from)?.supportsAgentSwitch &&
+    !!harnessInfo(to)?.supportsAgentSwitch
+  );
+}
 
 /** A harness runs in Deus Cloud when it names a provider account there. */
 export const CLOUD_HARNESSES = LOCAL_HARNESSES.filter((id) => HARNESSES[id].cloudProvider !== null);

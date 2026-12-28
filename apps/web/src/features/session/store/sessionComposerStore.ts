@@ -59,6 +59,7 @@ export function stagedContent(row: KeptDraft = storedRow.parse({})): StagedConte
 interface ComposerState extends StagedContent {
   /** An explicit pick. History and list defaults are read when the chat is shown. */
   model?: string;
+  beforeSwitch?: { model: string; thinkingLevel: ThinkingLevel };
   thinkingLevel: ThinkingLevel;
   planModeEnabled: boolean;
 }
@@ -324,15 +325,23 @@ export const sessionComposerActions = {
     });
     return issue;
   },
-  pickModel(target: Target, model: string, thinkingLevel: ThinkingLevel) {
+  pickModel(target: Target, model: string, thinkingLevel: ThinkingLevel, fromModel?: string) {
     const { store, id } = resolve(target);
     if (!store.getState().composers[id]) {
       sessionComposerActions.seedIfAbsent(target, emptyComposer(model, thinkingLevel));
       return;
     }
     editSettings(target, (composer) => {
+      if (fromModel)
+        composer.beforeSwitch = { model: fromModel, thinkingLevel: composer.thinkingLevel };
+      else delete composer.beforeSwitch;
       composer.model = model;
       composer.thinkingLevel = thinkingLevel;
+    });
+  },
+  switchAccepted(target: Target, model: string) {
+    editSettings(target, (composer) => {
+      if (composer.model === model) delete composer.beforeSwitch;
     });
   },
   setModel: (
