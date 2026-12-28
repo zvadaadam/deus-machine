@@ -46,9 +46,11 @@ function writePreferences(settings: Record<string, unknown>): void {
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  // Atomic write: write to temp file, then rename
+  // Preferences also hold private addresses and machine secrets. The mode applies only to a file
+  // this write creates, so a temp file an interrupted save left behind goes first.
   const tmpPath = file + ".tmp";
-  fs.writeFileSync(tmpPath, JSON.stringify(settings, null, 2));
+  fs.rmSync(tmpPath, { force: true });
+  fs.writeFileSync(tmpPath, JSON.stringify(settings, null, 2), { mode: 0o600 });
   fs.renameSync(tmpPath, file);
   cached = null;
 }

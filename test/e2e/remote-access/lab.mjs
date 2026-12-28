@@ -79,7 +79,7 @@ export async function startBoardHost({ root, directory, name = "Studio Mac" }) {
       name,
       entry: BOARD_ENTRY,
       ...hostDb,
-      env: loopbackHostEnv(directory),
+      env: loopbackHostEnv(directory, { DEUS_LOCAL_APPS_PORT: "0" }),
     });
     const boardChatId = await seedBoard(host, hostDb);
     return {

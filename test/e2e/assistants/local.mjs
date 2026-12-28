@@ -1,9 +1,7 @@
 // Manual local bench (spends model usage on the CLI's own login) against a fixture Mac with the board over loopback MCP (no Docker, relay or cloud).
-// The caller is this computer (every tool allowed): assistant access and connection ends are tested by agents.mjs and the stand-in runner, the call ceiling by assistant-rate-limit.test.ts.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
-import { startMcpBridge } from "../lib/mcp-bridge.mjs";
 import { connectBackend } from "../lib/operations.mjs";
 import { startBoardHost } from "../remote-access/lab.mjs";
 import { until } from "../remote-access/stack.mjs";
@@ -50,6 +48,7 @@ async function runChecks(mac, fixture, draft, options, enabled) {
   for (const model of enabled) {
     if (interrupted) return;
     // Check 1: Read
+    await mac.write("setLocalAppsAccess", { access: "read" });
     let previous = await reset();
     if (interrupted) return;
     let result = await ask(options, model, READ_PROMPT, { onChild: (c) => (child = c) });
@@ -73,7 +72,8 @@ async function runChecks(mac, fixture, draft, options, enabled) {
     console.log(JSON.stringify({ answer: result.answer, errors: result.errors }));
 
     if (interrupted) return;
-    // Check 2: Write (same facts as agents.mjs T3, except sender is this computer, not an assistant)
+    // Check 2: Write
+    await mac.write("setLocalAppsAccess", { access: "operate" });
     previous = await reset();
     if (interrupted) return;
     result = await ask(options, model, WRITE_PROMPT, { onChild: (c) => (child = c) });
@@ -82,7 +82,8 @@ async function runChecks(mac, fixture, draft, options, enabled) {
     const sent = fresh.filter((m) => m.role === "user");
     const asked =
       sent.length === 1 &&
-      !sent[0].origin &&
+      sent[0].origin?.kind === "assistant" &&
+      sent[0].origin.name === "Local app" &&
       sent[0].parts.some((p) => p.text === "Stream 3 words every 50 ms");
     const replied = fresh.some(
       (m) => m.role === "assistant" && m.parts.some((p) => p.text === EXPECTED_REPLY)
@@ -132,24 +133,25 @@ async function run(folder) {
   if (!enabled.length) return;
 
   const directory = mkdtempSync(path.join(folder, "host-"));
-  let fixture, bridge, mac;
+  let fixture, mac;
   try {
     fixture = await startBoardHost({ root, directory });
-    bridge = await startMcpBridge(fixture.host.url);
-    options.pointAt(bridge.url);
     mac = await connectBackend(fixture.host.url);
+    await mac.write("setLocalAppsAccess", { access: prompt ? "operate" : "read" });
+    const address = await mac.read("localAppsAddress");
+    assert.ok(address, "Fixture Mac did not open its local MCP address");
+    options.pointAt(address);
     const rooms = (await mac.read("workspaces")).flatMap((g) => g.workspaces);
     const workspaceId = rooms.find((w) => w.slug === "report-check").id;
     const [draft] = await mac.read("sessions", { workspaceId });
     await mac.write("updateSessionTitle", { sessionId: draft.id, title: "Draft notes" });
-    console.log(`Ready in ${Date.now() - startedAt}ms (${bridge.url})`);
+    console.log(`Ready in ${Date.now() - startedAt}ms (${new URL(address).origin})`);
 
     if (prompt) await runPrompt(enabled[0], options);
     else await runChecks(mac, fixture, draft, options, enabled);
   } finally {
     child?.kill("SIGKILL");
     mac?.close();
-    await bridge?.close();
     await fixture?.close();
   }
 }

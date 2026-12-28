@@ -790,7 +790,7 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   sends before the first answer, and only the first is acted on, refused or
   not, until the relay says that client left. A pairing request is answered
   once as well.
-- **Who is calling.** An admitted connection carries one `Caller`
+- **Who is calling.** An admitted WebSocket connection carries one `Caller`
   (`api/registry.ts`) to the handler its frame asks for and to the tools: this
   computer's window, a device on the local network, a device through the relay,
   or an assistant. Handlers ask `caller.kind`; only a device has a device id,
@@ -863,6 +863,18 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   `setAssistantAccess`, `removeAssistant` in `shared/api/assistants.ts`) is
   full access only. The address a person pastes into one is the tunnel's, on
   `relayStatus` (`assistantUrl`).
+- **Apps on this computer** (Experimental) use the same tools without an account
+  or relay. The private `local_apps` preference is off by default. With `read`
+  or `operate`, `services/assistants/local-apps.ts` answers only
+  `POST http://127.0.0.1:43870/mcp/<key>` (43871 in development,
+  `DEUS_LOCAL_APPS_PORT` in tests). It refuses any Origin and any Host outside
+  loopback. It calls `agentMcp` as “Local app”. All local apps share that
+  assistant and its call limit. Only this computer's window reads or changes
+  these settings. The live `localApps` read and both writes give access, state
+  and port. Only `localAppsAddress` gives the key. If the listener cannot start,
+  it reports `unavailable` and tries again on the next change or restart.
+  A request a local app abandons keeps running, but turning access off or
+  replacing the address ends it at once.
 - **What an assistant reaches**: one operation, `agentMcp` (one MCP JSON-RPC
   message or a batch in, the response, an array or null out). This computer
   answers MCP itself: the handler is `createMcpHandler` from
@@ -1283,7 +1295,7 @@ through `services/gateways/connections.ts`, one read at a time per revision. A t
 use the validated `retryAt` for Continue, and use `reason` for credential refusal. Never match gateway error text.
 `mergeProxyExclusions` in `shared/lib/child-env.ts` preserves loopback at backend start and when the login shell is merged, so gateway and engine relay traffic stays direct.
 The backend adds the loopback names to both `NO_PROXY` and `no_proxy` for itself and everything it starts, terminals included.
-`fromThisComputer` in `api/gateways.ts` limits changes to this computer, including its window. Paired devices and assistants can read the public list.
+`fromThisComputer` in `api/registry.ts` limits gateway changes to this computer's window. Paired devices can read the public list.
 `test/e2e/model-picker.browser.mjs` covers the gateway rail, agent tabs, model list and thinking column.
 
 ### Adding an operation or a stream
@@ -1336,10 +1348,10 @@ Vitest with `vi.mock()` and `vi.hoisted()`. Tests live outside `src/` — never 
 The backend unit tests run the checkout on Node. The desktop ships a Bun backend,
 with `bun:sqlite` behind `apps/backend/src/lib/sqlite.ts` and Bun's own terminal
 behind `openPty` in `services/pty.service.ts`. `bun run test:bun` runs
-`sqlite-parity.test.ts`, `pty-parity.test.ts`, `terminal-screen.test.ts` and
-`fs-watcher-parity.test.ts` on that runtime. The same files run on Node inside
-`test:backend`. Add a case there when the backend starts using another SQLite or
-terminal call.
+`sqlite-parity.test.ts`, `pty-parity.test.ts`, `terminal-screen.test.ts`,
+`fs-watcher-parity.test.ts`, `ws-parity.test.ts` and `local-apps-parity.test.ts`
+on that runtime. The same files run on Node inside `test:backend`. Add a case
+there when the backend starts using another SQLite, terminal or listener call.
 
 `bun run smoke:cli-package` packs the npm CLI, installs the
 tarball into an empty folder and runs `deus --version` and `deus start`. It

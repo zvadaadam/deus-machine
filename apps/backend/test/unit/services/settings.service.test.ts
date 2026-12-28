@@ -4,6 +4,7 @@ const mockFs = vi.hoisted(() => ({
   existsSync: vi.fn(() => false),
   readFileSync: vi.fn(() => "{}"),
   writeFileSync: vi.fn(),
+  rmSync: vi.fn(),
   renameSync: vi.fn(),
   mkdirSync: vi.fn(),
 }));
@@ -79,10 +80,20 @@ describe("saveSetting", () => {
 
     expect(mockFs.writeFileSync).toHaveBeenCalledWith(
       EXPECTED_TMP_PATH,
-      JSON.stringify({ chat_view: "full", server_name: "Studio" }, null, 2)
+      JSON.stringify({ chat_view: "full", server_name: "Studio" }, null, 2),
+      { mode: 0o600 }
     );
     expect(mockFs.renameSync).toHaveBeenCalledWith(EXPECTED_TMP_PATH, EXPECTED_PREFS_PATH);
     expect(invalidate).toHaveBeenCalledExactlyOnceWith(["settings", "relayStatus"]);
+  });
+
+  it("removes a leftover temp file first, so the new one is created private", () => {
+    saveSetting("server_name", "Studio");
+
+    expect(mockFs.rmSync).toHaveBeenCalledExactlyOnceWith(EXPECTED_TMP_PATH, { force: true });
+    expect(mockFs.rmSync.mock.invocationCallOrder[0]).toBeLessThan(
+      mockFs.writeFileSync.mock.invocationCallOrder[0]
+    );
   });
 
   it("overwrites existing key", () => {
