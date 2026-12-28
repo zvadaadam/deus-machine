@@ -37,10 +37,9 @@ export interface ContentTabVisibility {
 /** The visibility input for a workspace: the one place a tab reads local or cloud. */
 export function tabsFor(
   workspace: { kind: string } | null | undefined,
-  deviceAvailable = false,
-  remotePreviewEnabled = false
+  gates: Omit<ContentTabVisibility, "cloud"> = {}
 ): ContentTabVisibility {
-  return { cloud: workspace?.kind === "cloud", deviceAvailable, remotePreviewEnabled };
+  return { ...gates, cloud: workspace?.kind === "cloud" };
 }
 
 export interface ToolDefinition {

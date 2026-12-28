@@ -22,6 +22,7 @@ import {
   closeAllBrowserSessions,
   closeBrowserSession as closeBrowser,
   setBrowserInstanceScope,
+  setBrowserLink,
   sweepStaleBrowserSessions,
 } from "./agents/deus-tools/agent-browser-client";
 
@@ -31,6 +32,7 @@ export {
   buildAgentBrowserTurnEnv,
   closeAllBrowserSessions,
   setBrowserInstanceScope,
+  setBrowserLink,
   sweepStaleBrowserSessions,
 };
 

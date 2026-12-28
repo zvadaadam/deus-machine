@@ -40,7 +40,13 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   "browser_webview_emulation_clear",
   "browser_webview_devtools_open",
   "browser_webview_devtools_close",
-  "browser_webview_loopback_lock",
+
+  // The window hosts a local chat's browser tabs.
+  "agent_browser_ready",
+  "agent_browser_tab_ready",
+  "agent_browser_tab_failed",
+  "agent_browser_set_held",
+  "agent_browser_set_person_in",
 
   // Connect browser — inject decrypted cookies from a real profile into the
   // persist:browser session. Read/decrypt happens in the backend; only the
@@ -68,42 +74,60 @@ const ALLOWED_EVENT_CHANNELS = new Set([
   "backend:port-changed",
   "workspace-link:available",
 
-  // Browser — only popup requests (window.open / target="_blank") need
-  // main→renderer forwarding. Everything else about the <webview> (load,
-  // title, url, console, keyboard) is received directly as DOM events on
-  // the element in the renderer, with no main-process round-trip.
+  // Browser — popups and the agent's tab requests.
   "browser:new-tab-requested",
-  "browser:loopback-lock-cleared",
+  "agent-browser:open-tab",
+  "agent-browser:close-tab",
+  "agent-browser:link-closed",
+  "agent-browser:tab-used",
+  "agent-browser:pointer",
+  "agent-browser:person-in",
 ]);
+
+// Both the named methods (including sign-in) and the generic bridge come
+// through here. Show the sentence main threw, without Electron's IPC prefix.
+async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
+  try {
+    return await ipcRenderer.invoke(channel, ...args);
+  } catch (error) {
+    if (error instanceof Error) {
+      error.message = error.message.replace(
+        /^Error invoking remote method '[^']+': (?:Error: )?/,
+        ""
+      );
+    }
+    throw error;
+  }
+}
 
 const electronAPI = {
   // ---------------------------------------------------------------------------
   // Backend connection info (renderer needs this to connect WebSocket)
   // ---------------------------------------------------------------------------
 
-  getBackendPort: (): Promise<number> => ipcRenderer.invoke("native:getBackendPort"),
+  getBackendPort: (): Promise<number> => invoke("native:getBackendPort"),
 
   // ---------------------------------------------------------------------------
   // Native OS operations
   // ---------------------------------------------------------------------------
 
   confirm: (message: string, detail?: string): Promise<boolean> =>
-    ipcRenderer.invoke("native:confirm", { message, detail }),
-  openExternal: (url: string): Promise<void> => ipcRenderer.invoke("native:openExternal", { url }),
+    invoke("native:confirm", { message, detail }),
+  openExternal: (url: string): Promise<void> => invoke("native:openExternal", { url }),
 
   // ---------------------------------------------------------------------------
   // Window state
   // ---------------------------------------------------------------------------
 
-  isFullscreen: (): Promise<boolean> => ipcRenderer.invoke("native:isFullscreen"),
+  isFullscreen: (): Promise<boolean> => invoke("native:isFullscreen"),
 
   // ---------------------------------------------------------------------------
   // Auto-update
   // ---------------------------------------------------------------------------
 
-  checkForUpdates: (): Promise<UpdateCheckResult> => ipcRenderer.invoke("update:check"),
-  installUpdate: (): Promise<void> => ipcRenderer.invoke("update:install"),
-  getUpdateState: (): Promise<UpdateState> => ipcRenderer.invoke("update:getState"),
+  checkForUpdates: (): Promise<UpdateCheckResult> => invoke("update:check"),
+  installUpdate: (): Promise<void> => invoke("update:install"),
+  getUpdateState: (): Promise<UpdateState> => invoke("update:getState"),
   onUpdateState: (callback: (state: UpdateState) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, state: UpdateState): void => callback(state);
     ipcRenderer.on("update:state", listener);
@@ -114,11 +138,11 @@ const electronAPI = {
   // Deus Cloud account
   // ---------------------------------------------------------------------------
 
-  getDeusCloudSession: (): Promise<unknown> => ipcRenderer.invoke("deus_cloud:get_session"),
-  startDeusCloudLogin: (): Promise<unknown> => ipcRenderer.invoke("deus_cloud:start_login"),
-  cancelDeusCloudLogin: (): Promise<void> => ipcRenderer.invoke("deus_cloud:cancel_login"),
-  signOutDeusCloud: (): Promise<unknown> => ipcRenderer.invoke("deus_cloud:sign_out"),
-  retryDeusCloudProvision: (): Promise<unknown> => ipcRenderer.invoke("deus_cloud:retry_provision"),
+  getDeusCloudSession: (): Promise<unknown> => invoke("deus_cloud:get_session"),
+  startDeusCloudLogin: (): Promise<unknown> => invoke("deus_cloud:start_login"),
+  cancelDeusCloudLogin: (): Promise<void> => invoke("deus_cloud:cancel_login"),
+  signOutDeusCloud: (): Promise<unknown> => invoke("deus_cloud:sign_out"),
+  retryDeusCloudProvision: (): Promise<unknown> => invoke("deus_cloud:retry_provision"),
   onDeusCloudAuthChanged: (callback: (session: unknown) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, session: unknown): void => callback(session);
     ipcRenderer.on("deus_cloud:changed", listener);
@@ -134,7 +158,7 @@ const electronAPI = {
   // App info
   // ---------------------------------------------------------------------------
 
-  getAppVersion: (): Promise<string> => ipcRenderer.invoke("native:getAppVersion"),
+  getAppVersion: (): Promise<string> => invoke("native:getAppVersion"),
 
   // ---------------------------------------------------------------------------
   // Generic IPC bridge — guarded by allowlist to prevent the renderer from
@@ -146,7 +170,7 @@ const electronAPI = {
     if (!ALLOWED_INVOKE_CHANNELS.has(channel)) {
       return Promise.reject(new Error(`IPC invoke channel "${channel}" is not allowed`));
     }
-    return ipcRenderer.invoke(channel, args);
+    return invoke(channel, args);
   },
   on: (event: string, callback: (...args: unknown[]) => void): (() => void) => {
     if (!ALLOWED_EVENT_CHANNELS.has(event)) {

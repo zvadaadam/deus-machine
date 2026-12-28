@@ -4,6 +4,8 @@ import { assertSecureCloudUrl } from "../../../shared/cloud-url";
 export const DEUS_CLOUD_DEFAULT_URL = "https://cloud.deusmachine.ai";
 export const DEUS_CLOUD_DESKTOP_CALLBACK_HOST = "127.0.0.1";
 export const DEUS_CLOUD_DESKTOP_CALLBACK_PATH = "/auth/callback";
+export const SIGN_IN_UNAVAILABLE = "Deus Cloud couldn't start sign-in. Try again in a few minutes.";
+export const SIGN_IN_UNVERIFIED = "Deus couldn't verify this sign-in. Start again from the app.";
 
 const PKCE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/;
 const WORKOS_AUTH_CODE_RE = /^[!-~]{1,2048}$/;
@@ -71,10 +73,10 @@ export function resolveDeusCloudUrl(env: NodeJS.ProcessEnv = process.env): strin
 
 export function resolveDesktopRedirectUri(pattern: string, port: number): string {
   if (!LOOPBACK_REDIRECT_PATTERN_RE.test(pattern)) {
-    throw new Error("Invalid desktop redirect URI pattern");
+    throw new Error(SIGN_IN_UNAVAILABLE);
   }
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-    throw new Error("Invalid desktop callback port");
+    throw new Error(SIGN_IN_UNAVAILABLE);
   }
 
   return `http://${DEUS_CLOUD_DESKTOP_CALLBACK_HOST}:${port}${DEUS_CLOUD_DESKTOP_CALLBACK_PATH}`;
@@ -100,23 +102,17 @@ export function buildDesktopLoginUrl(input: {
   codeChallenge: string;
   state: string;
 }): string {
-  if (!PKCE_CHALLENGE_RE.test(input.codeChallenge)) {
-    throw new Error("Invalid desktop code challenge");
-  }
-  if (!STATE_RE.test(input.state)) {
-    throw new Error("Invalid desktop auth state");
+  if (!PKCE_CHALLENGE_RE.test(input.codeChallenge) || !STATE_RE.test(input.state)) {
+    throw new Error(SIGN_IN_UNAVAILABLE);
   }
 
-  const url = new URL(input.config.authorizationEndpoint);
-  if (url.protocol !== "https:" && url.protocol !== "http:") {
-    throw new Error("Invalid WorkOS authorization endpoint");
-  }
-  if (!input.config.clientId) {
-    throw new Error("Invalid WorkOS client ID");
+  const url = URL.parse(input.config.authorizationEndpoint);
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:") || !input.config.clientId) {
+    throw new Error(SIGN_IN_UNAVAILABLE);
   }
   const redirectUri = resolveDesktopRedirectUri(input.config.redirectUri, input.callbackPort);
   if (!isDesktopRedirectUri(redirectUri)) {
-    throw new Error("Invalid desktop redirect URI");
+    throw new Error(SIGN_IN_UNAVAILABLE);
   }
 
   url.searchParams.set("response_type", "code");
@@ -131,18 +127,15 @@ export function buildDesktopLoginUrl(input: {
 
 export function parseDesktopAuthCallbackUrl(rawUrl: string): DesktopAuthCallback {
   if (!isDesktopRedirectUri(rawUrl)) {
-    throw new Error("Unsupported Deus Cloud callback URL");
+    throw new Error(SIGN_IN_UNVERIFIED);
   }
 
   const url = new URL(rawUrl);
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
 
-  if (!code || !WORKOS_AUTH_CODE_RE.test(code)) {
-    throw new Error("Invalid WorkOS authorization code");
-  }
-  if (!state || !STATE_RE.test(state)) {
-    throw new Error("Invalid desktop auth state");
+  if (!code || !WORKOS_AUTH_CODE_RE.test(code) || !state || !STATE_RE.test(state)) {
+    throw new Error(SIGN_IN_UNVERIFIED);
   }
 
   return { code, state };

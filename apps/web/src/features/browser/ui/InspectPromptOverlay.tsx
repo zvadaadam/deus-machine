@@ -20,7 +20,7 @@ import { ArrowUp, MousePointer2 } from "lucide-react";
 import { InputGroup, InputGroupButton } from "@/components/ui/input-group";
 import { Textarea } from "@/components/ui/textarea";
 import type { ElementSelectedEvent } from "../types";
-import { WEBVIEW_OVERLAY_Z, type Bounds } from "../webview-manager";
+import { WEBVIEW_OVERLAY_Z, type Bounds } from "../webview-placement";
 
 interface InspectPromptOverlayProps {
   /** Source event for the currently-selected element. Prompt re-anchors +

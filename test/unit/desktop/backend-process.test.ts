@@ -159,7 +159,7 @@ describe("desktop backend process", () => {
       const first = createFakeChild();
       const second = createFakeChild();
       mockSpawn.mockReturnValueOnce(first).mockReturnValueOnce(second);
-      const starting = backend.spawnBackend();
+      const starting = backend.spawnBackend({ agentBrowserPort: 43210 });
       first.stdout.write("[BACKEND_PORT]45678\n");
       await starting;
 
@@ -170,6 +170,7 @@ describe("desktop backend process", () => {
       });
       first.exitCode = 1;
       first.emit("exit", 1, null);
+      expect(mockSetToken).toHaveBeenLastCalledWith(null);
       await vi.advanceTimersByTimeAsync(1_000);
       second.stdout.write("[BACKEND_PORT]45679\n");
       await vi.waitFor(() => expect(mockPushCredentials).toHaveBeenCalled());
@@ -178,6 +179,9 @@ describe("desktop backend process", () => {
       expect(tokenAtPush).toBeTruthy();
       expect(`${tokenAtPush}\n`).toBe(second.written());
       expect(second.written()).not.toBe(first.written());
+      expect(
+        mockSpawn.mock.calls.map(([, , options]) => options.env.DEUS_AGENT_BROWSER_PORT)
+      ).toEqual(["43210", "43210"]);
       expect(process.env.DEUS_BACKEND_PORT).toBe("45679");
     } finally {
       vi.useRealTimers();

@@ -28,7 +28,7 @@ import { ACTIVE_TURN_STATUSES, type WorkspaceKind } from "@shared/enums";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
 import { AnimatePresence, motion } from "framer-motion";
-import { Minimize2, Square, Wrench } from "lucide-react";
+import { Minimize2, Square, Undo2, Wrench } from "lucide-react";
 import { useEditQueuedMessage } from "../api/session.queries";
 import { mentionValue, useFileMention } from "../hooks/useFileMention";
 import { useSession } from "../api/session.queries";
@@ -86,6 +86,7 @@ interface MessageInputProps {
   /** Cloud sessions hide plan mode because the sidecar runs bypass. */
   workspaceKind?: WorkspaceKind | null;
   selection: ChatModelSelection;
+  switchable?: boolean;
 
   sending: boolean;
   sessionStatus?: SessionStatus;
@@ -243,6 +244,7 @@ export function MessageInput({
   workspacePath = null,
   workspaceKind = null,
   selection,
+  switchable,
   sending,
   sessionStatus,
   steerTurnId,
@@ -265,7 +267,8 @@ export function MessageInput({
   const isMobile = useIsMobile();
   const location = workspaceKind ? locationOf({ kind: workspaceKind }) : null;
   const localChat = location === "local" && sessionStatus !== undefined;
-  const canSteer = localChat && sessionStatus === "working";
+  const { switchFrom } = selection;
+  const canSteer = !switchFrom && localChat && sessionStatus === "working";
   const queueing = willQueueMessage(workspaceKind, sessionStatus);
   const { edit, editing } = useEditQueuedMessage(sessionId);
 
@@ -278,6 +281,7 @@ export function MessageInput({
 
   const {
     draft,
+    beforeSwitch,
     thinkingLevel,
     planModeEnabled,
     pastedTexts,
@@ -632,8 +636,16 @@ export function MessageInput({
                   preferredThinking={thinkingLevel}
                   defaultThinking={defaultThinking}
                   hasMessages={hasMessages}
+                  switchable={switchable}
+                  switchFrom={switchFrom}
                   onModelChange={(option, level) => {
-                    if (level !== undefined) composer.pickModel(option.value, level);
+                    if (switchable && option.agentHarness !== agentHarness)
+                      composer.pickModel(
+                        option.value,
+                        level ?? shownThinking,
+                        switchFrom ? undefined : model
+                      );
+                    else if (level !== undefined) composer.pickModel(option.value, level);
                     else
                       composer.setModel(
                         option.value,
@@ -644,13 +656,28 @@ export function MessageInput({
                   onOpenNewTab={onOpenNewTab}
                 />
               )}
+              {switchFrom && beforeSwitch && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="text-text-muted gap-1 px-2 text-xs"
+                  title="Undo agent switch"
+                  aria-label="Undo agent switch"
+                  disabled={sending}
+                  onClick={() => composer.pickModel(beforeSwitch.model, beforeSwitch.thinkingLevel)}
+                >
+                  <Undo2 className="size-3.5" />
+                  {!isMobile && "Undo"}
+                </Button>
+              )}
               {showPlanMode && planModeEnabled && (
                 <PlanModeToggle onClick={composer.togglePlanMode} />
               )}
             </div>
 
             <div className="ml-auto flex shrink-0 items-center gap-1">
-              {showCompactButton && (
+              {showCompactButton && onCompact && (
                 <Button
                   onClick={onCompact}
                   disabled={sending}

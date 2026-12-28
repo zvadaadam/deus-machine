@@ -458,11 +458,10 @@ export function createAgentEventHandler(): AgentEventHandler & {
 
       match(envelope.event)
         .with({ type: "session.ended" }, () => {
-          // The session is over — drop its state, folded transcript included.
-          // This is the event that exists for exactly that; without it the map
-          // only grows, and now each entry costs a conversation.
+          // Closing an idle agent retires its fold. A pending start belongs
+          // to the next conversation, even if a Stop replaced the original send.
           sessions.delete(sessionId);
-          forgetChatTurns(sessionId);
+          if (!holder || holder.phase === "running") forgetChatTurns(sessionId);
         })
         .with({ type: "turn.ended" }, (ended) => {
           // The agent may have created, updated or pushed a PR during the turn.

@@ -25,6 +25,16 @@ export type ToolTab = Exclude<ContentTab, "terminal">;
 /** All tab kinds supported by the right-side browser-style tab bar. */
 export type WorkspaceTabKind = "new-tab" | ContentTab | "file";
 
+/** A Browser tab: the person's, or with `ownerSessionId` an agent's. */
+export type BrowserWorkspaceTab = Extract<WorkspaceTab, { kind: "browser" }>;
+
+export type AgentTab = BrowserWorkspaceTab & { ownerSessionId: string };
+
+/** Whether an agent opened this tab. What is the person's own (reuse, saving, popups) leaves it out. */
+export function isAgentTab(tab: WorkspaceTab): tab is AgentTab {
+  return tab.kind === "browser" && tab.ownerSessionId !== undefined;
+}
+
 export type WorkspaceTab =
   | { id: string; kind: "new-tab" }
   | { id: string; kind: "changes" }
@@ -45,11 +55,10 @@ export type WorkspaceTab =
       unseen?: boolean;
       /** True when this tab was opened or driven by BrowserShow (eligible for reuse on subsequent shows). */
       agentShown?: boolean;
-      /**
-       * True while the tab's latest URL came from an unclicked BrowserShow auto-handoff.
-       * Persisted across restarts so the loopback redirect guard re-arms before loading.
-       */
-      loopbackLocked?: boolean;
+      /** The chat whose agent opened this tab and drives it, for the tab's life. Never saved. */
+      ownerSessionId?: string;
+      /** Its page is not loaded yet; a tab remembered from an earlier visit is asleep until it is first looked at. */
+      asleep?: boolean;
     }
   | { id: string; kind: "device" }
   | { id: string; kind: "config" };
@@ -90,7 +99,7 @@ export function createBrowserTabItem(
     title?: string;
     unseen?: boolean;
     agentShown?: boolean;
-    loopbackLocked?: boolean;
+    ownerSessionId?: string;
   }
 ): Extract<WorkspaceTab, { kind: "browser" }> {
   const cleanUrl = isBlankUrl(url) ? "" : url;
@@ -103,7 +112,7 @@ export function createBrowserTabItem(
     ...(options?.cloud ? { cloud: true } : {}),
     ...(options?.unseen ? { unseen: true } : {}),
     ...(options?.agentShown ? { agentShown: true } : {}),
-    ...(options?.loopbackLocked ? { loopbackLocked: true } : {}),
+    ...(options?.ownerSessionId ? { ownerSessionId: options.ownerSessionId } : {}),
   };
 }
 

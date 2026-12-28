@@ -22,12 +22,11 @@ import {
 } from "@/features/workspace-tabs/lib/tabOperations";
 import {
   resolveWorkspaceTabs,
-  stripEphemeralLayouts,
   useWorkspaceLayoutStore,
   workspaceLayoutActions,
 } from "@/features/workspace/store/workspaceLayoutStore";
+import { createBrowserTabItem, DEFAULT_NEW_TAB } from "@/features/workspace-tabs/types";
 import { webviewManager } from "@/features/browser/webview-manager";
-import * as browserViews from "@/platform/native/browser-views";
 import {
   flushReplayedBrowserShows,
   handleLiveBrowserShow,
@@ -38,6 +37,7 @@ import {
   useLocalPreviewStore,
 } from "@/features/browser/local/localPreviewStore";
 import * as openFromChat from "@/features/session/lib/openFromChat";
+import { stubWindow } from "../browser/fakeWindow";
 
 function toolPart(
   id: string,
@@ -407,7 +407,7 @@ describe("showUrlInBrowserTabState & store unseen clearing", () => {
     });
     expect(next.reusedExisting).toBe(false);
     expect(next.tabs).toHaveLength(2);
-    expect(next.tabs[0]).toMatchObject({ kind: "new-tab" });
+    expect(next.tabs[0]).toEqual(DEFAULT_NEW_TAB);
     expect(next.tabs[1]).toMatchObject({
       kind: "browser",
       url: "http://localhost:3000/first",
@@ -415,14 +415,13 @@ describe("showUrlInBrowserTabState & store unseen clearing", () => {
       agentShown: true,
       unseen: true,
     });
-    expect(next.activeTabId).toBe(next.tabs[0].id);
+    expect(next.activeTabId).toBe(DEFAULT_NEW_TAB.id);
 
     const resolved = resolveWorkspaceTabs({
       workspaceTabs: next.tabs,
       activeWorkspaceTabId: next.activeTabId,
     });
-    expect(resolved.activeTab.kind).toBe("new-tab");
-    expect(resolved.activeTabId).toBe(next.tabs[0].id);
+    expect(resolved.activeTab).toEqual(DEFAULT_NEW_TAB);
   });
 
   it("clears unseen dot on selectWorkspaceTab and setPanelMode reveal, and updates an unmounted tab", () => {
@@ -474,9 +473,9 @@ describe("showUrlInBrowserTabState & store unseen clearing", () => {
       { panelVisible: true }
     );
     const shownId = shown.tabId;
-    expect(shown.tabs[1]).toMatchObject({ id: shownId, agentShown: true, loopbackLocked: true });
+    expect(shown.tabs[1]).toMatchObject({ id: shownId, agentShown: true });
 
-    // User manually navigates that tab to https://docs.example.com -> clears agentShown & loopbackLocked.
+    // User manually navigates that tab to https://docs.example.com -> clears agentShown.
     const userOwned: TabListState = {
       tabs: shown.tabs.map((t) =>
         t.id === shownId && t.kind === "browser"
@@ -484,7 +483,6 @@ describe("showUrlInBrowserTabState & store unseen clearing", () => {
               ...t,
               url: "https://docs.example.com/guide",
               agentShown: undefined,
-              loopbackLocked: undefined,
             }
           : t
       ),
@@ -514,57 +512,47 @@ describe("showUrlInBrowserTabState & store unseen clearing", () => {
     expect(nextWhileHidden.tabId).not.toBe(shownId);
   });
 
-  it("computeNavigatedTabUpdate appends history even when BrowserShow updated store currentUrl before did-navigate", () => {
-    // Tab was on /a (recorded in runtime history), then BrowserShow updated persisted currentUrl to /b
-    // before the webview emitted did-navigate for /b.
-    const update = computeNavigatedTabUpdate(
-      {
-        currentUrl: "http://localhost:3000/b",
-        history: ["http://localhost:3000/a"],
-        historyIndex: 0,
-        agentShown: true,
-        loopbackLocked: true,
-      },
-      "http://localhost:3000/b"
+  it("keeps a shown tab reusable while its page stays on its origin, and not after it leaves", () => {
+    const shown = { currentUrl: "http://localhost:3000/", agentShown: true };
+    // A dev server that asks for a sign-in first.
+    const redirected = computeNavigatedTabUpdate(shown, "http://localhost:3000/login");
+    expect(redirected).toMatchObject({ currentUrl: "http://localhost:3000/login" });
+    expect(redirected).not.toHaveProperty("agentShown");
+    for (const url of ["https://example.com/docs", "http://localhost:4000/"]) {
+      expect(computeNavigatedTabUpdate(shown, url).agentShown).toBe(false);
+    }
+  });
+
+  it("never navigates a tab whose page has the person's focus, shown or on the same origin", () => {
+    const first = showUrlInBrowserTabState(
+      { tabs: [{ id: "c1", kind: "changes" }], activeTabId: "c1" },
+      "ws-form",
+      "http://localhost:3000/form",
+      { panelVisible: true }
     );
-    expect(update).toMatchObject({
-      url: "http://localhost:3000/b",
-      currentUrl: "http://localhost:3000/b",
-      history: ["http://localhost:3000/a", "http://localhost:3000/b"],
-      historyIndex: 1,
+    const inForm = { tabs: first.tabs, activeTabId: first.tabId };
+    const next = showUrlInBrowserTabState(inForm, "ws-form", "http://localhost:3000/next", {
+      panelVisible: true,
+      focusedTabId: first.tabId,
     });
-    expect(update.agentShown).toBeUndefined();
+    expect(next.activeTabId).toBe(first.tabId);
+    expect(next.tabs.slice(0, 2)).toEqual(first.tabs);
+    expect(next.tabs[2]).toMatchObject({ url: "http://localhost:3000/next", unseen: true });
+  });
 
-    // Reloading the exact recorded entry does not duplicate history.
-    const reload = computeNavigatedTabUpdate(
-      {
-        currentUrl: "http://localhost:3000/b",
-        history: ["http://localhost:3000/a", "http://localhost:3000/b"],
-        historyIndex: 1,
-        agentShown: true,
-        loopbackLocked: true,
-      },
-      "http://localhost:3000/b"
+  it("never reuses an agent's own tab as a fallback, even if marked shown", () => {
+    const tab = createBrowserTabItem("ws", "http://localhost:3000/form", {
+      ownerSessionId: "chat",
+      agentShown: true,
+    });
+    const next = showUrlInBrowserTabState(
+      { tabs: [tab], activeTabId: tab.id },
+      "ws",
+      "http://localhost:3000/next",
+      { panelVisible: true }
     );
-    expect(reload.history).toBeUndefined();
-
-    // Navigating after user unlocked the tab relinquishes agentShown ownership.
-    const afterUnlock = computeNavigatedTabUpdate(
-      {
-        currentUrl: "http://localhost:3000/b",
-        history: ["http://localhost:3000/a", "http://localhost:3000/b"],
-        historyIndex: 1,
-        agentShown: true,
-        loopbackLocked: false,
-      },
-      "https://example.com/docs"
-    );
-    expect(afterUnlock.agentShown).toBe(false);
-    expect(afterUnlock.history).toEqual([
-      "http://localhost:3000/a",
-      "http://localhost:3000/b",
-      "https://example.com/docs",
-    ]);
+    expect(next.reusedExisting).toBe(false);
+    expect(next.tabs[0]).toBe(tab);
   });
 });
 
@@ -614,7 +602,6 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
       title: "Preview",
       unseen: true,
     });
-    expect(webviewManager.isAutoHandoffLocked(browserTabs[0].id)).toBe(true);
 
     // Replay of the exact same part id is ignored.
     const spy = vi.spyOn(workspaceLayoutActions, "showUrlInBrowserTab");
@@ -846,6 +833,53 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
     expect(useWorkspaceLayoutStore.getState().getLayout("ws-live").workspaceTabs).toHaveLength(0);
   });
 
+  describe("when the chat's agent has the page open in a tab of its own", () => {
+    const url = "https://example.com/members";
+    const show = (id: string, options?: { replay: boolean }) =>
+      handleLiveBrowserShow(
+        qc,
+        "sess-1",
+        livePartEvent(
+          toolPart(id, "BrowserShow", { url }, JSON.stringify({ browserShow: { url } }))
+        ),
+        () => ({ state: emptyConversation(), dirtyMessages: new Set<string>() }),
+        options
+      );
+    const layout = () => useWorkspaceLayoutStore.getState().getLayout("ws-live");
+    beforeEach(() => void vi.stubGlobal("document", { activeElement: null }));
+    afterEach(() => void vi.unstubAllGlobals());
+
+    function openAgentTab(ownerSessionId: string): string {
+      const tab = createBrowserTabItem("ws-live", "", { ownerSessionId, unseen: true });
+      workspaceLayoutActions.addBackgroundBrowserTab("ws-live", tab);
+      vi.spyOn(webviewManager, "get").mockReturnValue({ address: () => url } as never);
+      return tab.id;
+    }
+
+    it("brings that tab forward, whatever its origin, and opens no second one", () => {
+      const tabId = openAgentTab("sess-1");
+      show("show-own");
+      expect(layout().workspaceTabs.filter((tab) => tab.kind === "browser")).toHaveLength(1);
+      expect(layout().activeWorkspaceTabId).toBe(tabId);
+      expect(layout().panelMode).toBe("split");
+    });
+
+    it("waits for the end of a replay", () => {
+      const tabId = openAgentTab("sess-1");
+      show("show-replayed", { replay: true });
+      expect(layout().activeWorkspaceTabId).not.toBe(tabId);
+      flushReplayedBrowserShows("sess-1");
+      expect(layout().activeWorkspaceTabId).toBe(tabId);
+    });
+
+    it("still opens nothing for an external page only another chat's agent has", () => {
+      openAgentTab("sess-2");
+      const before = layout();
+      show("show-other");
+      expect(layout()).toEqual(before);
+    });
+  });
+
   it("ignores BrowserShow parts belonging to an already-ended turn", () => {
     const part = toolPart(
       "show-ended",
@@ -878,208 +912,6 @@ describe("handleLiveBrowserShow (liveShow.ts)", () => {
       dirtyMessages: new Set(),
     }));
     expect(useWorkspaceLayoutStore.getState().getLayout("ws-live").workspaceTabs).toHaveLength(0);
-  });
-});
-
-describe("webview auto-handoff external redirect guard", () => {
-  afterEach(() => {
-    webviewManager.disposeAll();
-    vi.restoreAllMocks();
-  });
-
-  function stubWebviewDom(webContentsId: number | null = 99) {
-    const listeners = new Map<string, Set<(e: Event) => void>>();
-    const containerListeners = new Map<string, Set<(e: Event) => void>>();
-    const stop = vi.fn();
-    const loadURL = vi.fn().mockResolvedValue(undefined);
-    const attrs: Record<string, string> = {};
-
-    const fakeWebview = {
-      setAttribute: (k: string, v: string) => {
-        attrs[k] = v;
-      },
-      addEventListener: (type: string, cb: (e: Event) => void) => {
-        if (!listeners.has(type)) listeners.set(type, new Set());
-        listeners.get(type)!.add(cb);
-      },
-      stop,
-      loadURL,
-      getWebContentsId: () => {
-        if (webContentsId === null) throw new Error("not attached");
-        return webContentsId;
-      },
-    };
-    const fakeContainer = {
-      dataset: {} as Record<string, string>,
-      style: {} as Record<string, string>,
-      append: vi.fn(),
-      remove: vi.fn(),
-      addEventListener: (type: string, cb: (e: Event) => void) => {
-        if (!containerListeners.has(type)) containerListeners.set(type, new Set());
-        containerListeners.get(type)!.add(cb);
-      },
-    };
-    const prevDoc = globalThis.document;
-    vi.stubGlobal("document", {
-      createElement: (tag: string) => (tag === "webview" ? fakeWebview : fakeContainer),
-      body: { append: vi.fn() },
-      head: { append: vi.fn() },
-      getElementById: () => ({}),
-      addEventListener: vi.fn(),
-      visibilityState: "visible",
-    });
-    return {
-      attrs,
-      listeners,
-      stop,
-      loadURL,
-      restore: () => vi.stubGlobal("document", prevDoc),
-    };
-  }
-
-  it("blocks non-loopback redirects/navigations on an unclicked auto-handoff tab and lifts on user unlock", async () => {
-    const dom = stubWebviewDom(null);
-    try {
-      webviewManager.markAutoHandoff("tab-guard");
-      const inst = webviewManager.getOrCreate("tab-guard", "http://localhost:3000/start");
-      // Starts on about:blank until dom-ready so main-process lock arms before fetch.
-      expect(dom.attrs.src).toBe("about:blank");
-      expect(inst.isAutoHandoffLocked()).toBe(true);
-
-      // Refuses direct auto-handoff navigate to an external origin.
-      expect(
-        webviewManager.navigate("tab-guard", "https://mail.google.com/", { autoHandoff: true })
-      ).toBe(false);
-
-      // External redirect attempt is prevented and stopped.
-      const preventDefault = vi.fn();
-      for (const cb of dom.listeners.get("did-redirect-navigation") ?? []) {
-        cb({ url: "https://mail.google.com/inbox", preventDefault } as unknown as Event);
-      }
-      expect(preventDefault).toHaveBeenCalledTimes(1);
-      expect(dom.stop).toHaveBeenCalledTimes(1);
-
-      // Loopback redirect is allowed.
-      const preventLocal = vi.fn();
-      for (const cb of dom.listeners.get("did-redirect-navigation") ?? []) {
-        cb({
-          url: "http://localhost:3000/callback",
-          preventDefault: preventLocal,
-        } as unknown as Event);
-      }
-      expect(preventLocal).not.toHaveBeenCalled();
-      expect(dom.stop).toHaveBeenCalledTimes(1);
-
-      // Explicit user unlock lifts the lock so external navigation is permitted.
-      await webviewManager.clearAutoHandoffLock("tab-guard");
-      expect(webviewManager.isAutoHandoffLocked("tab-guard")).toBe(false);
-      const preventAfterUnlock = vi.fn();
-      for (const cb of dom.listeners.get("will-navigate") ?? []) {
-        cb({ url: "https://example.com/", preventDefault: preventAfterUnlock } as unknown as Event);
-      }
-      expect(preventAfterUnlock).not.toHaveBeenCalled();
-      expect(dom.stop).toHaveBeenCalledTimes(1);
-    } finally {
-      dom.restore();
-    }
-  });
-
-  it("publishes the mounted tab address only when the handoff lock succeeds", async () => {
-    const dom = stubWebviewDom(77);
-    const lock = vi
-      .spyOn(browserViews, "setLoopbackLock")
-      .mockRejectedValueOnce(new Error("IPC unavailable"))
-      .mockResolvedValue({ success: true });
-    const ws = "mounted-reuse";
-    const oldUrl = "http://localhost:3000/old";
-    const newUrl = "http://localhost:3000/new";
-    try {
-      const id = workspaceLayoutActions.openBrowserTab(ws, oldUrl);
-      webviewManager.getOrCreate(id, oldUrl);
-      const tab = () => workspaceLayoutActions.getLayout(ws).workspaceTabs.find((t) => t.id === id);
-      const original = tab();
-      const show = () =>
-        workspaceLayoutActions.showUrlInBrowserTab(ws, newUrl, { title: "New page" });
-      expect(show()).toBe(id);
-      for (const cb of dom.listeners.get("dom-ready") ?? []) cb(new Event("dom-ready"));
-      await vi.waitFor(() => expect(lock).toHaveBeenCalledTimes(1));
-      await Promise.resolve();
-      expect(dom.loadURL).not.toHaveBeenCalled();
-      expect(tab()).toEqual(original);
-      expect(show()).toBe(id);
-      await vi.waitFor(() => expect(dom.loadURL).toHaveBeenCalledWith(newUrl));
-      expect(tab()).toMatchObject({ url: newUrl, title: "New page", loopbackLocked: true });
-    } finally {
-      dom.restore();
-    }
-  });
-
-  it("fails closed if main-process setLoopbackLock fails and only loads once lock succeeds", async () => {
-    const dom = stubWebviewDom(77);
-    const lockSpy = vi
-      .spyOn(browserViews, "setLoopbackLock")
-      .mockResolvedValueOnce({ success: false, error: "IPC unavailable" })
-      .mockRejectedValueOnce(new Error("boom"))
-      .mockResolvedValueOnce({ success: true });
-
-    try {
-      const onUnlock = vi.fn();
-      // Simulates post-restart hydration where persisted tab carries `loopbackLocked: true`
-      // even though the in-memory `autoHandoffTabs` Set is empty.
-      const inst = webviewManager.getOrCreate("tab-restart", "http://localhost:3000/persisted", {
-        autoHandoffLocked: true,
-        onUnlock,
-      });
-      expect(dom.attrs.src).toBe("about:blank");
-      expect(inst.isAutoHandoffLocked()).toBe(true);
-
-      // 1. dom-ready triggers lock attempt #1 -> { success: false } -> MUST NOT loadURL!
-      for (const cb of dom.listeners.get("dom-ready") ?? []) cb(new Event("dom-ready"));
-      await vi.waitFor(() => expect(lockSpy).toHaveBeenCalledTimes(1));
-      await Promise.resolve();
-      expect(dom.loadURL).not.toHaveBeenCalled();
-
-      // 2. Subsequent auto-handoff navigate triggers lock attempt #2 -> rejects -> MUST NOT loadURL!
-      webviewManager.navigate("tab-restart", "http://localhost:3000/next", { autoHandoff: true });
-      await vi.waitFor(() => expect(lockSpy).toHaveBeenCalledTimes(2));
-      await Promise.resolve();
-      expect(dom.loadURL).not.toHaveBeenCalled();
-
-      // 3. When main-process lock succeeds (#3), loadURL IS called with the loopback URL & current generation.
-      webviewManager.navigate("tab-restart", "http://localhost:3000/ok", { autoHandoff: true });
-      const activeGen = inst.currentLockGeneration();
-      await vi.waitFor(() => expect(dom.loadURL).toHaveBeenCalledWith("http://localhost:3000/ok"));
-      expect(lockSpy).toHaveBeenLastCalledWith(77, true, activeGen);
-
-      // 4. Stale main-process unlock notification from an older generation is ignored!
-      inst.clearLockFromMain(activeGen - 1);
-      expect(inst.isAutoHandoffLocked()).toBe(true);
-      expect(onUnlock).not.toHaveBeenCalled();
-
-      // 5. Matching-generation main-process click unlock clears renderer lock and persisted callback.
-      inst.clearLockFromMain(activeGen);
-      expect(inst.isAutoHandoffLocked()).toBe(false);
-      expect(onUnlock).toHaveBeenCalledTimes(1);
-    } finally {
-      dom.restore();
-    }
-  });
-
-  it("persists loopbackLocked on unclicked auto-handoff tabs across layout persistence", () => {
-    workspaceLayoutActions.resetAll();
-    const tabId = workspaceLayoutActions.showUrlInBrowserTab(
-      "ws-persist",
-      "http://localhost:3000/handoff"
-    );
-    const persisted = stripEphemeralLayouts(useWorkspaceLayoutStore.getState().layouts);
-    const tab = persisted["ws-persist"]?.workspaceTabs.find((t) => t.id === tabId);
-    expect(tab).toMatchObject({
-      kind: "browser",
-      url: "http://localhost:3000/handoff",
-      loopbackLocked: true,
-    });
-    // Ephemeral `unseen` is stripped, while security-critical `loopbackLocked` persists.
-    expect(tab?.kind === "browser" && tab.unseen).toBeUndefined();
   });
 
   it("delivers live BrowserShow handoffs into localPreviewStore on relayed web and mobile", () => {
@@ -1172,5 +1004,37 @@ describe("webview auto-handoff external redirect guard", () => {
     vi.restoreAllMocks();
     resetLiveBrowserShowState();
     localPreviewActions.reset();
+  });
+});
+
+describe("a shown address", () => {
+  afterEach(() => {
+    webviewManager.disposeAll();
+    vi.unstubAllGlobals();
+  });
+
+  it("loads in the page of the tab it reuses, once that page is attached", async () => {
+    const { webviews } = stubWindow();
+    const id = workspaceLayoutActions.openBrowserTab("ws-reuse", "http://localhost:3000/old");
+    webviewManager.getOrCreate(id, "http://localhost:3000/old");
+    const loadURL = vi.fn(async () => {});
+    Object.assign(webviews[0], { loadURL });
+    const url = "http://localhost:3000/new";
+    const show = () =>
+      workspaceLayoutActions.showUrlInBrowserTab("ws-reuse", url, { title: "New page" });
+    expect(show()).toBe(id);
+    expect(workspaceLayoutActions.getLayout("ws-reuse").workspaceTabs).toMatchObject([
+      { url, title: "New page", agentShown: true },
+    ]);
+    await Promise.resolve();
+    expect(loadURL).not.toHaveBeenCalled();
+    webviews[0].dispatchEvent(new Event("did-attach"));
+    await vi.waitFor(() => expect(loadURL).toHaveBeenCalledExactlyOnceWith(url));
+
+    // The person is in the page now.
+    webviews[0].focus();
+    expect(show()).not.toBe(id);
+    await Promise.resolve();
+    expect(loadURL).toHaveBeenCalledOnce();
   });
 });

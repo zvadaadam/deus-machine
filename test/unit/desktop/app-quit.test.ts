@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   stopWakeRecovery: vi.fn(),
   stopCloudProvisioning: vi.fn(),
   install: vi.fn(),
+  setLinkReady: vi.fn(),
+  closeLink: vi.fn(),
 }));
 
 vi.mock("electron", () => ({
@@ -51,6 +53,7 @@ vi.mock("electron", () => ({
   session: {
     defaultSession: { setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() },
     fromPartition: () => ({
+      on: vi.fn(),
       setPermissionRequestHandler: vi.fn(),
       setPermissionCheckHandler: vi.fn(),
     }),
@@ -67,6 +70,13 @@ vi.mock("electron-updater", () => ({
   }),
 }));
 vi.mock("@electron-toolkit/utils", () => ({ is: { dev: false } }));
+vi.mock("../../../apps/desktop/main/agent-browser-bridge", () => ({
+  startAgentBrowserBridge: vi.fn(async () => ({
+    port: 43210,
+    setReady: mocks.setLinkReady,
+    server: { close: mocks.closeLink },
+  })),
+}));
 vi.mock("../../../apps/desktop/main/backend-process", () => ({
   spawnBackend: vi.fn().mockResolvedValue({ port: 12345 }),
   stopBackend: mocks.stop,
@@ -98,6 +108,7 @@ vi.mock("../../../apps/desktop/main/deus-cloud-auth-contract", () => ({
   resolveDeusCloudUrl: vi.fn(),
 }));
 vi.mock("../../../apps/desktop/main/deus-cloud-provision", () => ({
+  getBackendAuthToken: vi.fn(),
   provisionAtStartup: vi.fn(),
   stopCloudProvisioning: mocks.stopCloudProvisioning,
 }));
@@ -165,6 +176,9 @@ it("keeps normal Quit pending until cleanup finishes and ignores repeated reques
   mocks.quit();
   mocks.quit();
   expect(mocks.stop).toHaveBeenCalledOnce();
+  expect(mocks.setLinkReady).toHaveBeenCalledExactlyOnceWith(false);
+  expect(mocks.setLinkReady).toHaveBeenCalledBefore(mocks.closeLink);
+  expect(mocks.closeLink).toHaveBeenCalledOnce();
   expect(mocks.destroyTray).toHaveBeenCalledOnce();
   expect(mocks.startWakeRecovery).toHaveBeenCalledOnce();
   expect(mocks.stopWakeRecovery).toHaveBeenCalledOnce();

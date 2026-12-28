@@ -86,8 +86,8 @@ function fakeRuntime(hang = false) {
       await sink.emit({
         type: "session.created",
         sessionId,
-        nativeSessionId: "native-abc",
-        harness: "claude-code",
+        nativeSessionId: request.config.harness === "claude-code" ? "native-abc" : "native-codex",
+        harness: request.config.harness,
         timestamp: T,
       });
       if (hang) await new Promise(() => {});
@@ -187,6 +187,34 @@ describe("the engine in the backend's process", () => {
     });
     // turn.ended cleared the running turn.
     expect(trackedSessions.get("sess-1")?.turnId).toBeUndefined();
+  });
+
+  it("reopens the same chat on a different agent with a fresh native id and continuous event numbers", async () => {
+    await open();
+    const sessionId = "switch";
+    await startTurn({
+      sessionId,
+      turnId: "a",
+      input: "hello",
+      config: { harness: "claude-code", cwd: "/tmp/ws" },
+    });
+    await vi.waitFor(() => expect(envelopes.at(-1)?.event.type).toBe("turn.ended"));
+    expect(await client.closeSession(sessionId)).toBe(true);
+    const next = startTurn({
+      sessionId,
+      turnId: "b",
+      input: "continue",
+      config: { harness: "codex-app-server", cwd: "/tmp/ws" },
+    });
+    expect(trackedSessions.get(sessionId)?.nativeSessionId).toBeUndefined();
+    await next;
+    await vi.waitFor(() => expect(envelopes.at(-1)?.event.type).toBe("turn.ended"));
+    expect(envelopes.map(({ seq }) => seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(envelopes[3]?.event.type).toBe("session.ended");
+    expect(trackedSessions.get(sessionId)).toMatchObject({
+      harness: "codex-app-server",
+      nativeSessionId: "native-codex",
+    });
   });
 
   it("sends a turn the servers it brought, unchanged", async () => {

@@ -77,6 +77,8 @@ export function BrowserToolbar({
   onClearCookies,
   onToggleDevtools,
 }: BrowserToolbarProps) {
+  // The agent's link holds the page's debugger, which a device size and DevTools would take.
+  const isAgentTab = !!activeTab?.ownerSessionId;
   let cookieDropdownHostname: string | null = null;
   if (activeTab?.currentUrl) {
     try {
@@ -95,7 +97,7 @@ export function BrowserToolbar({
             size="icon-xs"
             className={TOOLBAR_BUTTON_CLASS}
             onClick={onGoBack}
-            disabled={!activeTab || activeTab.loading || activeTab.historyIndex <= 0}
+            disabled={!activeTab || activeTab.loading || !activeTab.canGoBack}
             aria-label="Go back"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
@@ -108,11 +110,7 @@ export function BrowserToolbar({
             size="icon-xs"
             className={TOOLBAR_BUTTON_CLASS}
             onClick={onGoForward}
-            disabled={
-              !activeTab ||
-              activeTab.loading ||
-              activeTab.historyIndex >= activeTab.history.length - 1
-            }
+            disabled={!activeTab || activeTab.loading || !activeTab.canGoForward}
             aria-label="Go forward"
           >
             <ChevronRight className="h-3.5 w-3.5" />
@@ -145,7 +143,7 @@ export function BrowserToolbar({
             spellCheck={false}
             data-1p-ignore
             className="hover:bg-muted/60 focus-visible:bg-muted/80 focus-visible:ring-primary/40 h-7 w-full min-w-0 border-0 bg-transparent pr-7 text-sm shadow-none transition-colors focus-visible:ring-2"
-            disabled={!activeTab || activeTab.loading}
+            disabled={!activeTab}
           />
           {activeTab?.currentUrl && !isBlankUrl(activeTab.currentUrl) && (
             <IconTooltip label="Open in external browser">
@@ -161,14 +159,14 @@ export function BrowserToolbar({
           )}
         </div>
 
-        {activeTab?.injectionFailed && (
+        {activeTab?.inspectScriptFailed && (
           <>
             <span
               className="bg-destructive h-2 w-2 shrink-0 rounded-full"
-              title="Automation injection failed — check console"
+              title="Inspector could not start on this page"
               aria-hidden="true"
             />
-            <span className="sr-only">Automation injection failed</span>
+            <span className="sr-only">Inspector could not start on this page</span>
           </>
         )}
 
@@ -208,27 +206,29 @@ export function BrowserToolbar({
           </Button>
         </IconTooltip>
 
-        <IconTooltip
-          label={activeTab?.isMobileView ? "Switch to desktop view" : "Switch to mobile view"}
-        >
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            className={TOOLBAR_BUTTON_CLASS}
-            onClick={onToggleMobileView}
-            disabled={!activeTab?.currentUrl}
-            aria-pressed={!!activeTab?.isMobileView}
-            aria-label={
-              activeTab?.isMobileView ? "Switch to desktop view" : "Switch to mobile view"
-            }
+        {!isAgentTab && (
+          <IconTooltip
+            label={activeTab?.isMobileView ? "Switch to desktop view" : "Switch to mobile view"}
           >
-            {activeTab?.isMobileView ? (
-              <Smartphone className="h-3.5 w-3.5" />
-            ) : (
-              <Monitor className="h-3.5 w-3.5" />
-            )}
-          </Button>
-        </IconTooltip>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className={TOOLBAR_BUTTON_CLASS}
+              onClick={onToggleMobileView}
+              disabled={!activeTab?.currentUrl}
+              aria-pressed={!!activeTab?.isMobileView}
+              aria-label={
+                activeTab?.isMobileView ? "Switch to desktop view" : "Switch to mobile view"
+              }
+            >
+              {activeTab?.isMobileView ? (
+                <Smartphone className="h-3.5 w-3.5" />
+              ) : (
+                <Monitor className="h-3.5 w-3.5" />
+              )}
+            </Button>
+          </IconTooltip>
+        )}
 
         <DropdownMenu>
           <IconTooltip label="Site data">
@@ -262,19 +262,21 @@ export function BrowserToolbar({
           </DropdownMenuContent>
         </DropdownMenu>
 
-        <IconTooltip label={activeTab?.devtoolsOpen ? "Close DevTools" : "Open DevTools"}>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            className={TOOLBAR_BUTTON_CLASS}
-            onClick={onToggleDevtools}
-            disabled={!activeTab?.currentUrl}
-            aria-pressed={activeTab?.devtoolsOpen}
-            aria-label={activeTab?.devtoolsOpen ? "Close DevTools" : "Open DevTools"}
-          >
-            <Terminal className="h-3.5 w-3.5" />
-          </Button>
-        </IconTooltip>
+        {!isAgentTab && (
+          <IconTooltip label={activeTab?.devtoolsOpen ? "Close DevTools" : "Open DevTools"}>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className={TOOLBAR_BUTTON_CLASS}
+              onClick={onToggleDevtools}
+              disabled={!activeTab?.currentUrl}
+              aria-pressed={activeTab?.devtoolsOpen}
+              aria-label={activeTab?.devtoolsOpen ? "Close DevTools" : "Open DevTools"}
+            >
+              <Terminal className="h-3.5 w-3.5" />
+            </Button>
+          </IconTooltip>
+        )}
       </div>
     </TooltipProvider>
   );

@@ -3,7 +3,7 @@ import { OpError } from "@/platform/ws/runtime-client";
 
 import type { ModelDescriptor } from "@shared/models";
 import { gatewayEffort } from "@shared/gateways";
-import type { WorkspaceKind } from "@shared/enums";
+import type { AgentHarness, WorkspaceKind } from "@shared/enums";
 import { canPlan } from "@shared/harnesses";
 import { useCallback, useRef } from "react";
 import { toast } from "sonner";
@@ -19,6 +19,7 @@ interface UseSessionActionsProps {
   sessionId: string;
   steerTurnId?: string;
   model?: string;
+  switchFrom?: AgentHarness;
   gatewayThinking?: ModelDescriptor["thinking"];
   workspaceId?: string;
   workspaceKind?: WorkspaceKind | null;
@@ -34,7 +35,7 @@ interface UseSessionActionsReturn {
    * @param customContent Override the staged content (defaults to composer store's draft).
    * Resolves true only when the send actually reached the backend.
    */
-  sendMessage: (customContent?: string, mode?: "steer") => Promise<boolean>;
+  sendMessage: (customContent?: string, mode?: "steer" | "action") => Promise<boolean>;
   stopSession: () => Promise<void>;
   compactConversation: () => Promise<boolean>;
   createPR: () => Promise<boolean>;
@@ -45,6 +46,7 @@ export function useSessionActions({
   sessionId,
   steerTurnId,
   model,
+  switchFrom,
   gatewayThinking,
   workspaceId,
   workspaceKind,
@@ -57,7 +59,7 @@ export function useSessionActions({
   const sendingRef = useRef(false);
 
   const sendMessage = useCallback(
-    async (customContent?: string, mode?: "steer") => {
+    async (customContent?: string, mode?: "steer" | "action") => {
       if (sendingRef.current || sendMessageMutation.isPending) return false;
 
       const composer = composerStore().getState().composers[sessionId];
@@ -66,8 +68,11 @@ export function useSessionActions({
       const content = customContent || composer.draft.trim();
       if (!content) return false;
 
+      // Header actions leave the draft and its pending agent switch alone.
+      const current = mode === "action" && switchFrom ? composer.beforeSwitch : undefined;
+      const selection = turnSelection(current?.model ?? model);
+      const thinkingLevel = current?.thinkingLevel ?? composer.thinkingLevel;
       sendingRef.current = true;
-      const selection = turnSelection(model);
       const { agentHarness } = selection;
       let result: Awaited<ReturnType<typeof sendMessageMutation.mutateAsync>>;
       try {
@@ -76,11 +81,12 @@ export function useSessionActions({
           sessionId,
           content,
           ...selection,
+          ...(!mode && switchFrom && { switchFrom }),
           permissionMode:
             composer.planModeEnabled && canPlan(agentHarness, workspaceKind) ? "plan" : undefined,
           thinkingLevel: selection.gatewayRevision
-            ? gatewayEffort(gatewayThinking, composer.thinkingLevel)
-            : composer.thinkingLevel,
+            ? gatewayEffort(gatewayThinking, thinkingLevel)
+            : thinkingLevel,
         });
       } catch (error) {
         if (
@@ -119,6 +125,7 @@ export function useSessionActions({
       sessionId,
       steerTurnId,
       model,
+      switchFrom,
       gatewayThinking,
       workspaceKind,
       sendMessageMutation,
@@ -141,13 +148,16 @@ export function useSessionActions({
     }
   }, [stopSessionMutation, sessionId]);
 
-  const compactConversation = useCallback(() => sendMessage(COMPACT_CONVERSATION), [sendMessage]);
+  const compactConversation = useCallback(
+    () => sendMessage(COMPACT_CONVERSATION, "action"),
+    [sendMessage]
+  );
 
   const createPR = useCallback(() => {
     if (workspaceId) {
       track("pr_create_requested", { workspace_id: workspaceId, target_branch: targetBranch });
     }
-    return sendMessage(createPRPrompt(targetBranch));
+    return sendMessage(createPRPrompt(targetBranch), "action");
   }, [sendMessage, workspaceId, targetBranch]);
 
   return {

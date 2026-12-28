@@ -511,6 +511,26 @@ export function settleInterruptedSessions(): WriteResult<string[]> {
 // Metadata
 // ============================================================================
 
+/** The transcript belongs to the chat. The resume id and context gauge belong to the agent. */
+export function persistAgentSwitch(
+  sessionId: string,
+  harness: string,
+  nativeSessionId: string | null = null
+): WriteResult<void> {
+  try {
+    getDatabase()
+      .prepare(
+        `UPDATE sessions SET agent_harness = ?, agent_session_id = ?,
+         context_token_count = 0, context_used_percent = 0, updated_at = datetime('now')
+         WHERE id = ?`
+      )
+      .run(harness, nativeSessionId, sessionId);
+    return { ok: true, value: undefined };
+  } catch (error) {
+    return failed("agent switch", error);
+  }
+}
+
 /** Store the harness-native session id so the next turn can resume it. */
 export function persistAgentSessionId(
   sessionId: string,

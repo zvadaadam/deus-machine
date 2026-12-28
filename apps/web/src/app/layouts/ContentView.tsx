@@ -2,7 +2,7 @@
  * Content View — clean polymorphic router for the active workspace tab.
  *
  * Tabs split cleanly into two lifecycle tiers:
- *   - Lazy: mounted only when active (`new-tab`, `changes`, `files`, `file`, `config`, `terminal`)
+ *   - Lazy: mounted only when active (`new-tab`, `changes`, `files`, `file`, `device`, `config`, `terminal`)
  *   - Persistent: always mounted, CSS-hidden when inactive (browsers and the cloud device)
  *     so Electron webviews and the cloud viewer survive tab/workspace switches.
  *

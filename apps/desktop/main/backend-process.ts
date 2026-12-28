@@ -38,6 +38,8 @@ const STABLE_UPTIME_MS = 60_000;
 const STARTUP_TIMEOUT_MS = 30_000;
 
 export interface BackendSpawnHooks {
+  /** The desktop's loopback listener stays up across backend restarts. */
+  agentBrowserPort?: number;
   /** Each backend that starts, the first and every restart, with its port. */
   onReady?: (port: number) => void;
   onStdoutLine?: (source: "backend", line: string) => void;
@@ -196,6 +198,8 @@ export async function spawnBackend(hooks: BackendSpawnHooks = {}): Promise<{ por
   }
   const childEnv = app.isPackaged ? createBackendChildEnv() : { ...process.env };
   if (!app.isPackaged) clearInheritedPackagedEnv(childEnv, runtime.backendCwd);
+  if (hooks.agentBrowserPort) childEnv.DEUS_AGENT_BROWSER_PORT = String(hooks.agentBrowserPort);
+  else delete childEnv.DEUS_AGENT_BROWSER_PORT;
   const sharedEnv: NodeJS.ProcessEnv = {
     DATABASE_PATH: childEnv.DATABASE_PATH || join(app.getPath("userData"), DEUS_DB_FILENAME),
     PATH: buildRuntimePath(runtime),
@@ -318,7 +322,11 @@ export async function spawnBackend(hooks: BackendSpawnHooks = {}): Promise<{ por
     });
 
     child.on("exit", (code, signal) => {
-      if (backendProcess === child) backendProcess = null;
+      if (backendProcess === child) {
+        backendProcess = null;
+        // A child that exits before reporting a port never installed a token.
+        if (settled) setBackendAuthToken(null);
+      }
       // It did not stay up: the restarts it causes keep counting.
       clearStableTimer();
       // Its connections went with it; a restarted backend reports them again.

@@ -17,7 +17,7 @@ import { useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { SessionComposer } from "@/features/session/ui/SessionComposer";
 import { useWorkspaceLayoutStore } from "@/features/workspace/store/workspaceLayoutStore";
-import { WEBVIEW_OVERLAY_Z } from "../webview-manager";
+import { WEBVIEW_OVERLAY_Z } from "../webview-placement";
 
 interface FocusModeOverlayProps {
   /** Browser panel container — used to anchor the overlay over it. */

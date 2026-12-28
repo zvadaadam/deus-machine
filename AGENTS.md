@@ -72,13 +72,13 @@ Frontend (React)
 Backend ⊃ Agent engine (apps/agent-server/) — in process, the standard wire on an in-process channel
 ```
 
-**Electron Main** — Thin shell. Window lifecycle, native dialogs, process spawning. No business logic. It starts the backend and restarts one that exits, five times at most unless one stays up a minute (`backend-process.ts`). The backend stops when the desktop does, however that ends: its stdin is a pipe the desktop holds (`apps/backend/src/lib/parent-stdin.ts`), whose first line is the backend's spawn token. The token is in no process's environment, where every child would inherit it and `ps eww` would show it; the desktop keeps it in memory (`deus-cloud-provision.ts`). The preload offers the window only what the web app calls, and never the backend's spawn token; `test/unit/desktop/ipc-surface.test.ts` holds the preload, the main handlers and the web app's calls equal, so an unused channel is deleted, not kept. Every renderer runs sandboxed, so both preloads are single CommonJS files that require only `electron`. A main-process handler answers only the window's own page, never a Browser-tab guest or a frame inside the window (`index.ts`); web permissions are refused unless listed (`permissions.ts`), so a page in the Browser tab gets no camera, microphone, location, notifications or other apps. Only the packaged app registers `deus://workspace?id=<workspace id>` (with `&session=<chat id>` for a chat). The main process keeps the latest link accepted by `shared/workspace-link.ts` until the window's own page asks, and hands it only the validated ids. The installed app cannot be run as Node, given Node flags or inspected, and loads only its own checked `app.asar` (the fuses in `electron-builder.yml`).
+**Electron Main** — Thin shell. Window lifecycle, native dialogs, process spawning. No business logic. It starts the backend and restarts one that exits, five times at most unless one stays up a minute (`backend-process.ts`). The backend stops when the desktop does, however that ends: its stdin is a pipe the desktop holds (`apps/backend/src/lib/parent-stdin.ts`), whose first line is the backend's spawn token. The token is in no process's environment, where every child would inherit it and `ps eww` would show it; the desktop keeps it in memory (`deus-cloud-provision.ts`). The preload offers the window only what the web app calls, and never the backend's spawn token; `test/unit/desktop/ipc-surface.test.ts` holds the preload, the main handlers and the web app's calls equal, so an unused channel is deleted, not kept. Every renderer runs sandboxed, so both preloads are single CommonJS files that require only `electron`. The window's preload removes Electron's `Error invoking remote method …` wrapper from a failed call, so the person reads exactly the sentence main threw: write it for them, saying what happened and what to do. On macOS an unpackaged build names itself `Deus Dev <Electron version>` before `ready`, so its Keychain item is its own and a development run never asks for the password to another build's. A main-process handler answers only the window's own page, never a Browser-tab guest or a frame inside the window (`index.ts`); web permissions are refused unless listed (`permissions.ts`), so a page in the Browser tab gets no camera, microphone, location, notifications or other apps. Only the packaged app registers `deus://workspace?id=<workspace id>` (with `&session=<chat id>` for a chat). The main process keeps the latest link accepted by `shared/workspace-link.ts` until the window's own page asks, and hands it only the validated ids. The installed app cannot be run as Node, given Node flags or inspected, and loads only its own checked `app.asar` (the fuses in `electron-builder.yml`).
 
-**Backend (Hono)** — All business logic. DB reads/writes, config, agent event persistence, tool relay, PTY, file watching. Operations in `src/api/`, answered over the socket; the few HTTP routes under `/api`. The agent engine runs inside the backend process. A request from this computer needs no token, so it must be addressed to `localhost`, `127.0.0.1` or `[::1]` and come from no page or a page whose origin is in `DEUS_WEB_ORIGINS`, which the launcher sets (`shared/web-origins.ts`; `middleware/loopback-origin-gate.ts`): the desktop passes its window's origin (`app://deus` packaged, served by `apps/desktop/main/app-protocol.ts`; Vite's in dev), `dev:web` and the e2e runners `LOOPBACK_WEB_ORIGINS`. A backend started without it trusts no page. The app opens no remote-debugging port; agents drive their own private headless `agent-browser` CLI per chat (instance-scoped `deus-<instance hash>-<chat hash>`, 15 min idle timeout, locked via a PATH launcher wrapper in `scripts/runtime/agent-clis.ts` that strips `AGENT_BROWSER_*` overrides and blocks unsafe flags) and hand pages to the person's Browser tab through the `BrowserShow` MCP tool (auto-opening loopback origins only; external origins wait for a click on the card's Open button).
+**Backend (Hono)** — All business logic. DB reads/writes, config, agent event persistence, tool relay, PTY, file watching. Operations in `src/api/`, answered over the socket; the few HTTP routes under `/api`. The agent engine runs inside the backend process. A request from this computer needs no token, so it must be addressed to `localhost`, `127.0.0.1` or `[::1]` and come from no page or a page whose origin is in `DEUS_WEB_ORIGINS`, which the launcher sets (`shared/web-origins.ts`; `middleware/loopback-origin-gate.ts`): the desktop passes its window's origin (`app://deus` packaged, served by `apps/desktop/main/app-protocol.ts`; Vite's in dev), `dev:web` and the e2e runners `LOOPBACK_WEB_ORIGINS`. A backend started without it trusts no page. The app opens no remote-debugging port; agents drive the `agent-browser` CLI, one session per chat (instance-scoped `deus-<instance hash>-<chat hash>`, 15 min idle timeout, locked via a PATH launcher wrapper in `scripts/runtime/agent-clis.ts` that strips `AGENT_BROWSER_*` overrides and blocks unsafe flags). In the desktop app a local chat's CLI drives tabs of the person's Browser (see "One browser"); where there is no Deus window it runs a private headless browser. Agents open or leave a page with the person through the `BrowserShow` MCP tool (auto-opening loopback origins only; external origins wait for a click on the card's Open button).
 
 **Agent engine** (`apps/agent-server/`) — Stateless. `@zvada/agent-server` with deus's seams: the Deus tools (one source, `deusTools`, with the session tools the backend adds beside them (`chatTools`), handed to the engine as `hostTools`: the engine gives them to every harness as the MCP server `deus_chat_tools`, in process for Claude and at its own loopback for Codex and Gemini, and each call names the session, the turn and its mode), the tool policy, checkpoint hooks and titles. No DB access, no direct frontend communication; the tools reach the backend through `host-link.ts`, which the backend registers (`startEngine`). Keep blocking work off it: it shares the backend's event loop. A turn does not survive the process (the engine keeps turns in memory), so at engine start every local chat the database still shows working or waiting is settled as an error saying Deus quit mid-turn (`settleInterruptedSessions` in `services/agent/persistence.ts`; cloud chats are the platform's to settle).
 
-**What an agent is told.** `config.systemPromptAppend` (`services/agent/system-prompt.ts` with the session tools' words) holds only what is true for the whole conversation, so it is the same on every turn. What can change goes in the turn's input as one marked `<deus-context>` note before the person's message: setup, the Device tab's device, renaming, artifact templates, a bot's folder and the bot rules. `services/agent/turn-context.ts` owns the list and says an item only when it is new or changed, and everything again after a compaction, a restart or a note whose turn ended before the agent spoke. An `@template` brief goes with its own message. `fromEngine` drops the note where events come in, so it is never stored or shown. To tell an agent something that can change, add an item there.
+**What an agent is told.** `config.systemPromptAppend` (`services/agent/system-prompt.ts` with the session tools' words) holds only what is true for the whole conversation, so it is the same on every turn. What can change goes in the turn's input as one marked `<deus-context>` note before the person's message: setup, the Device tab's device, handing the browser to the person, renaming, artifact templates, a bot's folder and the bot rules. `services/agent/turn-context.ts` owns the list and says an item only when it is new or changed, and everything again after a compaction, a restart or a note whose turn ended before the agent spoke. An `@template` brief goes with its own message. `fromEngine` drops the note where events come in, so it is never stored or shown. To tell an agent something that can change, add an item there.
 
 **Rule of thumb:** Needs native Electron API? → Main process. Everything else → Backend (or the engine's seams, for what a turn runs).
 
@@ -105,6 +105,14 @@ engine's ready CLIs. The cache itself stays off PATH.
 When the engine reports a failed install during a local turn, `services/agent/event-facts.ts`
 records `_install` on that chat. Recovery elsewhere leaves the explanation intact.
 See `docs/runtime-agent-cli-ownership.md` for the tools shipped with the app.
+
+An idle local chat with no queued messages can switch between Claude Code and Codex
+on Send. A pick stays in the composer until then. The backend checks the new agent's
+installation and sign-in before closing the old session, and saves the switch when
+the engine accepts the turn. The transcript stays in the chat. The new agent starts
+a fresh conversation with recent text from `recentChatText` in `turn-context.ts`.
+If startup fails before the agent supplies a resume ID, the next turn gets that text
+again. Cloud, gateway and bot chats keep their existing agent.
 
 **Gemini** runs locally through Antigravity's `agy`. The engine downloads its pinned CLI on first use.
 Google's terms do not grant redistribution. The engine's catalog has no Gemini models.
@@ -190,6 +198,137 @@ shows the EAS viewer through the backend. Hosted web is chat-only.
   selected iOS device or the one named by the agent. The recording and its
   gestures come from the workspace's agent-device session. `recording_stop`
   returns the result even if the agent closed the session first.
+
+### One browser: agents in the person's Browser
+
+In the desktop app a local chat's `agent-browser` drives tabs of the person's Browser. There is no
+setting and no second mode: `browserLinkFor` (`services/agent-browser/access.ts`) gives a chat its
+address whenever the desktop started the backend with the link's port and the chat is local. Where
+there is no Deus window (`dev:web`, the npm CLI, a cloud chat) an agent keeps its private headless
+browser. The chat's turn note tells it where it browses (`windowBrowser` in
+`services/agent/turn-context.ts`).
+
+- **One jar.** Every Browser tab, the person's and an agent's, uses `persist:browser`: a sign-in is
+  kept for every project, cookie import fills the same jar, and an agent browses as the person. Its
+  turn's note says so and tells it to post, buy, send or change account settings only when asked.
+  The link keeps an agent's cookie commands to the page's own address (`agent-browser-storage.ts`):
+  a read lists and a clear removes what applies there, never a framed site's, a write must be for
+  the page's site, and what acts on the whole jar is refused, so `agent-browser cookies clear`
+  cannot sign the person out everywhere. Browser tabs keep Electron's own user agent: do not set a
+  Chrome-looking one (another Electron app measured Google's sign-in refusing it).
+- **A step only the person can do** (a sign-in, a 2FA code, a captcha) has no tool and no card. The
+  note tells the agent to say in chat what it needs and on which page and to end its turn; the
+  person does it in that tab and replies. It never asks for a password in chat.
+- **The link.** Electron main listens on a loopback port from startup (`agent-browser-bridge.ts`)
+  and refuses every connection until the window says it can open tabs (`agent_browser_ready`, sent
+  once the workspaces are read). A CLI that arrives earlier is told to try again in a moment. A
+  window reload, a lost renderer or a backend exit ends every connection. An address is
+  `/<workspace>/<chat>/<signature>`, then the folder that chat's downloads go to (`?downloads=`),
+  all signed with the backend's spawn token (`shared/lib/agent-browser-link.ts`), and a request
+  that carries an `Origin` (a web page) is refused. The backend reads the port from `DEUS_AGENT_BROWSER_PORT`, which it withholds from what
+  it starts, and writes the address into the chat's own 0600 config file (`AGENT_BROWSER_CONFIG`),
+  never into an environment. A restarted backend has a new token. The link speaks the browser-level
+  protocol `agent-browser` expects and answers it for that chat's tabs alone. The file is the
+  boundary, not the address. It names each protocol method it forwards to a page (those the pinned
+  CLI sends that act on that page only), answers the browser-level ones itself and refuses every
+  other. Its test reads the pinned binary for every method name in Playwright's protocol
+  declarations (and three WebMCP names), so one of those a new pin starts to send fails until
+  someone judges it. A name outside that list the test cannot see; the link refuses it like every
+  other, so look over the protocol by hand when the pin moves. A domain is too coarse a unit: `Input.synthesizeTapGesture`, `Page.captureScreenshot` with
+  `fromSurface: false` and `Tracing.start` each reach the window or the whole app. Of a page's
+  other targets it attaches frames only: a site's service worker also serves the person's own
+  tabs. "This chat's tabs" is what the link serves an address, not a wall between the person's own
+  agents, which all run as the person and can read each other's files. The app still opens no
+  remote-debugging port.
+- **Tabs.** An agent's tab is a Browser tab that names its chat (`ownerSessionId`, `isAgentTab`).
+  Main asks the window for one (`agent-browser:open-tab`). It opens behind the tab in front, is
+  never saved, and a chat's agent has six at most (popups of a tab the person is in may pass that,
+  to twelve). `agent-browser-tabs.ts` keeps which page is whose from the window's ready reply until
+  the guest is destroyed. The window makes the page with a marked first address (`agentTabSrc`), so
+  main can turn Electron's own dialogs off as it attaches (`disableDialogs`; the link answers
+  them) and accepts only a page made for a waiting request. When a chat's last CLI connection
+  closes, its tabs close too, except one the person looks at or is in; the tab in front counts
+  before its page shows. A page's debugger is detached when its last connection leaves, so nothing
+  a CLI set outlives it.
+- **Size.** An agent's page has the box of any tab: the pane, unscaled
+  (`webview-placement.ts`). Behind, it is parked at the window's corner at the pane's last
+  measured size under a transparent mask, which keeps it drawing (measured: 120 frames a second and
+  a 40 ms screenshot, where `opacity: 0` gives one frame a second and `visibility: hidden` breaks
+  clicks), so coming to the front resizes nothing. Every Browser page is opaque
+  (`transparent=no`, white behind it): a page with no background of its own is white, as in any
+  browser, and so is the moment between two pages.
+- **Both can act.** An agent's tab is a tab: the person clicks and types in it whenever they
+  like, and no button takes it or gives it back. Main keeps two facts for each
+  (`agent-browser-bridge.ts`, `agent-browser-tabs.ts`). `held`: the person's inspector is on in the
+  tab (`followHolds` in `features/browser/agent/tabs.ts`), where an agent's click would be read as
+  the inspector's selection. The link then refuses the agent's input, navigation and close, saying
+  that nothing was sent (`checkAction`; a mouse release always passes, so no button stays down);
+  reads and script still run. `personIn`: the person is in the page, from a mouse press the link
+  did not send (`before-mouse-event` fires for the link's presses too, so main marks its own) or
+  the Tab key, until the window's focus moves to something else in the window (`webview-focus.ts`;
+  the whole app losing focus changes nothing). While neither holds, the focus an agent's click took
+  goes back at once to where the person was (`keepFocusWithThePerson`), main drops a key the link
+  did not send, the page gets no web permission (fullscreen, pointer lock, clipboard), file
+  choosers are intercepted and `beforeunload` holds no navigation. The page is muted until the
+  person is first there. After a press or key of the person's outside a hold, the
+  agent's next input or navigation is refused once and told to take a fresh snapshot. The agent's
+  keys go through `sendInputEvent`, since a protocol key lands in whatever holds the window's
+  focus, and its reload through the guest's own, since `Page.reload` reloads the whole window
+  (measured on Electron 45.3.3). A frame of another site runs in its own process, where the page's
+  keys do not arrive: while the page's focus is in one (`focusedFrame` follows `activeElement`),
+  the link sends the key to that frame's own protocol session, which types there whatever holds
+  the window's focus. The window's own shortcuts in a Browser page (Cmd/Ctrl+R, Cmd/Ctrl+L,
+  Cmd/Ctrl+Shift+D; `browserGuestShortcut`) are the person's: the link refuses one from an agent
+  in words, and the page's preload passes on only a key that was really pressed, never one a
+  script made. A screenshot is always of the page's own surface.
+- **Dialogs, downloads, PDF, uploads.** One rule says whose a dialog or a download is: is the
+  person in the page (`personHere`). While they are not, a page's `alert` or `confirm` stays open
+  with no sheet: the CLI accepts an alert by itself and the agent answers a confirm with
+  `agent-browser dialog accept` or `dismiss`. While they are, or once they press into the page, it
+  is theirs: a message box over the window, and the agent's answer is refused in words. A dialog
+  nobody can answer (no CLI connected, the last one leaves, the tab closes) is cancelled. Main
+  does this with its own listener for Electron's private `-run-dialog` event on the guest
+  (`agent-browser-tabs.ts`); it replaces Electron's only when there is exactly one, and otherwise
+  dialogs stay cancelled as `disableDialogs` leaves them. A download while the person is not in
+  the page and a CLI is connected is saved with no panel in the workspace's `.context/downloads/`,
+  the folder in the chat's address: a site's file name is cut to its base name, no file is ever
+  replaced (` (1)`), and a workspace folder that is gone is not made again.
+  `agent-browser wait --download` prints the path; the CLI itself refuses
+  `download <selector> <path>` and `wait --download <path>` over a link. In the person's hands a
+  download is theirs, as in any tab. `agent-browser pdf` is answered with Electron's own printing,
+  in front or parked, and `upload` sets a file input's files with no picker.
+- **The agent's pointer.** Main tells the window each mouse move and press it forwards
+  (`agent-browser:pointer`). Over the page in front, the window draws a pointer with the
+  agent's mark (`AgentPointer.tsx`): it glides to each point, a press is marked at once, and it
+  rests after two seconds. Nothing is put in the page, so no screenshot has it.
+- **Popups.** A popup from an agent's tab is another tab of that chat, opened by main. It opens
+  behind, or in front when the person is in its opener: they clicked something for it, so it is
+  theirs from the start (they are in it, it is not muted, and its dialogs and downloads are
+  theirs). Main takes that fact when the popup is asked for, since bringing the popup forward
+  takes the person out of the opener. Such a popup opens whether or not a CLI is still connected,
+  and the link prepares nothing in it until a CLI attaches. If the person went to a field
+  elsewhere while it opened, the keys stay there.
+- **`BrowserShow`** opens or leaves a page with the person. For an address the chat's own tab is at
+  it brings that tab forward (`showOwnTab`), at any origin, with no second tab and no reload. Any
+  other loopback address opens by itself, behind; an external one waits for the card's Open. The
+  two kinds of tab live differently. The chat's own tab, the one its CLI drives, names its chat for
+  its whole life. A tab a show opened names no chat: a later show reuses it (`agentShown`) while its
+  page stays on the origin it was shown at, and no longer once the page leaves that origin or the
+  person uses the address bar, Back or Forward (`computeNavigatedTabUpdate`). One older rule stands
+  beside that: the Browser tab in front, when it is not a chat's own and the person's focus is not
+  in its page, takes a show of an address on its own origin, whoever opened it
+  (`showUrlInBrowserTabState`). A show never changes the tab whose page holds the person's focus:
+  it marks its own tab unseen, or opens another behind.
+- **Not yet.** A PDF of a page that embeds another site's frame (Electron 45 never finishes it),
+  recording and performance traces on an agent's tab, each refused in words where a command can
+  tell. `window.prompt()` throws in every Browser tab: Electron has none. A full-page screenshot
+  of a page taller than one screen is scaled down to fit one screen's surface, since Electron 45
+  repeats a guest's first screen in a larger capture. A popup has no `window.opener`, as in the
+  person's own tabs.
+- `bun run test:e2e:agent-browser` runs the journey in the built desktop app, hidden, with the
+  pinned CLI. `bun run test:e2e:agent-browser:real` puts real Claude Code, Codex and Gemini through
+  a form, a sign-in step, a download, a confirm, a PDF and a field in another site's frame in that
+  app; it spends model usage, so it is run by hand.
 
 ### WebSocket Query Protocol
 
@@ -775,7 +914,9 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   they connect. The registry refuses an assistant everything else
   (`ASSISTANT_OPERATIONS`) and the query engine its `q:subscribe` and
   `q:tool_response`; this computer's window and paired devices may call
-  `agentMcp` too. A first contact is recorded at admission, so one that has
+  `agentMcp` too. Each assistant client may make 120 tool calls in the minute
+  from its first call, counting each call in a batch.
+  A first contact is recorded at admission, so one that has
   only sent `initialize` is already listed. The host's `authorize` decides per
   call: `pending` and `denied` run no tool, `read` only the tools that read
   (and `send_feedback`); the window and paired devices run every tool. A
@@ -797,8 +938,8 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   `start_session`, `send_message`, `answer_request`, `stop_sessions` and
   `archive`, with their words, waits, rules and limits. Deus hosts them
   (`services/operator/host.ts`) and adds `read_queue`, `manage_queue`, `read_changes`,
-  `rename` for a chat or workspace, `add_project` and `send_feedback` (a report about Deus
-  itself to the Deus team's Hivenet board,
+  `read_pull_requests`, `rename` for a chat or workspace, `add_project` and `send_feedback`
+  (a report about Deus itself to the Deus team's Hivenet board,
   `services/operator/feedback.ts`: the report alone,
   `consent.telemetry: false`). The registry refuses project removal as an assistant operation.
   Neither the assistant nor the chat tool list offers it.
@@ -807,7 +948,15 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   not listed); a workspace being set up is its first chat under the id minted
   with it (`first_session_id`). A tool that reads changes no row
   (`assistants-host.test.ts` holds every read-only tool to SQLite's change
-  count). Who started each workspace, chat and message
+  count). `read_pull_requests` asks GitHub now for up to 20 session references,
+  three lookups at a time. It answers once per workspace it resolves, in the
+  order asked, and changes no row. If time runs out while finding the sessions,
+  the last line counts unread session references. When it cannot check a workspace,
+  it says why if known, including when there is no local checkout or the call
+  ran out of time. It marks any saved state "not checked now" and says how
+  long ago it was saved. Before the first check it can still give the link
+  from the GitHub picker.
+  Who started each workspace, chat and message
   is kept (`started_by`, `messages.origin`), and the agent reading a message
   is told who sent it. `list_sessions` dates a working chat by its last agent event, or
   its send until one arrives. Other chats use their last prompt or turn end, whichever is later.
@@ -1044,7 +1193,10 @@ If the cloud computer cannot show the file, the chat says so.
 its Browser tab. On desktop web the click opens a tab while Deus asks the host for the
 file's address. HTML previews need a direct connection. The `file-preview` route refuses a cloud
 workspace. `tabsFor` in `features/workspace-tabs/registry.ts` decides which tabs each workspace
-has. In a cloud workspace connected through a backend, Browser and Device run on the cloud
+has. A Browser tab remembered from an earlier visit is saved asleep (`asleep`, written by
+`layoutsForSave` in the layout store): it has no page until it is first in front of a visible
+Browser pane, where `BrowserHost` wakes it, and then keeps its page for the visit. A tab opened in
+this visit loads at once, in front or behind. In a cloud workspace connected through a backend, Browser and Device run on the cloud
 computer regardless of this computer’s settings. "New workspace from a pull request or
 branch" is local (`offersNewFromBranch`). The sidebar row and the place menu read every
 visible chat's activity (`placeActivity` in the menu). A waiting chat or an unseen reply can

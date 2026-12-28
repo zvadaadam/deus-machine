@@ -1,6 +1,7 @@
 import { EventEmitter } from "events";
-import { dirname } from "path";
-import { existsSync, readFileSync } from "fs";
+import { tmpdir } from "os";
+import { dirname, join } from "path";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mockSpawn } = vi.hoisted(() => {
@@ -31,7 +32,9 @@ import {
   closeAllBrowserSessions,
   closeBrowserSession,
   setBrowserInstanceScope,
+  setBrowserLink,
   sweepStaleBrowserSessions,
+  usesWindowBrowserLink,
 } from "../agents/deus-tools/agent-browser-client";
 import { createBrowserTools, normalizeShowUrl } from "../agents/deus-tools/browser";
 
@@ -143,7 +146,16 @@ beforeEach(async () => {
         rec.stdin = stdinData;
         if (cmdArgs[0] === "session" && cmdArgs[1] === "info") {
           const active = activeExternalSessions.has(options.env.AGENT_BROWSER_SESSION ?? "");
-          return { stdout: JSON.stringify({ success: true, data: { active } }) + "\n" };
+          return {
+            stdout:
+              JSON.stringify({
+                success: true,
+                data: {
+                  active,
+                  runtime: active ? { browserLaunched: true, pageCount: 1 } : null,
+                },
+              }) + "\n",
+          };
         }
         if (cmdArgs[0] === "session" && cmdArgs[1] === "list") {
           return {
@@ -260,6 +272,57 @@ describe("agent-browser host client", () => {
     expect(turnEnv.DEUS_AGENT_BROWSER_IDLE_TIMEOUT_MS).toBe("900000");
     expect(turnEnv.AGENT_BROWSER_NO_VERSION_CHECK).toBe("1");
     expect(turnEnv.DEUS_AGENT_BROWSER_HEADED).toBeUndefined();
+  });
+
+  it("names a chat's own tabs in a file only this user can read, and never in the environment", () => {
+    const address = "ws://127.0.0.1:4100/w1/chat-1/signature";
+    setBrowserLink((sessionId) => (sessionId === "chat-1" ? address : null));
+    try {
+      const env = buildAgentBrowserTurnEnv("chat-1");
+      const file = env.AGENT_BROWSER_CONFIG!;
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ cdp: address });
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(JSON.stringify(env)).not.toContain("signature");
+      const other = buildAgentBrowserTurnEnv("chat-2").AGENT_BROWSER_CONFIG!;
+      expect(other).not.toBe(file);
+      expect(JSON.parse(readFileSync(other, "utf8"))).toEqual({});
+      expect(statSync(other).mode & 0o777).toBe(0o600);
+    } finally {
+      setBrowserLink(null);
+    }
+  });
+
+  it("does not create a per-chat config file when closing a chat that never had one", async () => {
+    // Establish the shared config directory with a different chat first.
+    const existing = buildAgentBrowserTurnEnv("chat-used").AGENT_BROWSER_CONFIG!;
+    const dir = dirname(existing);
+    const untouchedFile = join(dir, `${browserSessionName("chat-never-browsed")}.json`);
+
+    await closeBrowserSession("chat-never-browsed");
+    expect(existsSync(untouchedFile)).toBe(false);
+  });
+
+  it("uses each chat's own config file for Deus's own browserFor, recording, and close calls", async () => {
+    const address = "ws://127.0.0.1:4100/w1/chat-owned/secret-sig";
+    setBrowserLink((sessionId) => (sessionId === "chat-owned" ? address : null));
+    try {
+      const expectedConfig = buildAgentBrowserTurnEnv("chat-owned").AGENT_BROWSER_CONFIG!;
+      expect(usesWindowBrowserLink("chat-owned")).toBe(true);
+      expect(usesWindowBrowserLink("chat-other")).toBe(false);
+      activeExternalSessions.add(browserSessionName("chat-owned"));
+
+      await browserFor("chat-owned").getCurrentPage();
+      await browserFor("chat-owned").getRecordingTarget();
+      await closeBrowserSession("chat-owned");
+
+      expect(spawnCalls.length).toBeGreaterThanOrEqual(3);
+      for (const call of spawnCalls) {
+        expect(call.env.AGENT_BROWSER_CONFIG).toBe(expectedConfig);
+        expect(JSON.stringify(call.env)).not.toContain("secret-sig");
+      }
+    } finally {
+      setBrowserLink(null);
+    }
   });
 
   it("supports opt-in headed debugging via DEUS_AGENT_BROWSER_HEADED=1", async () => {
@@ -486,6 +549,95 @@ describe("agent-browser host client", () => {
     const closeCalls = spawnCalls.filter((c) => c.args[0] === "close");
     expect(closeCalls).toHaveLength(1);
     expect(closeCalls[0]!.env.AGENT_BROWSER_SESSION).toBe(`${myPrefix}old-1`);
+  });
+
+  it("with no instance scope set, sweeps only sessions started by this process and ignores other Deus instances", async () => {
+    setBrowserInstanceScope(null);
+    buildAgentBrowserTurnEnv("my-chat");
+    const mySession = browserSessionName("my-chat");
+
+    mockSpawn.mockImplementation(
+      (binary: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
+        spawnCalls.push({ binary, args, env: options.env, stdin: "" });
+        return makeFakeChild(args, (cmdArgs) => {
+          if (cmdArgs[0] === "session" && cmdArgs[1] === "list") {
+            return {
+              stdout: JSON.stringify({
+                success: true,
+                data: {
+                  sessions: ["deus-other000-chat-9", "deus-another1-chat-2", mySession],
+                },
+              }),
+            };
+          }
+          return { stdout: '{"success":true,"data":{}}\n' };
+        });
+      }
+    );
+
+    await sweepStaleBrowserSessions();
+    const closeTargets = spawnCalls
+      .filter((c) => c.args[0] === "close")
+      .map((c) => c.env.AGENT_BROWSER_SESSION);
+    expect(closeTargets).toEqual([mySession]);
+  });
+
+  it("prunes crashed temp config directories for this instance on sweep without touching other instances or our live dir", async () => {
+    setBrowserInstanceScope("/tmp/deus-prune-test/deus.db");
+    const myPrefix = browserInstancePrefix();
+    const crashedDir = join(tmpdir(), `deus-agent-browser-cfg-${myPrefix}crashed`);
+    const otherDir = join(tmpdir(), `deus-agent-browser-cfg-deus-other999-live`);
+    mkdirSync(crashedDir, { recursive: true });
+    mkdirSync(otherDir, { recursive: true });
+    const liveFile = buildAgentBrowserTurnEnv("live-chat").AGENT_BROWSER_CONFIG!;
+    try {
+      await sweepStaleBrowserSessions();
+      expect(existsSync(crashedDir)).toBe(false);
+      expect(existsSync(otherDir)).toBe(true);
+      expect(existsSync(liveFile)).toBe(true);
+    } finally {
+      rmSync(crashedDir, { recursive: true, force: true });
+      rmSync(otherDir, { recursive: true, force: true });
+    }
+  });
+
+  it("serializes concurrent sweeps so two sweeps never run at once", async () => {
+    setBrowserInstanceScope("/tmp/deus-serial-sweep/deus.db");
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+    let listCount = 0;
+
+    mockSpawn.mockImplementation(
+      (binary: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
+        spawnCalls.push({ binary, args, env: options.env, stdin: "" });
+        if (args[0] === "session" && args[1] === "list") {
+          const n = ++listCount;
+          order.push(`list:${n}:start`);
+          if (n === 1) {
+            const proc = makeFakeChild(args, () => null);
+            releaseFirst = () => {
+              order.push("list:1:end");
+              proc.stdout.emit("data", Buffer.from('{"success":true,"data":{"sessions":[]}}\n'));
+              proc.emit("close", 0);
+            };
+            return proc;
+          }
+          return makeFakeChild(args, () => {
+            order.push(`list:${n}:end`);
+            return { stdout: '{"success":true,"data":{"sessions":[]}}\n' };
+          });
+        }
+        return makeFakeChild(args, () => ({ stdout: '{"success":true,"data":{}}\n' }));
+      }
+    );
+
+    const s1 = sweepStaleBrowserSessions();
+    const s2 = sweepStaleBrowserSessions();
+    await Promise.resolve();
+    expect(order).toEqual(["list:1:start"]);
+    releaseFirst();
+    await Promise.all([s1, s2]);
+    expect(order).toEqual(["list:1:start", "list:1:end", "list:2:start", "list:2:end"]);
   });
 
   it("serializes startup sweep before admitting new browser work and excludes newly registered sessions", async () => {

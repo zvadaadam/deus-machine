@@ -32,10 +32,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/shared/lib/utils";
 import { tempo } from "@/shared/lib/tempo";
 import { useReorderSensors } from "@/shared/hooks/useReorderSensors";
+import { ownerWords, useTabOwner, type TabOwner } from "@/features/browser/agent";
 import { useDeviceActive } from "@/features/device/useDeviceActive";
 import { PierreFileIcon } from "@/features/file-browser/lib/pierreIcons";
 import { TAB_KIND_ICONS, getWorkspaceTabTitle } from "../registry";
-import type { WorkspaceTab } from "../types";
+import { isAgentTab, type WorkspaceTab } from "../types";
 import { SortableWorkspaceTabShell } from "./SortableWorkspaceTabShell";
 
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
@@ -89,10 +90,13 @@ function getWrappedIndex(currentIndex: number, nextIndex: number, count: number)
 
 function TabIcon({
   tab,
+  owner,
   deviceLive,
   isActive,
 }: {
   tab: WorkspaceTab;
+  /** Whose tab it is, when an agent opened it: its logo takes the globe's place. */
+  owner: TabOwner | null;
   deviceLive: boolean;
   isActive: boolean;
 }) {
@@ -100,7 +104,7 @@ function TabIcon({
     const fileName = getWorkspaceTabTitle(tab);
     return <PierreFileIcon fileName={fileName} size={14} className="shrink-0" />;
   }
-  const Icon = TAB_KIND_ICONS[tab.kind];
+  const Icon = owner?.Logo ?? TAB_KIND_ICONS[tab.kind];
   const showUnseenDot = tab.kind === "browser" && tab.unseen && !isActive;
   return (
     <span className="relative flex shrink-0 items-center justify-center">
@@ -122,7 +126,8 @@ function TabIcon({
   );
 }
 
-function getTabTooltip(tab: WorkspaceTab, title: string): string {
+function getTabTooltip(tab: WorkspaceTab, title: string, owner: TabOwner | null): string {
+  if (owner) return `${title} — ${ownerWords(owner)}`;
   if (tab.kind === "file") return tab.path;
   if (tab.kind === "browser" && tab.url) return `${title} — ${tab.url}`;
   return title;
@@ -159,7 +164,8 @@ function WorkspaceTabPill({
 }) {
   const reducedMotion = useReducedMotion();
   const title = getWorkspaceTabTitle(tab);
-  const tooltipText = getTabTooltip(tab, title);
+  const owner = useTabOwner(isAgentTab(tab) ? tab.ownerSessionId : undefined);
+  const tooltipText = getTabTooltip(tab, title, owner);
   const shortcutLabel = IS_MAC && index < 9 ? `⌘${index + 1}` : null;
   const showChangesBadge = tab.kind === "changes" && fileChangesCount > 0;
   const [tooltipOpen, setTooltipOpen] = useState(false);
@@ -206,7 +212,7 @@ function WorkspaceTabPill({
             id={workspaceTabDomId(tab.id)}
             type="button"
             role="tab"
-            aria-label={title}
+            aria-label={owner ? `${title}, ${owner.name}'s tab` : title}
             aria-selected={isActive}
             aria-controls={isActive ? workspaceTabPanelDomId(tab.id) : undefined}
             tabIndex={isActive ? 0 : -1}
@@ -214,7 +220,7 @@ function WorkspaceTabPill({
             onKeyDown={onKeyDown}
             className="control-interaction flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-lg border-none bg-transparent pr-1 pl-2 text-left text-inherit"
           >
-            <TabIcon tab={tab} deviceLive={deviceLive} isActive={isActive} />
+            <TabIcon tab={tab} owner={owner} deviceLive={deviceLive} isActive={isActive} />
             <span
               className={cn("min-w-0 flex-1 truncate", isActive ? "font-medium" : "font-normal")}
               data-medium-label={title}
@@ -292,29 +298,30 @@ export function WorkspaceTabBar({
   const tabIds = useMemo(() => tabs.map((t) => t.id), [tabs]);
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
   const barRef = useRef<HTMLDivElement | null>(null);
-  const activeTabIdRef = useRef(activeTabId);
   /** Tab ID to focus after a keyboard-triggered Delete close commits. */
   const pendingFocusTabIdRef = useRef<string | "active" | null>(null);
-
-  useEffect(() => {
-    activeTabIdRef.current = activeTabId;
-  }, [activeTabId]);
 
   const setTabRef = useCallback((tabId: string, node: HTMLButtonElement | null) => {
     if (node) tabRefs.current.set(tabId, node);
     else tabRefs.current.delete(tabId);
   }, []);
 
-  const revealActiveTab = useCallback(() => {
-    const el = tabRefs.current.get(activeTabIdRef.current);
-    const pill = el?.closest('[data-slot="workspace-tab"]') ?? el;
-    pill?.scrollIntoView({ inline: "nearest", block: "nearest" });
-  }, []);
-
-  // Scroll the active tab into view when the active tab changes.
+  // Keep the active tab in view: when it changes, while a new one grows from no width (the strip
+  // cannot scroll to room that is not there yet) and when the bar resizes (Expand ↔ Restore).
+  // Not when other tabs come or go, so rapid close-clicking stays steady.
   useEffect(() => {
-    revealActiveTab();
-  }, [activeTabId, revealActiveTab]);
+    const bar = barRef.current;
+    const pill = tabRefs.current.get(activeTabId)?.closest('[data-slot="workspace-tab"]');
+    const place = pill?.closest('[role="tablist"] > *');
+    if (!bar || !pill || !place) return;
+    const reveal = () => pill.scrollIntoView({ inline: "nearest", block: "nearest" });
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(reveal);
+    ro.observe(bar);
+    ro.observe(place);
+    return () => ro.disconnect();
+  }, [activeTabId]);
 
   // Restore focus to the neighboring surviving tab after keyboard Delete closes a tab.
   useEffect(() => {
@@ -324,22 +331,6 @@ export function WorkspaceTabBar({
     const focusId = target === "active" ? activeTabId : target;
     tabRefs.current.get(focusId)?.focus();
   }, [tabs, activeTabId]);
-
-  // Also reveal the active tab when the bar itself resizes (e.g. Expand ↔ Restore split),
-  // without reacting to tab add/close inside the strip so rapid close-clicking stays steady.
-  useEffect(() => {
-    const bar = barRef.current;
-    if (!bar || typeof ResizeObserver === "undefined") return;
-    let lastWidth = bar.clientWidth;
-    const ro = new ResizeObserver(() => {
-      const width = bar.clientWidth;
-      if (width === lastWidth) return;
-      lastWidth = width;
-      revealActiveTab();
-    });
-    ro.observe(bar);
-    return () => ro.disconnect();
-  }, [revealActiveTab]);
 
   const focusAndSelectIndex = useCallback(
     (index: number) => {

@@ -7,12 +7,8 @@
  * <webview> element is created in document.body until `enabled` flips true.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import {
-  type Bounds,
-  type WebviewElement,
-  type WebviewInstance,
-  webviewManager,
-} from "../webview-manager";
+import { type WebviewElement, type WebviewInstance, webviewManager } from "../webview-manager";
+import type { Bounds } from "../webview-placement";
 
 interface UseWebviewOptions {
   /** Stable id — usually the tab id. Reused across re-renders. */
@@ -27,10 +23,6 @@ interface UseWebviewOptions {
   isVisible: boolean;
   /** Lazily defer <webview> creation until true (default: true). */
   enabled?: boolean;
-  /** True when the tab carries a persisted unclicked auto-handoff lock across restart. */
-  autoHandoffLocked?: boolean;
-  /** Called when user interaction or explicit navigation lifts the auto-handoff lock. */
-  onAutoHandoffUnlock?: () => void;
 }
 
 interface UseWebviewResult {
@@ -44,26 +36,19 @@ export function useWebview({
   bounds,
   isVisible,
   enabled = true,
-  autoHandoffLocked,
-  onAutoHandoffUnlock,
 }: UseWebviewOptions): UseWebviewResult {
   const instanceRef = useRef<WebviewInstance | null>(null);
-  const initialRef = useRef({ id, initialUrl, autoHandoffLocked });
+  const initialRef = useRef({ id, initialUrl });
 
   // Lazily instantiate on commit once enabled, then sync bounds/visibility
   // synchronously before paint.
   useLayoutEffect(() => {
     if (enabled && instanceRef.current === null) {
       const init = initialRef.current;
-      instanceRef.current = webviewManager.getOrCreate(init.id, init.initialUrl, {
-        autoHandoffLocked: init.autoHandoffLocked,
-      });
+      instanceRef.current = webviewManager.getOrCreate(init.id, init.initialUrl);
     }
-    if (instanceRef.current) {
-      instanceRef.current.setOnUnlock(onAutoHandoffUnlock);
-      instanceRef.current.sync({ bounds, isVisible });
-    }
-  }, [enabled, bounds, isVisible, onAutoHandoffUnlock]);
+    instanceRef.current?.sync({ bounds, isVisible });
+  }, [enabled, bounds, isVisible]);
 
   // Detach on unmount. The instance stays alive in the manager so tab switches
   // don't tear down the guest page; explicit disposal happens via

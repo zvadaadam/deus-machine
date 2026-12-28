@@ -18,9 +18,16 @@ export function isSafeStorageAvailable(): boolean {
 }
 
 function requireSafeStorage(): void {
-  if (!safeStorage.isEncryptionAvailable()) {
-    throw new Error("Secure credential storage is unavailable on this device");
-  }
+  if (isSafeStorageAvailable()) return;
+  if (process.platform === "darwin")
+    throw new Error(
+      "Deus couldn't access Keychain to save your sign-in. Quit and reopen Deus, then choose Always Allow when macOS asks."
+    );
+  if (process.platform === "win32")
+    throw new Error("Windows couldn't save your sign-in securely. Reopen Deus and sign in again.");
+  throw new Error(
+    "Deus couldn't save your sign-in. Unlock your system keyring, then reopen Deus and sign in again."
+  );
 }
 
 export function encryptSecret(value: string): string {

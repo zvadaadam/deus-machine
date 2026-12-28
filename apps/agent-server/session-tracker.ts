@@ -33,7 +33,7 @@ export function observeTurnStart(params: {
   if (!sessionId || !config?.harness || !config.cwd) return;
   const existing = trackedSessions.get(sessionId);
   trackedSessions.set(sessionId, {
-    ...existing,
+    ...(existing?.harness === config.harness && existing),
     harness: config.harness as AgentHarness,
     cwd: config.cwd,
     additionalDirectories: config.additionalDirectories,

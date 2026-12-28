@@ -28,14 +28,14 @@ interface ChatResourceCardsProps {
 }
 
 export function ChatResourceCards({ resources }: ChatResourceCardsProps) {
-  const { workspaceId, workspacePath, cloud } = useSession();
+  const { sessionId, workspaceId, workspacePath, cloud } = useSession();
 
   const runAction = useCallback(
     async (action: ResourceAction) => {
       if (!workspaceId) return;
-      await runChatAction(workspaceId, action, { cloud, folder: workspacePath });
+      await runChatAction(workspaceId, action, { cloud, folder: workspacePath }, sessionId);
     },
-    [workspaceId, cloud, workspacePath]
+    [sessionId, workspaceId, cloud, workspacePath]
   );
 
   if (resources.length === 0) return null;

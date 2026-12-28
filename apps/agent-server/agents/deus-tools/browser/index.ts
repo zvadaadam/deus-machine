@@ -1,10 +1,9 @@
 // BrowserShow — the single browser MCP tool exposed to agents.
 //
-// Agents drive their private headless browser directly through the bundled
-// `agent-browser` CLI on PATH (scoped to their chat's session by turn env),
-// mirroring how Deus ships `agent-device` for simulators. Only `BrowserShow`
-// remains an MCP tool so live loopback auto-handoff and chat preview cards stay
-// first-class across every harness.
+// Agents drive `agent-browser` directly through the bundled CLI on PATH (scoped
+// to their chat's session by turn env), mirroring how Deus ships `agent-device`
+// for simulators. `BrowserShow` opens or leaves a page in the person's Browser
+// tab in Deus.
 
 import { z } from "zod";
 import { type DeusTool, tool } from "@shared/host-tool";
@@ -43,16 +42,16 @@ export function createBrowserTools(sessionId: string): DeusTool<[signal?: AbortS
   return [
     tool(
       "BrowserShow",
-      `Hand a page off to the person's Browser tab in Deus so they can see and interact with it.
+      `Open or leave a page in the person's Browser in Deus so they can see and keep using it.
 
-Defaults to the URL your private \`agent-browser\` session is currently on when 'url' is omitted.
-Use this whenever the person asks to open, preview, or look at a page — \`agent-browser\` runs in your own private headless browser that the person does not see.`,
+Defaults to the URL your \`agent-browser\` session is currently on when 'url' is omitted.
+Use this whenever the person asks to open, preview, or look at a page, or to leave a page with them after you finish.`,
       {
         url: z
           .string()
           .optional()
           .describe(
-            "HTTP(S) URL to send to the person's Browser tab. Omit to show your private browser's current page."
+            "HTTP(S) URL to open in the person's Browser tab. Omit to show your `agent-browser` session's current page."
           ),
         title: z.string().optional().describe("Optional short label for the page being shown."),
       },
@@ -70,7 +69,7 @@ Use this whenever the person asks to open, preview, or look at a page — \`agen
             const current = await browserFor(sessionId).getCurrentPage(signal);
             if (!current?.url) {
               return browserError(
-                "Your private browser has no page open yet. Pass a 'url' to BrowserShow or open one with `agent-browser open <url>` first."
+                "Your browser has no page open yet. Pass a 'url' to BrowserShow or open one with `agent-browser open <url>` first."
               );
             }
             resolvedUrl = normalizeShowUrl(current.url);

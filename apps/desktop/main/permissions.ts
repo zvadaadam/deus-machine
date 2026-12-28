@@ -5,7 +5,7 @@
  * apps (`openExternal`) without asking anyone.
  */
 
-import type { Session } from "electron";
+import type { Session, WebContents } from "electron";
 import { originOf } from "./app-protocol";
 
 /** A page in a Browser tab, any origin: what a browser allows without a prompt. */
@@ -33,13 +33,21 @@ export function allowsPermission(
   return (from.requesting === windowOrigin ? WINDOW : FRAME).has(permission);
 }
 
-/** Answer a session's permission checks and requests by `allowsPermission`; no `windowOrigin` for a guest session. */
-export function limitPermissions(session: Session, windowOrigin?: string): void {
+/** An agent's tab gets the usual Browser permissions only while the person is there. */
+export function limitPermissions(
+  session: Session,
+  {
+    windowOrigin,
+    unattended,
+  }: { windowOrigin?: string; unattended?: (page: WebContents) => boolean }
+): void {
   session.setPermissionRequestHandler((contents, permission, callback, details) => {
+    if (unattended?.(contents)) return callback(false);
     const from = { requesting: originOf(details.requestingUrl), top: originOf(contents.getURL()) };
     callback(allowsPermission(permission, from, windowOrigin));
   });
-  session.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
+  session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+    if (unattended && (!contents || unattended(contents))) return false;
     const from = {
       requesting: originOf(requestingOrigin),
       top: originOf(details.embeddingOrigin ?? requestingOrigin),

@@ -4,12 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { workspaceLink } from "@shared/workspace-link";
+import { agentTabSrc } from "@shared/browser";
 
 const mocks = vi.hoisted(() => ({
   events: new Map<string, (...args: unknown[]) => void>(),
   windows: [] as MockWindow[],
   packaged: true,
   getAppPath: vi.fn(),
+  setName: vi.fn(),
   hidden: false,
   focusApp: vi.fn(),
   ready: vi.fn(),
@@ -25,6 +27,10 @@ const mocks = vi.hoisted(() => ({
   openExternal: vi.fn(),
   enableSandbox: vi.fn(),
   handle: vi.fn(),
+  startLink: vi.fn(),
+  disconnect: vi.fn(),
+  getBackendAuthToken: vi.fn(),
+  ownGuest: vi.fn(),
 }));
 
 class MockWindow {
@@ -33,6 +39,7 @@ class MockWindow {
   minimized = false;
   visible = false;
   webContents = {
+    isDestroyed: () => this.destroyed,
     on: vi.fn(),
     setWindowOpenHandler: vi.fn(),
     send: vi.fn(),
@@ -64,6 +71,7 @@ vi.mock("electron", () => ({
       return mocks.packaged;
     },
     getAppPath: mocks.getAppPath,
+    setName: mocks.setName,
     setAsDefaultProtocolClient: mocks.setAsDefaultProtocolClient,
     setPath: vi.fn(),
     requestSingleInstanceLock: () => true,
@@ -84,6 +92,7 @@ vi.mock("electron", () => ({
       webRequest: { onBeforeRequest: vi.fn() },
     },
     fromPartition: () => ({
+      on: vi.fn(),
       setPermissionRequestHandler: vi.fn(),
       setPermissionCheckHandler: vi.fn(),
     }),
@@ -95,17 +104,18 @@ vi.mock("electron", () => ({
 }));
 vi.mock("electron-updater", () => ({ autoUpdater: new EventEmitter() }));
 vi.mock("@electron-toolkit/utils", () => ({ is: { dev: false } }));
+vi.mock("../../../apps/desktop/main/agent-browser-bridge", async (original) => ({
+  ...(await original<typeof import("../../../apps/desktop/main/agent-browser-bridge")>()),
+  startAgentBrowserBridge: mocks.startLink,
+}));
 vi.mock("../../../apps/desktop/main/backend-process", () => ({
   spawnBackend: mocks.spawn,
   stopBackend: mocks.stop,
 }));
 vi.mock("../../../apps/desktop/main/native-handlers", () => ({ registerNativeHandlers: vi.fn() }));
 vi.mock("../../../apps/desktop/main/browser-emulation", () => ({
-  attachAutoHandoffGuard: vi.fn(),
+  ownGuest: mocks.ownGuest,
   registerBrowserEmulationHandlers: vi.fn(),
-  shouldAllowGuestWindowOpen: vi.fn(
-    (_id: number, url: string) => url.startsWith("http://") || url.startsWith("https://")
-  ),
 }));
 vi.mock("../../../apps/desktop/main/browser-cookies", () => ({
   registerBrowserCookieHandlers: vi.fn(),
@@ -135,6 +145,7 @@ vi.mock("../../../apps/desktop/main/deus-cloud-auth-contract", () => ({
   resolveDeusCloudUrl: vi.fn(),
 }));
 vi.mock("../../../apps/desktop/main/deus-cloud-provision", () => ({
+  getBackendAuthToken: mocks.getBackendAuthToken,
   provisionAtStartup: vi.fn(),
   stopCloudProvisioning: vi.fn(),
 }));
@@ -158,6 +169,15 @@ beforeEach(async () => {
   vi.stubEnv("DEUS_BACKEND_PORT", "");
   mocks.events.clear();
   mocks.ready.mockResolvedValue(undefined);
+  mocks.startLink.mockResolvedValue({
+    port: 54321,
+    ready: false,
+    disconnect: mocks.disconnect,
+    setReady(ready: boolean) {
+      this.ready = ready;
+    },
+    server: { close: vi.fn() },
+  });
   mocks.packaged = true;
   mocks.hidden = false;
   mocks.windows.length = 0;
@@ -170,6 +190,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
@@ -184,15 +205,24 @@ function pendingBackend() {
   return { fail: (message: string) => reject(new Error(message)) };
 }
 
-it("creates and uses the checkout data directory on a first dev launch", async () => {
+it("names an unpackaged Mac build before ready and keeps the checkout data directory", async () => {
   const checkout = mkdtempSync(join(tmpdir(), "deus-desktop-data-"));
   vi.stubEnv("DEUS_USER_DATA_DIR", undefined);
+  vi.stubGlobal(
+    "process",
+    Object.create(process, {
+      platform: { value: "darwin" },
+      versions: { value: { ...process.versions, electron: "45.3.3" } },
+    })
+  );
   mocks.packaged = false;
   mocks.getAppPath.mockReturnValue(checkout);
   mocks.spawn.mockResolvedValue({ port: 1421 });
   try {
     const { app } = await import("electron");
     await import("../../../apps/desktop/main/index");
+    expect(mocks.setName).toHaveBeenCalledExactlyOnceWith("Deus Dev 45.3.3");
+    expect(mocks.setName).toHaveBeenCalledBefore(mocks.ready);
     const dataDir = join(checkout, ".deus-dev");
     expect(existsSync(dataDir)).toBe(true);
     expect(app.setPath).toHaveBeenCalledWith("userData", dataDir);
@@ -405,15 +435,19 @@ it("does not claim the installed app's scheme in development", async () => {
   expect(mocks.setAsDefaultProtocolClient).not.toHaveBeenCalled();
 });
 
-it("tells the tray when a backend starts and when it exits", async () => {
+it("starts the browser link before the backend and disconnects its clients when the backend exits", async () => {
   mocks.spawn.mockResolvedValue({ port: 12345 });
   await import("../../../apps/desktop/main/index");
   await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalled());
   const hooks = mocks.spawn.mock.calls[0][0];
+  expect(mocks.startLink).toHaveBeenCalledBefore(mocks.spawn);
+  expect(mocks.startLink.mock.calls[0][0].secret).toBe(mocks.getBackendAuthToken);
+  expect(hooks.agentBrowserPort).toBe(54321);
 
   hooks.onReady(12345);
   expect(mocks.setTrayStatus).toHaveBeenLastCalledWith("running");
   hooks.onExit("backend", 1, null);
+  expect(mocks.disconnect).toHaveBeenCalledOnce();
   expect(mocks.setTrayStatus).toHaveBeenLastCalledWith("offline");
 });
 
@@ -422,6 +456,7 @@ it("loads the packaged window from app://deus and opens no debugging port", asyn
   await import("../../../apps/desktop/main/index");
   await vi.waitFor(() => expect(mocks.windows).toHaveLength(1));
   const win = mocks.windows[0];
+  expect(mocks.setName).not.toHaveBeenCalled();
 
   // Registered before ready, as Electron requires, with an origin and fetch.
   expect(mocks.registerSchemes).toHaveBeenCalledWith([
@@ -473,8 +508,82 @@ it("loads the packaged window from app://deus and opens no debugging port", asyn
     ([event]) => event === "will-attach-webview"
   )![1] as (event: object, preferences: { partition?: string }, params: object) => void;
   const guest = { partition: "persist:other" };
-  attach({}, guest, { src: "https://example.com/", partition: "persist:other" });
+  const params = { src: "https://example.com/", partition: "persist:other", useragent: "override" };
+  attach({}, guest, params);
   expect(guest.partition).toBe("persist:browser");
+  expect(params).not.toHaveProperty("useragent");
+});
+
+it("marks only a pending agent guest and sends its popups through the same tab request", async () => {
+  mocks.spawn.mockResolvedValue({ port: 12345 });
+  await import("../../../apps/desktop/main/index");
+  await vi.waitFor(() => expect(mocks.windows).toHaveLength(1));
+  const { webContents: host } = mocks.windows[0];
+  const invoke = (name: string, payload?: object) => {
+    const [, handle] = mocks.handle.mock.calls.find(([channel]) => channel === name)!;
+    return handle({ sender: host, senderFrame: host.mainFrame }, payload);
+  };
+  const attach = host.on.mock.calls.find(([event]) => event === "will-attach-webview")![1];
+  const didAttach = host.on.mock.calls.find(([event]) => event === "did-attach-webview")![1];
+  const preferences = (src: string) => {
+    const prefs = { disableDialogs: true };
+    const params = { src };
+    attach({}, prefs, params);
+    return { src: params.src, disabled: prefs.disableDialogs };
+  };
+  expect(preferences("https://example.com")).toEqual({
+    src: "https://example.com",
+    disabled: false,
+  });
+  expect(preferences(agentTabSrc("expired"))).toEqual({ src: "about:blank", disabled: false });
+  invoke("agent_browser_ready");
+  const tabs = mocks.startLink.mock.calls[0][0].tabsOf(chat);
+  const opening = tabs.open();
+  const [, { requestId }] = host.send.mock.lastCall!;
+  expect(preferences(agentTabSrc(requestId))).toEqual({ src: "about:blank", disabled: true });
+  const guest = Object.assign(new EventEmitter(), {
+    id: 33,
+    getURL: () => "about:blank",
+    getTitle: () => "",
+    setWindowOpenHandler: vi.fn(),
+    getLastWebPreferences: () => ({ disableDialogs: true }),
+    setBackgroundThrottling: vi.fn(),
+    setAudioMuted: vi.fn(),
+  });
+  didAttach({}, guest);
+  mocks.ownGuest.mockReturnValueOnce(guest);
+  expect(
+    invoke("agent_browser_tab_ready", {
+      ...chat,
+      requestId,
+      webContentsId: guest.id,
+      tabId: "tab",
+    })
+  ).toEqual({ ok: true });
+  await opening;
+  expect(preferences(agentTabSrc(requestId))).toEqual({ src: "about:blank", disabled: false });
+
+  host.send.mockClear();
+  const [popup] = guest.setWindowOpenHandler.mock.calls[0];
+  const details = { url: "https://example.com/next", disposition: "background-tab" };
+  expect(popup({ url: "file:///test" })).toEqual({ action: "deny" });
+  expect(host.send).not.toHaveBeenCalled();
+  expect(popup(details)).toEqual({ action: "deny" });
+  expect(host.send).toHaveBeenCalledExactlyOnceWith("agent-browser:open-tab", {
+    ...chat,
+    openerTabId: "tab",
+    requestId: expect.any(String),
+  });
+  const next = host.send.mock.lastCall![1].requestId;
+  expect(next).not.toBe(requestId);
+  invoke("agent_browser_tab_failed", { requestId: next, reason: "Workspace closed." });
+  const ordinary = { id: 34, setWindowOpenHandler: vi.fn() };
+  didAttach({}, ordinary);
+  ordinary.setWindowOpenHandler.mock.calls[0][0](details);
+  expect(host.send).toHaveBeenLastCalledWith("browser:new-tab-requested", {
+    ...details,
+    sourceWebContentsId: ordinary.id,
+  });
 });
 
 it("sandboxes every renderer and answers IPC from the window's own page only", async () => {

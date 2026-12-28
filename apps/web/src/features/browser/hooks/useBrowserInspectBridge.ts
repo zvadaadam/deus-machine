@@ -1,12 +1,11 @@
 /**
- * useBrowserInspectBridge — lazily injects inspect-mode.js only when Inspect
+ * useBrowserInspectBridge — lazily loads inspect-mode.js only when Inspect
  * Mode is activated, and receives selection events over Electron's push-based
  * `ipc-message` ("inspect") channel instead of polling with executeJavaScript.
  */
 
 import { useCallback, useEffect, useRef, type MutableRefObject } from "react";
 import { match } from "ts-pattern";
-import { getErrorMessage } from "@shared/lib/errors";
 import {
   INSPECT_MODE_DISABLE,
   INSPECT_MODE_ENABLE,
@@ -15,8 +14,8 @@ import {
   INSPECT_MODE_SHOW_OVERLAYS,
   INSPECT_MODE_VERIFY,
   buildInspectModeClearSelection,
-} from "../automation/inspect-mode";
-import type { BrowserTabState, ConsoleLog, ElementSelectedEvent } from "../types";
+} from "../inspect/inspect-mode";
+import type { BrowserTabState, ElementSelectedEvent } from "../types";
 import type { WebviewElement } from "../webview-manager";
 
 interface UseBrowserInspectBridgeOptions {
@@ -24,7 +23,6 @@ interface UseBrowserInspectBridgeOptions {
   tabRef: MutableRefObject<BrowserTabState>;
   getWebview: () => WebviewElement | null;
   onUpdateTab: (tabId: string, updates: Partial<BrowserTabState>) => void;
-  onAddLog: (tabId: string, level: ConsoleLog["level"], message: string) => void;
   onElementSelected?: (tabId: string, event: ElementSelectedEvent) => void;
 }
 
@@ -33,24 +31,27 @@ export function useBrowserInspectBridge({
   tabRef,
   getWebview,
   onUpdateTab,
-  onAddLog,
   onElementSelected,
 }: UseBrowserInspectBridgeOptions) {
-  const automationInjectedRef = useRef(false);
+  const inspectScriptLoadedRef = useRef(false);
   const onElementSelectedRef = useRef(onElementSelected);
   useEffect(() => {
     onElementSelectedRef.current = onElementSelected;
   }, [onElementSelected]);
 
-  // Reset injection flag whenever a new navigation starts; inspect-mode.js is
-  // NOT re-injected automatically — it loads lazily if/when Inspect Mode is used.
+  // The inspector's state ends with its document. A load that is cancelled leaves the old
+  // document, and its inspector, in place; inspect-mode.js loads again only when asked for.
   useEffect(() => {
     const wv = getWebview();
     if (!wv) return;
 
-    const onStart = () => {
-      automationInjectedRef.current = false;
-      onUpdateTab(tabId, { injected: false, injectionFailed: false, selectorActive: false });
+    const onNavigate = () => {
+      inspectScriptLoadedRef.current = false;
+      onUpdateTab(tabId, {
+        inspectScriptLoaded: false,
+        inspectScriptFailed: false,
+        selectorActive: false,
+      });
     };
 
     const onIpcMessage = (event: Event) => {
@@ -86,57 +87,53 @@ export function useBrowserInspectBridge({
         .otherwise(() => {});
     };
 
-    wv.addEventListener("did-start-loading", onStart);
+    wv.addEventListener("did-navigate", onNavigate);
     wv.addEventListener("ipc-message", onIpcMessage);
     return () => {
-      wv.removeEventListener("did-start-loading", onStart);
+      wv.removeEventListener("did-navigate", onNavigate);
       wv.removeEventListener("ipc-message", onIpcMessage);
     };
   }, [getWebview, tabId, tabRef, onUpdateTab]);
 
-  const injectAutomation = useCallback(async (): Promise<boolean> => {
+  const loadInspectScript = useCallback(async (): Promise<boolean> => {
     const wv = getWebview();
     if (!wv) return false;
-    if (automationInjectedRef.current) return true;
+    if (inspectScriptLoadedRef.current) return true;
     try {
       await wv.executeJavaScript(INSPECT_MODE_SETUP);
       const rawStatus = await wv.executeJavaScript(INSPECT_MODE_VERIFY);
       const status =
         typeof rawStatus === "string" ? (JSON.parse(rawStatus) as Record<string, boolean>) : null;
       if (!status || !status.deusInspect || !status.hasControls) {
-        onAddLog(tabId, "error", `Inspect mode setup incomplete: ${JSON.stringify(status)}`);
-        onUpdateTab(tabId, { injectionFailed: true });
+        onUpdateTab(tabId, { inspectScriptFailed: true });
         return false;
       }
-      automationInjectedRef.current = true;
-      onUpdateTab(tabId, { injected: true, injectionFailed: false });
-      onAddLog(tabId, "info", "Inspect mode script injected");
+      inspectScriptLoadedRef.current = true;
+      onUpdateTab(tabId, { inspectScriptLoaded: true, inspectScriptFailed: false });
       return true;
-    } catch (err) {
-      onAddLog(tabId, "error", `Injection failed: ${getErrorMessage(err)}`);
-      onUpdateTab(tabId, { injectionFailed: true });
+    } catch {
+      onUpdateTab(tabId, { inspectScriptFailed: true });
       return false;
     }
-  }, [getWebview, tabId, onUpdateTab, onAddLog]);
+  }, [getWebview, tabId, onUpdateTab]);
 
   const setElementSelectorActive = useCallback(
     async (active: boolean) => {
       const wv = getWebview();
       if (!wv) return;
-      if (active && !automationInjectedRef.current) {
-        const ok = await injectAutomation();
+      if (active && !inspectScriptLoadedRef.current) {
+        const ok = await loadInspectScript();
         if (!ok) return;
       }
       if (tabRef.current.selectorActive === active) return;
       try {
         await wv.executeJavaScript(active ? INSPECT_MODE_ENABLE : INSPECT_MODE_DISABLE);
-        onAddLog(tabId, "info", active ? "Inspect mode activated" : "Inspect mode deactivated");
         onUpdateTab(tabId, { selectorActive: active });
-      } catch (err) {
-        onAddLog(tabId, "error", `Inspect mode toggle failed: ${getErrorMessage(err)}`);
+      } catch {
+        // Best-effort during mid-nav transitions.
       }
     },
-    [getWebview, tabId, tabRef, injectAutomation, onUpdateTab, onAddLog]
+    [getWebview, tabId, tabRef, loadInspectScript, onUpdateTab]
   );
 
   const toggleElementSelector = useCallback(async () => {
@@ -172,7 +169,7 @@ export function useBrowserInspectBridge({
   );
 
   return {
-    injectAutomation,
+    loadInspectScript,
     setElementSelectorActive,
     toggleElementSelector,
     setInspectOverlaysVisible,

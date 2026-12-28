@@ -23,9 +23,16 @@ import { z } from "zod";
  *  flow (OAuth redirects, etc.) stays in-app. */
 export const BROWSER_NEW_TAB_REQUESTED = "browser:new-tab-requested" as const;
 
-/** Fired when a real user click/key inside a loopback-locked <webview> guest
- *  lifts the auto-handoff lock in the main process so renderer + store stay in sync. */
-export const BROWSER_LOOPBACK_LOCK_CLEARED = "browser:loopback-lock-cleared" as const;
+/** An agent's tabs in the Browser — main process → renderer. A local chat's
+ *  `agent-browser` drives real tabs of the window through the desktop's link
+ *  (apps/desktop/main/agent-browser-bridge.ts); these ask the window to open
+ *  and close them and tell it what the agent is doing. */
+export const AGENT_BROWSER_OPEN_TAB = "agent-browser:open-tab" as const;
+export const AGENT_BROWSER_CLOSE_TAB = "agent-browser:close-tab" as const;
+export const AGENT_BROWSER_LINK_CLOSED = "agent-browser:link-closed" as const;
+export const AGENT_BROWSER_TAB_USED = "agent-browser:tab-used" as const;
+export const AGENT_BROWSER_POINTER = "agent-browser:pointer" as const;
+export const AGENT_BROWSER_PERSON_IN = "agent-browser:person-in" as const;
 
 /** Backend lifecycle — main process → frontend */
 export const BACKEND_PORT_CHANGED = "backend:port-changed" as const;
@@ -179,11 +186,45 @@ const BrowserNewTabRequestedSchema = z.object({
 });
 type BrowserNewTabRequestedEvent = z.infer<typeof BrowserNewTabRequestedSchema>;
 
-const BrowserLoopbackLockClearedSchema = z.object({
-  webContentsId: z.number(),
-  generation: z.number(),
+/** Open a blank tab for this chat in the background, and answer with
+ *  `agent_browser_tab_ready` or `agent_browser_tab_failed`. */
+const AgentBrowserOpenTabSchema = z.object({
+  requestId: z.string(),
+  workspaceId: z.string(),
+  sessionId: z.string(),
+  /** The tab whose page asked for this one (a popup); absent when the agent asked. */
+  openerTabId: z.string().optional(),
 });
-type BrowserLoopbackLockClearedEvent = z.infer<typeof BrowserLoopbackLockClearedSchema>;
+type AgentBrowserOpenTabEvent = z.infer<typeof AgentBrowserOpenTabSchema>;
+
+/** The agent closed this tab or the person pressed inside it. */
+const AgentBrowserTabSchema = z.object({ tabId: z.string() });
+type AgentBrowserTabEvent = z.infer<typeof AgentBrowserTabSchema>;
+
+/** The chat's last `agent-browser` connection ended. */
+const AgentBrowserLinkClosedSchema = z.object({
+  workspaceId: z.string(),
+  sessionId: z.string(),
+});
+type AgentBrowserLinkClosedEvent = z.infer<typeof AgentBrowserLinkClosedSchema>;
+
+/** The chat's agent started using a different tab than its last one. */
+const AgentBrowserTabUsedSchema = z.object({
+  workspaceId: z.string(),
+  sessionId: z.string(),
+  tabId: z.string(),
+});
+type AgentBrowserTabUsedEvent = z.infer<typeof AgentBrowserTabUsedSchema>;
+
+/** Where the agent's pointer is in this tab's page, in the page's own CSS
+ *  pixels; `pressed` when it clicked there. Only what the window draws. */
+const AgentBrowserPointerSchema = z.object({
+  tabId: z.string(),
+  x: z.number(),
+  y: z.number(),
+  pressed: z.boolean(),
+});
+type AgentBrowserPointerEvent = z.infer<typeof AgentBrowserPointerSchema>;
 
 const BackendPortChangedSchema = z.object({
   port: z.number(),
@@ -203,7 +244,12 @@ export const AppEventSchemaMap = {
   [BACKEND_PORT_CHANGED]: BackendPortChangedSchema,
   [WORKSPACE_LINK_AVAILABLE]: z.undefined(),
   [BROWSER_NEW_TAB_REQUESTED]: BrowserNewTabRequestedSchema,
-  [BROWSER_LOOPBACK_LOCK_CLEARED]: BrowserLoopbackLockClearedSchema,
+  [AGENT_BROWSER_OPEN_TAB]: AgentBrowserOpenTabSchema,
+  [AGENT_BROWSER_CLOSE_TAB]: AgentBrowserTabSchema,
+  [AGENT_BROWSER_LINK_CLOSED]: AgentBrowserLinkClosedSchema,
+  [AGENT_BROWSER_TAB_USED]: AgentBrowserTabUsedSchema,
+  [AGENT_BROWSER_POINTER]: AgentBrowserPointerSchema,
+  [AGENT_BROWSER_PERSON_IN]: AgentBrowserTabSchema,
 } as const satisfies Record<AppEventName, z.ZodTypeAny>;
 
 // ============================================================================
@@ -222,7 +268,14 @@ export interface AppEventMap {
 
   // Browser
   [BROWSER_NEW_TAB_REQUESTED]: BrowserNewTabRequestedEvent;
-  [BROWSER_LOOPBACK_LOCK_CLEARED]: BrowserLoopbackLockClearedEvent;
+
+  // An agent's tabs in the Browser
+  [AGENT_BROWSER_OPEN_TAB]: AgentBrowserOpenTabEvent;
+  [AGENT_BROWSER_CLOSE_TAB]: AgentBrowserTabEvent;
+  [AGENT_BROWSER_LINK_CLOSED]: AgentBrowserLinkClosedEvent;
+  [AGENT_BROWSER_TAB_USED]: AgentBrowserTabUsedEvent;
+  [AGENT_BROWSER_POINTER]: AgentBrowserPointerEvent;
+  [AGENT_BROWSER_PERSON_IN]: AgentBrowserTabEvent;
 }
 
 /** Union of all known app event names */

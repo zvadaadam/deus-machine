@@ -5,8 +5,7 @@
  * (see browser-import.service.ts) and forwards them here. We write them into
  * the `persist:browser` session — the partition the in-app Browser tab
  * `<webview>` uses (see apps/web/.../webview-manager.ts) — so pages opened in
- * Deus's Browser tab stay signed in. The agent's own headless browser uses a
- * separate, isolated profile and never shares these cookies.
+ * Deus's Browser stay signed in. Local chats browse with those sign-ins too.
  *
  * This is the one step that needs a native Electron API (`session.cookies`),
  * so it lives in main rather than the backend.
@@ -60,7 +59,12 @@ export function registerBrowserCookieHandlers(): void {
     "browser_import_cookies",
     async (_e, { cookies }: { cookies: ImportCookie[] }): Promise<ImportCookiesResult> => {
       if (!Array.isArray(cookies)) {
-        return { success: false, imported: 0, failed: 0, error: "cookies must be an array" };
+        return {
+          success: false,
+          imported: 0,
+          failed: 0,
+          error: "Deus couldn't read the cookies. Try importing them again.",
+        };
       }
 
       const ses = session.fromPartition(WEBVIEW_PARTITION);
@@ -120,7 +124,10 @@ export function registerBrowserCookieHandlers(): void {
     async (_e, args: { origin?: unknown } | undefined): Promise<ClearOriginDataResult> => {
       const origin = parseHttpOrigin(args?.origin);
       if (!origin) {
-        return { success: false, error: "origin must be a valid http or https URL" };
+        return {
+          success: false,
+          error: "Open an HTTP or HTTPS page before clearing its site data.",
+        };
       }
 
       try {

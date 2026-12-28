@@ -198,9 +198,11 @@ export function resetQueues() {
 }
 
 function checkQueueRoute(chat: LocalChat, input: Input) {
+  const holder = holdingTurn(input.sessionId);
+  if (holder?.requested?.switchFrom && holder.phase !== "running")
+    throw new ConflictError("Wait for the agent switch to finish.");
   // The first turn binds the harness before its user echo increments the message count.
-  if (chatHasStarted(chat) || holdingTurn(input.sessionId))
-    requireSameHarness(chat.agent_harness, input.agentHarness);
+  if (chatHasStarted(chat) || holder) requireSameHarness(chat.agent_harness, input.agentHarness);
   requireChatRoute(input.sessionId, input.gatewayRevision);
 }
 
@@ -308,6 +310,14 @@ export function isSendPending(sessionId: string, turnId: string) {
 export async function sendOrQueue(input: LocalSend) {
   const { sessionId } = input;
   let chat = localChat(sessionId);
+  // Never queue a change of agent or strand messages addressed to the previous one.
+  if (input.switchFrom) {
+    const previous = input.turnId && previousSend(input, input.turnId);
+    if (previous) return previous;
+    if (!chat || queues.get(sessionId)?.length)
+      throw new ConflictError("Switch agents in an open local chat with no queued messages.");
+    return sendMessage(input);
+  }
   if (!chat) return sendMessage(input);
   const message = { ...input, turnId: input.turnId ?? uuidv7() };
   const queued = { turnId: message.turnId, queued: true as const };

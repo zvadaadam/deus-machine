@@ -12,12 +12,22 @@
  * process is purely a desktop shell that spawns it and bridges native OS features.
  */
 
-import { app, BrowserWindow, ipcMain, session, shell, type IpcMainInvokeEvent } from "electron";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  session,
+  shell,
+  type IpcMainInvokeEvent,
+  type Session,
+} from "electron";
 import { mkdirSync } from "node:fs";
 import { join } from "path";
 import { homedir } from "os";
 import { is } from "@electron-toolkit/utils";
 import { spawnBackend, stopBackend } from "./backend-process";
+import { startAgentBrowserBridge, type AgentBrowserBridge } from "./agent-browser-bridge";
+import { AgentBrowserTabs } from "./agent-browser-tabs";
 import {
   databaseRecoveryMessage,
   datedBackupPath,
@@ -41,12 +51,8 @@ import {
 import { registerNativeHandlers } from "./native-handlers";
 import { limitPermissions } from "./permissions";
 import { registerWorkspaceLinks } from "./workspace-links";
-import { WEBVIEW_PARTITION } from "../../../shared/browser";
-import {
-  attachAutoHandoffGuard,
-  registerBrowserEmulationHandlers,
-  shouldAllowGuestWindowOpen,
-} from "./browser-emulation";
+import { agentTabRequestOf, isHttpUrl, WEBVIEW_PARTITION } from "../../../shared/browser";
+import { registerBrowserEmulationHandlers } from "./browser-emulation";
 import { registerBrowserCookieHandlers } from "./browser-cookies";
 import { registerUpdateHandlers, setupAutoUpdater } from "./auto-updater";
 import { syncShellEnvironment } from "./shell-env";
@@ -56,7 +62,11 @@ import { ensureInstalledInApplications } from "./install-preflight";
 import { configurePackagedMainRuntimeEnv } from "./runtime-env";
 import { getStoredDeusCloudSessionToken, registerDeusCloudAuthHandlers } from "./deus-cloud-auth";
 import { resolveDeusCloudUrl } from "./deus-cloud-auth-contract";
-import { provisionAtStartup, stopCloudProvisioning } from "./deus-cloud-provision";
+import {
+  getBackendAuthToken,
+  provisionAtStartup,
+  stopCloudProvisioning,
+} from "./deus-cloud-provision";
 import { startWakeRecovery, stopWakeRecovery } from "./wake-recovery";
 import {
   formatStartupFailureDetail,
@@ -69,6 +79,12 @@ import { DatabaseInUseError, resolveDefaultDataDir } from "../../../shared/runti
 // ---------------------------------------------------------------------------
 // Single Instance Lock
 // ---------------------------------------------------------------------------
+
+// Electron uses its name for macOS Keychain storage. Each ad hoc signed dev
+// binary needs its own item before ready, including after an Electron upgrade.
+if (process.platform === "darwin" && !app.isPackaged) {
+  app.setName(`Deus Dev ${process.versions.electron}`);
+}
 
 // DEUS_USER_DATA_DIR isolates a whole app instance (dev parallel instances,
 // e2e runs) WITHOUT overriding HOME — a HOME override breaks macOS Keychain
@@ -93,8 +109,8 @@ if (!app.requestSingleInstanceLock()) {
 
 // The window loads from app://deus (app-protocol.ts); the scheme must be
 // registered before `ready`. No remote-debugging port is opened: it would let
-// any process on this computer drive the window, and agents' browser tools run
-// their own browser.
+// any process on this computer drive the window. The agent link serves only
+// the browser tabs of the chat in its signed address.
 registerAppScheme();
 
 // Every renderer runs in Chromium's sandbox: the window, and each Browser tab
@@ -102,6 +118,8 @@ registerAppScheme();
 app.enableSandbox();
 
 let mainWindow: BrowserWindow | null = null;
+let browserLink: AgentBrowserBridge | undefined;
+let agentTabs: AgentBrowserTabs;
 const artifactPages = new ArtifactPages();
 
 // The window's origin: Vite's in dev, app://deus otherwise (the one the
@@ -138,7 +156,7 @@ let quitState: "running" | "stopping" | "stopped" = "running";
 // Window Creation
 // ---------------------------------------------------------------------------
 
-async function createWindow(): Promise<void> {
+async function createWindow(link: AgentBrowserBridge, browserSession: Session): Promise<void> {
   mainWindow = new BrowserWindow({
     width: 1400,
     height: 900,
@@ -162,6 +180,10 @@ async function createWindow(): Promise<void> {
     },
   });
 
+  agentTabs = new AgentBrowserTabs(mainWindow.webContents, link, browserSession, logMainProcess);
+  limitPermissions(browserSession, { unattended: agentTabs.unattended });
+  registerBrowserEmulationHandlers(agentTabs.owns);
+
   // Attach the guest-page preload whenever a <webview> element is mounted.
   // The <webview> tag itself sets `partition` so all tabs share the
   // `persist:browser` cookie jar; here we force-set the preload + isolation
@@ -174,7 +196,7 @@ async function createWindow(): Promise<void> {
   //      `setWindowOpenHandler` scheme allowlist below so attach-time and
   //      runtime boundaries are consistent.
   //   3. Strip disallowed guest-supplied webview attributes from params.
-  const ALLOWED_WEBVIEW_PARAM_KEYS = new Set(["src", "partition", "useragent"]);
+  const ALLOWED_WEBVIEW_PARAM_KEYS = new Set(["src", "partition"]);
   mainWindow.webContents.on("will-attach-webview", (_event, webPreferences, params) => {
     webPreferences.preload = join(__dirname, "../preload/browser-preload.cjs");
     // One session for every guest, the one whose permissions are limited
@@ -187,7 +209,13 @@ async function createWindow(): Promise<void> {
     // about:blank rather than killing the attach — the guest still mounts,
     // the renderer can then navigate via its URL bar.
     const src = typeof params.src === "string" ? params.src : "";
-    if (src) {
+    // An alert or confirm in an agent's guest would put a native sheet over
+    // the whole window. The marker is for attach only, even after a timeout.
+    const requestId = agentTabRequestOf(src);
+    webPreferences.disableDialogs = requestId !== null && agentTabs.waitingOn(requestId);
+    if (requestId !== null) {
+      params.src = "about:blank";
+    } else if (src) {
       try {
         const { protocol } = new URL(src);
         if (protocol !== "http:" && protocol !== "https:" && protocol !== "about:") {
@@ -219,16 +247,17 @@ async function createWindow(): Promise<void> {
   // inherits cookies from every legitimate site. Any non-http(s) scheme is
   // silently dropped; the renderer never sees it, no new tab is spawned.
   mainWindow.webContents.on("did-attach-webview", (_event, guestContents) => {
-    attachAutoHandoffGuard(guestContents);
     guestContents.setWindowOpenHandler(({ url, disposition }) => {
-      if (!shouldAllowGuestWindowOpen(guestContents.id, url)) {
-        return { action: "deny" };
+      if (!isHttpUrl(url)) return { action: "deny" };
+      if (agentTabs.owns(guestContents)) {
+        void agentTabs.openPopup(guestContents, url);
+      } else {
+        mainWindow?.webContents.send("browser:new-tab-requested", {
+          url,
+          disposition,
+          sourceWebContentsId: guestContents.id,
+        });
       }
-      mainWindow?.webContents.send("browser:new-tab-requested", {
-        url,
-        disposition,
-        sourceWebContentsId: guestContents.id,
-      });
       return { action: "deny" };
     });
   });
@@ -354,6 +383,18 @@ app.whenReady().then(async () => {
   // Spawn runtime children as child processes
   logMainProcess("[main] Spawning runtime stack...");
   try {
+    // The window signals readiness after it can answer tab requests.
+    const link = await startAgentBrowserBridge({
+      secret: getBackendAuthToken,
+      tabsOf: (chat) => agentTabs.forChat(chat),
+      log: logMainProcess,
+    });
+    if (quitState !== "running") {
+      link.server.close();
+      return;
+    }
+    browserLink = link;
+
     // The device key deliberately does NOT ride the spawn env. Exporting it
     // there put a copy in a place the desktop cannot retract: sign-out clears
     // the vault and pushes an explicit null, but the backend's documented
@@ -362,6 +403,7 @@ app.whenReady().then(async () => {
     // inherited it. provisionAtStartup pushes credentials over
     // the runtime route immediately below, which is retractable by design.
     const { port: backendPort } = await spawnBackend({
+      agentBrowserPort: link.port,
       // The tray follows whichever backend is current (each restart has a new port).
       onReady: () => setTrayStatus("running"),
       onStdoutLine: (source, line) => {
@@ -371,6 +413,7 @@ app.whenReady().then(async () => {
         logMainProcess(`[${source}:stderr] ${line}`);
       },
       onExit: (source, code, signal) => {
+        link.disconnect();
         logMainProcess(`[${source}] Exited with code=${code} signal=${signal}`);
         setTrayStatus("offline");
       },
@@ -429,7 +472,6 @@ app.whenReady().then(async () => {
   // Register IPC handlers before window creation so they're ready immediately
   registerNativeHandlers();
   registerDeusCloudAuthHandlers();
-  registerBrowserEmulationHandlers();
   registerBrowserCookieHandlers();
   registerUpdateHandlers(quitAfterStopping);
   registerArtifactProtocol(artifactPages);
@@ -438,11 +480,11 @@ app.whenReady().then(async () => {
   });
   registerArtifactIpcHandlers(artifactPages);
 
-  limitPermissions(session.defaultSession, windowOrigin);
-  limitPermissions(session.fromPartition(WEBVIEW_PARTITION));
+  limitPermissions(session.defaultSession, { windowOrigin });
+  const browserSession = session.fromPartition(WEBVIEW_PARTITION);
 
   logMainProcess("[main] Creating window...");
-  await createWindow();
+  await createWindow(browserLink, browserSession);
   logMainProcess("[main] Window created");
 
   // Dev mode: swap dock icon so it's visually distinct from the production app
@@ -475,6 +517,8 @@ app.on("window-all-closed", () => {
 function quitAfterStopping(quit: () => void): void {
   if (quitState !== "running") return;
   quitState = "stopping";
+  browserLink?.setReady(false);
+  browserLink?.server.close();
   stopWakeRecovery();
   stopCloudProvisioning();
   destroyTray();

@@ -49,10 +49,13 @@ const call = (channel: string, args: unknown, event: unknown = fromMain) =>
   mocks.handlers.get(channel)!(event, args);
 
 const emulation = { width: 390, height: 844, deviceScaleFactor: 3, mobile: true };
+const agentPages = new Set<number>();
 
 beforeEach(() => {
   mocks.handlers.clear();
-  registerBrowserEmulationHandlers();
+  agentPages.clear();
+  vi.clearAllMocks();
+  registerBrowserEmulationHandlers((page) => agentPages.has(page.id));
 });
 
 describe("browser emulation and devtools handlers", () => {
@@ -80,7 +83,10 @@ describe("browser emulation and devtools handlers", () => {
     ["an unknown id", 99],
     ["a non-number id", "10"],
   ])("refuse %s", async (_label, webContentsId) => {
-    const refused = { success: false, error: "webContents not found" };
+    const refused = {
+      success: false,
+      error: "Deus couldn't find that tab. Reopen it and try again.",
+    };
     await expect(
       call("browser_webview_emulation_set", { webContentsId, ...emulation })
     ).resolves.toEqual(refused);
@@ -101,9 +107,44 @@ describe("browser emulation and devtools handlers", () => {
     for (const devtoolsWebContentsId of [1, 20]) {
       expect(
         call("browser_webview_devtools_open", { webContentsId: 10, devtoolsWebContentsId })
-      ).toEqual({ success: false, error: "devtools webContents not found" });
+      ).toEqual({
+        success: false,
+        error: "Deus couldn't find the DevTools pane. Reopen DevTools and try again.",
+      });
     }
     expect(ownGuest.setDevToolsWebContents).not.toHaveBeenCalledWith(mainWindow);
     expect(ownGuest.setDevToolsWebContents).not.toHaveBeenCalledWith(otherGuest);
+  });
+
+  it("keeps DevTools and device size away from an agent's debugger, including on clear", async () => {
+    agentPages.add(10);
+    const refused = { success: false, error: expect.stringMatching(/agent's tab/) };
+    await expect(
+      call("browser_webview_emulation_set", { webContentsId: 10, ...emulation })
+    ).resolves.toEqual(refused);
+    expect(call("browser_webview_devtools_open", { webContentsId: 10 })).toEqual(refused);
+    expect(
+      call("browser_webview_devtools_open", {
+        webContentsId: 11,
+        devtoolsWebContentsId: 10,
+      })
+    ).toEqual(refused);
+    await expect(call("browser_webview_emulation_clear", { webContentsId: 10 })).resolves.toEqual({
+      success: true,
+    });
+    expect(ownGuest.debugger.isAttached).not.toHaveBeenCalled();
+    expect(ownGuest.debugger.sendCommand).not.toHaveBeenCalled();
+    expect(ownGuest.debugger.detach).not.toHaveBeenCalled();
+    expect(ownGuest.openDevTools).not.toHaveBeenCalled();
+    expect(ownDevtoolsHost.setDevToolsWebContents).not.toHaveBeenCalled();
+  });
+
+  it("does not detach if the page joined a chat while emulation was clearing", async () => {
+    ownGuest.debugger.isAttached.mockReturnValueOnce(true);
+    const clear = call("browser_webview_emulation_clear", { webContentsId: 10 });
+    expect(ownGuest.debugger.sendCommand).toHaveBeenCalledOnce();
+    agentPages.add(10);
+    await expect(clear).resolves.toEqual({ success: true });
+    expect(ownGuest.debugger.detach).not.toHaveBeenCalled();
   });
 });

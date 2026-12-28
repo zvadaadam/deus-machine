@@ -6,7 +6,7 @@
  */
 
 import type { TerminalInfo } from "@shared/api/terminal";
-import { deriveTitleFromUrl, isBlankUrl } from "@/features/browser/types";
+import { deriveTitleFromUrl, isBlankUrl, sameOrigin } from "@/features/browser/types";
 import {
   DEFAULT_NEW_TAB,
   DEFAULT_NEW_TAB_ID,
@@ -14,6 +14,7 @@ import {
   createFileTab,
   createNewTab,
   createToolTab,
+  isAgentTab,
   type ToolTab,
   type WorkspaceTab,
 } from "../types";
@@ -185,16 +186,28 @@ export function showTerminalTabState(
   };
 }
 
+/** Add a tab at the end and leave the one in front where it is. */
+export function addBackgroundTabState(state: TabListState, tab: WorkspaceTab): TabMutationResult {
+  // An empty list shows a launcher that is not in it: give it a place, or the new tab takes the front.
+  const tabs = state.tabs.length ? state.tabs : [DEFAULT_NEW_TAB];
+  return {
+    tabs: [...tabs, tab],
+    activeTabId: state.tabs.length ? state.activeTabId : tabs[0].id,
+    tabId: tab.id,
+  };
+}
+
 /**
  * Reuse an existing browser tab when singleton semantics apply (always for
  * cloud sandbox previews, or for local tabs when `forceNew` is not set).
  * Drops an empty launcher tab and promotes the cloud flag when requested.
+ * An agent's tab is never the person's to reuse.
  */
 function reuseExistingBrowserTab(
   state: TabListState,
   options?: { background?: boolean; replaceTabId?: string; cloud?: boolean }
 ): TabMutationResult | null {
-  const existing = state.tabs.find((t) => t.kind === "browser");
+  const existing = state.tabs.find((t) => t.kind === "browser" && !isAgentTab(t));
   if (!existing) return null;
 
   const cleaned = dropLauncherIfEmpty(state.tabs, options?.replaceTabId);
@@ -237,14 +250,6 @@ export function openBrowserTabState(
   };
 }
 
-function sameOrigin(a: string, b: string): boolean {
-  try {
-    return new URL(a).origin === new URL(b).origin;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Handle a live local `BrowserShow` handoff without stealing layout or focus:
  * - If the right panel is visible and active on a Browser tab that is blank,
@@ -252,12 +257,19 @@ function sameOrigin(a: string, b: string): boolean {
  * - Otherwise (panel closed, active on another tab, or user browsing a
  *   different origin): reuse an existing agent-shown Browser tab or open a new
  *   background tab marked `unseen: true`, leaving `activeTabId` untouched.
+ * A tab whose page has the person's focus is never navigated: they may be in
+ * the middle of a form.
  */
 export function showUrlInBrowserTabState(
   state: TabListState,
   workspaceId: string,
   url: string,
-  options: { panelVisible: boolean; title?: string; singleton?: boolean }
+  options: {
+    panelVisible: boolean;
+    title?: string;
+    singleton?: boolean;
+    focusedTabId?: string;
+  }
 ): TabMutationResult & { reusedExisting: boolean } {
   const cleanUrl = isBlankUrl(url) ? "" : url;
   const resolvedTitle =
@@ -265,7 +277,7 @@ export function showUrlInBrowserTabState(
   const active = state.tabs.find((t) => t.id === state.activeTabId);
 
   if (options.singleton) {
-    const existing = state.tabs.find((t) => t.kind === "browser" && !t.cloud);
+    const existing = state.tabs.find((t) => t.kind === "browser" && !t.cloud && !isAgentTab(t));
     if (existing) {
       const isVisibleActive = options.panelVisible && active?.id === existing.id;
       const nextTabs = state.tabs.map((t) =>
@@ -275,7 +287,6 @@ export function showUrlInBrowserTabState(
               url: cleanUrl,
               title: resolvedTitle,
               agentShown: true,
-              loopbackLocked: true,
               unseen: isVisibleActive ? undefined : true,
             }
           : t
@@ -289,7 +300,12 @@ export function showUrlInBrowserTabState(
     }
   }
 
-  const onVisibleBrowser = options.panelVisible && active?.kind === "browser" && !active.cloud;
+  const onVisibleBrowser =
+    options.panelVisible &&
+    active?.kind === "browser" &&
+    !active.cloud &&
+    !isAgentTab(active) &&
+    active.id !== options.focusedTabId;
 
   if (onVisibleBrowser && active.kind === "browser") {
     const canReuseActive =
@@ -304,7 +320,6 @@ export function showUrlInBrowserTabState(
               url: cleanUrl,
               title: resolvedTitle,
               agentShown: true,
-              loopbackLocked: true,
               unseen: undefined,
             }
           : t
@@ -322,7 +337,11 @@ export function showUrlInBrowserTabState(
   // or append a new background tab with an unseen dot, preserving `activeTabId`.
   const existingAgentTab = state.tabs.find(
     (t): t is Extract<WorkspaceTab, { kind: "browser" }> =>
-      t.kind === "browser" && !t.cloud && t.agentShown === true
+      t.kind === "browser" &&
+      !t.cloud &&
+      !isAgentTab(t) &&
+      t.agentShown === true &&
+      t.id !== options.focusedTabId
   );
   if (existingAgentTab) {
     const nextTabs = state.tabs.map((t) =>
@@ -331,7 +350,6 @@ export function showUrlInBrowserTabState(
             ...t,
             url: cleanUrl,
             title: resolvedTitle,
-            loopbackLocked: true,
             unseen: true,
           }
         : t
@@ -347,24 +365,9 @@ export function showUrlInBrowserTabState(
   const backgroundTab = createBrowserTabItem(workspaceId, cleanUrl, {
     title: resolvedTitle,
     agentShown: true,
-    loopbackLocked: true,
     unseen: true,
   });
-  if (state.tabs.length === 0) {
-    const launcher = createNewTab();
-    return {
-      tabs: [launcher, backgroundTab],
-      activeTabId: launcher.id,
-      tabId: backgroundTab.id,
-      reusedExisting: false,
-    };
-  }
-  return {
-    tabs: [...state.tabs, backgroundTab],
-    activeTabId: state.activeTabId,
-    tabId: backgroundTab.id,
-    reusedExisting: false,
-  };
+  return { ...addBackgroundTabState(state, backgroundTab), reusedExisting: false };
 }
 
 /** Clear the `unseen` indicator on a specific tab. Returns null when unchanged. */

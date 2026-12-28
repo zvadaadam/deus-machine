@@ -12,7 +12,13 @@
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+const ipc = vi.hoisted(() => ({ expose: vi.fn(), invoke: vi.fn() }));
+vi.mock("electron", () => ({
+  contextBridge: { exposeInMainWorld: ipc.expose },
+  ipcRenderer: { invoke: ipc.invoke },
+}));
 
 const root = path.resolve(__dirname, "../../..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
@@ -48,7 +54,7 @@ function namedMethods(): Map<string, { invoke: string[]; on: string[] }> {
   for (const part of parts.slice(1)) {
     const name = part.match(/^(\w+):/)![1];
     methods.set(name, {
-      invoke: [...part.matchAll(/ipcRenderer\.invoke\(\s*"([^"]+)"/g)].map((m) => m[1]),
+      invoke: [...part.matchAll(/\binvoke\(\s*"([^"]+)"/g)].map((m) => m[1]),
       on: [...part.matchAll(/ipcRenderer\.on\(\s*"([^"]+)"/g)].map((m) => m[1]),
     });
   }
@@ -62,12 +68,16 @@ const handled = new Set(
   [...mainSource.matchAll(/ipcMain\.handle\(\s*"([^"]+)"/g)].map((m) => m[1])
 );
 const emitted = new Set([...mainSource.matchAll(/\.send\(\s*"([^"]+)"/g)].map((m) => m[1]));
+const events = read("shared/events.ts");
+for (const [, name, channel] of events.matchAll(/export const (\w+) = "([^"]+)" as const/g)) {
+  if (new RegExp(`\\.send\\(\\s*${name}\\s*,`).test(mainSource)) emitted.add(channel);
+}
 
 // The web app's sources, without the bridge's type declaration (a type is not a use).
 const webFiles = filesUnder("apps/web/src").filter((f) => !f.endsWith("env.d.ts"));
 const webSources = webFiles.map((file) => read(file));
 // Event names the web app listens to are constants in shared/events.ts.
-const channelCorpus = [...webSources, read("shared/events.ts")].join("\n");
+const channelCorpus = [...webSources, events].join("\n");
 /** Methods the web app calls on window.electronAPI, directly or through a local alias of it. */
 function calledMethods(): Set<string> {
   const called = new Set<string>();
@@ -89,10 +99,26 @@ const methods = namedMethods();
 
 describe("desktop IPC surface", () => {
   it("parses the preload", () => {
+    expect(preload.match(/ipcRenderer\.invoke\(/g)).toHaveLength(1);
     expect(invokeAllowlist.length).toBeGreaterThan(5);
     expect(eventAllowlist.length).toBeGreaterThan(0);
     expect(methods.size).toBeGreaterThan(5);
     expect(methods.has("invoke") && methods.has("on")).toBe(true);
+  });
+
+  it("preserves main's error for sign-in and generic calls, stripping only the IPC prefix", async () => {
+    await import("../../../apps/desktop/preload/index");
+    const [, api] = ipc.expose.mock.calls[0];
+    const message = "Deus couldn't save your sign-in.\nReopen Deus and try again.";
+    ipc.invoke.mockImplementation(async (channel: string) => {
+      throw new Error(`Error invoking remote method '${channel}': Error: ${message}`);
+    });
+    await expect(api.startDeusCloudLogin()).rejects.toThrow(new Error(message));
+    await expect(api.invoke("agent_browser_ready")).rejects.toThrow(new Error(message));
+    const original = new Error("Error: already a plain message");
+    ipc.invoke.mockRejectedValueOnce(original);
+    await expect(api.startDeusCloudLogin()).rejects.toBe(original);
+    expect(original.message).toBe("Error: already a plain message");
   });
 
   it("has a main-process handler for every channel the preload invokes", () => {

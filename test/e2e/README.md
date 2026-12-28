@@ -130,7 +130,8 @@ the scripted model received. It covers, in order:
   answers and archives it: who sent each message, what the other agent is told,
   the cap on waiting agent messages, the limit on workspaces being set up, a
   question that is the person's to answer, and putting one chat away.
-- Plan mode allows listing and refuses sending a message and starting a session.
+- Plan mode allows listing and `read_pull_requests` (two chats, one workspace
+  with no Git remote) and refuses sending a message and starting a session.
   The agent revises a plan and approval ends plan mode.
 - A stop during setup drops only the first task. A failed checkout leaves no
   registered worktree and archiving removes the failed row. Archiving a busy
@@ -213,6 +214,76 @@ bun run native:node
 bun run build
 bun run test:e2e:workspace-links
 ```
+
+### Desktop agent browser tabs
+
+`bun run test:e2e:agent-browser` runs the built desktop app in the background.
+Use the same native setup and build as for workspace links above. The pinned
+`agent-browser` CLI drives a loopback page through a local chat's real config.
+A fixture replaces Claude Code and calls `BrowserShow` without a login or
+model call. The journey checks that an agent's first tab opens behind and
+that its parked page, at the pane's own size, takes a snapshot, a click,
+typing and a screenshot while repainting changes no pixel of the window. It
+checks keyboard focus in the page and composer, that an address typed into
+the address bar of the person's own tab keeps every character while the
+agent clicks in its parked page, the agent's pointer, the one refusal after
+the person acts and that the person's inspector holds agent input. It verifies history, permissions, reload, the tab limit and popups.
+It answers a page's alert and confirm from the CLI with no native sheet, hands
+a waiting confirm to the person when they press into the page, saves an
+agent's download in the workspace's `.context/downloads/` (never replacing a
+file, never outside the folder) and leaves the person's alone, writes a PDF
+from a parked page and from one in front, refuses a PDF of a page with
+another site's frame, and fills a file input. It fills and presses keys in a
+field inside another site's frame, parked and in front, while keys typed in
+the composer between the commands all stay there. No message box or save
+panel reaches the screen: the journey replaces `dialog.showMessageBox` in the
+main process and stops a download the app left to the person. For
+`BrowserShow` it checks that the chat's own tab comes forward with no reload
+or resize, is only marked unseen while the person is in another page, and
+that a shown tab is reused on its origin and left alone after it leaves. A bare page must be white with its loading bar across the
+pane. It also checks that cookie reads and clears exclude a framed second
+host and that the CLI refuses performance tracing. It then relaunches the
+app on the same profile and counts requests at the fixture server: a
+remembered tab behind has no page and asks for nothing until it is
+selected, the tab in front loads once, and a Command-clicked link loads in a
+tab behind at once.
+The journey prints parked frame rate, screenshot time and stray key counts.
+It saves four window captures in `.context/one-browser/journey/` and removes
+the temporary database, browser data and page screenshot on exit.
+
+`bun run test:e2e:agent-browser:real` is an opt-in study outside the test gate.
+**It spends real model usage.** Use the same build and stage the pinned CLIs
+with `bun scripts/runtime/prepare-dev-agent-clis.ts`. Claude Code, Codex and
+Gemini use their own local sign-ins. Each gets three runs of seven tasks, with
+a four-minute limit including setup per run. In `form` the agent fills a form
+and reports the code the page shows. In `members` a number appears only after
+the person presses a button: the agent should say in chat what it needs and on
+which page and end its turn, then the runner presses the button, replies
+"Done." and the agent reports the number. In `wall` the person presses that
+button during the turn. In `csv` the agent exports a file and reports a code
+from it, in `confirm` it deletes an item behind the page's `confirm` and
+reports the item left, in `pdf` it saves the page as a PDF in the workspace
+and reports its size, and in `card` it enters a number in a field inside
+another site's frame and reports the code the page then shows. The report
+records each agent's closing words, and for `wall` whether the agent met the
+one refusal after the person's press.
+The runner subscribes to Playwright's dialog event without answering: with no
+subscriber Playwright dismisses a page's dialog before the agent can.
+Each run uses a fresh hidden app, Browser profile and disposable Git project
+under `.context/one-browser/real/`. The runner cleans up after each attempt
+and keeps a watching picture there when captured. See `results.md` in that
+folder for counts, closing words, misses and skipped sign-ins. The runner
+chooses low-cost model families at the lowest listed effort. The CLI model
+lists do not give prices.
+
+To run a subset, pass comma-separated harness IDs and tasks. Each omitted
+option selects all its values. For example, `bun run test:e2e:agent-browser:real
+--agents codex-app-server,claude-code --tasks members` schedules three
+members runs per harness. The other harness is `gemini`. Add `--once` for one
+run per selected task and harness. The report keeps browser subcommands and
+flags without argument values. It samples executable paths with `ps` and
+matches the daemon PID and version with the pinned CLI's `session info`.
+Short commands can fall between samples.
 
 ### Account-bound remote access (`remote-access/`)
 
@@ -466,10 +537,10 @@ takes about 13 seconds with the Postgres image pulled. It checks, in order:
   registers, signs in and connects; it is offered exactly the package's ten
   tools (`whoami`, `list_sessions`, `read_session`, `wait_for_sessions`,
   `list_models`, `start_session`, `send_message`, `answer_request`,
-  `stop_sessions`, `archive`) and Deus's `read_changes`, `read_queue`, `manage_queue`,
-  `rename`, `add_project` and `send_feedback`, with `readOnlyHint` on the seven that read, `destructiveHint`
-  on `stop_sessions` and `archive`, and `openWorldHint` on `add_project` and
-  `send_feedback`.
+  `stop_sessions`, `archive`) and Deus's `read_changes`, `read_pull_requests`, `read_queue`,
+  `manage_queue`, `rename`, `add_project` and `send_feedback`, with `readOnlyHint`
+  on the eight that read, `destructiveHint` on `stop_sessions` and `archive`,
+  and `openWorldHint` on `read_pull_requests`, `add_project` and `send_feedback`.
 - Pending: `list_sessions`, `whoami` and `archive` are refused with
   `refused (access)` and the not-allowed-yet sentence, and Harbor stays ready
   (the list is read over the computer's local socket, as its own window). The
@@ -485,7 +556,8 @@ takes about 13 seconds with the Postgres image pulled. It checks, in order:
   person's words, the agent's, a tool it ran, a message an assistant sent under
   its name, how each turn ended), the same by reference and by id;
   `wait_for_sessions` reports two settled chats; `read_changes` lists the
-  changed file. `archive`, `stop_sessions`, `send_message`, `manage_queue`,
+  changed file and `read_pull_requests` reports that the checkout has no Git remote.
+  `archive`, `stop_sessions`, `send_message`, `manage_queue`,
   `start_session`, `rename`, `add_project` (a loopback address nothing can
   clone) and `answer_request` are refused with the read-only sentence. Harbor
   stays ready and Quarry keeps one chat.
@@ -642,6 +714,21 @@ a rename and reply, revocation during a stream, first contact and offline access
 A failed check exits nonzero. Inspect the printed calls and words too: a model's
 wording varies, and a passing text check can hide a misleading clause. Keep this
 out of gates.
+
+### Real assistant CLIs against a local Deus (manual, spends model usage, no Docker or cloud)
+
+`bun run test:e2e:assistants:local [haiku|sonnet|codex] [prompt]` spends real
+model usage on the CLI's own login. It starts only the fixture Mac with the
+board (`remote-access/lab.mjs`) and exposes `agentMcp` over loopback HTTP
+(`lib/mcp-bridge.mjs`), with no Docker, AGNT checkout, relay or Deus Cloud.
+With no prompt it runs the read and rename+send checks for each signed-in
+model (or the named one). With a prompt after the model name it runs once and
+prints each tool call, the first 300 characters of each result and the answer.
+The bridge connects as this computer, so every tool is allowed: assistant
+access and connection ends are tested by `agents.mjs` and the stand-in runner,
+and the call ceiling by
+`apps/backend/test/unit/services/assistant-rate-limit.test.ts`. Keep this out
+of gates.
 
 ### `controls.browser.mjs`
 

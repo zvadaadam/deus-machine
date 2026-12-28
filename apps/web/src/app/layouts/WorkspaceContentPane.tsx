@@ -23,6 +23,7 @@ import {
   type ContentTab,
   type ContentTabVisibility,
 } from "@/features/workspace-tabs";
+import { isAgentTab } from "@/features/workspace-tabs/types";
 import { useActiveAgentBrowserPage } from "@/features/session/api/session.queries";
 import { openAddressFromChat } from "@/features/session/lib/openFromChat";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -45,10 +46,12 @@ function AgentBrowserChip({ sessionId, workspace }: { sessionId: string; workspa
           type="button"
           data-slot="agent-browser-chip"
           onClick={() =>
-            void openAddressFromChat(workspace.id, agentPage.url, {
-              cloud: workspace.kind === "cloud",
-              folder: localFolder(workspace),
-            })
+            void openAddressFromChat(
+              workspace.id,
+              agentPage.url,
+              { cloud: workspace.kind === "cloud", folder: localFolder(workspace) },
+              { agentOf: sessionId }
+            )
           }
           className="control-interaction border-border-subtle bg-bg-elevated/80 text-text-secondary hover:text-text-primary hover:bg-control-hover flex h-7 max-w-[200px] items-center gap-1.5 rounded-lg border px-2 text-xs"
         >
@@ -177,6 +180,11 @@ export function WorkspaceContentPane({
     onCloseTab: handleShortcutCloseTab,
   });
 
+  // The agent's page is already in the strip.
+  const chatHasTab = visibleWorkspaceTabs.some(
+    (tab) => isAgentTab(tab) && tab.ownerSessionId === activeChatSessionId
+  );
+
   return (
     <div className={cn("flex h-full min-w-0 flex-col pr-2 pb-2", view === "content" && "pl-2")}>
       <div
@@ -198,7 +206,7 @@ export function WorkspaceContentPane({
           closeWithFocusRef={closeWithFocusRef}
         />
         <div className="no-drag flex shrink-0 items-center gap-1.5">
-          {activeChatSessionId && (
+          {activeChatSessionId && !chatHasTab && (
             <AgentBrowserChip sessionId={activeChatSessionId} workspace={workspace} />
           )}
           {prActions}

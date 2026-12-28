@@ -21,6 +21,7 @@ export function mergeProxyExclusions(
 const BACKEND_CHILD_ENV_DENYLIST = [
   "BUN_OPTIONS",
   "DATABASE_PATH",
+  "DEUS_AGENT_BROWSER_PORT",
   "DEUS_BACKEND_PORT",
   "DEUS_BUNDLED_BIN_DIR",
   "DEUS_DATA_DIR",

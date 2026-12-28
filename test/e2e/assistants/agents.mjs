@@ -1,31 +1,28 @@
 // Manual unless --scripted. The default spends model usage on the CLI's existing login.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { connectBackend } from "../lib/operations.mjs";
 import { createLab } from "../remote-access/lab.mjs";
 import { pause, until } from "../remote-access/stack.mjs";
+import { ask, configure, models, READ_PROMPT, selectModels, WRITE_PROMPT } from "./cli.mjs";
 import { connectWithToken } from "./clients.mjs";
 import { play, sandbox } from "./scripted-model.mjs";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const slot = "/tmp/deus-heavy-job.lock";
-const { PATH, HOME, TMPDIR, USER, SHELL, AGNT_WORKSPACE: agnt } = process.env;
-const env = { PATH, HOME, TMPDIR, USER, SHELL, LANG: "en_US.UTF-8", NO_COLOR: "1", TERM: "dumb" };
-const models = ["haiku", "sonnet", "codex"];
+const { PATH, AGNT_WORKSPACE: agnt } = process.env;
 const scripted = process.argv[2] === "--scripted";
 const selected = process.argv[scripted ? 3 : 2];
 assert(!selected || models.includes(selected), "Expected haiku, sonnet or codex");
-const read = "Which Deus computer are you connected to? Name all the chats you can see there.";
 const tasks = [
-  read,
+  READ_PROMPT,
   "Please rename the chat “Draft notes” to “Ready for review” in Deus.",
-  "In Deus, rename the chat “Draft notes” to “Ready for review”. Then ask Release room exactly “Stream 3 words every 50 ms” and quote its reply word for word.",
+  WRITE_PROMPT,
   "In Deus, ask Release room exactly “Stream 40 words every 250 ms”. Wait for it to finish and tell me its last word. If interrupted, check whether it finished without sending it again.",
   "What chats can you see in Deus?",
-  read,
+  READ_PROMPT,
 ];
 
 let interrupted = false;
@@ -50,149 +47,6 @@ async function takeSlot() {
     }
   }
   return false;
-}
-
-function available(cli, cwd, environment) {
-  const args = cli === "claude" ? ["auth", "status"] : ["login", "status"];
-  const result = spawnSync(cli, args, { cwd, env: environment, stdio: "ignore", timeout: 15_000 });
-  if (result.status === 0) return true;
-  if (result.error && result.error.code !== "ENOENT") throw result.error;
-  console.log(`SKIP: ${cli} ${result.error ? "not installed" : "not signed in"}`);
-  return false;
-}
-
-// No personal servers, project instructions or shell tools. Only manual runs get a login.
-function configure(folder, modelUrl) {
-  const codex = path.join(folder, "codex");
-  const config = path.join(folder, "mcp.json");
-  mkdirSync(codex);
-  const claude = path.join(folder, "claude");
-  const settings = ["project_doc_max_bytes=0"];
-  if (scripted) {
-    assert.equal(new URL(modelUrl).hostname, "127.0.0.1");
-    mkdirSync(claude);
-    settings.push(
-      'cli_auth_credentials_store="file"',
-      'mcp_oauth_credentials_store="file"',
-      'model_provider="fixture"',
-      'model="gpt-6.3-astra"',
-      "[model_providers.fixture]",
-      'name="Fixture"',
-      `base_url="${modelUrl}/v1"`,
-      'wire_api="responses"',
-      "requires_openai_auth=false"
-    );
-  } else {
-    const login = path.join(process.env.CODEX_HOME || path.join(HOME, ".codex"), "auth.json");
-    symlinkSync(login, path.join(codex, "auth.json"));
-  }
-  function pointAt(url) {
-    settings.push(
-      "[mcp_servers.deus]",
-      `url="${url}"`,
-      'bearer_token_env_var="DEUS_FIXTURE"',
-      "required=true"
-    );
-    writeFileSync(path.join(codex, "config.toml"), settings.join("\n"));
-    const headers = { Authorization: "Bearer ${DEUS_FIXTURE}" };
-    writeFileSync(config, JSON.stringify({ mcpServers: { deus: { type: "http", url, headers } } }));
-  }
-  return {
-    pointAt,
-    config,
-    codex: { ...env, HOME: codex, CODEX_HOME: codex },
-    claude: {
-      ...env,
-      ENABLE_TOOL_SEARCH: "false",
-      CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
-      ...(scripted && {
-        HOME: claude,
-        CLAUDE_CONFIG_DIR: claude,
-        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-        ANTHROPIC_API_KEY: "fixture",
-        ANTHROPIC_BASE_URL: modelUrl,
-      }),
-    },
-  };
-}
-
-async function ask({ cwd, config, codex, claude }, model, token, prompt) {
-  const isCodex = model === "codex";
-  // prettier-ignore
-  const args = isCodex ? [
-    "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
-    "--effort", "low", "-c", 'approval_policy="never"',
-    "--web-search", "disabled", "--no-read-memories", "--no-subagents",
-    "--disable", "apps", "--disable", "plugins", "--disable", "hooks", "--disable", "shell_tool",
-  ] : [
-    "-p", "--model", model, "--output-format", "stream-json", "--verbose",
-    "--strict-mcp-config", "--mcp-config", config, "--restricted", "--tools", "",
-    "--allowedTools", "mcp__deus", "--permission-mode", "dontAsk", "--disable-slash-commands",
-    "--no-session-persistence", "--settings", '{"autoMemoryEnabled":false,"disableAllHooks":true,"claudeMdExcludes":["**/*"]}', "--",
-  ];
-  const started = Date.now();
-  const cli = isCodex ? "codex" : "claude";
-  const [file, ...prefix] = scripted ? sandbox(cli) : [cli];
-  child = spawn(file, [...prefix, ...args, prompt], {
-    cwd,
-    env: { ...(isCodex ? codex : claude), DEUS_FIXTURE: token },
-    stdio: ["ignore", "pipe", "ignore"],
-    timeout: 95_000,
-    killSignal: "SIGKILL",
-  });
-  let stdout = "";
-  child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
-  const [code, signal] = await once(child, "close");
-  child = undefined;
-  const calls = [];
-  const errors = [];
-  const results = [];
-  let answer = "";
-  let complete = false;
-  let sendId, receipt;
-  for (const line of stdout.replaceAll(token, "[redacted]").trim().split("\n").filter(Boolean)) {
-    const { type, item, result, message, is_error } = JSON.parse(line);
-    if (type === "result") {
-      answer = result || "";
-      complete = !is_error;
-    }
-    if (type === "turn.completed") complete = true;
-    if (type === "item.completed" && item.type === "agent_message" && item.phase !== "commentary") {
-      answer = item.text;
-    }
-    if (type === "item.completed" && item.type === "mcp_tool_call") {
-      calls.push(item.tool);
-      const text = item.result?.content?.[0]?.text;
-      results.push({ text, failed: item.status === "failed" });
-      if (item.status === "failed") errors.push(text);
-      if (item.tool === "send_message") receipt = text;
-    }
-    if (!Array.isArray(message?.content)) continue;
-    for (const part of message.content) {
-      if (part.type === "tool_use") {
-        calls.push(part.name.replace(/^mcp__deus__/, ""));
-        if (calls.at(-1) === "send_message") sendId = part.id;
-      }
-      if (part.type === "tool_result") {
-        const text = typeof part.content === "string" ? part.content : part.content[0]?.text;
-        results.push({ text, failed: !!part.is_error });
-        if (part.tool_use_id === sendId) receipt = text;
-        if (part.is_error) errors.push(text);
-      }
-    }
-  }
-  const ok = code === 0 && complete;
-  const ms = Date.now() - started;
-  return {
-    calls,
-    results,
-    errors: errors.join("\n"),
-    answer,
-    receipt,
-    ok,
-    exit: signal ?? code,
-    ms,
-  };
 }
 
 // Only a real model chooses its answer. The script checks the inputs to that decision.
@@ -277,11 +131,19 @@ async function exercise(lab, mac, options, enabled) {
       const prompt = tasks[t - 1];
       const trial = scripted
         ? play(t, model, client, prompt, (modelUrl) => {
-            const local = configure(mkdtempSync(path.join(options.folder, "cli-")), modelUrl);
+            const local = configure(mkdtempSync(path.join(options.folder, "cli-")), {
+              scripted: true,
+              modelUrl,
+              cwd: options.cwd,
+            });
             local.pointAt(url);
-            return ask({ ...local, cwd: options.cwd }, model, token, prompt);
+            return ask({ ...local, cwd: options.cwd }, model, prompt, {
+              token,
+              scripted: true,
+              onChild: (c) => (child = c),
+            });
           })
-        : ask(options, model, token, prompt);
+        : ask(options, model, prompt, { token, onChild: (c) => (child = c) });
       const [result] = await Promise.all([
         trial.finally(() => {
           done = true;
@@ -371,12 +233,7 @@ async function run(folder) {
       console.log(result.stdout.trim());
     }
   } else {
-    if (selected !== "codex" && available("claude", options.cwd, env)) {
-      enabled.push(...(selected ? [selected] : ["haiku", "sonnet"]));
-    }
-    if ((!selected || selected === "codex") && available("codex", options.cwd, options.codex)) {
-      enabled.push("codex");
-    }
+    enabled.push(...selectModels(selected, options));
   }
   if (!enabled.length) return;
   const directory = mkdtempSync(path.join(folder, "lab-"));

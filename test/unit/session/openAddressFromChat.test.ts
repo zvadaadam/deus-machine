@@ -46,6 +46,8 @@ import { queryClient } from "@/shared/api/queryClient";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { CLOUD_LOCALHOST } from "@/features/workspace/lib/reach";
 import { isMobileViewport } from "@/shared/hooks/use-mobile";
+import { webviewManager } from "@/features/browser/webview-manager";
+import { createBrowserTabItem } from "@/features/workspace-tabs/types";
 import {
   workspaceLayoutActions,
   resolveWorkspaceTabs,
@@ -295,5 +297,39 @@ describe("a localhost address clicked in a relayed local chat", () => {
     expect(tab.cancel).toHaveBeenCalledOnce();
     expect(tab.open).not.toHaveBeenCalled();
     expect(mocks.toast.error).toHaveBeenCalledWith("Turn on Remote access");
+  });
+});
+
+describe("a page the chat's agent has open in a tab of its own", () => {
+  const url = "https://example.com/members";
+  const here = { cloud: false, folder: "/w" };
+  const browserTabs = () =>
+    workspaceLayoutActions.getLayout("w1").workspaceTabs.filter((tab) => tab.kind === "browser");
+  const card = { kind: "deus-browser", label: "Open", url } as const;
+  let own: string;
+
+  beforeEach(() => {
+    vi.stubGlobal("document", { activeElement: null });
+    vi.spyOn(backendConfig, "getDeploymentMode").mockReturnValue("local");
+    const tab = createBrowserTabItem("w1", "", { ownerSessionId: "s1", unseen: true });
+    workspaceLayoutActions.addBackgroundBrowserTab("w1", tab);
+    vi.spyOn(webviewManager, "get").mockReturnValue({ address: () => url } as never);
+    own = tab.id;
+  });
+
+  it("comes forward from the card's Open and the reply's", async () => {
+    await openAddressFromChat("w1", url, here, { agentOf: "s1" });
+    await runChatAction("w1", card, here, "s1");
+    expect(browserTabs().map((tab) => tab.id)).toEqual([own]);
+    expect(workspaceLayoutActions.getLayout("w1").activeWorkspaceTabId).toBe(own);
+  });
+
+  it("does not stand in for another browser, another chat or a plain link", async () => {
+    // Without a native Browser in this test, each of these is opened outside Deus.
+    await runChatAction("w1", { ...card, kind: "system-browser" }, here, "s1");
+    await openAddressFromChat("w1", url, here, { agentOf: "s2" });
+    await openAddressFromChat("w1", url, here);
+    expect(mocks.openExternal.mock.calls).toEqual([[url], [url], [url]]);
+    expect(workspaceLayoutActions.getLayout("w1").activeWorkspaceTabId).not.toBe(own);
   });
 });

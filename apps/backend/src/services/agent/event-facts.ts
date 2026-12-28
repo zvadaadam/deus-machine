@@ -24,6 +24,7 @@ import { isGenericTurnFailure } from "@shared/lib/send-refusal";
 import { isUnknownEvent, type AnyLifecycleEvent } from "@shared/protocol-types";
 import {
   persistAgentSessionId,
+  persistAgentSwitch,
   persistPlanLeft,
   persistSessionStatus,
   type SessionProjection,
@@ -50,7 +51,12 @@ export interface SessionFactWrite {
   result: WriteResult<void>;
 }
 
-type Owner = { turnId: string; gateway?: GatewayAttribution; installFailed?: true };
+type Owner = {
+  turnId: string;
+  gateway?: GatewayAttribution;
+  installFailed?: true;
+  unsavedSwitch?: string;
+};
 function sessionErrorCategory(error: ErrorInfo, owner?: Owner) {
   if (owner?.installFailed) return "_install";
   if (owner?.gateway) {
@@ -157,8 +163,18 @@ export function applySessionFacts(
           `[AgentEvent] session ${sessionId} did NOT resume — the harness started a fresh session (context lost)`
         );
       }
+      // If the admission write failed, save the new agent and its id together.
+      // Never pair the previous agent with the new agent's resume id.
+      const result = owner?.unsavedSwitch
+        ? persistAgentSwitch(sessionId, owner.unsavedSwitch, e.nativeSessionId)
+        : persistAgentSessionId(sessionId, e.nativeSessionId);
+      return [{ fact: "agent-session-id", result }];
+    })
+    .with({ type: "turn.ended" }, (): SessionFactWrite[] => {
+      // Startup can fail before session.created gets a chance to retry the switch.
+      if (!owner?.unsavedSwitch || conversation.nativeSessionId) return [];
       return [
-        { fact: "agent-session-id", result: persistAgentSessionId(sessionId, e.nativeSessionId) },
+        { fact: "agent-session-id", result: persistAgentSwitch(sessionId, owner.unsavedSwitch) },
       ];
     })
     .with({ type: "turn.started" }, (e): SessionFactWrite[] => {
