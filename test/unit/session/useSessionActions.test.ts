@@ -296,6 +296,33 @@ describe("prompt delivery", () => {
     }
   );
 
+  it("keeps header actions on the current agent until the person sends their draft", async () => {
+    const from = "claude-code:opus";
+    const model = "codex-app-server:gpt-6.3-astra";
+    sessionComposerActions.seedIfAbsent(SESSION, emptyComposer(from, "high"));
+    sessionComposerActions.setDraft(SESSION, "Continue here");
+    sessionComposerActions.pickModel(SESSION, model, "low", from);
+    try {
+      const actions = useSessionActions({ sessionId: SESSION, model, switchFrom: "claude-code" });
+      await actions.createPR();
+      expect(state.call.mock.lastCall?.[1]).toMatchObject({
+        agentHarness: "claude-code",
+        model: "opus",
+        thinkingLevel: "high",
+      });
+      expect(state.call.mock.lastCall?.[1]).not.toHaveProperty("switchFrom");
+      await actions.sendMessage();
+      expect(state.call.mock.lastCall?.[1]).toMatchObject({
+        content: "Continue here",
+        agentHarness: "codex-app-server",
+        switchFrom: "claude-code",
+        thinkingLevel: "low",
+      });
+    } finally {
+      sessionComposerActions.discard(SESSION);
+    }
+  });
+
   it("blocks a synchronous rapid second send before React re-renders isPending", async () => {
     const model = "claude-code:opus";
     sessionComposerActions.seedIfAbsent(SESSION, emptyComposer(model, "high"));

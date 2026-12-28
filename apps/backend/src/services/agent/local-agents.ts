@@ -24,11 +24,11 @@ import {
 } from "@zvada/agent-server/protocol";
 import type { AgentAuthAnswer, AgentSignInAnswer } from "@shared/agent-auth";
 import type { AgentHarness } from "@shared/enums";
-import { LOCAL_HARNESSES } from "@shared/harnesses";
+import { HARNESSES, LOCAL_HARNESSES } from "@shared/harnesses";
 import { CATALOG_MODEL_LISTS } from "@shared/models";
 import { agentAuthChanges, agentCliProgress } from "@shared/api/settings";
 import { getErrorMessage } from "@shared/lib/errors";
-import { ValidationError } from "../../lib/errors";
+import { ConflictError, ValidationError } from "../../lib/errors";
 import { publish } from "../streams";
 import { recordInstallFailure } from "./chat-turn";
 
@@ -72,6 +72,21 @@ export class LocalAgents {
       this.client.authStatus({ harnesses }),
     ]);
     return { auth, clis, logins: [...this.handles.values()].map(answerOf) };
+  }
+
+  /** A turn normally installs its own CLI. On a switch, do this before releasing the old agent. */
+  async prepareSwitch(harness: AgentHarness, signal?: AbortSignal) {
+    const name = HARNESSES[harness].label;
+    const [cli] = await this.client.prepareClis([harness], { signal });
+    if (cli?.state === "failed")
+      throw new ConflictError(`Couldn't install ${name}. Try again in Settings → AI Providers.`);
+    const [auth] = await this.client.authStatus({ harnesses: [harness] });
+    if (auth?.state === "signed_out")
+      throw new ConflictError(`Sign in to ${name} in Settings → AI Providers before switching.`);
+    if (auth?.state !== "signed_in")
+      throw new ConflictError(
+        `Couldn't confirm your ${name} sign-in. Check Settings → AI Providers.`
+      );
   }
 
   /**

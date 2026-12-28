@@ -240,6 +240,31 @@ describe("buildChatTimeline", () => {
   });
   const reply = withText({ id: "a-1", turn_id: "turn-1", sent_at: "2026-08-14T10:00:05.000Z" });
 
+  it("marks the first message after an agent switch, once per change even with steers", () => {
+    const claude = "claude-code";
+    const codex = "codex-app-server";
+    const records = [claude, codex, codex, claude].map((harness, index) => ({
+      turnId: `turn-${index + 1}`,
+      execution: { harness },
+      endedAt: index + 1,
+    }));
+    const rows = [
+      prompt,
+      reply,
+      ...[2, 2, 3, 4].map((n, i) =>
+        withText({ id: `next-${i}`, turn_id: `turn-${n}`, role: "user" })
+      ),
+    ];
+    const { items } = buildChatTimeline(rows, [], false, [], records);
+    expect(items.flatMap((item) => (item.type === "user" ? [item.agentSwitch] : []))).toEqual([
+      undefined,
+      { from: claude, to: codex },
+      undefined,
+      undefined,
+      { from: codex, to: claude },
+    ]);
+  });
+
   it("keeps the original clock and places the footer after a steer with no further reply", () => {
     const steer = withText({
       id: "steer",

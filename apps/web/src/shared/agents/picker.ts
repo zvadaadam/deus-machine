@@ -21,7 +21,7 @@ import {
   type ModelDescriptor,
 } from "@shared/models";
 import type { AgentHarness } from "@shared/enums";
-import { HARNESSES, LOCAL_HARNESSES, knownHarness } from "@shared/harnesses";
+import { canSwitchAgent, HARNESSES, LOCAL_HARNESSES, knownHarness } from "@shared/harnesses";
 import type { ThinkingLevel } from "@shared/protocol";
 
 export type OpenChatWithModel = (model?: string, thinkingLevel?: ThinkingLevel) => void;
@@ -200,6 +200,7 @@ export interface PickerChat extends ChatEffort {
   previousGateway?: { ref?: string; label: string };
   previousLabel?: string;
   hasMessages: boolean;
+  switchable?: boolean;
 }
 
 export interface PickerTab {
@@ -225,6 +226,12 @@ export function pickerPage(
   const newChat =
     !!agentHarness &&
     !!shown &&
+    !(
+      chat.switchable &&
+      !revision &&
+      !gateway &&
+      canSwitchAgent(agentHarness, shown.agentHarness)
+    ) &&
     changesRoute(
       { agentHarness, gatewayRevision: revision },
       { agentHarness: shown.agentHarness, gatewayRevision: gateway?.revision },

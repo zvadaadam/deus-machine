@@ -534,10 +534,8 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
       const tab = prevTabs[tabIndex];
       if (tab.agentHarness === nextAgentHarness) return prevTabs;
 
-      // Harness lock: once a session has messages, its harness is bound to a
-      // specific SDK process (enforced server-side in handleSendMessage).
-      // Ignore local harness changes on started tabs — otherwise the UI drifts
-      // from the persisted session and the next send will be rejected anyway.
+      // Started tabs follow the persisted agent. A switch in the composer
+      // only takes effect when the next turn starts.
       if (tab.hasStarted) return prevTabs;
 
       const updatedTabs = [...prevTabs];

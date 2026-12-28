@@ -3,7 +3,8 @@ import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { ThinkingLevel } from "@/shared/agents";
+import { getAgentLabel, type AgentHarness, type ThinkingLevel } from "@/shared/agents";
+import { AgentSwitch } from "../AgentSwitch";
 import * as picker from "@/shared/agents/picker";
 import { cn } from "@/shared/lib/utils";
 import { Models } from "./Models";
@@ -12,6 +13,7 @@ import { Thinking } from "./Thinking";
 
 interface ModelPickerProps extends picker.PickerChat {
   cloud?: boolean;
+  switchFrom?: AgentHarness;
   onModelChange?: (option: picker.PickerOption, level?: ThinkingLevel) => void;
   onThinkingLevelChange: (level: ThinkingLevel) => void;
   onOpenNewTab?: picker.OpenChatWithModel;
@@ -46,6 +48,8 @@ export function ModelPicker(props: ModelPickerProps) {
     else if (option !== selected) {
       if (option.gatewayRevision)
         props.onModelChange?.(option, picker.levelFor(option, props, false) ?? "off");
+      else if (props.switchable && agentHarness !== option.agentHarness)
+        props.onModelChange?.(option, picker.levelFor(option, props, false));
       else props.onModelChange?.(option);
     }
     close();
@@ -54,16 +58,23 @@ export function ModelPicker(props: ModelPickerProps) {
     props.onThinkingLevelChange(level);
     close();
   }
+  const switchHint = props.switchFrom
+    ? `Switch from ${getAgentLabel(props.switchFrom)} to ${getAgentLabel(agentHarness)} on send`
+    : undefined;
   const chip = (
     <Button
       type="button"
-      title={hint}
-      aria-label={chipName}
+      title={switchHint ?? hint}
+      aria-label={switchHint ? `${chipName}. ${switchHint}` : chipName}
       variant="ghost"
       size="sm"
       className="text-text-secondary data-[state=open]:bg-accent gap-1.5 px-2 text-sm focus-visible:ring-1 has-[>svg]:px-2 [&>svg:first-child]:size-3.5"
     >
-      <PickerMark value={agentHarness} preset={preset} />
+      {props.switchFrom ? (
+        <AgentSwitch from={props.switchFrom} to={agentHarness} />
+      ) : (
+        <PickerMark value={agentHarness} preset={preset} />
+      )}
       <span>{label}</span>
       {effort && <span className="text-text-muted">{effort}</span>}
       <ChevronDown className="text-text-muted size-3" />
