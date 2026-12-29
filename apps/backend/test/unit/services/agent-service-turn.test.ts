@@ -1,11 +1,14 @@
 // Local turn setup and admission through the in-process engine link.
 
 import Database from "better-sqlite3";
+import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WireRequestError } from "@zvada/agent-server/client";
 import {
   WIRE_ERROR_CODES,
+  type AuthUpdated,
   type ErrorInfo,
+  type HarnessAuth,
   type HarnessCliProgress,
 } from "@zvada/agent-server/protocol";
 import { api } from "@shared/api";
@@ -74,6 +77,20 @@ describe("agentService.startTurn", () => {
   const closeSession = vi.fn();
   const prepareClis = vi.fn();
   const authStatus = vi.fn();
+  const login = (harness: HarnessAuth["harness"]): HarnessAuth => ({
+    harness,
+    state: "signed_in",
+    source: "login",
+    methods: [],
+  });
+  let updateAuth: (update: AuthUpdated) => void;
+  const ask = async (text: string) => {
+    await agentService.startTurn(SESSION, crypto.randomUUID(), "claude-code", text, {
+      cwd: "/repo",
+    });
+    // Let the background status read and any already answered completion settle.
+    await setImmediate();
+  };
   let events: agentEvents.AgentEventHandler;
   let progress: (update: HarnessCliProgress) => void;
   beforeEach(async () => {
@@ -92,17 +109,22 @@ describe("agentService.startTurn", () => {
       startTurn: mockLinkStartTurn,
       cancelTurn: mockLinkCancelTurn,
       getAgents: getAgents.mockReturnValue([]),
-      complete,
       isConnected: () => true,
       engine: {
+        complete: complete.mockReset().mockResolvedValue({ text: "NONE" }),
         closeSession,
-        onAuthUpdated: () => () => {},
+        onAuthUpdated(handler: typeof updateAuth) {
+          updateAuth = handler;
+          return () => {};
+        },
         onCliProgress(handler: typeof progress) {
           progress = handler;
           return () => {};
         },
         prepareClis,
-        authStatus,
+        authStatus: authStatus
+          .mockReset()
+          .mockImplementation(async ({ harnesses }) => harnesses.map(login)),
       },
       close: vi.fn().mockResolvedValue(undefined),
     });
@@ -202,7 +224,6 @@ describe("agentService.startTurn", () => {
     const current = () => db.prepare("SELECT * FROM sessions WHERE id = ?").get(SESSION);
     beforeEach(() => {
       prepareClis.mockResolvedValue([{ harness: change.agentHarness, state: "ready" }]);
-      authStatus.mockResolvedValue([{ harness: change.agentHarness, state: "signed_in" }]);
       db.exec(`
         UPDATE sessions SET agent_session_id = 'old', context_token_count = 400, context_used_percent = 10;
         INSERT INTO messages (id, session_id, role) VALUES ('m', 'sess-1', 'user');
@@ -345,6 +366,35 @@ describe("agentService.startTurn", () => {
         context_token_count: 400,
       });
       expect(queuedMessages(SESSION).items).toEqual([]);
+    });
+
+    it("does not ask for a fourth title when the third arrives during an agent switch", async () => {
+      getAgents.mockReturnValue(
+        [change.switchFrom, change.agentHarness].map((type) => ({
+          type,
+          capabilities: { complete: {} },
+        }))
+      );
+      mockLinkStartTurn.mockResolvedValue({ sessionId: SESSION, turnId: TURN });
+      await ask("hi");
+      await ask("ok");
+      const third = Promise.withResolvers<{ text: string }>();
+      complete.mockReturnValueOnce(third.promise);
+      await ask("Remember lime");
+      expect(complete).toHaveBeenCalledTimes(3);
+
+      const closing = Promise.withResolvers<void>();
+      closeSession.mockReturnValueOnce(closing.promise);
+      const sending = sendOrQueue(change);
+      await vi.waitFor(() => expect(closeSession).toHaveBeenCalledOnce());
+      third.resolve({ text: "Remember the word lime" });
+      await third.promise;
+      expect(current()).toMatchObject({ title: "Remember the word lime" });
+      closing.resolve();
+      await sending;
+      await setImmediate();
+      expect(mockLinkStartTurn).toHaveBeenCalledTimes(4);
+      expect(complete).toHaveBeenCalledTimes(3);
     });
 
     it("honors Stop while closing the previous agent, before sending the new turn", async () => {
@@ -1045,8 +1095,6 @@ describe("agentService.startTurn", () => {
       toolFree: "enforced",
       structuredOutput: false,
     } as const;
-    const ask = (text: string) =>
-      agentService.startTurn(SESSION, crypto.randomUUID(), "claude-code", text, { cwd: "/repo" });
     const titles = () =>
       db
         .prepare(
@@ -1056,21 +1104,76 @@ describe("agentService.startTurn", () => {
 
     beforeEach(() => {
       getAgents.mockReturnValue([{ type: "claude-code", capabilities: { complete: capability } }]);
-      complete.mockReset().mockResolvedValue({ text: "NONE" });
       mockLinkStartTurn.mockResolvedValue({ sessionId: SESSION, turnId: TURN });
     });
 
     it("uses only the chat's own advertised completion on a local native route", () => {
       const local = { workspace_kind: "worktree", bot_id: null } as const;
-      expect(titleCompletion(local, false, capability)).toBe(capability);
-      expect(titleCompletion(local, false, false)).toBeFalsy();
-      expect(titleCompletion(local, false, undefined)).toBeFalsy();
-      expect(titleCompletion(local, true, capability)).toBeFalsy();
+      expect(titleCompletion(local, false, capability, true)).toBe(capability);
+      expect(titleCompletion(local, false, capability, false)).toBeFalsy();
+      expect(titleCompletion(local, false, false, true)).toBeFalsy();
+      expect(titleCompletion(local, false, undefined, true)).toBeFalsy();
+      expect(titleCompletion(local, true, capability, true)).toBeFalsy();
       expect(
-        titleCompletion({ ...local, gateway_revision: "saved" }, false, capability)
+        titleCompletion({ ...local, gateway_revision: "saved" }, false, capability, true)
       ).toBeFalsy();
-      expect(titleCompletion({ ...local, bot_id: "bot" }, false, capability)).toBeFalsy();
-      expect(titleCompletion({ ...local, workspace_kind: "cloud" }, false, capability)).toBeFalsy();
+      expect(titleCompletion({ ...local, bot_id: "bot" }, false, capability, true)).toBeFalsy();
+      expect(
+        titleCompletion({ ...local, workspace_kind: "cloud" }, false, capability, true)
+      ).toBeFalsy();
+    });
+
+    it.each(["environment", "settings", "signed_out", "unreadable", "missing"])(
+      "spends no attempt on %s and changes the rename note until login returns",
+      async (status) => {
+        const auth = login("claude-code");
+        if (status === "unreadable") authStatus.mockRejectedValueOnce(new Error("unavailable"));
+        else if (status === "missing") authStatus.mockResolvedValueOnce([]);
+        else
+          authStatus.mockResolvedValueOnce([
+            status === "signed_out"
+              ? { ...auth, state: "signed_out" }
+              : { ...auth, source: status },
+          ]);
+        const note = () => noteText(mockLinkStartTurn.mock.lastCall![0].input);
+        await ask("first");
+        expect(note()).not.toContain("call `rename`");
+        await ask("second");
+        expect(note()).toContain("call `rename`");
+        expect(authStatus).toHaveBeenCalledExactlyOnceWith({ harnesses: ["claude-code"] });
+        expect(complete).not.toHaveBeenCalled();
+
+        updateAuth({ auth });
+        await ask("hey");
+        expect(note()).not.toContain("call `rename`");
+        await ask("ok");
+        complete.mockResolvedValueOnce({ text: "Fix the picker" });
+        await ask("fix settings");
+        expect(authStatus).toHaveBeenCalledTimes(4);
+        expect(complete.mock.calls.map(([p]) => p.input)).toEqual(["hey", "ok", "fix settings"]);
+        expect(titles()).toEqual({ chat: "Fix the picker", workspace: "Fix the picker" });
+      }
+    );
+
+    it("does not hold the send for status or send text after a rename during the read", async () => {
+      const status = Promise.withResolvers<HarnessAuth[]>();
+      authStatus.mockReturnValueOnce(status.promise);
+      await ask("new task");
+      expect(authStatus).toHaveBeenCalledOnce();
+      expect(complete).not.toHaveBeenCalled();
+      db.exec("UPDATE sessions SET title = 'Mine'");
+      status.resolve([login("claude-code")]);
+      await setImmediate();
+      expect(complete).not.toHaveBeenCalled();
+    });
+
+    it("limits simultaneous status reads to three actual requests", async () => {
+      const status = Promise.withResolvers<HarnessAuth[]>();
+      authStatus.mockReturnValue(status.promise);
+      for (const text of ["hi", "hey", "ok", "?"]) await ask(text);
+      status.resolve([login("claude-code")]);
+      await setImmediate();
+      expect(complete).toHaveBeenCalledTimes(3);
     });
 
     it("names and publishes both rows from plain text alone, before the turn ends", async () => {
@@ -1122,7 +1225,7 @@ describe("agentService.startTurn", () => {
       complete
         .mockResolvedValueOnce({ text: '"nOne".' })
         .mockResolvedValueOnce({ text: "  \nTitle" })
-        .mockResolvedValueOnce({ text: "a".repeat(150) });
+        .mockResolvedValueOnce({ text: `"${"a".repeat(150)}."` });
       await ask("hey");
       await ask("?");
       expect(titles()).toEqual({ chat: null, workspace: "Mine" });
@@ -1130,12 +1233,25 @@ describe("agentService.startTurn", () => {
       expect(titles()).toEqual({ chat: "a".repeat(120), workspace: "Mine" });
     });
 
-    it("lets sends finish with a single title pending and keeps a concurrent rename", async () => {
+    it("names the task even when the greeting's request is still in flight", async () => {
+      const first = Promise.withResolvers<{ text: string }>();
+      const second = Promise.withResolvers<{ text: string }>();
+      complete.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      await ask("hi");
+      await ask("fix the picker");
+      expect(complete.mock.calls.map(([p]) => p.input)).toEqual(["hi", "fix the picker"]);
+      first.resolve({ text: "NONE" });
+      await first.promise;
+      expect(titles()).toEqual({ chat: null, workspace: null });
+      second.resolve({ text: "Fix the picker" });
+      await second.promise;
+      expect(titles()).toEqual({ chat: "Fix the picker", workspace: "Fix the picker" });
+    });
+
+    it("lets sends finish with a title pending and keeps a concurrent rename", async () => {
       const pending = Promise.withResolvers<{ text: string }>();
       complete.mockReturnValueOnce(pending.promise);
       await ask("first");
-      await ask("next");
-      expect(complete).toHaveBeenCalledOnce();
       db.exec("UPDATE sessions SET title = 'Chosen'");
       pending.resolve({ text: '"Fix the picker".' });
       await pending.promise;
@@ -1165,6 +1281,7 @@ describe("agentService.startTurn", () => {
       db.exec("UPDATE sessions SET " + change);
       await ask("hello");
       expect(complete).not.toHaveBeenCalled();
+      expect(authStatus).not.toHaveBeenCalled();
       expect(noteText(mockLinkStartTurn.mock.lastCall![0].input).includes("call `rename`")).toBe(
         guidance
       );
@@ -1181,6 +1298,8 @@ describe("agentService.startTurn", () => {
         cwd: "/repo",
         model: "large",
       });
+      await setImmediate();
+      expect(authStatus).toHaveBeenCalledExactlyOnceWith({ harnesses: ["codex-app-server"] });
       expect(complete.mock.lastCall![0].harness).toBe("codex-app-server");
       expect(complete.mock.lastCall![0].model).toBeUndefined();
     });

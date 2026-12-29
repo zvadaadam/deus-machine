@@ -269,11 +269,12 @@ export async function startTurn(
   const holder = holdingTurn(sessionId);
   const gateway = holder?.turnId === turnId ? holder.gateway : undefined;
   const switching = holder?.turnId === turnId && !!holder.requested?.switchFrom;
+  const agents = getLocalAgents();
   const [apps] = await Promise.race([
     Promise.all([
       turnApps(agentHarness),
       gateway && prepareGatewayTurn(gateway, run.thinkingLevel, signal),
-      switching && getLocalAgents().prepareSwitch(agentHarness, signal),
+      switching && agents.prepareSwitch(agentHarness, signal),
     ]),
     stopped.promise,
   ]).finally(() => signal?.removeEventListener("abort", onAbort));
@@ -286,7 +287,12 @@ export async function startTurn(
   const device = agentDeviceFor(sessionId);
   const tools = toolkit?.(sessionId);
   const capabilities = capabilitiesOf(agentHarness);
-  const completion = titleCompletion(row, !!gateway, capabilities?.complete);
+  const completion = titleCompletion(
+    row,
+    !!gateway,
+    capabilities?.complete,
+    agents.usesOwnLogin(agentHarness)
+  );
   const input = toEngineInput(prompt);
   // An admitted switch can fail before session.created. Keep the handoff on a retry
   // until the new agent has a native conversation to resume.
@@ -324,9 +330,10 @@ export async function startTurn(
     signal?.throwIfAborted();
   }
   wireTurn(sessionId, turnId);
+  const engine = link.engine;
   const ack = await link.startTurn(params);
-  if (completion && !row.title && !ack?.deduplicated && !ack?.terminal)
-    void nameChat(link, sessionId, agentHarness, input, completion.fastModel);
+  if (completion && !ack?.deduplicated && !ack?.terminal)
+    void nameChat(engine, agents, sessionId, agentHarness, input, completion.fastModel);
   return ack;
 }
 

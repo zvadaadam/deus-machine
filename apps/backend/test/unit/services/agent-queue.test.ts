@@ -3798,6 +3798,7 @@ describe("messages held for a local chat", () => {
       expect(latest()).toMatchObject({ delivery_title: "Release room" });
       await nameChat(
         { complete: async () => ({ text: "Ready to ship" }) },
+        { confirmOwnLogin: async () => true },
         "worker",
         codex,
         "Release"
@@ -3832,6 +3833,7 @@ describe("messages held for a local chat", () => {
       expect(listed()).toEqual(["two", "one"]);
       await nameChat(
         { complete: async () => ({ text: "Zeppelin" }) },
+        { confirmOwnLogin: async () => true },
         "chat-two",
         codex,
         "Release"

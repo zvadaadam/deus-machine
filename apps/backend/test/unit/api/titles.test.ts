@@ -29,7 +29,8 @@ const nameChat = (title: string, sessionId = "s") => run(updateSessionTitle, { s
 const nameWorkspace = (title: string, workspaceId = "w") =>
   run(updateWorkspaceTitle, { workspaceId, title });
 const complete = vi.fn();
-const ask = (text: string) => nameFromMessage({ complete }, "s", "claude-code", text);
+const ask = (text: string) =>
+  nameFromMessage({ complete }, { confirmOwnLogin: async () => true }, "s", "claude-code", text);
 const titles = () =>
   db
     .prepare(

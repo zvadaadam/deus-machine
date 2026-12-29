@@ -9,7 +9,6 @@ import { dirname, join, resolve } from "node:path";
 import { AgentServerClient, type SessionEventGap } from "@zvada/agent-server/client";
 import type { HostToolSource } from "@zvada/agent-server/core";
 import type {
-  CompleteParams,
   InitializeResult,
   TurnCancelResult,
   TurnStartParams,
@@ -113,10 +112,6 @@ export class AgentLink {
       await stopEngine();
       throw err;
     }
-  }
-
-  complete(params: Omit<CompleteParams, "requestId">) {
-    return this.client.complete(params);
   }
 
   /** Quick-ack turn start; completion arrives as the turn.ended event. */

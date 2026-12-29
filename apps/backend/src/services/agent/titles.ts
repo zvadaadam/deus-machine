@@ -1,15 +1,16 @@
+import type { AgentServerClient } from "@zvada/agent-server/client";
 import { inputToText, type AgentCapabilities, type AgentInput } from "@zvada/agent-server/protocol";
 import { isBoardDeliveryText } from "@shared/boards";
 import { isBotAnswers } from "@shared/bot-messages";
 import type { AgentHarness } from "@shared/enums";
 import { getErrorMessage } from "@shared/lib/errors";
 import { extractPastedTextsFromTexts } from "@shared/pasted-text";
-import { toTitle } from "@shared/title";
+import { firstTitleLine } from "@shared/title";
 import { setInitialTitles, type SessionWithDetailsRow } from "../../db";
 import { getDatabase } from "../../lib/database";
 import { invalidate } from "../query-engine";
-import type { AgentLink } from "./client";
 import { SESSION_RESOURCES } from "./event-handler";
+import type { LocalAgents } from "./local-agents";
 
 const MESSAGE_LIMIT = 2_000;
 const systemPrompt =
@@ -19,19 +20,20 @@ const systemPrompt =
 export function titleCompletion(
   chat: Pick<SessionWithDetailsRow, "workspace_kind" | "bot_id" | "gateway_revision">,
   gateway: boolean,
-  complete: AgentCapabilities["complete"]
+  complete: AgentCapabilities["complete"],
+  ownLogin: boolean
 ) {
   return (
     chat.workspace_kind === "worktree" &&
     !chat.bot_id &&
     !chat.gateway_revision &&
     !gateway &&
+    ownLogin &&
     complete
   );
 }
 
 export function titlesChanged(sessionId: string, namedWorkspace: boolean) {
-  attempts.delete(sessionId);
   invalidate(SESSION_RESOURCES, { sessionIds: [sessionId] });
   // A board can list a worker's workspace without following that chat.
   if (namedWorkspace) invalidate(["workspaces"]);
@@ -44,37 +46,40 @@ function wordsToName(text: string) {
 }
 
 function titleOf(text: string) {
-  const first = text.split(/[\n\r\v\f\u0085\u2028\u2029]/u, 1)[0]!.trim();
-  const title = first
+  const title = firstTitleLine(text)
     .replace(/\.$/, "")
     .trimEnd()
     .replace(/^["'“‘«„](.*)["'”’»“]$/u, "$1")
     .trim()
     .replace(/\.$/, "")
     .trimEnd();
-  return title.toUpperCase() === "NONE" || /\bNONE$/.test(title) ? null : toTitle(title);
+  return title.toUpperCase() === "NONE" || /\bNONE$/.test(title) ? null : title;
 }
 
-const attempts = new Map<string, { count: number; pending: boolean; logged: boolean }>();
+const attempts = new Map<string, { count: number; logged: boolean }>();
 export const forgetTitleAttempts = () => attempts.clear();
 
 export async function nameChat(
-  link: Pick<AgentLink, "complete">,
+  engine: Pick<AgentServerClient, "complete">,
+  agents: Pick<LocalAgents, "confirmOwnLogin">,
   sessionId: string,
   harness: AgentHarness,
   message: AgentInput,
   model?: string
 ) {
-  const attempt = attempts.get(sessionId) ?? { count: 0, pending: false, logged: false };
-  if (attempt.pending || attempt.count >= 3) return;
+  const attempt = attempts.get(sessionId) ?? { count: 0, logged: false };
   try {
+    const unnamed = getDatabase().prepare("SELECT 1 FROM sessions WHERE id = ? AND title IS NULL");
+    if (!unnamed.get(sessionId) || attempt.count >= 3) return;
     const [body = ""] = extractPastedTextsFromTexts([inputToText(message)]).remainingTexts;
     const text = wordsToName(body);
     if (!text) return;
-    attempt.count++;
-    attempt.pending = true;
     attempts.set(sessionId, attempt);
-    const answer = await link.complete({
+    if (!(await agents.confirmOwnLogin(harness))) return;
+    // Another turn can claim the last attempt or name the chat while status is being read.
+    if (attempt.count >= 3 || !unnamed.get(sessionId)) return;
+    attempt.count++;
+    const answer = await engine.complete({
       harness,
       model,
       systemPrompt,
@@ -83,14 +88,15 @@ export async function nameChat(
       timeoutMs: 30_000,
     });
     const title = titleOf(answer.text);
-    if (title)
-      titlesChanged(sessionId, setInitialTitles(getDatabase(), sessionId, title, "message"));
+    if (title) {
+      const namedWorkspace = setInitialTitles(getDatabase(), sessionId, title, "message");
+      attempts.delete(sessionId);
+      titlesChanged(sessionId, namedWorkspace);
+    }
   } catch (error) {
     if (!attempt.logged) {
       attempt.logged = true;
       console.warn(`[ChatTitle] session=${sessionId}: ${getErrorMessage(error)}`);
     }
-  } finally {
-    attempt.pending = false;
   }
 }

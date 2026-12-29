@@ -95,7 +95,7 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
     name: "rename",
     title: "Rename",
     description:
-      "Rename a chat or a workspace. This is the name the person sees in Deus. With only name, you rename your own chat, and its workspace while that has no name. To rename another chat or a workspace, give exactly one of session or workspace. You may rename yourself and your own workspace, for example to show where your work stands. Rename another chat or workspace only if you started it or were asked to. A reference does not change: workspace:N stays the same after a rename.",
+      "Rename a chat or a workspace. This is the name the person sees in Deus. Give exactly one of session or workspace. A chat may give neither: with only name it renames itself, and names its workspace while that has no name. You may rename yourself and your own workspace, for example to show where your work stands. Rename another chat or workspace only if you started it or were asked to. A reference does not change: workspace:N stays the same after a rename.",
     input: renameInput,
     effect: "write",
     run: ({ session, workspace, name }, caller) =>
@@ -137,6 +137,8 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
         return answer(target, previousTitle);
       }),
   });
+  // Only here would stripping a misspelled target turn the call into a write to the caller.
+  rename.input = rename.input.strict();
 
   async function otherQueue(caller: Who, session: string) {
     const { id } = await operator().find(caller, session);

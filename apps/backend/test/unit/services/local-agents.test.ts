@@ -96,6 +96,19 @@ function engine(auth: HarnessAuth) {
 beforeEach(() => mockPublish.mockClear());
 
 describe("LocalAgents", () => {
+  it("remembers a CLI login per harness for the title rule, including changes outside Deus", async () => {
+    const { logins, client, tellUpdate } = engine({ ...signedIn, source: "settings" });
+    expect(logins.usesOwnLogin("claude-code")).toBe(true);
+    expect(client.authStatus).not.toHaveBeenCalled();
+    await logins.status("claude-code");
+    expect(logins.usesOwnLogin("claude-code")).toBe(false);
+    expect(logins.usesOwnLogin("codex-app-server")).toBe(true);
+    tellUpdate({ auth: signedIn });
+    expect(logins.usesOwnLogin("claude-code")).toBe(true);
+    expect(await logins.confirmOwnLogin("claude-code")).toBe(false);
+    expect(logins.usesOwnLogin("claude-code")).toBe(false);
+  });
+
   it("asks each harness's CLI for its models, for the folder a turn would run in", async () => {
     const { logins, client } = engine(signedIn);
     const cwd = "/repo/.deus/berlin";

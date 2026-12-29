@@ -1343,6 +1343,17 @@ describe("through MCP and as a chat's own tools", () => {
       expect(db.getWorkspaceRaw(state.db, "w-lead")?.title).toBe('Review "A"');
     });
 
+    it.each(["sessionId", "workpace"])("refuses a misspelled rename target %s", async (key) => {
+      expect(await self("X", { [key]: "other" })).toMatchObject({
+        isError: true,
+        content: [
+          { text: expect.stringMatching(new RegExp(`refused \\(invalid_input\\).*"${key}"`)) },
+        ],
+      });
+      expect(db.getSessionRaw(state.db, "s-lead")?.title).toBeNull();
+      expect(db.getWorkspaceRaw(state.db, "w-lead")?.title).toBeNull();
+    });
+
     it("names an empty workspace even when its chat already had a title", async () => {
       await rename({ session: "lead:1" }, "First");
       expect((await self("Review")).content[0]).toMatchObject({

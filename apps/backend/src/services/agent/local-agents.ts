@@ -38,10 +38,13 @@ function answerOf(handle: LoginHandle): AuthLogin {
   return login;
 }
 
+const ownLogin = (auth?: HarnessAuth) => auth?.state === "signed_in" && auth.source === "login";
+
 export class LocalAgents {
   /** Sign-ins this backend started and has not seen end: their code and cancel need the handle. */
   private readonly handles = new Map<string, LoginHandle>();
   private readonly cliFailures = new Map<string, number>();
+  private readonly cliLogins = new Map<string, boolean>();
   private readonly offs: (() => void)[];
 
   constructor(
@@ -50,6 +53,7 @@ export class LocalAgents {
   ) {
     this.offs = [
       client.onAuthUpdated((update) => {
+        this.cliLogins.set(update.auth.harness, ownLogin(update.auth));
         // An ended sign-in leaves the list before the windows read it again.
         if (update.login) this.handles.delete(update.login.loginId);
         publish(agentAuthChanges, {}, update);
@@ -61,6 +65,27 @@ export class LocalAgents {
     ];
   }
 
+  /** The turn note can assume a CLI login until the first status read. A request never does. */
+  usesOwnLogin(harness: AgentHarness) {
+    return this.cliLogins.get(harness) ?? true;
+  }
+
+  private async readAuth(harnesses: AgentHarness[]) {
+    let auth: HarnessAuth[] = [];
+    try {
+      auth = await this.client.authStatus({ harnesses });
+      return auth;
+    } finally {
+      for (const id of harnesses)
+        this.cliLogins.set(id, ownLogin(auth.find((entry) => entry.harness === id)));
+    }
+  }
+
+  async confirmOwnLogin(harness: AgentHarness) {
+    const [auth] = await this.readAuth([harness]);
+    return auth?.harness === harness && ownLogin(auth);
+  }
+
   /**
    * One harness's CLI and login (all by default), and the sign-ins under way.
    * No `env`, as Deus's turns send none: the CLI and login they run on.
@@ -69,7 +94,7 @@ export class LocalAgents {
     const harnesses = harness ? [harness] : [...LOCAL_HARNESSES];
     const [clis, auth] = await Promise.all([
       this.client.listClis(harnesses),
-      this.client.authStatus({ harnesses }),
+      this.readAuth(harnesses),
     ]);
     return { auth, clis, logins: [...this.handles.values()].map(answerOf) };
   }
@@ -80,7 +105,7 @@ export class LocalAgents {
     const [cli] = await this.client.prepareClis([harness], { signal });
     if (cli?.state === "failed")
       throw new ConflictError(`Couldn't install ${name}. Try again in Settings → AI Providers.`);
-    const [auth] = await this.client.authStatus({ harnesses: [harness] });
+    const [auth] = await this.readAuth([harness]);
     if (auth?.state === "signed_out")
       throw new ConflictError(`Sign in to ${name} in Settings → AI Providers before switching.`);
     if (auth?.state !== "signed_in")
@@ -169,7 +194,7 @@ export class LocalAgents {
    */
   async signIn(harness: AgentHarness, method: string, apiKey?: string): Promise<AgentSignInAnswer> {
     if (!apiKey) {
-      const [auth] = await this.client.authStatus({ harnesses: [harness] });
+      const [auth] = await this.readAuth([harness]);
       const chosen = auth?.methods.find((candidate) => candidate.id === method);
       if (auth && chosen && signedInBy(auth, chosen)) return { already: auth };
     }

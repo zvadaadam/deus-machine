@@ -1392,7 +1392,7 @@ describe("a bot's chat", () => {
     expect(asked()[botChat]).toBeUndefined();
   });
 
-  it("gives a bot's chat the tools that read and send_feedback, its rules and folder, and no rename or operating", async () => {
+  it("gives a bot its rules, folder and restricted tools, and an ordinary chat without complete the rename brief", async () => {
     await ask("Reviewer");
     const botChat = botChatOf("reviewer");
     await botTurn("reviewer");
@@ -1418,7 +1418,6 @@ describe("a bot's chat", () => {
     expect(note).toContain(
       `you may also edit files in \`${path.join(data.dir, "bots", "reviewer")}\`.`
     );
-    // An ordinary chat keeps the operator's tools, its guidance and the rename brief.
     expect(
       sessionTools(ASKER)
         .compose(base)
