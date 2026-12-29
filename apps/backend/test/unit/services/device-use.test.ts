@@ -36,7 +36,9 @@ vi.mock("../../../src/services/ws.service", () => ({
   },
 }));
 
-const phone = { workspaceId: "shop", platform: "ios", deviceId: "PHONE" } as const;
+const udid = "00000000-0000-4000-8000-00000000000A";
+const other = "00000000-0000-4000-8000-00000000000B";
+const phone = { workspaceId: "shop", platform: "ios", deviceId: udid } as const;
 const claude = { sessionId: "claude", touch: null, recordingSince: null };
 
 /** What a window that opens the phone is told, from the first word on. */
@@ -47,7 +49,7 @@ function open(name = "window", device: typeof deviceUse.scope._output = phone) {
   return told;
 }
 
-function claim(changes: object = {}, key = "local:apple:ios:PHONE") {
+function claim(changes: object = {}, key = `local:apple:ios:${udid}`) {
   const name = createHash("sha256").update(key).digest("hex");
   const owner = { session: "shop", stateDir: root, ownerPid: process.pid };
   const record = { ...owner, createdAtMs: Date.now(), ...changes };
@@ -144,7 +146,7 @@ describe("what an agent does with the device on screen", () => {
   });
 
   it("knows an iPad and an emulator by their own claims", () => {
-    claim({}, "local:apple:ipados:PHONE");
+    claim({}, `local:apple:ipados:${udid}`);
     run("open");
     expect(open()).toEqual([claude]);
     const emulator = { ...phone, platform: "android", deviceId: "emulator-5554" } as const;
@@ -155,7 +157,7 @@ describe("what an agent does with the device on screen", () => {
   });
 
   it.each([
-    ["the session holds another device", () => claim({}, "local:apple:ios:OTHER")],
+    ["the session holds another device", () => claim({}, `local:apple:ios:${other}`)],
     ["another workspace's session holds it", () => claim({ session: "tides" })],
     ["a session of another Deus holds it", () => claim({ stateDir: join(root, "other") })],
     ["the daemon that held it is gone", () => claim({ ownerPid: 2 ** 30 })],
@@ -229,7 +231,7 @@ describe("what an agent does with the device on screen", () => {
 
   it("sees a session that began with a recording, which has no claim", () => {
     const told = open();
-    recordingOf("PHONE");
+    recordingOf(udid);
     const since = Date.now();
     run("record", { action: "start" });
     vi.advanceTimersByTime(1000);
@@ -244,20 +246,20 @@ describe("what an agent does with the device on screen", () => {
     run("close");
     expect(told.at(-1)).toBeNull();
     // The record stays behind. The next session has another device.
-    claim({}, "local:apple:ios:OTHER");
+    claim({}, `local:apple:ios:${other}`);
     run("open");
     expect(told.at(-1)).toBeNull();
   });
 
   it.each([
-    ["was on another device", () => recordingOf("OTHER"), "open"],
-    ["is of a daemon that is gone", () => recordingOf("PHONE", { pid: 2 ** 30 }), "open"],
+    ["was on another device", () => recordingOf(other), "open"],
+    ["is of a daemon that is gone", () => recordingOf(udid, { pid: 2 ** 30 }), "open"],
     [
       "is of an earlier daemon",
-      () => recordingOf("PHONE", { processStartTime: "2026-12-28T13:00:00Z" }),
+      () => recordingOf(udid, { processStartTime: "2026-12-28T13:00:00Z" }),
       "open",
     ],
-    ["was all the session was for", () => recordingOf("PHONE"), "stop"],
+    ["was all the session was for", () => recordingOf(udid), "stop"],
   ])("says nothing when the recording %s", (_, arrange, then) => {
     arrange();
     run("record", { action: "start" });
@@ -282,9 +284,9 @@ describe("what an agent does with the device on screen", () => {
     claim();
     run("press", { x: 10, y: 20 });
     vi.advanceTimersByTime(300);
-    claim({}, "local:apple:ios:SECOND");
+    claim({}, `local:apple:ios:${other}`);
     run("open");
-    expect(open("window", { ...phone, deviceId: "SECOND" })).toEqual([claude]);
+    expect(open("window", { ...phone, deviceId: other })).toEqual([claude]);
   });
 
   it("reads each line once it is whole, and a log that was started again", () => {
@@ -365,20 +367,20 @@ describe("what an agent does with the device on screen", () => {
 
 it("protects the copy while any living agent holds it, even with no viewer", async () => {
   const { agentHoldsSimulator } = await import("../../../src/services/device-use");
-  const held = () => agentHoldsSimulator("PHONE");
+  const held = () => agentHoldsSimulator(udid);
   expect(held()).toBe(false);
-  claim({ session: "other", stateDir: "elsewhere" }, "local:apple:ipados:PHONE");
+  claim({ session: "other", stateDir: "elsewhere" }, `local:apple:ipados:${udid}`);
   expect(held()).toBe(true);
-  claim({ abandonedAtMs: Date.now() }, "local:apple:ipados:PHONE");
+  claim({ abandonedAtMs: Date.now() }, `local:apple:ipados:${udid}`);
   expect(held()).toBe(false);
-  recordingOf("PHONE");
+  recordingOf(udid);
   expect(held()).toBe(true);
-  recordingOf("PHONE", {}, "completed");
+  recordingOf(udid, {}, "completed");
   expect(held()).toBe(false);
-  recordingOf("PHONE", { pid: 2 ** 30 });
+  recordingOf(udid, { pid: 2 ** 30 });
   expect(held()).toBe(false);
-  recordingOf("PHONE");
+  recordingOf(udid);
   // An agent-device session with another name can record without taking a claim.
-  expect(agentHoldsSimulator("PHONE")).toBe(true);
-  expect(agentHoldsSimulator("OTHER")).toBe(false);
+  expect(agentHoldsSimulator(udid)).toBe(true);
+  expect(agentHoldsSimulator(other)).toBe(false);
 });

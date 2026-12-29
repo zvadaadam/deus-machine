@@ -5,6 +5,7 @@ import { deviceHub } from "../../../src/services/device-hub";
 import { subscribe } from "../../../src/services/streams";
 import { operations } from "../../helpers";
 
+const udid = "00000000-0000-4000-8000-00000000000A";
 const connection = vi.hoisted(() =>
   vi.fn<() => { caller: unknown }>(() => ({ caller: { kind: "relay-device", deviceId: "phone" } }))
 );
@@ -25,7 +26,7 @@ describe("Device Hub access", () => {
       })
     ).toThrow("on this computer");
     expect(() =>
-      subscribe("relay", "power", api.simulatorPower, { workspaceId: "w", deviceId: "a" })
+      subscribe("relay", "power", api.simulatorPower, { workspaceId: "w", deviceId: udid })
     ).toThrow("on this computer");
     expect(follow).not.toHaveBeenCalled();
   });
@@ -52,7 +53,7 @@ describe("Device Hub access", () => {
       "on this computer"
     );
     await expect(
-      call(api.createWorkspaceSimulator, { workspaceId: "w", sourceId: "a" })
+      call(api.createWorkspaceSimulator, { workspaceId: "w", sourceId: udid })
     ).rejects.toThrow("on this computer");
     await expect(
       call(api.startHubDevice, {
@@ -63,7 +64,7 @@ describe("Device Hub access", () => {
       })
     ).rejects.toThrow("on this computer");
     await expect(
-      call(api.shutDownHubDevice, { workspaceId: "w", platform: "ios", identity: "a" })
+      call(api.shutDownHubDevice, { workspaceId: "w", platform: "ios", identity: udid })
     ).rejects.toThrow("on this computer");
     await expect(call(api.retryDeviceHub, {})).rejects.toThrow("on this computer");
   });
@@ -90,9 +91,9 @@ it.each([
     })
   ).rejects.toThrow(refused);
   await expect(call(api.simulatorModels)).rejects.toThrow(refused);
-  await expect(
-    call(api.eraseWorkspaceSimulator, { workspaceId: "w", udid: "any" })
-  ).rejects.toThrow(refused);
+  await expect(call(api.eraseWorkspaceSimulator, { workspaceId: "w", udid })).rejects.toThrow(
+    refused
+  );
   expect(() => subscribe("relay", "open", api.showDevice, { workspaceId: "w" })).toThrow(
     "on this computer"
   );

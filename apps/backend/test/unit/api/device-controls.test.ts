@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@shared/api/device-controls";
 import { SCHEMA_SQL } from "@shared/schema";
 import handlers from "../../../src/api/device-controls";
+import { followDeviceUse } from "../../../src/services/device-use";
 import { subscribe } from "../../../src/services/streams";
 import { operations } from "../../helpers";
 
@@ -28,11 +29,20 @@ vi.mock("../../../src/services/ws.service", () => ({
 vi.mock("../../../src/services/device-hub", () => ({
   deviceHub: { endpoint: { origin: "http://127.0.0.1:4000", token: "test-token" } },
 }));
-vi.mock("../../../src/services/device-hub/simctl", () => ({ simctl }));
+vi.mock("../../../src/services/device-hub/simctl", async (original) => ({
+  ...(await original<typeof import("../../../src/services/device-hub/simctl")>()),
+  simctl,
+}));
+vi.mock("../../../src/services/device-use", () => ({
+  followDeviceUse: vi.fn(),
+  deviceUseNow: vi.fn(),
+}));
 vi.mock("../../../src/services/device-hub/xcode-env", () => ({ simulatorEnv: () => developer }));
 
 const call = operations(handlers);
-const phone = { workspaceId: "shop", platform: "ios", identity: "PHONE" } as const;
+const udid = "00000000-0000-4000-8000-00000000000A";
+const theirs = "00000000-0000-4000-8000-00000000000B";
+const phone = { workspaceId: "shop", platform: "ios", identity: udid } as const;
 const pixel = { workspaceId: "shop", platform: "android", identity: "Pixel" } as const;
 const fetch = vi.fn();
 const replies = (...values: object[]) =>
@@ -41,13 +51,15 @@ const replies = (...values: object[]) =>
 beforeEach(() => {
   vi.resetAllMocks();
   vi.stubGlobal("fetch", fetch);
+  simctl.mockResolvedValue({ stdout: "" });
+  execFile.mockImplementation((_file, _args, _options, done) => done(null, { stdout: "" }));
   caller.kind = "window";
   db = new Database(":memory:");
   db.exec(SCHEMA_SQL);
   db.exec(`INSERT INTO repositories (id, name, root_path) VALUES ('r', 'App', '/fixture');
     INSERT INTO workspaces (id, repository_id, slug, state) VALUES
       ('shop', 'r', 'shop', 'ready'), ('tides', 'r', 'tides', 'ready');
-    INSERT INTO workspace_simulators (udid, workspace_id) VALUES ('THEIRS', 'tides');`);
+    INSERT INTO workspace_simulators (udid, workspace_id) VALUES ('${theirs}', 'tides');`);
 });
 afterEach(() => {
   db.close();
@@ -68,12 +80,11 @@ describe("the look of a simulator", () => {
   });
 
   it("changes only what was asked", async () => {
-    simctl.mockResolvedValue({ stdout: "" });
     await call(api.setDeviceLook, { ...phone, dark: true });
     await call(api.setDeviceLook, { ...phone, text: "largest" });
     expect(simctl.mock.calls.map(([args]) => args)).toEqual([
-      ["ui", "PHONE", "appearance", "dark"],
-      ["ui", "PHONE", "content_size", "accessibility-extra-extra-extra-large"],
+      ["ui", udid, "appearance", "dark"],
+      ["ui", udid, "content_size", "accessibility-extra-extra-extra-large"],
     ]);
   });
 
@@ -144,10 +155,9 @@ describe("Xcode's own window", () => {
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "deus-xcode-"));
     developer.DEVELOPER_DIR = join(root, "Developer");
-    execFile.mockImplementation((_file, _args, _options, done) => done(null, { stdout: "" }));
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
-  const open = () => call(api.openSimulator, { workspaceId: "shop", deviceId: "PHONE" });
+  const open = () => call(api.openSimulator, { workspaceId: "shop", deviceId: udid });
   const opened = () => execFile.mock.calls.map(([file, args]) => [file, ...args]);
 
   it("is Device Hub since Xcode 27, and was Simulator before", async () => {
@@ -157,8 +167,8 @@ describe("Xcode's own window", () => {
     mkdirSync(hub, { recursive: true });
     await open();
     expect(opened()).toEqual([
-      ["/usr/bin/open", "-a", simulator, "--args", "-CurrentDeviceUDID", "PHONE"],
-      ["/usr/bin/open", "-a", hub, "devices://device/open?id=PHONE"],
+      ["/usr/bin/open", "-a", simulator, "--args", "-CurrentDeviceUDID", udid],
+      ["/usr/bin/open", "-a", hub, `devices://device/open?id=${udid}`],
     ]);
   });
 
@@ -178,17 +188,25 @@ describe("Xcode's own window", () => {
 });
 
 describe("who may ask", () => {
-  const theirs = { ...phone, identity: "THEIRS" };
-  const attempts = (device: typeof phone | typeof theirs) => [
-    () => call(api.deviceLook, device),
-    () => call(api.setDeviceLook, { ...device, dark: true }),
-    () => call(api.openSimulator, { workspaceId: "shop", deviceId: device.identity }),
-    async () => subscribe("window", "use", api.deviceUse, { ...device, deviceId: device.identity }),
-  ];
+  it.each([
+    ["booted", "simulator ID is invalid"],
+    [theirs, "belongs to another workspace"],
+    [theirs.toLowerCase(), "belongs to another workspace"],
+  ])("refuses controls and activity for %s before reaching Xcode", async (identity, reason) => {
+    const device = { ...phone, identity };
+    const target = { workspaceId: phone.workspaceId, deviceId: identity };
+    await expect.soft(call(api.deviceLook, device)).rejects.toThrow(reason);
+    await expect.soft(call(api.setDeviceLook, { ...device, dark: true })).rejects.toThrow(reason);
+    await expect.soft(call(api.openSimulator, target)).rejects.toThrow(reason);
+    expect
+      .soft(() => subscribe("window", "use", api.deviceUse, { ...target, platform: "ios" }))
+      .toThrow(reason);
+    expect(simctl).not.toHaveBeenCalled();
+    expect(execFile).not.toHaveBeenCalled();
+    expect(followDeviceUse).not.toHaveBeenCalled();
+  });
 
-  it("no workspace reaches another's simulator", async () => {
-    for (const attempt of attempts(theirs))
-      await expect(attempt()).rejects.toThrow("belongs to another workspace");
+  it("requires a ready workspace", async () => {
     await expect(call(api.deviceLook, { ...phone, workspaceId: "gone" })).rejects.toThrow(
       "Open a ready workspace"
     );
@@ -204,9 +222,9 @@ describe("who may ask", () => {
       "on this computer"
     );
     await expect(
-      remote(api.openSimulator, { workspaceId: "shop", deviceId: "PHONE" })
+      remote(api.openSimulator, { workspaceId: "shop", deviceId: udid })
     ).rejects.toThrow("on this computer");
-    const use = { workspaceId: "shop", platform: "ios", deviceId: "PHONE" };
+    const use = { workspaceId: "shop", platform: "ios", deviceId: udid };
     expect(() => subscribe("phone", "use", api.deviceUse, use)).toThrow("on this computer");
   });
 });

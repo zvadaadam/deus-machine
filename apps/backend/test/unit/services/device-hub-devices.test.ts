@@ -17,6 +17,7 @@ vi.mock("../../../src/services/device-hub/simctl", () => ({
 }));
 
 vi.mock("../../../src/services/device-hub/workspace-simulators", () => ({
+  requireSimulatorAccess: vi.fn(),
   simulatorForControl: (_workspace: string, device: unknown) => device,
 }));
 
@@ -24,7 +25,7 @@ const hub = { origin: "http://127.0.0.1:4000", token: "test-device-hub" };
 const service = { endpoint: hub, simulators: { boot: vi.fn(), started: vi.fn() } };
 const ios = {
   physical: false,
-  id: "a",
+  id: "00000000-0000-4000-8000-00000000000A",
   name: "iPhone",
   version: "iOS 27",
   platform: "ios",
@@ -90,7 +91,8 @@ describe("Device inventory and startup", () => {
       xcode: { available: true, version: null },
       installer: true,
     });
-    vi.mocked(listDevices).mockResolvedValue([sim, { ...sim, udid: "new" }]);
+    const udid = "00000000-0000-4000-8000-00000000000B";
+    vi.mocked(listDevices).mockResolvedValue([sim, { ...sim, udid }]);
     fetch.mockResolvedValue(
       Response.json({
         ...inventory,
@@ -99,7 +101,7 @@ describe("Device inventory and startup", () => {
       })
     );
     const result = await listHubDevices(hub);
-    expect(result.devices).toEqual([ios, expect.objectContaining({ id: "new", name: ios.name })]);
+    expect(result.devices).toEqual([ios, expect.objectContaining({ id: udid, name: ios.name })]);
     expect(result.available).toEqual({ ios: true, android: false });
     expect(result.detail).toEqual({ ios: null, android: "Could not list AVDs\nvendor diagnostic" });
   });

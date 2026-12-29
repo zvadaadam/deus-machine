@@ -33,6 +33,7 @@ vi.mock("../../../src/services/device-hub", () => ({
   deviceHub: {
     endpoint: { origin: "http://127.0.0.1:4000", token: "test-token" },
     follow: vi.fn(),
+    isStopped: vi.fn(),
     simulators: {
       started: vi.fn(),
       stopped: vi.fn(),
@@ -155,7 +156,36 @@ it("deletes a copy that Xcode finishes after its workspace is gone", async () =>
   expect(simctl.mock.calls.map(([args]) => args).slice(1)).toEqual([["delete", copyId]]);
 });
 
-it("guards both starting and reporting another workspace’s simulator, even after it is removed", async () => {
+it.each([
+  ["booted", "simulator ID is invalid"],
+  [copyId.toLowerCase(), "another workspace"],
+])("refuses power changes and subscriptions for %s before discovery", async (identity, reason) => {
+  db.prepare("INSERT INTO workspace_simulators VALUES (?, 'one')").run(copyId);
+  const target = { workspaceId: "two", platform: "ios", identity } as const;
+  const scope = { workspaceId: target.workspaceId, deviceId: identity };
+  await expect.soft(call(api.startHubDevice, { ...target, boot: true })).rejects.toThrow(reason);
+  await expect.soft(call(api.shutDownHubDevice, target)).rejects.toThrow(reason);
+  await expect
+    .soft(call(api.eraseWorkspaceSimulator, { workspaceId: target.workspaceId, udid: identity }))
+    .rejects.toThrow(reason);
+  expect
+    .soft(() =>
+      subscribe("window", "id", api.deviceHubStatus, {
+        ...scope,
+        platform: "ios",
+        displayedInstance: "hub",
+      })
+    )
+    .toThrow(reason);
+  expect.soft(() => subscribe("window", "power", api.simulatorPower, scope)).toThrow(reason);
+  expect(deviceHub.follow).not.toHaveBeenCalled();
+  expect(listDevices).not.toHaveBeenCalled();
+  expect(deviceSets).not.toHaveBeenCalled();
+  expect(simctl).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("guards starting another workspace’s simulator, even after it is removed", async () => {
   await create("one");
   const booted = {
     id: copyId,
@@ -177,21 +207,13 @@ it("guards both starting and reporting another workspace’s simulator, even aft
   await expect(call(api.startHubDevice, { ...target, boot: true })).rejects.toThrow(
     "another workspace"
   );
-  expect(fetch.mock.calls.every(([, options]) => options.method === "GET")).toBe(true);
-  expect(() =>
-    subscribe("window", "id", api.deviceHubStatus, {
-      workspaceId: "two",
-      platform: "ios",
-      deviceId: copyId.toLowerCase(),
-      displayedInstance: "hub",
-    })
-  ).toThrow("another workspace");
-  expect(deviceHub.follow).not.toHaveBeenCalled();
-  expect(() =>
-    subscribe("window", "power", api.simulatorPower, { workspaceId: "two", deviceId: copyId })
-  ).toThrow("another workspace");
+  expect(fetch).not.toHaveBeenCalled();
 
-  const started = await call(api.startHubDevice, { ...target, workspaceId: "one" });
+  const started = await call(api.startHubDevice, {
+    ...target,
+    workspaceId: "one",
+    identity: copyId.toLowerCase(),
+  });
   expect(started).toMatchObject({ id: copyId, owner: { kind: "workspace" }, booted: true });
   expect(deviceHub.simulators.started).toHaveBeenCalledWith(copyId);
   expect(deviceHub.simulators.boot).not.toHaveBeenCalled();
@@ -335,7 +357,11 @@ it("keeps builds with the same iOS version separate and never adopts an unregist
     ...original,
     runtimeIdentifier: original.runtimeIdentifier + "-iPhone19-4",
   };
-  const unclaimed = { ...original, udid: "unclaimed", name: "iPhone 17 Pro (Deus abcdef01)" };
+  const unclaimed = {
+    ...original,
+    udid: "00000000-0000-4000-8000-00000000000C",
+    name: "iPhone 17 Pro (Deus abcdef01)",
+  };
   vi.mocked(listDevices).mockResolvedValue([specific, { ...original, udid: copyId }, unclaimed]);
   expect((await inventory("one"))[2].owner?.kind).toBe("other");
   simctl.mockResolvedValueOnce({ stdout: otherId, stderr: "" });
@@ -367,13 +393,12 @@ it("allows only the owning workspace to shut down its copy", async () => {
   await expect(call(api.shutDownHubDevice, { ...target, workspaceId: "two" })).rejects.toThrow(
     "another workspace"
   );
-  expect(fetch.mock.calls.map(([, options]) => options.method)).toEqual(["GET"]);
+  expect(fetch).not.toHaveBeenCalled();
   expect(deviceHub.forgetBoot).not.toHaveBeenCalled();
   await expect(
-    call(api.shutDownHubDevice, { ...target, workspaceId: "one" })
+    call(api.shutDownHubDevice, { ...target, workspaceId: "one", identity: copyId.toLowerCase() })
   ).resolves.toBeUndefined();
   expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
-    "/api/devices",
     "/api/devices",
     "/vendor/serve-sim/grid/api/shutdown",
   ]);
@@ -507,7 +532,7 @@ it("creates from a supported pair, coalesces identical requests and reuses only 
 
 it("allows a viewer during erase, retires input and serializes the next Start", async () => {
   await create("one");
-  const target = { workspaceId: "one", udid: copyId };
+  const target = { workspaceId: "one", udid: copyId.toLowerCase() };
   await expect(
     call(api.eraseWorkspaceSimulator, { ...target, workspaceId: "two" })
   ).rejects.toThrow("another workspace");
@@ -530,7 +555,7 @@ it("allows a viewer during erase, retires input and serializes the next Start", 
   vi.mocked(listDevices).mockResolvedValue([{ ...original, udid: copyId, state: "Shutdown" }]);
   const start = call(api.startHubDevice, {
     workspaceId: "one",
-    identity: copyId,
+    identity: copyId.toLowerCase(),
     platform: "ios",
     boot: true,
   });

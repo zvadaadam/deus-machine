@@ -5,7 +5,7 @@ import type { HubDevice, SimulatorOwner } from "@shared/types/device-hub";
 import { getErrorMessage } from "@shared/lib/errors";
 import { getWorkspaceRaw } from "../../db/queries";
 import { getDatabase } from "../../lib/database";
-import { AppError, ConflictError } from "../../lib/errors";
+import { AppError, ConflictError, ValidationError } from "../../lib/errors";
 import { invalidate } from "../query-engine";
 import { simctl, simulatorId, simulatorInventory } from "./simctl";
 import { pruneWorkspaceSimulators } from "./simulator-cleanup";
@@ -76,6 +76,8 @@ export function workspaceDevices(workspaceId: string, devices: HubDevice[]) {
 }
 
 export function requireSimulatorAccess(workspaceId: string, udid: string, name = "") {
+  if (!simulatorId.test(udid))
+    throw new ValidationError("That simulator ID is invalid. Choose another device.");
   const record = getDatabase()
     .prepare<[string], OwnerRow>(ownershipQuery + " WHERE s.udid = ?")
     .get(udid);
@@ -91,7 +93,7 @@ export function requireSimulatorAccess(workspaceId: string, udid: string, name =
 }
 
 export function requireOwnSimulator(workspaceId: string, udid: string) {
-  if (!simulatorId.test(udid) || requireSimulatorAccess(workspaceId, udid).kind !== "workspace")
+  if (requireSimulatorAccess(workspaceId, udid).kind !== "workspace")
     throw new ConflictError("Choose this workspace’s own simulator.");
   return udid.toUpperCase();
 }

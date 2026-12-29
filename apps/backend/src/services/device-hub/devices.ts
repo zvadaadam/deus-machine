@@ -10,6 +10,7 @@ import { deviceToolchains, hasSimulatorToolchain } from "./support";
 import {
   requireLocalWorkspace,
   requireOwnSimulator,
+  requireSimulatorAccess,
   simulatorForControl,
   simulatorIdsFor,
 } from "./workspace-simulators";
@@ -130,16 +131,20 @@ type Start = ParsedInputOf<typeof api.startHubDevice>;
 // Resolve against current inventory before every operation. Android serials
 // can change, and the displayed name of a workspace simulator omits its suffix.
 export async function resolveDevice(hub: HubEndpoint | null, target: Target) {
+  // Refuse before discovery. Check the returned row again with its name after the read.
+  if (target.platform === "ios") requireSimulatorAccess(target.workspaceId, target.identity);
   const list = await hubInventory(hub);
-  const known = (target.platform === "ios" ? list.simulators : list.emulators).find(
-    (d) => deviceIdentity(d) === target.identity
-  );
+  const matches = (d: HubDevice) =>
+    target.platform === "ios"
+      ? d.id.toUpperCase() === target.identity.toUpperCase()
+      : deviceIdentity(d) === target.identity;
+  const known = (target.platform === "ios" ? list.simulators : list.emulators).find(matches);
   let selected: HubDevice | undefined = known;
   if (!selected && target.platform === "ios") {
     const ios = await listSimulators();
     if (!ios.available) throw new ConflictError("iOS Simulators need Xcode.");
     if (ios.detail) throw new AppError(503, "iOS simulators could not be listed.", ios.detail);
-    selected = ios.devices.find((device) => device.id === target.identity);
+    selected = ios.devices.find(matches);
   }
   if (!selected || selected.platform !== target.platform)
     throw new ConflictError("This device is no longer available. Choose a device again.");

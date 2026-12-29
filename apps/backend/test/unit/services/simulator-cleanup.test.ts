@@ -164,7 +164,10 @@ it("prunes missing folders of any owner and keeps a copy missing only from Xcode
 
 it("erases only an owned copy, preserves its row and finishes shut down even without a hub", async () => {
   const request = { workspaceId: "w", udid: copy };
-  for (const udid of ["all", personal, "missing"])
+  await expect(call(api.eraseWorkspaceSimulator, { ...request, udid: "all" })).rejects.toThrow(
+    "simulator ID is invalid"
+  );
+  for (const udid of [personal, "00000000-0000-4000-8000-000000000003"])
     await expect(call(api.eraseWorkspaceSimulator, { ...request, udid })).rejects.toThrow("own");
   db.exec("INSERT INTO sessions(id,workspace_id,status) VALUES('chat','w','working')");
   await expect(call(api.eraseWorkspaceSimulator, request)).rejects.toThrow("chat");
