@@ -105,7 +105,8 @@ describe("LocalAgents", () => {
     expect(logins.usesOwnLogin("codex-app-server")).toBe(true);
     tellUpdate({ auth: signedIn });
     expect(logins.usesOwnLogin("claude-code")).toBe(true);
-    expect(await logins.confirmOwnLogin("claude-code")).toBe(false);
+    const since = logins.loginVersion("claude-code");
+    expect(await logins.confirmOwnLogin("claude-code", since)).toBe(false);
     expect(logins.usesOwnLogin("claude-code")).toBe(false);
     tellUpdate({ auth: signedOut });
     expect(logins.usesOwnLogin("claude-code")).toBe(true);
@@ -114,13 +115,14 @@ describe("LocalAgents", () => {
   it("forgets an earlier settings login if the next status is missing or fails", async () => {
     const settings: HarnessAuth = { ...signedIn, source: "settings" };
     const { logins, client, tellUpdate } = engine(settings);
+    const confirm = () => logins.confirmOwnLogin("claude-code", logins.loginVersion("claude-code"));
     tellUpdate({ auth: settings });
     client.authStatus.mockResolvedValueOnce([]);
-    expect(await logins.confirmOwnLogin("claude-code")).toBe(false);
+    expect(await confirm()).toBe(false);
     expect(logins.usesOwnLogin("claude-code")).toBe(true);
     tellUpdate({ auth: settings });
     client.authStatus.mockRejectedValueOnce(new Error("unavailable"));
-    await expect(logins.confirmOwnLogin("claude-code")).rejects.toThrow("unavailable");
+    await expect(confirm()).rejects.toThrow("unavailable");
     expect(logins.usesOwnLogin("claude-code")).toBe(true);
   });
 
@@ -317,7 +319,13 @@ describe("LocalAgents", () => {
   });
 
   it("signs in with a key without reading the status first", async () => {
-    const { logins, client } = engine(signedIn);
+    const { logins, client, handle } = engine(signedIn);
+    const since = logins.loginVersion("claude-code");
+    client.login.mockImplementationOnce(async () => {
+      expect(logins.loginVersion("claude-code")).toBeGreaterThan(since);
+      expect(logins.loginVersion("codex-app-server")).toBe(0);
+      return handle;
+    });
     await logins.signIn("claude-code", "console", "sk-test");
     expect(client.authStatus).not.toHaveBeenCalled();
     expect(client.login).toHaveBeenCalledWith("claude-code", "console", { apiKey: "sk-test" });

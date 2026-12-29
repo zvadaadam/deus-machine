@@ -28,7 +28,9 @@ const nameWorkspace = (title: string, workspaceId = "w") =>
   run(updateWorkspaceTitle, { workspaceId, title });
 const complete = vi.fn();
 const ask = (text: string) =>
-  nameFromMessage({ complete }, { confirmOwnLogin: async () => true }, "s", "claude-code", text);
+  nameFromMessage({ complete }, { confirmOwnLogin: async () => true }, "s", "claude-code", text, {
+    loginVersion: 0,
+  });
 const titles = () =>
   db
     .prepare(

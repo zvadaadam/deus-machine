@@ -13,6 +13,7 @@ import {
 } from "@zvada/agent-server/protocol";
 import { api } from "@shared/api";
 import { TELL_USER } from "@shared/agent-message";
+import type { AgentHarness } from "@shared/enums";
 import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
 import { SCHEMA_SQL } from "@shared/schema";
 import repoHandlers from "../../../src/api/repos";
@@ -84,8 +85,8 @@ describe("agentService.startTurn", () => {
     methods: [],
   });
   let updateAuth: (update: AuthUpdated) => void;
-  const ask = async (text: string) => {
-    await agentService.startTurn(SESSION, crypto.randomUUID(), "claude-code", text, {
+  const ask = async (text: string, harness: AgentHarness = "claude-code") => {
+    await agentService.startTurn(SESSION, crypto.randomUUID(), harness, text, {
       cwd: "/repo",
     });
     // Let the background status read and any already answered completion settle.
@@ -1135,7 +1136,7 @@ describe("agentService.startTurn", () => {
       expect(note()).toContain("call `rename` with only a `name`");
     });
 
-    it.each(["environment", "settings"])(
+    it.each(["environment", "settings", undefined])(
       "spends no attempt on %s and changes the rename note until login returns",
       async (source) => {
         const auth = login("claude-code");
@@ -1177,14 +1178,23 @@ describe("agentService.startTurn", () => {
       expect(authStatus).toHaveBeenCalledTimes(2);
     });
 
-    it.each(["unknown", "signed_out", "unreadable", "missing"])(
+    it.each(["unknown", "signed_out", "unreadable", "missing", "loginUnderWay"])(
       "retries after %s on the next message without spending the last title request",
       async (state) => {
         await ask("hi");
         await ask("ok");
         if (state === "unreadable") authStatus.mockRejectedValueOnce(new Error("unavailable"));
         else if (state === "missing") authStatus.mockResolvedValueOnce([]);
-        else authStatus.mockResolvedValueOnce([{ harness: "claude-code", state, methods: [] }]);
+        else if (state === "loginUnderWay") {
+          const auth = login("claude-code");
+          const loginUnderWay = {
+            loginId: "pending",
+            harness: auth.harness,
+            method: "claudeai",
+            expiresAt: 1,
+          };
+          authStatus.mockResolvedValueOnce([{ ...auth, loginUnderWay }]);
+        } else authStatus.mockResolvedValueOnce([{ harness: "claude-code", state, methods: [] }]);
         await ask("skip this");
         expect(complete).toHaveBeenCalledTimes(2);
         expect(agentService.getLocalAgents().usesOwnLogin("claude-code")).toBe(true);
@@ -1197,6 +1207,37 @@ describe("agentService.startTurn", () => {
         expect(titles()).toEqual({ chat: "Fix the picker", workspace: "Fix the picker" });
       }
     );
+
+    it("sends no title request across a Codex sign-in during the status read", async () => {
+      const harness = "codex-app-server";
+      getAgents.mockReturnValue([{ type: harness, capabilities: { complete: capability } }]);
+      const status = Promise.withResolvers<HarnessAuth[]>();
+      authStatus.mockReturnValueOnce(status.promise);
+      await ask("first login's task", harness);
+      expect(authStatus).toHaveBeenCalledExactlyOnceWith({ harnesses: [harness] });
+
+      const auth = login(harness);
+      updateAuth({ auth, login: { loginId: "second", outcome: "succeeded" } });
+      status.resolve([auth]);
+      await setImmediate();
+      expect(complete).not.toHaveBeenCalled();
+
+      await ask("hi", harness);
+      await ask("ok", harness);
+      complete.mockResolvedValueOnce({ text: "Fix the picker" });
+      await ask("fix settings", harness);
+      expect(complete.mock.calls.map(([p]) => p.input)).toEqual(["hi", "ok", "fix settings"]);
+      expect(titles()).toEqual({ chat: "Fix the picker", workspace: "Fix the picker" });
+    });
+
+    it("sends no title request across a login event before the turn is acknowledged", async () => {
+      mockLinkStartTurn.mockImplementationOnce(async () => {
+        updateAuth({ auth: login("claude-code") });
+        return { sessionId: SESSION, turnId: TURN };
+      });
+      await ask("first login's task");
+      expect(complete).not.toHaveBeenCalled();
+    });
 
     it("does not hold the send for status or send text after a rename during the read", async () => {
       const status = Promise.withResolvers<HarnessAuth[]>();

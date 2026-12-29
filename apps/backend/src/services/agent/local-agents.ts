@@ -46,6 +46,8 @@ export class LocalAgents {
   private readonly handles = new Map<string, LoginHandle>();
   private readonly cliFailures = new Map<string, number>();
   private readonly cliLogins = new Map<string, boolean>();
+  /** A turn sent before a login event ran on the previous login. */
+  private readonly loginEvents = new Map<string, number>();
   private readonly offs: (() => void)[];
 
   constructor(
@@ -54,6 +56,7 @@ export class LocalAgents {
   ) {
     this.offs = [
       client.onAuthUpdated((update) => {
+        this.countLoginEvent(update.auth.harness);
         this.rememberLogin(update.auth.harness, update.auth);
         // An ended sign-in leaves the list before the windows read it again.
         if (update.login) this.handles.delete(update.login.loginId);
@@ -92,9 +95,22 @@ export class LocalAgents {
     }
   }
 
-  async confirmOwnLogin(harness: AgentHarness) {
+  loginVersion(harness: string) {
+    return this.loginEvents.get(harness) ?? 0;
+  }
+
+  private countLoginEvent(harness: string) {
+    this.loginEvents.set(harness, this.loginVersion(harness) + 1);
+  }
+
+  async confirmOwnLogin(harness: AgentHarness, since: number) {
     const [auth] = await this.readAuth([harness]);
-    return auth?.harness === harness && ownLogin(auth) === true;
+    return (
+      auth?.harness === harness &&
+      ownLogin(auth) === true &&
+      !auth.loginUnderWay &&
+      this.loginVersion(harness) === since
+    );
   }
 
   /**
@@ -209,6 +225,7 @@ export class LocalAgents {
       const chosen = auth?.methods.find((candidate) => candidate.id === method);
       if (auth && chosen && signedInBy(auth, chosen)) return { already: auth };
     }
+    this.countLoginEvent(harness);
     const handle = await this.client.login(harness, method, apiKey ? { apiKey } : {});
     const login = answerOf(handle);
     this.handles.set(login.loginId, handle);

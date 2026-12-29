@@ -332,9 +332,13 @@ export async function startTurn(
   }
   wireTurn(sessionId, turnId);
   const engine = link.engine;
+  const title = completion && {
+    model: completion.fastModel,
+    loginVersion: agents.loginVersion(agentHarness),
+  };
   const ack = await link.startTurn(params);
-  if (completion && !ack?.deduplicated && !ack?.terminal)
-    void nameChat(engine, agents, sessionId, agentHarness, input, completion.fastModel);
+  if (title && !ack?.deduplicated && !ack?.terminal)
+    void nameChat(engine, agents, sessionId, agentHarness, input, title);
   return ack;
 }
 

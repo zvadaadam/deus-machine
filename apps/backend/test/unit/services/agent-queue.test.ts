@@ -3801,7 +3801,8 @@ describe("messages held for a local chat", () => {
         { confirmOwnLogin: async () => true },
         "worker",
         codex,
-        "Release"
+        "Release",
+        { loginVersion: 0 }
       );
       expect(latest()).toMatchObject({ workspaces: { piece: { name: "Ready to ship" } } });
     });
@@ -3836,7 +3837,8 @@ describe("messages held for a local chat", () => {
         { confirmOwnLogin: async () => true },
         "chat-two",
         codex,
-        "Release"
+        "Release",
+        { loginVersion: 0 }
       );
       expect(listed()).toEqual(["one", "two"]);
       db.exec(

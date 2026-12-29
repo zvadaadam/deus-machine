@@ -56,7 +56,7 @@ export async function nameChat(
   sessionId: string,
   harness: AgentHarness,
   message: AgentInput,
-  model?: string
+  { model, loginVersion }: { model?: string; loginVersion: number }
 ) {
   const attempt = attempts.get(sessionId) ?? { count: 0, logged: false };
   try {
@@ -65,7 +65,7 @@ export async function nameChat(
     const [text] = extractPastedTextsFromTexts([inputToText(message)]).remainingTexts;
     if (!text) return;
     attempts.set(sessionId, attempt);
-    if (!(await agents.confirmOwnLogin(harness))) return;
+    if (!(await agents.confirmOwnLogin(harness, loginVersion))) return;
     // Another turn can claim the last attempt or name the chat while status is being read.
     if (attempt.count >= 3 || !unnamed.get(sessionId)) return;
     attempt.count++;
