@@ -29,7 +29,7 @@ import {
 import {
   deviceInstructions,
   directoryInstructions,
-  renameInstructions,
+  RENAME_GUIDANCE,
   setupInstructions,
   type WorkspaceDevice,
   type WorkspaceSetup,
@@ -43,12 +43,10 @@ export interface TurnFacts {
   setup?: WorkspaceSetup | null;
   /** This chat's `agent-browser` opens tabs in Deus's Browser (`usesWindowBrowser`). */
   windowBrowser?: boolean;
-  /** Whether the chat's workspace already has a non-empty title. */
-  workspaceHasTitle?: boolean;
+  /** The chat names itself with `rename` because Deus cannot ask its agent for a title (`titleCompletion`). */
+  askToRename?: boolean;
   /** Folders beside `cwd` the agent may also edit (a bot's own folder, in its chats). */
   additionalDirectories?: string[];
-  /** A bot's chat: it renames nothing, so it is not told to. */
-  botChat?: boolean;
   /** Who a bot is and its rules, in its chat; how to ask bots, in a chat that can. */
   botInstructions?: string;
 }
@@ -120,7 +118,7 @@ const contextItems = (facts: TurnFacts): ContextItem[] => [
     gone: "This workspace's Device tab shows no device. No workspace simulator is assigned.",
   },
   { key: "browser", text: facts.windowBrowser ? WINDOW_BROWSER : "" },
-  { key: "rename", text: facts.botChat ? "" : renameInstructions(facts.workspaceHasTitle) },
+  { key: "rename", text: facts.askToRename ? RENAME_GUIDANCE : "" },
   { key: "templates", text: templateList(), gone: "No artifact templates are enabled." },
   {
     key: "directories",

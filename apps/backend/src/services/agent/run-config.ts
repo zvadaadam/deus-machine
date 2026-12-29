@@ -98,10 +98,9 @@ export function buildTurnStartParams(
   sessionId: string,
   turnId: string,
   agentHarness: AgentHarness,
-  prompt: string,
+  input: AgentInput,
   options: DeusTurnOptions
 ): TurnStartParams {
-  const input = toEngineInput(prompt);
   // Deus runs with full access by default, like its cloud runtime.
   // Explicit modes (including the composer's plan mode) stay unchanged.
   const permissionMode = options.permissionMode ?? "bypass_permissions";

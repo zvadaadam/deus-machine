@@ -50,7 +50,13 @@ import { LocalAgents } from "./local-agents";
 import { initCloudDriver, shutdownCloudDriver } from "./cloud/driver";
 import { createAgentEventHandler, type AgentEventHandler } from "./event-handler";
 import { forgetTurnContext, fromEngine, recentChatText } from "./turn-context";
-import { buildTurnStartParams, withoutImageParts, type DeusTurnOptions } from "./run-config";
+import { forgetTitleAttempts, nameChat, titleCompletion } from "./titles";
+import {
+  buildTurnStartParams,
+  toEngineInput,
+  withoutImageParts,
+  type DeusTurnOptions,
+} from "./run-config";
 import { toolRequests } from "@shared/api/sessions";
 import { cancelSessionRelays, isPrompt, pendingFor, relay } from "./tool-relay";
 import { usesWindowBrowser } from "../agent-browser";
@@ -69,6 +75,7 @@ import { setupForTurn } from "../project-environment.service";
 import { handleAutomationToolRequest } from "../automations";
 import { handleArtifactToolRequest } from "../artifacts";
 import { getDatabase } from "../../lib/database";
+import { getSessionById } from "../../db";
 import {
   AgentServerDisconnectedError,
   DifferentTurnMessageError,
@@ -85,12 +92,12 @@ let events: AgentEventHandler | null = null;
 
 type SessionTools = (sessionId: string) => {
   instructions: string;
+  /** Its messages are another feature's deliveries, so the chat is told to rename itself. */
+  namesItself: boolean;
   /** A bot's brief and rules, or how to ask one: these can change inside a conversation. */
   botInstructions?: string;
   /** Folders beside the workspace the chat's agent may also edit. */
   directories?: string[];
-  /** A bot's chat, which reads and names nothing. */
-  botChat: boolean;
   compose(base: HostToolSource): HostToolSource;
 };
 let toolkit: SessionTools | undefined;
@@ -195,7 +202,6 @@ export async function init({
     onToolRequest: (method, params) => handleToolRequest(method, params),
     // Every chat here can operate the others (LLP 0019), through the engine's delivery.
     sessionTools: (id, own) => toolkit?.(id).compose(own) ?? own,
-    onTitle: ({ sessionId, title }) => handler.handleTitle(sessionId, title),
   });
   localAgents = new LocalAgents(link.engine, link.refreshCliLaunchers);
   // Let the server announce readiness before checking for installs.
@@ -239,6 +245,7 @@ export async function shutdown(): Promise<void> {
   await closing?.close();
   forgetChatTurns();
   forgetTurnContext();
+  forgetTitleAttempts();
   resetQueues();
 }
 
@@ -265,38 +272,39 @@ export async function startTurn(
   const holder = holdingTurn(sessionId);
   const gateway = holder?.turnId === turnId ? holder.gateway : undefined;
   const switching = holder?.turnId === turnId && !!holder.requested?.switchFrom;
+  const agents = getLocalAgents();
   const [apps] = await Promise.race([
     Promise.all([
       turnApps(agentHarness),
       gateway && prepareGatewayTurn(gateway, run.thinkingLevel, signal),
-      switching && getLocalAgents().prepareSwitch(agentHarness, signal),
+      switching && agents.prepareSwitch(agentHarness, signal),
     ]),
     stopped.promise,
   ]).finally(() => signal?.removeEventListener("abort", onAbort));
   // Stop can arrive after the apps resolve and before this turn is registered.
   signal?.throwIfAborted();
-  const row = getDatabase()
-    .prepare(
-      `SELECT w.title AS workspace_title, s.message_count
-       FROM sessions s
-       LEFT JOIN workspaces w ON w.id = s.workspace_id
-       WHERE s.id = ?`
-    )
-    .get(sessionId) as { workspace_title: string | null; message_count: number } | undefined;
+  const row = getSessionById(getDatabase(), sessionId);
   if (!row) {
     throw new NotFoundError("This chat no longer exists.");
   }
   const device = agentDeviceFor(sessionId);
   const tools = toolkit?.(sessionId);
+  const capabilities = capabilitiesOf(agentHarness);
+  const completion = titleCompletion(
+    row,
+    { gateway: !!gateway, namesItself: tools?.namesItself },
+    capabilities?.complete
+  );
+  const input = toEngineInput(prompt);
   // An admitted switch can fail before session.created. Keep the handoff on a retry
   // until the new agent has a native conversation to resume.
   const needsHistory =
     !run.resume &&
     row.message_count > 0 &&
     !gateway &&
-    !tools?.botChat &&
+    !row.bot_id &&
     HARNESSES[agentHarness].supportsAgentSwitch;
-  const params = buildTurnStartParams(sessionId, turnId, agentHarness, prompt, {
+  const params = buildTurnStartParams(sessionId, turnId, agentHarness, input, {
     ...run,
     previousMessages: needsHistory ? recentChatText(sessionId) : undefined,
     ...(gateway && { thinkingLevel: gateway.thinkingLevel }),
@@ -305,14 +313,12 @@ export async function startTurn(
     toolInstructions: tools?.instructions,
     botInstructions: tools?.botInstructions,
     additionalDirectories: tools?.directories,
-    botChat: tools?.botChat,
+    askToRename: !row.bot_id && !(completion && agents.usesOwnLogin(agentHarness)),
     setup: setupForTurn(sessionId),
     windowBrowser: usesWindowBrowser(sessionId),
-    workspaceHasTitle: Boolean(row.workspace_title?.trim()),
     agentDeviceSession: device.session,
     device: device.target,
-    // Negotiated at the handshake, not guessed from a harness list.
-    supportsImages: supportsImages(agentHarness),
+    supportsImages: capabilities?.images,
   });
   // Wire before the request: the engine can publish the first event in the same tick as its answer.
   if (gateway) {
@@ -326,11 +332,19 @@ export async function startTurn(
     signal?.throwIfAborted();
   }
   wireTurn(sessionId, turnId);
-  return await link.startTurn(params);
+  const engine = link.engine;
+  const title = completion && {
+    model: completion.fastModel,
+    loginVersion: agents.loginVersion(agentHarness),
+  };
+  const ack = await link.startTurn(params);
+  if (title && !ack?.deduplicated && !ack?.terminal)
+    void nameChat(engine, agents, sessionId, agentHarness, input, title);
+  return ack;
 }
 
-function supportsImages(harness: string): boolean {
-  return link?.getAgents().find((a) => a.type === harness)?.capabilities.images ?? false;
+function capabilitiesOf(harness: string) {
+  return link?.getAgents().find((a) => a.type === harness)?.capabilities;
 }
 
 export async function steerTurn(harness: string, params: TurnSteerParams) {
@@ -338,7 +352,7 @@ export async function steerTurn(harness: string, params: TurnSteerParams) {
   try {
     return await link.engine.steerTurn({
       ...params,
-      input: supportsImages(harness) ? params.input : withoutImageParts(params.input),
+      input: capabilitiesOf(harness)?.images ? params.input : withoutImageParts(params.input),
     });
   } catch (error) {
     if (error instanceof WireRequestError && error.code === WIRE_ERROR_CODES.turnConflict)

@@ -3,7 +3,7 @@
 // (apps/agent-server): the standard @zvada/agent-server wire on an in-process
 // channel, through AgentServerClient (typed quick-ack turns, per-session seq
 // dedupe, gap healing via events/replay). The engine's deus MCP tools call the
-// backend back (`onToolRequest`) and name sessions (`onTitle`).
+// backend back (`onToolRequest`).
 
 import { dirname, resolve } from "node:path";
 import { AgentServerClient, type SessionEventGap } from "@zvada/agent-server/client";
@@ -26,7 +26,6 @@ import {
   startEngine,
   stopEngine,
   sweepStaleBrowserSessions,
-  type SessionTitle,
 } from "../../../../agent-server";
 
 export { closeBrowserSession };
@@ -51,8 +50,6 @@ export interface AgentLinkOptions {
   /** Tool round-trips from the Deus tools the engine gives every harness (getDiff,
    *  getTerminalOutput, …). */
   onToolRequest: (method: string, params: Record<string, unknown>) => Promise<unknown>;
-  /** Session title from Claude's own summary. */
-  onTitle: (payload: SessionTitle) => void;
   /** A chat's tools: the Deus tools, with the session tools beside them. */
   sessionTools?: (sessionId: string, own: HostToolSource) => HostToolSource;
 }
@@ -80,7 +77,6 @@ export class AgentLink {
         credentials: gatewayCredential,
         hasAgentMessages,
         request: options.onToolRequest,
-        title: options.onTitle,
         ...(options.sessionTools ? { sessionTools: options.sessionTools } : {}),
       },
       runtime

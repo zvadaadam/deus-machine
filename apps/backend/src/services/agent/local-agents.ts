@@ -38,10 +38,16 @@ function answerOf(handle: LoginHandle): AuthLogin {
   return login;
 }
 
+const ownLogin = (auth?: HarnessAuth) =>
+  auth?.state === "signed_in" ? auth.source === "login" : undefined;
+
 export class LocalAgents {
   /** Sign-ins this backend started and has not seen end: their code and cancel need the handle. */
   private readonly handles = new Map<string, LoginHandle>();
   private readonly cliFailures = new Map<string, number>();
+  private readonly cliLogins = new Map<string, boolean>();
+  /** A turn sent before a login event ran on the previous login. */
+  private readonly loginEvents = new Map<string, { count: number; starting: number }>();
   private readonly offs: (() => void)[];
 
   constructor(
@@ -50,6 +56,8 @@ export class LocalAgents {
   ) {
     this.offs = [
       client.onAuthUpdated((update) => {
+        this.countLoginEvent(update.auth.harness);
+        this.rememberLogin(update.auth.harness, update.auth);
         // An ended sign-in leaves the list before the windows read it again.
         if (update.login) this.handles.delete(update.login.loginId);
         publish(agentAuthChanges, {}, update);
@@ -61,6 +69,56 @@ export class LocalAgents {
     ];
   }
 
+  /** The note assumes a CLI login while status is unknown. A request always confirms it. */
+  usesOwnLogin(harness: AgentHarness) {
+    return this.cliLogins.get(harness) ?? true;
+  }
+
+  private rememberLogin(harness: string, auth?: HarnessAuth) {
+    const login = ownLogin(auth);
+    if (login === undefined) this.cliLogins.delete(harness);
+    else this.cliLogins.set(harness, login);
+  }
+
+  private async readAuth(harnesses: AgentHarness[]) {
+    try {
+      const auth = await this.client.authStatus({ harnesses });
+      for (const id of harnesses)
+        this.rememberLogin(
+          id,
+          auth.find((entry) => entry.harness === id)
+        );
+      return auth;
+    } catch (error) {
+      for (const id of harnesses) this.cliLogins.delete(id);
+      throw error;
+    }
+  }
+
+  /** No version while a sign-in is starting: a pasted key is stored before its start answers. */
+  loginVersion(harness: string) {
+    const events = this.loginEvents.get(harness);
+    return events?.starting ? undefined : (events?.count ?? 0);
+  }
+
+  private countLoginEvent(harness: string) {
+    const events = this.loginEvents.get(harness) ?? { count: 0, starting: 0 };
+    events.count++;
+    this.loginEvents.set(harness, events);
+    return events;
+  }
+
+  async confirmOwnLogin(harness: AgentHarness, since: number | undefined) {
+    const [auth] = await this.readAuth([harness]);
+    return (
+      auth?.harness === harness &&
+      ownLogin(auth) === true &&
+      !auth.loginUnderWay &&
+      since !== undefined &&
+      this.loginVersion(harness) === since
+    );
+  }
+
   /**
    * One harness's CLI and login (all by default), and the sign-ins under way.
    * No `env`, as Deus's turns send none: the CLI and login they run on.
@@ -69,7 +127,7 @@ export class LocalAgents {
     const harnesses = harness ? [harness] : [...LOCAL_HARNESSES];
     const [clis, auth] = await Promise.all([
       this.client.listClis(harnesses),
-      this.client.authStatus({ harnesses }),
+      this.readAuth(harnesses),
     ]);
     return { auth, clis, logins: [...this.handles.values()].map(answerOf) };
   }
@@ -80,7 +138,7 @@ export class LocalAgents {
     const [cli] = await this.client.prepareClis([harness], { signal });
     if (cli?.state === "failed")
       throw new ConflictError(`Couldn't install ${name}. Try again in Settings → AI Providers.`);
-    const [auth] = await this.client.authStatus({ harnesses: [harness] });
+    const [auth] = await this.readAuth([harness]);
     if (auth?.state === "signed_out")
       throw new ConflictError(`Sign in to ${name} in Settings → AI Providers before switching.`);
     if (auth?.state !== "signed_in")
@@ -169,11 +227,18 @@ export class LocalAgents {
    */
   async signIn(harness: AgentHarness, method: string, apiKey?: string): Promise<AgentSignInAnswer> {
     if (!apiKey) {
-      const [auth] = await this.client.authStatus({ harnesses: [harness] });
+      const [auth] = await this.readAuth([harness]);
       const chosen = auth?.methods.find((candidate) => candidate.id === method);
       if (auth && chosen && signedInBy(auth, chosen)) return { already: auth };
     }
-    const handle = await this.client.login(harness, method, apiKey ? { apiKey } : {});
+    const events = this.countLoginEvent(harness);
+    let handle: LoginHandle;
+    events.starting++;
+    try {
+      handle = await this.client.login(harness, method, apiKey ? { apiKey } : {});
+    } finally {
+      events.starting--;
+    }
     const login = answerOf(handle);
     this.handles.set(login.loginId, handle);
     // Every window shows it under way (Cancel, the code's form), not "Sign in".

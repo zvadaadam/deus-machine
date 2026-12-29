@@ -32,7 +32,6 @@ describe.skipIf(!suites.some((s) => s.enabled))("E2E: the engine in process, rea
           toolRequests.push(method);
           throw new Error(`e2e host does not implement ${method}`);
         },
-        title: () => {},
       })
     );
     client.onEvent((envelope) => envelopes.push(envelope));

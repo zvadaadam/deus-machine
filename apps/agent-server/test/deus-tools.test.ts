@@ -13,7 +13,6 @@ const { mockFrontendAPI } = vi.hoisted(() => ({
 }));
 vi.mock("../host-link", () => ({
   HostRpc: mockFrontendAPI,
-  notifyTitle: vi.fn(),
 }));
 
 import type { HostToolSource } from "@zvada/agent-server/core";

@@ -246,7 +246,7 @@ export function setInitialTitles(
   db: Database.Database,
   sessionId: string,
   text: string,
-  source: "start" | "summary"
+  source: "start" | "message"
 ) {
   const title = toTitle(text);
   if (!title) return false;
@@ -254,15 +254,24 @@ export function setInitialTitles(
     db.prepare(
       "UPDATE sessions SET title = ? WHERE id = ? AND title IS NULL AND bot_id IS NULL"
     ).run(title, sessionId);
-    const named = db
-      .prepare(
-        `UPDATE workspaces SET title = @title
-       WHERE id = (SELECT workspace_id FROM sessions WHERE id = @sessionId AND bot_id IS NULL)
-       AND title IS NULL AND (@source = 'summary' OR first_session_id = @sessionId)`
-      )
-      .run({ title, sessionId, source });
-    return named.changes > 0;
+    return nameUntitledWorkspace(db, sessionId, title, source === "start");
   })();
+}
+
+export function nameUntitledWorkspace(
+  db: Database.Database,
+  sessionId: string,
+  title: string,
+  firstChatOnly: boolean
+) {
+  const named = db
+    .prepare(
+      `UPDATE workspaces SET title = @title
+       WHERE id = (SELECT workspace_id FROM sessions WHERE id = @sessionId AND bot_id IS NULL)
+       AND title IS NULL AND (NOT @firstChatOnly OR first_session_id = @sessionId)`
+    )
+    .run({ title, sessionId, firstChatOnly: Number(firstChatOnly) });
+  return named.changes > 0;
 }
 
 /** Read SQLite flags as booleans. A chat whose agent hasn't asked about messages reads false. */

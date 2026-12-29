@@ -152,7 +152,6 @@ import {
   ChatBusyError,
   ConflictError,
 } from "../../../src/lib/errors";
-import { persistSessionTitle } from "../../../src/services/agent/persistence";
 import { hasAgentMessages } from "../../../src/services/agent/agent-messages";
 import { buildTurnStartParams } from "../../../src/services/agent/run-config";
 import {
@@ -1317,6 +1316,74 @@ describe("through MCP and as a chat's own tools", () => {
     const rename = (target: { workspace?: string; session?: string }, name: string) =>
       call(assistantCaller(), "rename", { ...target, name });
 
+    const self = (
+      name: string,
+      extra = {},
+      permissionMode: "plan" | "bypass_permissions" = "bypass_permissions"
+    ) =>
+      sessionTools("s-lead")
+        .compose(deusTools("s-lead"))
+        .call(
+          "rename",
+          { name, ...extra },
+          { ...chatCaller, permissionMode },
+          new AbortController().signal
+        );
+
+    it("names the calling chat and its unnamed workspace, then only the chat", async () => {
+      insertChat("selected", "w-lead");
+      expect((await self('  Review "A"  ')).content[0]).toMatchObject({
+        text: 'Named this chat: "Review \\"A\\"". Its workspace is now named "Review \\"A\\"" too.',
+      });
+      expect((await self("Ready")).content[0]).toMatchObject({
+        text: 'Renamed this chat: "Review \\"A\\"" → "Ready".',
+      });
+      expect(db.getSessionRaw(state.db, "s-lead")?.title).toBe("Ready");
+      expect(db.getSessionRaw(state.db, "selected")?.title).toBeNull();
+      expect(db.getWorkspaceRaw(state.db, "w-lead")?.title).toBe('Review "A"');
+    });
+
+    it.each(["sessionId", "workpace"])("refuses a misspelled rename target %s", async (key) => {
+      expect(await self("X", { [key]: "other" })).toMatchObject({
+        isError: true,
+        content: [
+          { text: expect.stringMatching(new RegExp(`refused \\(invalid_input\\).*"${key}"`)) },
+        ],
+      });
+      expect(db.getSessionRaw(state.db, "s-lead")?.title).toBeNull();
+      expect(db.getWorkspaceRaw(state.db, "w-lead")?.title).toBeNull();
+    });
+
+    it("names an empty workspace even when its chat already had a title", async () => {
+      await rename({ session: "lead:1" }, "First");
+      expect((await self("Review")).content[0]).toMatchObject({
+        text: 'Renamed this chat: "First" → "Review". Its workspace is now named "Review" too.',
+      });
+    });
+
+    it("refuses a name alone in Plan mode, both targets, and an archived caller", async () => {
+      expect(await self("X", {}, "plan")).toMatchObject({
+        isError: true,
+        content: [{ text: expect.stringContaining("refused (read_only)") }],
+      });
+      expect((await self("X", { session: "lead:1", workspace: "lead" })).isError).toBe(true);
+      state.db.exec("UPDATE sessions SET is_hidden = 1 WHERE id = 's-lead'");
+      expect((await self("X")).isError).toBe(true);
+      expect(db.getSessionRaw(state.db, "s-lead")?.title).toBeNull();
+      expect(db.getWorkspaceRaw(state.db, "w-lead")?.title).toBeNull();
+    });
+
+    it.each([
+      LOCAL_CALLER,
+      { kind: "local-device", deviceId: "phone" } as const,
+      { kind: "relay-device", deviceId: "phone" } as const,
+    ])("requires a target from the $kind caller", async (caller) => {
+      expect(await call(caller, "rename", { name: "New" })).toMatchObject({
+        isError: true,
+        text: expect.stringMatching(/refused \(invalid_input\).*exactly one/),
+      });
+    });
+
     it("names another chat and workspace, then quotes their old and new names", async () => {
       insertChat("s-other", "w-lead");
       expect(await rename({ session: "lead:2" }, '  Review "A"  ')).toEqual({
@@ -1580,7 +1647,7 @@ describe("through MCP and as a chat's own tools", () => {
         cwd: "/workspace",
         agentMessages: hasAgentMessages(id),
       }).config.systemPromptAppend;
-    setHost({ hasAgentMessages, request: vi.fn(), title: vi.fn() });
+    setHost({ hasAgentMessages, request: vi.fn() });
     try {
       await vi.mocked(getSetting).withImplementation(
         (key) => key === "agent_messages" && preference,
@@ -2058,6 +2125,13 @@ describe("through MCP and as a chat's own tools", () => {
     expect(await who()).toContain("has no board, so report in this chat");
     insertBoard(state.db, "s-lead", "Release");
     expect(await who()).toContain("You coordinate board");
+  });
+
+  it("leaves naming to a coordinator chat when it gets the board tools", () => {
+    expect(sessionTools("s-lead").namesItself).toBe(false);
+    state.db.exec("UPDATE workspaces SET role = 'coordinator' WHERE id = 'w-lead'");
+    insertChat("s-board", "w-lead");
+    expect(sessionTools("s-board").namesItself).toBe(true);
   });
 
   it("a coordinator in Plan can read its board and the package refuses every board write", async () => {
@@ -2929,18 +3003,13 @@ describe("the acceptance pass (F5, F7, F8, F9, F10)", () => {
       )
       .get(sessionId);
 
-  it("F5: a title given at the start names the chat and its new workspace; the summary after it does not replace it", async () => {
+  it("F5: a title given at the start names the chat and its new workspace; a later title cannot replace it", async () => {
     const host = createDeusHost();
     const entry = await host.start!(LEAD as never, startInput({ title: "Child One" }));
     ready(entry);
     await vi.waitFor(() => expect(state.sent).toHaveLength(1));
-    persistSessionTitle(entry.id, "Session new1:1 reply");
+    db.setInitialTitles(state.db, entry.id, "Session new1:1 reply", "message");
     expect(titles(entry.id)).toEqual({ chat: "Child One", workspace: "Child One" });
-    // A chat started with none takes the summary.
-    const plain = await host.start!(LEAD as never, startInput({ turnId: "first-y" }));
-    ready(plain);
-    persistSessionTitle(plain.id, "Auto summary");
-    expect(titles(plain.id)).toEqual({ chat: "Auto summary", workspace: "Auto summary" });
   });
 
   it("delivers the first task without naming either row when the title's first line is blank", async () => {

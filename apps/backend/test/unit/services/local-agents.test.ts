@@ -96,6 +96,36 @@ function engine(auth: HarnessAuth) {
 beforeEach(() => mockPublish.mockClear());
 
 describe("LocalAgents", () => {
+  it("remembers a CLI login per harness for the title rule, including changes outside Deus", async () => {
+    const { logins, client, tellUpdate } = engine({ ...signedIn, source: "settings" });
+    expect(logins.usesOwnLogin("claude-code")).toBe(true);
+    expect(client.authStatus).not.toHaveBeenCalled();
+    await logins.status("claude-code");
+    expect(logins.usesOwnLogin("claude-code")).toBe(false);
+    expect(logins.usesOwnLogin("codex-app-server")).toBe(true);
+    tellUpdate({ auth: signedIn });
+    expect(logins.usesOwnLogin("claude-code")).toBe(true);
+    const since = logins.loginVersion("claude-code");
+    expect(await logins.confirmOwnLogin("claude-code", since)).toBe(false);
+    expect(logins.usesOwnLogin("claude-code")).toBe(false);
+    tellUpdate({ auth: signedOut });
+    expect(logins.usesOwnLogin("claude-code")).toBe(true);
+  });
+
+  it("forgets an earlier settings login if the next status is missing or fails", async () => {
+    const settings: HarnessAuth = { ...signedIn, source: "settings" };
+    const { logins, client, tellUpdate } = engine(settings);
+    const confirm = () => logins.confirmOwnLogin("claude-code", logins.loginVersion("claude-code"));
+    tellUpdate({ auth: settings });
+    client.authStatus.mockResolvedValueOnce([]);
+    expect(await confirm()).toBe(false);
+    expect(logins.usesOwnLogin("claude-code")).toBe(true);
+    tellUpdate({ auth: settings });
+    client.authStatus.mockRejectedValueOnce(new Error("unavailable"));
+    await expect(confirm()).rejects.toThrow("unavailable");
+    expect(logins.usesOwnLogin("claude-code")).toBe(true);
+  });
+
   it("asks each harness's CLI for its models, for the folder a turn would run in", async () => {
     const { logins, client } = engine(signedIn);
     const cwd = "/repo/.deus/berlin";
@@ -289,10 +319,34 @@ describe("LocalAgents", () => {
   });
 
   it("signs in with a key without reading the status first", async () => {
-    const { logins, client } = engine(signedIn);
+    const { logins, client, handle } = engine(signedIn);
+    client.login.mockImplementationOnce(async () => {
+      expect(logins.loginVersion("claude-code")).toBeUndefined();
+      expect(logins.loginVersion("codex-app-server")).toBe(0);
+      return handle;
+    });
     await logins.signIn("claude-code", "console", "sk-test");
+    expect(logins.loginVersion("claude-code")).toBe(1);
     expect(client.authStatus).not.toHaveBeenCalled();
     expect(client.login).toHaveBeenCalledWith("claude-code", "console", { apiKey: "sk-test" });
+  });
+
+  it("keeps titles off through overlapping sign-in starts even when the last one fails", async () => {
+    const { logins, client } = engine(signedIn);
+    const start = Promise.withResolvers<LoginHandle>();
+    client.login.mockReturnValueOnce(start.promise);
+    const before = logins.loginVersion("claude-code");
+    const first = logins.signIn("claude-code", "console", "test-one");
+    await logins.signIn("claude-code", "console", "test-two");
+    const during = logins.loginVersion("claude-code");
+    expect(during).toBeUndefined();
+    expect(await logins.confirmOwnLogin("claude-code", before)).toBe(false);
+
+    start.reject(new Error("start failed"));
+    await expect(first).rejects.toThrow("start failed");
+    expect(logins.loginVersion("claude-code")).toBe(2);
+    expect(await logins.confirmOwnLogin("claude-code", during)).toBe(false);
+    expect(await logins.confirmOwnLogin("claude-code", 2)).toBe(true);
   });
 
   it("publishes the reason when the engine refuses an install before progress", async () => {
