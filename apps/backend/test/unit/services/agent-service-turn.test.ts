@@ -3,7 +3,7 @@
 import Database from "better-sqlite3";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { WireRequestError } from "@zvada/agent-server/client";
+import { WireRequestError, type LoginHandle } from "@zvada/agent-server/client";
 import {
   WIRE_ERROR_CODES,
   type AuthUpdated,
@@ -78,6 +78,7 @@ describe("agentService.startTurn", () => {
   const closeSession = vi.fn();
   const prepareClis = vi.fn();
   const authStatus = vi.fn();
+  const startLogin = vi.fn();
   const login = (harness: HarnessAuth["harness"]): HarnessAuth => ({
     harness,
     state: "signed_in",
@@ -113,6 +114,7 @@ describe("agentService.startTurn", () => {
       isConnected: () => true,
       engine: {
         complete: complete.mockReset().mockResolvedValue({ text: "NONE" }),
+        login: startLogin.mockReset(),
         closeSession,
         onAuthUpdated(handler: typeof updateAuth) {
           updateAuth = handler;
@@ -1178,6 +1180,25 @@ describe("agentService.startTurn", () => {
       expect(authStatus).toHaveBeenCalledTimes(2);
     });
 
+    it("waits for the next turn to name when the engine reports a login change before status answers", async () => {
+      const auth = login("claude-code");
+      authStatus.mockResolvedValueOnce([{ ...auth, source: "settings" }]);
+      await ask("first");
+      authStatus.mockImplementationOnce(async () => {
+        updateAuth({ auth });
+        return [auth];
+      });
+      await ask("change of login");
+      expect(note()).toContain("call `rename`");
+      expect(complete).not.toHaveBeenCalled();
+
+      complete.mockResolvedValueOnce({ text: "Fix the picker" });
+      await ask("fix settings");
+      expect(note()).not.toContain("call `rename`");
+      expect(complete).toHaveBeenCalledOnce();
+      expect(titles()).toEqual({ chat: "Fix the picker", workspace: "Fix the picker" });
+    });
+
     it.each(["unknown", "signed_out", "unreadable", "missing", "loginUnderWay"])(
       "retries after %s on the next message without spending the last title request",
       async (state) => {
@@ -1208,6 +1229,38 @@ describe("agentService.startTurn", () => {
       }
     );
 
+    async function expectFullTitleBudget(harness: AgentHarness) {
+      await ask("hi", harness);
+      await ask("ok", harness);
+      complete.mockResolvedValueOnce({ text: "Fix the picker" });
+      await ask("fix settings", harness);
+      expect(complete.mock.calls.map(([p]) => p.input)).toEqual(["hi", "ok", "fix settings"]);
+      expect(titles()).toEqual({ chat: "Fix the picker", workspace: "Fix the picker" });
+    }
+
+    it("sends no title request for a turn sent while a Codex key sign-in is starting", async () => {
+      const harness = "codex-app-server";
+      getAgents.mockReturnValue([{ type: harness, capabilities: { complete: capability } }]);
+      const start = Promise.withResolvers<LoginHandle>();
+      startLogin.mockReturnValueOnce(start.promise);
+      const signingIn = agentService.getLocalAgents().signIn(harness, "api_key", "test-key");
+      await ask("during sign-in", harness);
+      expect(authStatus).toHaveBeenCalledExactlyOnceWith({ harnesses: [harness] });
+      expect(complete).not.toHaveBeenCalled();
+
+      start.resolve({
+        loginId: "new",
+        harness,
+        method: "api_key",
+        expiresAt: 1,
+        done: Promise.resolve(login(harness)),
+        complete: vi.fn(),
+        cancel: vi.fn(),
+      });
+      await signingIn;
+      await expectFullTitleBudget(harness);
+    });
+
     it("sends no title request across a Codex sign-in during the status read", async () => {
       const harness = "codex-app-server";
       getAgents.mockReturnValue([{ type: harness, capabilities: { complete: capability } }]);
@@ -1222,12 +1275,7 @@ describe("agentService.startTurn", () => {
       await setImmediate();
       expect(complete).not.toHaveBeenCalled();
 
-      await ask("hi", harness);
-      await ask("ok", harness);
-      complete.mockResolvedValueOnce({ text: "Fix the picker" });
-      await ask("fix settings", harness);
-      expect(complete.mock.calls.map(([p]) => p.input)).toEqual(["hi", "ok", "fix settings"]);
-      expect(titles()).toEqual({ chat: "Fix the picker", workspace: "Fix the picker" });
+      await expectFullTitleBudget(harness);
     });
 
     it("sends no title request across a login event before the turn is acknowledged", async () => {

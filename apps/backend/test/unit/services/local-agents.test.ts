@@ -320,15 +320,33 @@ describe("LocalAgents", () => {
 
   it("signs in with a key without reading the status first", async () => {
     const { logins, client, handle } = engine(signedIn);
-    const since = logins.loginVersion("claude-code");
     client.login.mockImplementationOnce(async () => {
-      expect(logins.loginVersion("claude-code")).toBeGreaterThan(since);
+      expect(logins.loginVersion("claude-code")).toBeUndefined();
       expect(logins.loginVersion("codex-app-server")).toBe(0);
       return handle;
     });
     await logins.signIn("claude-code", "console", "sk-test");
+    expect(logins.loginVersion("claude-code")).toBe(1);
     expect(client.authStatus).not.toHaveBeenCalled();
     expect(client.login).toHaveBeenCalledWith("claude-code", "console", { apiKey: "sk-test" });
+  });
+
+  it("keeps titles off through overlapping sign-in starts even when the last one fails", async () => {
+    const { logins, client } = engine(signedIn);
+    const start = Promise.withResolvers<LoginHandle>();
+    client.login.mockReturnValueOnce(start.promise);
+    const before = logins.loginVersion("claude-code");
+    const first = logins.signIn("claude-code", "console", "test-one");
+    await logins.signIn("claude-code", "console", "test-two");
+    const during = logins.loginVersion("claude-code");
+    expect(during).toBeUndefined();
+    expect(await logins.confirmOwnLogin("claude-code", before)).toBe(false);
+
+    start.reject(new Error("start failed"));
+    await expect(first).rejects.toThrow("start failed");
+    expect(logins.loginVersion("claude-code")).toBe(2);
+    expect(await logins.confirmOwnLogin("claude-code", during)).toBe(false);
+    expect(await logins.confirmOwnLogin("claude-code", 2)).toBe(true);
   });
 
   it("publishes the reason when the engine refuses an install before progress", async () => {

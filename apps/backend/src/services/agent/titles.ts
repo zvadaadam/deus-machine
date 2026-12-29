@@ -56,7 +56,7 @@ export async function nameChat(
   sessionId: string,
   harness: AgentHarness,
   message: AgentInput,
-  { model, loginVersion }: { model?: string; loginVersion: number }
+  { model, loginVersion }: { model?: string; loginVersion: number | undefined }
 ) {
   const attempt = attempts.get(sessionId) ?? { count: 0, logged: false };
   try {

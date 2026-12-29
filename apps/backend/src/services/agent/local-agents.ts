@@ -47,7 +47,7 @@ export class LocalAgents {
   private readonly cliFailures = new Map<string, number>();
   private readonly cliLogins = new Map<string, boolean>();
   /** A turn sent before a login event ran on the previous login. */
-  private readonly loginEvents = new Map<string, number>();
+  private readonly loginEvents = new Map<string, { count: number; starting: number }>();
   private readonly offs: (() => void)[];
 
   constructor(
@@ -96,19 +96,24 @@ export class LocalAgents {
   }
 
   loginVersion(harness: string) {
-    return this.loginEvents.get(harness) ?? 0;
+    const events = this.loginEvents.get(harness);
+    return events?.starting ? undefined : (events?.count ?? 0);
   }
 
   private countLoginEvent(harness: string) {
-    this.loginEvents.set(harness, this.loginVersion(harness) + 1);
+    const events = this.loginEvents.get(harness) ?? { count: 0, starting: 0 };
+    events.count++;
+    this.loginEvents.set(harness, events);
+    return events;
   }
 
-  async confirmOwnLogin(harness: AgentHarness, since: number) {
+  async confirmOwnLogin(harness: AgentHarness, since: number | undefined) {
     const [auth] = await this.readAuth([harness]);
     return (
       auth?.harness === harness &&
       ownLogin(auth) === true &&
       !auth.loginUnderWay &&
+      since !== undefined &&
       this.loginVersion(harness) === since
     );
   }
@@ -225,8 +230,14 @@ export class LocalAgents {
       const chosen = auth?.methods.find((candidate) => candidate.id === method);
       if (auth && chosen && signedInBy(auth, chosen)) return { already: auth };
     }
-    this.countLoginEvent(harness);
-    const handle = await this.client.login(harness, method, apiKey ? { apiKey } : {});
+    const events = this.countLoginEvent(harness);
+    let handle: LoginHandle;
+    events.starting++;
+    try {
+      handle = await this.client.login(harness, method, apiKey ? { apiKey } : {});
+    } finally {
+      events.starting--;
+    }
     const login = answerOf(handle);
     this.handles.set(login.loginId, handle);
     // Every window shows it under way (Cancel, the code's form), not "Sign in".
