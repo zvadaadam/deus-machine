@@ -32,7 +32,6 @@ import type {
 } from "@zvada/agent-server/protocol";
 import type { ErrorCategory } from "@shared/protocol-types";
 import { getTurn, saveTurn } from "../../db/turns";
-import { setInitialTitles } from "../../db/queries";
 import { isUnknownPart } from "@shared/protocol-types";
 import { getDatabase } from "../../lib/database";
 import { getErrorMessage } from "@shared/lib/errors";
@@ -544,15 +543,6 @@ export function persistAgentSessionId(
     return { ok: true, value: undefined };
   } catch (error) {
     return failed("session.created", error);
-  }
-}
-
-/** Its value: whether the workspace took the title too. */
-export function persistSessionTitle(sessionId: string, title: string): WriteResult<boolean> {
-  try {
-    return { ok: true, value: setInitialTitles(getDatabase(), sessionId, title, "summary") };
-  } catch (error) {
-    return failed("session title", error);
   }
 }
 

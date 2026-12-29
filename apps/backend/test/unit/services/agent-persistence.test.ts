@@ -50,7 +50,6 @@ import {
   persistMessage,
   persistPart,
   persistSessionStatus,
-  persistSessionTitle,
   persistSessionUsage,
   persistLastUserMessageAt,
   persistTurn,
@@ -653,35 +652,6 @@ describeWithDb("agent persistence (canonical events → SQLite)", () => {
           agent_session_id: "native-abc",
         }
       );
-    });
-  });
-
-  describe("persistSessionTitle", () => {
-    it("leaves both rows unnamed when the summary's first line is blank", () => {
-      expect(persistSessionTitle(SESSION, " \nSecond line").ok).toBe(true);
-      expect(db.prepare("SELECT title FROM sessions WHERE id = ?").pluck().get(SESSION)).toBeNull();
-      expect(db.prepare("SELECT title FROM workspaces WHERE id = 'w1'").pluck().get()).toBeNull();
-    });
-
-    it("sets the session title and adopts it for an untitled workspace", () => {
-      persistSessionTitle(SESSION, "Fix login");
-
-      expect(db.prepare(`SELECT title FROM sessions WHERE id = ?`).get(SESSION)).toEqual({
-        title: "Fix login",
-      });
-      expect(db.prepare(`SELECT title FROM workspaces WHERE id = 'w1'`).get()).toEqual({
-        title: "Fix login",
-      });
-    });
-
-    it("never overwrites a workspace title the user or a PR already set", () => {
-      db.prepare(`UPDATE workspaces SET title = 'Mine' WHERE id = 'w1'`).run();
-
-      persistSessionTitle(SESSION, "Auto title");
-
-      expect(db.prepare(`SELECT title FROM workspaces WHERE id = 'w1'`).get()).toEqual({
-        title: "Mine",
-      });
     });
   });
 

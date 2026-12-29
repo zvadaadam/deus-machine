@@ -1,7 +1,7 @@
 // The engine in the backend's process: AgentServerClient ⇄ the in-process
 // channel ⇄ the real AgentServer ⇄ a scripted fake runtime, with the deus
 // seams the backend's AgentLink calls around it (beginTurnStart,
-// beforeCancel) and the host the deus tools reach (HostRpc, notifyTitle).
+// beforeCancel) and the host the deus tools reach (HostRpc).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentServerClient } from "@zvada/agent-server/client";
 import type { LifecycleEvent, TurnStartParams } from "@zvada/agent-server/protocol";
@@ -15,7 +15,7 @@ vi.mock("../agents/environment/shell-env", () => ({ getShellEnvironment: vi.fn((
 import { beforeCancel, beginTurnStart, startEngine, stopEngine } from "../index";
 import { getRegistry } from "../agents/core/engine";
 import { getShellEnvironment } from "../agents/environment";
-import { HostRpc, notifyTitle } from "../host-link";
+import { HostRpc } from "../host-link";
 import { trackedSessions } from "../session-tracker";
 
 const T = 1_700_000_000_000;
@@ -118,7 +118,7 @@ function fakeRuntime(hang = false) {
 describe("the engine in the backend's process", () => {
   let client: AgentServerClient;
   let envelopes: DecodedWireEventEnvelope[];
-  const host = { request: vi.fn(), title: vi.fn() };
+  const host = { request: vi.fn() };
 
   async function open(hang = false) {
     const fake = fakeRuntime(hang);
@@ -183,13 +183,12 @@ describe("the engine in the backend's process", () => {
       harness: "claude-code",
       cwd: "/tmp/ws",
       additionalDirectories: ["/tmp/extra"],
-      nativeSessionId: "native-abc",
     });
     // turn.ended cleared the running turn.
     expect(trackedSessions.get("sess-1")?.turnId).toBeUndefined();
   });
 
-  it("reopens the same chat on a different agent with a fresh native id and continuous event numbers", async () => {
+  it("reopens the same chat on a different agent with continuous event numbers", async () => {
     await open();
     const sessionId = "switch";
     await startTurn({
@@ -200,21 +199,16 @@ describe("the engine in the backend's process", () => {
     });
     await vi.waitFor(() => expect(envelopes.at(-1)?.event.type).toBe("turn.ended"));
     expect(await client.closeSession(sessionId)).toBe(true);
-    const next = startTurn({
+    await startTurn({
       sessionId,
       turnId: "b",
       input: "continue",
       config: { harness: "codex-app-server", cwd: "/tmp/ws" },
     });
-    expect(trackedSessions.get(sessionId)?.nativeSessionId).toBeUndefined();
-    await next;
     await vi.waitFor(() => expect(envelopes.at(-1)?.event.type).toBe("turn.ended"));
     expect(envelopes.map(({ seq }) => seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(envelopes[3]?.event.type).toBe("session.ended");
-    expect(trackedSessions.get(sessionId)).toMatchObject({
-      harness: "codex-app-server",
-      nativeSessionId: "native-codex",
-    });
+    expect(trackedSessions.get(sessionId)?.harness).toBe("codex-app-server");
   });
 
   it("sends a turn the servers it brought, unchanged", async () => {
@@ -314,15 +308,10 @@ describe("the engine in the backend's process", () => {
     }
   });
 
-  it("gives the backend a session's title, and has nowhere to send it once stopped", async () => {
+  it("disconnects the tools when the engine stops", async () => {
     await open();
-    const title = { sessionId: "s", agentHarness: "claude-code", title: "Fix login" };
-    expect(notifyTitle(title)).toBe(true);
-    expect(host.title).toHaveBeenCalledWith(title);
-
     await client.close();
     await stopEngine();
-    expect(notifyTitle(title)).toBe(false);
     await expect(HostRpc.requestGetDiff({ sessionId: "s" })).rejects.toThrow(
       "Deus host not connected."
     );

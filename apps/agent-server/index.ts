@@ -1,8 +1,7 @@
 // agent-server/index.ts
 // The engine, in the backend's process: the standard @zvada/agent-server wire
 // on an in-process channel, with deus's seams around it — the Deus tools
-// (answered by the backend through `host-link`), the tool policy, the
-// checkpoint hooks and session titles.
+// (answered by the backend through `host-link`), the tool policy and checkpoint hooks.
 
 import { AgentServer } from "@zvada/agent-server/server";
 import {
@@ -15,7 +14,6 @@ import { getRuntime } from "./agents/core/engine";
 import { applyShellEnvironment } from "./agents/environment";
 import { setHost, type DeusHost } from "./host-link";
 import { observeLifecycleEvent, observeTurnStart, trackedSessions } from "./session-tracker";
-import { maybeFetchTitle } from "./title-watch";
 import { closeAllRecordingSessions, closeRecordingSession } from "./agents/deus-tools/recording";
 import {
   buildAgentBrowserTurnEnv,
@@ -26,7 +24,7 @@ import {
   sweepStaleBrowserSessions,
 } from "./agents/deus-tools/agent-browser-client";
 
-export type { DeusHost, SessionTitle } from "./host-link";
+export type { DeusHost } from "./host-link";
 export { cliLaunchers } from "./agents/core/cli-launchers";
 export {
   buildAgentBrowserTurnEnv,
@@ -65,31 +63,7 @@ export function startEngine(
   if (server) throw new Error("The engine is already running");
   setHost(host);
   server = new AgentServer(runtime, { info: { name: "deus-agent-server" } });
-  // Turn boundaries and native ids feed the session tracker (cwd and harness
-  // for the tool policy, checkpoints and titles); a clean Claude turn end
-  // fetches the session's title.
-  server.onEvent(({ event }) => {
-    if (
-      event.type !== "session.created" &&
-      event.type !== "turn.started" &&
-      event.type !== "turn.ended"
-    ) {
-      return;
-    }
-    observeLifecycleEvent({
-      type: event.type,
-      sessionId: event.sessionId,
-      turnId: "turnId" in event ? event.turnId : undefined,
-      nativeSessionId: "nativeSessionId" in event ? event.nativeSessionId : undefined,
-    });
-    if (
-      event.type === "turn.ended" &&
-      event.stopReason !== "error" &&
-      event.stopReason !== "cancelled"
-    ) {
-      maybeFetchTitle(event.sessionId);
-    }
-  });
+  server.onEvent(({ event }) => observeLifecycleEvent(event));
   const channel = channelPair();
   server.attach(channel.server);
   return channel.client;

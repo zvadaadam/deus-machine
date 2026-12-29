@@ -63,14 +63,8 @@ const AGENT_DEVICE =
   "and end with `agent-device close` (`close --shutdown` if you booted it) so another workspace can use the device. " +
   "`agent-device help <topic>` has more (`dogfood` for exploratory QA, `debugging`, `react-native`).\n";
 
-const RENAME_BOTH_GUIDANCE =
-  "Once the task is clear, use `rename` to give your chat and its workspace a short title (3–6 words) that names the outcome. Rename again only if the task changes. Plan mode refuses `rename`.";
-
-const RENAME_CHAT_ONLY_GUIDANCE =
-  "Once the task is clear, use `rename` to give your chat a short title (3–6 words) that names the outcome, and rename it again only if the task changes. Leave the workspace title as it is unless asked. Plan mode refuses `rename`.";
-
-export const renameInstructions = (workspaceHasTitle?: boolean) =>
-  workspaceHasTitle ? RENAME_CHAT_ONLY_GUIDANCE : RENAME_BOTH_GUIDANCE;
+export const RENAME_GUIDANCE =
+  "Once the task is clear, call `rename` with only a `name` to give your chat a short title (3–6 words) that names the outcome; it names the workspace too while that has none. Rename again only if the task changes. Plan mode refuses `rename`.";
 
 /** Folders beside the worktree the agent may also edit. */
 export const directoryInstructions = (directories: readonly string[] = []) =>

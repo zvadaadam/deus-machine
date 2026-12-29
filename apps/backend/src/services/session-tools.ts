@@ -10,7 +10,6 @@ export function sessionTools(sessionId: string) {
   return {
     instructions: operator.instructions ?? "",
     botInstructions: bots.instructions,
-    botChat: bots.botChat,
     ...(bots.directories && { directories: bots.directories }),
     compose(base: HostToolSource): HostToolSource {
       // The operator's words reach the agent through the turn's instructions, not the server's.

@@ -279,7 +279,6 @@ async function main() {
     onToolRequest: async (method) => {
       throw new Error(`${method} is not available in the CLI`);
     },
-    onTitle: ({ title }) => console.log(`${ts()} ${c.magenta}◂ title${c.reset} "${title}"`),
   });
   const client = link.engine;
   const init = await client.initialize();
