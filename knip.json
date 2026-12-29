@@ -74,7 +74,6 @@
   "ignoreDependencies": [
     "yallist",
     "esbuild",
-    "@anthropic-ai/sdk",
     "@napi-rs/canvas",
     "@iconify-json/logos",
     "agent-device"

@@ -32,7 +32,7 @@ import { hasAgentMessages } from "./src/services/agent/agent-messages";
 import type { AgentHarness } from "@shared/enums";
 import { DEFAULT_AGENT_HARNESS } from "@shared/models";
 import { isUnknownEvent, type AnyLifecycleEvent } from "@shared/protocol-types";
-import { buildTurnStartParams } from "./src/services/agent/run-config";
+import { buildTurnStartParams, toEngineInput } from "./src/services/agent/run-config";
 import { fromEngine } from "./src/services/agent/turn-context";
 import {
   applySessionFacts,
@@ -378,7 +378,8 @@ async function main() {
   banner("Sending Turn");
   console.log(`  ${c.dim}${opts.prompt}${c.reset}\n`);
 
-  const params = buildTurnStartParams(sessionId, turnId, opts.agent as AgentHarness, opts.prompt, {
+  const input = toEngineInput(opts.prompt);
+  const params = buildTurnStartParams(sessionId, turnId, opts.agent as AgentHarness, input, {
     cwd: opts.cwd,
     agentMessages: hasAgentMessages(sessionId),
     permissionMode: "default",
