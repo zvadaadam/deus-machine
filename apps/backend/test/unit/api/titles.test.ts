@@ -3,8 +3,6 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createSession } from "@deus-hq/sdk";
 import { updateSessionTitle } from "@shared/api/sessions";
 import { updateWorkspaceTitle } from "@shared/api/workspaces";
-import { boardDeliveryText } from "@shared/boards";
-import { ANSWERS_HEADER } from "@shared/bot-messages";
 import { SCHEMA_SQL } from "@shared/schema";
 import sessions from "../../../src/api/sessions";
 import workspaces from "../../../src/api/workspaces";
@@ -52,20 +50,6 @@ afterEach(() => {
   forgetTitleAttempts();
   db.close();
   vi.unstubAllEnvs();
-});
-
-it("names a board delivery from only the post's body", async () => {
-  const body = "Keep the sidebar open.\n\nRemember the selected tab.";
-  await ask(boardDeliveryText("release", "thread 3 · answer to #5 “Which tab?”", body));
-  expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: body }));
-});
-
-it("spends no title attempts on an empty board post or the bots' answers", async () => {
-  await ask(boardDeliveryText("release", "thread 1", ""));
-  await ask(`${ANSWERS_HEADER}\n  | Ready to ship.`);
-  expect(complete).not.toHaveBeenCalled();
-  for (const text of ["hey", "ok", "?"]) await ask(text);
-  expect(complete).toHaveBeenCalledTimes(3);
 });
 
 it("asks again after a title ending in NONE and keeps Second to none", async () => {

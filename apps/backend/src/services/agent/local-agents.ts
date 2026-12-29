@@ -66,7 +66,7 @@ export class LocalAgents {
     ];
   }
 
-  /** Without a confirmed sign-in the note assumes a CLI login, so the next message checks again. */
+  /** The note assumes a CLI login while status is unknown. A request always confirms it. */
   usesOwnLogin(harness: AgentHarness) {
     return this.cliLogins.get(harness) ?? true;
   }

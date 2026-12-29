@@ -91,6 +91,8 @@ let events: AgentEventHandler | null = null;
 
 type SessionTools = (sessionId: string) => {
   instructions: string;
+  /** Its messages are another feature's deliveries, so the chat is told to rename itself. */
+  namesItself: boolean;
   /** A bot's brief and rules, or how to ask one: these can change inside a conversation. */
   botInstructions?: string;
   /** Folders beside the workspace the chat's agent may also edit. */
@@ -289,9 +291,8 @@ export async function startTurn(
   const capabilities = capabilitiesOf(agentHarness);
   const completion = titleCompletion(
     row,
-    !!gateway,
-    capabilities?.complete,
-    agents.usesOwnLogin(agentHarness)
+    { gateway: !!gateway, namesItself: tools?.namesItself },
+    capabilities?.complete
   );
   const input = toEngineInput(prompt);
   // An admitted switch can fail before session.created. Keep the handoff on a retry
@@ -311,7 +312,7 @@ export async function startTurn(
     toolInstructions: tools?.instructions,
     botInstructions: tools?.botInstructions,
     additionalDirectories: tools?.directories,
-    askToRename: !row.bot_id && !completion,
+    askToRename: !row.bot_id && !(completion && agents.usesOwnLogin(agentHarness)),
     setup: setupForTurn(sessionId),
     windowBrowser: usesWindowBrowser(sessionId),
     agentDeviceSession: device.session,

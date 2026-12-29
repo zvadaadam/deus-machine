@@ -1090,6 +1090,7 @@ describe("agentService.startTurn", () => {
   });
 
   describe("a title from the admitted message", () => {
+    const note = () => noteText(mockLinkStartTurn.mock.lastCall![0].input);
     const capability = {
       fastModel: "quick",
       toolFree: "enforced",
@@ -1109,31 +1110,43 @@ describe("agentService.startTurn", () => {
 
     it("uses only the chat's own advertised completion on a local native route", () => {
       const local = { workspace_kind: "worktree", bot_id: null } as const;
-      expect(titleCompletion(local, false, capability, true)).toBe(capability);
-      expect(titleCompletion(local, false, capability, false)).toBeFalsy();
-      expect(titleCompletion(local, false, false, true)).toBeFalsy();
-      expect(titleCompletion(local, false, undefined, true)).toBeFalsy();
-      expect(titleCompletion(local, true, capability, true)).toBeFalsy();
+      const direct = { gateway: false };
+      expect(titleCompletion(local, direct, capability)).toBe(capability);
+      expect(titleCompletion(local, direct, false)).toBeFalsy();
+      expect(titleCompletion(local, direct, undefined)).toBeFalsy();
+      expect(titleCompletion(local, { gateway: true }, capability)).toBeFalsy();
       expect(
-        titleCompletion({ ...local, gateway_revision: "saved" }, false, capability, true)
+        titleCompletion({ ...local, gateway_revision: "saved" }, direct, capability)
       ).toBeFalsy();
-      expect(titleCompletion({ ...local, bot_id: "bot" }, false, capability, true)).toBeFalsy();
+      expect(titleCompletion({ ...local, bot_id: "bot" }, direct, capability)).toBeFalsy();
       expect(
-        titleCompletion({ ...local, workspace_kind: "cloud" }, false, capability, true)
+        titleCompletion({ ...local, workspace_kind: "cloud" }, direct, capability)
       ).toBeFalsy();
+    });
+
+    it("tells a chat that names itself to rename without checking status or requesting a title", async () => {
+      await agentService.shutdown();
+      await agentService.init({
+        sessionTools: () => ({ instructions: "", namesItself: true, compose: (base) => base }),
+      });
+      await ask("first delivery");
+      expect(authStatus).not.toHaveBeenCalled();
+      expect(complete).not.toHaveBeenCalled();
+      expect(note()).toContain("call `rename` with only a `name`");
     });
 
     it.each(["environment", "settings"])(
       "spends no attempt on %s and changes the rename note until login returns",
       async (source) => {
         const auth = login("claude-code");
-        authStatus.mockResolvedValueOnce([{ ...auth, source }]);
-        const note = () => noteText(mockLinkStartTurn.mock.lastCall![0].input);
+        const external = [{ ...auth, source }];
+        authStatus.mockResolvedValueOnce(external).mockResolvedValueOnce(external);
         await ask("first");
         expect(note()).not.toContain("call `rename`");
         await ask("second");
         expect(note()).toContain("call `rename`");
-        expect(authStatus).toHaveBeenCalledExactlyOnceWith({ harnesses: ["claude-code"] });
+        expect(authStatus).toHaveBeenCalledTimes(2);
+        expect(authStatus).toHaveBeenLastCalledWith({ harnesses: ["claude-code"] });
         expect(complete).not.toHaveBeenCalled();
 
         updateAuth({ auth });
@@ -1142,11 +1155,27 @@ describe("agentService.startTurn", () => {
         await ask("ok");
         complete.mockResolvedValueOnce({ text: "Fix the picker" });
         await ask("fix settings");
-        expect(authStatus).toHaveBeenCalledTimes(4);
+        expect(authStatus).toHaveBeenCalledTimes(5);
         expect(complete.mock.calls.map(([p]) => p.input)).toEqual(["hey", "ok", "fix settings"]);
         expect(titles()).toEqual({ chat: "Fix the picker", workspace: "Fix the picker" });
       }
     );
+
+    it("names after a settings login changes without an auth update, then drops the rename note", async () => {
+      authStatus.mockResolvedValueOnce([{ ...login("claude-code"), source: "settings" }]);
+      await ask("first");
+      expect(complete).not.toHaveBeenCalled();
+
+      complete.mockResolvedValueOnce({ text: "Fix the picker" });
+      await ask("fix settings");
+      expect(note()).toContain("call `rename`");
+      expect(complete).toHaveBeenCalledOnce();
+      expect(titles()).toEqual({ chat: "Fix the picker", workspace: "Fix the picker" });
+
+      await ask("thanks");
+      expect(note()).not.toContain("call `rename`");
+      expect(authStatus).toHaveBeenCalledTimes(2);
+    });
 
     it.each(["unknown", "signed_out", "unreadable", "missing"])(
       "retries after %s on the next message without spending the last title request",

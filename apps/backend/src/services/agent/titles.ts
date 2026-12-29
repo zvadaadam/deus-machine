@@ -1,7 +1,5 @@
 import type { AgentServerClient } from "@zvada/agent-server/client";
 import { inputToText, type AgentCapabilities, type AgentInput } from "@zvada/agent-server/protocol";
-import { isBoardDeliveryText } from "@shared/boards";
-import { isBotAnswers } from "@shared/bot-messages";
 import type { AgentHarness } from "@shared/enums";
 import { getErrorMessage } from "@shared/lib/errors";
 import { extractPastedTextsFromTexts } from "@shared/pasted-text";
@@ -19,30 +17,23 @@ const systemPrompt =
 /** A first gateway turn has its route before the chat has a stored binding. */
 export function titleCompletion(
   chat: Pick<SessionWithDetailsRow, "workspace_kind" | "bot_id" | "gateway_revision">,
-  gateway: boolean,
-  complete: AgentCapabilities["complete"],
-  ownLogin: boolean
+  turn: { gateway: boolean; namesItself?: boolean },
+  complete: AgentCapabilities["complete"]
 ) {
   return (
     chat.workspace_kind === "worktree" &&
     !chat.bot_id &&
     !chat.gateway_revision &&
-    !gateway &&
-    ownLogin &&
+    !turn.gateway &&
+    !turn.namesItself &&
     complete
   );
 }
 
 export function titlesChanged(sessionId: string, namedWorkspace: boolean) {
   invalidate(SESSION_RESOURCES, { sessionIds: [sessionId] });
-  // A board can list a worker's workspace without following that chat.
+  // A workspace list can show the new name without following this chat.
   if (namedWorkspace) invalidate(["workspaces"]);
-}
-
-/** The words to name, without those Deus wrote around them: a board post is its body, the bots' answers are no task. */
-function wordsToName(text: string) {
-  if (isBotAnswers(text)) return "";
-  return isBoardDeliveryText(text) ? text.slice(text.indexOf("\n\n") + 2).trim() : text;
 }
 
 function titleOf(text: string) {
@@ -71,8 +62,7 @@ export async function nameChat(
   try {
     const unnamed = getDatabase().prepare("SELECT 1 FROM sessions WHERE id = ? AND title IS NULL");
     if (!unnamed.get(sessionId) || attempt.count >= 3) return;
-    const [body = ""] = extractPastedTextsFromTexts([inputToText(message)]).remainingTexts;
-    const text = wordsToName(body);
+    const [text] = extractPastedTextsFromTexts([inputToText(message)]).remainingTexts;
     if (!text) return;
     attempts.set(sessionId, attempt);
     if (!(await agents.confirmOwnLogin(harness))) return;

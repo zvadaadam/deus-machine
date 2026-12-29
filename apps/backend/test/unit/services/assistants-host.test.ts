@@ -2127,6 +2127,13 @@ describe("through MCP and as a chat's own tools", () => {
     expect(await who()).toContain("You coordinate board");
   });
 
+  it("leaves naming to a coordinator chat when it gets the board tools", () => {
+    expect(sessionTools("s-lead").namesItself).toBe(false);
+    state.db.exec("UPDATE workspaces SET role = 'coordinator' WHERE id = 'w-lead'");
+    insertChat("s-board", "w-lead");
+    expect(sessionTools("s-board").namesItself).toBe(true);
+  });
+
   it("a coordinator in Plan can read its board and the package refuses every board write", async () => {
     const base = { name: "deus", tools: [], call: vi.fn() };
     const ordinary = new Set(
