@@ -1352,10 +1352,11 @@ Vitest with `vi.mock()` and `vi.hoisted()`. Tests live outside `src/` — never 
 The backend unit tests run the checkout on Node. The desktop ships a Bun backend,
 with `bun:sqlite` behind `apps/backend/src/lib/sqlite.ts` and Bun's own terminal
 behind `openPty` in `services/pty.service.ts`. `bun run test:bun` runs
-`sqlite-parity.test.ts`, `pty-parity.test.ts`, `terminal-screen.test.ts`,
-`fs-watcher-parity.test.ts`, `ws-parity.test.ts` and `local-apps-parity.test.ts`
-on that runtime. The same files run on Node inside `test:backend`. Add a case
-there when the backend starts using another SQLite, terminal or listener call.
+`sql-schema-check.test.ts`, `sqlite-parity.test.ts`, `pty-parity.test.ts`,
+`terminal-screen.test.ts`, `fs-watcher-parity.test.ts`, `ws-parity.test.ts` and
+`local-apps-parity.test.ts` on that runtime. The same files run on Node inside
+`test:backend`. Add a case there when the backend starts using another SQLite,
+terminal or listener call.
 
 `bun run smoke:cli-package` packs the npm CLI, installs the
 tarball into an empty folder and runs `deus --version` and `deus start`. It
