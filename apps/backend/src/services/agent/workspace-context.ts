@@ -2,7 +2,7 @@
 // The instructions a local chat receives about Deus, its worktree and its project.
 
 import * as path from "path";
-import type { HubDevice } from "@shared/types/device-hub";
+import { deviceFlags, type HubDevice } from "@shared/types/device-hub";
 import { quote } from "@zvada/agent-server/operator";
 import { shellArg } from "@shared/lib/cli-path";
 import { TELL_USER } from "@shared/agent-message";
@@ -20,12 +20,28 @@ export function getProjectName(cwd: string): string {
   return path.basename(cwd.substring(0, idx));
 }
 
-export type WorkspaceDevice = Pick<HubDevice, "platform" | "id">;
+export type WorkspaceDevice = Pick<HubDevice, "platform" | "id"> & { displayed?: boolean };
+
+const DEVICE_NAMES = '"the device", "the phone" and "the simulator"';
+const DEVICE_BOUNDARY =
+  "Never use desktop tools, computer-use tools or the Mac's own apps (including System Settings) for device tasks.";
 
 export function deviceInstructions(device?: WorkspaceDevice | null): string {
   if (!device) return "";
-  const flag = device.platform === "ios" ? "--udid" : "--serial";
-  return `This workspace's Device tab shows ${device.id}. Pass \`--platform ${device.platform} ${flag} ${device.id}\` to agent-device so the person sees what you do.`;
+  const ios = device.platform === "ios";
+  const kind = ios ? "iOS simulator" : "Android emulator";
+  const offscreen = device.displayed === false;
+  const target = offscreen
+    ? `this workspace's ${kind} ${device.id} (not on screen now)`
+    : `the ${kind} in this workspace's Device tab`;
+  const flags = offscreen ? "the flags it returns" : `\`${deviceFlags(device)}\``;
+  return (
+    `Here, ${DEVICE_NAMES} mean ${target}. ` +
+    (offscreen ? "Call `DeviceOpen` first to start it and show it to the person. " : "") +
+    `Use only the \`agent-device\` CLI with ${flags}. ` +
+    DEVICE_BOUNDARY +
+    (offscreen ? " If unavailable, ask before using another device." : "")
+  );
 }
 
 export type WorkspaceSetup =
@@ -57,10 +73,13 @@ const AGENT_BROWSER =
 
 /** How to drive a simulator: Deus ships agent-device (scripts/runtime/agent-clis.ts), whose own help carries the rest. */
 const AGENT_DEVICE =
-  "Drive iOS Simulators and Android emulators with the `agent-device` CLI. " +
+  "Use only the `agent-device` CLI for iOS simulators and Android emulators. " +
+  `When the latest device note names a target, ${DEVICE_NAMES} mean that device. ` +
+  "For device tasks with no target on screen, call `DeviceOpen` first. It gives this workspace its own iOS simulator, shows it to the person and returns the target flags. " +
+  `${DEVICE_BOUNDARY} ` +
   "Start with `agent-device open <app or bundle id> --foreground`, which prints a snapshot with `@refs`. " +
   'Act with `press|fill|longpress <@ref> --settle`, `scroll <direction> --settle` or `back --settle`, verify with `wait text "…"`, ' +
-  "and end with `agent-device close` (`close --shutdown` if you booted it) so another workspace can use the device. " +
+  "and end with `agent-device close` to release the device. " +
   "`agent-device help <topic>` has more (`dogfood` for exploratory QA, `debugging`, `react-native`).\n";
 
 export const RENAME_GUIDANCE =

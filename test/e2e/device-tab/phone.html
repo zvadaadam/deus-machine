@@ -1,0 +1,203 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>A phone</title>
+<canvas></canvas>
+<script type="module">
+  // A phone drawn on a canvas: it streams itself, takes the hub's input and says what is on it.
+  // The test reads and moves it through `window.phone`.
+  const points = { width: 402, height: 874 };
+  const canvas = document.querySelector("canvas");
+  canvas.width = points.width * 1.5;
+  canvas.height = points.height * 1.5;
+  const pen = canvas.getContext("2d");
+  const picture = canvas.captureStream();
+
+  const thing = (role, label, x, y, width, height) => ({
+    id: label,
+    role,
+    label,
+    frame: { x, y, width, height },
+  });
+  const icons = ["Calendar", "Photos", "Maps", "Notes", "Weather", "Files", "Clock", "Settings"];
+  const homeScreen = () =>
+    icons.map((name, i) =>
+      thing("button", name, 27 + (i % 4) * 95, 90 + Math.floor(i / 4) * 104, 62, 82)
+    );
+  function notes() {
+    const { width } = phone.size();
+    const [side, top] = phone.sideways ? [62, 24] : [16, 90];
+    const row = width - side * 2;
+    return [
+      thing("heading", "Notes", side + 4, top, 180, 44),
+      thing("button", "New note", width - side - 56, top + 2, 44, 40),
+      thing("cell", "Buy milk", side, top + 70, row, 64),
+      thing("cell", "Call the plumber", side, top + 142, row, 64),
+      thing("text field", "Note", side, top + 220, row, phone.sideways ? 110 : 180),
+    ];
+  }
+  /** Keys come by their place on a keyboard. */
+  const letter = (usage) =>
+    usage === 0x2c ? " " : usage >= 4 && usage < 30 ? String.fromCharCode(93 + usage) : "";
+
+  const phone = (window.phone = {
+    app: null,
+    text: "",
+    sideways: false,
+    /** Every touch, where the app has it. */
+    touches: [],
+    buttons: [],
+    peers: new Map(),
+    /** How many times somebody asked for the picture. */
+    calls: 0,
+    streams: true,
+    size: () => (phone.sideways ? { width: points.height, height: points.width } : points),
+    things: () => (phone.app ? notes() : homeScreen()),
+    open(app) {
+      phone.app = app;
+      const bundleId = app ? "com.example.notes" : "com.apple.springboard";
+      tell({ type: "app", bundleId, label: app ?? "SpringBoard", pid: app ? 42 : 1 });
+    },
+    /** The picture stops, and does not come back while there is no stream to have. */
+    stream(streams) {
+      phone.streams = streams;
+      if (streams) return;
+      for (const peer of phone.peers.values())
+        for (const sender of peer.getSenders()) void sender.replaceTrack(null);
+    },
+    /** It cannot keep up with the taps and lets them go. */
+    overload: () => tell({ type: "overload" }),
+  });
+
+  const socket = new WebSocket(location.href.replace("http", "ws"));
+  const tell = (message) => socket.send(JSON.stringify(message));
+  function showScreen() {
+    const [width, height] = [points.width * 3, points.height * 3];
+    // With its top to the right, a phone shows its apps in what iOS calls the left landscape.
+    const orientation = phone.sideways ? "landscape_left" : "portrait";
+    tell({
+      type: "screen",
+      width,
+      height,
+      orientation,
+      screenOrientation: orientation,
+      deviceOrientation: phone.sideways ? "landscape-right" : "portrait",
+      supportsHingeAngle: false,
+    });
+  }
+  socket.onopen = () => {
+    showScreen();
+    phone.open(null);
+    phone.ready = true;
+  };
+  // Shut down. When it starts again, another page plays it.
+  socket.onclose = () => {
+    phone.stream(false);
+    clearInterval(drawing);
+  };
+
+  const does = {
+    async offer({ sessionId, sdp }) {
+      if (!phone.streams) return null;
+      phone.calls++;
+      const peer = new RTCPeerConnection();
+      phone.peers.set(sessionId, peer);
+      await peer.setRemoteDescription({ type: "offer", sdp });
+      peer.addTrack(picture.getVideoTracks()[0], picture);
+      await peer.setLocalDescription();
+      while (peer.iceGatheringState !== "complete")
+        await new Promise((next) => peer.addEventListener("icegatheringstatechange", next));
+      return { type: "answer", sdp: peer.localDescription.sdp };
+    },
+    tree: () => ({
+      app: phone.app ?? "SpringBoard",
+      screen: phone.size(),
+      elements: phone.things(),
+    }),
+    screenshot: () => canvas.toDataURL("image/png").split(",")[1],
+    hangUp({ sessionId }) {
+      phone.peers.get(sessionId)?.close();
+      phone.peers.delete(sessionId);
+    },
+    input({ tag, kind, x, y, usage, button, orientation }) {
+      if (tag === 0x03) {
+        // The hub counts in the frame, which stays upright.
+        const at = phone.sideways
+          ? { x: (1 - y) * points.height, y: x * points.width }
+          : { x: x * points.width, y: y * points.height };
+        phone.touches.push({ kind, ...at });
+        const hit = phone
+          .things()
+          .find(
+            ({ frame: f }) =>
+              at.x >= f.x && at.x <= f.x + f.width && at.y >= f.y && at.y <= f.y + f.height
+          );
+        if (kind === "end" && hit?.label === "Notes" && !phone.app) phone.open("Notes");
+      }
+      if (tag === 0x04) phone.buttons.push(button);
+      if (tag === 0x04 && button === "home") phone.open(null);
+      if (tag === 0x06 && kind === "down") phone.text += letter(usage);
+      if (tag === 0x07) {
+        phone.sideways = orientation !== "portrait";
+        showScreen();
+      }
+    },
+  };
+  socket.onmessage = async ({ data }) => {
+    const { type, id, ...rest } = JSON.parse(data);
+    const value = await does[type](rest);
+    if (id !== undefined) tell({ type: "answer", id, value });
+  };
+
+  const colours = [
+    "#e5484d",
+    "#f5a623",
+    "#30a46c",
+    "#f7ce46",
+    "#3e9bff",
+    "#0090ff",
+    "#222",
+    "#8b8d98",
+  ];
+  function write(text, x, y, size, colour, weight = 500, align = "left") {
+    pen.font = `${weight} ${size}px -apple-system, sans-serif`;
+    pen.fillStyle = colour;
+    pen.textAlign = align;
+    pen.fillText(text, x, y);
+  }
+  function box({ x, y, width, height }, colour, corner) {
+    pen.fillStyle = colour;
+    pen.beginPath();
+    pen.roundRect(x, y, width, height, corner);
+    pen.fill();
+  }
+  const drawing = setInterval(() => {
+    const { width, height } = phone.size();
+    pen.setTransform(1.5, 0, 0, 1.5, 0, 0);
+    if (phone.sideways) pen.transform(0, -1, 1, 0, 0, points.height);
+    const sky = pen.createLinearGradient(0, 0, width, height);
+    sky.addColorStop(0, phone.app ? "#f6f5f2" : "#274b8f");
+    sky.addColorStop(1, phone.app ? "#f6f5f2" : "#c86f8d");
+    pen.fillStyle = sky;
+    pen.fillRect(0, 0, width, height);
+    const ink = phone.app ? "#1b1b1b" : "#fff";
+    if (!phone.sideways) write("9:41", 52, 38, 17, ink, 600);
+    // Something moves in every frame, as the encoder of a simulator sends them all.
+    box(
+      { x: width - 92, y: 27, width: 25 + 15 * Math.abs(Math.sin(Date.now() / 700)), height: 11 },
+      ink,
+      4
+    );
+    for (const [i, { label, role, frame: f }] of phone.things().entries()) {
+      if (!phone.app) {
+        box({ ...f, height: 62 }, colours[i], 14);
+        write(label, f.x + 31, f.y + 79, 11.5, ink, 500, "center");
+      } else if (role === "heading") write(label, f.x, f.y + 34, 34, ink, 700);
+      else if (role === "button") write("＋", f.x + 22, f.y + 31, 28, "#d99a00", 400, "center");
+      else {
+        box(f, "#fff", 12);
+        write(role === "cell" ? label : phone.text || "Type here", f.x + 16, f.y + 38, 17, ink);
+      }
+    }
+    box({ x: width / 2 - 70, y: height - 13, width: 140, height: 5 }, ink, 3);
+  }, 1000 / 24);
+</script>

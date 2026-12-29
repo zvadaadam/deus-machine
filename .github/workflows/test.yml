@@ -134,6 +134,7 @@ jobs:
       - *node
       - *bun
       - *install
+      - *chromium
       - run: bun run check runtime-macos
         env:
           # The macOS runners have 7 GB: Node's default heap runs out building the app.

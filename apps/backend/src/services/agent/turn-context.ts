@@ -38,7 +38,7 @@ import {
 export interface TurnFacts {
   /** Quoted messages when continuing a chat without a native conversation. */
   previousMessages?: string;
-  /** The device this workspace is showing when the turn starts. */
+  /** The displayed device, or the workspace's own simulator when none is shown. */
   device?: WorkspaceDevice | null;
   setup?: WorkspaceSetup | null;
   /** This chat's `agent-browser` opens tabs in Deus's Browser (`usesWindowBrowser`). */
@@ -115,7 +115,7 @@ const contextItems = (facts: TurnFacts): ContextItem[] => [
   {
     key: "device",
     text: deviceInstructions(facts.device),
-    gone: "This workspace's Device tab shows no device.",
+    gone: "This workspace's Device tab shows no device. No workspace simulator is assigned.",
   },
   { key: "browser", text: facts.windowBrowser ? WINDOW_BROWSER : "" },
   { key: "rename", text: facts.askToRename ? RENAME_GUIDANCE : "" },

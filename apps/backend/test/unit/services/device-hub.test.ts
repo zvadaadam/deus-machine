@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hubManifest, hubVersion } from "../../../src/services/device-hub/support";
 import { cliPath, installPath } from "../../../src/services/device-hub/storage";
 import { DeviceHub } from "../../../src/services/device-hub/manager";
+import { runSimulatorAction } from "../../../src/services/device-hub/simulator-cleanup";
 import type { DeviceSetup, HubStatus } from "@shared/types/device-hub";
 
 vi.mock("../../../src/services/device-hub/support", async (original) => ({
@@ -24,8 +25,11 @@ vi.mock("../../../src/services/device-hub/support", async (original) => ({
   deviceToolchains: async () => ({ installer: true, androidSdk: "/fixture/Android SDK" }),
   liveViewSupport: () => "available",
 }));
-const { bootIdentity } = vi.hoisted(() => ({ bootIdentity: vi.fn(async () => 123) }));
-vi.mock("../../../src/services/device-hub/simctl", () => ({ bootIdentity }));
+const { bootIdentity, deviceSets } = vi.hoisted(() => ({
+  bootIdentity: vi.fn<() => Promise<number | null>>(),
+  deviceSets: vi.fn(),
+}));
+vi.mock("../../../src/services/device-hub/simctl", () => ({ bootIdentity, deviceSets }));
 
 describe("Device Hub lifecycle", () => {
   let directory: string;
@@ -34,8 +38,13 @@ describe("Device Hub lifecycle", () => {
   let setupChanges: DeviceSetup[];
   let installed: string;
   let base: string;
+  const powerChanged = vi.fn();
+  const deviceId = "00000000-0000-4000-8000-00000000000A";
 
   beforeEach(async () => {
+    bootIdentity.mockReset().mockResolvedValue(123);
+    deviceSets.mockReset();
+    powerChanged.mockClear();
     directory = await mkdtemp(join(tmpdir(), "deus-hub-test-"));
     phases = [];
     setupChanges = [];
@@ -48,12 +57,14 @@ describe("Device Hub lifecycle", () => {
     hub = new DeviceHub({
       directory: base,
       idleMs: 80,
+      powerChanged,
       setupChanged: () => setupChanges.push(hub.setupState()),
       changed: (s) => phases.push(s),
     });
   });
   afterEach(async () => {
     await hub.shutdown();
+    vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     await rm(directory, { recursive: true, force: true });
   });
@@ -123,7 +134,7 @@ describe("Device Hub lifecycle", () => {
     const leaveiOS = hub.follow({
       ...view,
       platform: "ios",
-      deviceId: "A0-B0",
+      deviceId,
       displayedInstance: instance(),
     });
     const leaveAndroid = hub.follow({
@@ -133,10 +144,12 @@ describe("Device Hub lifecycle", () => {
       displayedInstance: instance(),
     });
     expect(hub.displayedDevice("w")).toEqual({ platform: "android", id: "emulator-5556" });
+    expect(hub.viewedSimulators()).toEqual(new Set([deviceId]));
     expect(hub.displayedDevice("other")).toBeNull();
     leaveAndroid();
-    expect(hub.displayedDevice("w")).toEqual({ platform: "ios", id: "A0-B0" });
+    expect(hub.displayedDevice("w")).toEqual({ platform: "ios", id: deviceId });
     leaveiOS();
+    expect(hub.viewedSimulators()).toEqual(new Set());
     expect(hub.displayedDevice("w")).toBeNull();
   });
 
@@ -272,13 +285,62 @@ describe("Device Hub lifecycle", () => {
     expect(hub.status.phase).toBe("idle");
   });
 
+  it.each(["viewer", "shutdown"])(
+    "retires the idle hub after archive when %s finishes first",
+    async (first) => {
+      const leave = hub.follow(view);
+      await wait("ready");
+      const previous = instance();
+      if (first === "viewer") {
+        leave();
+        hub.retireAfterShutdown(deviceId);
+      } else {
+        const other = hub.follow({
+          workspaceId: "other",
+          platform: "android",
+          deviceId: "emulator-5554",
+          displayedInstance: previous,
+        });
+        hub.retireAfterShutdown(deviceId);
+        leave();
+        expect(hub.displayedDevice("other")?.id).toBe("emulator-5554");
+        expect(instance()).toBe(previous);
+        other();
+      }
+      // An immediate Restore would normally reuse the process for three minutes.
+      hub.follow(view);
+      await vi.waitFor(() => expect(instance()).not.toBe(previous), { timeout: 7000 });
+    },
+    15000
+  );
+
+  it("waits for the last simulator action even if it outlasts the idle timer after archive", async () => {
+    const leave = hub.follow(view);
+    await wait("ready");
+    const other = Promise.withResolvers<void>();
+    const shutdown = runSimulatorAction(
+      "00000000-0000-4000-8000-00000000000B",
+      () => other.promise
+    );
+    try {
+      hub.retireAfterShutdown(deviceId);
+      leave();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(hub.endpoint).not.toBeNull();
+    } finally {
+      other.resolve();
+      await shutdown;
+    }
+    await wait("idle");
+  });
+
   it("reconnects the shown device after a new boot", async () => {
     bootIdentity.mockResolvedValueOnce(123).mockResolvedValue(456);
     const scope = {
       displayedInstance: null,
       workspaceId: "w",
       platform: "ios",
-      deviceId: "A0-B0",
+      deviceId,
     } as const;
     hub.follow(scope);
     await wait("ready");
@@ -293,8 +355,88 @@ describe("Device Hub lifecycle", () => {
     );
     expect(hub.displayedDevice("w")).toBeNull();
     hub.follow({ ...scope, displayedInstance: instance() });
-    expect(hub.displayedDevice("w")).toEqual({ platform: "ios", id: "A0-B0" });
+    expect(hub.displayedDevice("w")).toEqual({ platform: "ios", id: deviceId });
   }, 10000);
+
+  it("checks a missing PID, retires only the stopped phone and follows its next boot", async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json(null));
+    vi.stubGlobal("fetch", fetch);
+    const scope = { ...view, platform: "ios", deviceId } as const;
+    hub.follow(view);
+    await wait("ready");
+    const first = instance();
+    hub.follow({ ...scope, displayedInstance: first });
+    hub.follow({ ...scope, displayedInstance: first });
+    hub.follow({
+      ...view,
+      platform: "android",
+      deviceId: "emulator-5554",
+      workspaceId: "other",
+      displayedInstance: first,
+    });
+    bootIdentity
+      .mockRejectedValueOnce(new Error("busy"))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue(456);
+    const inventory = (state: string) => [["iOS", [{ udid: deviceId, state }]]];
+    deviceSets
+      .mockResolvedValueOnce(inventory("Booted"))
+      .mockResolvedValueOnce(inventory("Shutdown"))
+      .mockResolvedValue(inventory("Booted"));
+    await vi.waitFor(() => expect(deviceSets).toHaveBeenCalledOnce(), { timeout: 5000 });
+    expect(powerChanged).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce(), { timeout: 5000 });
+    expect(fetch).toHaveBeenCalledWith(
+      hub.endpoint!.origin + "/vendor/serve-sim/api?device=" + deviceId,
+      expect.objectContaining({ method: "GET" })
+    );
+    expect(powerChanged.mock.calls).toEqual([["w", deviceId, false]]);
+    expect(hub.displayedDevice("w")).toBeNull();
+    expect(hub.displayedDevice("other")?.platform).toBe("android");
+    await vi.waitFor(() => expect(powerChanged).toHaveBeenLastCalledWith("w", deviceId, true), {
+      timeout: 5000,
+    });
+    expect(instance()).toBe(first);
+    expect(fetch).toHaveBeenCalledOnce();
+  }, 20000);
+
+  it("resets the hub if a reboot beats serve-sim's stale session cleanup", async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ device: deviceId }));
+    vi.stubGlobal("fetch", fetch);
+    bootIdentity.mockResolvedValueOnce(null).mockResolvedValue(456);
+    deviceSets
+      .mockResolvedValueOnce([["iOS", [{ udid: deviceId, state: "Shutdown" }]]])
+      .mockResolvedValueOnce([["iOS", [{ udid: deviceId, state: "Booted" }]]]);
+    hub.follow({ ...view, platform: "ios", deviceId });
+    await wait("ready");
+    const first = instance();
+    await vi.waitFor(() => expect(instance()).not.toBe(first), { timeout: 7000 });
+    expect(powerChanged.mock.calls).toEqual([["w", deviceId, false]]);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][1].method).toBe("GET");
+  }, 15000);
+
+  it.each(["forgetBoot", "retireAfterShutdown"] as const)(
+    "keeps other viewers connected across a boot after %s, even during a probe",
+    async (retire) => {
+      bootIdentity.mockClear();
+      const look = Promise.withResolvers<number>();
+      bootIdentity.mockReturnValueOnce(look.promise).mockResolvedValue(456);
+      hub.follow({ ...view, platform: "ios", deviceId });
+      await wait("ready");
+      const first = hub.status;
+      await vi.waitFor(() => expect(bootIdentity).toHaveBeenCalledOnce());
+      const stopped = vi.spyOn(hub.simulators, "stopped");
+      hub[retire](deviceId);
+      look.resolve(123);
+      expect(stopped).toHaveBeenCalledWith(deviceId);
+      await vi.waitFor(() => expect(bootIdentity).toHaveBeenCalledTimes(2), { timeout: 5000 });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(hub.status).toBe(first);
+    },
+    10000
+  );
 
   it("stops a stubborn monitor after the hub's group leader exits", async () => {
     vi.stubEnv("FIXTURE_MONITOR", "1");

@@ -30,6 +30,8 @@ import { watchAll } from "./services/agent/chat-turn";
 import * as agentService from "./services/agent";
 import { closeAllTerminals } from "./services/terminals.service";
 import { deviceHub } from "./services/device-hub";
+import { pruneWorkspaceSimulators } from "./services/device-hub/simulator-cleanup";
+import { deviceUseWatch } from "./services/device-use";
 import { destroyAllWatchers } from "./services/fs-watcher.service";
 import { invalidate } from "./services/query-engine";
 import {
@@ -83,6 +85,7 @@ void deviceHub.initializeSetup();
 // Assistants unused for a month are forgotten (also whenever the list is read).
 forgetUnusedAssistants();
 deleteEmptyUnnamedProjects();
+void pruneWorkspaceSimulators(deviceHub.simulators.observe);
 pruneBoardAttachments();
 pruneArtifactSnapshots();
 void excludeExistingWorkspaceContext();
@@ -164,7 +167,7 @@ async function onListening(port: number): Promise<void> {
     agentless: allowAgentless,
     sessionTools,
     settings: botSettings,
-    turnWatch: watchAll(coordinatorWatch, botWatch),
+    turnWatch: watchAll(coordinatorWatch, botWatch, deviceUseWatch, deviceHub.simulators),
   });
   // After interrupted chats are settled: chats still owed their bots' answers get them.
   restoreCoordinatorReports();

@@ -74,6 +74,7 @@ interface WorkspaceContentPaneProps {
   visibility: ContentTabVisibility;
   isWatched: boolean;
   onReview: () => void;
+  onSendAgentMessage?: (text: string) => void;
   onOpenTool: (tool: ContentTab, replaceTabId: string) => void;
   environmentTasks?: ProjectTask[];
   onRunTask?: (taskName: string) => void;
@@ -87,6 +88,7 @@ export function WorkspaceContentPane({
   visibility,
   isWatched,
   onReview,
+  onSendAgentMessage,
   onOpenTool,
   environmentTasks,
   onRunTask,
@@ -228,6 +230,7 @@ export function WorkspaceContentPane({
           panelVisible={panelVisible}
           isWatched={isWatched}
           onReview={onReview}
+          onSendAgentMessage={onSendAgentMessage}
           visibility={visibility}
           environmentTasks={environmentTasks}
           onRunTask={onRunTask}

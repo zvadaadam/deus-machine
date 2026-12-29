@@ -397,6 +397,26 @@ describe("cross-panel staged content", () => {
     expect(store.getState().composers.session.model).toBe(initial.model);
   });
 
+  it.each([true, false])(
+    "publishes a device point and its words together (picture %s)",
+    (picture) => {
+      const seen = vi.fn();
+      const unsubscribe = store.subscribe(seen);
+      const image = { ...screenshot, id: "shot" };
+      actions.addInspectedElement("session", element, {
+        text: "Fix this",
+        image: picture ? image : undefined,
+      });
+      unsubscribe();
+      expect(seen).toHaveBeenCalledOnce();
+      expect(store.getState().pendingContent.session).toMatchObject({
+        draft: "Fix this",
+        inspectedElements: [element],
+        imageAttachments: picture ? [image] : [],
+      });
+    }
+  );
+
   it("keeps an inspection's prompt, target, and screenshot until history seeds the model", async () => {
     actions.appendDraft("session", "Fix this button");
     actions.addInspectedElement("session", element);

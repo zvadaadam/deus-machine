@@ -4,7 +4,7 @@
  * Imported by backend/src/lib/database.ts.
  * All statements are idempotent (IF NOT EXISTS).
  *
- * Tables: repositories, workspaces, sessions, messages, turns, parts, compactions,
+ * Tables: repositories, workspaces, workspace_simulators, sessions, messages, turns, parts, compactions,
  *         bot_asks, coordinator_reports, boards, board_messages, board_workers, board_attachments,
  *         board_message_reactions, paired_devices, assistants, automations, automation_runs,
  *         extension_installations, integration_connections, artifacts, artifact_versions, artifact_comments
@@ -128,6 +128,13 @@ export const SCHEMA_SQL = `
     -- The reserved chat's harness survives a failed checkout and retry.
     first_harness TEXT,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  -- NULL queues deletion in Xcode. Keep the UDID until deletion succeeds
+  -- so a crash or a missing toolchain cannot lose track of app data.
+  CREATE TABLE IF NOT EXISTS workspace_simulators (
+    udid TEXT PRIMARY KEY NOT NULL COLLATE NOCASE,
+    workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL
   );
 
   -- Agent sessions tied to workspaces (id = UUID7, embeds created_at)

@@ -236,6 +236,7 @@ done
         PORT: "0",
         DEUS_LOCAL_APPS_PORT: "0",
         DATABASE_PATH: path.join(scratch, "deus.db"),
+        DEUS_BUNDLED_BIN_DIR: path.join(root, "test/e2e/fixtures/github"),
         DEUS_USER_DATA_DIR: scratch,
         DEUS_SKILLS_HOME: home,
         DEUS_VAULT_NO_KEYCHAIN: "1",

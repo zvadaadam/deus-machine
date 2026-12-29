@@ -254,7 +254,10 @@ it.each(LOCAL_HARNESSES)(
     expect(first.note).toContain("call `rename` with only a `name`");
     for (const id of TEMPLATES) expect(first.note).toContain(`- ${id}: `);
     // A new conversation is not told what does not hold.
-    expect(first.note).not.toMatch(/Device tab|Workspace setup|bot rules|outside this worktree/);
+    expect(first.config.systemPromptAppend).toContain("call `DeviceOpen` first");
+    expect(first.note).not.toMatch(
+      /DeviceOpen|Device tab|Workspace setup|bot rules|outside this worktree/
+    );
     const additions = new Set([first.config.systemPromptAppend]);
     for (const [name, change, says] of CHANGES) {
       await change();
@@ -270,6 +273,42 @@ it.each(LOCAL_HARNESSES)(
     expect(additions.size).toBe(1);
   }
 );
+
+it.each(LOCAL_HARNESSES)("directs %s to the workspace phone even for Settings", async (harness) => {
+  const ios = { platform: "ios", id: "FB02" } as const;
+  const targets = [
+    [ios, "the iOS simulator in this workspace's Device tab", "--platform ios --udid FB02"],
+    [{ ...ios, displayed: false }, "this workspace's iOS simulator FB02 (not on screen now)", null],
+    [
+      { platform: "android", id: "emulator-1" },
+      "the Android emulator in this workspace's Device tab",
+      "--platform android --serial emulator-1",
+    ],
+  ] as const;
+  for (const [target, description, flags] of targets) {
+    vi.mocked(deviceHub.agentDeviceFor).mockReturnValue({ session: "w", target });
+    const { note, config } = await turn({ harness, text: "On the device, open Settings." });
+    for (const words of [note, config.systemPromptAppend]) {
+      expect(words).toContain('"the device", "the phone" and "the simulator" mean');
+      expect(words).toContain("Use only the `agent-device` CLI");
+      expect(words).toContain(
+        "Never use desktop tools, computer-use tools or the Mac's own apps (including System Settings)"
+      );
+    }
+    expect(note).toContain(`mean ${description}.`);
+    if ("displayed" in target) {
+      expect(note).toContain("ask before using another");
+      expect(note).toContain("Call `DeviceOpen` first to start it and show it");
+      expect(note).toContain("with the flags it returns");
+      expect(note).not.toContain("--udid");
+    } else {
+      expect(note).toContain(`with \`${flags}\``);
+      expect(note).not.toContain("DeviceOpen");
+    }
+    expect(config.systemPromptAppend).toContain("no target on screen, call `DeviceOpen` first");
+    expect(config.systemPromptAppend).not.toContain(target.id);
+  }
+});
 
 it("tracks empty rename guidance silently and says it again only when it returns", async () => {
   db.exec("UPDATE sessions SET title = 'Named'");
@@ -385,4 +424,32 @@ it("keeps what was said through a compaction that has not finished and a release
   await turn({ during: (id) => (speak(id), compacted(id, "in_progress")) });
   emit({ type: "session.ended", reason: "released" });
   expect((await turn()).input).toBe("Hello");
+});
+
+it("routes DeviceOpen from the chat's tools through the engine host to the local workspace guard", async () => {
+  const { setHost } = await import("../../../../agent-server/host-link");
+  const { deusTools } = await import("../../../../agent-server/agents/deus-tools");
+  const { onToolRequest, sessionTools } = open.mock.lastCall![0];
+  setHost({ request: onToolRequest });
+  try {
+    const tools = sessionTools!(CHAT, deusTools(CHAT));
+    db.exec("INSERT INTO sessions(id, workspace_id, bot_id) VALUES('bot', 'w', 'tester')");
+    const bot = sessionTools!("bot", deusTools("bot"));
+    // The operator's restrictions on a bot's chat leave the base Deus tools in place.
+    expect(bot.tools.map((tool) => tool.name)).toContain("DeviceOpen");
+    db.exec("UPDATE workspaces SET kind='cloud'");
+    const caller = {
+      sessionId: CHAT,
+      harness: "claude-code",
+      permissionMode: "default",
+      turnId: "turn",
+    } as const;
+    const result = await tools.call("DeviceOpen", {}, caller, new AbortController().signal);
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining("ready workspace on this Mac") }],
+    });
+  } finally {
+    setHost(null);
+  }
 });

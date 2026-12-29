@@ -18,6 +18,8 @@ import {
   pauseCloudWorkspace,
   wakeCloudWorkspaceWithFeedback,
 } from "./cloud-workspace-init.service";
+import { deviceHub } from "./device-hub";
+import { shutDownArchivedSimulators } from "./device-hub/devices";
 import {
   changeWorkspaceState,
   markArchived,
@@ -108,6 +110,12 @@ export function archiveRepoWorkspaces(repoId: string, workspaceIds: string[]): P
 
 async function finishArchive(workspaces: Pick<WorkspaceRow, "id" | "kind">[]) {
   try {
+    const local = workspaces.filter((w) => w.kind === "worktree");
+    if (local.length)
+      shutDownArchivedSimulators(
+        deviceHub,
+        local.map((w) => w.id)
+      );
     await Promise.all(
       workspaces.map(async ({ id, kind }) => {
         closeWorkspaceTerminals(id);

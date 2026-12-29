@@ -158,6 +158,35 @@ failed run also keeps its `scratch/` folder.
 `bun run test:e2e:workspace-layout` opens each tool from New Tab, checks tab
 restoration and visibility, and embeds a scripted cloud device in the Device tab.
 
+### The Device tab
+
+`device-tab.browser.mjs` runs the Device tab with the real backend, its device service
+manager and proxy, the web app and Expo's client, video included. The stand-ins are in
+`device-tab/`: `xcrun.mjs` for Xcode's `simctl`, `hub.mjs` for Expo's server and
+`phone.html`, a page that plays a simulator's screen over WebRTC. It needs a Mac with
+Apple silicon, as the tab does. It installs nothing and touches no simulator.
+
+Two workspaces use a phone each, at the same time:
+
+- One starts its phone, taps and types on it, turns it, points at a thing for the chat,
+  changes its look, gets a simulator of its own, sees an agent use it, shuts it down,
+  starts it again and reloads the window. The device service stays the same throughout.
+- The other loses its picture and gets it back, loses its taps and reconnects, and then
+  its simulator is shut down by somebody else.
+
+At the end the device service is killed. The phone that was on comes back by itself, and
+the other still offers Start.
+
+```sh
+bun run native:node
+bunx playwright install chromium
+bun run test:e2e:device-tab
+```
+
+Pictures of the pane land in `.context/device-tab/`. A failed run also keeps its folder
+there, with the backend's log and a picture of each window. What only a real simulator can
+show is not covered: Xcode's own behaviour, the video encoder and the real `agent-device`.
+
 ### Terminals
 
 `terminals.browser.mjs` runs real shells in the real backend and shows them in the web

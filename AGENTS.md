@@ -133,8 +133,8 @@ The Device tab streams iOS Simulators and Android emulators over WebRTC on an
 Apple silicon Mac in the desktop app or `dev:web`. Settings → Devices reads
 `deviceSupport` for the local runtime, Xcode and Android SDK and follows
 `deviceSetup` for installation progress. Opening the tab installs the pinned
-hub beside the database. The backend owns one loopback process and stops it
-three minutes after the last viewer leaves. A cloud workspace's Device tab
+hub beside the database. The backend owns one loopback process and normally
+stops it three minutes after the last viewer leaves. A cloud workspace's Device tab
 shows the EAS viewer through the backend. Hosted web is chat-only.
 
 - **Agents.** Deus ships the pinned `agent-device` CLI on the agents' PATH,
@@ -145,6 +145,92 @@ shows the EAS viewer through the backend. Hosted web is chat-only.
 - **Xcode.** Agents and the hub use the same `simulatorEnv` in
   `services/device-hub/xcode-env.ts`. It respects `DEVELOPER_DIR` and finds
   Xcode when `xcode-select` points at the Command Line Tools.
+- **Workspace simulators.** Only `createWorkspaceSimulator` creates a device.
+  Pick a source device or choose a model and runtime from `simulatorModels`.
+  Both paths use Xcode's current inventory. Each iOS group lists iPhones first.
+  The backend reuses the workspace’s available simulator for the same model
+  and iOS runtime, or asks Xcode to create a fresh one without the source’s
+  apps or accounts. `services/device-hub/workspace-simulators.ts` records the
+  returned UDID in `workspace_simulators`. Other workspaces can use the model
+  to make their own copy. They cannot start it, shut it down or report its
+  UDID as displayed. A person can start or shut down a personal simulator
+  in the Device tab. Deus never shuts it down, erases it or deletes it on
+  its own. When no device is on screen, `agentDeviceFor` names
+  the workspace’s newest recorded simulator and says it is off screen.
+  Archive shuts down the copies in the background. When the last viewer
+  leaves and simulator actions have finished, Deus retires the idle hub so
+  Restore gets a fresh input channel. Restore keeps the apps and data.
+  Permanent removal sets the copies' owner to NULL,
+  even for a copy that finishes late. `services/device-hub/simulator-cleanup.ts`
+  hides these copies and keeps each row until Xcode deletes the simulator.
+  Startup retries unfinished deletions. Confirmation and retries check every
+  UDID for live claims and recordings. A held copy stays queued even without
+  an owner. Pruning and size reads also forget
+  missing simulator folders when the CoreSimulator device set is readable.
+  An incomplete Xcode list can never remove a record.
+  Settings → Devices measures the recorded copies and can delete them all
+  after confirmation if none is in use. `eraseWorkspaceSimulator` leaves
+  the owned copy shut down. The pane restarts it only if it was running
+  and is still chosen. A working chat in the workspace or an agent-device
+  hold blocks erase. Cleanup uses only UDIDs from this database.
+- **Opening a device.** `DeviceOpen` is a write in every local chat's tool
+  list. Plan mode refuses it. The session supplies the workspace. With no model
+  it rechecks the device on screen, even Android or a personal device, and
+  answers without switching. It otherwise picks the newest available copy
+  or a copy of the requested model. If none matches, it creates one on
+  the newest compatible iOS. The default
+  is the first iPhone of the newest iOS’s ordinary runtime. An unknown
+  model gets the installed names. The workspace’s `showDevice` stream asks
+  current local windows to select the simulator. A focused tool tab stays
+  in front. The chat keeps its keyboard focus. With no device on screen,
+  agents call `DeviceOpen` first and use the flags it returns. The first
+  line names the device and system. A chat closes only its own finished
+  agent-device session. It waits or tells the person if another chat uses it.
+- **Idle copies.** The hub’s idle timer never shuts down or erases a simulator.
+  Separately, `services/device-hub/simulator-activity.ts` learns of running
+  copies at startup, at boot and after a turn in a workspace with copies.
+  A viewer, a working chat in that workspace, a pending device action or an
+  agent-device claim or recording keeps a copy in use. After 30 idle minutes
+  Deus shuts it down, keeping its apps and data. The timer never polls Xcode.
+  Tests and development can set `DEUS_SIMULATOR_IDLE_MS`. Before starting
+  a fourth copy Deus shuts down the one idle longest. If all three are in
+  use, a person can still start another. `DeviceOpen` names the busy
+  workspaces and tells the agent to wait. The cap is a courtesy. The
+  agent-device CLI can boot a stopped copy itself and Deus learns of it
+  when the turn ends.
+- **The pane** (`features/device/DevicePane.tsx`). A phone is always there and only
+  its glass changes: the picture, or a dark glass with one thing to say and one
+  way on. `deviceScene` alone decides which, so a new state is added there.
+  `phoneShape.ts` draws the body from Expo’s shapes. Over the picture Deus
+  speaks in one place, the black capsule at the top of the phone (`Capsule.tsx`).
+  An action failure comes before hints until dismissed.
+- **Pointing.** Command-Shift-D points by name (`usePointing.ts`). An iPhone
+  reads `helper/<udid>/ax` once at a time, only while visible. Start and
+  each app change ask once. Movement asks if a reading is missing, old or
+  over 1.5 s old. A reply from before a switch is stale. For 20 s after
+  each switch, so is any earlier name unless it matches the app in front.
+  No polling at rest.
+  Android reads on start and on movement after a pause. A click picks a
+  highlighted name immediately. An unnamed iPhone click waits for a new
+  request. If the app changes first, the click marks “This spot” on the
+  captured screen. Moving a pick keeps the words. Each pick captures the app and
+  picture. Enter puts the words, thing and marked picture together in the
+  draft. A failed picture leaves the words and thing. Nothing is sent.
+- **Who has the device.** `services/device-use.ts` reads agent-device’s own
+  records, its claim on the device and the log of the workspace’s session,
+  while a window shows that device. The `deviceUse` stream names the chat, its
+  last touch and the start of a recording. `agentDeviceFolder` says where the
+  log is.
+- **Look, Xcode’s window, shutdown.** `services/device-controls.ts` sets dark
+  mode and the text size and opens Xcode’s window. An iOS shutdown goes through
+  serve-sim’s route, which also closes its input channel. Without a running
+  hub Deus uses `simctl`. The hub’s own route
+  leaves it open, and after the next boot it takes taps and drops them.
+  When a boot probe fails, `watchBoots` checks Xcode's device list. A
+  confirmed shutdown overrides even a streaming picture (`simulatorPower`).
+  Reading serve-sim's discovery closes the stopped session without issuing
+  another shutdown. The next boot reconnects automatically. Only a reboot
+  with an unretired input channel needs to restart the hub.
 - **Selection.** The visible Device tab follows its workspace and device.
   `agentDeviceFor` gives the turn the iOS UDID or Android serial in that
   subscription. Every harness gets the device in its turn's note
@@ -1321,7 +1407,7 @@ The backend adds the loopback names to both `NO_PROXY` and `no_proxy` for itself
 
 ## Database
 
-Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 23 tables in `shared/schema.ts` are `repositories`, `workspaces`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `bot_asks`, `coordinator_reports`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards`, `board_messages`, `board_workers`, `board_attachments`, `board_message_reactions`, `artifacts`, `artifact_versions` and `artifact_comments`.
+Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 24 tables in `shared/schema.ts` are `repositories`, `workspaces`, `workspace_simulators`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `bot_asks`, `coordinator_reports`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards`, `board_messages`, `board_workers`, `board_attachments`, `board_message_reactions`, `artifacts`, `artifact_versions` and `artifact_comments`.
 
 - The backend source and a checkout's `deus start` default to `.deus-dev/deus.db`. The dev desktop and `dev:web` pass a nonempty `DATABASE_PATH` through as written. Relative paths start in the backend's working directory. When that path matches the installed default in a legacy `DEUS_PACKAGED=1` shell, the dev launcher or source backend drops the override and logs why. The packaged runtime sets its installed default before loading the backend. The dev desktop keeps its Electron profile in `.deus-dev`, so each new worktree starts signed out.
 - Before it uses the database, each backend takes a SQLite write lock on the `.owner` sidecar. It waits up to twenty seconds so the previous backend can drain a stuck turn and stop its agent processes after a force-quit. The OS releases the lock on exit, including a crash.
@@ -1343,7 +1429,7 @@ The desktop, npm CLI and hosted web ship together from a release tag. See [docs/
 
 Run `bun run check` before pushing. It runs the CI groups for this platform and
 reports each command. Use `bun run check <group>` for one group.
-Its `journeys` group runs `test:e2e:workspace-start` and `test:e2e:operate` (the session tools against the real backend with a scripted model), its `cloud` group `test:e2e:cloud`, `test:e2e:remote-preview` and `test:e2e:assistants:standin` (an assistant through the real relay with a stand-in for Deus Cloud), and its `runtime-macos` group `test:e2e:artifact-protocol`. Its `app` and `journeys` groups also run browser journeys by file (`scripts/check.mjs` lists them). A `test:e2e:*` runner in no group is outside the gate, so run the ones your change touches (see [test/e2e/README.md](test/e2e/README.md)).
+Its `journeys` group runs `test:e2e:workspace-start` and `test:e2e:operate` (the session tools against the real backend with a scripted model), its `cloud` group `test:e2e:cloud`, `test:e2e:remote-preview` and `test:e2e:assistants:standin` (an assistant through the real relay with a stand-in for Deus Cloud), and its `runtime-macos` group `test:e2e:device-tab` (the Device tab with stand-ins for Xcode, Expo’s server and a simulator’s screen) and `test:e2e:artifact-protocol`. Its `app` and `journeys` groups also run browser journeys by file (`scripts/check.mjs` lists them). A `test:e2e:*` runner in no group is outside the gate, so run the ones your change touches (see [test/e2e/README.md](test/e2e/README.md)).
 Desktop checks launch the app through `test/e2e/lib/launch-in-background.mjs` and browsers run headless so every local test leaves the foreground to the person.
 The gate runs the packaged Electron smoke only in CI because it opens a window.
 Only a backend running with `NODE_ENV=production` reports errors. `server.ts` reads it when it runs, in the CLI's bundle too (`apps/backend/build.ts`).

@@ -92,6 +92,20 @@ export const HostRpc = {
   requestAgentDevice(r: { sessionId: string }): Promise<{ session: string; udid: string | null }> {
     return requestHost("agentDevice", r, DATA_QUERY_TIMEOUT_MS);
   },
+  requestDeviceOpen(r: {
+    sessionId: string;
+    model?: string;
+    signal?: AbortSignal;
+  }): Promise<string> {
+    // Xcode may need to create a copy, shut another down, then boot.
+    const ms = 7 * 60_000;
+    const deadline = AbortSignal.timeout(ms);
+    return requestHost(
+      "deviceOpen",
+      { ...r, signal: r.signal ? AbortSignal.any([r.signal, deadline]) : deadline },
+      ms
+    );
+  },
   requestAutomationUpdate(r: AutomationUpdateRequest): Promise<AutomationUpdateResponse> {
     // Cloud round-trips: a create may lazily provision the repo's platform
     // environment before the automation itself — give it real headroom.
