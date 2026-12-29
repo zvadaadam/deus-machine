@@ -359,16 +359,25 @@ async function run() {
       await tap(343, 121);
       await phone.is("app", "Notes");
 
+      // The glass reaches its new proportions before the spring stops. spot() needs it at rest.
+      async function rotate(sideways) {
+        await press("Rotate");
+        await phone.is("sideways", sideways);
+        let previous;
+        await until(async () => {
+          const { width, height } = await glass.boundingBox();
+          const settled = width === previous?.width && height === previous.height;
+          previous = { width, height };
+          return settled && (sideways ? width > height * 2 : height > width * 2);
+        });
+      }
+
       // Turned, it is the same phone on its side, and a tap still lands.
-      await press("Rotate");
-      await phone.is("sideways", true);
-      await until(async () => (await glass.boundingBox()).width > 500);
+      await rotate(true);
       await picture("04-turned");
       await tap(300, 198);
       await phone.felt(300, 198);
-      await press("Rotate");
-      await phone.is("sideways", false);
-      await until(async () => (await glass.boundingBox()).width < 500);
+      await rotate(false);
 
       // A thing that is pointed at goes to the chat's box with its name and a marked picture.
       const names = pane
