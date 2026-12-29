@@ -107,6 +107,21 @@ describe("LocalAgents", () => {
     expect(logins.usesOwnLogin("claude-code")).toBe(true);
     expect(await logins.confirmOwnLogin("claude-code")).toBe(false);
     expect(logins.usesOwnLogin("claude-code")).toBe(false);
+    tellUpdate({ auth: signedOut });
+    expect(logins.usesOwnLogin("claude-code")).toBe(true);
+  });
+
+  it("forgets an earlier settings login if the next status is missing or fails", async () => {
+    const settings: HarnessAuth = { ...signedIn, source: "settings" };
+    const { logins, client, tellUpdate } = engine(settings);
+    tellUpdate({ auth: settings });
+    client.authStatus.mockResolvedValueOnce([]);
+    expect(await logins.confirmOwnLogin("claude-code")).toBe(false);
+    expect(logins.usesOwnLogin("claude-code")).toBe(true);
+    tellUpdate({ auth: settings });
+    client.authStatus.mockRejectedValueOnce(new Error("unavailable"));
+    await expect(logins.confirmOwnLogin("claude-code")).rejects.toThrow("unavailable");
+    expect(logins.usesOwnLogin("claude-code")).toBe(true);
   });
 
   it("asks each harness's CLI for its models, for the folder a turn would run in", async () => {

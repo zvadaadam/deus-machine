@@ -1123,18 +1123,11 @@ describe("agentService.startTurn", () => {
       ).toBeFalsy();
     });
 
-    it.each(["environment", "settings", "signed_out", "unreadable", "missing"])(
+    it.each(["environment", "settings"])(
       "spends no attempt on %s and changes the rename note until login returns",
-      async (status) => {
+      async (source) => {
         const auth = login("claude-code");
-        if (status === "unreadable") authStatus.mockRejectedValueOnce(new Error("unavailable"));
-        else if (status === "missing") authStatus.mockResolvedValueOnce([]);
-        else
-          authStatus.mockResolvedValueOnce([
-            status === "signed_out"
-              ? { ...auth, state: "signed_out" }
-              : { ...auth, source: status },
-          ]);
+        authStatus.mockResolvedValueOnce([{ ...auth, source }]);
         const note = () => noteText(mockLinkStartTurn.mock.lastCall![0].input);
         await ask("first");
         expect(note()).not.toContain("call `rename`");
@@ -1151,6 +1144,27 @@ describe("agentService.startTurn", () => {
         await ask("fix settings");
         expect(authStatus).toHaveBeenCalledTimes(4);
         expect(complete.mock.calls.map(([p]) => p.input)).toEqual(["hey", "ok", "fix settings"]);
+        expect(titles()).toEqual({ chat: "Fix the picker", workspace: "Fix the picker" });
+      }
+    );
+
+    it.each(["unknown", "signed_out", "unreadable", "missing"])(
+      "retries after %s on the next message without spending the last title request",
+      async (state) => {
+        await ask("hi");
+        await ask("ok");
+        if (state === "unreadable") authStatus.mockRejectedValueOnce(new Error("unavailable"));
+        else if (state === "missing") authStatus.mockResolvedValueOnce([]);
+        else authStatus.mockResolvedValueOnce([{ harness: "claude-code", state, methods: [] }]);
+        await ask("skip this");
+        expect(complete).toHaveBeenCalledTimes(2);
+        expect(agentService.getLocalAgents().usesOwnLogin("claude-code")).toBe(true);
+
+        complete.mockResolvedValueOnce({ text: "Fix the picker" });
+        await ask("fix settings");
+        expect(noteText(mockLinkStartTurn.mock.lastCall![0].input)).not.toContain("call `rename`");
+        expect(authStatus).toHaveBeenCalledTimes(4);
+        expect(complete.mock.calls.map(([p]) => p.input)).toEqual(["hi", "ok", "fix settings"]);
         expect(titles()).toEqual({ chat: "Fix the picker", workspace: "Fix the picker" });
       }
     );

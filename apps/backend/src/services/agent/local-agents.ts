@@ -38,7 +38,8 @@ function answerOf(handle: LoginHandle): AuthLogin {
   return login;
 }
 
-const ownLogin = (auth?: HarnessAuth) => auth?.state === "signed_in" && auth.source === "login";
+const ownLogin = (auth?: HarnessAuth) =>
+  auth?.state === "signed_in" ? auth.source === "login" : undefined;
 
 export class LocalAgents {
   /** Sign-ins this backend started and has not seen end: their code and cancel need the handle. */
@@ -53,7 +54,7 @@ export class LocalAgents {
   ) {
     this.offs = [
       client.onAuthUpdated((update) => {
-        this.cliLogins.set(update.auth.harness, ownLogin(update.auth));
+        this.rememberLogin(update.auth.harness, update.auth);
         // An ended sign-in leaves the list before the windows read it again.
         if (update.login) this.handles.delete(update.login.loginId);
         publish(agentAuthChanges, {}, update);
@@ -65,25 +66,35 @@ export class LocalAgents {
     ];
   }
 
-  /** The turn note can assume a CLI login until the first status read. A request never does. */
+  /** Without a confirmed sign-in the note assumes a CLI login, so the next message checks again. */
   usesOwnLogin(harness: AgentHarness) {
     return this.cliLogins.get(harness) ?? true;
   }
 
+  private rememberLogin(harness: string, auth?: HarnessAuth) {
+    const login = ownLogin(auth);
+    if (login === undefined) this.cliLogins.delete(harness);
+    else this.cliLogins.set(harness, login);
+  }
+
   private async readAuth(harnesses: AgentHarness[]) {
-    let auth: HarnessAuth[] = [];
     try {
-      auth = await this.client.authStatus({ harnesses });
-      return auth;
-    } finally {
+      const auth = await this.client.authStatus({ harnesses });
       for (const id of harnesses)
-        this.cliLogins.set(id, ownLogin(auth.find((entry) => entry.harness === id)));
+        this.rememberLogin(
+          id,
+          auth.find((entry) => entry.harness === id)
+        );
+      return auth;
+    } catch (error) {
+      for (const id of harnesses) this.cliLogins.delete(id);
+      throw error;
     }
   }
 
   async confirmOwnLogin(harness: AgentHarness) {
     const [auth] = await this.readAuth([harness]);
-    return auth?.harness === harness && ownLogin(auth);
+    return auth?.harness === harness && ownLogin(auth) === true;
   }
 
   /**
