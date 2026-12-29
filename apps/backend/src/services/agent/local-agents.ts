@@ -95,6 +95,7 @@ export class LocalAgents {
     }
   }
 
+  /** No version while a sign-in is starting: a pasted key is stored before its start answers. */
   loginVersion(harness: string) {
     const events = this.loginEvents.get(harness);
     return events?.starting ? undefined : (events?.count ?? 0);
