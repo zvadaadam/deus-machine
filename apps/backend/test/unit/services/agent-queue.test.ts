@@ -61,6 +61,7 @@ import {
   steerQueuedMessage,
 } from "../../../src/services/agent/queue";
 import { sendMessage, stopSession } from "../../../src/services/agent/turns";
+import { nameChat } from "../../../src/services/agent/titles";
 import type { AgentLinkOptions } from "../../../src/services/agent/client";
 import boardHandlers from "../../../src/api/boards";
 import sessionHandlers from "../../../src/api/sessions";
@@ -1161,7 +1162,7 @@ describe("stopping the current turn", () => {
       });
       // The turn runs on, so its echo arrives after the send failed. Deus's note stays out of it.
       const sent = engine.startTurn.mock.lastCall![0].input;
-      expect(noteText(sent)).toContain("use `rename`");
+      expect(noteText(sent)).toContain("call `rename` with only a `name`");
       const published = vi.spyOn(streams, "publish");
       echo("A", undefined, sent);
       const [prompt] = (await run(api.messages, { sessionId })).messages;
@@ -3795,11 +3796,14 @@ describe("messages held for a local chat", () => {
           .at(-1).data.board;
       await run(api.updateSessionTitle, { sessionId, title: "Release room" });
       expect(latest()).toMatchObject({ delivery_title: "Release room" });
-      engine.open.mock.calls[0]![0].onTitle({
-        sessionId: "worker",
-        agentHarness: codex,
-        title: "Ready to ship",
-      });
+      await nameChat(
+        { complete: async () => ({ text: "Ready to ship" }) },
+        { confirmOwnLogin: async () => true },
+        "worker",
+        codex,
+        "Release",
+        { loginVersion: 0 }
+      );
       expect(latest()).toMatchObject({ workspaces: { piece: { name: "Ready to ship" } } });
     });
 
@@ -3828,11 +3832,14 @@ describe("messages held for a local chat", () => {
       // The coordinator's own workspace is not one it lists.
       boardStore.savePost(board, { body: "Here" }, { kind: "bot", aboutWorkspaceId: "w" });
       expect(listed()).toEqual(["two", "one"]);
-      engine.open.mock.calls[0]![0].onTitle({
-        sessionId: "chat-two",
-        agentHarness: codex,
-        title: "Zeppelin",
-      });
+      await nameChat(
+        { complete: async () => ({ text: "Zeppelin" }) },
+        { confirmOwnLogin: async () => true },
+        "chat-two",
+        codex,
+        "Release",
+        { loginVersion: 0 }
+      );
       expect(listed()).toEqual(["one", "two"]);
       db.exec(
         "DELETE FROM sessions WHERE workspace_id = 'one'; DELETE FROM workspaces WHERE id = 'one'"

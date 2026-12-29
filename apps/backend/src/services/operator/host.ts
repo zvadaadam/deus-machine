@@ -45,6 +45,7 @@ import {
   type ModelEntry,
   type OperatorHost,
   type SendInput,
+  type SessionCaller,
   type SessionStatus,
   type SessionView,
   type StartInput,
@@ -82,6 +83,8 @@ import {
   encodeOrigin,
   getMessages,
   getSessionRaw,
+  nameUntitledWorkspace,
+  rename,
   setInitialTitles,
   sameOrigin,
   hasOlderMessages,
@@ -100,6 +103,7 @@ import { computeWorkspacePath } from "../../middleware/workspace-loader";
 import { holdingTurn, setupStop } from "../agent/chat-turn";
 import { persistUndeliveredFirstTask } from "../agent/persistence";
 import { getLocalAgents } from "../agent/service";
+import { titlesChanged } from "../agent/titles";
 import { QueueLimitError, queuedMessages, enqueueMessage, steerMessage } from "../agent/queue";
 import { answer as answerToolRequest, pendingFor } from "../agent/tool-relay";
 import { continuedSettings, startSettings, type TurnSettings } from "../agent/turn-settings";
@@ -405,16 +409,36 @@ export function mayTouch(caller: Who, sessionId: string) {
   mayWrite(caller);
   const found = getDatabase()
     .prepare(
-      "SELECT s.is_hidden, s.bot_id, w.state, w.kind FROM sessions s JOIN workspaces w ON w.id = s.workspace_id WHERE s.id = ?"
+      "SELECT s.is_hidden, s.bot_id, s.title, w.state, w.kind FROM sessions s JOIN workspaces w ON w.id = s.workspace_id WHERE s.id = ?"
     )
     .get(sessionId) as
-    | { is_hidden: number; bot_id: string | null; state: string; kind: string }
+    | {
+        is_hidden: number;
+        bot_id: string | null;
+        title: string | null;
+        state: string;
+        kind: string;
+      }
     | undefined;
   if (!found || found.kind === "cloud")
     throw new OperatorError("not_found", "That session is gone. Nothing was done.");
   if (found.is_hidden || found.state === "archived")
     throw new Refused({ code: "archived", sessions: [sessionId] });
   mayReachBotChat(caller, sessionId, found.bot_id);
+  return found;
+}
+
+export function renameOwnChat(caller: SessionCaller, title: string) {
+  const { sessionId } = caller;
+  const db = getDatabase();
+  const result = db.transaction(() => {
+    const { title: previousTitle } = mayTouch(caller, sessionId);
+    rename(db, "sessions", sessionId, title);
+    const namedWorkspace = nameUntitledWorkspace(db, sessionId, title, false);
+    return { previousTitle, namedWorkspace };
+  })();
+  titlesChanged(sessionId, result.namedWorkspace);
+  return result;
 }
 
 /**

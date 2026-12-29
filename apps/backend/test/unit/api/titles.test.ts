@@ -9,7 +9,11 @@ import workspaces from "../../../src/api/workspaces";
 import * as cloud from "../../../src/services/agent/cloud/driver";
 import * as token from "../../../src/services/agent/cloud/session-token";
 import * as socket from "../../../src/services/agent/cloud/session-socket";
-import { persistSessionTitle } from "../../../src/services/agent/persistence";
+import {
+  forgetTitleAttempts,
+  nameChat as nameFromMessage,
+} from "../../../src/services/agent/titles";
+import { setInitialTitles } from "../../../src/db";
 import { invalidate } from "../../../src/services/query-engine";
 import { operations } from "../../helpers";
 
@@ -22,6 +26,11 @@ const run = operations([...sessions, ...workspaces]);
 const nameChat = (title: string, sessionId = "s") => run(updateSessionTitle, { sessionId, title });
 const nameWorkspace = (title: string, workspaceId = "w") =>
   run(updateWorkspaceTitle, { workspaceId, title });
+const complete = vi.fn();
+const ask = (text: string) =>
+  nameFromMessage({ complete }, { confirmOwnLogin: async () => true }, "s", "claude-code", text, {
+    loginVersion: 0,
+  });
 const titles = () =>
   db
     .prepare(
@@ -36,11 +45,24 @@ beforeEach(() => {
     INSERT INTO workspaces (id, repository_id, slug, state) VALUES ('w', 'r', 'lead', 'ready');
     INSERT INTO sessions (id, workspace_id) VALUES ('s', 'w');`);
   vi.mocked(invalidate).mockClear();
+  complete.mockReset().mockResolvedValue({ text: "NONE" });
 });
 
 afterEach(() => {
+  forgetTitleAttempts();
   db.close();
   vi.unstubAllEnvs();
+});
+
+it("asks again after a title ending in NONE and keeps Second to none", async () => {
+  complete
+    .mockResolvedValueOnce({ text: "Workspace rename request NONE" })
+    .mockResolvedValueOnce({ text: "Second to none" });
+  await ask("Rename the workspace");
+  expect(titles()).toEqual({ chat: null, workspace: null });
+  await ask("Use our tagline");
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(titles()).toEqual({ chat: "Second to none", workspace: "Second to none" });
 });
 
 it.each([
@@ -62,7 +84,7 @@ it.each([
   expect(titles()).toEqual({ chat: null, workspace: null });
 });
 
-it("trims both names, accepts 120 characters and keeps later summaries from replacing them", async () => {
+it("trims both names, accepts 120 characters and keeps generated titles from replacing them", async () => {
   const title = "🌱".repeat(120);
   await expect(nameChat(`  ${title}  `)).resolves.toEqual({ previousTitle: null });
   expect(invalidate).toHaveBeenCalledExactlyOnceWith(["workspaces", "sessions", "session"], {
@@ -73,20 +95,20 @@ it("trims both names, accepts 120 characters and keeps later summaries from repl
 
   await expect(nameChat("Review")).resolves.toEqual({ previousTitle: title });
   await expect(nameWorkspace("Shipping")).resolves.toEqual({ previousTitle: title });
-  expect(persistSessionTitle("s", "Late summary").ok).toBe(true);
+  setInitialTitles(db, "s", "Late title", "message");
   expect(titles()).toEqual({ chat: "Review", workspace: "Shipping" });
 });
 
-it("names nothing from a bot's chat's summary: not the chat, not its unnamed workspace", () => {
+it("names nothing from a bot's chat: not the chat, not its unnamed workspace", () => {
   db.exec("UPDATE sessions SET bot_id = 'reviewer'");
-  expect(persistSessionTitle("s", "Reviewed the diff").ok).toBe(true);
+  setInitialTitles(db, "s", "Reviewed the diff", "message");
   expect(titles()).toEqual({ chat: null, workspace: null });
 });
 
-it("applies a late summary to an unnamed archived workspace", () => {
+it("applies a late title to an unnamed archived workspace", () => {
   db.exec("UPDATE workspaces SET state = 'archived'");
-  expect(persistSessionTitle("s", "Late summary").ok).toBe(true);
-  expect(titles()).toEqual({ chat: "Late summary", workspace: "Late summary" });
+  setInitialTitles(db, "s", "Late title", "message");
+  expect(titles()).toEqual({ chat: "Late title", workspace: "Late title" });
 });
 
 it("refuses a hidden chat and both targets in an archived workspace", async () => {

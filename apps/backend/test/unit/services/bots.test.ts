@@ -1026,6 +1026,7 @@ describe("asking bots", () => {
     expect((await tools.call("list_sessions", {}, as, signal)).isError).toBeFalsy();
     for (const [name, args] of [
       ["rename", { session: botChat, name: "Me" }],
+      ["rename", { name: "Me" }],
       ["send_message", { session: ASKER, message: "Hi." }],
       ["ask_bot", { bot: "Tester", message: "Hi." }],
     ] as const) {
@@ -1391,7 +1392,7 @@ describe("a bot's chat", () => {
     expect(asked()[botChat]).toBeUndefined();
   });
 
-  it("gives a bot's chat the tools that read and send_feedback, its rules and folder, and no rename or operating", async () => {
+  it("gives a bot its rules, folder and restricted tools, and an ordinary chat without complete the rename brief", async () => {
     await ask("Reviewer");
     const botChat = botChatOf("reviewer");
     await botTurn("reviewer");
@@ -1413,11 +1414,10 @@ describe("a bot's chat", () => {
     expect(started!.config.systemPromptAppend).not.toContain(OPERATOR_GUIDANCE);
     const note = noteText(started!.input);
     expect(note).toContain("You are Reviewer, a bot the person keeps.");
-    expect(note).not.toContain("use `rename`");
+    expect(note).not.toContain("call `rename` with only a `name`");
     expect(note).toContain(
       `you may also edit files in \`${path.join(data.dir, "bots", "reviewer")}\`.`
     );
-    // An ordinary chat keeps the operator's tools, its guidance and the rename brief.
     expect(
       sessionTools(ASKER)
         .compose(base)
@@ -1432,7 +1432,7 @@ describe("a bot's chat", () => {
     });
     const [own] = startsOf(ASKER);
     expect(own!.config.systemPromptAppend).toContain(OPERATOR_GUIDANCE);
-    expect(noteText(own!.input)).toContain("use `rename`");
+    expect(noteText(own!.input)).toContain("call `rename` with only a `name`");
     expect(noteText(own!.input)).not.toContain("you may also edit files in");
   });
 
