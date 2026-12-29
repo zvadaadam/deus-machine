@@ -50,11 +50,14 @@ const boardFields = `b.id, b.name, b.workspace_id, b.last_seq,
   COALESCE(w.title, w.slug) AS coordinator_name,
   CASE WHEN w.state != 'ready' THEN w.state END AS read_only`;
 // The chat a board's posts go to: the last one chosen for it while it fits, else the newest that does.
+// Keep outer columns in WHERE: Bun's SQLite cannot resolve them in a subquery's ORDER BY.
+const eligibleBoardChat = `s.workspace_id = b.workspace_id AND NOT s.is_hidden
+  AND s.bot_id IS NULL AND ${HAS_OR_WILL_PIN_BOARD_TOOLS} AND ${runsBoardAgent}`;
 const boardTables = `FROM boards b JOIN workspaces w ON w.id = b.workspace_id
-  LEFT JOIN sessions s ON s.id = (
-    SELECT s.id FROM sessions s WHERE s.workspace_id = b.workspace_id AND NOT s.is_hidden
-    AND s.bot_id IS NULL AND ${HAS_OR_WILL_PIN_BOARD_TOOLS} AND ${runsBoardAgent}
-    ORDER BY (s.id IS b.delivery_session_id) DESC, s.chat DESC LIMIT 1)`;
+  LEFT JOIN sessions s ON s.id = COALESCE(
+    (SELECT s.id FROM sessions s WHERE s.id = b.delivery_session_id AND ${eligibleBoardChat}),
+    (SELECT s.id FROM sessions s WHERE ${eligibleBoardChat} ORDER BY s.chat DESC LIMIT 1)
+  )`;
 
 const byName = "ORDER BY COALESCE(w.title, w.slug) COLLATE NOCASE, w.id";
 

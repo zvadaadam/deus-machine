@@ -298,6 +298,31 @@ describe(`the backend's database (${engine})`, () => {
     expect(database.prepare("SELECT worker_id FROM coordinator_reports").all()).toEqual([]);
   });
 
+  it("picks a board's recorded delivery chat while it fits and falls back to the newest eligible chat", async () => {
+    const { getDatabase } = await import("../../../src/lib/database");
+    const boards = await import("../../../src/services/boards/store");
+    const database = getDatabase();
+    database.exec(`
+      INSERT INTO workspaces (id, repository_id, slug, role, state)
+        VALUES ('ws-board', 'repo-1', 'board-coord', 'coordinator', 'ready');
+      INSERT INTO sessions (id, workspace_id, agent_harness, board_tools, chat) VALUES
+        ('chat-1', 'ws-board', 'claude-code', 1, 1),
+        ('chat-2', 'ws-board', 'claude-code', 1, 2);
+      INSERT INTO boards (id, name, workspace_id, delivery_session_id, coordinator_model, worker_models)
+        VALUES ('board-1', 'Release', 'ws-board', 'chat-1', 'claude-code:opus', '["claude-code:opus"]');
+    `);
+    expect(boards.listBoards().map((b) => [b.id, b.delivery_session_id])).toEqual([
+      ["board-1", "chat-1"],
+    ]);
+    expect(boards.getBoard("board-1").delivery_session_id).toBe("chat-1");
+    expect(boards.channelPage("board-1")?.board.delivery_session_id).toBe("chat-1");
+
+    database.prepare("UPDATE sessions SET is_hidden = 1 WHERE id = ?").run("chat-1");
+    expect(boards.listBoards().map((b) => [b.id, b.delivery_session_id])).toEqual([
+      ["board-1", "chat-2"],
+    ]);
+  });
+
   it("reuses its connection and can start after the owner releases the sidecar", async () => {
     const database = await import("../../../src/lib/database");
     expect(database.initDatabase()).toBe(database.getDatabase());
