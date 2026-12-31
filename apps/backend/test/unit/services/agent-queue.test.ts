@@ -979,7 +979,7 @@ describe("stopping the current turn", () => {
       });
     });
 
-    const card = async (ready = true) => {
+    const card = async (ready = true, queueBeforeRequest?: string) => {
       const harness = "claude-code";
       const step = { step: "agent", agent: harness } as const;
       const status = vi.spyOn(agent.getLocalAgents(), "status");
@@ -991,6 +991,7 @@ describe("stopping the current turn", () => {
         });
       login(ready);
       await sendIn("A", "plan");
+      if (queueBeforeRequest) await send(queueBeforeRequest);
       const stamp = { sessionId, turnId: "A", messageId: "ask", outputIndex: 1, timestamp: seq };
       emit({ type: "message.started", ...stamp, role: "assistant" });
       emit({
@@ -1152,37 +1153,49 @@ describe("stopping the current turn", () => {
       }
     );
 
+    it("respects a message sent through the window's operator to an idle chat", async () => {
+      const { click, finish } = await card(false);
+      endIn("A", "plan");
+      expect(await click()).toMatchObject({ armed: true });
+      await callQueueMcp(LOCAL_CALLER, "send_message", { message: "Stop here", wait: 0 });
+      expect(lastStart()[0]).toBe("Stop here");
+      finish();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(starts()).toHaveLength(2);
+      expect(await ids()).toEqual([]);
+    });
+
+    function reachLimit() {
+      const stamp = { sessionId, turnId: "A", timestamp: seq };
+      const windows = [{ id: "primary", usedPercent: 100, resetsAt: Date.now() + 60_000 }];
+      emit({ type: "session.limits", ...stamp, windows, status: "limited" });
+      const error = { category: "usage_limit", message: "Limit" };
+      emit({ type: "error", ...stamp, ...error, recoverable: false });
+      emit({ type: "turn.ended", ...stamp, stopReason: "error", error });
+    }
+
+    it("queues confirmation behind an automatic Continue", async () => {
+      vi.useFakeTimers();
+      const { click, finish } = await card(false);
+      await click();
+      const preference = vi
+        .spyOn(settings, "getSetting")
+        .mockImplementation((key) => key === "continue_after_usage_limit");
+      reachLimit();
+      preference.mockRestore();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(lastStart()[0]).toBe("Continue.");
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await ids()).toEqual(["step-auth"]);
+    });
+
     it.each(["Resume", "Continue"])("%s ends a pending wait", async (action) => {
       const { click, finish } = await card(false);
       await click();
       if (action === "Resume") await resumeInWindow();
       else {
-        const windows = [{ id: "primary", usedPercent: 100, resetsAt: Date.now() + 60000 }];
-        emit({
-          type: "session.limits",
-          sessionId,
-          turnId: "A",
-          windows,
-          status: "limited",
-          timestamp: seq,
-        });
-        const error = { category: "usage_limit", message: "Limit" };
-        emit({
-          type: "error",
-          sessionId,
-          turnId: "A",
-          ...error,
-          recoverable: false,
-          timestamp: seq,
-        });
-        emit({
-          type: "turn.ended",
-          sessionId,
-          turnId: "A",
-          stopReason: "error",
-          error,
-          timestamp: seq,
-        });
+        reachLimit();
         await run(api.continueAfterLimit, { sessionId, on: true });
       }
       finish();
@@ -1211,6 +1224,14 @@ describe("stopping the current turn", () => {
         await vi.waitFor(() => expect(starts()).toEqual(["A", "B", "step-auth"]));
       }
     );
+
+    it("does not arm when the person queued a message before the request", async () => {
+      const { click } = await card(false, "B");
+      expect(await ids()).toEqual(["B"]);
+      expect(await click()).toEqual({ armed: false, done: false });
+      endIn("A", "plan");
+      await vi.waitFor(() => expect(starts()).toEqual(["A", "B"]));
+    });
 
     it("a queued instruction during the wait takes precedence over the completion", async () => {
       const { click, finish } = await card(false);

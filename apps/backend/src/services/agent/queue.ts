@@ -119,7 +119,6 @@ function checkResets() {
   for (const q of queues.values()) {
     const hold = q.currentHold;
     if (hold?.reason === "limit" && q.continueDueAt(MINUTE) <= now) {
-      forgetStepWaits(q.sessionId);
       void continueLimited(q, hold.turnId).catch((error) =>
         console.warn("[Queue] Could not continue the chat:", error)
       );
@@ -292,7 +291,6 @@ export async function enqueueMessage(
   options?: QueueOptions
 ) {
   const { sessionId, turnId } = message;
-  if (origin.kind === "person") forgetStepWaits(sessionId);
   const queued = alreadyQueued(message, origin);
   if (queued) return { position: queued.position };
   const previous = previousSend(message, turnId, origin);
@@ -469,7 +467,7 @@ export async function steerMessage(
   steerId?: string
 ): Promise<SteerResult> {
   const { sessionId } = input;
-  if (!origin || origin.kind === "person") forgetStepWaits(sessionId);
+  if (!origin) forgetStepWaits(sessionId);
   const chat = localChat(sessionId);
   const message = { ...input, turnId: steerId ?? uuidv7() };
   if (steerId !== undefined) {

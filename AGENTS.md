@@ -435,12 +435,14 @@ Deus supplies the page. Gemini and, on another device, Claude take a code in cha
 Apps require Customize. Each Connect starts a fresh sign-in. Keys, variables,
 switches, local commands and a missing Deus login open the app in Customize.
 
-A click arms `awaitStep` in the backend unless the person already sent or queued
-something after the request. Check again only reads. The next send, queue, steer,
-Retry, Continue or Resume by the person in that chat ends the wait. So do any Stop,
-hiding the chat, archiving the workspace, fifteen minutes or quitting Deus.
-A failed sign-in or a closed window leaves it armed. Another click replaces it.
-A confirmed step sends one reply in the chat’s mode, behind any running turn.
+A click arms `awaitStep` in the backend unless a message from the person is
+queued or they sent one after the request. Check again only reads. The person's
+next send, queue, steer, Retry, Continue or Resume in that chat ends the wait.
+So do any Stop, fifteen minutes or quitting Deus. A scheduled Continue, a failed
+sign-in or a closed window leaves it armed. Another click replaces it.
+Confirmation attempts one reply in the chat’s mode, behind any running turn.
+A failed send is never retried. Hidden chats and archived workspaces refuse
+new turns. Restoring the workspace before confirmation lets the reply through.
 An app must be ready and pass a check begun at or after the click. A sign-in
 retires any earlier check, even when it reuses the account.
 

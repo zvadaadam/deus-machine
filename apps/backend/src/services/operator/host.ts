@@ -103,6 +103,7 @@ import { computeWorkspacePath } from "../../middleware/workspace-loader";
 import { holdingTurn, setupStop } from "../agent/chat-turn";
 import { persistUndeliveredFirstTask } from "../agent/persistence";
 import { getLocalAgents } from "../agent/service";
+import { forgetStepWaits } from "../agent/step-waits";
 import { titlesChanged } from "../agent/titles";
 import { QueueLimitError, queuedMessages, enqueueMessage, steerMessage } from "../agent/queue";
 import { answer as answerToolRequest, pendingFor } from "../agent/tool-relay";
@@ -791,6 +792,7 @@ export function createDeusHost(): DeusHost {
         tool: "send_message",
       });
       mayTouch(caller, sessionId);
+      if (origin.kind === "person") forgetStepWaits(sessionId);
       try {
         return await write({ sessionId, content: message, turnId, ...settings }, origin);
       } catch (error) {
