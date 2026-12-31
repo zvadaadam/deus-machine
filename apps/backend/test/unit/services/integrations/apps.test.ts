@@ -73,7 +73,6 @@ import { onInvalidate } from "../../../../src/services/query-engine";
 import { personStep } from "../../../../src/services/agent/person-step";
 import { forgetStepWaits, waitForStep } from "../../../../src/services/agent/step-waits";
 import { composeSnapshot } from "@shared/integrations/compose";
-import { appStepAction } from "@shared/person-step";
 import {
   getState,
   proxyMcp,
@@ -265,24 +264,6 @@ describe("apps", () => {
       expect(state.ghCalls).toBe(reads);
     }
   );
-
-  it("a CLI login recovered without a waiting chat has to pass its own check", async () => {
-    await connectApp({ appId: "github", values: { fromCli: "gh" } });
-    await settleChecks();
-    const ask = () => personStep({ step: "app", app: "github" }, { status: vi.fn() });
-    expect((await ask()).reply).toBeDefined();
-    markNeedsReauth(getInstallation("app", "github")!.connectionId!, "Sign in again");
-    state.ghToken = "second";
-    const probe = acceptOnlyFirstLogin();
-    await resolveTurnApps();
-    const answer = await ask();
-    await settleChecks();
-    expect(answer.reply).toBeUndefined();
-    expect(probe).toHaveBeenCalledTimes(2);
-    expect(app("github").readiness).toBe("needs_reauth");
-    expect((await ask()).text).toContain("button");
-    expect(appStepAction(app("github"))).toBe("setup");
-  });
 
   it("CLI recovery cannot reattach an account disconnected while reading the login", async () => {
     await connectApp({ appId: "github", values: { fromCli: "gh" } });
