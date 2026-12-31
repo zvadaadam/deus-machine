@@ -11,6 +11,7 @@ import { TELL_USER } from "@shared/agent-message";
 import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
 import { HostRpc } from "../../host-link";
 import { createWorkspaceTools } from "./workspace";
+import { personStep } from "./person-step";
 import { deviceOpen } from "./device";
 import { createBrowserTools } from "./browser";
 import { createAutomationTools } from "./automations";
@@ -40,6 +41,7 @@ export function deusTools(sessionId: string): HostToolSource {
   const tools: DeusTool<[signal?: AbortSignal]>[] = [
     ...createWorkspaceTools(sessionId),
     ...createBrowserTools(sessionId),
+    personStep,
     deviceOpen(sessionId),
     ...createAutomationTools(sessionId),
     ...createRecordingTools(sessionId),

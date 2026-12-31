@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const { mockFrontendAPI } = vi.hoisted(() => ({
   mockFrontendAPI: {
     hasAgentMessages: vi.fn(() => false),
+    personStep: vi.fn(),
     requestDeviceOpen: vi.fn(),
     requestGetDiff: vi.fn(),
     requestDiffComment: vi.fn(),
@@ -96,7 +97,7 @@ describe("deusTools", () => {
   it("registers all workspace + browser handoff + recording + artifact tools", () => {
     const tools = getRegisteredTools(server);
     const toolNames = Object.keys(tools);
-    expect(toolNames).toHaveLength(17);
+    expect(toolNames).toHaveLength(18);
     expect(toolNames).toContain("DeviceOpen");
     expect(toolNames).not.toContain(TELL_USER);
     // Workspace tools (questions are Claude's own AskUserQuestion, through the engine)
@@ -169,6 +170,33 @@ describe("deusTools", () => {
       content: [{ text: expect.stringMatching(/Plan mode.*GetWorkspaceDiff/) }],
     });
     expect(mockFrontendAPI.requestGetDiff).toHaveBeenCalledOnce();
+  });
+
+  it("allows a step in Plan mode but never takes a label, URL or an unknown agent", async () => {
+    const plan = { ...CALLER, permissionMode: "plan" as const };
+    const ask = (input: Record<string, unknown>) =>
+      server.call("PersonStep", input, plan, new AbortController().signal);
+    for (const input of [
+      { step: "other" },
+      { step: "github", url: "https://example.org" },
+      { step: "app", app: "linear", label: "Sign in here" },
+      { step: "agent", agent: "other" },
+      { step: "app" },
+    ])
+      await expect(ask(input)).resolves.toMatchObject({
+        isError: true,
+        content: [{ text: expect.stringContaining("claude-code") }],
+      });
+    expect(mockFrontendAPI.personStep).not.toHaveBeenCalled();
+    mockFrontendAPI.personStep.mockResolvedValue({ text: "Shown" });
+    for (const input of [
+      { step: "github" },
+      { step: "agent", agent: "gemini" },
+      { step: "app", app: "linear" },
+    ]) {
+      await expect(ask(input)).resolves.toMatchObject({ content: [{ text: "Shown" }] });
+      expect(mockFrontendAPI.personStep).toHaveBeenLastCalledWith(input);
+    }
   });
 
   it("keeps DeviceOpen on the list and refuses a Plan call before reaching the host", async () => {

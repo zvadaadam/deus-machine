@@ -46,6 +46,7 @@ import {
 } from "./chat-turn";
 import { onTurnNotice, recoverSteers, resetQueues, userEcho } from "./queue";
 import { AgentLink } from "./client";
+import { personStep } from "./person-step";
 import { LocalAgents } from "./local-agents";
 import { initCloudDriver, shutdownCloudDriver } from "./cloud/driver";
 import { createAgentEventHandler, type AgentEventHandler } from "./event-handler";
@@ -489,6 +490,7 @@ async function handleToolRequest(
   if (method === "artifact/rpc") {
     return handleArtifactToolRequest(params);
   }
+  if (method === "personStep") return personStep(params, getLocalAgents());
   if (method === "deviceOpen") {
     return openDevice(
       requireParam(params, "sessionId", method),
