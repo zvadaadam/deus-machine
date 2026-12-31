@@ -33,6 +33,7 @@ import {
 import * as api from "@shared/api/sessions";
 import { findConversationMessage } from "@shared/conversation-rows";
 import { SCHEMA_SQL } from "@shared/schema";
+import { hideChat } from "../../../src/db";
 import * as chatTurns from "../../../src/services/agent/chat-turn";
 import * as gatewayTurn from "../../../src/services/gateways/turn";
 import * as gateways from "../../../src/services/gateways/connections";
@@ -80,7 +81,9 @@ import { createDeusHost, queueView } from "../../../src/services/operator/host";
 import * as workspaceInit from "../../../src/services/workspace-init.service";
 import {
   archiveRepoWorkspaces,
+  archiveWorkspace,
   reviewRepoRemoval,
+  unarchiveWorkspace,
 } from "../../../src/services/workspace-archive.service";
 import { answerMcp, operatorHost } from "../../../src/services/operator";
 import * as account from "../../../src/services/account-session";
@@ -97,12 +100,16 @@ const engine = vi.hoisted(() => ({
     vi.fn<(params: TurnStartParams & { turnId: string }) => Promise<TurnStartResult | void>>(),
   steerTurn: vi.fn<(params: TurnSteerParams) => Promise<TurnSteerResult>>(),
   cancelTurn: vi.fn<(sessionId: string, turnId?: string) => Promise<TurnCancelResult>>(),
+  closeBrowserSession: vi.fn<() => Promise<void>>(),
   respondElicitation: vi.fn(),
   respondPermission: vi.fn(),
   images: true,
 }));
 
-vi.mock("../../../src/services/agent/client", () => ({ AgentLink: { open: engine.open } }));
+vi.mock("../../../src/services/agent/client", () => ({
+  AgentLink: { open: engine.open },
+  closeBrowserSession: engine.closeBrowserSession,
+}));
 vi.mock("../../../src/lib/database", () => ({
   getDatabase: () => db,
   DB_PATH: ":memory:",
@@ -1070,24 +1077,35 @@ describe("stopping the current turn", () => {
       expect(await click()).toEqual({ armed: true, done: false });
     });
 
-    it.each(["hide", "archive"])("%s ends the wait even if the chat reopens", async (act) => {
+    it.each(["hide", "archive"])("refuses a reply during %s before cleanup", async (act) => {
+      const { click, finish } = await card(false);
+      endIn("A", "plan");
+      expect(await click()).toMatchObject({ armed: true });
+      const cleanup = Promise.withResolvers<void>();
+      engine.closeBrowserSession.mockReturnValueOnce(cleanup.promise);
+      const archive = act === "archive" ? archiveWorkspace("w") : undefined;
+      try {
+        if (archive) await vi.waitFor(() => expect(engine.closeBrowserSession).toHaveBeenCalled());
+        else hideChat(db, sessionId);
+        finish();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(starts()).toEqual(["A"]);
+        expect(await ids()).toEqual([]);
+        await expect(send("late")).rejects.toThrow(/archived/);
+      } finally {
+        cleanup.resolve();
+        await archive;
+      }
+    });
+
+    it("can resume a workspace restored before confirmation", async () => {
       const { click, finish } = await card(false);
       endIn("A", "plan");
       await click();
-      if (act === "hide") {
-        db.exec("UPDATE sessions SET is_hidden = 1");
-        invalidate(["sessions"]);
-        db.exec("UPDATE sessions SET is_hidden = 0");
-      } else {
-        db.exec("UPDATE workspaces SET state = 'archived'");
-        invalidate(["workspaces"]);
-        db.exec("UPDATE workspaces SET state = 'ready'");
-      }
-      invalidate(["sessions", "workspaces"]);
+      await archiveWorkspace("w");
+      await unarchiveWorkspace("w");
       finish();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(starts()).toEqual(["A"]);
-      expect(await ids()).toEqual([]);
+      await vi.waitFor(() => expect(starts()).toEqual(["A", "step-auth"]));
     });
 
     it.each([fromPerson, fromChat])("Stop by $kind ends the wait", async (by) => {

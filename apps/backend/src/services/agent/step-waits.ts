@@ -59,7 +59,6 @@ export function matchesRequest({ sessionId, partId, step }: Click, queue: Queued
 
 export function waitForStep(
   { partId, step, sessionId }: Click,
-  isOpen: () => boolean,
   read: (since: string) => Reading,
   send: (message: string) => Promise<void>
 ) {
@@ -67,23 +66,17 @@ export function waitForStep(
   const since = new Date().toISOString();
   const target = step.step === "agent" ? step.agent : step.step;
   const timer = setTimeout(stop, 15 * 60_000).unref();
-  const unwatch = onInvalidate((resources, ctx) => {
-    if (
-      !ctx?.sessionIds?.length &&
-      (resources.includes("sessions") || resources.includes("workspaces")) &&
-      !isOpen()
-    )
-      return stop();
-    if (
-      step.step === "app" &&
-      (resources.includes("integrations") || resources.includes("settings"))
-    )
-      void check().catch(reportFailure);
-  });
+  const unwatch =
+    step.step === "app"
+      ? onInvalidate((resources) => {
+          if (resources.includes("integrations") || resources.includes("settings"))
+            void check().catch(reportFailure);
+        })
+      : undefined;
   let reading = 0;
   function stop() {
     clearTimeout(timer);
-    unwatch();
+    unwatch?.();
     waits.delete(partId);
   }
   async function check(result = read(since)) {

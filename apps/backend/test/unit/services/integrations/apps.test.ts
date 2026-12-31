@@ -157,7 +157,6 @@ async function clickFor(app: string) {
   const send = vi.fn(async (_message: string) => {});
   await waitForStep(
     { step, partId: "card", sessionId: "chat" },
-    () => true,
     (since) => personStep(step, { status: vi.fn() }, since),
     send
   );

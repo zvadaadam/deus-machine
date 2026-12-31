@@ -316,12 +316,11 @@ export async function awaitStep(
   read: (since: string) => Promise<{ reply?: string }>
 ) {
   const { sessionId, partId } = click;
-  const isOpen = () => !!localChat(sessionId);
-  if (!isOpen() || !matchesRequest(click, queuedMessages(sessionId)))
+  if (!localChat(sessionId) || !matchesRequest(click, queuedMessages(sessionId)))
     return { armed: false, done: false };
 
   // Two windows acting on one card name the same send, including while it is queued.
-  return waitForStep(click, isOpen, read, async (content) => {
+  return waitForStep(click, read, async (content) => {
     await send({
       ...continuedSettings(sessionId),
       sessionId,

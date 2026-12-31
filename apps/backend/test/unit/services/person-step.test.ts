@@ -123,9 +123,7 @@ it("a saved or rejected key sends nothing, a checked correction sends once witho
   });
   const send = vi.fn(async (_message: string) => {});
   const confirm = (since?: string) => personStep(step, agents, since);
-  expect(
-    await waitForStep({ sessionId: "s", partId: "p", step }, () => true, confirm, send)
-  ).toEqual({
+  expect(await waitForStep({ sessionId: "s", partId: "p", step }, confirm, send)).toEqual({
     armed: true,
     done: false,
   });

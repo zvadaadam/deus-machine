@@ -109,12 +109,7 @@ ${status}
     stubGh("true");
     const send = vi.fn(async (_message: string) => {});
     const read = vi.fn(async () => ({}));
-    await waitForStep(
-      { sessionId: "chat", partId: "gh", step: { step: "github" } },
-      () => true,
-      read,
-      send
-    );
+    await waitForStep({ sessionId: "chat", partId: "gh", step: { step: "github" } }, read, send);
     expect((await getGhIdentity()).login).toBe("octo");
     expect(send).toHaveBeenCalledExactlyOnceWith("I signed in to GitHub. Carry on.");
     expect(read).toHaveBeenCalledOnce();
