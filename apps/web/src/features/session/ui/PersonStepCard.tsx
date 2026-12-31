@@ -23,7 +23,11 @@ export type PersonStepState =
    * `again`: a sign-in that stopped working. `setup`: the button opens the page where it is set up.
    * `busy`: the button was pressed and nothing has answered yet.
    */
-  | { status: "todo"; way?: "install" | "again" | "setup" | "off" | "check"; busy?: boolean }
+  | {
+      status: "todo";
+      way?: "install" | "again" | "setup" | "off" | "check" | "unchecked";
+      busy?: boolean;
+    }
   /** Under way. A sign-in's button opens its page again; a device login asks for `code`. */
   | { status: "doing"; code?: string; install?: { percent?: number } }
   | { status: "done"; as?: string }
@@ -61,6 +65,8 @@ function readTodo(step: PersonStep, way: Extract<PersonStepState, { status: "tod
       return { status: "Not installed", action: "Install" };
     case "off":
       return { status: "Off", action: "Open Customize" };
+    case "unchecked":
+      return { status: "Not checked", action: "Open Customize" };
     case "check":
       return { status: "Couldn’t check", action: "Open Customize" };
     case "again":

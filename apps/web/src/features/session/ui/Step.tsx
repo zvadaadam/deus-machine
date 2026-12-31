@@ -162,12 +162,12 @@ function AppStep(props: Props<"app">) {
   function read(): PersonStepState {
     if (!enabled) return { status: "unavailable", why: "customize-off" };
     if (error) return { status: "unknown" };
-    if (!view || action === "checking") return { status: "checking" };
+    if (!view) return { status: "checking" };
     if (action === "unavailable") return { status: "unavailable", why: "soon" };
     if (action === "done") return { status: "done", as: view.connection?.label ?? undefined };
     const todo = { status: "todo", busy: click.busy } as const;
     if (view.readiness === "disabled") return { ...todo, way: "off" };
-    if (view.readiness === "ready") return { ...todo, way: "check" };
+    if (view.readiness === "ready") return { ...todo, way: view.checkedAt ? "check" : "unchecked" };
     return { ...todo, way: "setup" };
   }
   return (

@@ -77,7 +77,16 @@ const renderStep = (step: PersonStep) =>
 it("offers no app action when Customize is off and routes local commands and keys to Customize", () => {
   const snapshot = composeSnapshot(CATALOG, {
     catalogVersion: CATALOG.version,
-    apps: [],
+    apps: [
+      {
+        id: "linear",
+        enabled: true,
+        connection: { kind: "oauth", status: "active", label: null, lastError: null },
+        checkedAt: null,
+        checkError: null,
+        toolCount: null,
+      },
+    ],
     skills: [],
     plugins: [],
     brokered: {},
@@ -90,6 +99,8 @@ it("offers no app action when Customize is off and routes local commands and key
   expect(blocked).toContain("Customize is off");
   expect(buttons(blocked)).toEqual([]);
   data.customize = true;
+  expect(buttons(renderStep(linear))).toEqual(["Open Customize"]);
+  expect(renderStep(linear)).toContain("Not checked");
   for (const app of ["playwright", "render"])
     expect(buttons(renderStep({ step: "app", app }))).toEqual(["Open Customize"]);
 });

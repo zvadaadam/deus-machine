@@ -17,10 +17,9 @@ vi.mock("../../../../src/lib/database", () => ({
     return `${state.dir}/deus.db`;
   },
 }));
-vi.mock("../../../../src/services/query-engine", () => ({
-  invalidate: () => {
-    state.invalidations += 1;
-  },
+vi.mock("../../../../src/services/settings.service", async (original) => ({
+  ...(await original<typeof import("../../../../src/services/settings.service")>()),
+  getAllSettings: () => ({ experimental_customize: true }),
 }));
 vi.mock("../../../../src/services/gh.service", () => ({
   runGh: async () => {
@@ -69,6 +68,9 @@ vi.mock("../../../../src/services/integrations/skill-files", async (importOrigin
   };
 });
 
+import { onInvalidate } from "../../../../src/services/query-engine";
+import { personStep } from "../../../../src/services/agent/person-step";
+import { forgetStepWaits, waitForStep } from "../../../../src/services/agent/step-waits";
 import { composeSnapshot } from "@shared/integrations/compose";
 import {
   getState,
@@ -106,6 +108,7 @@ import {
   getConnection,
   getInstallation,
   readAppTools,
+  recordAppCheck,
   upsertInstallation,
 } from "../../../../src/services/integrations/store";
 import * as vault from "../../../../src/services/integrations/vault";
@@ -126,9 +129,13 @@ beforeEach(() => {
   vault.__resetVaultKeyForTests();
   __resetCredentialCacheForTests();
   startIntegrations(PORT);
+  return onInvalidate(() => {
+    state.invalidations++;
+  });
 });
 
 afterEach(async () => {
+  forgetStepWaits();
   await settleChecks();
   await settleSkillJobs();
   state.db?.close();
@@ -145,7 +152,71 @@ const appProxy = (id: string) => ({
   required: false,
 });
 
+async function clickFor(app: string) {
+  const step = { step: "app", app } as const;
+  const send = vi.fn(async (_message: string) => {});
+  await waitForStep(
+    { step, partId: "card", sessionId: "chat" },
+    () => true,
+    (since) => personStep(step, { status: vi.fn() }, since),
+    send
+  );
+  return send;
+}
+
 describe("apps", () => {
+  it("switching an app back on needs a successful check started after the click", async () => {
+    await connectApp({ appId: "sentry", values: { token: "first" } });
+    await settleChecks();
+    const held = Promise.withResolvers<ProbeResult>();
+    const current = Promise.withResolvers<ProbeResult>();
+    const probe = vi
+      .mocked(probeServer)
+      .mockClear()
+      .mockReturnValueOnce(held.promise)
+      .mockReturnValueOnce(current.promise);
+    const old = checkApp("sentry");
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
+    setAppEnabled("sentry", false);
+    const send = await clickFor("sentry");
+    setAppEnabled("sentry", true);
+    await Promise.resolve();
+    held.resolve({ ok: true, tools: [], error: null, unauthorized: false });
+    await old;
+    await Promise.resolve();
+    const before = send.mock.calls.length;
+    current.resolve({ ok: true, tools: [], error: null, unauthorized: false });
+    await settleChecks();
+    expect(before).toBe(0);
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledExactlyOnceWith("I connected Sentry. Carry on.");
+  });
+
+  it("a present CLI token that the server refuses never completes the step", async () => {
+    await connectApp({ appId: "github", values: { fromCli: "gh" } });
+    await settleChecks();
+    markNeedsReauth(getInstallation("app", "github")!.connectionId!, "Sign in again");
+    const refused = { ok: false, unauthorized: true, tools: [], error: "Rejected" };
+    vi.mocked(probeServer).mockResolvedValueOnce(refused).mockResolvedValueOnce(refused);
+    recordAppCheck("github", { error: null, at: "2000-01-01T00:00:00.000Z" });
+    const send = await clickFor("github");
+    await resolveTurnApps();
+    await settleChecks();
+    expect(app("github").readiness).toBe("needs_reauth");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("the tool starts a missing check and a second call shares it", async () => {
+    upsertInstallation({ kind: "app", itemId: "context7", explicit: true });
+    const probe = vi.mocked(probeServer).mockClear();
+    const ask = () => personStep({ step: "app", app: "context7" }, { status: vi.fn() });
+    expect((await ask()).text).toContain("Deus is checking");
+    await ask();
+    await settleChecks();
+    expect(probe).toHaveBeenCalledOnce();
+    expect((await ask()).reply).toBeDefined();
+  });
+
   it("a replacement account waits for its own check", async () => {
     await connectApp({ appId: "sentry", values: { token: "first" } });
     await settleChecks();

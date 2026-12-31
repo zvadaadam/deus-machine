@@ -23,7 +23,7 @@ import {
   type AppView,
   type IntegrationsSnapshot,
 } from "@shared/integrations/types";
-import { opensSignInPage } from "@shared/integrations/compose";
+import { opensSignInPage, runsOnThisComputer } from "@shared/integrations/compose";
 import { openExternal } from "@/platform/native/window";
 import { useDeusCloudSignIn } from "@/shared/hooks/useDeusCloudSignIn";
 import {
@@ -88,7 +88,7 @@ export function AppDetail({
   const tools = toolList.data ?? [];
   const plugins = snapshot.plugins.filter((p) => p.plugin.apps.includes(app.id));
   const status = appStatus(view);
-  const runsHere = app.local || app.transport.type === "stdio";
+  const runsHere = runsOnThisComputer(app);
 
   // The header's action: the quickest way to a working app.
   const primary = !view.installed ? (

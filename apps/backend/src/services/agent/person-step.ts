@@ -5,7 +5,9 @@ import { HARNESSES } from "@shared/harnesses";
 import { CATALOG } from "@shared/integrations/catalog";
 import { catalogApp, composeSnapshot } from "@shared/integrations/compose";
 import { appStepAction, PersonStepSchema } from "@shared/person-step";
-import { getSetting } from "../settings.service";
+import { isExperimentalFeatureEnabled } from "@shared/experimental";
+import { checkApp } from "../integrations/checks";
+import { getAllSettings } from "../settings.service";
 import { ghSignInStatus } from "../gh-identity.service";
 import { getState } from "../integrations";
 import type { LocalAgents } from "./local-agents";
@@ -31,7 +33,8 @@ function unknown(name: string) {
 /** Only a confirmed account supplies a reply. It never includes account details. */
 export async function personStep(
   input: unknown,
-  agents: Pick<LocalAgents, "status">
+  agents: Pick<LocalAgents, "status">,
+  since?: string
 ): Promise<{ text: string; isError?: true; reply?: string }> {
   const step = PersonStepSchema.parse(input);
   switch (step.step) {
@@ -72,8 +75,9 @@ export async function personStep(
           text: `Unknown app. Nothing was shown. Use one of these ids in app: ${CATALOG.apps.map((app) => app.id).join(", ")}.`,
         };
       const name = view.app.name;
-      if (getSetting("experimental_customize") !== true) return unavailable(name);
-      switch (appStepAction(view)) {
+      if (!isExperimentalFeatureEnabled(getAllSettings(), "experimental_customize"))
+        return unavailable(name);
+      switch (appStepAction(view, since)) {
         case "done":
           return {
             text: `${name} is already connected. If its tools are missing, check again next turn.`,
@@ -82,6 +86,7 @@ export async function personStep(
         case "unavailable":
           return unavailable(name);
         case "checking":
+          void checkApp(step.app);
           return {
             text: `Deus is checking ${name}. If you need it, end your turn and ask the person to reply when it is ready.`,
           };

@@ -44,6 +44,10 @@ function appReadiness(
   return state.connection.status === "active" ? "ready" : "needs_connection";
 }
 
+export function runsOnThisComputer(app: CatalogApp) {
+  return app.local || app.transport.type === "stdio";
+}
+
 /**
  * Whether an installed app reaches cloud turns: one Deus Cloud holds an
  * account for, or a public remote server that needs none. An account held on
@@ -55,7 +59,7 @@ export function appReachesCloud(
   app: CatalogApp,
   connection: Pick<ConnectionView, "kind" | "status"> | null
 ): boolean {
-  if (app.local || app.transport.type === "stdio") return false;
+  if (runsOnThisComputer(app)) return false;
   if (connection?.kind === "managed") return connection.status === "active";
   return app.auth.kind === "none" && app.transport.type === "http";
 }

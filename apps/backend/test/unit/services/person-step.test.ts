@@ -3,7 +3,7 @@
 import { expect, it, vi } from "vitest";
 import type { AgentAuthAnswer } from "@shared/agent-auth";
 import type { IntegrationsState } from "@shared/integrations/types";
-import { getSetting } from "../../../src/services/settings.service";
+import { getAllSettings } from "../../../src/services/settings.service";
 import { waitForStep } from "../../../src/services/agent/step-waits";
 import { invalidate } from "../../../src/services/query-engine";
 import { personStep } from "../../../src/services/agent/person-step";
@@ -11,7 +11,10 @@ import { ghSignInStatus } from "../../../src/services/gh-identity.service";
 import { getState } from "../../../src/services/integrations";
 
 vi.mock("../../../src/services/gh-identity.service", () => ({ ghSignInStatus: vi.fn() }));
-vi.mock("../../../src/services/settings.service", () => ({ getSetting: vi.fn(() => true) }));
+vi.mock("../../../src/services/settings.service", () => ({
+  getAllSettings: vi.fn(() => ({ experimental_customize: true })),
+}));
+vi.mock("../../../src/services/integrations/checks", () => ({ checkApp: vi.fn() }));
 vi.mock("../../../src/services/integrations", () => ({ getState: vi.fn() }));
 
 const agents = { status: vi.fn<() => Promise<AgentAuthAnswer>>() };
@@ -84,7 +87,7 @@ it("offers only catalog apps and follows availability even before an install", a
   vi.mocked(getState).mockReturnValue(state);
   const step = { step: "app", app: "linear" } as const;
   expect((await personStep(step, agents)).text).toContain("connect Linear");
-  vi.mocked(getSetting).mockReturnValueOnce(false);
+  vi.mocked(getAllSettings).mockReturnValueOnce({});
   expect((await personStep(step, agents)).text).toContain("cannot connect Linear");
   state.unavailable.linear = "soon";
   expect((await personStep(step, agents)).text).toContain("cannot connect Linear");
@@ -115,7 +118,7 @@ it("a saved or rejected key sends nothing, a checked correction sends once witho
     cloudTurns: false,
   });
   const send = vi.fn(async (_message: string) => {});
-  const confirm = () => personStep(step, agents);
+  const confirm = (since?: string) => personStep(step, agents, since);
   expect(
     await waitForStep({ sessionId: "s", partId: "p", step }, () => true, confirm, send)
   ).toEqual({
@@ -129,7 +132,7 @@ it("a saved or rejected key sends nothing, a checked correction sends once witho
   app.connection = { kind: "secret", status: "active", label: null, lastError: null };
   await changed();
   expect((await confirm()).text).toContain("checking Render");
-  app.checkedAt = "first";
+  app.checkedAt = new Date().toISOString();
   app.checkError = "bad key";
   await changed();
   app.connection.status = "needs_reauth";
@@ -139,8 +142,13 @@ it("a saved or rejected key sends nothing, a checked correction sends once witho
   app.checkError = null;
   await changed();
   expect(send).not.toHaveBeenCalled();
-  app.checkedAt = "second";
+  app.checkedAt = new Date().toISOString();
+  vi.mocked(getAllSettings).mockReturnValueOnce({ experimental_customize: false });
   await changed();
+  expect(send).not.toHaveBeenCalled();
+  invalidate(["settings"]);
+  await Promise.resolve();
+  expect(send).toHaveBeenCalledOnce();
   await changed();
   expect(send).toHaveBeenCalledExactlyOnceWith("I connected Render. Carry on.");
 });
