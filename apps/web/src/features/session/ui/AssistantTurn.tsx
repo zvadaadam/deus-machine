@@ -41,8 +41,7 @@ export const AssistantTurn = memo(function AssistantTurn(props: AssistantTurnPro
   const { messages } = props;
   const parts = useMemo(() => messages.flatMap((message) => message.parts ?? []), [messages]);
   // Keep the catalog out of the streaming path unless a server actually failed.
-  if (parts.some((part) => part.type === "tool" && failedServer(part)))
-    return <FailedCallTurn {...props} parts={parts} />;
+  if (parts.some(failedServer)) return <FailedCallTurn {...props} parts={parts} />;
   return <Turn {...props} parts={parts} />;
 });
 
@@ -54,10 +53,10 @@ function FailedCallTurn(props: TurnProps) {
   let appSteps = shown;
   if (!cloud && data)
     for (const part of props.parts) {
-      if (part.type !== "tool" || shown.has(part.id)) continue;
+      if (shown.has(part.id)) continue;
       const server = failedServer(part);
       const view = server && failedApp(data.apps, server, props.turn?.execution?.harness);
-      if (view) {
+      if (view && ![...appSteps.values()].includes(view.app.id)) {
         if (appSteps === shown) appSteps = new Map(shown);
         appSteps.set(part.id, view.app.id);
       }

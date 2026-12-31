@@ -127,6 +127,7 @@ function Follow({ row }: { row: Click }) {
       void runtime
         .call(api.continueAfterStep, { sessionId, partId, step, after })
         .catch((error) => toast.error(getErrorMessage(error)));
+    return undefined;
   }, [client, row, done, sessionId, partId, step, after]);
   return null;
 }

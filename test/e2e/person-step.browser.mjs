@@ -1,8 +1,9 @@
-// A local chat needs GitHub, then a fresh app sign-in. Two windows see each
-// step, and the scripted agent gets exactly one reply from each sign-in.
+// A local chat needs GitHub, Linear and Codex. Two windows see each step,
+// and the scripted agent gets exactly one reply from each sign-in.
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
 import { once } from "node:events";
+import { mock } from "node:test";
 import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright";
@@ -14,9 +15,10 @@ import { connectBackend } from "./lib/operations.mjs";
 import { freePort, until } from "./remote-access/stack.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
-const prompt = "Publish this branch and check the issue tracker.";
+const prompt = "Publish this branch, check the issue tracker and get Codex ready for a review.";
 const github = "I signed in to GitHub. Carry on.";
 const linear = "I connected Linear. Carry on.";
+const codex = "Codex is ready. Carry on.";
 
 if (process.send) await backend();
 else await run();
@@ -45,11 +47,16 @@ async function backend() {
         error: "Request failed",
       };
       yield { say: "The branch is up. I need Linear to check the issues." };
-    } else {
-      assert.equal(input, linear);
+    } else if (input === linear) {
       const result = yield { call: { server: "linear", tool: "list_issues" } };
       assert.equal(result.output, "[]");
-      yield { say: "Linear has no open issues." };
+      yield request({ step: "agent", agent: "codex-app-server" });
+      yield { say: "Linear has no open issues. Sign in to Codex for the review." };
+    } else {
+      assert.equal(input, codex);
+      const result = yield request({ step: "agent", agent: "codex-app-server" });
+      assert.match(result.output, /already signed in/);
+      yield { say: "Codex is signed in and ready for the review." };
     }
     yield { end: true };
   });
@@ -60,7 +67,41 @@ async function backend() {
     await import("../../apps/backend/src/services/integrations/store.ts");
   const connection = createConnection({ appId: "linear", kind: "oauth", status: "needs_reauth" });
   upsertInstallation({ kind: "app", itemId: "linear", connectionId: connection.id });
+  await standInForCodex();
   process.send(getServerPort());
+}
+
+// Substitute only the CLI's status and sign-in. Every client uses the usual socket and actions.
+async function standInForCodex() {
+  const { getLocalAgents } = await import("../../apps/backend/src/services/agent/service.ts");
+  const { publish } = await import("../../apps/backend/src/services/streams.ts");
+  const { agentAuthChanges } = await import("../../shared/api/settings.ts");
+  const agents = getLocalAgents();
+  const status = agents.status.bind(agents);
+  const harness = "codex-app-server";
+  const method = { id: "web", label: "Web", kind: "browser", credential: "subscription" };
+  let auth = { harness, state: "signed_out", methods: [method] };
+  let login;
+  mock.method(agents, "status", async () => {
+    const current = await status("claude-code");
+    return {
+      auth: [...current.auth, auth],
+      clis: [...current.clis, { harness, state: "ready" }],
+      logins: login ? [login] : [],
+    };
+  });
+  mock.method(agents, "signIn", async (id, choice) => {
+    assert.equal(id, harness);
+    assert.equal(choice, method.id);
+    login = { harness, loginId: "test", url: "https://example.org/login" };
+    publish(agentAuthChanges, {}, { started: login });
+    return { login };
+  });
+  process.once("message", () => {
+    login = undefined;
+    auth = { ...auth, state: "signed_in", email: "river@example.org" };
+    publish(agentAuthChanges, {}, { auth });
+  });
 }
 
 async function run() {
@@ -172,6 +213,9 @@ esac
       await page
         .context()
         .route("https://github.com/**", (route) => route.fulfill({ body: "Device sign-in" }));
+      await page
+        .context()
+        .route("https://example.org/**", (route) => route.fulfill({ body: "Agent sign-in" }));
       await page.goto(url);
     }
     const composer = desktop.locator("textarea").first();
@@ -221,16 +265,35 @@ esac
     await shot("linear");
     await card(desktop, "Linear").getByRole("button", { name: "Sign in again" }).click();
     for (const page of pages) {
-      await page.getByText("Linear has no open issues.").waitFor();
+      await page.getByText("Linear has no open issues. Sign in to Codex for the review.").waitFor();
       await card(page, "Linear").getByText("Connected", { exact: true }).waitFor();
     }
+    await shot("codex");
+    await card(phone, "Codex").getByRole("button", { name: "Sign in", exact: true }).tap();
+    for (const page of pages)
+      await card(page, "Codex").getByRole("button", { name: "Open again" }).waitFor();
+    await shot("waiting");
+    child.send("finish");
+    for (const page of pages) {
+      await page.getByText("Codex is signed in and ready for the review.").waitFor();
+      assert.equal(
+        await card(page, "Codex").getByText("Signed in as river@example.org").count(),
+        2
+      );
+    }
     await shot("done");
+    // The CLI signs out and back in elsewhere. Old cards change on return without a new message.
+    const last = card(phone, "GitHub").last();
+    await rm(path.join(dir, "signed-in"));
     await phone.reload();
-    await phone.getByText("Linear has no open issues.").waitFor();
+    await last.getByRole("button", { name: "Sign in", exact: true }).waitFor();
+    await writeFile(path.join(dir, "signed-in"), "yes");
+    await phone.reload();
+    await last.getByText("Signed in as @river").waitFor();
     const { messages } = await client.read("messages", { sessionId });
     assert.deepEqual(
       messages.filter((m) => m.role === "user").map((m) => m.parts[0].text),
-      [prompt, github, linear]
+      [prompt, github, linear, codex]
     );
     passed = true;
     console.log("Person step journey passed");

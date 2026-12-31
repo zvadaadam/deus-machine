@@ -970,6 +970,44 @@ describe("stopping the current turn", () => {
       });
     });
 
+    it.each([true, false])(
+      "continues one card once in Plan mode across two windows (queued: %s)",
+      async (queued) => {
+        await sendIn("A", "plan");
+        if (!queued) endIn("A", "plan");
+        const complete = () =>
+          run(api.continueAfterStep, {
+            sessionId,
+            partId: "auth",
+            step: { step: "agent", agent: "claude-code" },
+          });
+        await Promise.all([complete(), complete()]);
+        if (queued) {
+          expect(await ids()).toEqual(["step-auth"]);
+          endIn("A", "plan");
+        }
+        await vi.waitFor(() => expect(starts()).toEqual(["A", "step-auth"]));
+        expect(lastStart()).toEqual(["Claude Code is ready. Carry on.", "plan"]);
+        expect(engine.steerTurn).not.toHaveBeenCalled();
+        endIn("step-auth", "plan");
+        await complete();
+        expect(starts()).toEqual(["A", "step-auth"]);
+      }
+    );
+
+    it("does not speak for a step once the person has already replied", async () => {
+      await sendIn("A");
+      endIn("A", "bypass_permissions");
+      await run(api.continueAfterStep, {
+        sessionId,
+        partId: "auth",
+        step: { step: "github" },
+        after: "older",
+      });
+      expect(starts()).toEqual(["A"]);
+      expect(await ids()).toEqual([]);
+    });
+
     it("starts a new turn in Plan mode after a Plan turn", async () => {
       await sendIn("A", "plan");
       endIn("A", "plan");

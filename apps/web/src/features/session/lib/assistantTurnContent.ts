@@ -96,6 +96,11 @@ export function assistantTurnContent(
       else if (part.state === "streaming") work.push(part);
       continue;
     }
+    // The agent may ask again for the button already shown beneath a failed call.
+    if (appSteps?.size && part.type === "tool") {
+      const request = requestedStep(part);
+      if (request?.step === "app" && [...appSteps.values()].includes(request.app)) continue;
+    }
     const app = appSteps?.get(part.id);
     if (app && part.type === "tool") {
       finishWork();

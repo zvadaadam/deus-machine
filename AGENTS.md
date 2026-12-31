@@ -262,7 +262,7 @@ browser. The chat's turn note tells it where it browses (`windowBrowser` in
   the page's site, and what acts on the whole jar is refused, so `agent-browser cookies clear`
   cannot sign the person out everywhere. Browser tabs keep Electron's own user agent: do not set a
   Chrome-looking one (another Electron app measured Google's sign-in refusing it).
-- **A step only the person can do** (a sign-in, a 2FA code, a captcha) has no tool and no card. The
+- **A step on a web page only the person can do** (a sign-in there, a 2FA code, a captcha) stays on that page. The
   note tells the agent to say in chat what it needs and on which page and to end its turn; the
   person does it in that tab and replies. It never asks for a password in chat.
 - **The link.** Electron main listens on a loopback port from startup (`agent-browser-bridge.ts`)
@@ -425,9 +425,32 @@ A turn is one list of rows in recorded order: words, runs of work and cards
 bubbles, the default, or the full run) draw that list, and a row keeps its key
 and place while the turn runs and when it ends. In bubbles, an ended turn
 closes its rows under one "Worked" line, except its closing words (else the
-last send, else the last passage), a card still waiting, `BrowserShow`, pictures and
+last send, else the last passage), a card still waiting, `PersonStep`, `BrowserShow`, pictures and
 recordings. A turn with no words keeps its last card. Each stretch of a turn
 split by a steer is its own list. Nested sub-agents read as the full run.
+
+`PersonStep` offers a button in a local chat, including in Plan mode.
+The call names the computer's GitHub sign-in, a local agent to install or
+sign in to, or an app from the catalog to connect (`shared/person-step.ts`).
+It gives no words or address. It checks the account and answers at once.
+The completed call's input identifies the card even when the agent gives
+no result text. Under a failed app call the same button appears when the
+catalog app's account needs a connection or another sign-in. A second
+request for that app in the same reply gets no second button.
+`session/ui/Step.tsx` reads the live account and uses the actions from
+Settings or Customize. `PersonStepCard.tsx` owns the words and the display.
+A new reason the step cannot be done goes in `PersonStepBlock`.
+
+Only a window where the person used the card follows it to send a reply
+(`session/hooks/StepDelivery.tsx`). Its pending sends live in that tab's
+session storage for ten minutes, across a reload. A change in another
+window reaches it through the GitHub and agent login streams and the apps
+subscription. It checks the CLIs again on return, since a terminal login
+has no event. The reply names no account and leaves the draft alone.
+`continueAfterStep` skips a closed chat or one the person has since
+answered. Two windows using the same card send the same turn id, so the
+queue accepts one message, in the chat's mode. An outside sign-in alone
+changes the cards and sends nothing.
 
 `tell_user` (setting `agent_messages`, on by default) lets a local chat's
 agent send the person a message while it works. The call stores nothing: the
@@ -1311,6 +1334,9 @@ the catalog can move to a package the day Deus Cloud reads it too.
   that expires mid-turn is refreshed on the call that needs it, and no agent
   process or config file (Codex writes its MCP servers to disk) holds a
   provider's token. Never put an account's token in a turn's `mcpServers`.
+  For a catalog account that needs another sign-in, only a failed
+  `tools/call` tells the agent the person has a button beneath the call.
+  Setup and tool-list requests have no row in chat.
   Local (stdio) servers and servers with no account are named directly.
   Gemini uses plain app ids. Claude reserves `computer` and `deus`. Codex uses
   `deus_<id>` (`shared/mcp-servers.ts`), since the engine refuses a Codex turn

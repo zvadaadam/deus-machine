@@ -43,17 +43,15 @@ function GitHubStep({ start }: { start: Start }) {
   const status = login.ghStatus;
   useCheckOnReturn(status.refetch);
   const gh = status.data;
-  const state: PersonStepState = status.isError
-    ? { status: "unknown" }
-    : !gh
-      ? { status: "checking" }
-      : gh.isAuthenticated
-        ? { status: "done", as: gh.login ? `@${gh.login}` : undefined }
-        : !gh.isInstalled
-          ? { status: "unavailable", why: "missing" }
-          : login.page
-            ? { status: "doing", code: login.page.code }
-            : { status: "todo", busy: login.isPending };
+  function read(): PersonStepState {
+    if (status.isError && !status.isFetching) return { status: "unknown" };
+    if (!gh || status.isError) return { status: "checking" };
+    if (gh.isAuthenticated) return { status: "done", as: gh.login ? `@${gh.login}` : undefined };
+    if (!gh.isInstalled) return { status: "unavailable", why: "missing" };
+    if (login.page) return { status: "doing", code: login.page.code };
+    return { status: "todo", busy: login.isPending };
+  }
+  const state = read();
   function act() {
     if (state.status === "unknown") return void status.refetch();
     if (login.page) {
@@ -81,7 +79,7 @@ function AgentStep({ step, start }: { step: StepOf<"agent">; start: Start }) {
       case "checking":
         return { status: "checking" };
       case "failed":
-        return { status: "unknown" };
+        return auth.isFetching ? { status: "checking" } : { status: "unknown" };
       case "signed-in":
         return { status: "done", as: local.auth.email };
       case "first-turn":
@@ -118,12 +116,17 @@ function AgentStep({ step, start }: { step: StepOf<"agent">; start: Start }) {
 }
 
 function AppStep({ step, start }: { step: StepOf<"app">; start: Start }) {
-  const { data, error, refetch } = useIntegrations();
+  const { data, error, refetch, isLoading } = useIntegrations();
   const view = data?.apps.find((v) => v.source === "catalog" && v.app.id === step.app);
   if (!view) {
-    if (!error) return null;
+    if (!isLoading && !error) return null;
     return (
-      <PersonStepCard step={step} name="App" state={{ status: "unknown" }} onAction={refetch} />
+      <PersonStepCard
+        step={step}
+        name="App"
+        state={{ status: isLoading ? "checking" : "unknown" }}
+        onAction={refetch}
+      />
     );
   }
   if (view.readiness === "ready")

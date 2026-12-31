@@ -4,8 +4,8 @@ import { agentReadiness } from "@shared/agent-readiness";
 import { HARNESSES } from "@shared/harnesses";
 import { CATALOG } from "@shared/integrations/catalog";
 import { composeSnapshot } from "@shared/integrations/compose";
-import { ValidationError } from "../../lib/errors";
 import { PersonStepSchema, type PersonStep } from "@shared/person-step";
+import { ValidationError } from "../../lib/errors";
 import { ghSignInStatus } from "../gh-identity.service";
 import { getState } from "../integrations";
 import type { LocalAgents } from "./local-agents";
@@ -22,7 +22,7 @@ function unavailable(name: string) {
   };
 }
 
-export async function personStep(input: unknown, agents: LocalAgents) {
+export async function personStep(input: unknown, agents: Pick<LocalAgents, "status">) {
   const step = PersonStepSchema.parse(input);
   switch (step.step) {
     case "github": {
@@ -36,7 +36,11 @@ export async function personStep(input: unknown, agents: LocalAgents) {
       const agent = agentReadiness(await agents.status(step.agent), step.agent);
       if (agent.state === "ready") return { text: `${name} is already signed in. Go on.` };
       if (agent.state === "signed_out") return shown(`sign in to ${name}`);
-      if (agent.state === "not_installed" || agent.status === "failed") return unavailable(name);
+      if (agent.state === "not_installed") return unavailable(name);
+      if (agent.status === "failed")
+        return {
+          text: `Deus could not check ${name}. The person can check again in this chat. End your turn if you need their help.`,
+        };
       return shown(`install ${name}`);
     }
     case "app": {

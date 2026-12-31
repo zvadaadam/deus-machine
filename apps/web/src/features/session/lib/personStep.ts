@@ -3,7 +3,7 @@
 import { appServerName, DEUS_TOOLS_SERVER, toolCardInput } from "@shared/mcp-servers";
 import { LOCAL_HARNESSES, knownHarness } from "@shared/harnesses";
 import { PERSON_STEP, PersonStepSchema, type PersonStep } from "@shared/person-step";
-import type { ToolPart } from "@shared/protocol-types";
+import type { Part, ToolPart, UnknownPart } from "@shared/protocol-types";
 import type { AppView } from "@shared/integrations/types";
 
 export function requestedStep(part: ToolPart): PersonStep | undefined {
@@ -16,7 +16,8 @@ export function requestedStep(part: ToolPart): PersonStep | undefined {
   return undefined;
 }
 
-export function failedServer(part: ToolPart) {
+export function failedServer(part: Part | UnknownPart) {
+  if ("raw" in part || part.type !== "tool") return undefined;
   if (
     part.state.status === "failed" &&
     !part.state.closure &&
