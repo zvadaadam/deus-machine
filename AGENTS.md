@@ -432,17 +432,20 @@ split by a steer is its own list. Nested sub-agents read as the full run.
 `PersonStep` gives a local chat a button for GitHub, a local agent or a catalog app,
 even in Plan mode. Only a completed top-level call draws it. Bots lack the tool.
 Deus supplies the page. Gemini and, on another device, Claude take a code in chat.
-Apps require Customize. Each Connect starts a fresh sign-in. Keys, variables,
-switches, local commands and a missing Deus login open the app in Customize.
+Apps require Customize. Connect asks again. The card keeps no sign-in page for
+an app. Keys, variables, switches, local commands and a missing Deus login
+open the app in Customize.
 
 A click arms `awaitStep` in the backend unless a message from the person is
-queued or they sent one after the request. Check again only reads. The person's
+queued or they sent one after the request. A scheduled Continue counts as the
+person's message for a click made after it. Check again only reads. The person's
 next send, queue, steer, Retry, Continue or Resume in that chat ends the wait.
 So do any Stop, fifteen minutes or quitting Deus. A scheduled Continue, a failed
-sign-in or a closed window leaves it armed. Another click replaces it.
+sign-in or a closed window leaves an existing wait armed. Another click replaces it.
 Confirmation attempts one reply in the chat’s mode, behind any running turn.
-A failed send is never retried. Hidden chats and archived workspaces refuse
-new turns. Restoring the workspace before confirmation lets the reply through.
+A reply the chat refuses is not sent again. One the queue accepts waits there
+like any message. Hidden chats and archived workspaces refuse new turns.
+Restoring the workspace before confirmation lets the reply through.
 An app must be ready and pass a check begun at or after the click. A sign-in
 retires any earlier check, even when it reuses the account.
 
@@ -1022,9 +1025,11 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   A session is one chat of one of this computer's
   own workspaces (`workspace:N`, numbered by creation; cloud workspaces are
   not listed); a workspace being set up is its first chat under the id minted
-  with it (`first_session_id`). A tool that reads changes no row
+  with it (`first_session_id`). A tool that reads changes no row itself
   (`assistants-host.test.ts` holds every read-only tool to SQLite's change
-  count). `read_pull_requests` asks GitHub now for up to 20 session references,
+  count). When a status read finds an agent ready, a step the person armed
+  can check again and confirm.
+  `read_pull_requests` asks GitHub now for up to 20 session references,
   three lookups at a time. It answers once per workspace it resolves, in the
   order asked, and changes no row. If time runs out while finding the sessions,
   the last line counts unread session references. When it cannot check a workspace,
