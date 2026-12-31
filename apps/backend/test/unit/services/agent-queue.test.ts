@@ -1046,6 +1046,19 @@ describe("stopping the current turn", () => {
       expect(await ids()).toEqual([]);
     });
 
+    it("a new message still being prepared takes precedence before its echo arrives", async () => {
+      const { click } = await card();
+      endIn("A", "plan");
+      const release = holdAppSetup();
+      const writing = send("B");
+      await vi.waitFor(() => expect(holdingTurn(sessionId)?.phase).toBe("preparing"));
+      await click();
+      release();
+      await writing;
+      expect(await ids()).toEqual([]);
+      end("B");
+    });
+
     it("a steer read after the request supersedes the card in the same turn", async () => {
       const { click } = await card();
       await steer("stop");

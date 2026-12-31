@@ -65,6 +65,7 @@ type LocalChat = Pick<
   | "status"
   | "agent_harness"
   | "message_count"
+  | "last_user_message_at"
   | "gateway_revision"
   | "error_category"
   | "agent_session_id"
@@ -91,7 +92,7 @@ const OPEN_LOCAL = `FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
   WHERE w.kind = 'worktree' AND w.state != 'archived' AND s.is_hidden = 0`;
 
 function localChat(id: string) {
-  const sql = `SELECT s.status, s.agent_harness, s.message_count,
+  const sql = `SELECT s.status, s.agent_harness, s.message_count, s.last_user_message_at,
     s.gateway_revision, s.error_category, s.agent_session_id ${OPEN_LOCAL} AND s.id = ?`;
   return getDatabase().prepare<[string], LocalChat>(sql).get(id);
 }
