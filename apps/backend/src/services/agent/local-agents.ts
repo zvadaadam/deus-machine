@@ -232,7 +232,10 @@ export class LocalAgents {
     if (!apiKey) {
       const [auth] = await this.readAuth([harness]);
       const chosen = auth?.methods.find((candidate) => candidate.id === method);
-      if (auth && chosen && signedInBy(auth, chosen)) return { already: auth };
+      if (auth && chosen && signedInBy(auth, chosen)) {
+        accountChanged(harness);
+        return { already: auth };
+      }
     }
     const events = this.countLoginEvent(harness);
     let handle: LoginHandle;

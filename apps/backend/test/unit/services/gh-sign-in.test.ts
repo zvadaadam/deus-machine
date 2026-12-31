@@ -4,6 +4,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ghAuthChanges } from "@shared/api/workspaces";
 import { stopProcessGroups } from "@shared/lib/process-groups";
 import {
   ghSignInStatus,
@@ -12,7 +13,8 @@ import {
   logoutGh,
   startGhLogin,
 } from "../../../src/services/gh-identity.service";
-
+import * as streams from "../../../src/services/streams";
+import { personStep } from "../../../src/services/agent/person-step";
 import { waitForStep } from "../../../src/services/agent/step-waits";
 
 let dir: string;
@@ -103,6 +105,20 @@ ${status}
     expect(await ghSignInStatus()).toEqual({ isInstalled: true, isAuthenticated: false });
     stub(`echo '{"hosts":{"github.com":[{"active":true,"login":"octo","state":"error"}]}}'`);
     expect(await getGhIdentity()).toEqual({ isInstalled: true, isAuthenticated: false });
+  });
+
+  it("refreshes windows on the GitHub tool call only, never on a wait or window read", async () => {
+    stubGh("true");
+    const publish = vi.spyOn(streams, "publish");
+    const step = { step: "github" } as const;
+    const agents = { status: vi.fn() };
+    await getGhIdentity();
+    await personStep(step, agents, new Date().toISOString());
+    expect(publish).not.toHaveBeenCalled();
+    writeFileSync(path.join(dir, "gh"), '#!/bin/sh\n[ "$1" = "--version" ] && exit 0\nexit 4\n');
+    expect((await personStep(step, agents)).text).toContain("button");
+    expect(publish).toHaveBeenCalledExactlyOnceWith(ghAuthChanges, {}, null);
+    publish.mockRestore();
   });
 
   it("a confirmed window read completes the wait without a second check", async () => {

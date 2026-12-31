@@ -6,6 +6,8 @@ import { match } from "ts-pattern";
 import * as api from "@shared/api/settings";
 import type { ParsedInputOf } from "@shared/api/op";
 import { isPublicSetting } from "@shared/types/settings";
+import { agentReadiness } from "@shared/agent-readiness";
+import { LOCAL_HARNESSES } from "@shared/harnesses";
 import type { AgentAuthAnswer } from "@shared/agent-auth";
 import type { AgentConfigBySection, AgentConfigSection } from "@shared/types/agent-config";
 import { getWorkspaceForMiddleware } from "../db";
@@ -18,6 +20,7 @@ import {
 } from "../lib/errors";
 import { computeWorkspacePath } from "../middleware/workspace-loader";
 import { getLocalAgents, isConnected } from "../services/agent";
+import { accountChanged, agentReply } from "../services/agent/step-waits";
 import { getCloudModelLists } from "../services/agent/cloud/models";
 import { getCloudOrganizations } from "../services/cloud-settings.service";
 import {
@@ -100,7 +103,12 @@ function saveAgentConfig(input: ParsedInputOf<typeof api.saveAgentConfig>): void
 /** Each local agent's CLI and login. Also what `deus status` reads at `GET /settings/agent-auth`. */
 export async function readAgentAuth(): Promise<AgentAuthAnswer> {
   try {
-    return await getLocalAgents().status();
+    const status = await getLocalAgents().status();
+    for (const harness of LOCAL_HARNESSES) {
+      if (agentReadiness(status, harness).state === "ready")
+        accountChanged(harness, agentReply(harness));
+    }
+    return status;
   } catch (error) {
     // An engine that cannot be asked is an answer the page shows (with a retry), not a failed read.
     return {

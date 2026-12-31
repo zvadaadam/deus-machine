@@ -8,9 +8,9 @@ import { appStepAction, PersonStepSchema } from "@shared/person-step";
 import { isExperimentalFeatureEnabled } from "@shared/experimental";
 import { checkApp } from "../integrations/checks";
 import { getAllSettings } from "../settings.service";
-import { ghSignInStatus } from "../gh-identity.service";
+import { ghSignInStatus, publishGhAuthChange } from "../gh-identity.service";
 import { getState } from "../integrations";
-import { GITHUB_REPLY } from "./step-waits";
+import { agentReply, GITHUB_REPLY } from "./step-waits";
 import type { LocalAgents } from "./local-agents";
 
 function shown(action: string) {
@@ -31,7 +31,7 @@ function unknown(name: string) {
   };
 }
 
-/** Only a confirmed account supplies a reply. It never includes account details. */
+/** The tool asks without a click time. Only a confirmed account supplies a reply. */
 export async function personStep(
   input: unknown,
   agents: Pick<LocalAgents, "status">,
@@ -41,6 +41,7 @@ export async function personStep(
   switch (step.step) {
     case "github": {
       const gh = await ghSignInStatus();
+      if (since === undefined) publishGhAuthChange();
       if (gh.checkFailed) return unknown("GitHub");
       if (gh.isAuthenticated)
         return {
@@ -57,7 +58,7 @@ export async function personStep(
       if (agent.state === "ready")
         return {
           text: `${name} is already signed in. Go on.`,
-          reply: `${name} is ready. Carry on.`,
+          reply: agentReply(step.agent),
         };
       if (agent.state === "signed_out") return shown(`sign in to ${name}`);
       if (agent.state === "not_installed") return unavailable(name);

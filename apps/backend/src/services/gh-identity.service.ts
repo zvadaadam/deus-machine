@@ -27,6 +27,10 @@ function parseGhApiUser(stdout: string): GhApiUser | null {
   }
 }
 
+export function publishGhAuthChange() {
+  publish(ghAuthChanges, {}, null);
+}
+
 /** Keep the installation and sign-in answers even when a check fails. */
 export async function ghSignInStatus(): Promise<GhCliStatus> {
   const cwd = os.homedir();
@@ -127,7 +131,7 @@ export function startGhLogin(): Promise<{ code: string; url: string }> {
       );
       child.on("close", (status) => {
         entry.finished = true;
-        publish(ghAuthChanges, {}, null);
+        publishGhAuthChange();
         accountChanged("github");
         untrack();
         const last = output.trim().split("\n").pop();
@@ -187,5 +191,5 @@ export async function logoutGh(): Promise<void> {
         : `GitHub sign-out did not complete: ${result.message}`
     );
   }
-  publish(ghAuthChanges, {}, null);
+  publishGhAuthChange();
 }

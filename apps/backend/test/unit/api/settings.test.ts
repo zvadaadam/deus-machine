@@ -2,6 +2,7 @@ import { vi, describe, it, expect, beforeEach } from "vitest";
 import * as api from "@shared/api/settings";
 import { ConnectionClosedError } from "@zvada/agent-server/client";
 import { AgentServerDisconnectedError } from "../../../src/lib/errors";
+import { waitForStep } from "../../../src/services/agent/step-waits";
 import { operations } from "../../helpers";
 
 vi.mock("../../../src/services/settings.service", () => ({
@@ -359,6 +360,22 @@ describe("agentAuth", () => {
     const answer = { auth: [], clis: [], logins: [] };
     agents.status.mockResolvedValue(answer);
     expect(await run(api.agentAuth)).toBe(answer);
+  });
+
+  it("completes a waiting agent step only when the window finds both CLI and login ready", async () => {
+    const harness = "claude-code";
+    const step = { step: "agent", agent: harness } as const;
+    const send = vi.fn(async (_message: string) => {});
+    const read = vi.fn(async () => ({}));
+    await waitForStep({ sessionId: "chat", partId: "part", step }, read, send);
+    const auth = [{ harness, state: "signed_in", methods: [] }];
+    for (const state of ["installing", "ready"]) {
+      expect(send).not.toHaveBeenCalled();
+      agents.status.mockResolvedValueOnce({ clis: [{ harness, state }], auth, logins: [] });
+      await run(api.agentAuth);
+    }
+    expect(send).toHaveBeenCalledExactlyOnceWith("Claude Code is ready. Carry on.");
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it("answers why the engine could not be asked, rather than failing the read", async () => {

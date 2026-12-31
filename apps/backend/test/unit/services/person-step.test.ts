@@ -10,7 +10,10 @@ import { personStep } from "../../../src/services/agent/person-step";
 import { ghSignInStatus } from "../../../src/services/gh-identity.service";
 import { getState } from "../../../src/services/integrations";
 
-vi.mock("../../../src/services/gh-identity.service", () => ({ ghSignInStatus: vi.fn() }));
+vi.mock("../../../src/services/gh-identity.service", () => ({
+  ghSignInStatus: vi.fn(),
+  publishGhAuthChange: vi.fn(),
+}));
 vi.mock("../../../src/services/settings.service", () => ({
   getAllSettings: vi.fn(() => ({ experimental_customize: true })),
 }));

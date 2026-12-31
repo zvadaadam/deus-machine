@@ -2,6 +2,8 @@
 // Only the owner of the account can confirm it. A newer instruction takes priority.
 import { isDeepStrictEqual } from "node:util";
 import { echoMessageId, type Origin } from "@zvada/agent-server/protocol";
+import type { AgentHarness } from "@shared/enums";
+import { HARNESSES } from "@shared/harnesses";
 import type { ParsedInputOf } from "@shared/api/op";
 import type { awaitStep, QueuedMessages } from "@shared/api/sessions";
 import { requestedStep, STEP_TURN_PREFIX } from "@shared/person-step";
@@ -12,6 +14,9 @@ import { holdingTurn } from "./chat-turn";
 
 type Click = ParsedInputOf<typeof awaitStep>;
 export const GITHUB_REPLY = "I signed in to GitHub. Carry on.";
+export const agentReply = (harness: AgentHarness) =>
+  `${HARNESSES[harness].label} is ready. Carry on.`;
+
 type Reading = Promise<{ reply?: string }>;
 type Wait = {
   sessionId: string;
@@ -96,7 +101,7 @@ function reportFailure(error: unknown) {
   console.warn("[PersonStep] Could not continue the chat:", error);
 }
 
-/** A window may already have confirmed GitHub. Otherwise read the account once per change. */
+/** A window may already have confirmed the account. Otherwise read the account once per change. */
 export function accountChanged(target: string, reply?: string) {
   let reading: Reading | undefined = reply ? Promise.resolve({ reply }) : undefined;
   for (const wait of waits.values()) {
