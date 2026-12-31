@@ -29,7 +29,7 @@ export function checkApp(appId: string): Promise<void> {
   const run = runCheck(row, current)
     .then((result) => {
       if (!result || !current()) return;
-      // Another backend can also replace or disconnect the account.
+      // Cloud reconciliation can drop a previous owner’s account without calling forgetAccounts.
       if (getInstallation("app", appId)?.connectionId !== row.connectionId) return;
       checksInFlight.delete(appId);
       if (result.reauth && row.connectionId) markNeedsReauth(row.connectionId, result.reauth);

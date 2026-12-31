@@ -163,9 +163,14 @@ export async function credentialsFor(
   }
 }
 
+/** A new connection must use the login the CLI reports now, even within the cache minute. */
+export async function refreshCliLogin(): Promise<boolean> {
+  return !!(await cliToken("gh", true));
+}
+
 /** Whether a CLI-backed account that needed the user has its login back; marks it active. */
 export async function cliRecovered(connection: ConnectionRow): Promise<boolean> {
-  if (!(await cliToken("gh", true))) return false;
+  if (!(await refreshCliLogin())) return false;
   updateConnection(connection.id, { status: "active", lastError: null });
   integrationsChanged();
   return true;

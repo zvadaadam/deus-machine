@@ -191,6 +191,30 @@ describe("apps", () => {
     expect(send).toHaveBeenCalledExactlyOnceWith("I connected Sentry. Carry on.");
   });
 
+  it("checks a new CLI login even while the previous login is cached", async () => {
+    const connect = () => connectApp({ appId: "github", values: { fromCli: "gh" } });
+    await connect();
+    await settleChecks();
+    disconnectApp("github");
+    const send = await clickFor("github");
+    state.ghToken = "second";
+    const probe = vi.mocked(probeServer).mockClear();
+    const acceptFirstLogin: typeof probeServer = async (server) => {
+      const ok =
+        server.type !== "stdio" && server.headers?.Authorization === "Bearer gho_cli_token";
+      return { ok, tools: [], unauthorized: !ok, error: ok ? null : "Refused" };
+    };
+    probe.mockImplementationOnce(acceptFirstLogin).mockImplementationOnce(acceptFirstLogin);
+    await connect();
+    await settleChecks();
+    expect(send).not.toHaveBeenCalled();
+    expect(app("github").readiness).toBe("needs_reauth");
+    expect(state.ghCalls).toBe(3); // Each connection, then one retry after refusal.
+    expect(probe).toHaveBeenCalledTimes(2);
+    for (const [server] of probe.mock.calls)
+      expect(server).toMatchObject({ headers: { Authorization: "Bearer second" } });
+  });
+
   it("a present CLI token that the server refuses never completes the step", async () => {
     await connectApp({ appId: "github", values: { fromCli: "gh" } });
     await settleChecks();
