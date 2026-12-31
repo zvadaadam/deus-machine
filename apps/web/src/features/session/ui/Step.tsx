@@ -31,7 +31,10 @@ type Props<K extends PersonStep["step"] = PersonStep["step"]> = {
   partId: string;
 };
 
-function useClick({ step, partId }: Props, refresh: () => unknown) {
+function useClick<K extends PersonStep["step"]>(
+  { step, partId }: Props<K>,
+  refresh: () => unknown
+) {
   const { sessionId } = useSession();
   const [busy, setBusy] = useState(false);
   async function run(action?: () => unknown, tab?: PendingExternalWindow) {
