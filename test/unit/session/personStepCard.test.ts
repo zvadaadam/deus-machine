@@ -1,3 +1,5 @@
+// The visible action for each account state, including setup in Customize
+// and a code the person can paste into the chat.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";

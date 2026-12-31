@@ -439,8 +439,8 @@ a pasted code in the chat. An app needs Customize on. OAuth and accounts
 held by Deus Cloud can connect in place. For keys, variables, switches,
 local commands and a missing Deus login, the button opens the app in Customize.
 
-A click calls `awaitStep`. The backend checks once and watches for a change
-for fifteen minutes or until it stops (`services/agent/step-waits.ts`).
+A click calls `awaitStep`. The backend checks the account and watches for
+changes for up to fifteen minutes. Restarting Deus ends the wait.
 A cancelled sign-in, failed start or closed window leaves the wait in place,
 so signing in another way during that time can still continue the chat.
 The tool and wait use the same check. An app must be ready and its current
@@ -1332,9 +1332,8 @@ the catalog can move to a package the day Deus Cloud reads it too.
   that expires mid-turn is refreshed on the call that needs it, and no agent
   process or config file (Codex writes its MCP servers to disk) holds a
   provider's token. Never put an account's token in a turn's `mcpServers`.
-  For a catalog account that needs another sign-in, only a failed
-  `tools/call` tells the agent the person has a button beneath the call.
-  Setup and tool-list requests have no row in chat.
+  When a catalog account needs another sign-in, the proxy tells the agent
+  to call `PersonStep` and retry after the person’s message.
   Local (stdio) servers and servers with no account are named directly.
   Gemini uses plain app ids. Claude reserves `computer` and `deus`. Codex uses
   `deus_<id>` (`shared/mcp-servers.ts`), since the engine refuses a Codex turn

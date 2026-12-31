@@ -8,13 +8,9 @@ type Submit = (finish: () => Promise<void>) => Promise<void>;
 /** Chat errors and explicit steps offer the same sign-in or the same code form. */
 export function chatLogin(state: LocalAgentState, submit?: Submit) {
   const login = localSignIn(state);
-  return {
-    auth: login?.kind === "start" ? login.auth : undefined,
-    form:
-      login?.kind === "code" ? (
-        <LoginCodeForm key={login.loginId} loginId={login.loginId} submit={submit} />
-      ) : null,
-  };
+  if (login?.kind === "code")
+    return { form: <LoginCodeForm key={login.loginId} loginId={login.loginId} submit={submit} /> };
+  return { auth: login?.auth };
 }
 
 /** A sign-in that finishes with the code its page shows. */

@@ -2,6 +2,7 @@
 // Names, actions and sign-in pages all come from Deus.
 import { z } from "zod";
 import { DEUS_TOOLS_SERVER, toolCardInput } from "./mcp-servers";
+import { opensSignInPage } from "./integrations/compose";
 import type { AppView } from "./integrations/types";
 import type { ToolPart } from "./protocol-types";
 import { AgentHarnessSchema } from "./enums";
@@ -35,5 +36,5 @@ export function appStepAction({ app, readiness, unavailable, checkedAt, checkErr
   }
   if (readiness === "disabled" || unavailable || app.local || app.transport.type === "stdio")
     return "setup";
-  return app.auth.kind === "oauth" || app.auth.kind === "managed" ? "connect" : "setup";
+  return opensSignInPage(app.auth) ? "connect" : "setup";
 }

@@ -6,6 +6,7 @@
  */
 
 import type {
+  AppAuth,
   AppReadiness,
   AppState,
   AppView,
@@ -23,6 +24,10 @@ import type {
 /** A chat can name only an app supplied by Deus, never a custom server. */
 export function catalogApp(snapshot: IntegrationsSnapshot, id: string) {
   return snapshot.apps.find((view) => view.source === "catalog" && view.app.id === id);
+}
+
+export function opensSignInPage(auth: AppAuth) {
+  return auth.kind === "oauth" || auth.kind === "managed";
 }
 
 function appReadiness(

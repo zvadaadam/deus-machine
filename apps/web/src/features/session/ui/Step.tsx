@@ -162,11 +162,10 @@ function AppStep(props: Props<"app">) {
     if (!view || action === "checking") return { status: "checking" };
     if (action === "unavailable") return { status: "unavailable", why: "soon" };
     if (action === "done") return { status: "done", as: view.connection?.label ?? undefined };
-    return {
-      status: "todo",
-      way: view.readiness === "disabled" ? "off" : view.readiness === "ready" ? "check" : "setup",
-      busy: click.busy,
-    };
+    const todo = { status: "todo", busy: click.busy } as const;
+    if (view.readiness === "disabled") return { ...todo, way: "off" };
+    if (view.readiness === "ready") return { ...todo, way: "check" };
+    return { ...todo, way: "setup" };
   }
   return (
     <PersonStepCard
@@ -190,15 +189,15 @@ function Connect({
 }) {
   const flow = useConnectFlow({ quiet: true });
   const url = flow.redirectUrl;
-  const state: PersonStepState = signInNeedsThisComputer(view)
-    ? { status: "unavailable", why: "other-computer" }
-    : url
-      ? { status: "doing" }
-      : {
-          status: "todo",
-          way: view.readiness === "needs_reauth" ? "again" : undefined,
-          busy: click.busy || flow.pending,
-        };
+  let state: PersonStepState;
+  if (signInNeedsThisComputer(view)) state = { status: "unavailable", why: "other-computer" };
+  else if (url) state = { status: "doing" };
+  else
+    state = {
+      status: "todo",
+      way: view.readiness === "needs_reauth" ? "again" : undefined,
+      busy: click.busy || flow.pending,
+    };
   return (
     <PersonStepCard
       step={step}

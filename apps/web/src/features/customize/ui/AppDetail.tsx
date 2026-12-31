@@ -23,6 +23,7 @@ import {
   type AppView,
   type IntegrationsSnapshot,
 } from "@shared/integrations/types";
+import { opensSignInPage } from "@shared/integrations/compose";
 import { openExternal } from "@/platform/native/window";
 import { useDeusCloudSignIn } from "@/shared/hooks/useDeusCloudSignIn";
 import {
@@ -100,7 +101,7 @@ export function AppDetail({
         {install.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
         Add {app.name}
       </Button>
-    ) : (app.auth.kind === "oauth" || app.auth.kind === "managed") && view.available ? (
+    ) : opensSignInPage(app.auth) && view.available ? (
       <Button size="sm" disabled={flow.pending} onClick={() => flow.start(view)}>
         {flow.pending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
         {connectLabel(view)}
@@ -387,7 +388,7 @@ function AccountSection({ view }: { view: AppView }) {
     );
   }
 
-  if (auth.kind === "oauth" || auth.kind === "managed") {
+  if (opensSignInPage(auth)) {
     return (
       <div className="border-border-subtle flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
         <span className="text-text-tertiary text-xs leading-relaxed">

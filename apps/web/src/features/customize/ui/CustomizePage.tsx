@@ -36,6 +36,7 @@ import {
   type PluginView,
   type SkillView,
 } from "@shared/integrations/types";
+import { opensSignInPage } from "@shared/integrations/compose";
 import type { BotsFolder } from "@shared/api/bots";
 import { botAgentLabel, DEFAULT_MARK } from "@shared/bots";
 import { CATALOG_MODEL_LISTS } from "@shared/models";
@@ -586,7 +587,7 @@ function AppRow({ view, onOpen }: { view: AppView; onOpen: (id: string) => void 
   // "+" is the shortest path to a working app: sign in straight away, add an
   // app that needs nothing, and open its page when a key must be typed.
   const quickAdd = () => {
-    if (app.auth.kind === "oauth" || app.auth.kind === "managed") {
+    if (opensSignInPage(app.auth)) {
       connect.start(view);
     } else if (app.auth.kind === "none") {
       install.mutate({ kind: "app", id: app.id });

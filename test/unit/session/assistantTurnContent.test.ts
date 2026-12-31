@@ -362,10 +362,7 @@ it("ends every steer-split group together and copies the kept words of each thro
           ]
         : [[["note", "work"], "send"], [["B", "answer"]]]
     );
-    expect(stretches.map((group) => staysAtEnd(group))).toEqual([
-      new Set(["send"]),
-      new Set(["answer"]),
-    ]);
+    expect(stretches.map(staysAtEnd)).toEqual([new Set(["send"]), new Set(["answer"])]);
 
     expect(groups[0].footerGroups).toBeUndefined();
     expect(groups[1].footerGroups).toEqual(ended ? [[first], [last]] : undefined);

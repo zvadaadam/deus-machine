@@ -15,6 +15,7 @@ import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@shared/api";
 import type { AppView, ConnectAppResult } from "@shared/integrations/types";
+import { opensSignInPage } from "@shared/integrations/compose";
 import { getErrorMessage } from "@shared/lib/errors";
 import { openExternalPending, type PendingExternalWindow } from "@/platform/native/window";
 import { call } from "@/platform/ws";
@@ -27,7 +28,7 @@ import { needsRemoteAuth } from "@/platform/ws/device-auth";
  * machine.
  */
 export function signInNeedsThisComputer(view: AppView): boolean {
-  return (view.app.auth.kind === "oauth" || view.app.auth.kind === "managed") && needsRemoteAuth();
+  return opensSignInPage(view.app.auth) && needsRemoteAuth();
 }
 
 interface ConnectRequest {
@@ -70,7 +71,7 @@ export function useConnectFlow({ quiet = false } = {}) {
       toast(`Connect ${view.app.name} from the computer Deus runs on`);
       return;
     }
-    const opensBrowser = view.app.auth.kind === "oauth" || view.app.auth.kind === "managed";
+    const opensBrowser = opensSignInPage(view.app.auth);
     // Reserved now, during the click; `connect` sends it to the sign-in page.
     mutation.mutate({
       view,
