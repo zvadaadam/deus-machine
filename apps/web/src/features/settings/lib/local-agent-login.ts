@@ -1,5 +1,5 @@
 import { toast } from "sonner";
-import type { AgentAuthAnswer, HarnessAuth } from "@shared/agent-auth";
+import type { AgentAuthAnswer, AuthLogin, HarnessAuth } from "@shared/agent-auth";
 import { agentReadiness } from "@shared/agent-readiness";
 import type { AgentHarness } from "@shared/enums";
 import { harnessInfo } from "@shared/harnesses";
@@ -7,6 +7,7 @@ import { api } from "@shared/api";
 import { openExternalPending } from "@/platform/native/window";
 import { queryClient } from "@/shared/api/queryClient";
 import { call } from "@/platform/ws";
+import { needsRemoteAuth } from "@/platform/ws/device-auth";
 import { requestAgentInstall } from "./local-agent-installs";
 
 export type LocalAgentState = ReturnType<typeof readLocalAgent>;
@@ -56,6 +57,13 @@ export function accountLine(auth: HarnessAuth): string {
   );
 }
 
+/** A browser's automatic callback returns to the CLI's computer. On another
+ * device use the page that gives the person a code to paste into Deus. */
+function loginOnThisDevice(login: AuthLogin): AuthLogin {
+  if (login.url && login.codeUrl && needsRemoteAuth()) return { ...login, url: undefined };
+  return login;
+}
+
 /** An unknown login, or one the read could not get, is not a signed-out one. */
 export function readLocalAgent(
   query: { data?: AgentAuthAnswer; isFetching: boolean; isError: boolean },
@@ -70,7 +78,11 @@ export function readLocalAgent(
       return { status: "signed-in", auth: agent.auth, account: accountLine(agent.auth) } as const;
     case "signed_out": {
       const login = query.data.logins.find((row) => row.harness === harness);
-      return { status: "signed-out", auth: agent.auth, login } as const;
+      return {
+        status: "signed-out",
+        auth: agent.auth,
+        login: login && loginOnThisDevice(login),
+      } as const;
     }
     case "not_installed":
       return { status: "not-installed", detail: agent.detail } as const;
@@ -103,10 +115,9 @@ export async function installLocalAgent(
   }
 }
 
-/** The sign-in Deus offers: the subscription's own, in the browser. */
-function browserSignIn(auth: HarnessAuth) {
+function subscriptionMethod(auth: HarnessAuth, kind: "browser" | "device_code") {
   return auth.methods.find(
-    (method) => method.kind === "browser" && method.credential === "subscription"
+    (method) => method.kind === kind && method.credential === "subscription"
   );
 }
 
@@ -114,7 +125,7 @@ export function localSignIn(state: LocalAgentState) {
   if (state.status !== "signed-out") return undefined;
   const { auth, login } = state;
   if (login?.codeUrl && !login.url) return { kind: "code", loginId: login.loginId } as const;
-  if (!login && browserSignIn(auth)) return { kind: "start", auth } as const;
+  if (!login && subscriptionMethod(auth, "browser")) return { kind: "start", auth } as const;
   return undefined;
 }
 
@@ -127,9 +138,10 @@ export function localSignIn(state: LocalAgentState) {
 export async function signInLocalAgent(
   harness: AgentHarness,
   auth: HarnessAuth,
-  onError?: () => void
+  { preferDeviceCode, onError }: { preferDeviceCode?: boolean; onError?: () => void } = {}
 ): Promise<void> {
-  const method = browserSignIn(auth);
+  const device = preferDeviceCode && subscriptionMethod(auth, "device_code");
+  const method = device || subscriptionMethod(auth, "browser");
   if (!method) return;
   // A browser opens a tab only while it handles the click: take it now, blank,
   // and send it to the sign-in page once the backend answers.
@@ -145,7 +157,8 @@ export async function signInLocalAgent(
       toast.success(`Already signed in on this computer: ${accountLine(answer.already)}`);
       return;
     }
-    const url = answer.login.url ?? answer.login.codeUrl;
+    const login = loginOnThisDevice(answer.login);
+    const url = login.url ?? login.codeUrl;
     if (url) await page.open(url);
     else page.cancel();
   } catch (error) {

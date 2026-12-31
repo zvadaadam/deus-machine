@@ -440,6 +440,10 @@ request for that app in the same reply gets no second button.
 `session/ui/Step.tsx` reads the live account and uses the actions from
 Settings or Customize. `PersonStepCard.tsx` owns the words and the display.
 A new reason the step cannot be done goes in `PersonStepBlock`.
+On another device the card asks for a device code if the agent offers one.
+For a login with both an automatic callback and a page that gives a code
+to paste into Deus, that device opens the code page and AI Providers takes
+the code. A page that returns only to the CLI stays on its computer.
 
 Only a window where the person used the card follows it to send a reply
 (`session/hooks/StepDelivery.tsx`). Its pending sends live in that tab's

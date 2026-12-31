@@ -18,6 +18,7 @@ import {
 } from "@/features/settings/lib/local-agent-login";
 import { useGhSignIn } from "@/features/workspace/api";
 import { openExternal } from "@/platform/native/window";
+import { needsRemoteAuth } from "@/platform/ws/device-auth";
 import { uiActions } from "@/shared/stores/uiStore";
 import { useSession } from "../context";
 import { useStartStep, useCheckOnReturn } from "../hooks/StepDelivery";
@@ -91,9 +92,11 @@ function AgentStep({ step, start }: { step: StepOf<"agent">; start: Start }) {
       case "not-installed":
         return { status: "unavailable", why: "missing" };
       case "signed-out":
-        return page
-          ? { status: "doing" }
-          : { status: "todo", way: login?.kind === "start" ? undefined : "setup", busy };
+        if (!page)
+          return { status: "todo", way: login?.kind === "start" ? undefined : "setup", busy };
+        if (!local.login?.userCode && needsRemoteAuth())
+          return { status: "unavailable", why: "other-computer" };
+        return { status: "doing", code: local.login?.userCode };
     }
   }
   const state = read();
@@ -107,7 +110,10 @@ function AgentStep({ step, start }: { step: StepOf<"agent">; start: Start }) {
       else if (state.status === "todo" && state.way === "install")
         await installLocalAgent(agent, cancel);
       else if (login?.kind === "start") {
-        await signInLocalAgent(agent, login.auth, cancel);
+        await signInLocalAgent(agent, login.auth, {
+          preferDeviceCode: needsRemoteAuth(),
+          onError: cancel,
+        });
         void auth.refetch();
       } else uiActions.showAISettings("local");
     } finally {
