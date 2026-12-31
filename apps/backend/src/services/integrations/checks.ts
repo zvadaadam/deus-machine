@@ -48,8 +48,9 @@ export function checkApp(appId: string): Promise<void> {
 async function runCheck(row: InstallationRow, current: () => boolean) {
   const app = findApp(row.itemId);
   if (!app) return;
-  for (const fresh of [false, true]) {
+  for (const retry of [false, true]) {
     const connection = row.connectionId ? getConnection(row.connectionId) : null;
+    const fresh = retry || connection?.kind === "cli";
     const credentials = await credentialsFor(app, connection, { fresh });
     if (!current()) return;
     if (!credentials.ok) {
@@ -74,7 +75,7 @@ async function runCheck(row: InstallationRow, current: () => boolean) {
     if (result.ok) return { tools: result.tools, error: null };
     // Deus Cloud refusing the Deus session says nothing about the app's account.
     if (!result.unauthorized || !connection || held) return { error: result.error };
-    if (fresh) return { error: result.error, reauth: "Its server refused the saved sign-in" };
+    if (retry) return { error: result.error, reauth: "Its server refused the saved sign-in" };
     if (!current()) return;
   }
 }

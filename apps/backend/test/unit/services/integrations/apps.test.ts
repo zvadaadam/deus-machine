@@ -191,13 +191,7 @@ describe("apps", () => {
     expect(send).toHaveBeenCalledExactlyOnceWith("I connected Sentry. Carry on.");
   });
 
-  it("checks a new CLI login even while the previous login is cached", async () => {
-    const connect = () => connectApp({ appId: "github", values: { fromCli: "gh" } });
-    await connect();
-    await settleChecks();
-    disconnectApp("github");
-    const send = await clickFor("github");
-    state.ghToken = "second";
+  function acceptOnlyFirstLogin() {
     const probe = vi.mocked(probeServer).mockClear();
     const acceptFirstLogin: typeof probeServer = async (server) => {
       const ok =
@@ -205,15 +199,45 @@ describe("apps", () => {
       return { ok, tools: [], unauthorized: !ok, error: ok ? null : "Refused" };
     };
     probe.mockImplementationOnce(acceptFirstLogin).mockImplementationOnce(acceptFirstLogin);
+    return probe;
+  }
+
+  it("checks a new CLI login even while the previous login is cached", async () => {
+    const connect = () => connectApp({ appId: "github", values: { fromCli: "gh" } });
+    await connect();
+    await settleChecks();
+    disconnectApp("github");
+    const send = await clickFor("github");
+    state.ghToken = "second";
+    const probe = acceptOnlyFirstLogin();
     await connect();
     await settleChecks();
     expect(send).not.toHaveBeenCalled();
     expect(app("github").readiness).toBe("needs_reauth");
-    expect(state.ghCalls).toBe(3); // Each connection, then one retry after refusal.
+    expect(state.ghCalls).toBe(5); // Each connect and its check, then one retry after refusal.
     expect(probe).toHaveBeenCalledTimes(2);
     for (const [server] of probe.mock.calls)
       expect(server).toMatchObject({ headers: { Authorization: "Bearer second" } });
   });
+
+  it.each([null, "second"])(
+    "switching GitHub back on checks the CLI login now (%s)",
+    async (login) => {
+      await connectApp({ appId: "github", values: { fromCli: "gh" } });
+      await settleChecks();
+      setAppEnabled("github", false);
+      recordAppCheck("github", { error: null, at: new Date(Date.now() - 1000).toISOString() });
+      state.ghToken = login;
+      const send = await clickFor("github");
+      const probe = login ? acceptOnlyFirstLogin() : vi.mocked(probeServer).mockClear();
+      setAppEnabled("github", true);
+      await Promise.resolve(); // The switch notifies the wait in a microtask.
+      await settleChecks();
+      expect(send).not.toHaveBeenCalled();
+      expect(app("github").readiness).toBe("needs_reauth");
+      expect(probe).toHaveBeenCalledTimes(login ? 2 : 0);
+    }
+  );
 
   it("a present CLI token that the server refuses never completes the step", async () => {
     await connectApp({ appId: "github", values: { fromCli: "gh" } });
