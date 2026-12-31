@@ -14,7 +14,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@shared/api";
-import type { AppView, ConnectAppResult } from "@shared/integrations/types";
+import type { AppView } from "@shared/integrations/types";
 import { opensSignInPage } from "@shared/integrations/compose";
 import { getErrorMessage } from "@shared/lib/errors";
 import { openExternalPending, type PendingExternalWindow } from "@/platform/native/window";
@@ -38,7 +38,7 @@ interface ConnectRequest {
   quiet: boolean;
 }
 
-async function connect({ view, values, tab, quiet }: ConnectRequest): Promise<ConnectAppResult> {
+async function connect({ view, values, tab, quiet }: ConnectRequest) {
   try {
     const result = await call(api.connectApp, {
       appId: view.app.id,
@@ -51,7 +51,6 @@ async function connect({ view, values, tab, quiet }: ConnectRequest): Promise<Co
       tab?.cancel();
       if (!quiet) toast.success(`${view.app.name} is connected`);
     }
-    return result;
   } catch (error) {
     tab?.cancel();
     toast.error(getErrorMessage(error));
@@ -81,9 +80,5 @@ export function useConnectFlow({ quiet = false } = {}) {
     });
   };
 
-  return {
-    start,
-    pending: mutation.isPending,
-    redirectUrl: mutation.data?.status === "redirect" ? mutation.data.url : undefined,
-  };
+  return { start, pending: mutation.isPending };
 }

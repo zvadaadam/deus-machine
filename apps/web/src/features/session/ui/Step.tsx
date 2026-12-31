@@ -7,7 +7,6 @@ import { getErrorMessage } from "@shared/lib/errors";
 import { appStepAction, type PersonStep } from "@shared/person-step";
 import { HARNESSES } from "@shared/harnesses";
 import { catalogApp } from "@shared/integrations/compose";
-import type { AppView } from "@shared/integrations/types";
 import { useIntegrations } from "@/features/customize/api/integrations.queries";
 import { signInNeedsThisComputer, useConnectFlow } from "@/features/customize/lib/useConnectFlow";
 import { useAgentAuth } from "@/features/settings/api/settings.queries";
@@ -37,18 +36,19 @@ function useClick<K extends PersonStep["step"]>(
 ) {
   const { sessionId } = useSession();
   const [busy, setBusy] = useState(false);
-  async function run(action?: () => unknown, tab?: PendingExternalWindow) {
+  async function run(action: () => unknown, tab?: PendingExternalWindow) {
     if (busy) return;
     setBusy(true);
     try {
       const { done } = await call(api.awaitStep, { sessionId, partId, step });
-      if (done || !action) {
+      if (done) {
         tab?.cancel();
         await refresh();
       } else await action();
     } catch (error) {
       tab?.cancel();
       toast.error(getErrorMessage(error));
+      void refresh();
     } finally {
       setBusy(false);
     }
@@ -127,7 +127,7 @@ function AgentStep(props: Props<"agent">) {
   }
   const state = read();
   function act() {
-    if (state.status === "unknown") return void click.run();
+    if (state.status === "unknown") return void auth.refetch();
     if (page) return click.open((tab) => tab.open(page));
     if (state.status === "todo" && state.way === "install")
       return void click.run(() => installLocalAgent(agent));
@@ -156,20 +156,28 @@ function AppStep(props: Props<"app">) {
   const { data, error, refetch, isLoading } = useIntegrations();
   const click = useClick(props, refetch);
   const view = data && catalogApp(data, props.step.app);
-  if (!view && !error && !isLoading) return null;
   const action = view && appStepAction(view);
-  if (enabled && !error && view && action === "connect")
-    return <Connect step={props.step} view={view} click={click} />;
+  const flow = useConnectFlow({ quiet: true });
+  if (!view && !error && !isLoading) return null;
   function read(): PersonStepState {
     if (!enabled) return { status: "unavailable", why: "customize-off" };
     if (error) return { status: "unknown" };
     if (!view) return { status: "checking" };
     if (action === "unavailable") return { status: "unavailable", why: "soon" };
     if (action === "done") return { status: "done", as: view.connection?.label ?? undefined };
-    const todo = { status: "todo", busy: click.busy } as const;
+    const todo = { status: "todo", busy: click.busy || flow.pending } as const;
+    if (action === "connect") {
+      if (signInNeedsThisComputer(view)) return { status: "unavailable", why: "other-computer" };
+      return { ...todo, way: view.readiness === "needs_reauth" ? "again" : undefined };
+    }
     if (view.readiness === "disabled") return { ...todo, way: "off" };
     if (view.readiness === "ready") return { ...todo, way: view.checkedAt ? "check" : "unchecked" };
     return { ...todo, way: "setup" };
+  }
+  function act() {
+    if (error) return void refetch();
+    if (action === "connect" && view) return click.open((tab) => flow.start(view, undefined, tab));
+    void click.run(() => uiActions.openCustomize(props.step.app));
   }
   return (
     <PersonStepCard
@@ -177,38 +185,7 @@ function AppStep(props: Props<"app">) {
       name={view?.app.name ?? "App"}
       icon={view?.app.icon}
       state={read()}
-      onAction={() => click.run(error ? undefined : () => uiActions.openCustomize(props.step.app))}
-    />
-  );
-}
-
-function Connect({
-  step,
-  view,
-  click,
-}: {
-  step: Props<"app">["step"];
-  view: AppView;
-  click: ReturnType<typeof useClick>;
-}) {
-  const flow = useConnectFlow({ quiet: true });
-  const url = flow.redirectUrl;
-  let state: PersonStepState;
-  if (signInNeedsThisComputer(view)) state = { status: "unavailable", why: "other-computer" };
-  else if (url) state = { status: "doing" };
-  else
-    state = {
-      status: "todo",
-      way: view.readiness === "needs_reauth" ? "again" : undefined,
-      busy: click.busy || flow.pending,
-    };
-  return (
-    <PersonStepCard
-      step={step}
-      name={view.app.name}
-      icon={view.app.icon}
-      state={state}
-      onAction={() => click.open((tab) => (url ? tab.open(url) : flow.start(view, undefined, tab)))}
+      onAction={act}
     />
   );
 }

@@ -7,11 +7,45 @@ import type { PersonStep } from "@shared/person-step";
 import { Step } from "@/features/session/ui/Step";
 import { composeSnapshot } from "@shared/integrations/compose";
 import { CATALOG } from "@shared/integrations/catalog";
-import { PersonStepCard, type PersonStepState } from "@/features/session/ui/PersonStepCard";
+import {
+  PersonStepCard,
+  type PersonStepState,
+  type PersonStepCardProps,
+} from "@/features/session/ui/PersonStepCard";
 
 vi.mock("@/assets/agents", () => ({ getAgentLogo: () => "i" }));
 
-const data = vi.hoisted(() => ({ customize: true, state: vi.fn(), auth: vi.fn(), gh: vi.fn() }));
+const data = vi.hoisted(() => ({
+  customize: true,
+  state: vi.fn(),
+  auth: vi.fn(),
+  gh: vi.fn(),
+  call: vi.fn(),
+  button: vi.fn(),
+  connect: vi.fn(),
+}));
+vi.mock("@/platform/ws", async (original) => ({
+  ...(await original<typeof import("@/platform/ws")>()),
+  call: data.call,
+}));
+vi.mock("@/platform/native/window", async (original) => ({
+  ...(await original<typeof import("@/platform/native/window")>()),
+  openExternalPending: () => ({ cancel: vi.fn() }),
+}));
+vi.mock("@/features/customize/lib/useConnectFlow", () => ({
+  signInNeedsThisComputer: () => false,
+  useConnectFlow: () => ({ start: data.connect, pending: false }),
+}));
+vi.mock("@/features/session/ui/PersonStepCard", async (original) => {
+  const { PersonStepCard } =
+    await original<typeof import("@/features/session/ui/PersonStepCard")>();
+  return {
+    PersonStepCard: (props: PersonStepCardProps) => {
+      data.button(props.onAction);
+      return createElement(PersonStepCard, props);
+    },
+  };
+});
 vi.mock("@/features/session/context", () => ({ useSession: () => ({ sessionId: "chat" }) }));
 vi.mock("@/shared/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => data.customize,
@@ -43,7 +77,7 @@ describe("the step card", () => {
     ["a failed account check", linear, { status: "todo", way: "check" }, "Open Customize"],
     ["an agent not installed", codex, { status: "todo", way: "install" }, "Install"],
     ["an agent set up elsewhere", codex, { status: "todo", way: "setup" }, "Open AI Providers"],
-    ["a sign-in page closed too early", linear, { status: "doing" }, "Open again"],
+    ["a sign-in page closed too early", codex, { status: "doing" }, "Open again"],
     ["a status not read", codex, { status: "unknown" }, "Check again"],
   ])("offers one way on for %s", (_, step, state, label) => {
     expect(buttons(card(step, state))).toEqual([label]);
@@ -75,12 +109,56 @@ const renderStep = (step: PersonStep) =>
   renderToStaticMarkup(createElement(Step, { step, partId: "p" }));
 
 it("offers a fresh read when the GitHub check failed", () => {
+  data.call.mockClear();
+  const refetch = vi.fn();
   data.gh.mockReturnValue({
-    ghStatus: { data: { isInstalled: true, isAuthenticated: false, checkFailed: true } },
+    ghStatus: { refetch, data: { isInstalled: true, isAuthenticated: false, checkFailed: true } },
   });
   const html = renderStep(github);
   expect(html).toContain("Couldn’t check");
   expect(buttons(html)).toEqual(["Check again"]);
+  data.button.mock.lastCall![0]();
+  expect(refetch).toHaveBeenCalledOnce();
+  expect(data.call).not.toHaveBeenCalled();
+});
+
+it("starts sign-in even if the chat moved on and rereads after a failed send", async () => {
+  const refetch = vi.fn();
+  const mutate = vi.fn();
+  data.gh.mockReturnValue({
+    ghStatus: { data: { isInstalled: true, isAuthenticated: false }, refetch },
+    mutate,
+  });
+  renderStep(github);
+  data.call.mockResolvedValueOnce({ armed: false, done: false });
+  data.button.mock.lastCall![0]();
+  await Promise.resolve();
+  expect(mutate).toHaveBeenCalledOnce();
+  data.call.mockRejectedValueOnce(new Error("Queue full"));
+  data.button.mock.lastCall![0]();
+  await Promise.resolve();
+  expect(refetch).toHaveBeenCalledOnce();
+  expect(mutate).toHaveBeenCalledOnce();
+});
+
+it("each click on an unconnected app starts a fresh attempt", async () => {
+  const snapshot = composeSnapshot(CATALOG, {
+    catalogVersion: CATALOG.version,
+    apps: [],
+    skills: [],
+    plugins: [],
+    brokered: {},
+    unavailable: {},
+    cloudTurns: false,
+  });
+  data.state.mockReturnValue({ data: snapshot });
+  data.call.mockResolvedValue({ armed: true, done: false });
+  for (let count = 1; count <= 2; count++) {
+    expect(buttons(renderStep(linear))).toEqual(["Connect"]);
+    data.button.mock.lastCall![0]();
+    await Promise.resolve();
+    expect(data.connect).toHaveBeenCalledTimes(count);
+  }
 });
 
 it("offers no app action when Customize is off and routes local commands and keys to Customize", () => {

@@ -274,29 +274,13 @@ esac
     }
     assert.equal(await composer.inputValue(), "Keep this draft");
     await shot("linear");
-    // Close the first page before consent. Open again must reuse the same authorization.
-    const visits = [];
-    await desktop.context().route(
-      (url) => url.pathname === "/authorize",
-      (route) => {
-        visits.push(route.request().url());
-        return visits.length === 1 ? route.fulfill({ body: "Consent" }) : route.continue();
-      }
-    );
-    const consent = desktop.context().waitForEvent("page");
     await card(desktop, "Linear").getByRole("button", { name: "Sign in again" }).click();
-    const pending = await consent;
-    await pending.getByText("Consent").waitFor();
-    await pending.close();
-    await card(desktop, "Linear").getByRole("button", { name: "Open again" }).click();
     for (const page of pages) {
       await page
         .getByText("Linear has no open issues. Sign in to Gemini for the review.")
         .waitFor();
       await card(page, "Linear").getByText("Connected", { exact: true }).waitFor();
     }
-    assert.equal(visits.length, 2);
-    assert.equal(visits[1], visits[0]);
     await shot("gemini");
     await card(phone, "Gemini").getByRole("button", { name: "Sign in", exact: true }).tap();
     for (const page of pages)
