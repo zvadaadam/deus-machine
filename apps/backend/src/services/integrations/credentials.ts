@@ -125,7 +125,7 @@ export async function credentialsFor(
         const token = await cliToken(auth.cliToken, options.fresh === true);
         return token
           ? { ok: true, headers: { Authorization: `Bearer ${token}` }, env: {} }
-          : { ok: false, reason: "The GitHub CLI is not signed in (gh auth login)", reauth: true };
+          : { ok: false, reason: "The GitHub CLI is not signed in", reauth: true };
       })
       .with("secret", async (): Promise<Credentials> => {
         await initVault("read");

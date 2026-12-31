@@ -8,12 +8,14 @@ import { HostRpc } from "../../host-link";
 
 export const personStep: DeusTool = {
   name: PERSON_STEP,
-  description: `Puts a button in this chat for a step only the person can take. Call it as soon as something you need is missing:
-- github: a push, gh or a pull request needs a GitHub sign-in on this computer.
-- app: the task needs a service such as Linear, Sentry or Stripe and you have no tool for it, or its tool says it is signed out. Pass its id in app, for example linear.
-- agent: a chat on Claude Code, Codex or Gemini cannot start because that agent is signed out or not installed. Pass its id in agent.
+  description: `Puts a button in this chat for a step only the person can take. Call it even if no tool for the app is listed.
+- GitHub CLI or git needs a sign-in to push or open a pull request: {"step":"github"}.
+- You need a service such as Linear, Sentry or Stripe and have no tool for it: {"step":"app","app":"linear"} with its catalog id.
+- A chat cannot start because its agent is signed out or not installed: {"step":"agent","agent":"codex-app-server"} with its harness id.
 
-It answers at once. If the step is already done, go on. If the button is shown, end your turn. A message arrives in this chat when the person has done it. Say in one sentence what you need it for.`,
+Use the button instead of writing where to click or starting a sign-in yourself. gh auth login and codex login wait for input only the person can give. If a failed app call already shows a button, do not ask twice.
+
+This answers at once. If already done, go on. If shown, say in one sentence what you need it for and end your turn. A message arrives in this chat when the person finishes through the button. Until then do not claim success, try another way or repeat this request.`,
   annotations: { readOnly: true },
   // MCP expects one object at the root. The same strict union checks calls and cards.
   inputSchema: toolInputSchema(

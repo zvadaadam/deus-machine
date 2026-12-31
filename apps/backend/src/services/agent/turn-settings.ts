@@ -2,6 +2,7 @@
 // The settings an operator's first message or follow-up takes to the engine.
 
 import { OperatorError, type StartInput } from "@zvada/agent-server/operator";
+import { agentStepHint } from "@shared/agent-readiness";
 import { agentModels } from "@shared/api/settings";
 import type { AgentHarness } from "@shared/enums";
 import { HARNESSES, knownHarness } from "@shared/harnesses";
@@ -35,7 +36,7 @@ function defaultThinking() {
 }
 
 /** Only a choice left to Deus can come from the catalog when the list cannot be read. */
-async function chooseModel(harness: AgentHarness, input: StartInput) {
+async function chooseModel(harness: AgentHarness, input: StartInput, inChat: boolean) {
   let lists: readonly HarnessModels[];
   try {
     lists = (await run(agentModels, { harness, workspaceId: input.workspace?.id })).lists;
@@ -51,8 +52,11 @@ async function chooseModel(harness: AgentHarness, input: StartInput) {
   const fallback = defaultModelId(lists, harness);
   if (!fallback) {
     const why = own?.error ? ` (${JSON.stringify(own.error)})` : "";
+    const next = inChat
+      ? agentStepHint(harness)
+      : "Ask the person to check the agent in Settings → AI Providers.";
     return {
-      reason: `no models are available to choose for ${HARNESSES[harness].label}${why}. Ask the person to check the agent in Settings → AI Providers.`,
+      reason: `no models are available to choose for ${HARNESSES[harness].label}${why}. ${next}`,
     };
   }
   const model = input.model ?? fallback;
@@ -63,9 +67,10 @@ async function chooseModel(harness: AgentHarness, input: StartInput) {
 
 export async function startSettings(
   harness: AgentHarness,
-  input: StartInput
+  input: StartInput,
+  inChat: boolean
 ): Promise<TurnSettings> {
-  const pick = await chooseModel(harness, input);
+  const pick = await chooseModel(harness, input, inChat);
   if (pick.reason !== undefined)
     throw new OperatorError("unsupported", `start_session: ${pick.reason} Nothing was started.`);
   const { model, row, levels } = pick;

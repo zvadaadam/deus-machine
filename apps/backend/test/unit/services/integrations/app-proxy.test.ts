@@ -199,9 +199,10 @@ describe("the app proxy", () => {
     provider.accessTokens.clear();
     provider.refreshTokens.clear();
     await expect(client.callTool({ name: "create_issue", arguments: {} })).rejects.toThrow(
-      /Acme is not connected.*Customize/
+      /Acme is not connected.*button under this call.*End your turn/
     );
     expect(acme().readiness).toBe("needs_reauth");
+    await expect(client.listTools()).rejects.toThrow(/Call PersonStep.*"app":"acme"/);
     // The next turn leaves it out instead of offering tools that cannot work.
     expect((await resolveTurnApps()).servers.acme).toBeUndefined();
     await client.close().catch(() => {});

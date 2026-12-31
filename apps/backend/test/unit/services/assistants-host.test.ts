@@ -320,6 +320,10 @@ describe("local agent readiness", () => {
       { harness: "gemini", ...gemini },
     ]);
     expect(read).toHaveBeenCalledExactlyOnceWith({});
+    const local = await createDeusHost().agents!(LEAD as never);
+    expect(local.find((row) => row.harness === "codex-app-server")?.detail).toContain(
+      'Call PersonStep with {"step":"agent","agent":"codex-app-server"}'
+    );
   });
 
   it("throws when Settings could not read the agents", async () => {
@@ -455,7 +459,7 @@ describe("sending and starting", () => {
     ).rejects.toMatchObject({
       code: "unsupported",
       message: expect.stringContaining(
-        `no models are available to choose for Codex ("${why}"). Ask the person to check the agent in Settings → AI Providers. Nothing was started.`
+        `no models are available to choose for Codex ("${why}"). Call PersonStep with {"step":"agent","agent":"codex-app-server"}`
       ),
     });
     expect(state.db.prepare("SELECT id FROM sessions").all()).toEqual(sessionsBefore);
