@@ -17,6 +17,7 @@ vi.mock("node:child_process", () => ({
   execFile: Object.assign(vi.fn(), { [promisify.custom]: os.sysctl }),
 }));
 vi.mock("node:timers/promises", () => ({
+  setImmediate: () => new Promise((resolve) => setImmediate(resolve)),
   setTimeout: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
 }));
 
@@ -102,8 +103,10 @@ it("uses the smaller of the disk floor and the percentage, with room to recover"
 });
 
 it("shares one read, returns immediately for turns and drops stale information after a gap", async () => {
-  expect(reader.loadForTurn()).toEqual({});
   const reading = reader.readMachineLoad();
+  expect(reader.loadForTurn()).toEqual({});
+  expect(os.cpus).not.toHaveBeenCalled();
+  expect(os.sysctl).not.toHaveBeenCalled();
   expect(reader.readMachineLoad()).toBe(reading);
   await vi.advanceTimersByTimeAsync(250);
   const first = await reading;
@@ -112,8 +115,10 @@ it("shares one read, returns immediately for turns and drops stale information a
   expect(vi.getTimerCount()).toBe(0);
   await vi.advanceTimersByTimeAsync(31_000);
   expect(os.statfs).toHaveBeenCalledTimes(1);
+  const pending = reader.readMachineLoad();
   expect(reader.loadForTurn()).toEqual({});
   await vi.advanceTimersByTimeAsync(250);
+  await pending;
   expect(os.statfs).toHaveBeenCalledTimes(2);
   expect(os.cpus).toHaveBeenCalledTimes(4);
 });

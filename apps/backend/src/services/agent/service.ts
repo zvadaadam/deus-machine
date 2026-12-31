@@ -277,6 +277,8 @@ export async function startTurn(
   const gateway = holder?.turnId === turnId ? holder.gateway : undefined;
   const switching = holder?.turnId === turnId && !!holder.requested?.switchFrom;
   const agents = getLocalAgents();
+  // Use a fresh reading if it arrives during setup. A send never waits for it.
+  void readMachineLoad();
   const [apps] = await Promise.race([
     Promise.all([
       turnApps(agentHarness),

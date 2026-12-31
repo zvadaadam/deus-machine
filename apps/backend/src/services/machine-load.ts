@@ -3,7 +3,7 @@
 import { execFile } from "node:child_process";
 import { statfs } from "node:fs/promises";
 import { cpus, homedir, loadavg, platform } from "node:os";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
 type Grade = "none" | "elevated" | "severe";
@@ -106,10 +106,13 @@ let measuredAt = -Infinity;
 let reading: Promise<MachineLoad> | undefined;
 
 async function sample(): Promise<MachineLoad> {
+  // Even starting sysctl and counting CPU ticks can wait until after the caller returns.
+  await setImmediate();
+  const previous = loadForTurn();
   const [processor, ram, storage] = await Promise.all([
-    cpu(last.cpu?.grade).catch(() => undefined),
+    cpu(previous.cpu?.grade).catch(() => undefined),
     memory().catch(() => undefined),
-    disk(last.disk?.grade).catch(() => undefined),
+    disk(previous.disk?.grade).catch(() => undefined),
   ]);
   last = { cpu: processor, memory: ram, disk: storage };
   measuredAt = performance.now();
@@ -118,15 +121,13 @@ async function sample(): Promise<MachineLoad> {
 }
 
 export function readMachineLoad(): Promise<MachineLoad> {
-  const age = performance.now() - measuredAt;
-  if (age > MAX_AGE_MS) last = {};
-  if (platform() !== "darwin" || age < FRESH_MS) return Promise.resolve(last);
+  if (platform() !== "darwin" || performance.now() - measuredAt < FRESH_MS)
+    return Promise.resolve(last);
   return (reading ??= sample());
 }
 
 export function loadForTurn(): MachineLoad {
-  void readMachineLoad();
-  return last;
+  return performance.now() - measuredAt > MAX_AGE_MS ? {} : last;
 }
 
 export function describeLoad({ cpu, memory, disk }: MachineLoad, working: number) {
