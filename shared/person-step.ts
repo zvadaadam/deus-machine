@@ -8,6 +8,7 @@ import type { ToolPart } from "./protocol-types";
 import { AgentHarnessSchema } from "./enums";
 
 export const PERSON_STEP = "PersonStep";
+export const STEP_TURN_PREFIX = "step-";
 
 export const PersonStepSchema = z.discriminatedUnion("step", [
   z.strictObject({ step: z.literal("github") }),

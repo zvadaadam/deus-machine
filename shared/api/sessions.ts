@@ -1,7 +1,7 @@
 /** Sessions: the chats in a workspace, their transcripts, and sending to them. */
 
 import { z } from "zod";
-import { PersonStepSchema } from "../person-step";
+import { PersonStepSchema, STEP_TURN_PREFIX } from "../person-step";
 import { AgentHarnessSchema } from "../enums";
 import { TitleSchema } from "../title";
 import type { PaginatedMessages, Session } from "../types/session";
@@ -77,7 +77,11 @@ export const sendMessage = write({
     switchFrom: AgentHarnessSchema.optional(),
     gatewayRevision: z.string().uuid().optional(),
     /** The caller's id for this turn: its optimistic bubble and the agent's echo share it. */
-    turnId: z.string().min(1).optional(),
+    turnId: z
+      .string()
+      .min(1)
+      .refine((id) => !id.startsWith(STEP_TURN_PREFIX), "Reserved turn id.")
+      .optional(),
     permissionMode: z.string().optional(),
     /** A cloud turn must name one; a local turn uses the model's default without it. */
     thinkingLevel: z.string().optional(),
@@ -92,7 +96,7 @@ export const awaitStep = write({
     partId: z.string().min(1),
     step: PersonStepSchema,
   }),
-  output: out<{ done: boolean }>(),
+  output: out<{ armed: boolean; done: boolean }>(),
 });
 
 export type QueuedMessages = {

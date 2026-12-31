@@ -1017,7 +1017,10 @@ describe("stopping the current turn", () => {
       async (queued) => {
         const { click } = await card();
         if (!queued) endIn("A", "plan");
-        expect(await Promise.all([click(), click()])).toEqual([{ done: true }, { done: true }]);
+        expect(await Promise.all([click(), click()])).toEqual([
+          { armed: true, done: true },
+          { armed: true, done: true },
+        ]);
         if (queued) {
           expect(await ids()).toEqual(["step-auth"]);
           endIn("A", "plan");
@@ -1043,28 +1046,114 @@ describe("stopping the current turn", () => {
       end("B");
     });
 
-    it("an archived chat gets no step reply even when a pending login finishes", async () => {
+    it("reserves the turn ids of step replies at the wire", () => {
+      const input = { ...message("B"), turnId: "step-B" };
+      expect(api.sendMessage.input.safeParse(input).success).toBe(false);
+      expect(api.steerMessage.input.safeParse(input).success).toBe(true);
+    });
+
+    it("only arms the completed top-level request in its own chat", async () => {
+      const { click } = await card(false);
+      const refused = { armed: false, done: false };
+      expect(
+        await run(api.awaitStep, { sessionId, partId: "auth", step: { step: "github" } })
+      ).toEqual(refused);
+      db.exec("UPDATE parts SET parent_tool_call_id = 'sub' WHERE id = 'auth'");
+      expect(await click()).toEqual(refused);
+      db.exec("UPDATE parts SET parent_tool_call_id = NULL WHERE id = 'auth'");
+      db.exec("UPDATE messages SET parent_tool_call_id = 'sub' WHERE id = 'ask'");
+      expect(await click()).toEqual(refused);
+      db.exec("UPDATE messages SET parent_tool_call_id = NULL WHERE id = 'ask'");
+      db.exec("UPDATE sessions SET is_hidden = 1");
+      expect(await click()).toEqual(refused);
+      db.exec("UPDATE sessions SET is_hidden = 0");
+      expect(await click()).toEqual({ armed: true, done: false });
+    });
+
+    it.each(["hide", "archive"])("%s ends the wait even if the chat reopens", async (act) => {
       const { click, finish } = await card(false);
       endIn("A", "plan");
       await click();
-      db.prepare("UPDATE sessions SET is_hidden = 1 WHERE id = ?").run(sessionId);
+      if (act === "hide") {
+        db.exec("UPDATE sessions SET is_hidden = 1");
+        invalidate(["sessions"]);
+        db.exec("UPDATE sessions SET is_hidden = 0");
+      } else {
+        db.exec("UPDATE workspaces SET state = 'archived'");
+        invalidate(["workspaces"]);
+        db.exec("UPDATE workspaces SET state = 'ready'");
+      }
+      invalidate(["sessions", "workspaces"]);
       finish();
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(starts()).toEqual(["A"]);
       expect(await ids()).toEqual([]);
     });
 
+    it.each([fromPerson, fromChat])("Stop by $kind ends the wait", async (by) => {
+      const { click, finish } = await card(false);
+      await click();
+      await stopped("A", by.kind === "person" ? undefined : by);
+      end("A", "cancelled");
+      finish();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(starts()).toEqual(["A"]);
+      expect(await ids()).toEqual([]);
+    });
+
+    it.each(["send", "steer", "remove to edit"])("%s ends the wait", async (act) => {
+      const { click, finish } = await card(false);
+      await click();
+      if (act === "send") {
+        endIn("A", "plan");
+        await send("B");
+        end("B");
+      } else if (act === "steer") {
+        await steer("B");
+        echo("A", lastSteerId(), "B");
+      } else {
+        await send("B");
+        await remove("B");
+      }
+      finish();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(starts()).toEqual(act === "send" ? ["A", "B"] : ["A"]);
+      expect(await ids()).toEqual([]);
+    });
+
+    it.each([fromAssistant, fromChat])(
+      "a $kind turn leaves the reply queued behind it, before and after its echo",
+      async (origin) => {
+        const { click, finish } = await card(false);
+        endIn("A", "plan");
+        await click();
+        const release = holdAppSetup();
+        const other = sendMessage({ ...message("B"), turnId: "B" }, origin);
+        await vi.waitFor(() => expect(holdingTurn(sessionId)?.phase).toBe("preparing"));
+        expect(await click()).toMatchObject({ armed: true });
+        finish();
+        await vi.waitFor(async () => expect(await ids()).toEqual(["step-auth"]));
+        release();
+        await other;
+        expect(await click()).toEqual({ armed: true, done: true });
+        expect(await ids()).toEqual(["step-auth"]);
+        end("B");
+        await vi.waitFor(() => expect(starts()).toEqual(["A", "B", "step-auth"]));
+      }
+    );
+
     it("a queued instruction during the wait takes precedence over the completion", async () => {
       const { click, finish } = await card(false);
-      expect(await click()).toEqual({ done: false });
+      expect(await click()).toEqual({ armed: true, done: false });
       expect(await send("B")).toMatchObject({ queued: true });
       finish();
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(await ids()).toEqual(["B"]);
+      expect(await click()).toMatchObject({ armed: false });
       endIn("A", "plan");
       await vi.waitFor(() => expect(starts()).toEqual(["A", "B"]));
       end("B");
-      await click();
+      expect(await click()).toMatchObject({ armed: false });
       expect(starts()).toEqual(["A", "B"]);
       expect(await ids()).toEqual([]);
     });
@@ -1075,7 +1164,7 @@ describe("stopping the current turn", () => {
       const release = holdAppSetup();
       const writing = send("B");
       await vi.waitFor(() => expect(holdingTurn(sessionId)?.phase).toBe("preparing"));
-      await click();
+      expect(await click()).toMatchObject({ armed: false });
       release();
       await writing;
       expect(await ids()).toEqual([]);

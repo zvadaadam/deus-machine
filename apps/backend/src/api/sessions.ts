@@ -21,7 +21,6 @@ import { pushCloudSessionFacts } from "../services/agent/cloud/driver";
 import { mintCloudSessionToken } from "../services/agent/cloud/session-token";
 import { SESSION_RESOURCES } from "../services/agent/event-handler";
 import { getLocalAgents } from "../services/agent/service";
-import { waitForStep } from "../services/agent/step-waits";
 import { personStep } from "../services/agent/person-step";
 import { stopSession } from "../services/agent/turns";
 import * as queue from "../services/agent/queue";
@@ -127,11 +126,7 @@ export default [
   // A client's send is the person's: no origin comes from the operation's input.
   handle(api.sendMessage, queue.sendOrQueue),
   handle(api.awaitStep, (click) =>
-    waitForStep(
-      click,
-      () => personStep(click.step, getLocalAgents()),
-      (reply) => queue.continueAfterStep(click, reply)
-    )
+    queue.awaitStep(click, () => personStep(click.step, getLocalAgents()))
   ),
   handle(api.queuedMessages, ({ sessionId }) => queue.queuedMessages(sessionId)),
   handle(api.queuedMessage, ({ sessionId, id }) => queue.queuedMessage(sessionId, id)),

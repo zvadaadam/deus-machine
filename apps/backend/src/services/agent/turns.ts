@@ -9,6 +9,7 @@ import {
   takesHeldCredential,
   WIRE_ERROR_CODES,
   type AgentInput,
+  echoMessageId,
   type Origin,
 } from "@zvada/agent-server/protocol";
 import type * as api from "@shared/api/sessions";
@@ -75,6 +76,15 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 type Admission = { content: string; origin: string | null; done: Promise<{ turnId: string }> };
 const admissionsOf = new WeakMap<object, Map<string, Admission>>();
 const ADMISSION_KEPT_MS = 10 * 60_000;
+
+/** A direct send can hold the chat before the person's first echo arrives. */
+export function awaitingPersonEcho(sessionId: string, turnId: string) {
+  const db = getDatabase();
+  return (
+    admissionsOf.get(db)?.get(`${sessionId}\0${turnId}`)?.origin === null &&
+    !db.prepare("SELECT 1 FROM messages WHERE id = ?").get(echoMessageId(turnId))
+  );
+}
 
 const STEER_READ = new ConflictError("The agent already read this message.");
 
