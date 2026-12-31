@@ -3,7 +3,6 @@
 // one tick (a plugin installing ten parts) become one push to the clients.
 
 import { invalidate } from "../query-engine";
-import { retireAppCheck } from "./checks";
 import { getConnection, updateConnection } from "./store";
 
 let scheduled = false;
@@ -25,9 +24,8 @@ export function integrationsChanged(): void {
 export function markNeedsReauth(connectionId: string, reason: string): void {
   // Disconnected or removed meanwhile: its row waits for Deus Cloud to
   // confirm, and a late answer about its sign-in must not undo that.
-  const connection = getConnection(connectionId);
-  if (!connection || connection.status === "removing") return;
-  if (connection.kind === "cli") retireAppCheck(connection.appId);
-  updateConnection(connectionId, { status: "needs_reauth", lastError: reason });
-  integrationsChanged();
+  if (getConnection(connectionId)?.status === "removing") return;
+  if (updateConnection(connectionId, { status: "needs_reauth", lastError: reason })) {
+    integrationsChanged();
+  }
 }

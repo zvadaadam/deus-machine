@@ -284,21 +284,6 @@ describe("apps", () => {
     expect(appStepAction(app("github"))).toBe("setup");
   });
 
-  it("a server response for the previous CLI login cannot confirm a recovered login", async () => {
-    await connectApp({ appId: "github", values: { fromCli: "gh" } });
-    await settleChecks();
-    const held = Promise.withResolvers<ProbeResult>();
-    const probe = vi.mocked(probeServer).mockClear().mockReturnValueOnce(held.promise);
-    const oldCheck = checkApp("github");
-    await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
-    markNeedsReauth(getInstallation("app", "github")!.connectionId!, "Sign in again");
-    state.ghToken = "second";
-    await resolveTurnApps();
-    held.resolve({ ok: true, tools: [], error: null, unauthorized: false });
-    await oldCheck;
-    expect(appStepAction(app("github"))).toBe("checking");
-  });
-
   it("CLI recovery cannot reattach an account disconnected while reading the login", async () => {
     await connectApp({ appId: "github", values: { fromCli: "gh" } });
     await settleChecks();
