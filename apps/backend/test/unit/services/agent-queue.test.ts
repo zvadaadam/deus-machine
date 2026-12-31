@@ -1121,6 +1121,58 @@ describe("stopping the current turn", () => {
       expect(await ids()).toEqual([]);
     });
 
+    it.each([fromPerson, fromAssistant])(
+      "send now by $kind ends the wait only when the person asked",
+      async (by) => {
+        const { click, finish } = await card(false);
+        await click();
+        await enqueueMessage({ ...message("B"), turnId: "B" }, fromAssistant);
+        await steerQueuedMessage(sessionId, "B", "A", "in_place", by);
+        finish();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect((await ids()).includes("step-auth")).toBe(by.kind !== "person");
+      }
+    );
+
+    it.each(["Resume", "Continue"])("%s ends a pending wait", async (action) => {
+      const { click, finish } = await card(false);
+      await click();
+      if (action === "Resume") await resumeInWindow();
+      else {
+        const windows = [{ id: "primary", usedPercent: 100, resetsAt: Date.now() + 60000 }];
+        emit({
+          type: "session.limits",
+          sessionId,
+          turnId: "A",
+          windows,
+          status: "limited",
+          timestamp: seq,
+        });
+        const error = { category: "usage_limit", message: "Limit" };
+        emit({
+          type: "error",
+          sessionId,
+          turnId: "A",
+          ...error,
+          recoverable: false,
+          timestamp: seq,
+        });
+        emit({
+          type: "turn.ended",
+          sessionId,
+          turnId: "A",
+          stopReason: "error",
+          error,
+          timestamp: seq,
+        });
+        await run(api.continueAfterLimit, { sessionId, on: true });
+      }
+      finish();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(starts()).toEqual(["A"]);
+      expect(await ids()).toEqual([]);
+    });
+
     it.each([fromAssistant, fromChat])(
       "a $kind turn leaves the reply queued behind it, before and after its echo",
       async (origin) => {

@@ -226,7 +226,7 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
           return `Removed. ${queueView(caller, sessionId).note ?? "Nothing waits"}.`;
         }
         const turnId = holdingTurn(sessionId)?.turnId;
-        const outcome = await steerQueuedMessage(sessionId, message, turnId, "in_place");
+        const outcome = await steerQueuedMessage(sessionId, message, turnId, "in_place", by);
         if (outcome === "own_turn") {
           const latestHold = queueView(caller, sessionId).hold;
           return `It waits for its own turn in its place.${latestHold ? ` The queue is ${latestHold}.` : ""}`;

@@ -524,9 +524,10 @@ export async function steerQueuedMessage(
   sessionId: string,
   id: string,
   turnId: string | undefined,
-  fallback: Placement
+  fallback: Placement,
+  by?: Origin
 ) {
-  forgetStepWaits(sessionId);
+  if (!by || by.kind === "person") forgetStepWaits(sessionId);
   const q = queues.get(sessionId);
   const item = q?.row(id);
   if (!q || !item || item.phase.state === "sending") return "gone";

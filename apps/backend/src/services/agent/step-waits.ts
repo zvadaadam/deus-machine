@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ParsedInputOf } from "@shared/api/op";
 import type { awaitStep, QueuedMessages } from "@shared/api/sessions";
 import { requestedStep, STEP_TURN_PREFIX } from "@shared/person-step";
-import { decodeStoredPart, encodeOrigin, type PartRow } from "../../db";
+import { decodeStoredPart, sameOrigin, type PartRow } from "../../db";
 import { getDatabase } from "../../lib/database";
 import { onInvalidate } from "../query-engine";
 
@@ -23,7 +23,9 @@ const waits = new Map<string, Wait>();
 /** Only on click. Retry can give a queued reply a new id, keeping its requested one. */
 export function matchesRequest({ sessionId, partId, step }: Click, queue: QueuedMessages) {
   if (
-    queue.items.some((item) => !encodeOrigin(item.origin) && !item.id.startsWith(STEP_TURN_PREFIX))
+    queue.items.some(
+      (item) => sameOrigin(item.origin, { kind: "person" }) && !item.id.startsWith(STEP_TURN_PREFIX)
+    )
   )
     return false;
   const row = getDatabase()
@@ -31,7 +33,7 @@ export function matchesRequest({ sessionId, partId, step }: Click, queue: Queued
       `
     SELECT p.* FROM parts p JOIN messages ask ON ask.id = p.message_id
     WHERE p.id = ? AND p.session_id = ? AND p.type = 'tool'
-      AND ask.parent_tool_call_id IS NULL AND p.parent_tool_call_id IS NULL
+      AND ask.role = 'assistant' AND ask.parent_tool_call_id IS NULL AND p.parent_tool_call_id IS NULL
       AND NOT EXISTS (
         SELECT 1 FROM messages m
         LEFT JOIN turns t ON t.session_id = m.session_id AND t.turn_id = m.turn_id
