@@ -35,9 +35,16 @@ interface ConnectRequest {
   values?: Record<string, string>;
   tab: PendingExternalWindow | null;
   quiet: boolean;
+  onError?: () => void;
 }
 
-async function connect({ view, values, tab, quiet }: ConnectRequest): Promise<ConnectAppResult> {
+async function connect({
+  view,
+  values,
+  tab,
+  quiet,
+  onError,
+}: ConnectRequest): Promise<ConnectAppResult> {
   try {
     const result = await call(api.connectApp, {
       appId: view.app.id,
@@ -52,6 +59,7 @@ async function connect({ view, values, tab, quiet }: ConnectRequest): Promise<Co
     }
     return result;
   } catch (error) {
+    onError?.();
     tab?.cancel();
     toast.error(getErrorMessage(error));
     throw error;
@@ -68,10 +76,13 @@ export function useConnectFlow({ quiet = false } = {}) {
     }
     const opensBrowser = view.app.auth.kind === "oauth" || view.app.auth.kind === "managed";
     // Reserved now, during the click; `connect` sends it to the sign-in page.
-    mutation.mutate(
-      { view, values, quiet, tab: opensBrowser ? openExternalPending() : null },
-      { onError }
-    );
+    mutation.mutate({
+      view,
+      values,
+      quiet,
+      onError,
+      tab: opensBrowser ? openExternalPending() : null,
+    });
   };
 
   return {

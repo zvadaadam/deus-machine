@@ -90,11 +90,15 @@ export function installLabel(state: LocalAgentState) {
 }
 
 /** Install the selected agent's CLI. */
-export async function installLocalAgent(harness: AgentHarness): Promise<void> {
+export async function installLocalAgent(
+  harness: AgentHarness,
+  onError?: () => void
+): Promise<void> {
   const finish = requestAgentInstall(queryClient, harness);
   try {
     await call(api.agentPrepareClis, { harness });
   } catch (error) {
+    onError?.();
     finish(reasonOf(error, "Couldn’t start the install"));
   }
 }
@@ -120,7 +124,11 @@ export function localSignIn(state: LocalAgentState) {
  * CLI's own sign-in opens in the browser, and its end arrives as
  * The `agentAuthChanges` stream.
  */
-export async function signInLocalAgent(harness: AgentHarness, auth: HarnessAuth): Promise<void> {
+export async function signInLocalAgent(
+  harness: AgentHarness,
+  auth: HarnessAuth,
+  onError?: () => void
+): Promise<void> {
   const method = browserSignIn(auth);
   if (!method) return;
   // A browser opens a tab only while it handles the click: take it now, blank,
@@ -141,6 +149,7 @@ export async function signInLocalAgent(harness: AgentHarness, auth: HarnessAuth)
     if (url) await page.open(url);
     else page.cancel();
   } catch (error) {
+    onError?.();
     page.cancel();
     toast.error(reasonOf(error, "Couldn’t start the sign-in"));
   }

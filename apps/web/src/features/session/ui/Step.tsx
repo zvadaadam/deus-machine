@@ -100,13 +100,14 @@ function AgentStep({ step, start }: { step: StepOf<"agent">; start: Start }) {
   async function act() {
     if (state.status === "unknown") return void auth.refetch();
     if (busy) return;
-    start();
+    const cancel = start();
     setBusy(true);
     try {
       if (page) await openExternal(page);
-      else if (state.status === "todo" && state.way === "install") await installLocalAgent(agent);
+      else if (state.status === "todo" && state.way === "install")
+        await installLocalAgent(agent, cancel);
       else if (login?.kind === "start") {
-        await signInLocalAgent(agent, login.auth);
+        await signInLocalAgent(agent, login.auth, cancel);
         void auth.refetch();
       } else uiActions.showAISettings("local");
     } finally {
@@ -171,7 +172,7 @@ function Connect({ step, view, start }: { step: StepOf<"app">; start: Start; vie
     const cancel = start();
     if (setupNeeded) setCancelSetup(() => cancel);
     else if (app.auth.kind === "none")
-      install.mutate({ kind: "app", id: app.id }, { onError: cancel });
+      void install.mutateAsync({ kind: "app", id: app.id }).catch(cancel);
     else flow.start(view, undefined, cancel);
   }
   return (

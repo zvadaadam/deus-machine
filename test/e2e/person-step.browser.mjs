@@ -273,6 +273,10 @@ esac
     for (const page of pages)
       await card(page, "Codex").getByRole("button", { name: "Open again" }).waitFor();
     await shot("waiting");
+    // This time both windows acted on the same card.
+    const reopened = desktop.context().waitForEvent("page");
+    await card(desktop, "Codex").getByRole("button", { name: "Open again" }).click();
+    await (await reopened).waitForURL("https://example.org/login");
     child.send("finish");
     for (const page of pages) {
       await page.getByText("Codex is signed in and ready for the review.").waitFor();
