@@ -22,6 +22,7 @@ import {
   type PendingExternalWindow,
 } from "@/platform/native/window";
 import { call, getRuntimeClient, runtimeForQueryClient } from "@/platform/ws";
+import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { useQuerySubscription } from "@/shared/hooks/useQuerySubscription";
 import type { RepoGroup, DiffStats, Workspace } from "../types";
@@ -204,7 +205,7 @@ export function useGhStatus() {
 export function useGhSignIn(onSignedIn?: () => unknown, { quiet = false } = {}) {
   const ghStatus = useGhStatus();
   const [page, setPage] = useState<{ code: string; url: string } | null>(null);
-  const runtime = runtimeForQueryClient(useQueryClient()) ?? getRuntimeClient();
+  const runtime = useRuntimeClient();
   const mutation = useMutation({
     mutationFn: async (tab: PendingExternalWindow) => {
       const started = await runtime.call(api.ghLogin).catch((error) => {
