@@ -1,12 +1,14 @@
 // A click lets this chat resume once, for fifteen minutes, even with no window open.
 // Only the owner of the account can confirm it. A newer instruction takes priority.
 import { isDeepStrictEqual } from "node:util";
+import { echoMessageId, type Origin } from "@zvada/agent-server/protocol";
 import type { ParsedInputOf } from "@shared/api/op";
 import type { awaitStep, QueuedMessages } from "@shared/api/sessions";
 import { requestedStep, STEP_TURN_PREFIX } from "@shared/person-step";
 import { decodeStoredPart, sameOrigin, type PartRow } from "../../db";
 import { getDatabase } from "../../lib/database";
 import { onInvalidate } from "../query-engine";
+import { holdingTurn } from "./chat-turn";
 
 type Click = ParsedInputOf<typeof awaitStep>;
 export const GITHUB_REPLY = "I signed in to GitHub. Carry on.";
@@ -22,13 +24,19 @@ const waits = new Map<string, Wait>();
 
 /** Only on click. Retry can give a queued reply a new id, keeping its requested one. */
 export function matchesRequest({ sessionId, partId, step }: Click, queue: QueuedMessages) {
+  const personal = (id: string, origin?: Origin) =>
+    sameOrigin(origin, { kind: "person" }) && !id.startsWith(STEP_TURN_PREFIX);
+  if (queue.items.some((item) => personal(item.id, item.origin))) return false;
+  // A direct send, including Continue, can hold the chat before its echo arrives.
+  const db = getDatabase();
+  const holder = holdingTurn(sessionId);
   if (
-    queue.items.some(
-      (item) => sameOrigin(item.origin, { kind: "person" }) && !item.id.startsWith(STEP_TURN_PREFIX)
-    )
+    holder?.requested &&
+    personal(holder.requestedTurnId ?? holder.turnId, holder.requested.origin) &&
+    !db.prepare("SELECT 1 FROM messages WHERE id = ?").get(echoMessageId(holder.turnId))
   )
     return false;
-  const row = getDatabase()
+  const row = db
     .prepare<[string, string, string], PartRow>(
       `
     SELECT p.* FROM parts p JOIN messages ask ON ask.id = p.message_id

@@ -39,7 +39,6 @@ import { persistSessionStatus } from "./persistence";
 import { continuedPermissionMode, continuedSettings } from "./turn-settings";
 import {
   type LocalSend,
-  awaitingPersonEcho,
   previousSend,
   requireSameHarness,
   requireChatRoute,
@@ -318,14 +317,7 @@ export async function awaitStep(
 ) {
   const { sessionId, partId } = click;
   const isOpen = () => !!localChat(sessionId);
-  const holder = holdingTurn(sessionId);
-  if (
-    !isOpen() ||
-    (holder &&
-      !(holder.requestedTurnId ?? holder.turnId).startsWith(STEP_TURN_PREFIX) &&
-      awaitingPersonEcho(sessionId, holder.turnId)) ||
-    !matchesRequest(click, queuedMessages(sessionId))
-  )
+  if (!isOpen() || !matchesRequest(click, queuedMessages(sessionId)))
     return { armed: false, done: false };
 
   // Two windows acting on one card name the same send, including while it is queued.
@@ -575,12 +567,7 @@ export function removeQueuedMessage(sessionId: string, id: string) {
 }
 
 const sendContinue = (sessionId: string) =>
-  sendMessage({
-    sessionId,
-    turnId: uuidv7(),
-    content: "Continue.",
-    ...continuedSettings(sessionId),
-  });
+  sendMessage({ sessionId, content: "Continue.", ...continuedSettings(sessionId) });
 
 async function continueLimited(q: ChatQueue, turnId: string) {
   const id = q.sessionId;

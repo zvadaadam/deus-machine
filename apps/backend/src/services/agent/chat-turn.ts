@@ -131,6 +131,7 @@ type Turn = {
   phase: "preparing" | "starting" | "running";
   sentAt?: number;
   requested?: {
+    origin?: Origin;
     harness: AgentHarness;
     switchFrom?: AgentHarness;
     model: string;
