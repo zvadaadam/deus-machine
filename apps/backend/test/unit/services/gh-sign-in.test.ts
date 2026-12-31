@@ -49,7 +49,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   forgetStepWaits();
-  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   rmSync(dir, { recursive: true, force: true });
 });
