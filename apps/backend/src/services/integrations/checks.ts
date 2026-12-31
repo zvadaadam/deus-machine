@@ -10,7 +10,7 @@ import { credentialsFor } from "./credentials";
 import { integrationsChanged, markNeedsReauth } from "./events";
 import { probeServer } from "./probe";
 import { directServer } from "./runtime";
-import { getConnection, getInstallation, recordAppCheck } from "./store";
+import { getConnection, getInstallation, recordAppCheck, type InstallationRow } from "./store";
 
 const checksInFlight = new Map<string, Promise<void>>();
 
@@ -20,21 +20,23 @@ const checksInFlight = new Map<string, Promise<void>>();
  * it for a new sign-in.
  */
 export function checkApp(appId: string): Promise<void> {
-  const inFlight = checksInFlight.get(appId);
+  const row = getInstallation("app", appId);
+  if (!row) return Promise.resolve();
+  const key = JSON.stringify([appId, row.connectionId]);
+  const inFlight = checksInFlight.get(key);
   if (inFlight) return inFlight;
-  const run = runCheck(appId)
+  const run = runCheck(row)
     .catch((error) => console.warn(`[Integrations] Checking ${appId} failed:`, error))
     .finally(() => {
-      if (checksInFlight.get(appId) === run) checksInFlight.delete(appId);
+      if (checksInFlight.get(key) === run) checksInFlight.delete(key);
     });
-  checksInFlight.set(appId, run);
+  checksInFlight.set(key, run);
   return run;
 }
 
-async function runCheck(appId: string): Promise<void> {
-  const app = findApp(appId);
-  const row = getInstallation("app", appId);
-  if (!app || !row) return;
+async function runCheck(row: InstallationRow): Promise<void> {
+  const app = findApp(row.itemId);
+  if (!app) return;
   const at = new Date().toISOString();
 
   for (const fresh of [false, true]) {
@@ -44,7 +46,7 @@ async function runCheck(appId: string): Promise<void> {
       if (credentials.reauth && connection?.status === "active") {
         markNeedsReauth(connection.id, credentials.reason);
       }
-      recordAppCheck(appId, { error: credentials.reason, at });
+      recordAppCheck(row, { error: credentials.reason, at });
       break;
     }
     const held = connection?.kind === "managed" ? connection : null;
@@ -57,29 +59,29 @@ async function runCheck(appId: string): Promise<void> {
       try {
         connected = await cloudAccountConnected(held);
       } catch (error) {
-        recordAppCheck(appId, { error: getErrorMessage(error), at });
+        recordAppCheck(row, { error: getErrorMessage(error), at });
         break;
       }
       if (!connected) {
         const reason = `${app.name} is no longer signed in`;
         markNeedsReauth(held.id, reason);
-        recordAppCheck(appId, { error: reason, at });
+        recordAppCheck(row, { error: reason, at });
         break;
       }
     }
     const result = await probeServer(credentials.cloud ?? directServer(app, credentials));
     if (result.ok) {
-      recordAppCheck(appId, { tools: result.tools, error: null, at });
+      recordAppCheck(row, { tools: result.tools, error: null, at });
       break;
     }
     // Deus Cloud refusing the Deus session says nothing about the app's account.
     if (!result.unauthorized || !connection || held) {
-      recordAppCheck(appId, { error: result.error, at });
+      recordAppCheck(row, { error: result.error, at });
       break;
     }
     if (fresh) {
       markNeedsReauth(connection.id, "Its server refused the saved sign-in");
-      recordAppCheck(appId, { error: result.error, at });
+      recordAppCheck(row, { error: result.error, at });
     }
   }
   integrationsChanged();

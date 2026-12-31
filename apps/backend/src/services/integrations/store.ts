@@ -142,9 +142,11 @@ export function upsertInstallation(write: InstallationWrite): InstallationRow {
   const given = WRITE_COLUMNS.filter(([key]) => write[key] !== undefined);
   const columns = ["kind", "item_id", ...given.map(([, column]) => column)];
   const values = [write.kind, write.itemId, ...given.map(([key, , encode]) => encode(write[key]))];
-  const update = given.length
-    ? `DO UPDATE SET ${given.map(([, column]) => `${column} = excluded.${column}`).join(", ")}`
-    : "DO NOTHING";
+  const assignments = given.map(([, column]) => `${column} = excluded.${column}`);
+  // Tools and the last check belong to the account that answered.
+  if (write.connectionId !== undefined)
+    assignments.push("tools = NULL, error = NULL, checked_at = NULL");
+  const update = assignments.length ? `DO UPDATE SET ${assignments.join(", ")}` : "DO NOTHING";
   getDatabase()
     .prepare(
       `INSERT INTO extension_installations (${columns.join(", ")})
@@ -165,21 +167,21 @@ export function deleteInstallation(kind: InstallKind, itemId: string): boolean {
 
 /** Record what an app's server answered at a check: its tools, or why it could not. */
 export function recordAppCheck(
-  appId: string,
+  { itemId, connectionId }: InstallationRow,
   result: { tools?: AppTool[]; error: string | null; at: string }
 ): void {
   const db = getDatabase();
   if (result.tools) {
     db.prepare(
       `UPDATE extension_installations SET tools = ?, error = ?, checked_at = ?
-       WHERE kind = 'app' AND item_id = ?`
-    ).run(JSON.stringify(result.tools), result.error, result.at, appId);
+       WHERE kind = 'app' AND item_id = ? AND connection_id IS ?`
+    ).run(JSON.stringify(result.tools), result.error, result.at, itemId, connectionId);
   } else {
     // A failed check keeps the tools last seen: the server is down, not changed.
     db.prepare(
       `UPDATE extension_installations SET error = ?, checked_at = ?
-       WHERE kind = 'app' AND item_id = ?`
-    ).run(result.error, result.at, appId);
+       WHERE kind = 'app' AND item_id = ? AND connection_id IS ?`
+    ).run(result.error, result.at, itemId, connectionId);
   }
 }
 

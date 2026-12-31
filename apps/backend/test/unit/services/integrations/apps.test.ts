@@ -36,12 +36,12 @@ vi.mock("@shared/integrations/catalog", async () => {
 });
 // Probing would reach the network: answer for the server instead.
 vi.mock("../../../../src/services/integrations/probe", () => ({
-  probeServer: async () => ({
+  probeServer: vi.fn(async () => ({
     ok: true,
     tools: [{ name: "list_issues", description: "List issues", readOnly: true }],
     unauthorized: false,
     error: null,
-  }),
+  })),
 }));
 // Skill downloads are covered in skills.test.ts.
 vi.mock("../../../../src/services/integrations/skill-files", async (importOriginal) => {
@@ -98,6 +98,7 @@ import {
   uninstallSkill,
 } from "../../../../src/services/integrations/skills";
 import { credentialsFor } from "../../../../src/services/integrations/credentials";
+import { probeServer, type ProbeResult } from "../../../../src/services/integrations/probe";
 import { checkApp, settleChecks } from "../../../../src/services/integrations/checks";
 import { markNeedsReauth } from "../../../../src/services/integrations/events";
 import {
@@ -144,6 +145,38 @@ const appProxy = (id: string) => ({
 });
 
 describe("apps", () => {
+  it("a replacement account waits for its own check", async () => {
+    await connectApp({ appId: "sentry", values: { token: "first" } });
+    await settleChecks();
+    expect(app("sentry").toolCount).toBe(1);
+    const check = Promise.withResolvers<ProbeResult>();
+    vi.mocked(probeServer).mockReturnValueOnce(check.promise);
+    await connectApp({ appId: "sentry", values: { token: "replacement" } });
+    const before = app("sentry");
+    check.resolve({ ok: true, tools: [], unauthorized: false, error: null });
+    await settleChecks();
+    expect(before).toMatchObject({ toolCount: null, checkedAt: null, checkError: null });
+    expect(app("sentry").toolCount).toBe(0);
+  });
+
+  it("checks a replacement immediately and ignores the old account's late result", async () => {
+    const old = Promise.withResolvers<ProbeResult>();
+    vi.mocked(probeServer).mockReturnValueOnce(old.promise);
+    await connectApp({ appId: "sentry", values: { token: "first" } });
+    const earlier = checkApp("sentry");
+    await connectApp({ appId: "sentry", values: { token: "replacement" } });
+    const current = checkApp("sentry");
+    try {
+      expect(current).not.toBe(earlier);
+      await current;
+      expect(app("sentry").toolCount).toBe(1);
+    } finally {
+      old.resolve({ ok: false, tools: [], unauthorized: false, error: "old failure" });
+      await earlier;
+    }
+    expect(app("sentry")).toMatchObject({ toolCount: 1, checkError: null });
+  });
+
   it("checks a pasted credential another backend saved after this backend started empty", async () => {
     vi.resetModules();
     const writer = await import("../../../../src/services/integrations/apps");
