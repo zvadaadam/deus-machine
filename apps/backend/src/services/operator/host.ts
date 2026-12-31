@@ -1143,7 +1143,7 @@ export function createDeusHost(): DeusHost {
 
     // whoami adds only the context the caller can act on.
     async describe(caller) {
-      const load = await readMachineLoad();
+      const load = await readMachineLoad({ includeDisk: true });
       const working = rows().filter((row) => statusOf(row, false) === "working").length;
       return [callerNote(caller), describeLoad(load, working)].filter(Boolean).join(" ");
     },

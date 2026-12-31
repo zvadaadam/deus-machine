@@ -285,7 +285,7 @@ it("waits for its own reading after a long pause, but keeps the last advice if t
   const afterPause = turn();
   await vi.advanceTimersByTimeAsync(100);
   expect((await afterPause).note).toContain("under severe load");
-  expect(read).toHaveBeenLastCalledWith("turn");
+  expect(read).toHaveBeenLastCalledWith({ includeDisk: false });
 
   const slow = Promise.withResolvers<MachineLoad>();
   read.mockReturnValueOnce(slow.promise);

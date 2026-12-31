@@ -50,10 +50,10 @@ const state = vi.hoisted(() => ({
 
 vi.mock(import("../../../src/services/machine-load"), async (original) => ({
   ...(await original()),
-  readMachineLoad: async () => ({
-    cpu: { grade: "severe", perCore: 3.4, idle: 0.03 },
-    memory: { grade: "elevated", level: 2 },
-    disk: { grade: "none", free: 100 * 1024 ** 3, total: 500 * 1024 ** 3 },
+  readMachineLoad: async ({ includeDisk }) => ({
+    cpu: { grade: "none", perCore: 0.5, idle: 0.7 },
+    memory: { grade: "none", level: 1 },
+    disk: includeDisk ? { grade: "severe", free: 0, total: 500 * 1024 ** 3 } : undefined,
   }),
 }));
 vi.mock("../../../src/lib/database", () => ({
@@ -1944,7 +1944,7 @@ describe("through MCP and as a chat's own tools", () => {
     state.stored.claude = "read";
     const who = await call(assistantCaller("read"), "whoami", {});
     expect(who.text.split("\n").slice(1)).toEqual([
-      `note: access: read. ${where} This computer: 0 local chats working, CPU severe (3.40 load per core, 3% idle), memory elevated (macOS pressure level 2), disk none (100.0 of 500.0 GiB free).`,
+      `note: access: read. ${where} This computer: 0 local chats working, CPU none (0.50 load per core, 70% idle), memory none (macOS pressure level 1), disk severe (0.0 of 500.0 GiB free).`,
     ]);
   });
 
@@ -2028,7 +2028,7 @@ describe("through MCP and as a chat's own tools", () => {
     boards.recordDelivery(id, 1, caller.sessionId, null);
     const who = await source.call("whoami", {}, caller, signal);
     expect(JSON.stringify(who.content)).toContain("Release");
-    expect(JSON.stringify(who.content)).toContain("CPU severe");
+    expect(JSON.stringify(who.content)).toContain("disk severe");
     expect(JSON.stringify(who.content)).toContain(model);
     const start = { project: "demo-shop", message: "Check the release", wait: 0 };
     const refused = await source.call(

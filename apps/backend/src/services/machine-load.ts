@@ -41,10 +41,10 @@ async function cpu(): Promise<MachineLoad["cpu"]> {
   const idle = (after.idle - before.idle) / (after.total - before.total);
   const perCore = loadavg()[0] / after.count;
   if (!(idle >= 0 && idle <= 1 && perCore >= 0 && Number.isFinite(perCore))) return;
-  const busy = (threshold: number, held: boolean) =>
-    perCore >= threshold * (held ? 0.4 : 1) && idle < (held ? 0.25 : 0.1);
-  if (busy(3, cpuGrade === "severe")) cpuGrade = "severe";
-  else if (busy(1.5, cpuGrade !== "none")) cpuGrade = "elevated";
+  const busy = (enter: number, hold: number, held: boolean) =>
+    perCore >= (held ? hold : enter) && idle < (held ? 0.25 : 0.1);
+  if (busy(3, 1.2, cpuGrade === "severe")) cpuGrade = "severe";
+  else if (busy(1.5, 0.6, cpuGrade !== "none")) cpuGrade = "elevated";
   else cpuGrade = "none";
   return { grade: cpuGrade, perCore, idle };
 }
@@ -100,13 +100,17 @@ const readCpu = share(cpu);
 const readMemory = share(memory);
 const readDisk = share(disk);
 
-export async function readMachineLoad(caller: "turn" | "whoami" = "whoami"): Promise<MachineLoad> {
+export async function readMachineLoad({
+  includeDisk,
+}: {
+  includeDisk: boolean;
+}): Promise<MachineLoad> {
   if (platform() !== "darwin") return {};
   const now = performance.now();
   const [cpu, memory, disk] = await Promise.all([
     readCpu(now),
     readMemory(now),
-    caller === "whoami" ? readDisk(now) : undefined,
+    includeDisk ? readDisk(now) : undefined,
   ]);
   return { cpu, memory, disk };
 }

@@ -27,8 +27,8 @@ function counters(load: number, idlePercent: number) {
   os.loadavg.mockReturnValue([load]);
   os.cpus.mockImplementation(() => {
     idle += idlePercent;
-    user += 100 - idlePercent;
-    return Array(2).fill({ times: { idle, user, sys: 0, irq: 0, nice: 0 } });
+    user += (100 - idlePercent) / 4;
+    return Array(2).fill({ times: { idle, user, sys: user, irq: user, nice: user } });
   });
 }
 function space(free: number, total = 500) {
@@ -36,7 +36,7 @@ function space(free: number, total = 500) {
 }
 async function next() {
   await vi.advanceTimersByTimeAsync(5000);
-  const sample = reader.readMachineLoad();
+  const sample = reader.readMachineLoad({ includeDisk: true });
   await vi.advanceTimersByTimeAsync(100);
   return sample;
 }
@@ -59,7 +59,9 @@ it("counts a sustained queue only while CPUs are busy, with separate exit thresh
     [6, 18, "elevated"],
     [6, 9, "severe"],
     [3, 24, "severe"],
+    [2.4, 24, "severe"],
     [2, 24, "elevated"],
+    [1.2, 24, "elevated"],
     [6, 25, "none"],
     [3, 0, "elevated"],
     [1, 0, "none"],
@@ -80,17 +82,28 @@ it("follows the pressure level supplied by macOS", async () => {
   }
   os.sysctl.mockResolvedValue({ stdout: "3" });
   expect((await next()).memory).toBeUndefined();
+  expect(os.sysctl).toHaveBeenCalledWith(
+    "/usr/sbin/sysctl",
+    ["-n", "kern.memorystatus_vm_pressure_level"],
+    { timeout: 2000 }
+  );
 });
 
-it("keeps the last successful CPU grade through a failed sample and a long pause", async () => {
-  counters(6.4, 3);
-  expect((await next()).cpu?.grade).toBe("severe");
-  os.cpus.mockReturnValue([]);
-  expect((await next()).cpu).toBeUndefined();
-  await vi.advanceTimersByTimeAsync(60_000);
-  counters(5.9, 11);
-  expect((await next()).cpu?.grade).toBe("severe");
-});
+it.each(["missing cores", "changed core count", "stalled counters"])(
+  "keeps the last successful CPU grade through %s and a long pause",
+  async (fault) => {
+    counters(6.4, 3);
+    expect((await next()).cpu?.grade).toBe("severe");
+    const cores = os.cpus();
+    if (fault === "missing cores") os.cpus.mockReturnValue([]);
+    if (fault === "changed core count") os.cpus.mockReturnValueOnce(cores.slice(1));
+    if (fault === "stalled counters") os.cpus.mockReturnValueOnce(cores).mockReturnValueOnce(cores);
+    expect((await next()).cpu).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(60_000);
+    counters(5.9, 11);
+    expect((await next()).cpu?.grade).toBe("severe");
+  }
+);
 
 it("grades disk space against the smaller floor on each read", async () => {
   for (const [total, free, grade] of [
@@ -110,20 +123,22 @@ it("grades disk space against the smaller floor on each read", async () => {
 });
 
 it("shares a short CPU window and reads the disk only for whoami", async () => {
-  const turn = reader.readMachineLoad("turn");
+  const turn = reader.readMachineLoad({ includeDisk: false });
   expect(os.statfs).not.toHaveBeenCalled();
-  const who = reader.readMachineLoad();
+  const who = reader.readMachineLoad({ includeDisk: true });
   await vi.advanceTimersByTimeAsync(100);
   expect((await turn).cpu).toBe((await who).cpu);
   expect((await turn).disk).toBeUndefined();
-  expect(await reader.readMachineLoad()).toEqual(await who);
+  expect(await reader.readMachineLoad({ includeDisk: true })).toEqual(await who);
   expect(os.cpus).toHaveBeenCalledTimes(2);
   expect(os.sysctl).toHaveBeenCalledTimes(1);
   expect(vi.getTimerCount()).toBe(0);
-  await vi.advanceTimersByTimeAsync(31_000);
+  await vi.advanceTimersByTimeAsync(4899);
+  expect((await reader.readMachineLoad({ includeDisk: false })).cpu).toBe((await turn).cpu);
+  await vi.advanceTimersByTimeAsync(1);
   expect(os.statfs).toHaveBeenCalledTimes(1);
   counters(7, 1);
-  const nextTurn = reader.readMachineLoad("turn");
+  const nextTurn = reader.readMachineLoad({ includeDisk: false });
   await vi.advanceTimersByTimeAsync(100);
   expect(reader.pressureOf(await nextTurn)).toBe("severe");
   expect(os.cpus).toHaveBeenCalledTimes(4);
@@ -153,20 +168,24 @@ it("omits unreadable causes without losing the others or treating them as health
 });
 
 it("bounds an unresponsive home mount and never piles up filesystem reads", async () => {
-  os.statfs.mockReturnValue(new Promise(() => {}));
-  const first = reader.readMachineLoad();
-  const turn = reader.readMachineLoad("turn");
+  const slow = Promise.withResolvers<void>();
+  os.statfs.mockReturnValueOnce(slow.promise);
+  const first = reader.readMachineLoad({ includeDisk: true });
+  const turn = reader.readMachineLoad({ includeDisk: false });
   await vi.advanceTimersByTimeAsync(100);
   expect(reader.pressureOf(await turn)).toBe("none");
   await vi.advanceTimersByTimeAsync(1900);
   expect((await first).disk).toBeUndefined();
   expect((await next()).memory?.grade).toBe("none");
   expect(os.statfs).toHaveBeenCalledTimes(1);
+  slow.reject(new Error("mount unavailable"));
+  expect((await next()).disk?.grade).toBe("none");
+  expect(os.statfs).toHaveBeenCalledTimes(2);
 });
 
 it("does not try Mac probes on Linux", async () => {
   os.platform.mockReturnValueOnce("linux");
-  expect(await reader.readMachineLoad()).toEqual({});
+  expect(await reader.readMachineLoad({ includeDisk: true })).toEqual({});
   expect(os.cpus).not.toHaveBeenCalled();
   expect(os.sysctl).not.toHaveBeenCalled();
   expect(os.statfs).not.toHaveBeenCalled();

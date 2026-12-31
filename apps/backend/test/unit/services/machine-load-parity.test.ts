@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { readMachineLoad } from "../../../src/services/machine-load";
 
 it("reads CPU time, macOS pressure and free space on the home volume", async () => {
-  const load = await readMachineLoad();
+  const load = await readMachineLoad({ includeDisk: true });
   if (process.platform !== "darwin") {
     expect(load).toEqual({});
     return;

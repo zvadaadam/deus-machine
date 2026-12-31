@@ -280,7 +280,7 @@ export async function startTurn(
   const [apps, load] = await Promise.race([
     Promise.all([
       turnApps(agentHarness),
-      Promise.race([readMachineLoad("turn"), late.promise]),
+      Promise.race([readMachineLoad({ includeDisk: false }), late.promise]),
       gateway && prepareGatewayTurn(gateway, run.thinkingLevel, signal),
       switching && agents.prepareSwitch(agentHarness, signal),
     ]),
