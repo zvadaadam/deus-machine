@@ -93,7 +93,10 @@ function standInForGemini() {
     assert.equal(choice, method.id);
     const { promise, resolve } = Promise.withResolvers();
     return {
-      harness, loginId: "test", codeUrl: "https://example.org/login", done: promise,
+      harness,
+      loginId: "test",
+      codeUrl: "https://example.org/login",
+      done: promise,
       async complete(code) {
         assert.equal(code, "fixture");
         auth = { ...auth, state: "signed_in", email: "river@example.org" };
@@ -253,9 +256,15 @@ esac
     // Neither window can send the reply. Wait for it before reopening either one.
     await Promise.all(pages.map((page) => page.goto("about:blank")));
     await writeFile(path.join(dir, "signed-in"), "yes");
-    const replies = async () => (await client.read("messages", { sessionId })).messages
-      .filter((m) => m.role === "user").map((m) => m.parts[0].text);
-    await until(async () => (await replies()).includes(github), 20_000, "reply with both windows gone");
+    const replies = async () =>
+      (await client.read("messages", { sessionId })).messages
+        .filter((m) => m.role === "user")
+        .map((m) => m.parts[0].text);
+    await until(
+      async () => (await replies()).includes(github),
+      20_000,
+      "reply with both windows gone"
+    );
     for (const page of pages) {
       await page.goto(url);
       await page.getByText("The branch is up. I need Linear to check the issues.").waitFor();
@@ -264,11 +273,29 @@ esac
     }
     assert.equal(await composer.inputValue(), "Keep this draft");
     await shot("linear");
+    // Close the first page before consent. Open again must reuse the same authorization.
+    const visits = [];
+    await desktop.context().route(
+      (url) => url.pathname === "/authorize",
+      (route) => {
+        visits.push(route.request().url());
+        return visits.length === 1 ? route.fulfill({ body: "Consent" }) : route.continue();
+      }
+    );
+    const consent = desktop.context().waitForEvent("page");
     await card(desktop, "Linear").getByRole("button", { name: "Sign in again" }).click();
+    const pending = await consent;
+    await pending.getByText("Consent").waitFor();
+    await pending.close();
+    await card(desktop, "Linear").getByRole("button", { name: "Open again" }).click();
     for (const page of pages) {
-      await page.getByText("Linear has no open issues. Sign in to Gemini for the review.").waitFor();
+      await page
+        .getByText("Linear has no open issues. Sign in to Gemini for the review.")
+        .waitFor();
       await card(page, "Linear").getByText("Connected", { exact: true }).waitFor();
     }
+    assert.equal(visits.length, 2);
+    assert.equal(visits[1], visits[0]);
     await shot("gemini");
     await card(phone, "Gemini").getByRole("button", { name: "Sign in", exact: true }).tap();
     for (const page of pages)
@@ -280,7 +307,11 @@ esac
     await (await reopened).waitForURL("https://example.org/login");
     const code = desktop.getByPlaceholder("Paste the code the sign-in page shows");
     await code.fill("fixture");
-    await desktop.locator("form").filter({ has: code }).getByRole("button", { name: "Continue" }).click();
+    await desktop
+      .locator("form")
+      .filter({ has: code })
+      .getByRole("button", { name: "Continue" })
+      .click();
     for (const page of pages) {
       await page.getByText("Gemini is signed in and ready for the review.").waitFor();
       await card(page, "Gemini").getByText("Signed in as river@example.org").waitFor();
