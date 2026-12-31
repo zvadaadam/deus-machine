@@ -12,6 +12,7 @@
 
 import { cloudAccountId, disconnectCloudAccount, forgetCloudAttempts } from "./auth/cloud-accounts";
 import { forgetOAuth } from "./auth/mcp-oauth";
+import { checkApp, retireAppCheck } from "./checks";
 import { integrationsChanged } from "./events";
 import {
   deleteConnection,
@@ -29,12 +30,14 @@ import {
  * app was removed puts it back).
  */
 export function attachConnection(appId: string, connectionId: string): void {
+  retireAppCheck(appId);
   // Connecting an account is the user's own act: the app is theirs from here.
   upsertInstallation({ kind: "app", itemId: appId, connectionId, explicit: true });
   const attached = getConnection(connectionId) ?? undefined;
   for (const old of listConnections(appId)) {
     if (old.id !== connectionId) forgetConnection(old, attached);
   }
+  void checkApp(appId);
   integrationsChanged();
 }
 
@@ -97,5 +100,6 @@ export function finishRemoval(row: ConnectionRow): Promise<void> {
 
 /** Forget every account of an app. */
 export function forgetAccounts(appId: string): void {
+  retireAppCheck(appId);
   for (const connection of listConnections(appId)) forgetConnection(connection);
 }

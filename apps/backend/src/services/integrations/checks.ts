@@ -14,77 +14,69 @@ import { getConnection, getInstallation, recordAppCheck, type InstallationRow } 
 
 const checksInFlight = new Map<string, Promise<void>>();
 
-/**
- * Reach an app's server with its account and list its tools. A server that
- * refuses the account twice, the second time with a fresh credential, marks
- * it for a new sign-in.
- */
+/** A sign-in can reuse the very same account row. Only the new check may write. */
+export function retireAppCheck(appId: string) {
+  checksInFlight.delete(appId);
+}
+
 export function checkApp(appId: string): Promise<void> {
+  const inFlight = checksInFlight.get(appId);
+  if (inFlight) return inFlight;
   const row = getInstallation("app", appId);
   if (!row) return Promise.resolve();
-  const key = JSON.stringify([appId, row.connectionId]);
-  const inFlight = checksInFlight.get(key);
-  if (inFlight) return inFlight;
-  const run = runCheck(row)
+  const at = new Date().toISOString();
+  const current = (): boolean => checksInFlight.get(appId) === run;
+  const run = runCheck(row, current)
+    .then((result) => {
+      if (!result || !current()) return;
+      // Another backend can also replace or disconnect the account.
+      if (getInstallation("app", appId)?.connectionId !== row.connectionId) return;
+      checksInFlight.delete(appId);
+      if (result.reauth && row.connectionId) markNeedsReauth(row.connectionId, result.reauth);
+      recordAppCheck(appId, { ...result, at });
+      integrationsChanged();
+    })
     .catch((error) => console.warn(`[Integrations] Checking ${appId} failed:`, error))
     .finally(() => {
-      if (checksInFlight.get(key) === run) checksInFlight.delete(key);
+      if (current()) checksInFlight.delete(appId);
     });
-  checksInFlight.set(key, run);
+  checksInFlight.set(appId, run);
   return run;
 }
 
-async function runCheck(row: InstallationRow): Promise<void> {
+/** A refusal even with a fresh credential calls for a new sign-in. */
+async function runCheck(row: InstallationRow, current: () => boolean) {
   const app = findApp(row.itemId);
   if (!app) return;
-  const at = new Date().toISOString();
-
   for (const fresh of [false, true]) {
     const connection = row.connectionId ? getConnection(row.connectionId) : null;
     const credentials = await credentialsFor(app, connection, { fresh });
+    if (!current()) return;
     if (!credentials.ok) {
-      if (credentials.reauth && connection?.status === "active") {
-        markNeedsReauth(connection.id, credentials.reason);
-      }
-      recordAppCheck(row, { error: credentials.reason, at });
-      break;
+      const reauth =
+        credentials.reauth && connection?.status === "active" ? credentials.reason : undefined;
+      return { error: credentials.reason, reauth };
     }
     const held = connection?.kind === "managed" ? connection : null;
     if (held) {
-      // A broker's server lists its tools whether or not the account behind
-      // them still stands (revoked at the vendor, expired): ask Deus Cloud.
-      // If Deus Cloud cannot be asked (the Deus session expired, no network),
-      // that is not the app's sign-in to redo.
-      let connected: boolean;
+      // A broker lists tools even when the account behind them has expired.
       try {
-        connected = await cloudAccountConnected(held);
+        if (!(await cloudAccountConnected(held))) {
+          const reason = `${app.name} is no longer signed in`;
+          return { error: reason, reauth: reason };
+        }
       } catch (error) {
-        recordAppCheck(row, { error: getErrorMessage(error), at });
-        break;
+        return { error: getErrorMessage(error) };
       }
-      if (!connected) {
-        const reason = `${app.name} is no longer signed in`;
-        markNeedsReauth(held.id, reason);
-        recordAppCheck(row, { error: reason, at });
-        break;
-      }
+      if (!current()) return;
     }
     const result = await probeServer(credentials.cloud ?? directServer(app, credentials));
-    if (result.ok) {
-      recordAppCheck(row, { tools: result.tools, error: null, at });
-      break;
-    }
+    if (result.ok) return { tools: result.tools, error: null };
     // Deus Cloud refusing the Deus session says nothing about the app's account.
-    if (!result.unauthorized || !connection || held) {
-      recordAppCheck(row, { error: result.error, at });
-      break;
-    }
-    if (fresh) {
-      markNeedsReauth(connection.id, "Its server refused the saved sign-in");
-      recordAppCheck(row, { error: result.error, at });
-    }
+    if (!result.unauthorized || !connection || held) return { error: result.error };
+    if (fresh) return { error: result.error, reauth: "Its server refused the saved sign-in" };
+    if (!current()) return;
   }
-  integrationsChanged();
 }
 
 /** @internal Wait for the checks under way (tests). */

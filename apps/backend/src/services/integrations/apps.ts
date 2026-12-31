@@ -148,7 +148,6 @@ export async function connectApp(input: ConnectAppInput): Promise<ConnectAppResu
       status: "active",
     });
     attachConnection(app.id, connection.id);
-    void checkApp(app.id);
     return { status: "connected" };
   }
 
@@ -179,7 +178,6 @@ export async function connectApp(input: ConnectAppInput): Promise<ConnectAppResu
     credential,
   });
   attachConnection(app.id, connection.id);
-  void checkApp(app.id);
   return { status: "connected" };
 }
 
@@ -220,7 +218,6 @@ export async function completeOAuthCallback(params: URLSearchParams): Promise<st
     throw err;
   }
   attachConnection(app.id, connection.id);
-  void checkApp(app.id);
   return app.name;
 }
 

@@ -99,6 +99,7 @@ import {
 } from "../../../../src/services/integrations/skills";
 import { credentialsFor } from "../../../../src/services/integrations/credentials";
 import { probeServer, type ProbeResult } from "../../../../src/services/integrations/probe";
+import { attachConnection } from "../../../../src/services/integrations/accounts";
 import { checkApp, settleChecks } from "../../../../src/services/integrations/checks";
 import { markNeedsReauth } from "../../../../src/services/integrations/events";
 import {
@@ -161,9 +162,10 @@ describe("apps", () => {
 
   it("checks a replacement immediately and ignores the old account's late result", async () => {
     const old = Promise.withResolvers<ProbeResult>();
-    vi.mocked(probeServer).mockReturnValueOnce(old.promise);
+    const probe = vi.mocked(probeServer).mockClear().mockReturnValueOnce(old.promise);
     await connectApp({ appId: "sentry", values: { token: "first" } });
     const earlier = checkApp("sentry");
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
     await connectApp({ appId: "sentry", values: { token: "replacement" } });
     const current = checkApp("sentry");
     try {
@@ -175,6 +177,24 @@ describe("apps", () => {
       await earlier;
     }
     expect(app("sentry")).toMatchObject({ toolCount: 1, checkError: null });
+  });
+
+  it("a retired retry cannot mark the reused account for sign-in", async () => {
+    const held = Promise.withResolvers<ProbeResult>();
+    const refused = { ok: false, unauthorized: true, error: "Rejected", tools: [] };
+    const probe = vi
+      .mocked(probeServer)
+      .mockClear()
+      .mockResolvedValueOnce(refused)
+      .mockReturnValueOnce(held.promise);
+    await connectApp({ appId: "sentry", values: { token: "first" } });
+    const old = checkApp("sentry");
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
+    attachConnection("sentry", getInstallation("app", "sentry")!.connectionId!);
+    held.resolve(refused);
+    await old;
+    await settleChecks();
+    expect(app("sentry")).toMatchObject({ readiness: "ready", toolCount: 1, checkError: null });
   });
 
   it("checks a pasted credential another backend saved after this backend started empty", async () => {

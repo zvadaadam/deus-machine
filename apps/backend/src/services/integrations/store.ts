@@ -167,21 +167,21 @@ export function deleteInstallation(kind: InstallKind, itemId: string): boolean {
 
 /** Record what an app's server answered at a check: its tools, or why it could not. */
 export function recordAppCheck(
-  { itemId, connectionId }: InstallationRow,
+  appId: string,
   result: { tools?: AppTool[]; error: string | null; at: string }
 ): void {
   const db = getDatabase();
   if (result.tools) {
     db.prepare(
       `UPDATE extension_installations SET tools = ?, error = ?, checked_at = ?
-       WHERE kind = 'app' AND item_id = ? AND connection_id IS ?`
-    ).run(JSON.stringify(result.tools), result.error, result.at, itemId, connectionId);
+       WHERE kind = 'app' AND item_id = ?`
+    ).run(JSON.stringify(result.tools), result.error, result.at, appId);
   } else {
     // A failed check keeps the tools last seen: the server is down, not changed.
     db.prepare(
       `UPDATE extension_installations SET error = ?, checked_at = ?
-       WHERE kind = 'app' AND item_id = ? AND connection_id IS ?`
-    ).run(result.error, result.at, itemId, connectionId);
+       WHERE kind = 'app' AND item_id = ?`
+    ).run(result.error, result.at, appId);
   }
 }
 

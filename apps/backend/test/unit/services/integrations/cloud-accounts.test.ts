@@ -51,6 +51,7 @@ import {
   setAppEnabled,
   uninstallApp,
 } from "../../../../src/services/integrations/apps";
+import * as probe from "../../../../src/services/integrations/probe";
 import { checkApp, settleChecks } from "../../../../src/services/integrations/checks";
 import { markNeedsReauth } from "../../../../src/services/integrations/events";
 import {
@@ -195,6 +196,31 @@ describe("an app that connects through the Deus account", () => {
     cloud.deployed = false;
     await deusAccount("carol");
     expect(view("slack")).toMatchObject({ available: false, unavailable: "soon" });
+  });
+
+  it("a fresh sign-in on the same account row retires its unfinished check", async () => {
+    await deusAccount("alice");
+    const first = Promise.withResolvers<probe.ProbeResult>();
+    const second = Promise.withResolvers<probe.ProbeResult>();
+    const reach = vi
+      .spyOn(probe, "probeServer")
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    await approve(await startSignIn("instagram"));
+    const previous = checkApp("instagram");
+    await vi.waitFor(() => expect(reach).toHaveBeenCalledOnce());
+    const [row] = listConnections("instagram");
+    markNeedsReauth(row.id, "Sign in again");
+    expect(await connectApp({ appId: "instagram" })).toEqual({ status: "connected" });
+    first.resolve({ ok: true, tools: [], error: null, unauthorized: false });
+    await previous;
+    const pending = view("instagram");
+    second.resolve({ ok: false, tools: [], error: "Access denied", unauthorized: true });
+    await settleChecks();
+    expect(listConnections("instagram").map((c) => c.id)).toEqual([row.id]);
+    expect(pending).toMatchObject({ readiness: "ready", toolCount: null, checkedAt: null });
+    expect(reach).toHaveBeenCalledTimes(2);
+    expect(view("instagram")).toMatchObject({ toolCount: null, checkError: "Access denied" });
   });
 
   it("connects on the sign-in page, and the agent reaches its tools through the app proxy", async () => {
