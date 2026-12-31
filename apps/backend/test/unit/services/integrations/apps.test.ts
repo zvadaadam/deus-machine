@@ -6,7 +6,7 @@ const state = vi.hoisted(() => ({
   db: null as Database.Database | null,
   dir: "",
   invalidations: 0,
-  ghToken: "gho_cli_token" as string | null,
+  ghToken: "gho_cli_token" as string | null | Promise<string | null>,
   ghCalls: 0,
   failFetch: null as string | null,
 }));
@@ -24,8 +24,9 @@ vi.mock("../../../../src/services/settings.service", async (original) => ({
 vi.mock("../../../../src/services/gh.service", () => ({
   runGh: async () => {
     state.ghCalls += 1;
-    return state.ghToken
-      ? { success: true, stdout: state.ghToken }
+    const token = await state.ghToken;
+    return token
+      ? { success: true, stdout: token }
       : { success: false, error: "gh_not_authenticated", message: "not signed in" };
   },
 }));
@@ -236,6 +237,31 @@ describe("apps", () => {
       expect(send).not.toHaveBeenCalled();
       expect(app("github").readiness).toBe("needs_reauth");
       expect(probe).toHaveBeenCalledTimes(login ? 2 : 0);
+    }
+  );
+
+  it.each(["first", null])(
+    "a retired check's late CLI result (%s) cannot change the proxy login",
+    async (login) => {
+      const connect = () => connectApp({ appId: "github", values: { fromCli: "gh" } });
+      await connect();
+      await settleChecks();
+      const older = Promise.withResolvers<string | null>();
+      state.ghToken = older.promise;
+      const oldCheck = checkApp("github");
+      disconnectApp("github");
+      state.ghToken = "second";
+      await connect();
+      await settleChecks();
+      older.resolve(login);
+      await oldCheck;
+
+      const reads = state.ghCalls;
+      const current = getConnection(getInstallation("app", "github")!.connectionId!);
+      expect(await credentialsFor(app("github").app, current)).toMatchObject({
+        headers: { Authorization: "Bearer second" },
+      });
+      expect(state.ghCalls).toBe(reads);
     }
   );
 
