@@ -13,6 +13,7 @@ export interface MachineLoad {
   disk?: { grade: Grade; free: number; total: number };
 }
 
+const execFileAsync = promisify(execFile);
 const GiB = 1024 ** 3;
 const FRESH_MS = 5000;
 const MAX_AGE_MS = 30_000;
@@ -22,10 +23,10 @@ const TIMEOUT_MS = 2000;
 // Keep each grade until well past its threshold on the way back.
 function grade(
   previous: Grade | undefined,
-  meets: (severe: boolean, held: boolean) => boolean
+  meets: (level: "severe" | "elevated", held: boolean) => boolean
 ): Grade {
-  if (meets(true, previous === "severe")) return "severe";
-  if (meets(false, previous === "elevated" || previous === "severe")) return "elevated";
+  if (meets("severe", previous === "severe")) return "severe";
+  if (meets("elevated", previous === "elevated" || previous === "severe")) return "elevated";
   return "none";
 }
 
@@ -56,22 +57,23 @@ async function cpu(previous?: Grade): Promise<MachineLoad["cpu"]> {
   const perCore = loadavg()[0] / after.count;
   if (!(idle >= 0 && idle <= 1 && perCore >= 0 && Number.isFinite(perCore))) return;
   // A long queue alone can mean I/O. Count it only while the CPUs are busy.
-  const pressure = grade(
-    previous,
-    (severe, held) => perCore >= (severe ? 3 : 1.5) * (held ? 0.4 : 1) && idle < (held ? 0.25 : 0.1)
-  );
+  const pressure = grade(previous, (level, held) => {
+    const threshold = level === "severe" ? 3 : 1.5;
+    return perCore >= threshold * (held ? 0.4 : 1) && idle < (held ? 0.25 : 0.1);
+  });
   return { grade: pressure, perCore, idle };
 }
 
 async function memory(): Promise<MachineLoad["memory"]> {
-  const { stdout } = await promisify(execFile)(
+  const { stdout } = await execFileAsync(
     "/usr/sbin/sysctl",
     ["-n", "kern.memorystatus_vm_pressure_level"],
     { timeout: TIMEOUT_MS }
   );
   const level = Number(stdout);
-  if (level !== 1 && level !== 2 && level !== 4) return;
-  return { level, grade: level === 4 ? "severe" : level === 2 ? "elevated" : "none" };
+  if (level === 1) return { level, grade: "none" };
+  if (level === 2) return { level, grade: "elevated" };
+  if (level === 4) return { level, grade: "severe" };
 }
 
 let checkingDisk = false;
@@ -91,8 +93,9 @@ async function disk(previous?: Grade): Promise<MachineLoad["disk"]> {
   const total = blocks * bsize;
   const free = bavail * bsize;
   if (!(total > 0 && free >= 0 && free <= total && Number.isFinite(total))) return;
-  const pressure = grade(previous, (severe, held) => {
-    const floor = severe ? Math.min(5 * GiB, total * 0.05) : Math.min(20 * GiB, total * 0.15);
+  const pressure = grade(previous, (level, held) => {
+    const floor =
+      level === "severe" ? Math.min(5 * GiB, total * 0.05) : Math.min(20 * GiB, total * 0.15);
     return free < floor * (held ? 1.25 : 1);
   });
   return { grade: pressure, free, total };

@@ -1,5 +1,6 @@
 // Drive the reader with CPU counters, macOS pressure levels and filesystem sizes.
 // Moving time alone must never ask the OS for another sample.
+import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const os = vi.hoisted(() => ({
@@ -13,7 +14,7 @@ const os = vi.hoisted(() => ({
 vi.mock("node:os", () => os);
 vi.mock("node:fs/promises", () => ({ statfs: os.statfs }));
 vi.mock("node:child_process", () => ({
-  execFile: Object.assign(vi.fn(), { [Symbol.for("nodejs.util.promisify.custom")]: os.sysctl }),
+  execFile: Object.assign(vi.fn(), { [promisify.custom]: os.sysctl }),
 }));
 vi.mock("node:timers/promises", () => ({
   setTimeout: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -141,7 +142,7 @@ it("bounds an unresponsive home mount and never piles up filesystem reads", asyn
 });
 
 it("does not try Mac probes on Linux", async () => {
-  os.platform.mockReturnValue("linux");
+  os.platform.mockReturnValueOnce("linux");
   expect(await reader.readMachineLoad()).toEqual({});
   expect(os.cpus).not.toHaveBeenCalled();
   expect(os.sysctl).not.toHaveBeenCalled();

@@ -48,8 +48,8 @@ const state = vi.hoisted(() => ({
   created: 0,
 }));
 
-vi.mock("../../../src/services/machine-load", async (original) => ({
-  ...(await original<typeof import("../../../src/services/machine-load")>()),
+vi.mock(import("../../../src/services/machine-load"), async (original) => ({
+  ...(await original()),
   readMachineLoad: async () => ({
     cpu: { grade: "severe", perCore: 3.4, idle: 0.03 },
     memory: { grade: "elevated", level: 2 },
