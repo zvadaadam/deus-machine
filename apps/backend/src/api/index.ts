@@ -14,6 +14,7 @@ import integrations from "./integrations";
 import repos from "./repos";
 import sessions from "./sessions";
 import settings from "./settings";
+import subscriptions from "./subscriptions";
 import cloudDevice from "./cloud-device";
 import terminal from "./terminal";
 import workspaces from "./workspaces";
@@ -34,6 +35,7 @@ export const registry = new Registry([
   ...repos,
   ...sessions,
   ...settings,
+  ...subscriptions,
   ...cloudDevice,
   ...terminal,
   ...workspaces,

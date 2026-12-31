@@ -2,7 +2,7 @@
 import { canPlan } from "@shared/harnesses";
 import type { Workspace } from "@/shared/types";
 import { useStore } from "zustand";
-import { useChatModel } from "@/shared/hooks/useModelLists";
+import { useChatRoute } from "@/features/subscriptions/useChatRoute";
 import { useDefaultThinkingLevel } from "@/features/settings/api";
 import { FIRST_MESSAGE_PLACEHOLDER } from "@/features/workspace/lib/newWorkspace";
 import {
@@ -17,10 +17,15 @@ export function WorkspaceStartComposer({ workspace }: { workspace: Workspace }) 
   const pending = useWorkspaceStartStore((state) => state.pending[workspace.id]);
   const defaultThinking = useDefaultThinkingLevel();
   const picked = useStore(composerStore(), (s) => s.composers[workspace.id]?.model);
-  const selection = useChatModel({
+  const pickedSubscription = useStore(
+    composerStore(),
+    (s) => s.composers[workspace.id]?.subscriptionId
+  );
+  const { selection, subscription } = useChatRoute({
     workspaceId: workspace.id,
     cloud: workspace.kind === "cloud",
     picked: picked ?? pending?.model,
+    pickedSubscription: pickedSubscription ?? pending?.subscriptionId,
   });
 
   const handleSend = (message: string) => {
@@ -36,6 +41,7 @@ export function WorkspaceStartComposer({ workspace }: { workspace: Workspace }) 
       message,
       model: selection.model,
       thinkingLevel: composer.thinkingLevel,
+      subscriptionId: subscription?.current?.id,
       planMode: composer.planModeEnabled && canPlan(selection.agentHarness, workspace.kind),
     });
     return true;
@@ -52,6 +58,7 @@ export function WorkspaceStartComposer({ workspace }: { workspace: Workspace }) 
         workspaceKind={workspace.kind}
         // It opens with what the waiting message was sent with.
         selection={selection}
+        subscription={subscription}
         defaultThinking={pending?.thinkingLevel ?? defaultThinking}
         sending={false}
         // While a message waits, the agent the chat will have is decided.

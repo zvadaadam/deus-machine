@@ -6,10 +6,16 @@ import { useUIStore } from "@/shared/stores/uiStore";
 import { isGenericTurnFailure, readSendRefusal } from "@shared/lib/send-refusal";
 import { canRetryInNewChat, canRetry, newestTurn } from "@shared/session";
 import type { QueuedMessages } from "@shared/api/sessions";
+import type { Subscription } from "@shared/subscriptions";
 import type { SessionTurn } from "@shared/types/session";
 
 const queued = vi.hoisted(() => vi.fn());
 vi.mock("@/features/session/api/session.queries", () => ({ useQueuedMessages: queued }));
+const subscriptions = vi.hoisted(() => vi.fn((): Subscription[] => []));
+vi.mock("@/features/subscriptions/api", () => ({
+  useSubscriptions: subscriptions,
+  signInSubscription: vi.fn(),
+}));
 
 const REFUSED =
   "PROVIDER_ACCOUNT_RECONNECT_REQUIRED: Your default Claude account must be reconnected in Settings → AI Providers, or choose another default.";
@@ -218,6 +224,84 @@ it("offers New chat for a context limit when the chat can open a tab", () => {
     );
     expect(html.includes("New chat")).toBe(!!onNewChat);
   }
+});
+
+describe("a chat that can go on with another subscription", () => {
+  const now = new Date(2026, 10, 24, 5, 9).getTime();
+  beforeEach(() => void vi.useFakeTimers({ now }));
+  afterEach(() => {
+    vi.useRealTimers();
+    subscriptions.mockReturnValue([]);
+  });
+
+  const entry = (id: string, name: string, week: number, over: Partial<Subscription> = {}) => ({
+    id,
+    name,
+    harness: "codex-app-server" as const,
+    state: "ready" as const,
+    isDefault: false,
+    limits: [{ id: "seven_day", label: "Week", usedPercent: week }],
+    ...over,
+  });
+  function card(
+    entries: Subscription[],
+    {
+      harness = "codex-app-server",
+      category = "usage_limit",
+      ranOn = {},
+      resetsAt = now + 60_000,
+    } = {}
+  ) {
+    subscriptions.mockReturnValue(entries);
+    queued.mockReturnValue({ data: { limit: { resetsAt, continues: false } } });
+    return renderToStaticMarkup(
+      createElement(SessionErrorCard, {
+        sessionId: "limited-chat",
+        category,
+        message: "Your plan limit resets at 5:10am.",
+        agentHarness: harness,
+        ranOn: { turnId: "turn", subscriptionId: "a", workspaceId: "workspace", ...ranOn },
+      })
+    );
+  }
+
+  it("offers the one with the most room first, and never a used-up or signed-out one", () => {
+    const html = card([
+      entry("a", "Mine", 100),
+      entry("b", "Busy", 90),
+      entry("c", "Roomy", 10),
+      entry("d", "Full", 100),
+      entry("e", "Gone", 0, { state: "signed_out" }),
+      entry("f", "Other agent", 0, { harness: "claude-code" }),
+    ]);
+    expect(html).toContain("Continue on Roomy");
+    expect(html).toContain("Continue on another subscription");
+    expect(html).toContain("Continue at 05:11");
+    expect(card([entry("a", "Mine", 100), entry("d", "Full", 100)])).not.toContain("Continue on");
+  });
+
+  it("takes a Claude chat to a new chat, and leaves a bot's where it is", () => {
+    const claude = { harness: "claude-code" as const };
+    const entries = [entry("a", "Mine", 100, claude), entry("b", "Studio", 5, claude)];
+    const html = card(entries, claude);
+    expect(html).toContain("Continue on Studio");
+    expect(html).toContain("Opens a new chat");
+    expect(card(entries, { ...claude, ranOn: { workspaceId: undefined } })).not.toContain(
+      "Continue on"
+    );
+  });
+
+  it("stops offering another once its own window has reset", () => {
+    const html = card([entry("a", "Mine", 100), entry("b", "Work", 5)], { resetsAt: now - 1 });
+    expect(html).not.toContain("Continue on");
+    expect(html).toContain(">Continue<");
+  });
+
+  it("reconnects the account the chat runs on, never the terminal's", () => {
+    const html = card([entry("a", "Work", 5, { state: "signed_out" })], { category: "auth" });
+    expect(html).toContain("Reconnect Work");
+    expect(html).not.toContain("Sign in");
+  });
 });
 
 describe("a usage limit", () => {

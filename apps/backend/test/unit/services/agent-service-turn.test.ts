@@ -151,7 +151,7 @@ describe("agentService.startTurn", () => {
     await expect(sending).rejects.toMatchObject({ name: "ChatBusyError" });
     await expect(start.mock.results[0]?.value).rejects.toBeInstanceOf(WireRequestError);
 
-    expect(begin).toHaveBeenCalledWith(SESSION, TURN);
+    expect(begin).toHaveBeenCalledWith(SESSION, TURN, { folder: undefined, home: undefined });
     expect(abort).toHaveBeenCalledWith(SESSION, TURN);
     expect(await operations(sessionHandlers)(api.session, { sessionId: SESSION })).toMatchObject({
       agent_messages: true,

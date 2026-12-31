@@ -20,6 +20,8 @@ interface UseSessionActionsProps {
   steerTurnId?: string;
   model?: string;
   gatewayThinking?: ModelDescriptor["thinking"];
+  /** The subscription the composer shows; none on a gateway or in the cloud. */
+  subscriptionId?: string;
   workspaceId?: string;
   workspaceKind?: WorkspaceKind | null;
   /** Branch PR prompts target (defaults to "main"). */
@@ -46,6 +48,7 @@ export function useSessionActions({
   steerTurnId,
   model,
   gatewayThinking,
+  subscriptionId,
   workspaceId,
   workspaceKind,
   targetBranch = "main",
@@ -76,6 +79,7 @@ export function useSessionActions({
           sessionId,
           content,
           ...selection,
+          subscriptionId,
           permissionMode:
             composer.planModeEnabled && canPlan(agentHarness, workspaceKind) ? "plan" : undefined,
           thinkingLevel: selection.gatewayRevision
@@ -120,6 +124,7 @@ export function useSessionActions({
       steerTurnId,
       model,
       gatewayThinking,
+      subscriptionId,
       workspaceKind,
       sendMessageMutation,
       onMessageSent,

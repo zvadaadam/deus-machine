@@ -79,6 +79,7 @@ export function useSessionComposer(
       setModel: (v: string, levels: readonly ThinkingLevel[] | undefined) =>
         actions.setModel(target, v, levels, defaultThinking),
       setThinkingLevel: (level: ThinkingLevel) => actions.setThinkingLevel(target, level),
+      pickSubscription: (id: string) => actions.pickSubscription(target, id),
       togglePlanMode: () => actions.togglePlanMode(target),
     }),
     [target, defaultThinking]

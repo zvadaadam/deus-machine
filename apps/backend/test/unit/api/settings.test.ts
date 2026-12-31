@@ -385,7 +385,7 @@ describe("agentModels", () => {
 
   it("answers what this computer's CLIs list", async () => {
     expect(await run(api.agentModels)).toEqual({ lists: LISTS });
-    expect(agents.models).toHaveBeenCalledWith(undefined, undefined);
+    expect(agents.models).toHaveBeenCalledWith(undefined, undefined, undefined);
   });
 
   it("answers pending Home and workspace reads with a disconnect when the engine shuts down", async () => {
@@ -418,9 +418,13 @@ describe("agentModels", () => {
   it("asks the named harness for a workspace's own folder", async () => {
     agents.workspace.mockReturnValue({ kind: "worktree", root_path: "/repo", slug: "berlin" });
     agents.folders.add("/repo/.deus/berlin");
-    await run(api.agentModels, { workspaceId: "ws-1", harness: "claude-code" });
+    await run(api.agentModels, {
+      workspaceId: "ws-1",
+      harness: "claude-code",
+      subscriptionId: "work",
+    });
     expect(agents.workspace).toHaveBeenCalledWith(expect.anything(), "ws-1");
-    expect(agents.models).toHaveBeenCalledWith("/repo/.deus/berlin", "claude-code");
+    expect(agents.models).toHaveBeenCalledWith("/repo/.deus/berlin", "claude-code", "work");
   });
 
   it("asks for no folder when the workspace has none on this computer", async () => {
@@ -432,7 +436,7 @@ describe("agentModels", () => {
     ]) {
       agents.workspace.mockReturnValue(workspace);
       await run(api.agentModels, { workspaceId: "ws-1" });
-      expect(agents.models).toHaveBeenLastCalledWith(undefined, undefined);
+      expect(agents.models).toHaveBeenLastCalledWith(undefined, undefined, undefined);
     }
   });
 });

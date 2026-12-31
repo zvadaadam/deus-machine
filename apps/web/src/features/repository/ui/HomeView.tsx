@@ -30,6 +30,7 @@ import { CloudToggle, BranchPickerButton } from "./composer/ComposerControls";
 import { RepoPicker } from "./composer/RepoPicker";
 import { useNewChatSelection } from "./composer/useNewChatSelection";
 import { useComposerLocation } from "./composer/useComposerLocation";
+import { SubscriptionPicker } from "@/features/subscriptions/SubscriptionPicker";
 import { ModelPicker } from "@/features/session/ui/model-picker/ModelPicker";
 import type { ThinkingLevel } from "@/shared/agents";
 import { uiActions, useUIStore } from "@/shared/stores/uiStore";
@@ -72,7 +73,8 @@ interface HomeViewProps {
     /** The thinking level picked here; absent for a model with no thinking control. */
     thinkingLevel?: ThinkingLevel,
     /** In the cloud, the organization it starts in (the composer's). */
-    organizationId?: string | null
+    organizationId?: string | null,
+    subscriptionId?: string
   ) => Promise<boolean>;
   onOpenProject?: () => void;
   onCloneRepository?: () => void;
@@ -234,6 +236,7 @@ export function HomeView({
     organizationName: composerPlace.organization?.name ?? null,
   });
 
+  const subscriptionId = selection.subscription?.current?.id;
   const handleSend = useCallback(async () => {
     if (!canSend || !selectedRepoId || !selection.model) return;
     if (sendBlock) {
@@ -253,7 +256,8 @@ export function HomeView({
         selectedBranch ?? undefined,
         location,
         selection.sentThinkingLevel,
-        cloudOrganizationId
+        cloudOrganizationId,
+        subscriptionId
       );
       if (!started) return;
       clearSent();
@@ -268,6 +272,7 @@ export function HomeView({
     attachments,
     selection.model,
     selection.sentThinkingLevel,
+    subscriptionId,
     selectedBranch,
     location,
     cloudOrganizationId,
@@ -439,20 +444,30 @@ export function HomeView({
 
               {/* Bottom toolbar — model picker (left) + send button (right) */}
               <div className="flex items-center justify-between px-1.5 pt-0.5 pb-2">
-                <ModelPicker
-                  cloud={location === "cloud"}
-                  model={selection.model}
-                  agentHarness={selection.agentHarness}
-                  lists={selection.lists}
-                  gateways={selection.gateways}
-                  thinkingLevel={selection.thinkingLevel}
-                  preferredThinking={selection.preferredThinking}
-                  defaultThinking={selection.defaultThinking}
-                  hasMessages={false}
-                  onModelChange={selection.setModel}
-                  onThinkingLevelChange={selection.setThinkingLevel}
-                  side="bottom"
-                />
+                <div className="flex min-w-0 items-center gap-0.5">
+                  <ModelPicker
+                    cloud={location === "cloud"}
+                    model={selection.model}
+                    agentHarness={selection.agentHarness}
+                    lists={selection.lists}
+                    gateways={selection.gateways}
+                    thinkingLevel={selection.thinkingLevel}
+                    preferredThinking={selection.preferredThinking}
+                    defaultThinking={selection.defaultThinking}
+                    hasMessages={false}
+                    onModelChange={selection.setModel}
+                    onThinkingLevelChange={selection.setThinkingLevel}
+                    side="bottom"
+                  />
+                  {selection.subscription && (
+                    <SubscriptionPicker
+                      chat={selection.subscription}
+                      model={selection.model}
+                      onPick={selection.setSubscription}
+                      side="bottom"
+                    />
+                  )}
+                </div>
 
                 {/* Send button */}
                 <button

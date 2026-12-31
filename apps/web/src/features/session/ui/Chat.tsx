@@ -353,6 +353,12 @@ export function Chat({
         agentHarness={agentHarness}
         cloud={isCloud}
         onNewChat={openNewChat}
+        ranOn={{
+          workspaceId: session?.bot_id ? undefined : session?.workspace_id,
+          turnId: latestTurn?.turnId,
+          model: latestTurn?.execution?.model,
+          subscriptionId: session?.subscription_id,
+        }}
         retry={
           !isCloud && session
             ? {

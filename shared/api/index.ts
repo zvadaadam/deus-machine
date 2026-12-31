@@ -23,6 +23,7 @@ import * as integrations from "./integrations";
 import * as repos from "./repos";
 import * as sessions from "./sessions";
 import * as settings from "./settings";
+import * as subscriptions from "./subscriptions";
 import * as cloudDevice from "./cloud-device";
 import * as terminal from "./terminal";
 import * as workspaces from "./workspaces";
@@ -42,6 +43,7 @@ export const api = {
   ...repos,
   ...sessions,
   ...settings,
+  ...subscriptions,
   ...cloudDevice,
   ...terminal,
   ...workspaces,

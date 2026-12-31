@@ -8,6 +8,7 @@ import type { ThinkingLevel } from "@shared/protocol";
 import { invalidate } from "../query-engine";
 import {
   persistSessionStatus,
+  persistSubscription,
   persistStopCredit,
   persistStopStatus,
   persistTurn,
@@ -130,6 +131,7 @@ type Turn = {
   sentAt?: number;
   requested?: {
     harness: AgentHarness;
+    subscriptionId?: string;
     model: string;
     thinkingLevel?: string;
     permissionMode?: string;
@@ -139,12 +141,15 @@ type Turn = {
   setup?: Setup;
   stops?: Set<Origin>;
   gateway?: GatewayTurn;
+  loginFolder?: string;
+  sharedCodexHome?: boolean;
 };
 type Last = {
   turnId: string;
   requestedTurnId?: string;
   nativeEnd: false | NativeEnd;
   gateway?: GatewayAttribution;
+  subscriptionId?: string;
   installFailed?: true;
 };
 type Chat = {
@@ -178,6 +183,13 @@ export function competingEnd(id: string, winner?: string) {
   return end && end.turnId === winner ? end : undefined;
 }
 
+export function subscriptionInUse(id: string) {
+  for (const { turn } of chats.values()) {
+    if (turn?.requested?.subscriptionId === id) return true;
+  }
+  return false;
+}
+
 export function claimTurn(
   id: string,
   turnId: string,
@@ -204,9 +216,18 @@ export function claimTurn(
   return true;
 }
 
-export function wireTurn(id: string, turnId: string) {
+export function wireTurn(
+  id: string,
+  turnId: string,
+  selection?: { folder?: string; home?: string }
+) {
   const turn = chats.get(id)?.turn;
-  if (turn?.turnId === turnId && turn.phase === "preparing") turn.phase = "starting";
+  if (turn?.turnId === turnId && turn.phase === "preparing") {
+    turn.loginFolder = selection?.folder;
+    // A pre-picker thread in the terminal home cannot change accounts.
+    turn.sharedCodexHome = turn.requested?.harness === "codex-app-server" && !selection?.home;
+    turn.phase = "starting";
+  }
 }
 
 /** The engine shares one install across all local turns waiting on that harness. */
@@ -227,7 +248,10 @@ export function admitTurn(
   if (source === "start" && !holdingTurn(id)) claimTurn(id, turnId);
   const turn = chats.get(id)?.turn;
   if (turn?.turnId !== turnId || turn.phase === "preparing") return;
+  const subscriptionId = turn.phase === "starting" && turn.requested?.subscriptionId;
   turn.phase = "running";
+  if (subscriptionId && !turn.sharedCodexHome && persistSubscription(id, subscriptionId))
+    invalidate(["sessions", "session"], { sessionIds: [id] });
   if (source === "answer") delete turn.setup;
   if (outputAt !== undefined) turn.lastOutputAt = outputAt;
 }
@@ -301,6 +325,7 @@ export function releaseTurn(id: string, turnId: string, reason: Release) {
       requestedTurnId: turn.requestedTurnId,
       nativeEnd: reason.type === "end" && reason,
       gateway,
+      subscriptionId: turn.requested?.subscriptionId,
       installFailed: turn.installFailed,
     };
   };

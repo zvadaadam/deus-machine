@@ -136,7 +136,9 @@ export default [
   handle(api.resumeQueuedMessages, ({ sessionId }) =>
     queue.resumeOrRetry(sessionId).then(emptyReply)
   ),
-  handle(api.retryInNewChat, ({ sessionId }) => queue.retryInNewChat(sessionId)),
+  handle(api.retryInNewChat, ({ sessionId, subscriptionId }) =>
+    queue.retryInNewChat(sessionId, subscriptionId)
+  ),
   handle(api.continueAfterLimit, ({ sessionId, on }) => queue.continueAfterLimit(sessionId, on)),
   // A client's stop is the person's.
   handle(api.stopSession, (input) => stopSession(input)),

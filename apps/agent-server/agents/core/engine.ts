@@ -32,6 +32,8 @@ export function getRegistry(): AgentRegistry {
   registry ??= createAgentRegistry({
     harnesses: [...LOCAL_HARNESSES],
     credentials: heldCredential,
+    // A private chat home keeps its thread when switching back to this computer's login.
+    codexAppServer: { userLogin: true },
     provision: { mode: "pinned" },
     // Harnesses merge their environment with process.env before reaching this hook.
     nativeProcesses: {

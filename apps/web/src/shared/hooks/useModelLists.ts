@@ -4,6 +4,7 @@ import { api } from "@shared/api";
 import { CLOUD_HARNESSES, LOCAL_HARNESSES, knownHarness } from "@shared/harnesses";
 import type { GatewayCatalog, GatewayModel } from "@shared/gateways";
 import type { AgentHarness } from "@shared/enums";
+import type { Subscription } from "@shared/subscriptions";
 import type { SessionTurn } from "@shared/types/session";
 import type { ThinkingLevel } from "@shared/protocol";
 import { call } from "@/platform/ws";
@@ -23,7 +24,12 @@ import {
 import { useGateways } from "./useGateways";
 import { useCloudModels } from "./useCloudModels";
 
-type ModelScope = { cloud: boolean; workspaceId?: string | null };
+type ModelScope = {
+  cloud: boolean;
+  workspaceId?: string | null;
+  /** The chat's subscription, whose list its agent shows; the agent's default without one. */
+  subscription?: Pick<Subscription, "id" | "harness">;
+};
 
 interface ModelListsState {
   gateways?: readonly GatewayCatalog[];
@@ -130,12 +136,30 @@ function useModelListsState(chat: ModelScope): ModelListsState {
     // Web-direct has no computer to ask.
     enabled: !chat.cloud && !isCloudDirectWebMode(),
   });
+  const { subscription } = chat;
+  const own = useQuery({
+    queryKey: [...queryKeys.settings.agentModels, workspaceId, subscription?.id],
+    queryFn: () =>
+      call(api.agentModels, {
+        ...(workspaceId && { workspaceId }),
+        harness: subscription!.harness,
+        subscriptionId: subscription!.id,
+      }),
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+    retry: 1,
+    enabled: !!subscription && !chat.cloud && !isCloudDirectWebMode(),
+  });
   const gateways = useGateways(!chat.cloud && !isCloudDirectWebMode()).data;
   const cloud = useCloudModels({ enabled: chat.cloud });
 
   const harnesses = chat.cloud ? CLOUD_HARNESSES : LOCAL_HARNESSES;
   const query = chat.cloud ? cloud : local;
-  const answer = query.data?.lists;
+  const ownList =
+    subscription && own.data?.lists.find((list) => list.harness === subscription.harness);
+  const answer = ownList
+    ? [...(query.data?.lists ?? []).filter((list) => list.harness !== ownList.harness), ownList]
+    : query.data?.lists;
   const catalog = answer?.length ? [] : CATALOG_MODEL_LISTS;
   return {
     gateways: chat.cloud ? undefined : gateways,

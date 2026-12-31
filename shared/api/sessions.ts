@@ -73,6 +73,8 @@ export const sendMessage = write({
     model: z.string().min(1),
     agentHarness: AgentHarnessSchema,
     gatewayRevision: z.string().uuid().optional(),
+    /** The subscription this turn runs on (`subscriptions`). Without one, the chat's own, else the agent's default. */
+    subscriptionId: z.string().min(1).optional(),
     /** The caller's id for this turn: its optimistic bubble and the agent's echo share it. */
     turnId: z.string().min(1).optional(),
     permissionMode: z.string().optional(),
@@ -167,10 +169,13 @@ export const resumeQueuedMessages = write({
   output: out<Record<string, never>>(),
 });
 
-/** Open a new chat that reads a chat's failed turn and goes on from it. Answers with the settings its first turn runs on. */
+/**
+ * Open a new chat that reads a chat's failed turn and goes on from it, on another of the agent's
+ * subscriptions when one is named. Answers with the settings its first turn runs on.
+ */
 export const retryInNewChat = write({
   name: "retryInNewChat",
-  input: sessionId,
+  input: sessionId.extend({ subscriptionId: z.string().min(1).optional() }),
   output: out<{
     sessionId: string;
     model?: string;

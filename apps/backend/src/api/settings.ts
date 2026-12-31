@@ -127,7 +127,7 @@ export default [
   }),
 
   handle(api.agentAuth, readAgentAuth),
-  handle(api.agentModels, async ({ workspaceId, harness }) => {
+  handle(api.agentModels, async ({ workspaceId, harness, subscriptionId }) => {
     const workspace = workspaceId
       ? getWorkspaceForMiddleware(getDatabase(), workspaceId)
       : undefined;
@@ -135,7 +135,7 @@ export default [
     // A cloud workspace, or one whose folder is gone, is asked for with no folder.
     const cwd = folder && existsSync(folder) ? folder : undefined;
     try {
-      return { lists: await getLocalAgents().models(cwd, harness) };
+      return { lists: await getLocalAgents().models(cwd, harness, subscriptionId) };
     } catch (error) {
       // Shutdown detaches the engine before closing its outstanding reads.
       if (error instanceof ConnectionClosedError && !isConnected()) {

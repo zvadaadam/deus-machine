@@ -77,6 +77,7 @@ export const queryKeys = {
   settings: {
     all: ["settings"] as const,
     gateways: ["gateways"] as const,
+    subscriptions: ["subscriptions"] as const,
     mcpServers: ["settings", "mcp-servers"] as const,
     commands: ["settings", "commands"] as const,
     agents: ["settings", "agents"] as const,

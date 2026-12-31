@@ -50,6 +50,7 @@ export const ADDITIVE_COLUMNS: Record<string, Record<string, string>> = {
   sessions: {
     board_tools: "INTEGER CHECK (board_tools IN (0, 1))",
     gateway_revision: "TEXT",
+    subscription_id: "TEXT",
     started_by: "TEXT",
     chat: "INTEGER",
     agent_messages: "INTEGER",
@@ -130,6 +131,16 @@ export const SCHEMA_SQL = `
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
+  -- Added CLI logins and overrides for the computer's implicit logins. The CLIs
+  -- own their login folders. A deleted login must leave a chat's choice intact.
+  CREATE TABLE IF NOT EXISTS subscriptions (
+    id TEXT PRIMARY KEY NOT NULL,
+    harness TEXT NOT NULL,
+    name TEXT NOT NULL,
+    is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1))
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS subscriptions_default ON subscriptions(harness) WHERE is_default = 1;
+
   -- Agent sessions tied to workspaces (id = UUID7, embeds created_at)
   CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY NOT NULL,
@@ -142,6 +153,7 @@ export const SCHEMA_SQL = `
     -- Whether this conversation started with its workspace’s board tools.
     board_tools INTEGER CHECK (board_tools IN (0, 1)),
     gateway_revision TEXT,
+    subscription_id TEXT,
     provider_session_id TEXT,
     title TEXT,
     status TEXT NOT NULL DEFAULT 'idle',

@@ -731,6 +731,18 @@ bun test/e2e/assistants.browser.mjs
 
 Light, dark and mobile screenshots are saved under `.context/assistants-ui`.
 
+### `subscriptions.browser.mjs`
+
+Several logins per local agent against the real backend, with a scripted engine that answers for the login
+folder it is handed. Adds, renames, makes default and removes one in Settings, chooses one on Home and in a
+chat, and goes on at a usage limit: in place for Codex, in a new chat for Claude. It asserts which login
+each turn ran on. Runs under its own `HOME`, so it reads no login of this computer. Screenshots go to
+`.context/proof/subscriptions/`.
+
+```bash
+bunx tsx test/e2e/subscriptions.browser.mjs
+```
+
 ### `model-picker.browser.mjs`
 
 Runs the composer's one picker for agent, model and thinking effort in an

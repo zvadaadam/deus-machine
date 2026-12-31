@@ -304,7 +304,8 @@ export function MainLayout() {
       branch?: string,
       location?: "local" | "cloud",
       thinkingLevel?: ThinkingLevel,
-      organizationId?: string | null
+      organizationId?: string | null,
+      subscriptionId?: string
     ) => {
       try {
         const workspace = await welcomeCreateMutation.mutateAsync(
@@ -321,7 +322,12 @@ export function MainLayout() {
             : repoId
         );
         // Store pending message — will be sent when workspace gets a session
-        pendingFirstMessages.set(workspace.id, { message, model, thinkingLevel });
+        pendingFirstMessages.set(workspace.id, {
+          message,
+          model,
+          thinkingLevel,
+          subscriptionId,
+        });
         showWorkspace(workspace.id);
         expandRepo(workspace.repository_id);
         return true;

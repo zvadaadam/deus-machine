@@ -25,6 +25,9 @@ import { Switch } from "@/components/ui/switch";
 import { useProviderAccounts } from "../../api/provider-accounts.queries";
 import { useAgentAuth } from "../../api/settings.queries";
 import { readLocalAgent } from "../../lib/local-agent-login";
+import { AgentSubscriptions } from "@/features/subscriptions/AgentSubscriptions";
+import { useSubscriptions } from "@/features/subscriptions/api";
+import { useNow } from "@/shared/hooks/useNow";
 import { GatewaysSection } from "./GatewaysSection";
 import { LocalAgentRow } from "./LocalAgentRow";
 import { ProviderAccounts } from "./ProviderAccounts";
@@ -58,6 +61,8 @@ export function AISection({
   const agentAuthQuery = useAgentAuth(!cloudOnly);
   const gatewaysQuery = useGateways(!cloudOnly);
   const providerAccountsQuery = useProviderAccounts();
+  const subscriptions = useSubscriptions(!cloudOnly);
+  const now = useNow(60_000);
 
   const localEntries = LOCAL_HARNESSES.map((harness) => ({
     harness,
@@ -91,6 +96,7 @@ export function AISection({
       return;
     }
     void agentAuthQuery.refetch();
+    void call(api.refreshSubscriptions).catch(() => {});
     if (local) {
       void Promise.allSettled((gatewaysQuery.data ?? []).map(recheck));
     }
@@ -151,9 +157,24 @@ export function AISection({
               <section aria-label="Agents" className="space-y-2">
                 <h4 className="text-muted-foreground text-xs font-medium">Subscriptions</h4>
                 <div className="border-border-subtle bg-bg-surface divide-border-subtle divide-y overflow-hidden rounded-xl border">
-                  {localEntries.map(({ harness, state }) => (
-                    <LocalAgentRow key={harness} harness={harness} state={state} />
-                  ))}
+                  {localEntries.map(({ harness, state }) => {
+                    const own = subscriptions.filter((entry) => entry.harness === harness);
+                    return (
+                      <LocalAgentRow
+                        key={harness}
+                        harness={harness}
+                        state={state}
+                        accountBelow={own.length > 1}
+                      >
+                        <AgentSubscriptions
+                          harness={harness}
+                          subscriptions={own}
+                          ready={state.status === "signed-in" || state.status === "signed-out"}
+                          now={now}
+                        />
+                      </LocalAgentRow>
+                    );
+                  })}
                 </div>
               </section>
               <GatewaysSection local={local} recheck={recheck} checking={checking > 0} />

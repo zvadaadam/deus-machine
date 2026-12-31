@@ -333,6 +333,13 @@ async function sendMessageOnce(
       execution: { harness: agentHarness, model },
     };
   }
+  if ((isCloud || gateway) && input.subscriptionId)
+    throw new ValidationError("Subscriptions are for local chats without a gateway.");
+  const connected = !isCloud && agentService.isConnected();
+  const subscriptionId =
+    !connected || gateway
+      ? undefined
+      : agentService.getSubscriptions().select(agentHarness, session, input.subscriptionId);
   const cwd = workspace && !isCloud ? computeWorkspacePath(workspace) : undefined;
 
   // AGNT chooses no harness, model or thinking level and refuses a turn that
@@ -397,6 +404,7 @@ async function sendMessageOnce(
       gateway,
       {
         harness: agentHarness,
+        subscriptionId,
         model,
         thinkingLevel: input.thinkingLevel,
         permissionMode,
@@ -470,7 +478,7 @@ async function sendMessageOnce(
     }
   } else if (setup) {
     try {
-      if (!agentService.isConnected()) throw new AgentServerDisconnectedError();
+      if (!connected) throw new AgentServerDisconnectedError();
       if (!cwd) throw new ConflictError("Session has no resolvable workspace");
       const deliveredContent = hasPastedTextTag(content)
         ? await materializeLocalChatPastedTexts(content, cwd)
@@ -555,7 +563,8 @@ export async function stopSession(
 }
 
 function startError(err: unknown) {
-  if (err instanceof GatewayError) return { message: err.message, category: "invalid_request" };
+  if (err instanceof GatewayError || err instanceof ConflictError || err instanceof ValidationError)
+    return { message: err.message, category: "invalid_request" };
   const message =
     err instanceof WireRequestError
       ? err.message || "Agent rejected the message"

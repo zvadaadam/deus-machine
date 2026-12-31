@@ -22,6 +22,7 @@ export interface PendingFirstMessage {
   message: string;
   model: string;
   thinkingLevel?: ThinkingLevel;
+  subscriptionId?: string;
   /** Sent in plan mode (a message typed in the start page's composer may be). */
   planMode?: boolean;
 }

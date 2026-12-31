@@ -51,3 +51,28 @@ export function limitTime(timestamp: number): string {
     hourCycle: "h23",
   });
 }
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/** When a usage window resets, short enough to sit under its meter: "in 35m", "in 2h 5m", "Fri 09:00". */
+export function resetTime(at: number, now: number): string {
+  const left = Math.max(MINUTE, at - now);
+  if (left < DAY) {
+    const minutes = Math.ceil(left / MINUTE);
+    const hours = Math.floor(minutes / 60);
+    if (!hours) return `in ${minutes}m`;
+    return hours >= 10 || minutes % 60 === 0 ? `in ${hours}h` : `in ${hours}h ${minutes % 60}m`;
+  }
+  const date = new Date(at);
+  if (left >= 6 * DAY)
+    return date.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const day = date.toLocaleDateString(undefined, { weekday: "short" });
+  const time = date.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  return `${day} ${time}`;
+}

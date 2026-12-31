@@ -1248,6 +1248,39 @@ the catalog can move to a package the day Deus Cloud reads it too.
   or removed; a folder is swapped in by two renames, never half written.
   `DEUS_SKILLS_HOME` points it elsewhere (tests, dev).
 
+### Subscriptions
+
+Claude Code and Codex can each keep several logins on this computer (`takesSeveral` in `shared/subscriptions.ts`).
+"This computer" (`cli:<harness>`) is the login the person's own terminal uses. The others are added in
+Settings → AI Providers. The backend's `services/agent/subscriptions.ts` stores names and defaults in
+`subscriptions`. Each added login belongs to the CLI in `<database>.subscriptions/<id>`.
+The backend supplies the login folder through the engine's in-process credentials callback.
+Gateway and cloud chats have no subscription.
+
+The current engine pin supports this computer's login and in-turn usage. Additional logins and idle usage
+require the new engine with `authLimits` and the `cli_login` callback answer. Until the pin changes,
+`subscription-engine.ts` refuses named logins when the engine lacks those features.
+
+A chat records its login when a turn is admitted (`sessions.subscription_id`). The next turn uses it unless
+the person picks another. A new chat and an unscoped model list use the agent's default.
+If an added login is signed out or removed, the chat keeps its ID and a send asks the person to sign in or choose another.
+For "This computer", sends and model lists go to the CLI even while signed out or signing in.
+The CLI can use an environment key or return its own error with a Sign in card.
+
+New Codex chats use a private `CODEX_HOME` per chat under `<database>.subscriptions/chats`, so changing
+the login keeps the thread in place (`chatMoves`). A Codex chat from before subscriptions keeps its
+original terminal home and a NULL `subscription_id`. Claude keeps history and settings in the login folder.
+Changing logins for either of those histories requires a new chat. A Claude login with started chats cannot be removed.
+
+Usage comes from idle reads and from the limits a running turn reports, newest first per window
+(`subscription-usage.ts`). A window that was not reported is unknown, never zero, and one whose reset has passed says nothing.
+`features/subscriptions/UsageLine.tsx` draws one line per window. The composer's chip (`chipLimits`) draws the window closest
+to its end, or, on a model with its own weekly window (Fable), the full week over that model's.
+At a usage limit the card offers "Continue on <name>" for the one with the most room (`ContinueElsewhere.tsx`).
+`continueOnSubscription` checks the failed turn and the new account, clears the scheduled retry, and sends
+the held queue's first message or “Continue.” once. Where the history must stay in its original folder,
+`retryInNewChat` with a `subscriptionId` opens a chat that can read the original. Nothing switches by itself.
+
 ### Gateways
 
 A gateway is an endpoint the person adds in Settings → AI Providers. `shared/gateways.ts` owns the presets:
@@ -1284,7 +1317,7 @@ The backend adds the loopback names to both `NO_PROXY` and `no_proxy` for itself
 
 ## Database
 
-Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 23 tables in `shared/schema.ts` are `repositories`, `workspaces`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `bot_asks`, `coordinator_reports`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards`, `board_messages`, `board_workers`, `board_attachments`, `board_message_reactions`, `artifacts`, `artifact_versions` and `artifact_comments`.
+Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 24 tables in `shared/schema.ts` are `repositories`, `workspaces`, `subscriptions`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `bot_asks`, `coordinator_reports`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards`, `board_messages`, `board_workers`, `board_attachments`, `board_message_reactions`, `artifacts`, `artifact_versions` and `artifact_comments`.
 
 - The backend source and a checkout's `deus start` default to `.deus-dev/deus.db`. The dev desktop and `dev:web` pass a nonempty `DATABASE_PATH` through as written. Relative paths start in the backend's working directory. When that path matches the installed default in a legacy `DEUS_PACKAGED=1` shell, the dev launcher or source backend drops the override and logs why. The packaged runtime sets its installed default before loading the backend. The dev desktop keeps its Electron profile in `.deus-dev`, so each new worktree starts signed out.
 - Before it uses the database, each backend takes a SQLite write lock on the `.owner` sidecar. It waits up to twenty seconds so the previous backend can drain a stuck turn and stop its agent processes after a force-quit. The OS releases the lock on exit, including a crash.

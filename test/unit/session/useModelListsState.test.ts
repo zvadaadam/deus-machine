@@ -15,6 +15,7 @@ vi.mock("@/shared/hooks/useGateways", () => ({
     data: state.readingGateways ? undefined : state.gateway ? [state.gateway] : [],
   }),
 }));
+vi.mock("@/features/subscriptions/api", () => ({ useSubscriptions: () => [] }));
 vi.mock("@/shared/hooks/useCloudModels", () => ({ useCloudModels: () => ({ data: state.cloud }) }));
 vi.mock("@/platform/ws", () => ({ call: vi.fn() }));
 vi.mock("@/shared/config/webDirectMode", () => ({ isCloudDirectWebMode: () => false }));

@@ -24,7 +24,11 @@ import type { AgentHarness } from "@shared/enums";
 import { HARNESSES, LOCAL_HARNESSES, knownHarness } from "@shared/harnesses";
 import type { ThinkingLevel } from "@shared/protocol";
 
-export type OpenChatWithModel = (model?: string, thinkingLevel?: ThinkingLevel) => void;
+export type OpenChatWithModel = (
+  model?: string,
+  thinkingLevel?: ThinkingLevel,
+  subscriptionId?: string
+) => void;
 
 export interface PickerModelList extends HarnessModels {
   unanswered?: "pending" | "unavailable";

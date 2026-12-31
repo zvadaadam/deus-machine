@@ -422,7 +422,7 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
   );
 
   const handleTabAdd = useCallback(
-    async (initialModel?: string, thinkingLevel?: ThinkingLevel) => {
+    async (initialModel?: string, thinkingLevel?: ThinkingLevel, subscriptionId?: string) => {
       // Web-direct has no session-create path yet (the mutate lane needs the
       // Mac backend; agnt-side creation is a follow-up) — every entry point
       // funnels through here (+ button, Cmd+T, open-in-new-tab), so one guard
@@ -435,11 +435,9 @@ export function useChatTabs({ workspaceId, activeSessionId }: UseChatTabsOptions
         const drafts = composerStore(cache);
         const newSession = await createSessionMutation.mutateAsync(workspaceId);
         if (initialModel && thinkingLevel !== undefined) {
-          sessionComposerActions.pickModel(
-            composerTarget(newSession.id, drafts),
-            initialModel,
-            thinkingLevel
-          );
+          const target = composerTarget(newSession.id, drafts);
+          sessionComposerActions.pickModel(target, initialModel, thinkingLevel);
+          if (subscriptionId) sessionComposerActions.pickSubscription(target, subscriptionId);
         }
         const agentHarness = initialModel
           ? getAgentHarnessForModel(initialModel)

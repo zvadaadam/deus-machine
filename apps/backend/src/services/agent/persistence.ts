@@ -259,6 +259,22 @@ export function persistStopStatus(id: string, status: "idle" | "error" | null = 
   }
 }
 
+/** Only an admitted turn changes the chat's login. A refusal or a Stop during setup leaves it alone. */
+export function persistSubscription(id: string, subscriptionId: string): boolean {
+  try {
+    return (
+      getDatabase()
+        .prepare(
+          "UPDATE sessions SET subscription_id = ? WHERE id = ? AND subscription_id IS NOT ?"
+        )
+        .run(subscriptionId, id, subscriptionId).changes > 0
+    );
+  } catch (error) {
+    failed("chat subscription", error);
+    return false;
+  }
+}
+
 /** Persist a turn and its optional session status atomically, even without messages. */
 export function persistTurn(
   sessionId: string,

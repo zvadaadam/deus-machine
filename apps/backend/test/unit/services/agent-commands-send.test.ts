@@ -28,7 +28,8 @@ vi.mock("../../../src/services/query-engine", () => ({
   onInvalidate: () => () => {},
 }));
 
-import { WireRequestError } from "@zvada/agent-server/client";
+import { Subscriptions } from "../../../src/services/agent/subscriptions";
+import { WireRequestError, type AgentServerClient } from "@zvada/agent-server/client";
 import { WIRE_ERROR_CODES } from "@zvada/agent-server/protocol";
 import * as api from "@shared/api/sessions";
 import type { InputOf } from "@shared/api/op";
@@ -99,6 +100,9 @@ describeWithDb("sendMessage", () => {
     SESSION = crypto.randomUUID();
     db = createTestDb();
     mockGetDatabase.mockReturnValue(db);
+    vi.spyOn(agentService, "getSubscriptions").mockReturnValue(
+      new Subscriptions({} as AgentServerClient)
+    );
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
   });

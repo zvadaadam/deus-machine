@@ -84,6 +84,7 @@ export function useFirstMessageDelivery(repoGroups: RepoGroup[], loaded: boolean
       // The chat's composer shows what the message was sent with.
       sessionComposerActions.seedIfAbsent(sessionId, {
         ...emptyComposer(first.model, thinkingLevel),
+        subscriptionId: first.subscriptionId,
         planModeEnabled: !!first.planMode,
       });
       try {
@@ -93,6 +94,7 @@ export function useFirstMessageDelivery(repoGroups: RepoGroup[], loaded: boolean
           ...turnSelection(first.model),
           turnId: newTurnId(),
           thinkingLevel,
+          subscriptionId: first.subscriptionId,
           permissionMode: first.planMode ? "plan" : undefined,
         });
         pendingFirstMessages.clear(workspaceId);

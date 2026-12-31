@@ -73,6 +73,8 @@ import { DEFAULT_THINKING_LEVEL, composerThinking, type ThinkingLevel } from "@/
 import type { ChatModelSelection } from "@/shared/hooks/useModelLists";
 import { gatewayEffort } from "@shared/gateways";
 import { ModelPicker } from "./model-picker/ModelPicker";
+import type { ChatSubscription } from "@/features/subscriptions/chatSubscription";
+import { SubscriptionPicker } from "@/features/subscriptions/SubscriptionPicker";
 import { PlanModeToggle } from "./PlanModeToggle";
 import { ContextTokenIndicator } from "./ContextTokenIndicator";
 
@@ -86,6 +88,8 @@ interface MessageInputProps {
   /** Cloud sessions hide plan mode because the sidecar runs bypass. */
   workspaceKind?: WorkspaceKind | null;
   selection: ChatModelSelection;
+  /** The agent's subscriptions here and the one this chat uses; none in the cloud or on a gateway. */
+  subscription?: ChatSubscription;
 
   sending: boolean;
   sessionStatus?: SessionStatus;
@@ -243,6 +247,7 @@ export function MessageInput({
   workspacePath = null,
   workspaceKind = null,
   selection,
+  subscription,
   sending,
   sessionStatus,
   steerTurnId,
@@ -613,7 +618,7 @@ export function MessageInput({
             align="block-end"
             className="flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 pt-0 pb-2"
           >
-            <div className="flex items-center gap-0.5">
+            <div className="flex min-w-0 items-center gap-0.5">
               {bots.own ? (
                 // A bot's chat runs on the bot's agent and model, whoever sends.
                 <span className="text-text-secondary px-2 text-sm">
@@ -642,6 +647,14 @@ export function MessageInput({
                   }}
                   onThinkingLevelChange={composer.setThinkingLevel}
                   onOpenNewTab={onOpenNewTab}
+                />
+              )}
+              {subscription && !bots.own && (
+                <SubscriptionPicker
+                  chat={subscription}
+                  model={model}
+                  onPick={composer.pickSubscription}
+                  onOpenNewChat={onOpenNewTab && ((id) => onOpenNewTab(model, shownThinking, id))}
                 />
               )}
               {showPlanMode && planModeEnabled && (

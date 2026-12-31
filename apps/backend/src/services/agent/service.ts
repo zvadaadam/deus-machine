@@ -38,6 +38,7 @@ import { prepareGatewayTurn } from "../gateways/turn";
 import { requireRevision } from "../gateways/connections";
 import {
   holdingTurn,
+  lastTurn,
   wireTurn,
   forgetChatTurns,
   connectTurnNotices,
@@ -47,6 +48,7 @@ import {
 import { onTurnNotice, recoverSteers, resetQueues, userEcho } from "./queue";
 import { AgentLink } from "./client";
 import { LocalAgents } from "./local-agents";
+import { Subscriptions } from "./subscriptions";
 import { initCloudDriver, shutdownCloudDriver } from "./cloud/driver";
 import { createAgentEventHandler, type AgentEventHandler } from "./event-handler";
 import { forgetTurnContext, fromEngine } from "./turn-context";
@@ -173,6 +175,17 @@ export async function init({
       // Withdraw this turn's cards before publishing its end and admitting its successor.
       if (known && event.type === "turn.ended")
         cancelSessionRelays(sessionId, "turn ended", event.turnId);
+      if (known && event.type === "session.limits") {
+        const owner = holdingTurn(sessionId);
+        const last = lastTurn(sessionId);
+        const id =
+          owner?.turnId === event.turnId
+            ? owner.requested?.subscriptionId
+            : last?.turnId === event.turnId
+              ? last.subscriptionId
+              : undefined;
+        if (id) localAgents?.subscriptions?.limits(id, event);
+      }
       handler.handle(envelope);
       if (!known) return;
       if (event.type === "message.started" && event.role === "user" && event.steerId !== undefined)
@@ -196,7 +209,11 @@ export async function init({
     sessionTools: (id, own) => toolkit?.(id).compose(own) ?? own,
     onTitle: ({ sessionId, title }) => handler.handleTitle(sessionId, title),
   });
-  localAgents = new LocalAgents(link.engine, link.refreshCliLaunchers);
+  localAgents = new LocalAgents(
+    link.engine,
+    link.refreshCliLaunchers,
+    new Subscriptions(link.engine)
+  );
   // Let the server announce readiness before checking for installs.
   setImmediate(prepareUsedClis, localAgents);
   console.log(
@@ -230,12 +247,12 @@ function prepareUsedClis(agents: LocalAgents): void {
 /** Stop the engine: turns under way are cancelled, the agent CLIs stopped. */
 export async function shutdown(): Promise<void> {
   shutdownCloudDriver();
-  localAgents?.dispose();
+  const disposing = localAgents?.dispose();
   localAgents = null;
   const closing = link;
   link = null;
   events = null;
-  await closing?.close();
+  await Promise.all([closing?.close(), disposing]);
   forgetChatTurns();
   forgetTurnContext();
   resetQueues();
@@ -263,9 +280,11 @@ export async function startTurn(
   signal?.addEventListener("abort", onAbort);
   const holder = holdingTurn(sessionId);
   const gateway = holder?.turnId === turnId ? holder.gateway : undefined;
-  const [apps] = await Promise.race([
+  const id = holder?.turnId === turnId ? holder.requested?.subscriptionId : undefined;
+  const [apps, subscription] = await Promise.race([
     Promise.all([
       turnApps(agentHarness),
+      id ? getSubscriptions().prepareTurn(id, sessionId, !!run.resume) : undefined,
       gateway && prepareGatewayTurn(gateway, run.thinkingLevel, signal),
     ]),
     stopped.promise,
@@ -289,6 +308,7 @@ export async function startTurn(
     ...run,
     ...(gateway && { thinkingLevel: gateway.thinkingLevel }),
     ...apps,
+    ...(subscription?.home && { env: { ...run.env, CODEX_HOME: subscription.home } }),
     agentMessages: hasAgentMessages(sessionId),
     toolInstructions: tools?.instructions,
     botInstructions: tools?.botInstructions,
@@ -307,7 +327,7 @@ export async function startTurn(
     requireRevision(gateway.binding.revision);
     params.config.retryPolicy = "failFast";
   }
-  wireTurn(sessionId, turnId);
+  wireTurn(sessionId, turnId, subscription);
   return await link.startTurn(params);
 }
 
@@ -434,6 +454,12 @@ async function askQuestions(event: ElicitationRequestedEvent): Promise<Elicitati
 }
 
 /** The local agents' CLIs and logins, once the agent-server is connected. */
+export function getSubscriptions() {
+  const subscriptions = localAgents?.subscriptions;
+  if (!subscriptions) throw new AgentServerDisconnectedError();
+  return subscriptions;
+}
+
 export function getLocalAgents(): LocalAgents {
   if (!localAgents) throw new AgentServerDisconnectedError();
   return localAgents;

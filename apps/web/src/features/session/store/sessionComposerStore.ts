@@ -60,6 +60,8 @@ interface ComposerState extends StagedContent {
   /** An explicit pick. History and list defaults are read when the chat is shown. */
   model?: string;
   thinkingLevel: ThinkingLevel;
+  /** An explicit pick, for the picked model's agent. The chat's own or the default is read when shown. */
+  subscriptionId?: string;
   planModeEnabled: boolean;
 }
 
@@ -348,6 +350,10 @@ export const sessionComposerActions = {
   setThinkingLevel: (key: Target, level: ThinkingLevel) =>
     editSettings(key, (c) => {
       c.thinkingLevel = level;
+    }),
+  pickSubscription: (key: Target, id: string) =>
+    editSettings(key, (c) => {
+      c.subscriptionId = id;
     }),
   togglePlanMode: (key: Target) =>
     editSettings(key, (c) => {

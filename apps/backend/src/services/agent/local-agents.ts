@@ -16,7 +16,6 @@ import {
 import {
   classifyError,
   signedInBy,
-  type AuthLogin,
   type HarnessAuth,
   type HarnessCli,
   type HarnessCliProgress,
@@ -31,12 +30,8 @@ import { getErrorMessage } from "@shared/lib/errors";
 import { ValidationError } from "../../lib/errors";
 import { publish } from "../streams";
 import { recordInstallFailure } from "./chat-turn";
-
-/** What a sign-in's start answered, without the handle's functions. */
-function answerOf(handle: LoginHandle): AuthLogin {
-  const { done: _done, complete: _complete, cancel: _cancel, ...login } = handle;
-  return login;
-}
+import { loginAnswer, type Subscriptions } from "./subscriptions";
+import { namedStore } from "./subscription-engine";
 
 export class LocalAgents {
   /** Sign-ins this backend started and has not seen end: their code and cancel need the handle. */
@@ -46,10 +41,13 @@ export class LocalAgents {
 
   constructor(
     private readonly client: AgentServerClient,
-    private readonly refreshCliLaunchers?: () => Promise<void>
+    private readonly refreshCliLaunchers?: () => Promise<void>,
+    readonly subscriptions?: Subscriptions
   ) {
     this.offs = [
       client.onAuthUpdated((update) => {
+        this.subscriptions?.authChanged(update.auth);
+        if (namedStore(update.auth)) return;
         // An ended sign-in leaves the list before the windows read it again.
         if (update.login) this.handles.delete(update.login.loginId);
         publish(agentAuthChanges, {}, update);
@@ -62,8 +60,8 @@ export class LocalAgents {
   }
 
   /**
-   * One harness's CLI and login (all by default), and the sign-ins under way.
-   * No `env`, as Deus's turns send none: the CLI and login they run on.
+   * Terminal CLI status and sign-ins under way for one agent or all of them.
+   * Added login folders have their own status in the subscriptions read.
    */
   async status(harness?: AgentHarness): Promise<AgentAuthAnswer> {
     const harnesses = harness ? [harness] : [...LOCAL_HARNESSES];
@@ -71,19 +69,27 @@ export class LocalAgents {
       this.client.listClis(harnesses),
       this.client.authStatus({ harnesses }),
     ]);
-    return { auth, clis, logins: [...this.handles.values()].map(answerOf) };
+    return { auth, clis, logins: [...this.handles.values()].map(loginAnswer) };
   }
 
   /**
-   * The models each harness offers a turn in `cwd`, as its CLI lists them for
-   * this computer's login (the engine keeps a list ten minutes and reads again
-   * when a login changes). A CLI that does not answer gets the engine's own
-   * catalog, with the reason. No `env`, as for `status`.
+   * The models each CLI offers in `cwd` for the selected login or each agent's default.
+   * A CLI that does not answer gets the engine's own catalog, with the reason.
    */
-  async models(cwd?: string, harness?: AgentHarness): Promise<ModelList[]> {
+  async models(
+    cwd?: string,
+    harness?: AgentHarness,
+    subscriptionId?: string
+  ): Promise<ModelList[]> {
+    if (subscriptionId && !harness)
+      throw new ValidationError("Choose an agent for this subscription.");
     const harnesses = harness ? [harness] : LOCAL_HARNESSES;
     const settled = await Promise.allSettled(
-      harnesses.map((id) => this.client.listModels({ harness: id, ...(cwd && { cwd }) }))
+      harnesses.map(async (id) =>
+        this.subscriptions
+          ? this.subscriptions.models(id, cwd, subscriptionId)
+          : this.client.listModels({ harness: id, ...(cwd && { cwd }) })
+      )
     );
     const closed = settled.find(
       (result): result is PromiseRejectedResult =>
@@ -159,7 +165,7 @@ export class LocalAgents {
       if (auth && chosen && signedInBy(auth, chosen)) return { already: auth };
     }
     const handle = await this.client.login(harness, method, apiKey ? { apiKey } : {});
-    const login = answerOf(handle);
+    const login = loginAnswer(handle);
     this.handles.set(login.loginId, handle);
     // Every window shows it under way (Cancel, the code's form), not "Sign in".
     publish(agentAuthChanges, {}, { started: login });
@@ -184,13 +190,19 @@ export class LocalAgents {
 
   /** The code the sign-in page showed on another device (Claude). */
   async complete(loginId: string, code: string): Promise<HarnessAuth> {
-    const handle = this.handles.get(loginId);
+    const handle = this.handles.get(loginId) ?? this.subscriptions?.signInHandle(loginId);
     if (!handle) throw new ValidationError("That sign-in is no longer under way: start it again.");
-    return handle.complete(code.trim());
+    const auth = await handle.complete(code.trim());
+    // The named login's folder is local to this host.
+    if (namedStore(auth)) {
+      const { store: _store, ...answer } = auth as HarnessAuth & { store: string };
+      return answer;
+    }
+    return auth;
   }
 
   async cancel(loginId: string): Promise<void> {
-    await this.handles.get(loginId)?.cancel();
+    await (this.handles.get(loginId) ?? this.subscriptions?.signInHandle(loginId))?.cancel();
   }
 
   /** The CLI's own sign-out: the terminal's login too, as it is the same one. */
@@ -198,8 +210,9 @@ export class LocalAgents {
     return this.client.logout(harness);
   }
 
-  dispose(): void {
+  dispose() {
     for (const off of this.offs.splice(0)) off();
     this.handles.clear();
+    return this.subscriptions?.dispose();
   }
 }

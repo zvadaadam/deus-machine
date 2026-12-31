@@ -4,7 +4,7 @@ import { useDefaultThinkingLevel } from "@/features/settings/api";
 import { fitThinkingLevel, type ThinkingLevel } from "@/shared/agents";
 import type { PickerOption } from "@/shared/agents/picker";
 import { gatewayEffort } from "@shared/gateways";
-import { useChatModel } from "@/shared/hooks/useModelLists";
+import { useChatRoute } from "@/features/subscriptions/useChatRoute";
 
 /**
  * What a chat started from the Home composer runs on. The model is the
@@ -16,7 +16,12 @@ export function useNewChatSelection(location: "local" | "cloud") {
   const [picked, setModelState] = useState(getStoredModel);
   const [pickedLevel, setThinkingLevel] = useState<ThinkingLevel | null>(null);
   const defaultThinking = useDefaultThinkingLevel();
-  const selection = useChatModel({ cloud: location === "cloud", picked });
+  const [pickedSubscription, setSubscription] = useState<string>();
+  const { selection, subscription } = useChatRoute({
+    cloud: location === "cloud",
+    picked,
+    pickedSubscription,
+  });
   const thinkingLevel = selection.gatewayModel
     ? (gatewayEffort(selection.gatewayThinking, pickedLevel ?? undefined) ?? "off")
     : fitThinkingLevel(pickedLevel ?? defaultThinking, selection.thinkingLevels, defaultThinking);
@@ -27,6 +32,8 @@ export function useNewChatSelection(location: "local" | "cloud") {
   }, []);
   return {
     ...selection,
+    subscription,
+    setSubscription,
     thinkingLevel,
     preferredThinking: pickedLevel,
     defaultThinking,

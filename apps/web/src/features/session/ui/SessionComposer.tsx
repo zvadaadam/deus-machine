@@ -11,7 +11,7 @@ import { openConversationTurn } from "../lib/conversationView";
 import { useProjectEnvironment } from "@/features/workspace/api/workspace.queries";
 import { useDefaultThinkingLevel } from "@/features/settings/api";
 import { type AgentHarness, getThinkingForSession } from "@/shared/agents";
-import { useChatModel } from "@/shared/hooks/useModelLists";
+import { useChatRoute } from "@/features/subscriptions/useChatRoute";
 import { composerStore } from "../store/sessionComposerStore";
 
 export interface SessionComposerRef {
@@ -109,15 +109,22 @@ const ActiveSessionComposer = forwardRef<SessionComposerRef, ActiveProps>(
       : defaultThinking;
 
     const pickedModel = useStore(composerStore(), (s) => s.composers[sessionId]?.model);
+    const pickedSubscription = useStore(
+      composerStore(),
+      (s) => s.composers[sessionId]?.subscriptionId
+    );
     const started = chatHasStarted(session ?? {});
     const hasMessages = started || messages.length > 0;
-    const selection = useChatModel({
+    const { selection, subscription } = useChatRoute({
       cloud: workspaceKind === "cloud",
       workspaceId,
       harness: session?.agent_harness,
       turns,
       gatewayRevision: started ? (session?.gateway_revision ?? null) : undefined,
       picked: pickedModel ?? initialModel,
+      pickedSubscription,
+      storedSubscription: session?.subscription_id,
+      started,
     });
     const { agentHarness } = selection;
     const loadFailed = !!error || !!historyConnection?.error;
@@ -132,6 +139,7 @@ const ActiveSessionComposer = forwardRef<SessionComposerRef, ActiveProps>(
       steerTurnId,
       model: needsHistory || selection.unavailable ? undefined : selection.model,
       gatewayThinking: selection.gatewayThinking,
+      subscriptionId: subscription?.current?.id,
       workspaceId: workspaceId ?? undefined,
       workspaceKind,
       targetBranch: targetBranch ?? "main",
@@ -184,6 +192,7 @@ const ActiveSessionComposer = forwardRef<SessionComposerRef, ActiveProps>(
         workspaceId={workspaceId}
         workspacePath={workspacePath}
         selection={selection}
+        subscription={subscription}
         initialThinking={seedThinking}
         defaultThinking={defaultThinking}
         sending={sending}

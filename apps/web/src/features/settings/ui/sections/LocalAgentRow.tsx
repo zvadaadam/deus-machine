@@ -1,4 +1,4 @@
-import { createElement, useState } from "react";
+import { createElement, useState, type ReactNode } from "react";
 import { ChevronDown, Ellipsis, Cpu } from "lucide-react";
 import { getAgentLogo } from "@/assets/agents";
 import { Button } from "@/components/ui/button";
@@ -64,9 +64,15 @@ function statusTone(state: LocalAgentState): ProviderTone {
 export function LocalAgentRow({
   harness,
   state,
+  accountBelow = false,
+  children,
 }: {
   harness: AgentHarness;
   state: LocalAgentState;
+  /** Its accounts are listed under it, this login among them. */
+  accountBelow?: boolean;
+  /** Its subscriptions. */
+  children?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
   const run = (action: () => Promise<void>) => {
@@ -74,10 +80,10 @@ export function LocalAgentRow({
     void action().finally(() => setBusy(false));
   };
   const connected = state.status === "signed-in";
-  const presentation = connected ? accountPresentation(state.auth) : undefined;
+  const presentation = connected && !accountBelow ? accountPresentation(state.auth) : undefined;
   const login = state.status === "signed-out" ? state.login : undefined;
-  const detail = connected
-    ? presentation?.detail
+  const detail = presentation
+    ? presentation.detail
     : "detail" in state && state.status !== "installing"
       ? state.detail
       : HARNESSES[harness].vendor;
@@ -174,7 +180,7 @@ export function LocalAgentRow({
                 )}
                 {connected && (
                   <DropdownMenuItem onSelect={() => run(() => signOutLocalAgent(harness))}>
-                    Sign out
+                    {accountBelow ? "Sign out this computer" : "Sign out"}
                   </DropdownMenuItem>
                 )}
               </DropdownMenuContent>
@@ -187,6 +193,7 @@ export function LocalAgentRow({
           <LoginCodeForm loginId={auth.loginId} />
         </div>
       )}
+      {children}
     </div>
   );
 }

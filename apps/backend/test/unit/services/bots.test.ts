@@ -887,6 +887,8 @@ describe("asking bots", () => {
     const botChat = botChatOf("reviewer");
     const [mine] = botAsks(ASKER);
     const [theirs] = botAsks("other");
+    // The first Codex turn may still be creating its home. Stop here targets a running turn.
+    expect(await botTurn("reviewer")).toBe(mine!.botTurnId);
     expect(await stopAsk(botChat, mine!.botTurnId)).toEqual({ stopped: "turn" });
     expect(engine.cancelTurn).toHaveBeenCalled();
     // Until the stopped turn lets go, the ask behind it still works.

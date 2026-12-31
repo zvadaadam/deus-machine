@@ -83,6 +83,8 @@ export interface Session {
   /** The bot whose chat this is (Experimental: Bots); absent for an ordinary chat. */
   bot_id: string | null;
   gateway_revision?: string | null;
+  /** The subscription its last admitted turn ran on; null before one, on a gateway or in the cloud. */
+  subscription_id?: string | null;
   agent_session_id?: string | null;
   /** agnt cloud session id — the direct lane connects to this (cloud only). */
   provider_session_id?: string | null;

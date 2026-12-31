@@ -1,6 +1,6 @@
 // The bots a chat asked whose answers have not reached it yet: one row each above the
 // composer, with its state, its time and its own Stop.
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { AnimatePresence } from "framer-motion";
 import { Square } from "lucide-react";
 import { toast } from "sonner";
@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Collapse } from "@/components/ui/collapse";
 import { openChat } from "@/features/session/lib/openChat";
 import { call } from "@/platform/ws";
+import { useNow } from "@/shared/hooks/useNow";
 import { limitTime } from "@/shared/lib/formatters";
 import { cn } from "@/shared/lib/utils";
 import { BotTile } from "./BotTile";
@@ -32,16 +33,6 @@ const stateWord = ({ state, resetsAt }: BotAskRow) =>
         : `at its usage limit until ${limitTime(resetsAt)}`
     )
     .exhaustive();
-
-function useNow(active: boolean) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [active]);
-  return now;
-}
 
 function elapsed(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -111,7 +102,7 @@ export function BotAsksTray({
 }) {
   const working = asks.filter((ask) => !isSettled(ask.state)).length;
   const waiting = asks.filter((ask) => ask.state === "waiting").length;
-  const now = useNow(working > 0);
+  const now = useNow(1000, working > 0);
   const header = working
     ? `${working} ${working === 1 ? "bot" : "bots"} working`
     : `${asks.length} ${asks.length === 1 ? "bot" : "bots"} done`;

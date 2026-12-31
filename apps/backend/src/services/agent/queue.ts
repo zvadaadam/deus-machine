@@ -31,7 +31,8 @@ import {
 import { invalidate, onInvalidate } from "../query-engine";
 import { getSetting } from "../settings.service";
 import { toEngineInput } from "./run-config";
-import { isConnected, steerTurn } from "./service";
+import { getSubscriptions, isConnected, steerTurn } from "./service";
+import { chatMoves, terminalLogin } from "@shared/subscriptions";
 import { holdingTurn, competingEnd, setupStop, type TurnNotice } from "./chat-turn";
 import { persistSessionStatus } from "./persistence";
 import { continuedPermissionMode, continuedSettings } from "./turn-settings";
@@ -66,6 +67,7 @@ type LocalChat = Pick<
   | "message_count"
   | "last_user_message_at"
   | "gateway_revision"
+  | "subscription_id"
   | "error_category"
   | "agent_session_id"
 >;
@@ -92,7 +94,7 @@ const OPEN_LOCAL = `FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
 
 function localChat(id: string) {
   const sql = `SELECT s.status, s.agent_harness, s.message_count, s.last_user_message_at,
-    s.gateway_revision, s.error_category, s.agent_session_id ${OPEN_LOCAL} AND s.id = ?`;
+    s.gateway_revision, s.subscription_id, s.error_category, s.agent_session_id ${OPEN_LOCAL} AND s.id = ?`;
   return getDatabase().prepare<[string], LocalChat>(sql).get(id);
 }
 
@@ -202,6 +204,15 @@ function checkQueueRoute(chat: LocalChat, input: Input) {
   if (chatHasStarted(chat) || holdingTurn(input.sessionId))
     requireSameHarness(chat.agent_harness, input.agentHarness);
   requireChatRoute(input.sessionId, input.gatewayRevision);
+  if (input.gatewayRevision && input.subscriptionId)
+    throw new ValidationError("Gateway chats do not use subscriptions.");
+  if (!input.gatewayRevision && isConnected())
+    getSubscriptions().select(
+      input.agentHarness,
+      chat,
+      input.subscriptionId,
+      holdingTurn(input.sessionId)?.requested?.subscriptionId
+    );
 }
 
 /** The usage-limit hold a turn left, while the queue still holds for that turn. */
@@ -334,10 +345,19 @@ export async function sendOrQueue(input: LocalSend) {
 
 type SteerResult = { outcome: "steered" | "queued" | "sent" | "unconfirmed" };
 
-function canSteer(q: ChatQueue, chat: LocalChat, turnId: string | undefined): turnId is string {
+function canSteer(
+  q: ChatQueue,
+  chat: LocalChat,
+  turnId: string | undefined,
+  subscriptionId?: string
+): turnId is string {
   if (turnId === undefined || q.isAnswered(turnId) || chat.status === "error") return false;
   const turn = holdingTurn(q.sessionId);
-  return turn?.turnId === turnId && turn.phase !== "preparing";
+  return (
+    turn?.turnId === turnId &&
+    turn.phase !== "preparing" &&
+    (!subscriptionId || turn.requested?.subscriptionId === subscriptionId)
+  );
 }
 
 function waitingOnCard(chat: LocalChat, sessionId: string, turnId?: string) {
@@ -382,7 +402,7 @@ function steerInto(
       if (queues.get(q.sessionId) !== q) return "queued";
       const current = localChat(q.sessionId);
       const card = current ? waitingOnCard(current, q.sessionId, turnId) : undefined;
-      if (!current || card || !canSteer(q, current, turnId)) {
+      if (!current || card || !canSteer(q, current, turnId, item.message.subscriptionId)) {
         if (q.refuseSteer(item, live)) {
           if (card && item.ownTurn) q.reappend(item);
           changed(q);
@@ -464,7 +484,7 @@ export async function steerMessage(
     changed(q);
     return { outcome: "queued" };
   }
-  if (canSteer(q, chat, turnId)) {
+  if (canSteer(q, chat, turnId, item.message.subscriptionId)) {
     const receipt = await steerInto(q, item, chat, turnId, "front");
     if (receipt !== "refused") return freshOutcome(receipt);
   } else changed(q);
@@ -488,7 +508,7 @@ export async function steerQueuedMessage(
   let waiting: "queued" | "own_turn" | "refused" = ownTurn ? "own_turn" : "queued";
   const card = waitingOnCard(chat, sessionId, turnId);
   if (card) return ownTurn ? "own_turn" : card;
-  if (!ownTurn && !item.held && canSteer(q, chat, turnId)) {
+  if (!ownTurn && !item.held && canSteer(q, chat, turnId, item.message.subscriptionId)) {
     const receipt = await steerInto(q, item, chat, turnId, fallback);
     if (receipt !== "refused") return receipt;
     waiting = "refused";
@@ -523,10 +543,10 @@ export function removeQueuedMessage(sessionId: string, id: string) {
   return { removed: true };
 }
 
-const sendContinue = (sessionId: string) =>
-  sendMessage({ sessionId, content: "Continue.", ...continuedSettings(sessionId) });
+const sendContinue = (sessionId: string, subscriptionId?: string) =>
+  sendMessage({ sessionId, content: "Continue.", ...continuedSettings(sessionId), subscriptionId });
 
-async function continueLimited(q: ChatQueue, turnId: string) {
+async function continueLimited(q: ChatQueue, turnId: string, subscriptionId?: string) {
   const id = q.sessionId;
   const runGeneration = generation;
   const currentHold = q.currentHold;
@@ -549,7 +569,12 @@ async function continueLimited(q: ChatQueue, turnId: string) {
   const priorSession = getSessionRaw(getDatabase(), id);
   const stopBefore = setupStop(id);
   const restore = () => {
-    if (runGeneration !== generation || !hold || holdingTurn(id) || setupStop(id) !== stopBefore)
+    if (
+      runGeneration !== generation ||
+      (!hold && !subscriptionId) ||
+      holdingTurn(id) ||
+      setupStop(id) !== stopBefore
+    )
       return;
     const current = localChat(id);
     if (!current || recentTurns(getDatabase(), id, 1)[0]?.turnId !== turnId) return;
@@ -564,6 +589,7 @@ async function continueLimited(q: ChatQueue, turnId: string) {
       );
       invalidate(["workspaces", "sessions", "session"], { sessionIds: [id] });
     }
+    if (!hold) return;
     const target = existing ?? queueFor(id);
     target.restoreLimitHold(hold, heldRows);
     changed(target);
@@ -573,19 +599,60 @@ async function continueLimited(q: ChatQueue, turnId: string) {
     throw new AgentServerDisconnectedError();
   }
   if (q.length) {
+    // A held head is the continuation. Explicitly picked later accounts stay put.
+    // Rebind before drain: a fast echo can start the next row before the ack.
+    const changedRows = new Map<QueuedMessage, string | undefined>();
+    if (subscriptionId) {
+      const prior = chat.subscription_id ?? terminalLogin("codex-app-server");
+      for (const { message } of heldRows) {
+        if (changedRows.size && message.subscriptionId !== prior) continue;
+        changedRows.set(message, message.subscriptionId);
+        message.subscriptionId = subscriptionId;
+      }
+    }
     clearHold(q);
     const started = await drain(q, true);
-    if (!started) restore();
+    if (!started) {
+      for (const [message, previous] of changedRows) message.subscriptionId = previous;
+      restore();
+    }
     return started;
   }
   try {
-    const started = await sendContinue(id);
+    const started = await sendContinue(id, subscriptionId);
     if (q.currentHold === hold) clearHold(q);
     return started;
   } catch (error) {
     restore();
     throw error;
   }
+}
+
+/** A card authorizes one new turn on the chosen account, never an automatic retry. */
+export async function continueOnSubscription(sessionId: string, id: string, turnId?: string) {
+  const chat = localChat(sessionId);
+  const [last] = recentTurns(getDatabase(), sessionId, 1);
+  const q = queues.get(sessionId);
+  const hold = q?.currentHold;
+  if (
+    !chat ||
+    chat.gateway_revision ||
+    holdingTurn(sessionId) ||
+    chat.status !== "error" ||
+    chat.error_category !== "usage_limit" ||
+    last?.stopReason !== "error" ||
+    (turnId && last.turnId !== turnId) ||
+    (hold && (hold.reason !== "limit" || hold.turnId !== last.turnId))
+  )
+    throw new ConflictError("This chat is no longer waiting at that usage limit.");
+  const harness = knownHarness(chat.agent_harness);
+  if (!harness || !chatMoves(harness, chat.subscription_id))
+    throw new ConflictError("Open a new chat to continue on another subscription.");
+  getSubscriptions().requireAlternative(harness, chat, id, continuedSettings(sessionId).model);
+  const started = await continueLimited(q ?? new ChatQueue(sessionId), last.turnId, id);
+  if (!started)
+    throw new ConflictError("The continuation did not start. Check the queued message.");
+  return {};
 }
 
 export async function resumeQueuedMessages(sessionId: string, by?: Origin) {
@@ -620,17 +687,36 @@ export async function resumeOrRetry(sessionId: string) {
  * reads the failed chat itself. The message goes through the new chat's queue, so one that
  * cannot start waits there with its reason.
  */
-export function retryInNewChat(sessionId: string) {
+export function retryInNewChat(sessionId: string, subscriptionId?: string) {
   const db = getDatabase();
   const failed = localChat(sessionId) && getSessionRaw(db, sessionId);
   const [latest] = recentTurns(db, sessionId, 1);
-  if (!failed || holdingTurn(sessionId) || !canRetryInNewChat(failed, latest))
+  const atLimit =
+    subscriptionId &&
+    failed?.status === "error" &&
+    failed.error_category === "usage_limit" &&
+    !failed.bot_id &&
+    latest?.stopReason === "error";
+  if (!failed || holdingTurn(sessionId) || (!atLimit && !canRetryInNewChat(failed, latest)))
     throw new ConflictError("This chat has no failed turn to retry.");
   const { workspace_id: workspaceId } = failed;
   const settings = {
     ...continuedSettings(sessionId),
     permissionMode: continuedPermissionMode(sessionId),
+    subscriptionId: subscriptionId ?? failed.subscription_id ?? undefined,
   };
+  if (settings.subscriptionId) {
+    if (settings.gatewayRevision)
+      throw new ConflictError("Gateway chats do not use subscriptions.");
+    if (atLimit)
+      getSubscriptions().requireAlternative(
+        settings.agentHarness,
+        failed,
+        settings.subscriptionId,
+        settings.model
+      );
+    else getSubscriptions().select(settings.agentHarness, undefined, settings.subscriptionId);
+  }
   const id = db.transaction(() => {
     const chat = createChat(db, workspaceId, { harness: settings.agentHarness, select: true });
     if (failed.title) rename(db, "sessions", chat, failed.title);
@@ -641,6 +727,8 @@ export function retryInNewChat(sessionId: string) {
 
 Read that chat with read_session first: what was asked, what is done and what is left. Its file changes are in this workspace. Then go on from where it stopped.`;
   append({ sessionId: id, turnId: uuidv7(), content, ...settings }, undefined, localChat(id)!);
+  const original = queues.get(sessionId);
+  if (atLimit && original?.setLimitContinues(false)) changed(original);
   const { agentHarness, model, gatewayRevision, thinkingLevel, permissionMode } = settings;
   return {
     sessionId: id,

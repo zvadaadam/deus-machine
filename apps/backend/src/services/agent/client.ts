@@ -32,7 +32,7 @@ import {
 export { closeBrowserSession };
 import { DB_PATH } from "../../lib/database";
 import { simulatorEnv } from "../device-hub/xcode-env";
-import { gatewayCredential } from "../gateways/turn";
+import { turnCredential } from "./subscription-engine";
 import { hasAgentMessages } from "./agent-messages";
 
 // ============================================================================
@@ -76,7 +76,7 @@ export class AgentLink {
   ): Promise<AgentLink> {
     const transport = startEngine(
       {
-        credentials: gatewayCredential,
+        credentials: turnCredential,
         hasAgentMessages,
         request: options.onToolRequest,
         title: options.onTitle,

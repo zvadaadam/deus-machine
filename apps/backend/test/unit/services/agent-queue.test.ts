@@ -1,3 +1,10 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { terminalLogin } from "@shared/subscriptions";
+import * as subscriptionApi from "@shared/api/subscriptions";
+import subscriptionHandlers from "../../../src/api/subscriptions";
+import * as database from "../../../src/lib/database";
 import { sessionTools } from "../../../src/services/session-tools";
 import {
   _heldNews,
@@ -6642,6 +6649,221 @@ describe("continuing a chat after a usage limit", () => {
   }
   beforeEach(() => vi.useFakeTimers({ now }));
   afterEach(() => vi.restoreAllMocks());
+
+  describe("subscription choices", () => {
+    const codex = "codex-app-server";
+    const team = crypto.randomUUID();
+    const claude = crypto.randomUUID();
+    const cli = terminalLogin(codex);
+    const select = (id: string = team, turnId = "A") =>
+      operations(subscriptionHandlers)(subscriptionApi.continueOnSubscription, {
+        sessionId,
+        id,
+        turnId,
+      });
+    const choice = (id = sessionId) =>
+      db.prepare("SELECT subscription_id FROM sessions WHERE id = ?").pluck().get(id);
+    const picked = (turnId: string, subscriptionId: string) =>
+      run(api.sendMessage, { ...message(turnId), turnId, subscriptionId });
+    let directory: string;
+    beforeEach(async () => {
+      directory = await mkdtemp(join(tmpdir(), "deus-queue-subscriptions-"));
+      vi.spyOn(database, "canonicalDatabaseFile").mockReturnValue(join(directory, "fixture.db"));
+      const link = engine.open.mock.results[0]!.value as { engine: Record<string, unknown> };
+      Object.assign(link.engine, {
+        authStatus: async ({
+          harnesses,
+          env,
+        }: {
+          harnesses: string[];
+          env?: Record<string, string>;
+        }) =>
+          harnesses.map((harness) => ({
+            harness,
+            state: "signed_in",
+            credential: "subscription",
+            source: "login",
+            methods: [],
+            store: env?.CODEX_HOME ?? env?.CLAUDE_CONFIG_DIR,
+          })),
+        authLimits: async () => ({ available: false, reason: "no_data" }),
+      });
+      const insert = db.prepare(
+        "INSERT INTO subscriptions (id, harness, name) VALUES (?, ?, 'Team')"
+      );
+      insert.run(team, codex);
+      insert.run(claude, "claude-code");
+    });
+    afterEach(async () => {
+      await rm(directory, { recursive: true, force: true });
+    });
+
+    it("keeps the active account on a steer, then runs the queued pick on its own turn", async () => {
+      await picked("A", team);
+      const home = engine.startTurn.mock.lastCall![0].config.env?.CODEX_HOME;
+      expect(home).toContain("chats");
+      expect(choice()).toBe(team);
+      await expect(
+        run(api.steerMessage, { ...message("Next"), turnId: "A", subscriptionId: cli })
+      ).resolves.toEqual({ outcome: "queued" });
+      expect(engine.steerTurn).not.toHaveBeenCalled();
+      expect(choice()).toBe(team);
+      end("A");
+      await vi.waitFor(() => expect(choice()).toBe(cli));
+      expect(engine.startTurn.mock.lastCall![0].config.env?.CODEX_HOME).toBe(home);
+    });
+
+    it("uses the default for a first send and the stored account thereafter, including an operator send", async () => {
+      db.prepare("UPDATE subscriptions SET is_default = 1 WHERE id = ?").run(team);
+      await send("A");
+      expect(choice()).toBe(team);
+      end("A");
+      await agent.getSubscriptions().refresh();
+      agent.getSubscriptions().update({ id: cli, isDefault: true });
+      await sendMessage({ ...message("B"), turnId: "B" }, fromChat);
+      expect(choice()).toBe(team);
+      expect(chatTurns.holdingTurn(sessionId)?.requested?.subscriptionId).toBe(team);
+    });
+
+    it("starts a terminal send even if the last auth read reported signed out", async () => {
+      await agent.getSubscriptions().refresh();
+      agent.getSubscriptions().authChanged({ harness: codex, state: "signed_out", methods: [] });
+      await picked("A", cli);
+      expect(starts()).toEqual(["A"]);
+      expect(choice()).toBe(cli);
+    });
+
+    it("refuses a missing, wrong-agent or signed-out pick without a terminal fallback", async () => {
+      await expect(picked("missing", "gone")).rejects.toThrow(/Choose another/);
+      await expect(picked("wrong", claude)).rejects.toThrow(/Choose another/);
+      await agent.getSubscriptions().refresh();
+      agent.getSubscriptions().authChanged({
+        harness: codex,
+        state: "signed_out",
+        methods: [],
+        ...{ store: join(directory, "fixture.db.subscriptions", team) },
+      });
+      await expect(picked("signed-out", team)).rejects.toThrow(/Sign in/);
+      db.prepare("UPDATE sessions SET subscription_id='gone' WHERE id=?").run(sessionId);
+      await expect(send("no-pick")).rejects.toThrow(/Choose another/);
+      expect(starts()).toEqual([]);
+      expect(choice()).toBe("gone");
+    });
+
+    it("continues with the held head exactly once, cancels the timer, and keeps subsequent rows on the picked account", async () => {
+      await send("A");
+      await picked("B", cli);
+      await picked("C", cli);
+      windows([{ id: "five_hour", usedPercent: 100, resetsAt }], "limited");
+      fail();
+      await choose(true);
+      await expect(select(team, "stale")).rejects.toThrow(/no longer/);
+      await expect(select(claude)).rejects.toThrow(/Choose another/);
+      await expect(select(cli)).rejects.toThrow(/different/);
+      expect((await queue()).limit?.continues).toBe(true);
+      const switched = select();
+      await expect(select()).rejects.toThrow(/no longer/);
+      await switched;
+      expect(starts()).toEqual(["A", "B"]);
+      expect(choice()).toBe(team);
+      expect((await queue()).paused).toBeNull();
+      // A late limit from the just-ended turn belongs to the old account.
+      emit({
+        type: "session.limits",
+        sessionId,
+        turnId: "A",
+        timestamp: now,
+        windows: [{ id: "seven_day", usedPercent: 77 }],
+      });
+      const rows = agent.getSubscriptions().snapshot();
+      expect(rows.find((row) => row.id === cli)?.limits).toHaveLength(2);
+      expect(rows.find((row) => row.id === team)?.limits).toHaveLength(0);
+      end("B");
+      await vi.waitFor(() => expect(starts()).toEqual(["A", "B", "C"]));
+      expect(choice()).toBe(team);
+      end("C");
+      await vi.advanceTimersByTimeAsync(10 * minute);
+      expect(starts()).toEqual(["A", "B", "C"]);
+    });
+
+    it("refuses an exhausted target without changing the source's hold or choice", async () => {
+      await limited();
+      agent.getSubscriptions().limits(team, {
+        type: "session.limits",
+        sessionId,
+        turnId: "other",
+        timestamp: now,
+        windows: [{ id: "seven_day", usedPercent: 100, resetsAt }],
+      });
+      await expect(select()).rejects.toThrow(/no usage/);
+      expect(choice()).toBe(cli);
+      expect((await queue()).paused).toBe("limit");
+    });
+
+    it("restores a held queue after refusal, with its original subscription and no scheduled retry", async () => {
+      await send("A");
+      await picked("B", cli);
+      windows([{ id: "five_hour", usedPercent: 100, resetsAt }], "limited");
+      fail();
+      await choose(true);
+      engine.startTurn.mockRejectedValueOnce(new Error("lost"));
+      await expect(select()).rejects.toThrow();
+      expect(choice()).toBe(cli);
+      expect((await queue()).limit).toEqual({ resetsAt, continues: false });
+      expect(await ids()).toEqual(["B"]);
+      await resumeInWindow();
+      expect(choice()).toBe(cli);
+    });
+
+    it("lets Stop win while a switch prepares and leaves the previous account intact", async () => {
+      await limited();
+      await choose(true);
+      const release = holdAppSetup();
+      const switched = expect(select()).rejects.toThrow();
+      await stop();
+      release();
+      await switched;
+      expect(choice()).toBe(cli);
+      await vi.advanceTimersByTimeAsync(10 * minute);
+      expect(starts()).toEqual(["A"]);
+    });
+
+    it("can continue after restart with the stored account and no in-memory timer", async () => {
+      await limited();
+      await choose(true);
+      await agent.shutdown();
+      await agent.init({ turnWatch });
+      await select();
+      expect(choice()).toBe(team);
+      expect(personText(engine.startTurn.mock.lastCall![0].input)).toBe("Continue.");
+      expect(starts()).toHaveLength(2);
+    });
+
+    it.each(["claude-code", codex] as const)(
+      "keeps a legacy %s chat on the terminal and continues in a fresh chat",
+      async (harness) => {
+        db.prepare(
+          "UPDATE sessions SET agent_harness=?, message_count=3, agent_session_id='native' WHERE id=?"
+        ).run(harness, sessionId);
+        const id = harness === codex ? team : claude;
+        await run(api.sendMessage, { ...message("A"), agentHarness: harness, turnId: "A" });
+        if (harness === codex) expect(choice()).toBeNull();
+        fail();
+        await expect(select(id)).rejects.toThrow(/new chat/);
+        await expect(
+          run(api.sendMessage, { ...message("B"), agentHarness: harness, subscriptionId: id })
+        ).rejects.toThrow(/new chat/);
+        await expect(
+          run(api.retryInNewChat, { sessionId, subscriptionId: id === team ? claude : team })
+        ).rejects.toThrow();
+        engine.startTurn.mockResolvedValueOnce(undefined);
+        const created = await run(api.retryInNewChat, { sessionId, subscriptionId: id });
+        await vi.waitFor(() => expect(choice(created.sessionId)).toBe(id));
+        expect(engine.startTurn.mock.lastCall![0].sessionId).toBe(created.sessionId);
+        expect(engine.startTurn.mock.lastCall![0].config.model).toBe("model-A");
+      }
+    );
+  });
 
   it.each([0, 8 * 86400000, Number.MAX_SAFE_INTEGER])(
     "uses a gateway deadline only within seven days (%s)",

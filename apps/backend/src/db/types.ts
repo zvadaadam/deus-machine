@@ -156,6 +156,7 @@ export interface SessionRow {
   /** Its number in its workspace, from 1, assigned by trigger. */
   chat?: number | null;
   gateway_revision?: string | null;
+  subscription_id?: string | null;
   /** agnt session id for cloud-workspace sessions (null for local). */
   provider_session_id: string | null;
   title: string | null;

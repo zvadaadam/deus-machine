@@ -16,6 +16,7 @@ import { PROVIDER_ACCOUNT_CATEGORY } from "@shared/lib/send-refusal";
 
 import type { AgentHarness } from "@shared/enums";
 import { knownHarness } from "@shared/harnesses";
+import { isTerminalLogin } from "@shared/subscriptions";
 import { useAgentAuth } from "@/features/settings/api/settings.queries";
 import {
   localSignIn,
@@ -25,9 +26,10 @@ import {
 import { LoginCodeForm } from "@/features/settings/ui/sections/LoginCodeForm";
 import { useQueuedMessages } from "../api/session.queries";
 import { errorTitle } from "../lib/errorTitle";
-import { openChat } from "../lib/openChat";
 import { useLimitReset } from "../lib/queuedMessages";
-import { sessionComposerActions } from "../store/sessionComposerStore";
+import { retryInNewChat } from "../lib/retryInNewChat";
+import { signInSubscription, useSubscriptions } from "@/features/subscriptions/api";
+import { ContinueElsewhere, type RanOn } from "@/features/subscriptions/ContinueElsewhere";
 import { limitTime } from "@/shared/lib/formatters";
 
 function ErrorDetails({ message }: { message: string }) {
@@ -83,19 +85,7 @@ function Retry({ sessionId, here, newChatIn }: RetryProps) {
         <Button
           {...button}
           variant={here ? "outline" : "default"}
-          onClick={() =>
-            void run(() =>
-              call(api.retryInNewChat, { sessionId }).then((chat) => {
-                const { model, thinkingLevel, planMode: planModeEnabled } = chat;
-                sessionComposerActions.startedWith(chat.sessionId, {
-                  model,
-                  thinkingLevel,
-                  planModeEnabled,
-                });
-                openChat(newChatIn, chat.sessionId);
-              })
-            )
-          }
+          onClick={() => void run(() => retryInNewChat(newChatIn, sessionId))}
         >
           Retry in new chat
           <ArrowUpRight className="size-3 opacity-60" />
@@ -105,19 +95,35 @@ function Retry({ sessionId, here, newChatIn }: RetryProps) {
   );
 }
 
-function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "sessionId" | "message">) {
+function UsageLimit({
+  sessionId,
+  message,
+  agentHarness,
+  ranOn,
+}: Pick<SessionErrorCardProps, "sessionId" | "message" | "agentHarness" | "ranOn">) {
   const limit = useQueuedMessages(sessionId).data?.limit;
   const hasReset = useLimitReset(limit?.resetsAt);
   const { pending, run } = usePending();
 
   if (!limit) return message;
+  // Its own window has room again: nowhere better to go.
+  const elsewhere = ranOn && !hasReset && (
+    <ContinueElsewhere
+      {...ranOn}
+      sessionId={sessionId}
+      harness={knownHarness(agentHarness)}
+      pending={pending}
+      run={run}
+    />
+  );
 
   if (limit.resetsAt === undefined) {
     return (
       <>
         The provider is rate limiting this chat. You can try again when it is ready.
         <ErrorDetails message={message} />
-        <div className="mt-2">
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {elsewhere}
           <Retry sessionId={sessionId} here />
         </div>
       </>
@@ -132,6 +138,7 @@ function UsageLimit({ sessionId, message }: Pick<SessionErrorCardProps, "session
       {hasReset ? "Reset" : "Resets"} at {limitTime(limit.resetsAt)}.
       <span className="text-muted-foreground mt-1.5 flex flex-wrap items-center gap-2 text-xs">
         {scheduled && `Continues at ${at} while Deus stays open.`}
+        {elsewhere}
         <Button variant="outline" size="xs" disabled={pending} onClick={toggle}>
           {scheduled ? "Cancel" : continueLabel}
         </Button>
@@ -156,6 +163,8 @@ interface SessionErrorCardProps {
   agentHarness?: string | null;
   cloud?: boolean;
   onNewChat?: () => void;
+  /** The failed turn, and what it ran on. */
+  ranOn?: RanOn;
   retry?: Omit<RetryProps, "sessionId">;
 }
 
@@ -166,6 +175,7 @@ export function SessionErrorCard({
   agentHarness,
   cloud,
   onNewChat,
+  ranOn,
   retry,
 }: SessionErrorCardProps) {
   const aiSettingsScope: AISettingsScope =
@@ -174,7 +184,15 @@ export function SessionErrorCard({
   let action;
   let description: ReactNode = message;
   if (category === "usage_limit") {
-    if (!cloud) description = <UsageLimit sessionId={sessionId} message={message} />;
+    if (!cloud)
+      description = (
+        <UsageLimit
+          sessionId={sessionId}
+          message={message}
+          agentHarness={agentHarness}
+          ranOn={ranOn}
+        />
+      );
   } else if (category === "_install") {
     description = (
       <>
@@ -184,7 +202,11 @@ export function SessionErrorCard({
     );
   } else if (category === "auth" && !cloud) {
     const harness = knownHarness(agentHarness);
-    action = harness ? <LoginAction harness={harness} /> : <AIProvidersButton scope="local" />;
+    action = harness ? (
+      <LoginAction harness={harness} subscriptionId={ranOn?.subscriptionId} />
+    ) : (
+      <AIProvidersButton scope="local" />
+    );
   } else if (
     category === "_gateway" ||
     category === "auth" ||
@@ -211,25 +233,54 @@ export function SessionErrorCard({
   );
 }
 
-/** Only a local authentication error needs the local CLI's sign-in methods. */
-function LoginAction({ harness }: { harness: AgentHarness }) {
-  const auth = useAgentAuth();
-  const [busy, setBusy] = useState(false);
-  const signIn = localSignIn(readLocalAgent(auth, harness));
+/** Signs in the account the chat runs on: one added to Deus, or the terminal's own login. */
+function LoginAction({
+  harness,
+  subscriptionId,
+}: {
+  harness: AgentHarness;
+  subscriptionId?: string | null;
+}) {
+  const added = useSubscriptions().find(({ id }) => id === subscriptionId && !isTerminalLogin(id));
+  if (!added) return <TerminalLogin harness={harness} />;
+  const { id, name, state, login } = added;
+  if (login?.codeUrl && !login.url) return <LoginCodeForm loginId={login.loginId} />;
+  return (
+    <SignInButton disabled={state === "signing_in"} signIn={() => signInSubscription({ id })}>
+      Reconnect {name}
+    </SignInButton>
+  );
+}
+
+function TerminalLogin({ harness }: { harness: AgentHarness }) {
+  const signIn = localSignIn(readLocalAgent(useAgentAuth(), harness));
   if (!signIn) return <AIProvidersButton scope="local" />;
   if (signIn.kind === "code") return <LoginCodeForm loginId={signIn.loginId} />;
+  return <SignInButton signIn={() => signInLocalAgent(harness, signIn.auth)}>Sign in</SignInButton>;
+}
+
+function SignInButton({
+  signIn,
+  disabled = false,
+  children,
+}: {
+  signIn: () => Promise<unknown>;
+  disabled?: boolean;
+  children: ReactNode;
+}) {
+  const [busy, setBusy] = useState(false);
   return (
     <Button
       variant="outline"
       size="xs"
-      disabled={busy}
+      disabled={busy || disabled}
       onClick={() => {
         setBusy(true);
-        void signInLocalAgent(harness, signIn.auth).finally(() => setBusy(false));
+        void signIn().finally(() => setBusy(false));
       }}
     >
       <LogIn className="size-3" />
-      Sign in
+      {children}
     </Button>
   );
 }
