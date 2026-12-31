@@ -26,7 +26,7 @@ import {
   getEnabledArtifactTemplateBriefSync,
   listArtifactTemplatesSync,
 } from "../artifacts/templates";
-import type { MachineLoad } from "../machine-load";
+import type { LoadGrade } from "../machine-load";
 import {
   deviceInstructions,
   directoryInstructions,
@@ -42,7 +42,7 @@ export interface TurnFacts {
   /** The displayed device, or the workspace's own simulator when none is shown. */
   device?: WorkspaceDevice | null;
   setup?: WorkspaceSetup | null;
-  load?: MachineLoad;
+  load?: LoadGrade;
   /** This chat's `agent-browser` opens tabs in Deus's Browser (`usesWindowBrowser`). */
   windowBrowser?: boolean;
   /** The chat names itself with `rename` because Deus cannot ask its agent for a title (`titleCompletion`). */
@@ -108,17 +108,14 @@ const WINDOW_BROWSER =
   "For a step only the person can do (a sign-in, a 2FA code, a captcha you could not clear), say in chat what you need and on which page, then end your turn; they do it in that tab and reply. " +
   "Never ask for a password in chat.";
 
-function pressureAdvice({ cpu, memory, disk }: MachineLoad) {
-  const causes = [];
-  if (cpu && cpu.grade !== "none") causes.push(`CPU ${cpu.grade}`);
-  if (memory && memory.grade !== "none") causes.push(`memory ${memory.grade}`);
-  if (disk && disk.grade !== "none") causes.push(`disk ${disk.grade}`);
-  if (!causes.length) return cpu && memory && disk ? "" : undefined;
-  const starts = [cpu, memory, disk].some((cause) => cause?.grade === "severe")
-    ? "If you start workers, start one at a time and wait for it to finish before starting the next."
-    : "If you start workers, start fewer at a time and wait for each batch to finish.";
+function pressureAdvice(grade: LoadGrade) {
+  if (grade === "none") return "";
+  const starts =
+    grade === "severe"
+      ? "If you start workers, start one at a time and wait for it to finish before starting the next."
+      : "If you start workers, start at most two at a time and wait for each batch to finish.";
   return (
-    `This computer is under pressure (${causes.join(", ")}). ${starts} ` +
+    `This computer is under ${grade} load. ${starts} ` +
     "Give commands longer to finish. Run only one heavy job at a time. " +
     "If a check fails, rerun it by itself before changing anything or reporting a failure."
   );
@@ -138,7 +135,7 @@ const contextItems = (facts: TurnFacts): ContextItem[] => [
   {
     key: "load",
     text: facts.load && pressureAdvice(facts.load),
-    gone: "The pressure on this computer has cleared. Resume your usual pace, including starting workers in parallel.",
+    gone: "This computer is not under load. Work at your usual pace, starting workers in parallel when appropriate.",
   },
   { key: "browser", text: facts.windowBrowser ? WINDOW_BROWSER : "" },
   { key: "rename", text: facts.askToRename ? RENAME_GUIDANCE : "" },
@@ -229,14 +226,13 @@ export function withTurnContext(
   const chat = chatOf(sessionId);
   if (chat.carried) delete chat.told;
   delete chat.carried;
-  // Undefined when the history is unknown: then everything is news.
-  const known = resumed ? chat.told : {};
-  const told: Told = { ...known };
+  const told: Told = resumed ? { ...chat.told } : {};
   const sections: string[] = [];
   for (const { key, text, gone } of contextItems(facts)) {
-    if (text === undefined) continue;
-    told[key] = text;
-    const isNews = known ? text !== (known[key] ?? "") : true;
+    // A new chat starts quiet. On resume a missing key still needs its first known value.
+    if (text === undefined && resumed) continue;
+    const isNews = resumed ? text !== told[key] : !!text;
+    told[key] = text ?? "";
     const say = text || gone;
     if (isNews && say) sections.push(say);
   }

@@ -24,8 +24,8 @@ import {
 } from "../../../src/services/artifacts/templates";
 import * as deviceHub from "../../../src/services/device-hub";
 import { configureBrowserLink } from "../../../src/services/agent-browser";
-import { loadForTurn, type MachineLoad } from "../../../src/services/machine-load";
-import { withTurnContext } from "../../../src/services/agent/turn-context";
+import { readMachineLoad, type MachineLoad } from "../../../src/services/machine-load";
+import { forgetTurnContext, withTurnContext } from "../../../src/services/agent/turn-context";
 import { closeAllBrowserSessions } from "../../../../agent-server";
 import * as environment from "../../../src/services/project-environment.service";
 import { sessionTools } from "../../../src/services/session-tools";
@@ -35,9 +35,9 @@ import { noteText, personText } from "../../fixtures/turn-input";
 const open = vi.hoisted(() => vi.fn<(options: AgentLinkOptions) => unknown>());
 const data = vi.hoisted(() => ({ dir: "" }));
 let db: Database.Database;
-vi.mock("../../../src/services/machine-load", () => ({
-  loadForTurn: vi.fn(() => ({})),
-  readMachineLoad: () => new Promise(() => {}),
+vi.mock(import("../../../src/services/machine-load"), async (original) => ({
+  ...(await original()),
+  readMachineLoad: vi.fn(async () => ({})),
 }));
 vi.mock("../../../src/services/agent/client", () => ({ AgentLink: { open } }));
 vi.mock("../../../src/lib/database", () => ({
@@ -173,6 +173,7 @@ beforeEach(async () => {
   await agent.init({ sessionTools });
 });
 afterEach(async () => {
+  vi.useRealTimers();
   configureBrowserLink(null);
   await closeAllBrowserSessions();
   await agent.shutdown();
@@ -185,32 +186,91 @@ const SIGNED_IN = "signed in to the person's accounts";
 const ASK_IN_CHAT = "say in chat what you need and on which page, then end your turn";
 const NO_PASSWORD = "Never ask for a password in chat.";
 
-it("warns once per pressure change and only clears when the reading confirms it", async () => {
-  const calm: MachineLoad = {
-    cpu: { grade: "none", perCore: 0.5, idle: 0.7 },
-    memory: { grade: "none", level: 1 },
-    disk: { grade: "none", free: 50 * 1024 ** 3, total: 500 * 1024 ** 3 },
-  };
-  const note = async (load: MachineLoad) => {
-    vi.mocked(loadForTurn).mockReturnValueOnce(load);
-    return (await turn()).note;
-  };
-  expect(await note(calm)).not.toContain("pressure");
-  const busy = { ...calm, memory: { grade: "elevated", level: 2 } } as const;
-  expect(await note(busy)).toContain("memory elevated");
-  expect(await note({ ...busy, cpu: { grade: "none", perCore: 1, idle: 0.5 } })).toBe("");
-  const severe = { grade: "severe", perCore: 3.8, idle: 0.02 } as const;
-  const warning = await note({ ...busy, cpu: severe });
-  expect(warning).toContain("CPU severe, memory elevated");
+const calm = {
+  cpu: { grade: "none", perCore: 0.5, idle: 0.7 },
+  memory: { grade: "none", level: 1 },
+} as const;
+const busy = { ...calm, memory: { grade: "elevated", level: 2 } } as const;
+const severe = { ...busy, cpu: { grade: "severe", perCore: 3.8, idle: 0.02 } } as const;
+const usual = "Work at your usual pace";
+
+async function noteWith(load: MachineLoad) {
+  vi.mocked(readMachineLoad).mockResolvedValueOnce(load);
+  return (await turn()).note;
+}
+
+it("takes the higher of CPU and memory and only speaks when that grade changes", async () => {
+  const lowDisk = { ...calm, disk: { grade: "severe", free: 0, total: 500 } } as const;
+  expect(await noteWith(lowDisk)).not.toContain("This computer is");
+  expect(await noteWith(busy)).toContain("at most two at a time");
+  expect(await noteWith({ ...busy, cpu: { ...calm.cpu, perCore: 1 } })).toBe("");
+  const warning = await noteWith(severe);
+  expect(warning).toContain("under severe load");
   expect(warning).toContain("one at a time");
   expect(warning).toContain("rerun it by itself");
-  expect(await note({ ...busy, cpu: { ...severe, perCore: 4.5 } })).toBe("");
-  expect(await note({ ...calm, disk: { grade: "severe", free: 0, total: 500 } })).toContain(
-    "disk severe"
+  expect(warning).not.toMatch(/CPU|memory|disk|3\.8/);
+  expect(await noteWith({ ...severe, memory: calm.memory })).toBe("");
+  expect(await noteWith({ ...calm, memory: { grade: "severe", level: 4 } })).toBe("");
+  expect(await noteWith(lowDisk)).toContain(usual);
+  expect(await noteWith(calm)).toBe("");
+});
+
+it("neither relaxes nor repeats advice when one reading is missing", async () => {
+  expect(await noteWith(severe)).toContain("under severe load");
+  expect(await noteWith({ memory: busy.memory })).toBe("");
+  expect(await noteWith({ cpu: calm.cpu })).toBe("");
+  expect(await noteWith(severe)).toBe("");
+  expect(await noteWith(calm)).toContain(usual);
+});
+
+it("remembers unknown history across a restart until it can say the usual pace is fine", async () => {
+  expect(await noteWith(severe)).toContain("under severe load");
+  forgetTurnContext();
+  expect(await noteWith({})).not.toContain(usual);
+  expect(await noteWith({})).toBe("");
+  expect(await noteWith(calm)).toContain(usual);
+  expect(await noteWith(calm)).toBe("");
+});
+
+it("starts quiet when a new chat has no reading and its first reading is calm", async () => {
+  expect(await noteWith({})).not.toContain(usual);
+  expect(await noteWith(calm)).toBe("");
+});
+
+it("waits for its own reading after a long pause, but keeps the last advice if the next read is late", async () => {
+  vi.useFakeTimers();
+  const read = vi.mocked(readMachineLoad).mockClear();
+  await noteWith(calm);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(read).toHaveBeenCalledTimes(1);
+  read.mockImplementationOnce(
+    () => new Promise((resolve) => setTimeout(() => resolve(severe), 100))
   );
-  expect(await note({ ...calm, disk: undefined })).toBe("");
-  expect(await note(calm)).toContain("has cleared");
-  expect(await note(calm)).toBe("");
+  const afterPause = turn();
+  await vi.advanceTimersByTimeAsync(100);
+  expect((await afterPause).note).toContain("under severe load");
+  expect(read).toHaveBeenLastCalledWith("turn");
+
+  const slow = Promise.withResolvers<MachineLoad>();
+  read.mockReturnValueOnce(slow.promise);
+  const late = turn();
+  await vi.advanceTimersByTimeAsync(300);
+  expect((await late).note).toBe("");
+  slow.resolve(calm);
+  expect(await noteWith(severe)).toBe("");
+  expect(await noteWith(calm)).toContain(usual);
+});
+
+it("lets Stop end setup while the load reading is still pending", async () => {
+  vi.useFakeTimers();
+  vi.mocked(readMachineLoad).mockReturnValueOnce(new Promise(() => {}));
+  const controller = new AbortController();
+  const sending = agent.startTurn(CHAT, "stopped", "claude-code", "Hello", {
+    cwd: "/tmp/worktree",
+    signal: controller.signal,
+  });
+  controller.abort();
+  await expect(sending).rejects.toBe(controller.signal.reason);
 });
 
 it("tells a local chat with the desktop bridge how Browser tabs work, once", async () => {

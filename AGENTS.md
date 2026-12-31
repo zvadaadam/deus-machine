@@ -80,20 +80,17 @@ Backend ⊃ Agent engine (apps/agent-server/) — in process, the standard wire 
 
 **What an agent is told.** `config.systemPromptAppend` (`services/agent/system-prompt.ts` with the session tools' words) holds only what is true for the whole conversation, so it is the same on every turn. What can change goes in the turn's input as one marked `<deus-context>` note before the person's message: setup, the Device tab's device, handing the browser to the person, load on this computer, renaming (only where Deus cannot name the chat itself), artifact templates, a bot's folder and the bot rules. `services/agent/turn-context.ts` owns the list and says an item only when it is new or changed, and everything again after a compaction, a restart or a note whose turn ended before the agent spoke. An `@template` brief goes with its own message. `fromEngine` drops the note where events come in, so it is never stored or shown. To tell an agent something that can change, add an item there.
 
-**Load on this computer.** `services/machine-load.ts` reads the Mac's one-minute
-load per core and idle CPU time, memory pressure and free space on the home
-volume. Each grade is `none`, `elevated` (work can slow down) or `severe` (it
-can stall or fail). Every caller of `whoami` gets the grades, the readings and
-the count of local chats that `list_sessions` calls working. An unreadable
-cause is left out. Other systems get the chat count alone.
+**Load on this computer.** `services/machine-load.ts` reads the Mac's load per
+core, idle CPU time and memory pressure on demand. Callers share readings for
+five seconds. Only `whoami` asks about free space on the home volume. It gives
+the readings it got, each graded `none`, `elevated` or `severe`, and the count of
+local chats `list_sessions` calls working. Other systems get the count alone.
 
-A local chat's turn note names only the causes under pressure, when they
-change, and says when pressure clears. It asks the agent to stagger workers,
-give commands longer, run one heavy job at a time and retry a failure alone.
-Load never blocks a start. The local model list, local turns and `whoami`
-share one reading for five seconds. A turn takes a reading up to 30 seconds
-old while the next is made. On a cold start it goes ahead without one.
-Nothing polls.
+A local turn waits up to 200 ms during setup. Its note takes the higher of
+CPU and memory. If either is missing, the last advice stands. Under load the
+note asks for workers in pairs at most (one at a time if severe), longer waits,
+one heavy job at a time and a retry alone. When load clears it says to work at
+the usual pace. The advice never prevents a start.
 
 **A chat's name.** When a local chat with no title has a turn accepted, Deus asks that chat's own agent, on its fast model, for 3 to 6 words through the engine's one-off `complete` (`nameChat` in `services/agent/titles.ts`). The request runs beside the turn and never holds a send. The answer names the chat and, while that has no name, its workspace, by the write that fills only an empty title (`setInitialTitles`), so a rename made meanwhile stands. The namer reads the first 2,000 characters of the message's text, without the turn's note, pictures or pasted text cards. A greeting is answered `NONE` and the next message asks again, three times at most per chat while Deus runs. A failure is logged once and shows nothing. The request and the turn's note use `titleCompletion` to select local chats that run through no gateway and whose agent offers `complete`. It excludes a bot's chat and a chat with the board tools (`namesItself` in `services/session-tools.ts`). Deus asks only when the agent runs on its CLI's own sign-in. The one-off request runs on that sign-in alone, so where an agent's turns take their credential from the environment or from the agent's settings (the engine's status has a `source` other than `login`), the request could reach another account and Deus sends nothing. `nameChat` reads the status before each request (`confirmOwnLogin`). It also sends nothing while a sign-in to that agent is under way, or when one started or ended or the login changed since the turn was sent: the turn ran on the login from before. `LocalAgents` remembers the last definite status for the turn's note, which assumes the CLI's login until one is read, so a chat on such an agent may be told to rename a turn late. A local chat Deus does not name, a bot's excepted, is told in its turn's note to call `rename` with only a `name`: one whose agent runs on another credential, a board's coordinator chat (its messages are posts in Deus's words), Gemini (its agent offers no `complete`) and a chat through a gateway. One gap is the engine's to close, since the one-off request is not tied to the turn's own credential: a project's own Claude settings can route that project's turns elsewhere while the status still says `login`, and a key replaced outside Deus reads as the same login.
 

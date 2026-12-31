@@ -17,7 +17,6 @@ vi.mock("node:child_process", () => ({
   execFile: Object.assign(vi.fn(), { [promisify.custom]: os.sysctl }),
 }));
 vi.mock("node:timers/promises", () => ({
-  setImmediate: () => new Promise((resolve) => setImmediate(resolve)),
   setTimeout: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
 }));
 
@@ -38,7 +37,7 @@ function space(free: number, total = 500) {
 async function next() {
   await vi.advanceTimersByTimeAsync(5000);
   const sample = reader.readMachineLoad();
-  await vi.advanceTimersByTimeAsync(250);
+  await vi.advanceTimersByTimeAsync(100);
   return sample;
 }
 beforeEach(async () => {
@@ -83,15 +82,23 @@ it("follows the pressure level supplied by macOS", async () => {
   expect((await next()).memory).toBeUndefined();
 });
 
-it("uses the smaller of the disk floor and the percentage, with room to recover", async () => {
+it("keeps the last successful CPU grade through a failed sample and a long pause", async () => {
+  counters(6.4, 3);
+  expect((await next()).cpu?.grade).toBe("severe");
+  os.cpus.mockReturnValue([]);
+  expect((await next()).cpu).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(60_000);
+  counters(5.9, 11);
+  expect((await next()).cpu?.grade).toBe("severe");
+});
+
+it("grades disk space against the smaller floor on each read", async () => {
   for (const [total, free, grade] of [
     [500, 20, "none"],
     [500, 19, "elevated"],
     [500, 4, "severe"],
-    [500, 6, "severe"],
-    [500, 7, "elevated"],
-    [500, 24, "elevated"],
-    [500, 25, "none"],
+    [500, 5, "elevated"],
+    [500, 20, "none"],
     [40, 6, "none"],
     [40, 2, "elevated"],
     [40, 1, "severe"],
@@ -102,31 +109,39 @@ it("uses the smaller of the disk floor and the percentage, with room to recover"
   }
 });
 
-it("shares one read, returns immediately for turns and drops stale information after a gap", async () => {
-  const reading = reader.readMachineLoad();
-  expect(reader.loadForTurn()).toEqual({});
-  expect(os.cpus).not.toHaveBeenCalled();
-  expect(os.sysctl).not.toHaveBeenCalled();
-  expect(reader.readMachineLoad()).toBe(reading);
-  await vi.advanceTimersByTimeAsync(250);
-  const first = await reading;
-  expect(reader.loadForTurn()).toBe(first);
-  expect(await reader.readMachineLoad()).toBe(first);
+it("shares a short CPU window and reads the disk only for whoami", async () => {
+  const turn = reader.readMachineLoad("turn");
+  expect(os.statfs).not.toHaveBeenCalled();
+  const who = reader.readMachineLoad();
+  await vi.advanceTimersByTimeAsync(100);
+  expect((await turn).cpu).toBe((await who).cpu);
+  expect((await turn).disk).toBeUndefined();
+  expect(await reader.readMachineLoad()).toEqual(await who);
+  expect(os.cpus).toHaveBeenCalledTimes(2);
+  expect(os.sysctl).toHaveBeenCalledTimes(1);
   expect(vi.getTimerCount()).toBe(0);
   await vi.advanceTimersByTimeAsync(31_000);
   expect(os.statfs).toHaveBeenCalledTimes(1);
-  const pending = reader.readMachineLoad();
-  expect(reader.loadForTurn()).toEqual({});
-  await vi.advanceTimersByTimeAsync(250);
-  await pending;
-  expect(os.statfs).toHaveBeenCalledTimes(2);
+  counters(7, 1);
+  const nextTurn = reader.readMachineLoad("turn");
+  await vi.advanceTimersByTimeAsync(100);
+  expect(reader.pressureOf(await nextTurn)).toBe("severe");
   expect(os.cpus).toHaveBeenCalledTimes(4);
+  expect(os.statfs).toHaveBeenCalledTimes(1);
+});
+
+it("reports even a full home disk in whoami without slowing a chat for it", async () => {
+  space(0);
+  const load = await next();
+  expect(reader.pressureOf(load)).toBe("none");
+  expect(reader.describeLoad(load, 1)).toContain("disk severe (0.0 of 500.0 GiB free)");
 });
 
 it("omits unreadable causes without losing the others or treating them as healthy", async () => {
   os.sysctl.mockRejectedValue(new Error());
   os.cpus.mockReturnValue([]);
   const diskOnly = await next();
+  expect(reader.pressureOf(diskOnly)).toBeUndefined();
   expect(reader.describeLoad(diskOnly, 2)).toBe(
     "This computer: 2 local chats working, disk none (100.0 of 500.0 GiB free)."
   );
@@ -140,7 +155,10 @@ it("omits unreadable causes without losing the others or treating them as health
 it("bounds an unresponsive home mount and never piles up filesystem reads", async () => {
   os.statfs.mockReturnValue(new Promise(() => {}));
   const first = reader.readMachineLoad();
-  await vi.advanceTimersByTimeAsync(2000);
+  const turn = reader.readMachineLoad("turn");
+  await vi.advanceTimersByTimeAsync(100);
+  expect(reader.pressureOf(await turn)).toBe("none");
+  await vi.advanceTimersByTimeAsync(1900);
   expect((await first).disk).toBeUndefined();
   expect((await next()).memory?.grade).toBe("none");
   expect(os.statfs).toHaveBeenCalledTimes(1);

@@ -60,7 +60,7 @@ import {
 import { toolRequests } from "@shared/api/sessions";
 import { cancelSessionRelays, isPrompt, pendingFor, relay } from "./tool-relay";
 import { usesWindowBrowser } from "../agent-browser";
-import { loadForTurn, readMachineLoad } from "../machine-load";
+import { pressureOf, readMachineLoad } from "../machine-load";
 import { resolveTurnApps } from "../integrations";
 import {
   persistSessionNeedsPlanResponse,
@@ -180,11 +180,8 @@ export async function init({
       const { event, sessionId } = envelope;
       const known = !isUnknownEvent(event);
       // Withdraw this turn's cards before publishing its end and admitting its successor.
-      if (known && event.type === "turn.ended") {
-        // A reply or a queued message can start the next turn at once.
-        void readMachineLoad();
+      if (known && event.type === "turn.ended")
         cancelSessionRelays(sessionId, "turn ended", event.turnId);
-      }
       handler.handle(envelope);
       if (!known) return;
       if (event.type === "message.started" && event.role === "user" && event.steerId !== undefined)
@@ -277,16 +274,21 @@ export async function startTurn(
   const gateway = holder?.turnId === turnId ? holder.gateway : undefined;
   const switching = holder?.turnId === turnId && !!holder.requested?.switchFrom;
   const agents = getLocalAgents();
-  // Use a fresh reading if it arrives during setup. A send never waits for it.
-  void readMachineLoad();
-  const [apps] = await Promise.race([
+  // A slow probe can finish for other callers after this turn has gone ahead.
+  const late = Promise.withResolvers<undefined>();
+  const timer = setTimeout(late.resolve, 200);
+  const [apps, load] = await Promise.race([
     Promise.all([
       turnApps(agentHarness),
+      Promise.race([readMachineLoad("turn"), late.promise]),
       gateway && prepareGatewayTurn(gateway, run.thinkingLevel, signal),
       switching && agents.prepareSwitch(agentHarness, signal),
     ]),
     stopped.promise,
-  ]).finally(() => signal?.removeEventListener("abort", onAbort));
+  ]).finally(() => {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  });
   // Stop can arrive after the apps resolve and before this turn is registered.
   signal?.throwIfAborted();
   const row = getSessionById(getDatabase(), sessionId);
@@ -320,7 +322,7 @@ export async function startTurn(
     botInstructions: tools?.botInstructions,
     additionalDirectories: tools?.directories,
     askToRename: !row.bot_id && !(completion && agents.usesOwnLogin(agentHarness)),
-    load: loadForTurn(),
+    load: load && pressureOf(load),
     setup: setupForTurn(sessionId),
     windowBrowser: usesWindowBrowser(sessionId),
     agentDeviceSession: device.session,

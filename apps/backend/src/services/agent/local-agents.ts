@@ -29,7 +29,6 @@ import { CATALOG_MODEL_LISTS } from "@shared/models";
 import { agentAuthChanges, agentCliProgress } from "@shared/api/settings";
 import { getErrorMessage } from "@shared/lib/errors";
 import { ConflictError, ValidationError } from "../../lib/errors";
-import { readMachineLoad } from "../machine-load";
 import { publish } from "../streams";
 import { recordInstallFailure } from "./chat-turn";
 
@@ -155,8 +154,6 @@ export class LocalAgents {
    * catalog, with the reason. No `env`, as for `status`.
    */
   async models(cwd?: string, harness?: AgentHarness): Promise<ModelList[]> {
-    // The composer and start_session ask for models before a local chat starts.
-    void readMachineLoad();
     const harnesses = harness ? [harness] : LOCAL_HARNESSES;
     const settled = await Promise.allSettled(
       harnesses.map((id) => this.client.listModels({ harness: id, ...(cwd && { cwd }) }))
