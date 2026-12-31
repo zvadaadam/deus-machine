@@ -557,6 +557,9 @@ it("keeps a failed catalog call only when its own account needs attention", () =
   expect(failedApp(apps, server, "gemini")).toBeUndefined();
   expect(failedApp([{ ...app, source: "custom" }], server)).toBeUndefined();
   expect(failedApp([{ ...app, readiness: "ready" }], server)).toBeUndefined();
+  expect(
+    failedApp([{ ...app, readiness: "ready" }], server, "codex-app-server", true)?.app.id
+  ).toBe("linear");
   expect(failedApp([{ ...app, readiness: "needs_reauth" }], "linear", "claude-code")).toBeDefined();
   expect(failedServer({ ...failure, state: { ...done, output: "Sign in again" } })).toBeUndefined();
   expect(failedServer(failedCommand)).toBeUndefined();

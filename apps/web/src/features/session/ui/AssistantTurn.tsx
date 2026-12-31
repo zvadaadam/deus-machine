@@ -1,5 +1,9 @@
 import { memo, useMemo, useState, type ReactElement } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { BotAskRow } from "@shared/api/bots";
+import { stepTurnId } from "@shared/person-step";
+import type { PaginatedMessages } from "@shared/types/session";
+import { queryKeys } from "@/shared/api/queryKeys";
 import type { Message, SessionTurn } from "@/shared/types";
 import type { ChatView } from "@/features/settings/lib/chatView";
 import { useIntegrations } from "@/features/customize/api/integrations.queries";
@@ -46,21 +50,27 @@ export const AssistantTurn = memo(function AssistantTurn(props: AssistantTurnPro
 });
 
 function FailedCallTurn(props: TurnProps) {
-  const { cloud } = useSession();
+  const { cloud, sessionId } = useSession();
   const { data } = useIntegrations({ enabled: !cloud });
-  // Keep a step this turn showed after the account becomes ready. Its state stays live.
-  const [shown, setShown] = useState(new Map<string, string>());
+  const client = useQueryClient();
+  // The reply identifies an old step after a reload. Until it arrives, keep the
+  // step this turn showed, even if the account becomes ready in another window.
+  const [shown, setShown] = useState(() => new Map<string, string>());
   let appSteps = shown;
-  if (!cloud && data)
+  if (!cloud && data) {
+    const page = client.getQueryData<PaginatedMessages>(queryKeys.sessions.messages(sessionId));
     for (const part of props.parts) {
       if (shown.has(part.id)) continue;
       const server = failedServer(part);
-      const view = server && failedApp(data.apps, server, props.turn?.execution?.harness);
-      if (view && ![...appSteps.values()].includes(view.app.id)) {
-        if (appSteps === shown) appSteps = new Map(shown);
-        appSteps.set(part.id, view.app.id);
-      }
+      if (!server) continue;
+      const reply = stepTurnId(part.id);
+      const answered = page?.messages.some((m) => m.role === "user" && m.turn_id === reply);
+      const view = failedApp(data.apps, server, props.turn?.execution?.harness, answered);
+      if (!view || [...appSteps.values()].includes(view.app.id)) continue;
+      if (appSteps === shown) appSteps = new Map(shown);
+      appSteps.set(part.id, view.app.id);
     }
+  }
   if (appSteps !== shown) setShown(appSteps);
   return <Turn {...props} appSteps={appSteps} />;
 }

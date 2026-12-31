@@ -449,8 +449,9 @@ subscription. It checks the CLIs again on return, since a terminal login
 has no event. The reply names no account and leaves the draft alone.
 `continueAfterStep` skips a closed chat or one the person has since
 answered. Two windows using the same card send the same turn id, so the
-queue accepts one message, in the chat's mode. An outside sign-in alone
-changes the cards and sends nothing.
+queue accepts one message, in the chat's mode. That id also identifies the
+failed app call that showed a button when the chat opens again. An outside
+sign-in alone changes the cards and sends nothing.
 
 `tell_user` (setting `agent_messages`, on by default) lets a local chat's
 agent send the person a message while it works. The call stores nothing: the

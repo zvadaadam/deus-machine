@@ -290,6 +290,7 @@ esac
     await writeFile(path.join(dir, "signed-in"), "yes");
     await phone.reload();
     await last.getByText("Signed in as @river").waitFor();
+    await card(phone, "Linear").getByText("Connected", { exact: true }).waitFor();
     const { messages } = await client.read("messages", { sessionId });
     assert.deepEqual(
       messages.filter((m) => m.role === "user").map((m) => m.parts[0].text),

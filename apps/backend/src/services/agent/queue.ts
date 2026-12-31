@@ -1,5 +1,6 @@
 import { canRetryInNewChat, canRetry, chatHasStarted } from "@shared/session";
 import { modelValue } from "@shared/models";
+import { stepTurnId } from "@shared/person-step";
 import { workspaceLink } from "@shared/workspace-link";
 import { knownHarness } from "@shared/harnesses";
 import { inputToText, type Origin } from "@zvada/agent-server/protocol";
@@ -321,7 +322,7 @@ export async function continueAfterStep(
     ...continuedSettings(sessionId),
     sessionId,
     content,
-    turnId: `step-${partId}`,
+    turnId: stepTurnId(partId),
     ownTurn: true,
   });
 }

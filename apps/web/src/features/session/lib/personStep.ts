@@ -27,13 +27,13 @@ export function failedServer(part: Part | UnknownPart) {
   return undefined;
 }
 
-export function failedApp(apps: AppView[], server: string, harness?: string) {
+export function failedApp(apps: AppView[], server: string, harness?: string, answered = false) {
   const agent = knownHarness(harness);
   const candidates = agent ? [agent] : LOCAL_HARNESSES;
   return apps.find(
     ({ app, source, readiness }) =>
       source === "catalog" &&
-      (readiness === "needs_connection" || readiness === "needs_reauth") &&
+      (answered || readiness === "needs_connection" || readiness === "needs_reauth") &&
       candidates.some((id) => appServerName(app.id, id) === server)
   );
 }

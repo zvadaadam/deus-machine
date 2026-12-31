@@ -320,7 +320,12 @@ describe("local agent readiness", () => {
       { harness: "gemini", ...gemini },
     ]);
     expect(read).toHaveBeenCalledExactlyOnceWith({});
-    const local = await createDeusHost().agents!(LEAD as never);
+    const local = await createDeusHost().agents!({
+      ...LEAD,
+      turnId: "lead-turn",
+      harness: "claude-code",
+      permissionMode: "bypass_permissions",
+    });
     expect(local.find((row) => row.harness === "codex-app-server")?.detail).toContain(
       'Call PersonStep with {"step":"agent","agent":"codex-app-server"}'
     );
