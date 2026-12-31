@@ -80,19 +80,14 @@ const RESPONSE_HEADERS = ["content-type", "mcp-session-id", "cache-control"];
  * request gets a JSON-RPC error (the model reads its message); anything else
  * a 503. Never a 401: an MCP client that sees one starts its own OAuth flow.
  */
-function unavailable(
-  body: ArrayBuffer | undefined,
-  reason: string | ((method: unknown) => string)
-): Response {
+function unavailable(body: ArrayBuffer | undefined, message: string): Response {
   let id: unknown;
-  let method: unknown;
   try {
     const parsed = body ? JSON.parse(Buffer.from(body).toString("utf8")) : null;
-    if (parsed && !Array.isArray(parsed) && typeof parsed === "object") ({ id, method } = parsed);
+    if (parsed && !Array.isArray(parsed) && typeof parsed === "object") id = parsed.id;
   } catch {
     // Not JSON: answered as a plain 503 below.
   }
-  const message = typeof reason === "string" ? reason : reason(method);
   if (id !== undefined && id !== null) {
     return Response.json({ jsonrpc: "2.0", id, error: { code: -32001, message } });
   }
@@ -116,10 +111,7 @@ export async function proxyMcp(appId: string, request: Request): Promise<Respons
     const problem = `${app.name} is not connected (${reason}).`;
     if (row.source === "custom")
       return `${problem} Ask the user to open Deus → Customize → ${app.name} and connect it.`;
-    return (method: unknown) =>
-      method === "tools/call"
-        ? `${problem} The person has a button under this call to sign in again. End your turn. A message arrives here when they finish through the button. Then try this call again.`
-        : `${problem} Call ${PERSON_STEP} with {"step":"app","app":"${app.id}"} to give the person a button.`;
+    return `${problem} Call ${PERSON_STEP} with {"step":"app","app":"${app.id}"} to give the person a button. If shown, end your turn. A message arrives here when they finish through the button. Then try this call again.`;
   };
 
   const headers = new Headers();

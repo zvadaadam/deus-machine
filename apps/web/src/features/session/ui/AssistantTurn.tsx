@@ -1,14 +1,7 @@
-import { memo, useMemo, useState, type ReactElement } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { memo, useMemo, type ReactElement } from "react";
 import type { BotAskRow } from "@shared/api/bots";
-import { stepTurnId } from "@shared/person-step";
-import type { PaginatedMessages } from "@shared/types/session";
-import { queryKeys } from "@/shared/api/queryKeys";
 import type { Message, SessionTurn } from "@/shared/types";
 import type { ChatView } from "@/features/settings/lib/chatView";
-import { useIntegrations } from "@/features/customize/api/integrations.queries";
-import { useSession } from "../context";
-import { failedApp, failedServer } from "../lib/personStep";
 import { getTurnFooterData } from "./utils";
 import { turnStopNotice } from "../lib/chatTimeline";
 import { assistantTurnContent, staysAtEnd, turnFold } from "../lib/assistantTurnContent";
@@ -39,47 +32,10 @@ interface AssistantTurnProps {
   asks?: readonly BotAskRow[];
 }
 
-type TurnProps = AssistantTurnProps & { parts: NonNullable<Message["parts"]> };
-
-export const AssistantTurn = memo(function AssistantTurn(props: AssistantTurnProps) {
-  const { messages } = props;
-  const parts = useMemo(() => messages.flatMap((message) => message.parts ?? []), [messages]);
-  // Keep the catalog out of the streaming path unless a server actually failed.
-  if (parts.some(failedServer)) return <FailedCallTurn {...props} parts={parts} />;
-  return <Turn {...props} parts={parts} />;
-});
-
-function FailedCallTurn(props: TurnProps) {
-  const { cloud, sessionId } = useSession();
-  const { data } = useIntegrations({ enabled: !cloud });
-  const client = useQueryClient();
-  // The reply identifies an old step after a reload. Until it arrives, keep the
-  // step this turn showed, even if the account becomes ready in another window.
-  const [shown, setShown] = useState(() => new Map<string, string>());
-  let appSteps = shown;
-  if (!cloud && data) {
-    const page = client.getQueryData<PaginatedMessages>(queryKeys.sessions.messages(sessionId));
-    for (const part of props.parts) {
-      if (shown.has(part.id)) continue;
-      const server = failedServer(part);
-      if (!server) continue;
-      const reply = stepTurnId(part.id);
-      const answered = page?.messages.some((m) => m.role === "user" && m.turn_id === reply);
-      const view = failedApp(data.apps, server, props.turn?.execution?.harness, answered);
-      if (!view || [...appSteps.values()].includes(view.app.id)) continue;
-      if (appSteps === shown) appSteps = new Map(shown);
-      appSteps.set(part.id, view.app.id);
-    }
-  }
-  if (appSteps !== shown) setShown(appSteps);
-  return <Turn {...props} appSteps={appSteps} />;
-}
-
-function Turn({
+export const AssistantTurn = memo(function AssistantTurn({
   rowId,
   onOpenWorked,
-  parts,
-  appSteps,
+  messages,
   view,
   turn,
   footerGroups,
@@ -90,7 +46,8 @@ function Turn({
   startedAt,
   failure,
   asks,
-}: TurnProps & { appSteps?: ReadonlyMap<string, string> }) {
+}: AssistantTurnProps) {
+  const parts = useMemo(() => messages.flatMap((message) => message.parts ?? []), [messages]);
   const footer = useMemo(
     () => footerGroups && getTurnFooterData(footerGroups, startedAt, turn),
     [footerGroups, startedAt, turn]
@@ -98,13 +55,10 @@ function Turn({
   const bubbles = view === "bubbles";
   const condensed = bubbles && !ended && !!agentMessages;
   const rows = useMemo(
-    () => assistantTurnContent(parts, { condensed, asks: bubbles, appSteps }),
-    [parts, condensed, bubbles, appSteps]
+    () => assistantTurnContent(parts, { condensed, asks: bubbles }),
+    [parts, condensed, bubbles]
   );
-  const stays = useMemo(
-    () => (ended ? staysAtEnd(parts, appSteps) : null),
-    [parts, ended, appSteps]
-  );
+  const stays = useMemo(() => (ended ? staysAtEnd(parts) : null), [parts, ended]);
   const fold = bubbles ? turnFold(parts, rows, stays) : undefined;
   const hasWorkedLine = fold === "worked";
   // A turn that only asked bots folds under its "Asked" line, its footer included.
@@ -159,4 +113,4 @@ function Turn({
         : progressSlot}
     </div>
   );
-}
+});

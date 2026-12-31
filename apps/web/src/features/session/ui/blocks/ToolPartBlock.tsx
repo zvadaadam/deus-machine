@@ -11,7 +11,7 @@ import type { ToolUseBlock, ToolResultBlock } from "../tools/types";
 import { toolRegistry } from "../tools/ToolRegistry";
 import { DefaultToolRenderer } from "../tools/renderers/DefaultToolRenderer";
 import { SubagentGroupBlock } from "./SubagentGroupBlock";
-import { requestedStep } from "../../lib/personStep";
+import { requestedStep } from "@shared/person-step";
 import { Step } from "../Step";
 import { useSession } from "../../context";
 
@@ -177,7 +177,7 @@ export const ToolPartBlock = memo(function ToolPartBlock({ part }: ToolPartBlock
   const toolResult = useMemo(() => toToolResultBlock(part), [part]);
   const isLoading = part.state.status === "pending" || part.state.status === "in_progress";
 
-  const request = !cloud && requestedStep(part);
+  const request = !cloud && !insideSubagent && requestedStep(part);
   if (request) return <Step step={request} partId={part.id} />;
 
   const isAgentTool = !toolUse.inputOnly && (part.kind === "task" || !!part.subagent);

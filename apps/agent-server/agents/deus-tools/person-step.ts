@@ -13,14 +13,14 @@ export const personStep: DeusTool = {
 - You need a service such as Linear, Sentry or Stripe and have no tool for it: {"step":"app","app":"linear"} with its catalog id.
 - A chat cannot start because its agent is signed out or not installed: {"step":"agent","agent":"codex-app-server"} with its harness id.
 
-Use the button instead of writing where to click or starting a sign-in yourself. gh auth login and codex login wait for input only the person can give. If a failed app call already shows a button, do not ask twice.
+Use the button instead of writing where to click or starting a sign-in yourself. gh auth login and codex login wait for input only the person can give.
 
 This answers at once. If already done, go on. If shown, say in one sentence what you need it for and end your turn. A message arrives in this chat when the person finishes through the button. Until then do not claim success, try another way or repeat this request.`,
   annotations: { readOnly: true },
   // MCP expects one object at the root. The same strict union checks calls and cards.
   inputSchema: toolInputSchema(
     z.strictObject({
-      step: z.enum(["github", "agent", "app"]),
+      step: z.enum(PersonStepSchema.options.map((option) => option.shape.step.value)),
       agent: AgentHarnessSchema.optional().describe('With step "agent", which agent.'),
       app: z
         .string()

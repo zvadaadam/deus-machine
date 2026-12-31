@@ -43,16 +43,24 @@ function completed(
   };
 }
 
-function renderInChat(children: ReactElement) {
+function renderInChat(children: ReactElement, insideSubagent = false) {
   return renderToStaticMarkup(
     createElement(SessionProvider, {
       sessionId: "session",
       sessionStatus: "idle",
+      insideSubagent,
       subagentMessages: new Map(),
       children,
     })
   );
 }
+
+it("renders a nested step as a tool, with no action in the parent chat", () => {
+  const part = completed("PersonStep", "mcp__deus_chat_tools__PersonStep", { step: "github" });
+  const nested = renderInChat(createElement(ToolPartBlock, { part }), true);
+  expect(nested).toContain("PersonStep");
+  expect(nested).not.toContain('aria-label="GitHub"');
+});
 
 function expanded(part: ToolPart) {
   return renderInChat(createElement(ToolPartBlock, { part }));

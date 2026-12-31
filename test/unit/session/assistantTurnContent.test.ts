@@ -4,9 +4,7 @@ import {
   staysAtEnd,
   turnFold,
 } from "@/features/session/lib/assistantTurnContent";
-import { requestedStep, failedServer, failedApp } from "@/features/session/lib/personStep";
-import { CATALOG } from "@shared/integrations/catalog";
-import { composeSnapshot } from "@shared/integrations/compose";
+import { requestedStep } from "@shared/person-step";
 import { TELL_USER } from "@shared/agent-message";
 import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
 import { getTurnFooterData } from "@/features/session/ui/utils/getTurnFooterData";
@@ -528,57 +526,16 @@ it("keeps each harness's step outside Worked even without result text", () => {
   expect(requestedStep(invalid)).toBeUndefined();
 });
 
-it("keeps a failed catalog call only when its own account needs attention", () => {
+it("shows only explicit steps after a failed call, one per request", () => {
   const failure = tool("failed", {
     mcp: { server: "deus_linear", tool: "list_issues" },
     state: { status: "failed", input: {}, time, error: "Request failed" },
   });
-  const { apps } = composeSnapshot(CATALOG, {
-    catalogVersion: CATALOG.version,
-    skills: [],
-    plugins: [],
-    unavailable: {},
-    brokered: {},
-    cloudTurns: false,
-    apps: [
-      {
-        id: "linear",
-        enabled: true,
-        connection: null,
-        toolCount: null,
-        checkedAt: null,
-        checkError: null,
-      },
-    ],
-  });
-  const server = failedServer(failure)!;
-  const app = failedApp(apps, server, "codex-app-server")!;
-  expect(app.app.id).toBe("linear");
-  expect(failedApp(apps, server, "gemini")).toBeUndefined();
-  expect(failedApp([{ ...app, source: "custom" }], server)).toBeUndefined();
-  expect(failedApp([{ ...app, readiness: "ready" }], server)).toBeUndefined();
-  expect(
-    failedApp([{ ...app, readiness: "ready" }], server, "codex-app-server", true)?.app.id
-  ).toBe("linear");
-  expect(failedApp([{ ...app, readiness: "needs_reauth" }], "linear", "claude-code")).toBeDefined();
-  expect(failedServer({ ...failure, state: { ...done, output: "Sign in again" } })).toBeUndefined();
-  expect(failedServer(failedCommand)).toBeUndefined();
-  const parts = [w, failure, a];
-  expect(shape(assistantTurnContent(parts))).toEqual([["work", "failed"], "answer"]);
-  expect(staysAtEnd(parts)).not.toContain(failure.id);
-  const appSteps = new Map([[failure.id, app.app.id]]);
-  expect(assistantTurnContent(parts, { appSteps })[1]).toMatchObject({
-    type: "app-failure",
-    app: "linear",
-    part: failure,
-  });
-  expect(staysAtEnd(parts, appSteps)).toContain(failure.id);
-  const repeated = tool("again", {
+  const request = tool("step", {
     mcp: { server: DEUS_TOOLS_SERVER, tool: "PersonStep" },
     state: { ...done, input: { step: "app", app: "linear" } },
   });
-  expect(shape(assistantTurnContent([failure, repeated, a], { appSteps }))).toEqual([
-    "failed",
-    "answer",
-  ]);
+  const parts = [failure, request, { ...request, id: "another" }, a];
+  expect(shape(assistantTurnContent(parts))).toEqual([["failed"], "step", "another", "answer"]);
+  expect(staysAtEnd(parts)).not.toContain(failure.id);
 });
