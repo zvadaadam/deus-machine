@@ -78,6 +78,7 @@ vi.mock(import("../../../src/services/agent/chat-turn"), async (original) => ({
 }));
 vi.mock("../../../src/services/agent/service", () => ({
   isConnected: () => false,
+  getLocalAgents: () => ({ status: () => state.ops.localStatus?.({}) }),
   ownSettings: () => undefined,
 }));
 vi.mock("../../../src/services/agent/tool-relay", () => ({
@@ -450,12 +451,23 @@ describe("sending and starting", () => {
     }));
     state.ops.agentModels = read;
     const sessionsBefore = state.db.prepare("SELECT id FROM sessions").all();
+    state.ops.localStatus = () => ({
+      clis: [{ harness: "codex-app-server", state: "ready" }],
+      auth: [{ harness: "codex-app-server", state: "signed_in", methods: [] }],
+      logins: [],
+    });
     await expect(
       host.start!(LEAD as never, startInput({ harness: "Codex" }))
     ).rejects.toMatchObject({
       code: "unsupported",
+      message: expect.not.stringContaining("PersonStep"),
     });
     expect(state.created).toBe(0);
+    state.ops.localStatus = () => ({
+      clis: [{ harness: "codex-app-server", state: "missing", version: "1.0" }],
+      auth: [],
+      logins: [],
+    });
     await expect(
       host.start!(
         LEAD as never,

@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stopProcessGroups } from "@shared/lib/process-groups";
-import { ghLoginDone, logoutGh, startGhLogin } from "../../../src/services/gh-identity.service";
+import {
+  ghSignInStatus,
+  ghLoginDone,
+  logoutGh,
+  startGhLogin,
+} from "../../../src/services/gh-identity.service";
 
 let dir: string;
 const calls = () => readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n");
@@ -60,6 +65,14 @@ sleep 0.2`);
       "GitHub sign-in did not complete: error connecting to github.com"
     );
     await expect(ghLoginDone()).rejects.toThrow("did not complete");
+  });
+
+  it("keeps an unknown status distinct from a sign-out", async () => {
+    const gh = path.join(dir, "gh");
+    writeFileSync(gh, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await expect(ghSignInStatus()).rejects.toThrow("check the GitHub sign-in");
+    writeFileSync(gh, "#!/bin/sh\nexit 4\n");
+    await expect(ghSignInStatus()).resolves.toEqual({ isInstalled: true, isAuthenticated: false });
   });
 
   it("signs out the active account", async () => {

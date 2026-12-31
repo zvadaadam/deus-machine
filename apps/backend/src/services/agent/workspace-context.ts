@@ -117,7 +117,6 @@ export function buildWorkspaceContext(cwd?: string): string {
     `You can only edit files within this worktree, and in a folder that a \`<deus-context>\` note before a message names as yours to edit. Each workspace has a .context directory (gitignored) for cross-agent collaboration.\n` +
     AGENT_BROWSER +
     AGENT_DEVICE +
-    'For a GitHub sign-in, a missing app tool (such as Linear) or an agent needing sign-in or installation, call `PersonStep` ({"step":"github"}, {"step":"app","app":"linear"} or {"step":"agent","agent":"codex-app-server"}) instead of running a login or telling the person where to click, then end your turn if a button was shown.\n' +
     "For this computer's workspaces, read a `deus://workspace?id=<workspace id>&session=<chat id>` link with `read_session`. Pass its `session` value as `session`.\n" +
     "Without `session`, pass the link's `id` value as `session` to read the workspace's current chat."
   );

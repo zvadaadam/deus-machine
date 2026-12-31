@@ -977,7 +977,7 @@ export function createDeusHost(): DeusHost {
         const settings = await startSettings(
           harness,
           worker ? { ...input, model: worker.model } : input,
-          caller.kind === "session"
+          caller.kind === "session" ? status : undefined
         );
         if (input.workspace) {
           const workspaceId = input.workspace.id;
@@ -1099,7 +1099,11 @@ export function createDeusHost(): DeusHost {
       if (answer.error !== undefined) throw new Error(answer.error);
       return LOCAL_HARNESSES.map((harness) => {
         const { state, detail } = agentReadiness(answer, harness);
-        if (caller.kind === "session" && state === "signed_out")
+        if (
+          caller.kind === "session" &&
+          state === "signed_out" &&
+          !getSessionRaw(getDatabase(), caller.sessionId)?.bot_id
+        )
           return { harness, state, detail: agentStepHint(harness) };
         return { harness, state, ...(detail && { detail }) };
       });

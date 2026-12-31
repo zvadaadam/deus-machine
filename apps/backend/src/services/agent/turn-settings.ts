@@ -2,7 +2,8 @@
 // The settings an operator's first message or follow-up takes to the engine.
 
 import { OperatorError, type StartInput } from "@zvada/agent-server/operator";
-import { agentStepHint } from "@shared/agent-readiness";
+import type { AgentAuthAnswer } from "@shared/agent-auth";
+import { agentReadiness, agentStepHint } from "@shared/agent-readiness";
 import { agentModels } from "@shared/api/settings";
 import type { AgentHarness } from "@shared/enums";
 import { HARNESSES, knownHarness } from "@shared/harnesses";
@@ -36,7 +37,7 @@ function defaultThinking() {
 }
 
 /** Only a choice left to Deus can come from the catalog when the list cannot be read. */
-async function chooseModel(harness: AgentHarness, input: StartInput, inChat: boolean) {
+async function chooseModel(harness: AgentHarness, input: StartInput, status?: AgentAuthAnswer) {
   let lists: readonly HarnessModels[];
   try {
     lists = (await run(agentModels, { harness, workspaceId: input.workspace?.id })).lists;
@@ -52,9 +53,14 @@ async function chooseModel(harness: AgentHarness, input: StartInput, inChat: boo
   const fallback = defaultModelId(lists, harness);
   if (!fallback) {
     const why = own?.error ? ` (${JSON.stringify(own.error)})` : "";
-    const next = inChat
-      ? agentStepHint(harness)
-      : "Ask the person to check the agent in Settings → AI Providers.";
+    const agent = status && !status.error && agentReadiness(status, harness);
+    const next =
+      agent &&
+      (agent.state === "signed_out" ||
+        (agent.state === "unknown" &&
+          (agent.status === "first-turn" || agent.status === "install-failed")))
+        ? agentStepHint(harness)
+        : "Ask the person to check the agent in Settings → AI Providers.";
     return {
       reason: `no models are available to choose for ${HARNESSES[harness].label}${why}. ${next}`,
     };
@@ -68,9 +74,9 @@ async function chooseModel(harness: AgentHarness, input: StartInput, inChat: boo
 export async function startSettings(
   harness: AgentHarness,
   input: StartInput,
-  inChat: boolean
+  status?: AgentAuthAnswer
 ): Promise<TurnSettings> {
-  const pick = await chooseModel(harness, input, inChat);
+  const pick = await chooseModel(harness, input, status);
   if (pick.reason !== undefined)
     throw new OperatorError("unsupported", `start_session: ${pick.reason} Nothing was started.`);
   const { model, row, levels } = pick;

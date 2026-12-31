@@ -1,5 +1,5 @@
 import { resolveCliExecutable } from "@shared/lib/cli-path";
-import { parseGhAuthStatus, type GhAuthAccount } from "@shared/lib/github";
+import { parseGhAuthStatus } from "@shared/lib/github";
 import type { GhCliStatus } from "@shared/types/github";
 import { spawn } from "node:child_process";
 import os from "node:os";
@@ -26,20 +26,19 @@ function parseGhApiUser(stdout: string): GhApiUser | null {
   }
 }
 
-/** The active github.com account of this computer's GitHub CLI. */
-async function activeGhAccount(): Promise<GhAuthAccount> {
+/** Check just the CLI's sign-in. Only a missing executable means it isn't installed. */
+export async function ghSignInStatus(): Promise<GhCliStatus> {
   const result = await runGh(
     ["auth", "status", "--hostname", "github.com", "--active", "--json", "hosts"],
     { cwd: os.homedir(), timeoutMs: 5000 }
   );
-  return result.success ? parseGhAuthStatus(result.stdout) : { authenticated: false, login: null };
-}
-
-/** The sign-in alone, without fetching a profile for the chat's tool. */
-export async function ghSignInStatus(): Promise<GhCliStatus> {
-  const versionResult = await runGh(["--version"], { cwd: os.homedir(), timeoutMs: 2000 });
-  if (!versionResult.success) return { isInstalled: false, isAuthenticated: false };
-  const account = await activeGhAccount();
+  if (!result.success) {
+    if (result.error === "gh_not_installed") return { isInstalled: false, isAuthenticated: false };
+    if (result.error === "gh_not_authenticated")
+      return { isInstalled: true, isAuthenticated: false };
+    throw new AppError(502, "Deus couldn’t check the GitHub sign-in. Try again.");
+  }
+  const account = parseGhAuthStatus(result.stdout);
   return { isInstalled: true, isAuthenticated: account.authenticated, login: account.login };
 }
 
@@ -163,8 +162,8 @@ export function ghLoginDone(): Promise<void> {
 
 /** Sign the active github.com account out of this computer's GitHub CLI. */
 export async function logoutGh(): Promise<void> {
-  const account = await activeGhAccount();
-  if (!account.authenticated || !account.login) {
+  const account = await ghSignInStatus();
+  if (!account.isAuthenticated || !account.login) {
     throw new AppError(409, "No active GitHub CLI account found");
   }
   const result = await runGh(
