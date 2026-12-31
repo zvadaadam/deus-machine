@@ -10,7 +10,6 @@ import { checkApp } from "../integrations/checks";
 import { getAllSettings } from "../settings.service";
 import { ghSignInStatus, publishGhAuthChange } from "../gh-identity.service";
 import { getState } from "../integrations";
-import { agentReply, GITHUB_REPLY } from "./step-waits";
 import type { LocalAgents } from "./local-agents";
 
 function shown(action: string) {
@@ -46,7 +45,7 @@ export async function personStep(
       if (gh.isAuthenticated)
         return {
           text: `GitHub is already signed in${gh.login ? ` as @${gh.login}` : ""}. Go on.`,
-          reply: GITHUB_REPLY,
+          reply: "I signed in to GitHub. Carry on.",
         };
       return gh.isInstalled ? shown("sign in to GitHub") : unavailable("GitHub");
     }
@@ -58,7 +57,7 @@ export async function personStep(
       if (agent.state === "ready")
         return {
           text: `${name} is already signed in. Go on.`,
-          reply: agentReply(step.agent),
+          reply: `${name} is ready. Carry on.`,
         };
       if (agent.state === "signed_out") return shown(`sign in to ${name}`);
       if (agent.state === "not_installed") return unavailable(name);

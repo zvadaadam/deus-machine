@@ -20,7 +20,7 @@ import {
 } from "../lib/errors";
 import { computeWorkspacePath } from "../middleware/workspace-loader";
 import { getLocalAgents, isConnected } from "../services/agent";
-import { accountChanged, agentReply } from "../services/agent/step-waits";
+import { accountChanged } from "../services/agent/step-waits";
 import { getCloudModelLists } from "../services/agent/cloud/models";
 import { getCloudOrganizations } from "../services/cloud-settings.service";
 import {
@@ -105,8 +105,7 @@ export async function readAgentAuth(): Promise<AgentAuthAnswer> {
   try {
     const status = await getLocalAgents().status();
     for (const harness of LOCAL_HARNESSES) {
-      if (agentReadiness(status, harness).state === "ready")
-        accountChanged(harness, agentReply(harness));
+      if (agentReadiness(status, harness).state === "ready") accountChanged(harness);
     }
     return status;
   } catch (error) {

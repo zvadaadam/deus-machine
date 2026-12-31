@@ -15,7 +15,8 @@ import {
 } from "../../../src/services/gh-identity.service";
 import * as streams from "../../../src/services/streams";
 import { personStep } from "../../../src/services/agent/person-step";
-import { waitForStep } from "../../../src/services/agent/step-waits";
+import { forgetStepWaits, waitForStep } from "../../../src/services/agent/step-waits";
+import * as gh from "../../../src/services/gh.service";
 
 let dir: string;
 const calls = () => readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n");
@@ -36,11 +37,19 @@ esac
   chmodSync(gh, 0o755);
 }
 
+function stubSignedOut() {
+  writeFileSync(path.join(dir, "gh"), '#!/bin/sh\n[ "$1" = "--version" ] && exit 0\nexit 4\n', {
+    mode: 0o755,
+  });
+}
+
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "deus-gh-sign-in-"));
   vi.stubEnv("DEUS_BUNDLED_BIN_DIR", dir);
 });
 afterEach(() => {
+  forgetStepWaits();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -115,20 +124,49 @@ ${status}
     await getGhIdentity();
     await personStep(step, agents, new Date().toISOString());
     expect(publish).not.toHaveBeenCalled();
-    writeFileSync(path.join(dir, "gh"), '#!/bin/sh\n[ "$1" = "--version" ] && exit 0\nexit 4\n');
+    stubSignedOut();
     expect((await personStep(step, agents)).text).toContain("button");
     expect(publish).toHaveBeenCalledExactlyOnceWith(ghAuthChanges, {}, null);
-    publish.mockRestore();
   });
 
-  it("a confirmed window read completes the wait without a second check", async () => {
-    stubGh("true");
+  async function clickGitHub() {
+    const step = { step: "github" } as const;
     const send = vi.fn(async (_message: string) => {});
-    const read = vi.fn(async () => ({}));
-    await waitForStep({ sessionId: "chat", partId: "gh", step: { step: "github" } }, read, send);
+    const read = vi.fn((since: string) => personStep(step, { status: vi.fn() }, since));
+    const click = await waitForStep({ sessionId: "chat", partId: "gh", step }, read, send);
+    expect(click.done).toBe(false);
+    return { read, send };
+  }
+
+  it("a confirmed window read wakes one fresh GitHub check", async () => {
+    stubSignedOut();
+    const { read, send } = await clickGitHub();
+    stubGh("true");
     expect((await getGhIdentity()).login).toBe("octo");
+    await read.mock.results.at(-1)?.value;
     expect(send).toHaveBeenCalledExactlyOnceWith("I signed in to GitHub. Carry on.");
-    expect(read).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("a window's GitHub status from before logout cannot confirm a later click", async () => {
+    stubGh("true");
+    const signedIn = await gh.runGh(["auth", "status"], {});
+    const held = Promise.withResolvers<typeof signedIn>();
+    const cli = vi
+      .spyOn(gh, "runGh")
+      .mockResolvedValueOnce({ success: true, stdout: "" })
+      .mockReturnValueOnce(held.promise);
+    const window = getGhIdentity();
+    await vi.waitFor(() => expect(cli).toHaveBeenCalledTimes(2));
+    await logoutGh();
+    stubSignedOut();
+    const { read, send } = await clickGitHub();
+    expect((await getGhIdentity()).isAuthenticated).toBe(false);
+    held.resolve(signedIn);
+    expect((await window).isAuthenticated).toBe(true);
+    await read.mock.results.at(-1)?.value;
+    expect(send).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it("signs out the active account", async () => {

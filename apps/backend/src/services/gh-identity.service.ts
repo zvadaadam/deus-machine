@@ -4,7 +4,7 @@ import type { GhCliStatus } from "@shared/types/github";
 import { spawn } from "node:child_process";
 import os from "node:os";
 import { ghAuthChanges } from "@shared/api/workspaces";
-import { accountChanged, GITHUB_REPLY } from "./agent/step-waits";
+import { accountChanged } from "./agent/step-waits";
 import { publish } from "./streams";
 import { AppError } from "../lib/errors";
 import { trackProcessGroup } from "@shared/lib/process-groups";
@@ -57,7 +57,7 @@ export async function ghSignInStatus(): Promise<GhCliStatus> {
 export async function getGhIdentity(): Promise<GhCliStatus> {
   const account = await ghSignInStatus();
   if (!account.isAuthenticated) return account;
-  accountChanged("github", GITHUB_REPLY);
+  accountChanged("github");
   const cwd = os.homedir();
   const apiResult = await runGh(["api", "user"], { cwd, timeoutMs: 5000 });
   const user = apiResult.success ? parseGhApiUser(apiResult.stdout) : null;
