@@ -289,8 +289,12 @@ it("waits for its own reading after a long pause, but keeps the last advice if t
 
   const slow = Promise.withResolvers<MachineLoad>();
   read.mockReturnValueOnce(slow.promise);
+  startTurn.mockClear();
   const late = turn();
-  await vi.advanceTimersByTimeAsync(200);
+  await vi.advanceTimersByTimeAsync(199);
+  expect(startTurn).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(startTurn).toHaveBeenCalledTimes(1);
   expect((await late).note).toBe("");
   slow.resolve(calm);
   expect(await noteWith(severe)).toBe("");
