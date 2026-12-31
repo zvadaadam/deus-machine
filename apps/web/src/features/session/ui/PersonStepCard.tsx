@@ -15,7 +15,7 @@ import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { cn } from "@/shared/lib/utils";
 
 /** Why no button here can do the step. */
-export type PersonStepBlock = "other-computer" | "soon" | "missing" | "customize-off";
+type PersonStepBlock = "other-computer" | "soon" | "missing" | "customize-off";
 
 export type PersonStepState =
   | { status: "checking" }
