@@ -147,8 +147,8 @@ export function PersonStepCard({ step, name, icon, state, onAction }: PersonStep
     <div role="group" aria-label={name} aria-live="off" className="@container max-w-md">
       <div
         className={cn(
-          "flex min-h-12 items-center gap-2 rounded-lg px-2 text-sm inset-ring transition-[box-shadow,opacity] @sm:min-h-10 pointer-coarse:min-h-14",
-          done ? "opacity-80 inset-ring-transparent" : "inset-ring-border-strong"
+          "flex min-h-12 items-center gap-2 rounded-lg px-2 text-sm inset-ring transition-shadow @sm:min-h-10 pointer-coarse:min-h-14",
+          done ? "inset-ring-transparent" : "inset-ring-border-strong"
         )}
       >
         <StepMark step={step} name={name} icon={icon} />
