@@ -103,7 +103,8 @@ export async function proxyMcp(appId: string, request: Request): Promise<Respons
     request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
   const app = findApp(appId);
   const row = app ? getInstallation("app", app.id) : null;
-  if (!app || !row || !row.enabled || !usesAppProxy(app)) {
+  if (app && row && !row.enabled) return unavailable(body, `${app.name} is off in Deus`);
+  if (!app || !row || !usesAppProxy(app)) {
     return unavailable(body, `${app?.name ?? appId} is not installed in Deus`);
   }
 
@@ -111,7 +112,7 @@ export async function proxyMcp(appId: string, request: Request): Promise<Respons
     const problem = `${app.name} is not connected (${reason}).`;
     if (row.source === "custom")
       return `${problem} Ask the user to open Deus → Customize → ${app.name} and connect it.`;
-    return `${problem} Call ${PERSON_STEP} with {"step":"app","app":"${app.id}"} to give the person a button. If shown, end your turn. A message arrives here when they finish through the button. Then try this call again.`;
+    return `${problem} Call ${PERSON_STEP} with {"step":"app","app":"${app.id}"} if available. Otherwise report the need. If a button is shown, end your turn. After a message confirms the connection, try this call again.`;
   };
 
   const headers = new Headers();

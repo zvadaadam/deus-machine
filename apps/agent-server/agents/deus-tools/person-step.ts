@@ -8,14 +8,12 @@ import { HostRpc } from "../../host-link";
 
 export const personStep: DeusTool = {
   name: PERSON_STEP,
-  description: `Puts a button in this chat for a step only the person can take. Call it even if no tool for the app is listed.
-- GitHub CLI or git needs a sign-in to push or open a pull request: {"step":"github"}.
-- You need a service such as Linear, Sentry or Stripe and have no tool for it: {"step":"app","app":"linear"} with its catalog id.
-- A chat cannot start because its agent is signed out or not installed: {"step":"agent","agent":"codex-app-server"} with its harness id.
+  description: `Ask the person to take a step with a button in this chat. Only the chat's own agent calls this tool. If you are a sub-agent, report the need to the agent that started you.
+- Use {"step":"github"} when git or the GitHub CLI needs a sign-in to push or open a pull request.
+- Use {"step":"app","app":"linear"} with the catalog id when you need an app, even if no tool for it is listed.
+- Use {"step":"agent","agent":"codex-app-server"} with the harness id when an agent needs installation or sign-in.
 
-Use the button instead of writing where to click or starting a sign-in yourself. gh auth login and codex login wait for input only the person can give.
-
-This answers at once. If already done, go on. If shown, say in one sentence what you need it for and end your turn. A message arrives in this chat when the person finishes through the button. Until then do not claim success, try another way or repeat this request.`,
+Do not start a sign-in yourself or write directions. If already done, go on. If shown, say briefly why you need it and end your turn. Wait for a message confirming the step before continuing. Do not claim success or repeat the request.`,
   annotations: { readOnly: true },
   // MCP expects one object at the root. The same strict union checks calls and cards.
   inputSchema: toolInputSchema(

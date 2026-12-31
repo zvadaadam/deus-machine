@@ -199,7 +199,7 @@ describe("the app proxy", () => {
     provider.accessTokens.clear();
     provider.refreshTokens.clear();
     await expect(client.callTool({ name: "create_issue", arguments: {} })).rejects.toThrow(
-      /Acme is not connected.*Call PersonStep.*"app":"acme".*end your turn.*try this call again/
+      /Acme is not connected.*Call PersonStep.*"app":"acme".*if available.*end your turn.*try this call again/
     );
     expect(acme().readiness).toBe("needs_reauth");
     await expect(client.listTools()).rejects.toThrow(/Call PersonStep.*"app":"acme"/);
@@ -214,7 +214,7 @@ describe("the app proxy", () => {
     await client.listTools();
     setAppEnabled("acme", false);
     await expect(client.callTool({ name: "create_issue", arguments: {} })).rejects.toThrow(
-      /not installed/
+      /Acme is off/
     );
     await client.close().catch(() => {});
   });

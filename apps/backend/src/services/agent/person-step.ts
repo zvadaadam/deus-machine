@@ -15,7 +15,7 @@ import type { LocalAgents } from "./local-agents";
 
 function shown(action: string) {
   return {
-    text: `This chat has a button for the person to ${action}. It is not done yet. End your turn. A message arrives here when the person finishes through the button.`,
+    text: `Only the chat’s own request shows a button to ${action}. It is not done yet. End your turn. Wait for confirmation before continuing.`,
   };
 }
 

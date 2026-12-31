@@ -429,26 +429,20 @@ last send, else the last passage), a card still waiting, `PersonStep`, `BrowserS
 recordings. A turn with no words keeps its last card. Each stretch of a turn
 split by a steer is its own list. Nested sub-agents read as the full run.
 
-`PersonStep` asks for the computer’s GitHub sign-in, a local agent or
-a catalog app. Only a top-level call in a local chat draws a card, even
-in Plan mode. Bots have no such tool. The completed input identifies
-the step (`shared/person-step.ts`), and Deus supplies the words and page.
-`session/ui/Step.tsx` shows the account from Settings or Customize and
-starts installs and sign-ins. Gemini and, on another device, Claude take
-a pasted code in the chat. An app needs Customize on. OAuth and accounts
-held by Deus Cloud can connect in place. For keys, variables, switches,
-local commands and a missing Deus login, the button opens the app in Customize.
+`PersonStep` gives a local chat a button for GitHub, a local agent or a catalog app,
+even in Plan mode. Only a completed top-level call draws it. Bots lack the tool.
+Deus supplies the page. Gemini and, on another device, Claude take a code in chat.
+Apps require Customize. Each Connect starts a fresh sign-in. Keys, variables,
+switches, local commands and a missing Deus login open the app in Customize.
 
-A click calls `awaitStep`. The backend checks the account and watches for
-changes for up to fifteen minutes. Restarting Deus ends the wait.
-A cancelled sign-in, failed start or closed window leaves the wait in place,
-so signing in another way during that time can still continue the chat.
-The tool and wait use the same check. An app must be ready and its current
-account must have passed its check. A terminal sign-in has no event, so a
-card can be stale until a click, which finds it done and skips sign-in.
-`continueAfterStep` sends one reply per part in the chat’s mode, without
-touching the draft, unless the chat closed or the person has sent or queued
-a message since the request.
+A click arms `awaitStep` in the backend unless the person already sent or queued
+something after the request. Check again only reads. The next send, queue, steer,
+Retry, Continue or Resume by the person in that chat ends the wait. So do any Stop,
+hiding the chat, archiving the workspace, fifteen minutes or quitting Deus.
+A failed sign-in or a closed window leaves it armed. Another click replaces it.
+A confirmed step sends one reply in the chat’s mode, behind any running turn.
+An app must be ready and pass a check begun at or after the click. A sign-in
+retires any earlier check, even when it reuses the account.
 
 `tell_user` (setting `agent_messages`, on by default) lets a local chat's
 agent send the person a message while it works. The call stores nothing: the
@@ -1333,7 +1327,7 @@ the catalog can move to a package the day Deus Cloud reads it too.
   process or config file (Codex writes its MCP servers to disk) holds a
   provider's token. Never put an account's token in a turn's `mcpServers`.
   When a catalog account needs another sign-in, the proxy tells the agent
-  to call `PersonStep` and retry after the person’s message.
+  to call `PersonStep` if available and retry after confirmation.
   Local (stdio) servers and servers with no account are named directly.
   Gemini uses plain app ids. Claude reserves `computer` and `deus`. Codex uses
   `deus_<id>` (`shared/mcp-servers.ts`), since the engine refuses a Codex turn

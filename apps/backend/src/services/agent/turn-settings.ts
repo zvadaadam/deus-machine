@@ -53,12 +53,11 @@ async function chooseModel(harness: AgentHarness, input: StartInput, status?: Ag
   const fallback = defaultModelId(lists, harness);
   if (!fallback) {
     const why = own?.error ? ` (${JSON.stringify(own.error)})` : "";
-    const agent = status && !status.error && agentReadiness(status, harness);
+    const agent =
+      status && status.error === undefined ? agentReadiness(status, harness) : undefined;
     const next =
-      agent &&
-      (agent.state === "signed_out" ||
-        (agent.state === "unknown" &&
-          (agent.status === "first-turn" || agent.status === "install-failed")))
+      agent?.state === "unknown" &&
+      (agent.status === "first-turn" || agent.status === "install-failed")
         ? agentStepHint(harness)
         : "Ask the person to check the agent in Settings → AI Providers.";
     return {

@@ -1097,13 +1097,11 @@ export function createDeusHost(): DeusHost {
     async agents(caller): Promise<AgentEntry[]> {
       const answer = await run(agentAuth, {});
       if (answer.error !== undefined) throw new Error(answer.error);
+      const canAsk =
+        caller.kind === "session" && !getSessionRaw(getDatabase(), caller.sessionId)?.bot_id;
       return LOCAL_HARNESSES.map((harness) => {
         const { state, detail } = agentReadiness(answer, harness);
-        if (
-          caller.kind === "session" &&
-          state === "signed_out" &&
-          !getSessionRaw(getDatabase(), caller.sessionId)?.bot_id
-        )
+        if (canAsk && state === "signed_out")
           return { harness, state, detail: agentStepHint(harness) };
         return { harness, state, ...(detail && { detail }) };
       });

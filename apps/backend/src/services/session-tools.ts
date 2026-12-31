@@ -6,7 +6,7 @@ import { boardSource } from "./boards/tools";
 import { botTools } from "./bots";
 
 const STEP_INSTRUCTION =
-  'For a GitHub sign-in, a missing app tool (such as Linear) or an agent needing sign-in or installation, call `PersonStep` ({"step":"github"}, {"step":"app","app":"linear"} or {"step":"agent","agent":"codex-app-server"}) instead of running a login or telling the person where to click, then end your turn if a button was shown.\n';
+  'For a GitHub sign-in, a missing app tool or an agent needing sign-in or installation, call `PersonStep` ({"step":"github"}, {"step":"app","app":"linear"} or {"step":"agent","agent":"codex-app-server"}). Do not run a login or give directions. If shown, end your turn. Sub-agents report the need to their parent instead.\n';
 
 export function sessionTools(sessionId: string) {
   const bots = botTools(sessionId);
