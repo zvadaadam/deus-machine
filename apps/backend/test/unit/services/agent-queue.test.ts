@@ -1031,6 +1031,29 @@ describe("stopping the current turn", () => {
       }
     );
 
+    it("a message queued after the step reply keeps the last word", async () => {
+      const { click } = await card();
+      await click();
+      await send("B");
+      expect(await ids()).toEqual(["step-auth", "B"]);
+      endIn("A", "plan");
+      await vi.waitFor(() => expect(starts()).toEqual(["A", "step-auth"]));
+      endIn("step-auth", "plan");
+      await vi.waitFor(() => expect(starts()).toEqual(["A", "step-auth", "B"]));
+      end("B");
+    });
+
+    it("an archived chat gets no step reply even when a pending login finishes", async () => {
+      const { click, finish } = await card(false);
+      endIn("A", "plan");
+      await click();
+      db.prepare("UPDATE sessions SET is_hidden = 1 WHERE id = ?").run(sessionId);
+      finish();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(starts()).toEqual(["A"]);
+      expect(await ids()).toEqual([]);
+    });
+
     it("a queued instruction during the wait takes precedence over the completion", async () => {
       const { click, finish } = await card(false);
       expect(await click()).toEqual({ done: false });
