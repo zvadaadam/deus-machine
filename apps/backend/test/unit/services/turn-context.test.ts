@@ -48,6 +48,7 @@ vi.mock("../../../src/services/pr-snapshot.service", () => ({
 }));
 
 const CHAT = "chat";
+let canComplete = false;
 const startTurn = vi.fn<(params: TurnStartParams & { turnId: string }) => Promise<unknown>>();
 let seq = 0;
 let turns = 0;
@@ -145,6 +146,7 @@ beforeEach(async () => {
     INSERT INTO sessions (id, workspace_id, agent_harness) VALUES ('${CHAT}', 'w', 'claude-code');
   `);
   native = undefined;
+  canComplete = false;
   setup(null);
   show();
   startTurn.mockResolvedValue({});
@@ -155,7 +157,11 @@ beforeEach(async () => {
       onCliProgress: () => () => {},
       prepareClis: async () => [],
     },
-    getAgents: () => LOCAL_HARNESSES.map((type) => ({ type, capabilities: { images: true } })),
+    getAgents: () =>
+      LOCAL_HARNESSES.map((type) => ({
+        type,
+        capabilities: { images: true, complete: canComplete && {} },
+      })),
     isConnected: () => true,
     close: () => {},
   });
@@ -222,11 +228,7 @@ const running = { state: "running", command: "bun i", log: "/l", statusFile: "/s
 /** What changes, in order, and what the next turn then says. Nothing, where the text stayed true. */
 const CHANGES: [string, () => unknown, string[]][] = [
   ["Plan mode on", () => {}, []],
-  [
-    "a title",
-    () => db.exec("UPDATE workspaces SET title = 'Named'"),
-    ["Leave the workspace title"],
-  ],
+  ["a workspace title", () => db.exec("UPDATE workspaces SET title = 'Named'"), []],
   ["setup running", () => setup(running), ["running the workspace setup command"]],
   [
     "setup failed",
@@ -249,10 +251,13 @@ it.each(LOCAL_HARNESSES)(
   "gives %s the same addition every turn, and says each change once",
   async (harness) => {
     const first = await turn({ harness });
-    expect(first.note).toContain("give your chat and its workspace a short title");
+    expect(first.note).toContain("call `rename` with only a `name`");
     for (const id of TEMPLATES) expect(first.note).toContain(`- ${id}: `);
     // A new conversation is not told what does not hold.
-    expect(first.note).not.toMatch(/Device tab|Workspace setup|bot rules|outside this worktree/);
+    expect(first.config.systemPromptAppend).toContain("call `DeviceOpen` first");
+    expect(first.note).not.toMatch(
+      /DeviceOpen|Device tab|Workspace setup|bot rules|outside this worktree/
+    );
     const additions = new Set([first.config.systemPromptAppend]);
     for (const [name, change, says] of CHANGES) {
       await change();
@@ -268,6 +273,55 @@ it.each(LOCAL_HARNESSES)(
     expect(additions.size).toBe(1);
   }
 );
+
+it.each(LOCAL_HARNESSES)("directs %s to the workspace phone even for Settings", async (harness) => {
+  const ios = { platform: "ios", id: "FB02" } as const;
+  const targets = [
+    [ios, "the iOS simulator in this workspace's Device tab", "--platform ios --udid FB02"],
+    [{ ...ios, displayed: false }, "this workspace's iOS simulator FB02 (not on screen now)", null],
+    [
+      { platform: "android", id: "emulator-1" },
+      "the Android emulator in this workspace's Device tab",
+      "--platform android --serial emulator-1",
+    ],
+  ] as const;
+  for (const [target, description, flags] of targets) {
+    vi.mocked(deviceHub.agentDeviceFor).mockReturnValue({ session: "w", target });
+    const { note, config } = await turn({ harness, text: "On the device, open Settings." });
+    for (const words of [note, config.systemPromptAppend]) {
+      expect(words).toContain('"the device", "the phone" and "the simulator" mean');
+      expect(words).toContain("Use only the `agent-device` CLI");
+      expect(words).toContain(
+        "Never use desktop tools, computer-use tools or the Mac's own apps (including System Settings)"
+      );
+    }
+    expect(note).toContain(`mean ${description}.`);
+    if ("displayed" in target) {
+      expect(note).toContain("ask before using another");
+      expect(note).toContain("Call `DeviceOpen` first to start it and show it");
+      expect(note).toContain("with the flags it returns");
+      expect(note).not.toContain("--udid");
+    } else {
+      expect(note).toContain(`with \`${flags}\``);
+      expect(note).not.toContain("DeviceOpen");
+    }
+    expect(config.systemPromptAppend).toContain("no target on screen, call `DeviceOpen` first");
+    expect(config.systemPromptAppend).not.toContain(target.id);
+  }
+});
+
+it("tracks empty rename guidance silently and says it again only when it returns", async () => {
+  db.exec("UPDATE sessions SET title = 'Named'");
+  const guidance = "call `rename` with only a `name`";
+  expect((await turn()).note).toContain(guidance);
+  canComplete = true;
+  expect((await turn()).input).toBe("Hello");
+  await turn({ during: (id) => (speak(id), compacted(id)) });
+  expect((await turn()).note).not.toContain("rename");
+  canComplete = false;
+  expect((await turn()).note).toContain(guidance);
+  expect((await turn()).input).toBe("Hello");
+});
 
 it("sends a mentioned template's brief with its message only, and the person's words last", async () => {
   await turn();
@@ -308,7 +362,7 @@ it("keeps the note from the database and the windows, and shows what a person ty
 it("says it again after a turn that was refused, or ended before the agent spoke", async () => {
   startTurn.mockRejectedValueOnce(new Error("refused"));
   await expect(turn()).rejects.toThrow("refused");
-  const rename = "give your chat and its workspace a short title";
+  const rename = "call `rename` with only a `name`";
   expect((await turn({ during: () => {} }, "error")).note).toContain(rename);
   // The failed turn left a conversation that may hold its note, so what is gone is said too.
   const third = await turn({ during: () => {} }, "cancelled");
@@ -331,7 +385,7 @@ it("takes back a note nobody answered, and repeats nothing after a stopped turn 
   show();
   const next = await turn();
   expect(next.note).toContain("Device tab shows no device.");
-  expect(next.note).toContain("give your chat and its workspace a short title");
+  expect(next.note).toContain("call `rename` with only a `name`");
   expect((await turn()).input).toBe("Hello");
 });
 
@@ -359,7 +413,7 @@ it.each<[string, (turnId: string) => void]>([
   show();
   await turn({ during });
   const next = await turn();
-  expect(next.note).toContain("give your chat and its workspace a short title");
+  expect(next.note).toContain("call `rename` with only a `name`");
   expect(next.note).toContain("Device tab shows no device.");
   expect(personText(next.input)).toBe("Hello");
   expect((await turn()).input).toBe("Hello");
@@ -370,4 +424,32 @@ it("keeps what was said through a compaction that has not finished and a release
   await turn({ during: (id) => (speak(id), compacted(id, "in_progress")) });
   emit({ type: "session.ended", reason: "released" });
   expect((await turn()).input).toBe("Hello");
+});
+
+it("routes DeviceOpen from the chat's tools through the engine host to the local workspace guard", async () => {
+  const { setHost } = await import("../../../../agent-server/host-link");
+  const { deusTools } = await import("../../../../agent-server/agents/deus-tools");
+  const { onToolRequest, sessionTools } = open.mock.lastCall![0];
+  setHost({ request: onToolRequest });
+  try {
+    const tools = sessionTools!(CHAT, deusTools(CHAT));
+    db.exec("INSERT INTO sessions(id, workspace_id, bot_id) VALUES('bot', 'w', 'tester')");
+    const bot = sessionTools!("bot", deusTools("bot"));
+    // The operator's restrictions on a bot's chat leave the base Deus tools in place.
+    expect(bot.tools.map((tool) => tool.name)).toContain("DeviceOpen");
+    db.exec("UPDATE workspaces SET kind='cloud'");
+    const caller = {
+      sessionId: CHAT,
+      harness: "claude-code",
+      permissionMode: "default",
+      turnId: "turn",
+    } as const;
+    const result = await tools.call("DeviceOpen", {}, caller, new AbortController().signal);
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining("ready workspace on this Mac") }],
+    });
+  } finally {
+    setHost(null);
+  }
 });

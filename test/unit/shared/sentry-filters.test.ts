@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { beforeBreadcrumb, beforeSend } from "@shared/lib/sentry-filters";
+import { beforeBreadcrumb, beforeSend, beforeSendBackend } from "@shared/lib/sentry-filters";
 
 it("drops console and UI breadcrumbs and keeps the others", () => {
   expect(beforeBreadcrumb({ category: "console" })).toBeNull();
@@ -55,6 +55,20 @@ it("keeps only method, status, scheme and host of a backend request", () => {
   });
   expect(JSON.stringify(breadcrumb)).not.toMatch(/private/i);
   expect(breadcrumb?.data).toEqual({ method: "POST", status_code: 404, url: "https://api.test" });
+});
+
+it.each([
+  ["POST", "/mcp/PRIVATE-KEY"],
+  ["GET", "/api/files/PRIVATE-FILE"],
+])("removes the request path from a backend error during %s %s", (method, path) => {
+  const sent = beforeSendBackend({
+    type: undefined,
+    transaction: `${method} ${path}`,
+    request: { method, url: `http://127.0.0.1${path}` },
+    tags: { process: "backend" },
+  });
+  expect(JSON.stringify(sent)).not.toContain("PRIVATE");
+  expect(sent).toMatchObject({ request: { method }, tags: { process: "backend" } });
 });
 
 const event = (fragment: string) => {

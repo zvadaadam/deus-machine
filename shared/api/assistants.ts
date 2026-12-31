@@ -7,7 +7,7 @@
 
 import { z } from "zod";
 import type { Assistant, AssistantDecision } from "../types/assistants";
-import { live, out, write } from "./op";
+import { live, out, read, write } from "./op";
 
 // ---- The operator tools, over MCP ----
 
@@ -58,4 +58,30 @@ export const removeAssistant = write({
   name: "removeAssistant",
   input: z.object({ clientId }),
   output: out<void>(),
+});
+
+// ---- Apps on this computer (Experimental) ----
+
+const localAccess = z.enum(["off", "read", "operate"]);
+export type LocalAppsAccess = z.infer<typeof localAccess>;
+export type LocalApps = {
+  access: LocalAppsAccess;
+  state: "off" | "listening" | "unavailable";
+  port: number;
+};
+
+export const localApps = live({ name: "localApps", output: out<LocalApps>() });
+
+/** Only this computer's window gets the private URL, and only while listening. */
+export const localAppsAddress = read({ name: "localAppsAddress", output: out<string | null>() });
+
+export const setLocalAppsAccess = write({
+  name: "setLocalAppsAccess",
+  input: z.object({ access: localAccess }),
+  output: out<LocalApps>(),
+});
+
+export const resetLocalAppsAddress = write({
+  name: "resetLocalAppsAddress",
+  output: out<LocalApps>(),
 });

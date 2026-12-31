@@ -98,6 +98,7 @@ const client = {
   login,
   logout,
   listModels,
+  prepareClis: async () => [{ state: "ready" }],
 } as unknown as AgentServerClient;
 
 function connect() {
@@ -282,6 +283,19 @@ it("removes Codex without moving old chats, keeps Claude's history, and refuses 
     expect(subscriptions.select(harness, undefined)).toBe(terminalLogin(harness));
   }
   expect(logout).toHaveBeenCalledTimes(1);
+});
+
+it("checks the login a switched chat will use, not this computer's", async () => {
+  const id = await add(codex);
+  read.mockResolvedValue([{ harness: codex, state: "signed_out", methods: [] }]);
+  await expect(agents.prepareSwitch(codex, undefined, id)).resolves.toBeUndefined();
+  await expect(agents.prepareSwitch(codex, undefined, terminalLogin(codex))).rejects.toThrow(
+    "Sign in to Codex"
+  );
+  await expect(subscriptions.prepareTurn(id, "chat", false)).rejects.toThrow("Sign in to");
+  read.mockImplementation(async ({ harnesses, ...options }) => [
+    auth(harnesses[0]!, folder(options)),
+  ]);
 });
 
 it("uses the provider's model slug and hides unfamiliar meters without a display name", () => {
@@ -508,10 +522,7 @@ lines(msg=>{
           provision: { overrides: files, log: () => {} },
         })
       );
-      const wire = startEngine(
-        { request: vi.fn(), title: vi.fn(), credentials: engine.turnCredential },
-        runtime
-      );
+      const wire = startEngine({ request: vi.fn(), credentials: engine.turnCredential }, runtime);
       const real = await AgentServerClient.attach(wire);
       subscriptions = new Subscriptions(real, dir);
       agents = new LocalAgents(real, undefined, subscriptions);

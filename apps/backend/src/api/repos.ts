@@ -36,6 +36,7 @@ import { githubInstallUrl } from "@shared/lib/github";
 import { readProjectFile, writeProjectFile } from "../services/project-environment.service";
 import { invalidate } from "../services/query-engine";
 import { holdingTurn } from "../services/agent/chat-turn";
+import { pruneWorkspaceSimulators } from "../services/device-hub/simulator-cleanup";
 import { removeRepo } from "../services/workspace-lifecycle";
 import { archiveRepoWorkspaces, reviewRepoRemoval } from "../services/workspace-archive.service";
 import { listRecentProjects } from "../services/recent-projects.service";
@@ -575,6 +576,7 @@ export default [
   ),
   handle(api.removeRepo, ({ repoId, confirmed }) => {
     removeRepo(repoId, confirmed, holdingTurn);
+    pruneWorkspaceSimulators();
     pruneBoardAttachments();
   }),
   handle(api.addCloudRepo, ({ repository, organizationId }) =>

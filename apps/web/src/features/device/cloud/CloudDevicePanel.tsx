@@ -23,7 +23,7 @@ import {
   EXEC_TIMEOUT_MS,
   cloudSimulatorService,
 } from "./cloudSimulator.service";
-import { useDocumentVisible } from "./useDocumentVisible";
+import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import {
   EMPTY_CLOUD_SIM_DEVICE,
   cloudSimulatorActions,
@@ -180,13 +180,18 @@ export function CloudDevicePanel({ workspace, visible }: CloudDevicePanelProps) 
   }, [workspaceId, device.platform]);
 
   const handleStop = useCallback(() => {
+    // An unscoped Stop would also stop the other platform in this workspace.
+    if (!platform) {
+      setSendError("Wait for the device to connect before stopping it.");
+      return;
+    }
     setSendError(null);
     cloudSimulatorActions.setBusy(workspaceId, "stopping");
-    cloudSimulatorService.stop(workspaceId).catch((e) => {
+    cloudSimulatorService.stop(workspaceId, platform).catch((e) => {
       cloudSimulatorActions.setBusy(workspaceId, null);
       setSendError(getErrorMessage(e));
     });
-  }, [workspaceId]);
+  }, [workspaceId, platform]);
 
   const handleHome = useCallback(() => {
     setSendError(null);

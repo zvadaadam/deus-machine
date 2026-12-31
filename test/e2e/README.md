@@ -107,9 +107,9 @@ Screenshots and `results.json` land in `.context/workspace-start/`.
 ### Operating a computer through the session tools
 
 `operate.runtime.mjs` starts the real backend with its agent engine, an isolated
-SQLite database and a scratch Git repository, and operates it through the session
-tools: a client on the backend's socket calls `agentMcp`, and one chat's agent
-calls the same tools as its own. Only the model is scripted (the engine's test
+SQLite database and a scratch Git repository. It calls the session tools over
+the backend's socket (`agentMcp`), as one chat's agent and as a local app over
+HTTP. Only the model is scripted (the engine's test
 agent, told what to do one step at a time over the process's IPC channel). The
 journey checks tool responses against the app's reads, SQLite, Git and the inputs
 the scripted model received. It covers, in order:
@@ -130,11 +130,15 @@ the scripted model received. It covers, in order:
   answers and archives it: who sent each message, what the other agent is told,
   the cap on waiting agent messages, the limit on workspaces being set up, a
   question that is the person's to answer, and putting one chat away.
-- Plan mode allows listing and refuses sending a message and starting a session.
+- Plan mode allows listing and `read_pull_requests` (two chats, one workspace
+  with no Git remote) and refuses sending a message and starting a session.
   The agent revises a plan and approval ends plan mode.
 - A stop during setup drops only the first task. A failed checkout leaves no
   registered worktree and archiving removes the failed row. Archiving a busy
   workspace stops its chat and keeps the branch.
+- A local app connects to the private MCP address, lists tools and reads its
+  access. Its first task is refused with `read` and runs with `operate`. The chat,
+  the workspace and the agent's input all name “Local app”.
 
 It does not cover an assistant's sign-in, approval or the relay (the assistants
 journey does: in CI with a stand-in for Deus Cloud, by hand with the full stack),
@@ -153,6 +157,35 @@ failed run also keeps its `scratch/` folder.
 
 `bun run test:e2e:workspace-layout` opens each tool from New Tab, checks tab
 restoration and visibility, and embeds a scripted cloud device in the Device tab.
+
+### The Device tab
+
+`device-tab.browser.mjs` runs the Device tab with the real backend, its device service
+manager and proxy, the web app and Expo's client, video included. The stand-ins are in
+`device-tab/`: `xcrun.mjs` for Xcode's `simctl`, `hub.mjs` for Expo's server and
+`phone.html`, a page that plays a simulator's screen over WebRTC. It needs a Mac with
+Apple silicon, as the tab does. It installs nothing and touches no simulator.
+
+Two workspaces use a phone each, at the same time:
+
+- One starts its phone, taps and types on it, turns it, points at a thing for the chat,
+  changes its look, gets a simulator of its own, sees an agent use it, shuts it down,
+  starts it again and reloads the window. The device service stays the same throughout.
+- The other loses its picture and gets it back, loses its taps and reconnects, and then
+  its simulator is shut down by somebody else.
+
+At the end the device service is killed. The phone that was on comes back by itself, and
+the other still offers Start.
+
+```sh
+bun run native:node
+bunx playwright install chromium
+bun run test:e2e:device-tab
+```
+
+Pictures of the pane land in `.context/device-tab/`. A failed run also keeps its folder
+there, with the backend's log and a picture of each window. What only a real simulator can
+show is not covered: Xcode's own behaviour, the video encoder and the real `agent-device`.
 
 ### Terminals
 
@@ -190,6 +223,8 @@ bun run test:e2e:workspace-links
 `bun run test:e2e:agent-browser` runs the built desktop app in the background.
 Use the same native setup and build as for workspace links above. The pinned
 `agent-browser` CLI drives a loopback page through a local chat's real config.
+The launcher and its guide are covered by `test/unit/runtime/agent-clis.test.ts`
+and `smoke:packaged-runtime`.
 A fixture replaces Claude Code and calls `BrowserShow` without a login or
 model call. The journey checks that an agent's first tab opens behind and
 that its parked page, at the pane's own size, takes a snapshot, a click,
@@ -212,8 +247,9 @@ main process and stops a download the app left to the person. For
 or resize, is only marked unseen while the person is in another page, and
 that a shown tab is reused on its origin and left alone after it leaves. A bare page must be white with its loading bar across the
 pane. It also checks that cookie reads and clears exclude a framed second
-host and that the CLI refuses performance tracing. It then relaunches the
-app on the same profile and counts requests at the fixture server: a
+host and that the CLI refuses performance tracing. A full-page screenshot is
+taken of a page that fits one screen and refused for a larger one. It then
+relaunches the app on the same profile and counts requests at the fixture server: a
 remembered tab behind has no page and asks for nothing until it is
 selected, the tab in front loads once, and a Command-clicked link loads in a
 tab behind at once.
@@ -507,10 +543,10 @@ takes about 13 seconds with the Postgres image pulled. It checks, in order:
   registers, signs in and connects; it is offered exactly the package's ten
   tools (`whoami`, `list_sessions`, `read_session`, `wait_for_sessions`,
   `list_models`, `start_session`, `send_message`, `answer_request`,
-  `stop_sessions`, `archive`) and Deus's `read_changes`, `read_queue`, `manage_queue`,
-  `rename`, `add_project` and `send_feedback`, with `readOnlyHint` on the seven that read, `destructiveHint`
-  on `stop_sessions` and `archive`, and `openWorldHint` on `add_project` and
-  `send_feedback`.
+  `stop_sessions`, `archive`) and Deus's `read_changes`, `read_pull_requests`, `read_queue`,
+  `manage_queue`, `rename`, `add_project` and `send_feedback`, with `readOnlyHint`
+  on the eight that read, `destructiveHint` on `stop_sessions` and `archive`,
+  and `openWorldHint` on `read_pull_requests`, `add_project` and `send_feedback`.
 - Pending: `list_sessions`, `whoami` and `archive` are refused with
   `refused (access)` and the not-allowed-yet sentence, and Harbor stays ready
   (the list is read over the computer's local socket, as its own window). The
@@ -526,7 +562,8 @@ takes about 13 seconds with the Postgres image pulled. It checks, in order:
   person's words, the agent's, a tool it ran, a message an assistant sent under
   its name, how each turn ended), the same by reference and by id;
   `wait_for_sessions` reports two settled chats; `read_changes` lists the
-  changed file. `archive`, `stop_sessions`, `send_message`, `manage_queue`,
+  changed file and `read_pull_requests` reports that the checkout has no Git remote.
+  `archive`, `stop_sessions`, `send_message`, `manage_queue`,
   `start_session`, `rename`, `add_project` (a loopback address nothing can
   clone) and `answer_request` are refused with the read-only sentence. Harbor
   stays ready and Quarry keeps one chat.
@@ -683,6 +720,18 @@ a rename and reply, revocation during a stream, first contact and offline access
 A failed check exits nonzero. Inspect the printed calls and words too: a model's
 wording varies, and a passing text check can hide a misleading clause. Keep this
 out of gates.
+
+### Real assistant CLIs against a local Deus (manual, spends model usage, no Docker or cloud)
+
+`bun run test:e2e:assistants:local [haiku|sonnet|codex] [prompt]` spends real
+model usage on the CLI's own login. It starts only the fixture Mac with the
+board (`remote-access/lab.mjs`) and gives the CLI the backend's private
+`localAppsAddress` on a free loopback port. It needs no Docker, AGNT checkout,
+relay or Deus Cloud. Each signed-in model (or just the named one) lists the
+chats with `read` access, then renames a chat and sends a message with `operate`.
+The runner checks that “Local app” sent it. With a prompt after the model name
+it runs once with `operate` and prints each tool call, the first 300 characters
+of each result and the answer. Keep this out of gates.
 
 ### `controls.browser.mjs`
 

@@ -18,7 +18,10 @@ export const TitleSchema = z
     `Use at most ${TITLE_MAX_LENGTH} characters`
   );
 
+export function firstTitleLine(text: string) {
+  return text.split(lineBreak, 1)[0]!.replace(invalidCharacters, " ").trim();
+}
+
 export function toTitle(text: string): string | null {
-  const first = text.split(lineBreak, 1)[0]!.replace(invalidCharacters, " ").trim();
-  return [...first].slice(0, TITLE_MAX_LENGTH).join("").trimEnd() || null;
+  return [...firstTitleLine(text)].slice(0, TITLE_MAX_LENGTH).join("").trimEnd() || null;
 }

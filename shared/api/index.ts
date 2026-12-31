@@ -15,6 +15,7 @@ import * as automations from "./automations";
 import * as boards from "./boards";
 import * as bots from "./bots";
 import * as browser from "./browser";
+import * as deviceControls from "./device-controls";
 import * as deviceHub from "./device-hub";
 import * as gateways from "./gateways";
 import * as devices from "./devices";
@@ -35,6 +36,7 @@ export const api = {
   ...boards,
   ...bots,
   ...browser,
+  ...deviceControls,
   ...deviceHub,
   ...gateways,
   ...devices,

@@ -104,6 +104,14 @@ const server = await createServer({
           window.client.setQueryData(["terminals", workspaceId], terminals.filter((t) => t.workspaceId === workspaceId));
         };
         export const call = async (op, input) => {
+          if (op.name === "startHubDevice") {
+            (window.deviceStarts ??= []).push(input);
+            throw new Error("The stream service is unavailable.");
+          }
+          if (op.name === "cloudSimStop") {
+            window.stoppedDevice = input;
+            return;
+          }
           if (op.name === "terminals") return terminals.filter((t) => t.workspaceId === input.workspaceId);
           if (op.name === "openTerminal") {
             const number = terminals.filter((t) => t.workspaceId === input.workspaceId).length + 1;
@@ -185,6 +193,13 @@ const server = await createServer({
                   platform: "ios",
                   version: "iOS",
                   booted: false,
+                },
+                {
+                  id: "ios-2",
+                  name: "Test iPhone",
+                  platform: "ios",
+                  version: "iOS",
+                  booted: true,
                 },
                 {
                   id: "android-1",
@@ -449,32 +464,26 @@ try {
   for (const name of ["Files", "Terminal", "Browser", "Device", "Agent"]) {
     await openFromNewTab(name);
     if (name === "Device") {
-      await page.getByText("Starting devices…", { exact: true }).waitFor();
+      const pane = page.getByRole("region", { name: "Device panel" });
+      await pane.getByText("Getting ready", { exact: true }).waitFor();
       await page.evaluate(() => {
         window.layoutActions.setLayout("first", {
           deviceChoice: { key: "ios:ios-1", started: true },
         });
         window.devicesReady();
       });
-      const picker = page.getByRole("button", { name: "Choose device" });
-      const reconnecting = page.getByText("Reconnecting to the device…", { exact: true });
-      await reconnecting.waitFor();
+      const picker = pane.getByRole("button", { name: "Choose device" });
       const inventoryRoute = "/api/query/deviceHubDevices";
+      const inventoryReads = () => requests.filter((req) => req === inventoryRoute).length;
       const waitForInventory = () =>
         page.waitForFunction(() => !window.client.isFetching({ queryKey: ["deviceHubDevices"] }));
+      // A phone that was turned off elsewhere can be started, and the list is read again for a while.
+      await pane.getByRole("button", { name: "Start", exact: true }).waitFor();
+      assert.match(await picker.innerText(), /Test iPhone/);
       await page.waitForResponse(
         (response) => new URL(response.url()).pathname === inventoryRoute,
         { timeout: 10_000 }
       );
-      await reconnecting.waitFor({ state: "hidden", timeout: 40_000 });
-      assert.match(await picker.innerText(), /Test iPhone/);
-      assert(await page.getByRole("button", { name: "Start", exact: true }).isEnabled());
-      const inventoryReads = () => requests.filter((req) => req === inventoryRoute).length;
-      await waitForInventory();
-      const afterTimeout = inventoryReads();
-      await page.waitForTimeout(3000);
-      await waitForInventory();
-      assert.equal(inventoryReads(), afterTimeout);
 
       await page.evaluate(() => {
         window.layoutActions.setLayout("first", {
@@ -482,25 +491,43 @@ try {
         });
         window.devicesReady("replacement");
       });
-      await page.getByText("Choose a device, then select Start.", { exact: true }).waitFor();
+      await pane.getByRole("status").filter({ hasText: "Choose a device" }).waitFor();
       assert.equal(
         await page.evaluate(() => window.layoutActions.getLayout("first").deviceChoice),
         null
       );
+      await waitForInventory();
       const afterRemoval = inventoryReads();
       await page.waitForTimeout(3000);
       await waitForInventory();
       assert.equal(inventoryReads(), afterRemoval);
       await picker.click();
-      const menu = page.getByRole("menu");
-      await menu
-        .getByRole("group", { name: "iOS Simulators" })
-        .getByText("Test iPhone", { exact: false })
-        .waitFor();
-      const android = menu.getByRole("group", { name: "Android emulators" });
-      const setup = menu.getByRole("menuitem", { name: "Android emulators need Android Studio" });
+      const menu = page.getByRole("dialog", { name: "Devices" });
+      const phones = menu.getByRole("option", { name: /Test iPhone/ });
+      const running = menu.getByRole("group", { name: "Running now" });
+      await running.getByRole("option", { name: /ios-2/ }).waitFor();
+      assert.equal(await phones.count(), 2);
+      assert.equal(await running.getByRole("option").count(), 1);
+      const search = menu.getByRole("combobox");
+      await search.fill("ios-2");
+      await phones.nth(1).waitFor({ state: "hidden" });
+      await search.press("Enter");
+      assert.match(await picker.innerText(), /ios-2/);
+      // A phone that runs is connected to without another click.
+      const failed = pane
+        .getByRole("alert")
+        .filter({ hasText: "The stream service is unavailable." });
+      await failed.waitFor();
+      await pane.getByRole("button", { name: "Try again", exact: true }).click();
+      await page.waitForFunction(() => window.deviceStarts.length === 2);
+      const connect = { workspaceId: "first", platform: "ios", identity: "ios-2", boot: false };
+      assert.deepEqual(await page.evaluate(() => window.deviceStarts), [connect, connect]);
+      await picker.click();
+      const android = menu.getByRole("option", { name: /Test Pixel/ });
+      const setup = menu.getByRole("link", { name: /Install Android Studio/ });
       assert.equal(await setup.count(), 0);
-      await android.getByRole("menuitemradio", { name: /Test Pixel/ }).click();
+      await android.click();
+      await failed.waitFor({ state: "hidden" });
       assert.match(await picker.innerText(), /Test Pixel/);
       androidAvailable = false;
       await picker.click();
@@ -720,6 +747,12 @@ try {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.locator("#mobile-tab-device").click();
   await hosted.getByText("Hosted device").waitFor();
+  // The platform interprets a missing platform as "stop every running device".
+  await click("Stop device");
+  assert.deepEqual(await page.evaluate(() => window.stoppedDevice), {
+    workspaceId: "first",
+    platform: "ios",
+  });
   await page.locator("#mobile-tab-chat").click();
   // Hosted web stays chat-only even with a cloud device and a saved content pane.
   await page.setViewportSize({ width: 1440, height: 900 });

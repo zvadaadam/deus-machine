@@ -791,6 +791,32 @@ async function journey() {
     }
   );
 
+  await step(
+    "A full screenshot refuses a tall page and shows the bottom of one that fits",
+    async () => {
+      const png = path.join(directory, "full.png");
+      const marker = await guest.evaluateHandle(() => {
+        const bar = document.createElement("div");
+        bar.style.cssText = "position:absolute;inset:auto 0 -100vh;height:32px;background:lime";
+        document.body.append(bar);
+        return bar;
+      });
+      await assert.rejects(cli("screenshot", "--full", png), /larger than one screen/);
+      assert(!existsSync(png), "Refused screenshot still wrote a file");
+      await marker.evaluate((bar) => (bar.style.bottom = "0"));
+      await parked("screenshot", "--full", png);
+      await marker.evaluate((bar) => bar.remove());
+      assert.equal((await readFile(png)).toString("hex", 0, 8), "89504e470d0a1a0a");
+      const [b, g, r] = await desktop.evaluate(({ nativeImage }, file) => {
+        const image = nativeImage.createFromPath(file);
+        const { width, height } = image.getSize();
+        const offset = 4 * (width * (height - 16) + Math.floor(width / 2));
+        return [...image.toBitmap().subarray(offset, offset + 3)];
+      }, png);
+      assert(g > 200 && r < 150 && b < 150, `Missing green marker at the bottom: ${[r, g, b]}`);
+    }
+  );
+
   await step("Repainting the parked guest changes no window pixels", async () => {
     // The working chat animates even with CSS animations paused. Give the
     // parked guest a static backdrop by fading only its host siblings out.

@@ -45,6 +45,7 @@ import {
   type ModelEntry,
   type OperatorHost,
   type SendInput,
+  type SessionCaller,
   type SessionStatus,
   type SessionView,
   type StartInput,
@@ -82,6 +83,8 @@ import {
   encodeOrigin,
   getMessages,
   getSessionRaw,
+  nameUntitledWorkspace,
+  rename,
   setInitialTitles,
   sameOrigin,
   hasOlderMessages,
@@ -95,10 +98,12 @@ import {
   ChatBusyError,
   DifferentTurnMessageError,
 } from "../../lib/errors";
+import { viewMessage } from "../../lib/message-text";
 import { computeWorkspacePath } from "../../middleware/workspace-loader";
 import { holdingTurn, setupStop } from "../agent/chat-turn";
 import { persistUndeliveredFirstTask } from "../agent/persistence";
 import { getLocalAgents } from "../agent/service";
+import { titlesChanged } from "../agent/titles";
 import { QueueLimitError, queuedMessages, enqueueMessage, steerMessage } from "../agent/queue";
 import { answer as answerToolRequest, pendingFor } from "../agent/tool-relay";
 import { continuedSettings, startSettings, type TurnSettings } from "../agent/turn-settings";
@@ -106,7 +111,6 @@ import { sendMessage, stopSession } from "../agent/turns";
 import { invalidate, onInvalidate, runAsThisComputer as run } from "../query-engine";
 import { getServerName } from "../server-name";
 import { assertMayWrite, refusalFor, storedAssistant } from "../assistants";
-import { viewMessage } from "./closing-words";
 import { homeRelative } from "./home-relative";
 import { replyFor, waitingOf } from "./waiting";
 
@@ -146,7 +150,7 @@ function readOrigin(text: string | null | undefined): Origin {
 }
 
 /** SQLite's `datetime('now')` is UTC without a zone. */
-function epochMs(text: string | null | undefined): number | undefined {
+export function epochMs(text: string | null | undefined): number | undefined {
   if (!text) return undefined;
   const ms = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(text) ? text : `${text.replace(" ", "T")}Z`);
   return Number.isNaN(ms) ? undefined : ms;
@@ -405,16 +409,36 @@ export function mayTouch(caller: Who, sessionId: string) {
   mayWrite(caller);
   const found = getDatabase()
     .prepare(
-      "SELECT s.is_hidden, s.bot_id, w.state, w.kind FROM sessions s JOIN workspaces w ON w.id = s.workspace_id WHERE s.id = ?"
+      "SELECT s.is_hidden, s.bot_id, s.title, w.state, w.kind FROM sessions s JOIN workspaces w ON w.id = s.workspace_id WHERE s.id = ?"
     )
     .get(sessionId) as
-    | { is_hidden: number; bot_id: string | null; state: string; kind: string }
+    | {
+        is_hidden: number;
+        bot_id: string | null;
+        title: string | null;
+        state: string;
+        kind: string;
+      }
     | undefined;
   if (!found || found.kind === "cloud")
     throw new OperatorError("not_found", "That session is gone. Nothing was done.");
   if (found.is_hidden || found.state === "archived")
     throw new Refused({ code: "archived", sessions: [sessionId] });
   mayReachBotChat(caller, sessionId, found.bot_id);
+  return found;
+}
+
+export function renameOwnChat(caller: SessionCaller, title: string) {
+  const { sessionId } = caller;
+  const db = getDatabase();
+  const result = db.transaction(() => {
+    const { title: previousTitle } = mayTouch(caller, sessionId);
+    rename(db, "sessions", sessionId, title);
+    const namedWorkspace = nameUntitledWorkspace(db, sessionId, title, false);
+    return { previousTitle, namedWorkspace };
+  })();
+  titlesChanged(sessionId, result.namedWorkspace);
+  return result;
 }
 
 /**
@@ -1102,7 +1126,6 @@ export function createDeusHost(): DeusHost {
     },
 
     authorize(caller, { effect, tool }) {
-      if (caller.auth.kind !== "assistant") return undefined;
       // Feedback to the Deus team changes nothing here: an assistant allowed to read may send it.
       const wanted = effect === "read" || tool === "send_feedback" ? "read" : "operate";
       const refusal = refusalFor(caller.auth, wanted);
@@ -1112,6 +1135,8 @@ export function createDeusHost(): DeusHost {
     // whoami adds only the context the caller can act on.
     async describe(caller) {
       if (caller.kind === "session") return coordinatorNote(caller);
+      if (caller.auth.kind === "local-app")
+        return `access: ${refusalFor(caller.auth, "operate") ? "read" : "operate"}. ${whereSentence()}`;
       if (caller.auth.kind !== "assistant") return whereSentence();
       return `access: ${storedAssistant(caller.auth)?.access ?? "none"}. ${whereSentence()}`;
     },

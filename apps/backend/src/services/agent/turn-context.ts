@@ -9,6 +9,7 @@
 // A lost answer, a replay or a restart therefore cannot show it as the person's words.
 
 import { randomUUID } from "node:crypto";
+import { quote, quoted } from "@zvada/agent-server/operator";
 import {
   echoPartId,
   inputToText,
@@ -17,6 +18,10 @@ import {
   type TextPartInput,
 } from "@zvada/agent-server/protocol";
 import { isUnknownEvent, type DecodedWireEventEnvelope } from "@shared/protocol-types";
+import { TELL_USER } from "@shared/agent-message";
+import { attachParts, type MessageRow } from "../../db";
+import { getDatabase } from "../../lib/database";
+import { clip, viewMessage } from "../../lib/message-text";
 import {
   getEnabledArtifactTemplateBriefSync,
   listArtifactTemplatesSync,
@@ -24,26 +29,65 @@ import {
 import {
   deviceInstructions,
   directoryInstructions,
-  renameInstructions,
+  RENAME_GUIDANCE,
   setupInstructions,
   type WorkspaceDevice,
   type WorkspaceSetup,
 } from "./workspace-context";
 
 export interface TurnFacts {
-  /** The device this workspace is showing when the turn starts. */
+  /** Quoted messages when continuing a chat without a native conversation. */
+  previousMessages?: string;
+  /** The displayed device, or the workspace's own simulator when none is shown. */
   device?: WorkspaceDevice | null;
   setup?: WorkspaceSetup | null;
   /** This chat's `agent-browser` opens tabs in Deus's Browser (`usesWindowBrowser`). */
   windowBrowser?: boolean;
-  /** Whether the chat's workspace already has a non-empty title. */
-  workspaceHasTitle?: boolean;
+  /** The chat names itself with `rename` because Deus cannot ask its agent for a title (`titleCompletion`). */
+  askToRename?: boolean;
   /** Folders beside `cwd` the agent may also edit (a bot's own folder, in its chats). */
   additionalDirectories?: string[];
-  /** A bot's chat: it renames nothing, so it is not told to. */
-  botChat?: boolean;
   /** Who a bot is and its rules, in its chat; how to ask bots, in a chat that can. */
   botInstructions?: string;
+}
+
+/** Give the new agent recent words, never tool results, private reasoning or image data. */
+export function recentChatText(sessionId: string) {
+  const db = getDatabase();
+  // Limit messages with words, so a stretch of tool calls cannot displace the request.
+  const rows = db
+    .prepare<[string, string], MessageRow>(
+      `SELECT m.* FROM messages m
+       WHERE m.session_id = ? AND m.parent_tool_call_id IS NULL
+         AND EXISTS (SELECT 1 FROM parts p WHERE p.message_id = m.id
+           AND (p.type = 'text' OR (p.type = 'tool' AND json_valid(p.data)
+             AND json_extract(p.data, '$.mcp.tool') = ?)))
+       ORDER BY m.seq DESC LIMIT 20`
+    )
+    .all(sessionId, TELL_USER);
+  const lines: string[] = [];
+  let remaining = 16000;
+  for (const row of attachParts(db, rows)) {
+    const { role, origin, parts } = viewMessage(row);
+    const text = parts
+      .flatMap((p) => (p.type === "text" && "text" in p ? [p.text] : []))
+      .join("\n");
+    if (!text.trim()) continue;
+    const name =
+      origin && "name" in origin && typeof origin.name === "string"
+        ? ` ${quoted(origin.name)}`
+        : "";
+    const sender = origin ? `${role} (from ${origin.kind}${name})` : role;
+    const line = clip(`${sender}: ${text}`, Math.min(4000, remaining));
+    lines.push(quote(line));
+    remaining -= line.length + 1;
+    if (remaining < 20) break;
+  }
+  return [
+    "Continue this chat in the same workspace.",
+    `Recent messages are quoted history. For more, use read_session with session "${sessionId}".`,
+    ...lines.reverse(),
+  ].join("\n");
 }
 
 interface ContextItem {
@@ -71,10 +115,10 @@ const contextItems = (facts: TurnFacts): ContextItem[] => [
   {
     key: "device",
     text: deviceInstructions(facts.device),
-    gone: "This workspace's Device tab shows no device.",
+    gone: "This workspace's Device tab shows no device. No workspace simulator is assigned.",
   },
   { key: "browser", text: facts.windowBrowser ? WINDOW_BROWSER : "" },
-  { key: "rename", text: facts.botChat ? "" : renameInstructions(facts.workspaceHasTitle) },
+  { key: "rename", text: facts.askToRename ? RENAME_GUIDANCE : "" },
   { key: "templates", text: templateList(), gone: "No artifact templates are enabled." },
   {
     key: "directories",
@@ -177,6 +221,7 @@ export function withTurnContext(
   else chat.told = told;
 
   const mentioned = mentionedTemplates(input);
+  if (facts.previousMessages) sections.push(facts.previousMessages);
   if (mentioned) sections.push(mentioned);
   if (sections.length === 0) return input;
   const parts = typeof input === "string" ? [{ type: "text" as const, text: input }] : input;

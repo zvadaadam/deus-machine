@@ -7,6 +7,8 @@ import { ACTIVE_TURN_STATUSES, type AgentHarness } from "@shared/enums";
 import type { ThinkingLevel } from "@shared/protocol";
 import { invalidate } from "../query-engine";
 import {
+  type AgentSwitch,
+  persistAgentSwitch,
   persistSessionStatus,
   persistSubscription,
   persistStopCredit,
@@ -127,11 +129,13 @@ export function gatewayExecution(gateway: GatewayAttribution) {
 type Turn = {
   turnId: string;
   requestedTurnId?: string;
+  unsavedSwitch?: AgentSwitch;
   phase: "preparing" | "starting" | "running";
   sentAt?: number;
   requested?: {
     harness: AgentHarness;
     subscriptionId?: string;
+    switchFrom?: AgentHarness;
     model: string;
     thinkingLevel?: string;
     permissionMode?: string;
@@ -248,10 +252,20 @@ export function admitTurn(
   if (source === "start" && !holdingTurn(id)) claimTurn(id, turnId);
   const turn = chats.get(id)?.turn;
   if (turn?.turnId !== turnId || turn.phase === "preparing") return;
-  const subscriptionId = turn.phase === "starting" && turn.requested?.subscriptionId;
+  const { requested } = turn;
+  if (turn.phase === "starting" && requested) {
+    const { harness, switchFrom } = requested;
+    const subscriptionId = turn.sharedCodexHome ? undefined : requested.subscriptionId;
+    if (switchFrom) {
+      // Either the acknowledgement or the first event can arrive first. Bind once,
+      // before session.created can supply the new agent's native conversation id.
+      const change = { harness, subscriptionId };
+      if (persistAgentSwitch(id, change).ok) notify(id);
+      else turn.unsavedSwitch = change;
+    } else if (subscriptionId && persistSubscription(id, subscriptionId))
+      invalidate(["sessions", "session"], { sessionIds: [id] });
+  }
   turn.phase = "running";
-  if (subscriptionId && !turn.sharedCodexHome && persistSubscription(id, subscriptionId))
-    invalidate(["sessions", "session"], { sessionIds: [id] });
   if (source === "answer") delete turn.setup;
   if (outputAt !== undefined) turn.lastOutputAt = outputAt;
 }

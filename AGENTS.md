@@ -74,17 +74,19 @@ Backend ⊃ Agent engine (apps/agent-server/) — in process, the standard wire 
 
 **Electron Main** — Thin shell. Window lifecycle, native dialogs, process spawning. No business logic. It starts the backend and restarts one that exits, five times at most unless one stays up a minute (`backend-process.ts`). The backend stops when the desktop does, however that ends: its stdin is a pipe the desktop holds (`apps/backend/src/lib/parent-stdin.ts`), whose first line is the backend's spawn token. The token is in no process's environment, where every child would inherit it and `ps eww` would show it; the desktop keeps it in memory (`deus-cloud-provision.ts`). The preload offers the window only what the web app calls, and never the backend's spawn token; `test/unit/desktop/ipc-surface.test.ts` holds the preload, the main handlers and the web app's calls equal, so an unused channel is deleted, not kept. Every renderer runs sandboxed, so both preloads are single CommonJS files that require only `electron`. The window's preload removes Electron's `Error invoking remote method …` wrapper from a failed call, so the person reads exactly the sentence main threw: write it for them, saying what happened and what to do. On macOS an unpackaged build names itself `Deus Dev <Electron version>` before `ready`, so its Keychain item is its own and a development run never asks for the password to another build's. A main-process handler answers only the window's own page, never a Browser-tab guest or a frame inside the window (`index.ts`); web permissions are refused unless listed (`permissions.ts`), so a page in the Browser tab gets no camera, microphone, location, notifications or other apps. Only the packaged app registers `deus://workspace?id=<workspace id>` (with `&session=<chat id>` for a chat). The main process keeps the latest link accepted by `shared/workspace-link.ts` until the window's own page asks, and hands it only the validated ids. The installed app cannot be run as Node, given Node flags or inspected, and loads only its own checked `app.asar` (the fuses in `electron-builder.yml`).
 
-**Backend (Hono)** — All business logic. DB reads/writes, config, agent event persistence, tool relay, PTY, file watching. Operations in `src/api/`, answered over the socket; the few HTTP routes under `/api`. The agent engine runs inside the backend process. A request from this computer needs no token, so it must be addressed to `localhost`, `127.0.0.1` or `[::1]` and come from no page or a page whose origin is in `DEUS_WEB_ORIGINS`, which the launcher sets (`shared/web-origins.ts`; `middleware/loopback-origin-gate.ts`): the desktop passes its window's origin (`app://deus` packaged, served by `apps/desktop/main/app-protocol.ts`; Vite's in dev), `dev:web` and the e2e runners `LOOPBACK_WEB_ORIGINS`. A backend started without it trusts no page. The app opens no remote-debugging port; agents drive the `agent-browser` CLI, one session per chat (instance-scoped `deus-<instance hash>-<chat hash>`, 15 min idle timeout, locked via a PATH launcher wrapper in `scripts/runtime/agent-clis.ts` that strips `AGENT_BROWSER_*` overrides and blocks unsafe flags). In the desktop app a local chat's CLI drives tabs of the person's Browser (see "One browser"); where there is no Deus window it runs a private headless browser. Agents open or leave a page with the person through the `BrowserShow` MCP tool (auto-opening loopback origins only; external origins wait for a click on the card's Open button).
+**Backend (Hono)** — All business logic. DB reads/writes, config, agent event persistence, tool relay, PTY, file watching. Operations in `src/api/`, answered over the socket; the few HTTP routes under `/api`. The agent engine runs inside the backend process. A request from this computer needs no token, so it must be addressed to `localhost`, `127.0.0.1` or `[::1]` and come from no page or a page whose origin is in `DEUS_WEB_ORIGINS`, which the launcher sets (`shared/web-origins.ts`; `middleware/loopback-origin-gate.ts`): the desktop passes its window's origin (`app://deus` packaged, served by `apps/desktop/main/app-protocol.ts`; Vite's in dev), `dev:web` and the e2e runners `LOOPBACK_WEB_ORIGINS`. A backend started without it trusts no page. The app opens no remote-debugging port; agents drive the `agent-browser` CLI, one session per chat (instance-scoped `deus-<instance hash>-<chat hash>`, 15 min idle timeout, locked via a PATH launcher wrapper in `scripts/runtime/agent-clis.ts` that strips `AGENT_BROWSER_*` overrides and blocks unsafe flags). In such a session `agent-browser skills get core` prints Deus's own guide (`scripts/runtime/agent-browser-skills/core/SKILL.md`, staged beside the binary); its test checks the commands, subcommands and flags the guide names against the pinned CLI's help and runs every refusal it lists through the launcher. The npm CLI has no launcher and does not carry the guide. In the desktop app a local chat's CLI drives tabs of the person's Browser (see "One browser"); where there is no Deus window it runs a private headless browser. Agents open or leave a page with the person through the `BrowserShow` MCP tool (auto-opening loopback origins only; external origins wait for a click on the card's Open button).
 
-**Agent engine** (`apps/agent-server/`) — Stateless. `@zvada/agent-server` with deus's seams: the Deus tools (one source, `deusTools`, with the session tools the backend adds beside them (`chatTools`), handed to the engine as `hostTools`: the engine gives them to every harness as the MCP server `deus_chat_tools`, in process for Claude and at its own loopback for Codex and Gemini, and each call names the session, the turn and its mode), the tool policy, checkpoint hooks and titles. No DB access, no direct frontend communication; the tools reach the backend through `host-link.ts`, which the backend registers (`startEngine`). Keep blocking work off it: it shares the backend's event loop. A turn does not survive the process (the engine keeps turns in memory), so at engine start every local chat the database still shows working or waiting is settled as an error saying Deus quit mid-turn (`settleInterruptedSessions` in `services/agent/persistence.ts`; cloud chats are the platform's to settle).
+**Agent engine** (`apps/agent-server/`) — Stateless. `@zvada/agent-server` with deus's seams: the Deus tools (one source, `deusTools`, with the session tools the backend adds beside them (`chatTools`), handed to the engine as `hostTools`: the engine gives them to every harness as the MCP server `deus_chat_tools`, in process for Claude and at its own loopback for Codex and Gemini, and each call names the session, the turn and its mode), the tool policy and checkpoint hooks. No DB access, no direct frontend communication; the tools reach the backend through `host-link.ts`, which the backend registers (`startEngine`). Keep blocking work off it: it shares the backend's event loop. A turn does not survive the process (the engine keeps turns in memory), so at engine start every local chat the database still shows working or waiting is settled as an error saying Deus quit mid-turn (`settleInterruptedSessions` in `services/agent/persistence.ts`; cloud chats are the platform's to settle).
 
-**What an agent is told.** `config.systemPromptAppend` (`services/agent/system-prompt.ts` with the session tools' words) holds only what is true for the whole conversation, so it is the same on every turn. What can change goes in the turn's input as one marked `<deus-context>` note before the person's message: setup, the Device tab's device, handing the browser to the person, renaming, artifact templates, a bot's folder and the bot rules. `services/agent/turn-context.ts` owns the list and says an item only when it is new or changed, and everything again after a compaction, a restart or a note whose turn ended before the agent spoke. An `@template` brief goes with its own message. `fromEngine` drops the note where events come in, so it is never stored or shown. To tell an agent something that can change, add an item there.
+**What an agent is told.** `config.systemPromptAppend` (`services/agent/system-prompt.ts` with the session tools' words) holds only what is true for the whole conversation, so it is the same on every turn. What can change goes in the turn's input as one marked `<deus-context>` note before the person's message: setup, the Device tab's device, handing the browser to the person, renaming (only where Deus cannot name the chat itself), artifact templates, a bot's folder and the bot rules. `services/agent/turn-context.ts` owns the list and says an item only when it is new or changed, and everything again after a compaction, a restart or a note whose turn ended before the agent spoke. An `@template` brief goes with its own message. `fromEngine` drops the note where events come in, so it is never stored or shown. To tell an agent something that can change, add an item there.
+
+**A chat's name.** When a local chat with no title has a turn accepted, Deus asks that chat's own agent, on its fast model, for 3 to 6 words through the engine's one-off `complete` (`nameChat` in `services/agent/titles.ts`). The request runs beside the turn and never holds a send. The answer names the chat and, while that has no name, its workspace, by the write that fills only an empty title (`setInitialTitles`), so a rename made meanwhile stands. The namer reads the first 2,000 characters of the message's text, without the turn's note, pictures or pasted text cards. A greeting is answered `NONE` and the next message asks again, three times at most per chat while Deus runs. A failure is logged once and shows nothing. The request and the turn's note use `titleCompletion` to select local chats that run through no gateway and whose agent offers `complete`. It excludes a bot's chat and a chat with the board tools (`namesItself` in `services/session-tools.ts`). Deus asks only when the agent runs on its CLI's own sign-in. The one-off request runs on that sign-in alone, so where an agent's turns take their credential from the environment or from the agent's settings (the engine's status has a `source` other than `login`), the request could reach another account and Deus sends nothing. `nameChat` reads the status before each request (`confirmOwnLogin`). It also sends nothing while a sign-in to that agent is under way, or when one started or ended or the login changed since the turn was sent: the turn ran on the login from before. `LocalAgents` remembers the last definite status for the turn's note, which assumes the CLI's login until one is read, so a chat on such an agent may be told to rename a turn late. A local chat Deus does not name, a bot's excepted, is told in its turn's note to call `rename` with only a `name`: one whose agent runs on another credential, a board's coordinator chat (its messages are posts in Deus's words), Gemini (its agent offers no `complete`) and a chat through a gateway. One gap is the engine's to close, since the one-off request is not tied to the turn's own credential: a project's own Claude settings can route that project's turns elsewhere while the status still says `login`, and a key replaced outside Deus reads as the same login.
 
 **Rule of thumb:** Needs native Electron API? → Main process. Everything else → Backend (or the engine's seams, for what a turn runs).
 
 ### The @zvada/agent-server package (upstream engine + wire)
 
-The agent-server runs on the upstream **[`@zvada/agent-server`](https://github.com/zvadaadam/agent-server)** package (same author as this repo): `/core` is the engine (AgentRuntime with Claude Code, Codex and the ACP adapter Gemini uses), `/protocol` the zod wire contract, `/server` the JSON-RPC 2.0 wire (per-session `seq`, bounded replay, quick-ack turns), `/client` the typed consumer the backend uses. The backend serves the engine on an in-process channel (`apps/agent-server/index.ts`: `startEngine`, `beginTurnStart`, `beforeCancel`) and talks to it through `AgentLink` (`apps/backend/src/services/agent/client.ts`); the Deus tools' requests and titles are direct calls into the backend (`host-link.ts`). Cards read a tool's own name from its part (`mcp.tool`, `toolCardName`), never the harness's spelling.
+The agent-server runs on the upstream **[`@zvada/agent-server`](https://github.com/zvadaadam/agent-server)** package (same author as this repo): `/core` is the engine (AgentRuntime with Claude Code, Codex and the ACP adapter Gemini uses), `/protocol` the zod wire contract, `/server` the JSON-RPC 2.0 wire (per-session `seq`, bounded replay, quick-ack turns), `/client` the typed consumer the backend uses. The backend serves the engine on an in-process channel (`apps/agent-server/index.ts`: `startEngine`, `beginTurnStart`, `beforeCancel`) and talks to it through `AgentLink` (`apps/backend/src/services/agent/client.ts`); the Deus tools' requests are direct calls into the backend (`host-link.ts`). Cards read a tool's own name from its part (`mcp.tool`, `toolCardName`), never the harness's spelling.
 
 When debugging agent-server behavior (event shapes, turn admission, cancel semantics, resume, provisioning), **read the package source — you have full access**:
 
@@ -106,6 +108,14 @@ When the engine reports a failed install during a local turn, `services/agent/ev
 records `_install` on that chat. Recovery elsewhere leaves the explanation intact.
 See `docs/runtime-agent-cli-ownership.md` for the tools shipped with the app.
 
+An idle local chat with no queued messages can switch between Claude Code and Codex
+on Send. A pick stays in the composer until then. The backend checks the new agent's
+installation and sign-in before closing the old session, and saves the switch when
+the engine accepts the turn. The transcript stays in the chat. The new agent starts
+a fresh conversation with recent text from `recentChatText` in `turn-context.ts`.
+If startup fails before the agent supplies a resume ID, the next turn gets that text
+again. Cloud, gateway and bot chats keep their existing agent.
+
 **Gemini** runs locally through Antigravity's `agy`. The engine downloads its pinned CLI on first use.
 Google's terms do not grant redistribution. The engine's catalog has no Gemini models.
 For a first Gemini chat, the person installs `agy` and signs in to their own Antigravity account
@@ -123,8 +133,8 @@ The Device tab streams iOS Simulators and Android emulators over WebRTC on an
 Apple silicon Mac in the desktop app or `dev:web`. Settings → Devices reads
 `deviceSupport` for the local runtime, Xcode and Android SDK and follows
 `deviceSetup` for installation progress. Opening the tab installs the pinned
-hub beside the database. The backend owns one loopback process and stops it
-three minutes after the last viewer leaves. A cloud workspace's Device tab
+hub beside the database. The backend owns one loopback process and normally
+stops it three minutes after the last viewer leaves. A cloud workspace's Device tab
 shows the EAS viewer through the backend. Hosted web is chat-only.
 
 - **Agents.** Deus ships the pinned `agent-device` CLI on the agents' PATH,
@@ -135,6 +145,92 @@ shows the EAS viewer through the backend. Hosted web is chat-only.
 - **Xcode.** Agents and the hub use the same `simulatorEnv` in
   `services/device-hub/xcode-env.ts`. It respects `DEVELOPER_DIR` and finds
   Xcode when `xcode-select` points at the Command Line Tools.
+- **Workspace simulators.** Only `createWorkspaceSimulator` creates a device.
+  Pick a source device or choose a model and runtime from `simulatorModels`.
+  Both paths use Xcode's current inventory. Each iOS group lists iPhones first.
+  The backend reuses the workspace’s available simulator for the same model
+  and iOS runtime, or asks Xcode to create a fresh one without the source’s
+  apps or accounts. `services/device-hub/workspace-simulators.ts` records the
+  returned UDID in `workspace_simulators`. Other workspaces can use the model
+  to make their own copy. They cannot start it, shut it down or report its
+  UDID as displayed. A person can start or shut down a personal simulator
+  in the Device tab. Deus never shuts it down, erases it or deletes it on
+  its own. When no device is on screen, `agentDeviceFor` names
+  the workspace’s newest recorded simulator and says it is off screen.
+  Archive shuts down the copies in the background. When the last viewer
+  leaves and simulator actions have finished, Deus retires the idle hub so
+  Restore gets a fresh input channel. Restore keeps the apps and data.
+  Permanent removal sets the copies' owner to NULL,
+  even for a copy that finishes late. `services/device-hub/simulator-cleanup.ts`
+  hides these copies and keeps each row until Xcode deletes the simulator.
+  Startup retries unfinished deletions. Confirmation and retries check every
+  UDID for live claims and recordings. A held copy stays queued even without
+  an owner. Pruning and size reads also forget
+  missing simulator folders when the CoreSimulator device set is readable.
+  An incomplete Xcode list can never remove a record.
+  Settings → Devices measures the recorded copies and can delete them all
+  after confirmation if none is in use. `eraseWorkspaceSimulator` leaves
+  the owned copy shut down. The pane restarts it only if it was running
+  and is still chosen. A working chat in the workspace or an agent-device
+  hold blocks erase. Cleanup uses only UDIDs from this database.
+- **Opening a device.** `DeviceOpen` is a write in every local chat's tool
+  list. Plan mode refuses it. The session supplies the workspace. With no model
+  it rechecks the device on screen, even Android or a personal device, and
+  answers without switching. It otherwise picks the newest available copy
+  or a copy of the requested model. If none matches, it creates one on
+  the newest compatible iOS. The default
+  is the first iPhone of the newest iOS’s ordinary runtime. An unknown
+  model gets the installed names. The workspace’s `showDevice` stream asks
+  current local windows to select the simulator. A focused tool tab stays
+  in front. The chat keeps its keyboard focus. With no device on screen,
+  agents call `DeviceOpen` first and use the flags it returns. The first
+  line names the device and system. A chat closes only its own finished
+  agent-device session. It waits or tells the person if another chat uses it.
+- **Idle copies.** The hub’s idle timer never shuts down or erases a simulator.
+  Separately, `services/device-hub/simulator-activity.ts` learns of running
+  copies at startup, at boot and after a turn in a workspace with copies.
+  A viewer, a working chat in that workspace, a pending device action or an
+  agent-device claim or recording keeps a copy in use. After 30 idle minutes
+  Deus shuts it down, keeping its apps and data. The timer never polls Xcode.
+  Tests and development can set `DEUS_SIMULATOR_IDLE_MS`. Before starting
+  a fourth copy Deus shuts down the one idle longest. If all three are in
+  use, a person can still start another. `DeviceOpen` names the busy
+  workspaces and tells the agent to wait. The cap is a courtesy. The
+  agent-device CLI can boot a stopped copy itself and Deus learns of it
+  when the turn ends.
+- **The pane** (`features/device/DevicePane.tsx`). A phone is always there and only
+  its glass changes: the picture, or a dark glass with one thing to say and one
+  way on. `deviceScene` alone decides which, so a new state is added there.
+  `phoneShape.ts` draws the body from Expo’s shapes. Over the picture Deus
+  speaks in one place, the black capsule at the top of the phone (`Capsule.tsx`).
+  An action failure comes before hints until dismissed.
+- **Pointing.** Command-Shift-D points by name (`usePointing.ts`). An iPhone
+  reads `helper/<udid>/ax` once at a time, only while visible. Start and
+  each app change ask once. Movement asks if a reading is missing, old or
+  over 1.5 s old. A reply from before a switch is stale. For 20 s after
+  each switch, so is any earlier name unless it matches the app in front.
+  No polling at rest.
+  Android reads on start and on movement after a pause. A click picks a
+  highlighted name immediately. An unnamed iPhone click waits for a new
+  request. If the app changes first, the click marks “This spot” on the
+  captured screen. Moving a pick keeps the words. Each pick captures the app and
+  picture. Enter puts the words, thing and marked picture together in the
+  draft. A failed picture leaves the words and thing. Nothing is sent.
+- **Who has the device.** `services/device-use.ts` reads agent-device’s own
+  records, its claim on the device and the log of the workspace’s session,
+  while a window shows that device. The `deviceUse` stream names the chat, its
+  last touch and the start of a recording. `agentDeviceFolder` says where the
+  log is.
+- **Look, Xcode’s window, shutdown.** `services/device-controls.ts` sets dark
+  mode and the text size and opens Xcode’s window. An iOS shutdown goes through
+  serve-sim’s route, which also closes its input channel. Without a running
+  hub Deus uses `simctl`. The hub’s own route
+  leaves it open, and after the next boot it takes taps and drops them.
+  When a boot probe fails, `watchBoots` checks Xcode's device list. A
+  confirmed shutdown overrides even a streaming picture (`simulatorPower`).
+  Reading serve-sim's discovery closes the stopped session without issuing
+  another shutdown. The next boot reconnects automatically. Only a reboot
+  with an unretired input channel needs to restart the hub.
 - **Selection.** The visible Device tab follows its workspace and device.
   `agentDeviceFor` gives the turn the iOS UDID or Android serial in that
   subscription. Every harness gets the device in its turn's note
@@ -269,12 +365,13 @@ browser. The chat's turn note tells it where it browses (`windowBrowser` in
   in its page, takes a show of an address on its own origin, whoever opened it
   (`showUrlInBrowserTabState`). A show never changes the tab whose page holds the person's focus:
   it marks its own tab unseen, or opens another behind.
-- **Not yet.** A PDF of a page that embeds another site's frame (Electron 45 never finishes it),
-  recording and performance traces on an agent's tab, each refused in words where a command can
-  tell. `window.prompt()` throws in every Browser tab: Electron has none. A full-page screenshot
-  of a page taller than one screen is scaled down to fit one screen's surface, since Electron 45
-  repeats a guest's first screen in a larger capture. A popup has no `window.opener`, as in the
-  person's own tabs.
+- **Not yet.** A PDF of a page that embeds another site's frame (Electron 45 never finishes it)
+  and performance traces on an agent's tab are refused in words. So is recording, by the
+  launcher: `record start` reports success before the link can refuse it, and the CLI then
+  loses its tab. `window.prompt()` throws in every Browser tab: Electron has none. A full-page
+  screenshot of a page larger than one screen is refused in words: Electron 45 repeats a
+  guest's first screen in a larger capture, and one scaled to fit the surface came back
+  cropped nine times in ten. A popup has no `window.opener`, as in the person's own tabs.
 - `bun run test:e2e:agent-browser` runs the journey in the built desktop app, hidden, with the
   pinned CLI. `bun run test:e2e:agent-browser:real` puts real Claude Code, Codex and Gemini through
   a form, a sign-in step, a download, a confirm, a PDF and a field in another site's frame in that
@@ -505,7 +602,7 @@ It starts the local job in `workspace-checkout.ts`. The lifecycle owner
 and writes `state`,
 `init_stage`, `setup_status`, `init_fetch_issue`, `error_message` and `error_detail`.
 The owner also records `archived_at` and `archived_by` when a workspace is archived.
-A rename is refused on an archived chat or workspace. A summary or start title names only an unnamed chat or workspace, archived or not, so a rename always stands.
+A rename is refused on an archived chat or workspace. A title Deus gives, at a start or from a message, names only an unnamed chat or workspace, archived or not, so a rename always stands.
 `workspace-lifecycle-fence.test.ts` checks the owner's imports and checks backend
 SQL and the integration CLI for lifecycle writes. Each local start has an
 in-memory attempt token. Archiving aborts that checkout and waits for its git
@@ -720,7 +817,7 @@ With Customize on too, its Bots tab lists them and the skipped folders. A folder
 A bot's chat is the bot's one open chat in a workspace (`sessions.bot_id`, `services/bots/chats.ts`). It has no starter (who asked is in `bot_asks`; it serves every chat of its workspace), no `tell_user`, no board tools and no tools of its own, and it never opens a tab by itself. `botChatIn` opens it; when the bot's agent changed it starts a new one and hides the old, unless the old one runs a turn or has messages waiting. In the tab bar it takes no number (its title is the bot's name), Reopen shows its bot's tile, and Cmd+Shift+T brings it back only when the person closed it in this visit.
 The person opens it directly with the bots button beside "+" (`features/session/ui/tabs/BotsMenu.tsx`), offered in a local workspace while Bots is on and the person keeps a bot. Its menu lists each bot's tile, name and role; choosing one calls `openBotChat` and opens the chat it returns as a tab, through `openChat` as the chips do. `openBotChat` (`services/bots/chats.ts`) makes the bot folder's first commit, then in one transaction checks again and runs `botChatIn`; it records no ask. It refuses in words when Bots is off, when the workspace is not a ready local one, when there is no such bot and when the bot has no model. With no messages yet, a bot's chat shows the bot's tile, name and role and one line on talking to it (`features/bots/BotIntro.tsx`).
 While its latest turn came from an ask (`asked` on the workspace's chats, derived in `withWorkspaceChats` in `db/queries.ts`), it marks nothing unread and its end or failure sends no notification: the asking chat reports them. Its questions and plans notify as any chat's.
-While Bots is on, every bot chat gets one rule set, read each turn (`botTools` in `services/bots/tools.ts`): it works in the workspace it was asked into, its own folder is named to it (`additionalDirectories`, which limits nothing: bot chats run with full access like every chat; the turn's note names it as the bot's to edit), and it changes its brief or notes only on the person's own word, typed to it or in the conversation attached to an ask. What it writes there reaches every later chat of that bot. Whatever the setting, a bot's chat (by `bot_id`) has of the session tools only those that read and `send_feedback`, without `OPERATOR_GUIDANCE`; it is not told to rename, and its summary names neither it nor its workspace (`setInitialTitles`).
+While Bots is on, every bot chat gets one rule set, read each turn (`botTools` in `services/bots/tools.ts`): it works in the workspace it was asked into, its own folder is named to it (`additionalDirectories`, which limits nothing: bot chats run with full access like every chat; the turn's note names it as the bot's to edit), and it changes its brief or notes only on the person's own word, typed to it or in the conversation attached to an ask. What it writes there reaches every later chat of that bot. Whatever the setting, a bot's chat (by `bot_id`) has of the session tools only those that read and `send_feedback`, without `OPERATOR_GUIDANCE`; it is not told to rename, and Deus names neither it nor its workspace (`titleCompletion`, `setInitialTitles`).
 The bot's folder is a git repository from its chat's first use, an ask or the person opening it (`initRepository` in `services/bots/commits.ts`, which warns of a failure and never refuses for one). After each turn of its chats Deus commits what changed in the folder since the last commit as "<Name> in <workspace>" (without the person's identity, signing or hooks) and then pushes the `bots` read, whoever committed; the window also reads it again when it regains focus. Two chats writing at once can share a commit, so a commit is a snapshot of the folder, not one turn. Customize shows the history. Deus's git there uses the folder's own `.git` folder and no other (`inFolder`, `ownRepository`): never a repository around it (a dev `.deus-dev` sits in a checkout) or one a linked `.git` names.
 A send to a bot's chat runs on the bot's agent, model and thinking whatever the send names, and never through a gateway: `sendMessageOnce` applies `botSettings` (`services/bots/chats.ts`) where every send is admitted. A chat on another agent than its bot's, or already bound to a gateway, keeps its own. `runsAsBot` in `shared/bots.ts` is that rule, and the composer shows the bot's agent and model in place of the picker by the same rule.
 When the person tags `@Name`, the chat's agent writes the ask and its `ask_bot` call (`askBot` in `services/bots/asks.ts`) records a `bot_asks` row and queues the ask in the bot's chat. The asking chat's conversation goes with it (`shared/bot-messages.ts`), read from its last 40 messages: the person's words of each turn, steers included, and its agent's closing words, each clipped to 800 characters, the newest kept up to 6,000 in all. A call made in Plan mode, while off, or after its turn was stopped records nothing.
@@ -782,7 +879,7 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   sends before the first answer, and only the first is acted on, refused or
   not, until the relay says that client left. A pairing request is answered
   once as well.
-- **Who is calling.** An admitted connection carries one `Caller`
+- **Who is calling.** An admitted WebSocket connection carries one `Caller`
   (`api/registry.ts`) to the handler its frame asks for and to the tools: this
   computer's window, a device on the local network, a device through the relay,
   or an assistant. Handlers ask `caller.kind`; only a device has a device id,
@@ -855,6 +952,18 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   `setAssistantAccess`, `removeAssistant` in `shared/api/assistants.ts`) is
   full access only. The address a person pastes into one is the tunnel's, on
   `relayStatus` (`assistantUrl`).
+- **Apps on this computer** (Experimental) use the same tools without an account
+  or relay. The private `local_apps` preference is off by default. With `read`
+  or `operate`, `services/assistants/local-apps.ts` answers only
+  `POST http://127.0.0.1:43870/mcp/<key>` (43871 in development,
+  `DEUS_LOCAL_APPS_PORT` in tests). It refuses any Origin and any Host outside
+  loopback. It calls `agentMcp` as “Local app”. All local apps share that
+  assistant and its call limit. Only this computer's window reads or changes
+  these settings. The live `localApps` read and both writes give access, state
+  and port. Only `localAppsAddress` gives the key. If the listener cannot start,
+  it reports `unavailable` and tries again on the next change or restart.
+  A request a local app abandons keeps running, but turning access off or
+  replacing the address ends it at once.
 - **What an assistant reaches**: one operation, `agentMcp` (one MCP JSON-RPC
   message or a batch in, the response, an array or null out). This computer
   answers MCP itself: the handler is `createMcpHandler` from
@@ -864,7 +973,9 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   they connect. The registry refuses an assistant everything else
   (`ASSISTANT_OPERATIONS`) and the query engine its `q:subscribe` and
   `q:tool_response`; this computer's window and paired devices may call
-  `agentMcp` too. A first contact is recorded at admission, so one that has
+  `agentMcp` too. Each assistant client may make 120 tool calls in the minute
+  from its first call, counting each call in a batch.
+  A first contact is recorded at admission, so one that has
   only sent `initialize` is already listed. The host's `authorize` decides per
   call: `pending` and `denied` run no tool, `read` only the tools that read
   (and `send_feedback`); the window and paired devices run every tool. A
@@ -886,8 +997,8 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   `start_session`, `send_message`, `answer_request`, `stop_sessions` and
   `archive`, with their words, waits, rules and limits. Deus hosts them
   (`services/operator/host.ts`) and adds `read_queue`, `manage_queue`, `read_changes`,
-  `rename` for a chat or workspace, `add_project` and `send_feedback` (a report about Deus
-  itself to the Deus team's Hivenet board,
+  `read_pull_requests`, `rename` for a chat or workspace, `add_project` and `send_feedback`
+  (a report about Deus itself to the Deus team's Hivenet board,
   `services/operator/feedback.ts`: the report alone,
   `consent.telemetry: false`). The registry refuses project removal as an assistant operation.
   Neither the assistant nor the chat tool list offers it.
@@ -896,7 +1007,15 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   not listed); a workspace being set up is its first chat under the id minted
   with it (`first_session_id`). A tool that reads changes no row
   (`assistants-host.test.ts` holds every read-only tool to SQLite's change
-  count). Who started each workspace, chat and message
+  count). `read_pull_requests` asks GitHub now for up to 20 session references,
+  three lookups at a time. It answers once per workspace it resolves, in the
+  order asked, and changes no row. If time runs out while finding the sessions,
+  the last line counts unread session references. When it cannot check a workspace,
+  it says why if known, including when there is no local checkout or the call
+  ran out of time. It marks any saved state "not checked now" and says how
+  long ago it was saved. Before the first check it can still give the link
+  from the GitHub picker.
+  Who started each workspace, chat and message
   is kept (`started_by`, `messages.origin`), and the agent reading a message
   is told who sent it. `list_sessions` dates a working chat by its last agent event, or
   its send until one arrives. Other chats use their last prompt or turn end, whichever is later.
@@ -904,6 +1023,9 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   default. If the turn ends before reading the message, it goes first in the queue.
   A kept steer runs only as its own turn, even with `send_now`. The host finds read
   steers in `messages.steer_id` and kept ones in `turns.outcome.undeliveredSteers`.
+  A `start_session` the same caller repeats unchanged within 30 seconds names the session
+  the first one made and starts nothing (the package's rule, so a retry after a lost answer
+  makes no second workspace). A different `title` starts the task again.
   For a new workspace, `start` holds the first task until its chat is ready and sends
   it as the turn the package minted. A stop drops it. If setup takes over 30 minutes
   or the first send fails, the chat says so unless another turn took it. At its commit, in one synchronous step, the host refuses
@@ -970,7 +1092,8 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   (`sessionTools` in `services/session-tools.ts`, registered with the agent service and
   handed to the engine with the Deus tools in one source): the chat itself is
   the caller and plan mode reads only. Of the writes that target a chat, only
-  `rename` can target the caller. Depth, chats per starter and starts per minute are limited. The turn's
+  `rename` can target the caller: with only a `name` it renames the calling chat and names its
+  workspace while that has no title (`renameOwnChat`). Depth, chats per starter and starts per minute are limited. The turn's
   instructions carry the package's `OPERATOR_GUIDANCE`, a bot's chat's excepted. For this computer's `deus://workspace`
   links, give `read_session` the link's `session` value as `session`. Without it, pass the link's `id`
   as `session` to read the workspace's current chat (`workspace-context.ts`). "Sent from"
@@ -1271,6 +1394,9 @@ New Codex chats use a private `CODEX_HOME` per chat under `<database>.subscripti
 the login keeps the thread in place (`chatMoves`). A Codex chat from before subscriptions keeps its
 original terminal home and a NULL `subscription_id`. Claude keeps history and settings in the login folder.
 Changing logins for either of those histories requires a new chat. A Claude login with started chats cannot be removed.
+Switching the chat's agent starts a new conversation there, on the login picked for that agent or its default.
+`persistAgentSwitch` writes the agent, its login and its resume id together. A chat on an added login names itself,
+since `nameChat` asks on this computer's.
 
 Usage comes from idle reads and from the limits a running turn reports, newest first per window
 (`subscription-usage.ts`). A window that was not reported is unknown, never zero, and one whose reset has passed says nothing.
@@ -1298,7 +1424,7 @@ through `services/gateways/connections.ts`, one read at a time per revision. A t
 use the validated `retryAt` for Continue, and use `reason` for credential refusal. Never match gateway error text.
 `mergeProxyExclusions` in `shared/lib/child-env.ts` preserves loopback at backend start and when the login shell is merged, so gateway and engine relay traffic stays direct.
 The backend adds the loopback names to both `NO_PROXY` and `no_proxy` for itself and everything it starts, terminals included.
-`fromThisComputer` in `api/gateways.ts` limits changes to this computer, including its window. Paired devices and assistants can read the public list.
+`fromThisComputer` in `api/registry.ts` limits gateway changes to this computer's window. Paired devices can read the public list.
 `test/e2e/model-picker.browser.mjs` covers the gateway rail, agent tabs, model list and thinking column.
 
 ### Adding an operation or a stream
@@ -1317,7 +1443,7 @@ The backend adds the loopback names to both `NO_PROXY` and `no_proxy` for itself
 
 ## Database
 
-Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 24 tables in `shared/schema.ts` are `repositories`, `workspaces`, `subscriptions`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `bot_asks`, `coordinator_reports`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards`, `board_messages`, `board_workers`, `board_attachments`, `board_message_reactions`, `artifacts`, `artifact_versions` and `artifact_comments`.
+Own SQLite at `~/Library/Application Support/com.deus.app/deus.db`. The 25 tables in `shared/schema.ts` are `repositories`, `workspaces`, `workspace_simulators`, `subscriptions`, `sessions`, `messages`, `turns`, `parts`, `compactions`, `bot_asks`, `coordinator_reports`, `paired_devices`, `assistants`, `automations`, `automation_runs`, `extension_installations`, `integration_connections`, `boards`, `board_messages`, `board_workers`, `board_attachments`, `board_message_reactions`, `artifacts`, `artifact_versions` and `artifact_comments`.
 
 - The backend source and a checkout's `deus start` default to `.deus-dev/deus.db`. The dev desktop and `dev:web` pass a nonempty `DATABASE_PATH` through as written. Relative paths start in the backend's working directory. When that path matches the installed default in a legacy `DEUS_PACKAGED=1` shell, the dev launcher or source backend drops the override and logs why. The packaged runtime sets its installed default before loading the backend. The dev desktop keeps its Electron profile in `.deus-dev`, so each new worktree starts signed out.
 - Before it uses the database, each backend takes a SQLite write lock on the `.owner` sidecar. It waits up to twenty seconds so the previous backend can drain a stuck turn and stop its agent processes after a force-quit. The OS releases the lock on exit, including a crash.
@@ -1339,7 +1465,7 @@ The desktop, npm CLI and hosted web ship together from a release tag. See [docs/
 
 Run `bun run check` before pushing. It runs the CI groups for this platform and
 reports each command. Use `bun run check <group>` for one group.
-Its `journeys` group runs `test:e2e:workspace-start` and `test:e2e:operate` (the session tools against the real backend with a scripted model), its `cloud` group `test:e2e:cloud`, `test:e2e:remote-preview` and `test:e2e:assistants:standin` (an assistant through the real relay with a stand-in for Deus Cloud), and its `runtime-macos` group `test:e2e:artifact-protocol`. Its `app` and `journeys` groups also run browser journeys by file (`scripts/check.mjs` lists them). A `test:e2e:*` runner in no group is outside the gate, so run the ones your change touches (see [test/e2e/README.md](test/e2e/README.md)).
+Its `journeys` group runs `test:e2e:workspace-start` and `test:e2e:operate` (the session tools against the real backend with a scripted model), its `cloud` group `test:e2e:cloud`, `test:e2e:remote-preview` and `test:e2e:assistants:standin` (an assistant through the real relay with a stand-in for Deus Cloud), and its `runtime-macos` group `test:e2e:device-tab` (the Device tab with stand-ins for Xcode, Expo’s server and a simulator’s screen) and `test:e2e:artifact-protocol`. Its `app` and `journeys` groups also run browser journeys by file (`scripts/check.mjs` lists them). A `test:e2e:*` runner in no group is outside the gate, so run the ones your change touches (see [test/e2e/README.md](test/e2e/README.md)).
 Desktop checks launch the app through `test/e2e/lib/launch-in-background.mjs` and browsers run headless so every local test leaves the foreground to the person.
 The gate runs the packaged Electron smoke only in CI because it opens a window.
 Only a backend running with `NODE_ENV=production` reports errors. `server.ts` reads it when it runs, in the CLI's bundle too (`apps/backend/build.ts`).
@@ -1351,10 +1477,11 @@ Vitest with `vi.mock()` and `vi.hoisted()`. Tests live outside `src/` — never 
 The backend unit tests run the checkout on Node. The desktop ships a Bun backend,
 with `bun:sqlite` behind `apps/backend/src/lib/sqlite.ts` and Bun's own terminal
 behind `openPty` in `services/pty.service.ts`. `bun run test:bun` runs
-`sqlite-parity.test.ts`, `pty-parity.test.ts`, `terminal-screen.test.ts` and
-`fs-watcher-parity.test.ts` on that runtime. The same files run on Node inside
-`test:backend`. Add a case there when the backend starts using another SQLite or
-terminal call.
+`sql-schema-check.test.ts`, `sqlite-parity.test.ts`, `pty-parity.test.ts`,
+`terminal-screen.test.ts`, `fs-watcher-parity.test.ts`, `ws-parity.test.ts` and
+`local-apps-parity.test.ts` on that runtime. The same files run on Node inside
+`test:backend`. Add a case there when the backend starts using another SQLite,
+terminal or listener call.
 
 `bun run smoke:cli-package` packs the npm CLI, installs the
 tarball into an empty folder and runs `deus --version` and `deus start`. It

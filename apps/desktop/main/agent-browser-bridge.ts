@@ -279,6 +279,8 @@ export const ANSWERED = new Set([
 
 const trace = "Deus's browser cannot record a performance trace yet.";
 const recording = "Deus's browser cannot record a tab yet.";
+const oversizedScreenshot =
+  "Deus's browser cannot capture a page larger than one screen in one picture yet. Scroll and take a screenshot of each part.";
 const windowSize = "The size of the Deus window is up to the person.";
 export const REFUSED = new Map([
   ["Browser.getWindowForTarget", windowSize],
@@ -733,23 +735,18 @@ export function serveAgentBrowser(
     if (!FORWARDED.has(method)) throw new Error("Missing browser command handler.");
     if (method === "Page.captureScreenshot") {
       params = { ...params, fromSurface: true };
-      // Electron 45 tiles the guest's first viewport into a larger capture.
-      // Fit the CLI's full-page clip on the surface without resizing the page.
-      const clip = params.clip as { width: number; height: number; scale?: number } | undefined;
-      if (params.captureBeyondViewport && clip) {
-        const { cssVisualViewport: view } = await page.debugger.sendCommand(
+      if (params.captureBeyondViewport) {
+        const { cssVisualViewport: view, cssContentSize } = await page.debugger.sendCommand(
           "Page.getLayoutMetrics",
           {},
           frame
         );
         if (closed || attached.get(sessionId) !== at) throw new Error("That tab is closed.");
-        const asked = clip.scale ?? 1;
-        const scale = Math.min(
-          asked,
-          view.clientWidth / clip.width,
-          view.clientHeight / clip.height
-        );
-        if (scale > 0 && scale < asked) params.clip = { ...clip, scale };
+        // Electron 45 repeats the first screen or crops it if scaled. The CLI's clip
+        // comes from the CSS content size, so allow one CSS pixel for rounding.
+        const { width, height } = params.clip ?? cssContentSize;
+        if (width > view.clientWidth + 1 || height > view.clientHeight + 1)
+          throw new Error(oversizedScreenshot);
       }
     }
     return page.debugger.sendCommand(method, storageParams(page, method, params), frame);

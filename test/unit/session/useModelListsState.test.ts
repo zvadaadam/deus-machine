@@ -22,7 +22,7 @@ vi.mock("@/shared/config/webDirectMode", () => ({ isCloudDirectWebMode: () => fa
 vi.mock("@/features/settings/api", () => ({ useDefaultThinkingLevel: () => "high" }));
 
 const { useChatModel } = await import("@/shared/hooks/useModelLists");
-const { modelPickerView } = await import("@/shared/agents/picker");
+const { modelPickerView, pickerPage } = await import("@/shared/agents/picker");
 const { useNewChatSelection } =
   await import("@/features/repository/ui/composer/useNewChatSelection");
 const { setStoredModel } = await import("@/features/session/lib/modelPreference");
@@ -128,6 +128,34 @@ describe("the harnesses a picker offers", () => {
     } finally {
       state.readingGateways = false;
     }
+  });
+
+  it("only switches an eligible local chat on a deliberate pick", () => {
+    const harness = "claude-code";
+    const picked = "codex-app-server:gpt-6.3-astra";
+    const chat = { cloud: false, harness, gatewayRevision: null, picked };
+    const original = useChatModel(chat);
+    expect(original.agentHarness).toBe(harness);
+    const staged = { ...chat, beforeSwitch: "claude-code:opus" };
+    expect(useChatModel(staged)).toMatchObject({ model: picked, switchFrom: harness });
+    expect(useChatModel({ ...staged, cloud: true }).agentHarness).toBe(harness);
+    expect(useChatModel({ ...staged, gatewayRevision: "pinned" }).agentHarness).toBe(harness);
+    expect(useChatModel({ ...staged, picked: "gemini:previous" }).agentHarness).toBe(harness);
+    const page = (agent: string, switchable: boolean) =>
+      pickerPage(
+        {
+          ...original,
+          model: original.model,
+          hasMessages: true,
+          thinkingLevel: "high",
+          switchable,
+        },
+        modelPickerView(original.lists, original.model),
+        { source: "subscriptions", agent }
+      );
+    expect(page("codex-app-server", true).newChat).toBe(false);
+    expect(page("codex-app-server", false).newChat).toBe(true);
+    expect(page("gemini", true).newChat).toBe(true);
   });
 
   it("keeps a started chat on its own route when a pick names a missing gateway", () => {

@@ -32,7 +32,6 @@ import type {
 } from "@zvada/agent-server/protocol";
 import type { ErrorCategory } from "@shared/protocol-types";
 import { getTurn, saveTurn } from "../../db/turns";
-import { setInitialTitles } from "../../db/queries";
 import { isUnknownPart } from "@shared/protocol-types";
 import { getDatabase } from "../../lib/database";
 import { getErrorMessage } from "@shared/lib/errors";
@@ -527,6 +526,28 @@ export function settleInterruptedSessions(): WriteResult<string[]> {
 // Metadata
 // ============================================================================
 
+export type AgentSwitch = { harness: string; subscriptionId?: string };
+
+/** The transcript belongs to the chat. The login, resume id and context gauge belong to the agent. */
+export function persistAgentSwitch(
+  sessionId: string,
+  { harness, subscriptionId }: AgentSwitch,
+  nativeSessionId: string | null = null
+): WriteResult<void> {
+  try {
+    getDatabase()
+      .prepare(
+        `UPDATE sessions SET agent_harness = ?, subscription_id = ?, agent_session_id = ?,
+         context_token_count = 0, context_used_percent = 0, updated_at = datetime('now')
+         WHERE id = ?`
+      )
+      .run(harness, subscriptionId ?? null, nativeSessionId, sessionId);
+    return { ok: true, value: undefined };
+  } catch (error) {
+    return failed("agent switch", error);
+  }
+}
+
 /** Store the harness-native session id so the next turn can resume it. */
 export function persistAgentSessionId(
   sessionId: string,
@@ -540,15 +561,6 @@ export function persistAgentSessionId(
     return { ok: true, value: undefined };
   } catch (error) {
     return failed("session.created", error);
-  }
-}
-
-/** Its value: whether the workspace took the title too. */
-export function persistSessionTitle(sessionId: string, title: string): WriteResult<boolean> {
-  try {
-    return { ok: true, value: setInitialTitles(getDatabase(), sessionId, title, "summary") };
-  } catch (error) {
-    return failed("session title", error);
   }
 }
 

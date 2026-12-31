@@ -160,7 +160,7 @@ export async function play(task, model, client, prompt, ask) {
         assert(input.includes(prompt), "missing task prompt");
         if (codex) assert(input.includes("mcp__deus"), "missing deferred namespace");
         else {
-          assert.equal(body.tools.length, 16);
+          assert.equal(body.tools.length, 17);
           for (const { tool } of steps)
             assert(
               body.tools.some((t) => t.name === "mcp__deus__" + tool),

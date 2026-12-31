@@ -1,8 +1,9 @@
 import path from "node:path";
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { ADDITIVE_COLUMNS, BACKFILL_SQL, SCHEMA_SQL } from "@shared/schema";
+import { openSqliteDatabase } from "../../../src/lib/sqlite";
 
 const backendRoot = path.resolve(__dirname, "../../..");
 
@@ -627,7 +628,7 @@ describe("SQL schema and row-type verification", () => {
   const program = createBackendProgram();
 
   it("validates SCHEMA_SQL, BACKFILL_SQL, and ADDITIVE_COLUMNS consistency", () => {
-    const db = new Database(":memory:");
+    const db = openSqliteDatabase(":memory:");
     try {
       db.exec(SCHEMA_SQL);
       db.exec(BACKFILL_SQL);
@@ -649,7 +650,7 @@ describe("SQL schema and row-type verification", () => {
   });
 
   it("verifies every backend SQL query against shared/schema.ts via SQLite EXPLAIN", () => {
-    const db = new Database(":memory:");
+    const db = openSqliteDatabase(":memory:");
     db.exec(SCHEMA_SQL);
     try {
       const checker = program.getTypeChecker();
@@ -677,7 +678,7 @@ describe("SQL schema and row-type verification", () => {
   });
 
   it("keeps apps/backend/src/db/types.ts row interfaces in sync with SCHEMA_SQL columns", () => {
-    const db = new Database(":memory:");
+    const db = openSqliteDatabase(":memory:");
     db.exec(SCHEMA_SQL);
     try {
       const typesFile = program.getSourceFile(path.join(backendRoot, "src/db/types.ts"));
@@ -714,7 +715,7 @@ describe("SQL schema and row-type verification", () => {
   });
 
   it("catches bad columns, bad tables, and opaque dynamic SQL in synthetic examples", () => {
-    const db = new Database(":memory:");
+    const db = openSqliteDatabase(":memory:");
     db.exec(SCHEMA_SQL);
     try {
       const virtualPath = path.join(backendRoot, "src/__synthetic_sql_check__.ts");

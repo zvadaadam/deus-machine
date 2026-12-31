@@ -66,6 +66,8 @@ interface ContentViewProps {
   isWatched?: boolean;
   /** Insert a code review prompt into the chat input */
   onReview?: () => void;
+  /** Send the chat a message at once. Absent while there is no chat. */
+  onSendAgentMessage?: (text: string) => void;
   /** The workspace's tab gates (`tabsFor`). */
   visibility: ContentTabVisibility;
   /** Workspace environment tasks for New Tab quick actions */
@@ -84,6 +86,7 @@ export function ContentView({
   panelVisible = true,
   isWatched = false,
   onReview,
+  onSendAgentMessage,
   visibility,
   environmentTasks,
   onRunTask,
@@ -137,6 +140,7 @@ export function ContentView({
               key={workspace.id}
               workspaceId={workspace.id}
               defaultSession={workspace.current_session_id ?? null}
+              onSendAgentMessage={onSendAgentMessage}
             />
           </Suspense>
         )

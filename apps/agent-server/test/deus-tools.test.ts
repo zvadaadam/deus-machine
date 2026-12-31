@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const { mockFrontendAPI } = vi.hoisted(() => ({
   mockFrontendAPI: {
     hasAgentMessages: vi.fn(() => false),
+    requestDeviceOpen: vi.fn(),
     requestGetDiff: vi.fn(),
     requestDiffComment: vi.fn(),
     requestGetTerminalOutput: vi.fn(),
@@ -12,7 +13,6 @@ const { mockFrontendAPI } = vi.hoisted(() => ({
 }));
 vi.mock("../host-link", () => ({
   HostRpc: mockFrontendAPI,
-  notifyTitle: vi.fn(),
 }));
 
 import type { HostToolSource } from "@zvada/agent-server/core";
@@ -96,7 +96,8 @@ describe("deusTools", () => {
   it("registers all workspace + browser handoff + recording + artifact tools", () => {
     const tools = getRegisteredTools(server);
     const toolNames = Object.keys(tools);
-    expect(toolNames).toHaveLength(16);
+    expect(toolNames).toHaveLength(17);
+    expect(toolNames).toContain("DeviceOpen");
     expect(toolNames).not.toContain(TELL_USER);
     // Workspace tools (questions are Claude's own AskUserQuestion, through the engine)
     expect(toolNames).not.toContain("AskUserQuestion");
@@ -151,6 +152,51 @@ describe("deusTools", () => {
     expect(toolNames).toContain("recording_status");
     expect(toolNames).toContain("recording_focus");
     expect(toolNames).toContain("recording_hold");
+  });
+
+  it("refuses a declared write by name in Plan mode and leaves unannotated tools alone", async () => {
+    const plan = { ...CALLER, permissionMode: "plan" as const };
+    const diff = server.tools.find((t) => t.name === "GetWorkspaceDiff")!;
+    expect(diff.annotations).toBeUndefined();
+    mockFrontendAPI.requestGetDiff.mockResolvedValue({ diff: "file" });
+    await server.call(diff.name, {}, plan, new AbortController().signal);
+    expect(mockFrontendAPI.requestGetDiff).toHaveBeenCalledOnce();
+    Object.assign(diff, { annotations: { readOnly: false } });
+    await expect(
+      server.call(diff.name, {}, plan, new AbortController().signal)
+    ).resolves.toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringMatching(/Plan mode.*GetWorkspaceDiff/) }],
+    });
+    expect(mockFrontendAPI.requestGetDiff).toHaveBeenCalledOnce();
+  });
+
+  it("keeps DeviceOpen on the list and refuses a Plan call before reaching the host", async () => {
+    const device = server.tools.find((t) => t.name === "DeviceOpen")!;
+    expect(device.annotations?.readOnly).toBeFalsy();
+    const signal = new AbortController().signal;
+    await expect(
+      server.call(device.name, {}, { ...CALLER, permissionMode: "plan" }, signal)
+    ).resolves.toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringMatching(/Plan mode.*DeviceOpen/) }],
+    });
+    await expect(server.call(device.name, { model: " " }, CALLER, signal)).rejects.toThrow();
+    expect(mockFrontendAPI.requestDeviceOpen).not.toHaveBeenCalled();
+    mockFrontendAPI.requestDeviceOpen.mockResolvedValueOnce("iPhone 17");
+    expect(
+      await server.call(device.name, { model: " iPhone 17 ", sessionId: "another" }, CALLER, signal)
+    ).toEqual({ content: [{ type: "text", text: "iPhone 17" }] });
+    expect(mockFrontendAPI.requestDeviceOpen).toHaveBeenCalledWith({
+      sessionId: SESSION_ID,
+      model: "iPhone 17",
+      signal,
+    });
+    mockFrontendAPI.requestDeviceOpen.mockRejectedValueOnce(new Error("Choose a model."));
+    expect(await server.call(device.name, {}, CALLER, signal)).toMatchObject({
+      isError: true,
+      content: [{ text: "Choose a model." }],
+    });
   });
 
   it("adds just the read-only message tool and checks its Markdown before confirming the send", async () => {

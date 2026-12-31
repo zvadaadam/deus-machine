@@ -248,6 +248,7 @@ export type SendMessageVariables = {
   content: string;
   model: string;
   agentHarness: AgentHarness;
+  switchFrom?: AgentHarness;
   gatewayRevision?: string;
   subscriptionId?: string;
   permissionMode?: string;

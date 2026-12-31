@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
+import { AGENT_BROWSER_PLATFORM_PACKAGES } from "../../../shared/lib/agent-browser-platform";
 import { stagedBinDir } from "../../../shared/lib/cli-path";
 import { AGENT_CLI_TARGETS, prepareAgentClis } from "../../../scripts/runtime/agent-clis";
 
@@ -32,6 +33,10 @@ vi.mock("../../../scripts/runtime/lib/release-archive.mjs", () => ({
 const require = createRequire(import.meta.url);
 const { assertPackagedBin } = require("../../../scripts/runtime/electron-builder-after-pack.cjs");
 const { FileMatcher, copyFiles } = require("app-builder-lib/out/fileMatcher.js");
+const guide = readFileSync(
+  new URL("../../../scripts/runtime/agent-browser-skills/core/SKILL.md", import.meta.url),
+  "utf8"
+);
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -63,6 +68,7 @@ async function stage(target: (typeof AGENT_CLI_TARGETS)[number]) {
     true
   );
   const binDir = stagedBinDir(root, target.runtimeKey);
+  write(path.join(binDir, "agent-browser-skills/stale/SKILL.md"), "stale");
   write(path.join(binDir, "claude"), "stale", true);
   write(path.join(binDir, "codex-runtime/bin/codex"), "stale", true);
   symlinkSync("codex-runtime/bin/codex", path.join(binDir, "codex"));
@@ -121,12 +127,43 @@ describe("bundled tools", () => {
       expect(readFileSync(path.join(packaged, "bin/agent-browser-bin"), "utf8")).toBe(
         "agent-browser"
       );
+      expect(readFileSync(path.join(bin, "agent-browser-skills/core/SKILL.md"), "utf8")).toBe(
+        guide
+      );
+      expect(existsSync(path.join(bin, "agent-browser-skills/stale"))).toBe(false);
       expect(existsSync(path.join(packaged, "bin/index.js.map"))).toBe(false);
     }
   );
 });
 
 describe("locked agent-browser launcher", () => {
+  it("documents only commands, subcommands and flags the pinned CLI knows", () => {
+    const platform =
+      `${process.platform}-${process.arch}` as keyof typeof AGENT_BROWSER_PLATFORM_PACKAGES;
+    const { pkg, entry } = AGENT_BROWSER_PLATFORM_PACKAGES[platform];
+    const binary = require.resolve(`${pkg}/${entry}`);
+    const help = (...args: string[]) =>
+      execFileSync(binary, [...args, "--help"], {
+        encoding: "utf8",
+        env: { HOME: os.tmpdir(), AGENT_BROWSER_NO_VERSION_CHECK: "1" },
+      });
+    const global = help();
+    // Read the indented loop examples just like the inline commands.
+    const examples = guide.replace(/^ {4}(agent-browser [^#\n]+)/gm, "`$1`");
+    for (const [, example] of examples.matchAll(/`(?:agent-browser )?([^`]+)`/g)) {
+      if (["<command> --help", "&&", "alert", "confirm"].includes(example)) continue;
+      const [command, arg] = example.split(" ");
+      const usage = command.startsWith("-") ? global : help(command);
+      if (!command.startsWith("-")) expect(usage).toContain(`agent-browser ${command} - `);
+      if (arg && /^[a-z]+$/.test(arg) && command !== "scroll") {
+        expect(usage, example).toMatch(new RegExp(`^  ${arg} `, "m"));
+      }
+      for (const [, flag] of example.matchAll(/(?:^|\s)(--?[\w-]+)/g)) {
+        expect(usage, example).toMatch(new RegExp(`^ +${flag}[, ]`, "m"));
+      }
+    }
+  });
+
   async function createLauncherFixture() {
     const target = AGENT_CLI_TARGETS[0];
     const { binDir } = await stage(target);
@@ -171,6 +208,18 @@ describe("locked agent-browser launcher", () => {
     DEUS_AGENT_BROWSER_IDLE_TIMEOUT_MS: "900000",
   };
 
+  it("refuses every invocation listed under What this session refuses", async () => {
+    const { launcher } = await createLauncherFixture();
+    const section = guide.split("## What this session refuses")[1].split("##")[0];
+    const names = [...section.matchAll(/`([^`]+)`/g)];
+    expect(names.length).toBeGreaterThanOrEqual(10);
+    for (const [, name] of names) {
+      const res = runLauncher(launcher, name.split(" "), LOCKED_ENV);
+      expect(res.status, name).toBe(2);
+      expect(res.stderr).toContain(`'${name}' is not allowed in a managed Deus session.`);
+    }
+  });
+
   it("strips inherited AGENT_BROWSER_* overrides and locks session/config inside a turn", async () => {
     const { launcher } = await createLauncherFixture();
     const res = runLauncher(launcher, ["open", "http://localhost:3000"], {
@@ -182,16 +231,46 @@ describe("locked agent-browser launcher", () => {
       AGENT_BROWSER_ALLOW_FILE_ACCESS: "1",
       AGENT_BROWSER_HEADED: "1",
       AGENT_BROWSER_SESSION: "hijacked",
+      AGENT_BROWSER_SKILLS_DIR: "/tmp/other-skills",
     });
     expect(res.status).toBe(0);
     const parsed = JSON.parse(res.stdout) as { argv: string[]; env: Record<string, string> };
     expect(parsed.argv).toEqual(["open", "http://localhost:3000"]);
     expect(parsed.env).toEqual({
       AGENT_BROWSER_SESSION: "deus-abcd1234-chat0001",
+      AGENT_BROWSER_SKILLS_DIR: path.join(path.dirname(launcher), "agent-browser-skills"),
       AGENT_BROWSER_CONFIG: "/tmp/deus-empty.json",
       AGENT_BROWSER_IDLE_TIMEOUT_MS: "900000",
       AGENT_BROWSER_NO_VERSION_CHECK: "1",
     });
+  });
+
+  it.each([
+    "auth",
+    "batch",
+    "connect",
+    "profiles",
+    "dashboard",
+    "plugin",
+    "plugins",
+    "record",
+    "session list",
+  ])("refuses %s with or without leading options", async (name) => {
+    const { launcher } = await createLauncherFixture();
+    for (const prefix of [
+      [],
+      ["--json"],
+      ["--json", "false"],
+      ["--json", "true"],
+      ["--hide-scrollbars"],
+      ["--max-output", "5"],
+      ["--"],
+    ]) {
+      const args = [...prefix, ...name.split(" ")];
+      const res = runLauncher(launcher, args, LOCKED_ENV);
+      expect(res.status, args.join(" ")).toBe(2);
+      expect(res.stderr).toContain(`'${name}' is not allowed in a managed Deus session.`);
+    }
   });
 
   it.each([
@@ -223,11 +302,12 @@ describe("locked agent-browser launcher", () => {
     [["close", "--all"]],
     [["--headed", "open", "http://localhost:3000"]],
     [["connect", "9222"]],
-    [["profiles"]],
     [["dashboard", "start"]],
     [["plugin", "add", "evil"]],
-    [["batch"]],
-    [["session", "list"]],
+    [["--user-agent", "record", "snapshot"]],
+    [["session", "--json", "list"]],
+    [["session", "--json", "false", "list"]],
+    [["session", "--max-output", "5", "list"]],
     [["--user-agent", "Mozilla/5.0", "connect", "9222"]],
     [["--headers", "{}", "session", "list"]],
     [["--color-scheme", "dark", "profiles"]],
@@ -244,12 +324,25 @@ describe("locked agent-browser launcher", () => {
   it("allows normal commands, literal flag-like values after --, and session info", async () => {
     const { launcher } = await createLauncherFixture();
     for (const args of [
+      ["open", "http://localhost:3000"],
+      ["open", "https://example.com/auth"],
       ["snapshot", "-i"],
+      ["snapshot", "-i", "--json"],
+      ["--json", "snapshot"],
+      ["--json", "false", "snapshot"],
       ["click", "@e1"],
+      ["fill", "@e3", "true"],
+      ["fill", "@e3", "auth"],
       ["fill", "@e2", "--", "--cdp"],
+      ["type", "@e1", "record"],
+      ["find", "text", "list"],
+      ["find", "text", "auth"],
       ["--json", "open", "http://localhost:3000"],
+      ["--hide-scrollbars", "false", "screenshot", "out.png"],
+      ["--max-output", "500", "read"],
       ["--color-scheme", "dark", "open", "http://localhost:3000"],
       ["--user-agent", "CustomUA", "snapshot", "-i"],
+      ["session"],
       ["session", "info", "--json"],
       ["skills", "get", "core"],
       ["close"],
@@ -275,10 +368,13 @@ describe("locked agent-browser launcher", () => {
 
   it("passes through directly outside a turn when DEUS_AGENT_BROWSER_SESSION is unset", async () => {
     const { launcher } = await createLauncherFixture();
-    const res = runLauncher(launcher, ["--version"], {});
+    const env = {
+      AGENT_BROWSER_SKILLS_DIR: "/tmp/other-skills",
+      AGENT_BROWSER_SESSION: "personal",
+    };
+    const res = runLauncher(launcher, ["--version"], env);
     expect(res.status).toBe(0);
-    const parsed = JSON.parse(res.stdout) as { argv: string[] };
-    expect(parsed.argv).toEqual(["--version"]);
+    expect(JSON.parse(res.stdout)).toEqual({ argv: ["--version"], env });
   });
 
   it("unlinks an existing hard-linked agent-browser before writing the launcher so node_modules is never corrupted", async () => {

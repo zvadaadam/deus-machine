@@ -23,20 +23,27 @@ import {
 } from "@zvada/agent-server/protocol";
 import type { AgentAuthAnswer, AgentSignInAnswer } from "@shared/agent-auth";
 import type { AgentHarness } from "@shared/enums";
-import { LOCAL_HARNESSES } from "@shared/harnesses";
+import { HARNESSES, LOCAL_HARNESSES } from "@shared/harnesses";
 import { CATALOG_MODEL_LISTS } from "@shared/models";
+import { isTerminalLogin } from "@shared/subscriptions";
 import { agentAuthChanges, agentCliProgress } from "@shared/api/settings";
 import { getErrorMessage } from "@shared/lib/errors";
-import { ValidationError } from "../../lib/errors";
+import { ConflictError, ValidationError } from "../../lib/errors";
 import { publish } from "../streams";
 import { recordInstallFailure } from "./chat-turn";
 import { loginAnswer, type Subscriptions } from "./subscriptions";
 import { namedStore } from "./subscription-engine";
 
+const ownLogin = (auth?: HarnessAuth) =>
+  auth?.state === "signed_in" ? auth.source === "login" : undefined;
+
 export class LocalAgents {
   /** Sign-ins this backend started and has not seen end: their code and cancel need the handle. */
   private readonly handles = new Map<string, LoginHandle>();
   private readonly cliFailures = new Map<string, number>();
+  private readonly cliLogins = new Map<string, boolean>();
+  /** A turn sent before a login event ran on the previous login. */
+  private readonly loginEvents = new Map<string, { count: number; starting: number }>();
   private readonly offs: (() => void)[];
 
   constructor(
@@ -48,6 +55,8 @@ export class LocalAgents {
       client.onAuthUpdated((update) => {
         this.subscriptions?.authChanged(update.auth);
         if (namedStore(update.auth)) return;
+        this.countLoginEvent(update.auth.harness);
+        this.rememberLogin(update.auth.harness, update.auth);
         // An ended sign-in leaves the list before the windows read it again.
         if (update.login) this.handles.delete(update.login.loginId);
         publish(agentAuthChanges, {}, update);
@@ -59,6 +68,56 @@ export class LocalAgents {
     ];
   }
 
+  /** The note assumes a CLI login while status is unknown. A request always confirms it. */
+  usesOwnLogin(harness: AgentHarness) {
+    return this.cliLogins.get(harness) ?? true;
+  }
+
+  private rememberLogin(harness: string, auth?: HarnessAuth) {
+    const login = ownLogin(auth);
+    if (login === undefined) this.cliLogins.delete(harness);
+    else this.cliLogins.set(harness, login);
+  }
+
+  private async readAuth(harnesses: AgentHarness[]) {
+    try {
+      const auth = await this.client.authStatus({ harnesses });
+      for (const id of harnesses)
+        this.rememberLogin(
+          id,
+          auth.find((entry) => entry.harness === id)
+        );
+      return auth;
+    } catch (error) {
+      for (const id of harnesses) this.cliLogins.delete(id);
+      throw error;
+    }
+  }
+
+  /** No version while a sign-in is starting: a pasted key is stored before its start answers. */
+  loginVersion(harness: string) {
+    const events = this.loginEvents.get(harness);
+    return events?.starting ? undefined : (events?.count ?? 0);
+  }
+
+  private countLoginEvent(harness: string) {
+    const events = this.loginEvents.get(harness) ?? { count: 0, starting: 0 };
+    events.count++;
+    this.loginEvents.set(harness, events);
+    return events;
+  }
+
+  async confirmOwnLogin(harness: AgentHarness, since: number | undefined) {
+    const [auth] = await this.readAuth([harness]);
+    return (
+      auth?.harness === harness &&
+      ownLogin(auth) === true &&
+      !auth.loginUnderWay &&
+      since !== undefined &&
+      this.loginVersion(harness) === since
+    );
+  }
+
   /**
    * Terminal CLI status and sign-ins under way for one agent or all of them.
    * Added login folders have their own status in the subscriptions read.
@@ -67,9 +126,26 @@ export class LocalAgents {
     const harnesses = harness ? [harness] : [...LOCAL_HARNESSES];
     const [clis, auth] = await Promise.all([
       this.client.listClis(harnesses),
-      this.client.authStatus({ harnesses }),
+      this.readAuth(harnesses),
     ]);
     return { auth, clis, logins: [...this.handles.values()].map(loginAnswer) };
+  }
+
+  /** A turn normally installs its own CLI. On a switch, do this before releasing the old agent. */
+  async prepareSwitch(harness: AgentHarness, signal?: AbortSignal, subscriptionId?: string) {
+    const name = HARNESSES[harness].label;
+    const [cli] = await this.client.prepareClis([harness], { signal });
+    if (cli?.state === "failed")
+      throw new ConflictError(`Couldn't install ${name}. Try again in Settings → AI Providers.`);
+    // An added login is checked where its folder is known (`Subscriptions.prepareTurn`).
+    if (subscriptionId && !isTerminalLogin(subscriptionId)) return;
+    const [auth] = await this.readAuth([harness]);
+    if (auth?.state === "signed_out")
+      throw new ConflictError(`Sign in to ${name} in Settings → AI Providers before switching.`);
+    if (auth?.state !== "signed_in")
+      throw new ConflictError(
+        `Couldn't confirm your ${name} sign-in. Check Settings → AI Providers.`
+      );
   }
 
   /**
@@ -160,11 +236,18 @@ export class LocalAgents {
    */
   async signIn(harness: AgentHarness, method: string, apiKey?: string): Promise<AgentSignInAnswer> {
     if (!apiKey) {
-      const [auth] = await this.client.authStatus({ harnesses: [harness] });
+      const [auth] = await this.readAuth([harness]);
       const chosen = auth?.methods.find((candidate) => candidate.id === method);
       if (auth && chosen && signedInBy(auth, chosen)) return { already: auth };
     }
-    const handle = await this.client.login(harness, method, apiKey ? { apiKey } : {});
+    const events = this.countLoginEvent(harness);
+    let handle: LoginHandle;
+    events.starting++;
+    try {
+      handle = await this.client.login(harness, method, apiKey ? { apiKey } : {});
+    } finally {
+      events.starting--;
+    }
     const login = loginAnswer(handle);
     this.handles.set(login.loginId, handle);
     // Every window shows it under way (Cancel, the code's form), not "Sign in".

@@ -11,7 +11,7 @@
 
 import type { ThinkingLevel } from "@shared/protocol";
 import type { AgentHarness } from "@shared/enums";
-import { LOCAL_HARNESSES } from "@shared/harnesses";
+import { HARNESSES, LOCAL_HARNESSES } from "@shared/harnesses";
 import { WireRequestError } from "@zvada/agent-server/client";
 import type { HostToolSource } from "@zvada/agent-server/core";
 import { echoMessageId, WIRE_ERROR_CODES } from "@zvada/agent-server/protocol";
@@ -51,8 +51,14 @@ import { LocalAgents } from "./local-agents";
 import { Subscriptions } from "./subscriptions";
 import { initCloudDriver, shutdownCloudDriver } from "./cloud/driver";
 import { createAgentEventHandler, type AgentEventHandler } from "./event-handler";
-import { forgetTurnContext, fromEngine } from "./turn-context";
-import { buildTurnStartParams, withoutImageParts, type DeusTurnOptions } from "./run-config";
+import { forgetTurnContext, fromEngine, recentChatText } from "./turn-context";
+import { forgetTitleAttempts, nameChat, titleCompletion } from "./titles";
+import {
+  buildTurnStartParams,
+  toEngineInput,
+  withoutImageParts,
+  type DeusTurnOptions,
+} from "./run-config";
 import { toolRequests } from "@shared/api/sessions";
 import { cancelSessionRelays, isPrompt, pendingFor, relay } from "./tool-relay";
 import { usesWindowBrowser } from "../agent-browser";
@@ -66,17 +72,19 @@ import {
 import { invalidate } from "../query-engine";
 import { openWith } from "../streams";
 import { agentDeviceFor } from "../device-hub";
+import { openDevice } from "../device-hub/open-device";
 import { setupForTurn } from "../project-environment.service";
 import { handleAutomationToolRequest } from "../automations";
 import { handleArtifactToolRequest } from "../artifacts";
 import { getDatabase } from "../../lib/database";
+import { getSessionById } from "../../db";
 import {
   AgentServerDisconnectedError,
   DifferentTurnMessageError,
   NotFoundError,
   ValidationError,
 } from "../../lib/errors";
-import { requireParam } from "../../lib/query-params";
+import { readStringParam, requireParam } from "../../lib/query-params";
 
 // ---- Singleton ----
 
@@ -86,12 +94,12 @@ let events: AgentEventHandler | null = null;
 
 type SessionTools = (sessionId: string) => {
   instructions: string;
+  /** Its messages are another feature's deliveries, so the chat is told to rename itself. */
+  namesItself: boolean;
   /** A bot's brief and rules, or how to ask one: these can change inside a conversation. */
   botInstructions?: string;
   /** Folders beside the workspace the chat's agent may also edit. */
   directories?: string[];
-  /** A bot's chat, which reads and names nothing. */
-  botChat: boolean;
   compose(base: HostToolSource): HostToolSource;
 };
 let toolkit: SessionTools | undefined;
@@ -207,7 +215,6 @@ export async function init({
     onToolRequest: (method, params) => handleToolRequest(method, params),
     // Every chat here can operate the others (LLP 0019), through the engine's delivery.
     sessionTools: (id, own) => toolkit?.(id).compose(own) ?? own,
-    onTitle: ({ sessionId, title }) => handler.handleTitle(sessionId, title),
   });
   localAgents = new LocalAgents(
     link.engine,
@@ -255,6 +262,7 @@ export async function shutdown(): Promise<void> {
   await Promise.all([closing?.close(), disposing]);
   forgetChatTurns();
   forgetTurnContext();
+  forgetTitleAttempts();
   resetQueues();
 }
 
@@ -281,31 +289,43 @@ export async function startTurn(
   const holder = holdingTurn(sessionId);
   const gateway = holder?.turnId === turnId ? holder.gateway : undefined;
   const id = holder?.turnId === turnId ? holder.requested?.subscriptionId : undefined;
+  const switching = holder?.turnId === turnId && !!holder.requested?.switchFrom;
+  const agents = getLocalAgents();
   const [apps, subscription] = await Promise.race([
     Promise.all([
       turnApps(agentHarness),
       id ? getSubscriptions().prepareTurn(id, sessionId, !!run.resume) : undefined,
       gateway && prepareGatewayTurn(gateway, run.thinkingLevel, signal),
+      switching && agents.prepareSwitch(agentHarness, signal, id),
     ]),
     stopped.promise,
   ]).finally(() => signal?.removeEventListener("abort", onAbort));
   // Stop can arrive after the apps resolve and before this turn is registered.
   signal?.throwIfAborted();
-  const row = getDatabase()
-    .prepare(
-      `SELECT w.title AS workspace_title
-       FROM sessions s
-       LEFT JOIN workspaces w ON w.id = s.workspace_id
-       WHERE s.id = ?`
-    )
-    .get(sessionId) as { workspace_title: string | null } | undefined;
+  const row = getSessionById(getDatabase(), sessionId);
   if (!row) {
     throw new NotFoundError("This chat no longer exists.");
   }
   const device = agentDeviceFor(sessionId);
   const tools = toolkit?.(sessionId);
-  const params = buildTurnStartParams(sessionId, turnId, agentHarness, prompt, {
+  const capabilities = capabilitiesOf(agentHarness);
+  const completion = titleCompletion(
+    row,
+    { gateway: !!gateway, addedLogin: !!subscription?.folder, namesItself: tools?.namesItself },
+    capabilities?.complete
+  );
+  const input = toEngineInput(prompt);
+  // An admitted switch can fail before session.created. Keep the handoff on a retry
+  // until the new agent has a native conversation to resume.
+  const needsHistory =
+    !run.resume &&
+    row.message_count > 0 &&
+    !gateway &&
+    !row.bot_id &&
+    HARNESSES[agentHarness].supportsAgentSwitch;
+  const params = buildTurnStartParams(sessionId, turnId, agentHarness, input, {
     ...run,
+    previousMessages: needsHistory ? recentChatText(sessionId) : undefined,
     ...(gateway && { thinkingLevel: gateway.thinkingLevel }),
     ...apps,
     ...(subscription?.home && { env: { ...run.env, CODEX_HOME: subscription.home } }),
@@ -313,26 +333,38 @@ export async function startTurn(
     toolInstructions: tools?.instructions,
     botInstructions: tools?.botInstructions,
     additionalDirectories: tools?.directories,
-    botChat: tools?.botChat,
+    askToRename: !row.bot_id && !(completion && agents.usesOwnLogin(agentHarness)),
     setup: setupForTurn(sessionId),
     windowBrowser: usesWindowBrowser(sessionId),
-    workspaceHasTitle: Boolean(row.workspace_title?.trim()),
     agentDeviceSession: device.session,
     device: device.target,
-    // Negotiated at the handshake, not guessed from a harness list.
-    supportsImages: supportsImages(agentHarness),
+    supportsImages: capabilities?.images,
   });
   // Wire before the request: the engine can publish the first event in the same tick as its answer.
   if (gateway) {
     requireRevision(gateway.binding.revision);
     params.config.retryPolicy = "failFast";
   }
+  // The in-memory engine binds an id to one harness until session/close.
+  // Closing the old agent is still setup. Stop can withdraw the send until turn/start.
+  if (switching) {
+    await link.engine.closeSession(sessionId);
+    signal?.throwIfAborted();
+  }
   wireTurn(sessionId, turnId, subscription);
-  return await link.startTurn(params);
+  const engine = link.engine;
+  const title = completion && {
+    model: completion.fastModel,
+    loginVersion: agents.loginVersion(agentHarness),
+  };
+  const ack = await link.startTurn(params);
+  if (title && !ack?.deduplicated && !ack?.terminal)
+    void nameChat(engine, agents, sessionId, agentHarness, input, title);
+  return ack;
 }
 
-function supportsImages(harness: string): boolean {
-  return link?.getAgents().find((a) => a.type === harness)?.capabilities.images ?? false;
+function capabilitiesOf(harness: string) {
+  return link?.getAgents().find((a) => a.type === harness)?.capabilities;
 }
 
 export async function steerTurn(harness: string, params: TurnSteerParams) {
@@ -340,7 +372,7 @@ export async function steerTurn(harness: string, params: TurnSteerParams) {
   try {
     return await link.engine.steerTurn({
       ...params,
-      input: supportsImages(harness) ? params.input : withoutImageParts(params.input),
+      input: capabilitiesOf(harness)?.images ? params.input : withoutImageParts(params.input),
     });
   } catch (error) {
     if (error instanceof WireRequestError && error.code === WIRE_ERROR_CODES.turnConflict)
@@ -482,6 +514,13 @@ async function handleToolRequest(
   // Interactive HTML artifacts: publish, templates CRUD — answered in the backend.
   if (method === "artifact/rpc") {
     return handleArtifactToolRequest(params);
+  }
+  if (method === "deviceOpen") {
+    return openDevice(
+      requireParam(params, "sessionId", method),
+      readStringParam(params, "model"),
+      params.signal instanceof AbortSignal ? params.signal : undefined
+    );
   }
   // A simulator recording joins the workspace's agent-device session.
   if (method === "agentDevice") {

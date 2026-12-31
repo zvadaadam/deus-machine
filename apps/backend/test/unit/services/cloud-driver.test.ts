@@ -214,7 +214,6 @@ function makeHandler() {
     handle: vi.fn(),
     hydrateCloudSnapshot: vi.fn(),
     handleEventGap: vi.fn(),
-    handleTitle: vi.fn(),
   };
 }
 

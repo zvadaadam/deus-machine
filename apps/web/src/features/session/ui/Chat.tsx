@@ -13,6 +13,7 @@ import type { Compaction, Message, SessionTurn, SessionStatus } from "@/shared/t
 import { ACTIVE_TURN_STATUSES, type WorkspaceKind } from "@shared/enums";
 import { canRetryInNewChat, canRetry, newestTurn } from "@shared/session";
 import { MessageItem } from "./MessageItem";
+import { AgentSwitch } from "./AgentSwitch";
 import { TurnFooterSlot } from "./TurnFooter";
 import { AssistantTurn } from "./AssistantTurn";
 import { CompactionChip } from "./CompactionChip";
@@ -259,7 +260,7 @@ export function Chat({
       if (!turn) return 100;
       if (turn.type === "compaction") return 36;
       if (turn.type === "cloudEnv" || turn.type === "start") return 32; // collapsed one-liner
-      if (turn.type === "user") return 60;
+      if (turn.type === "user") return turn.agentSwitch ? 96 : 60;
       if (turn.type === "botAnswers") return 32;
       // Scale estimate with message count — collapsed turns with many hidden
       // messages show a compact header + summary, while expanded turns (latest)
@@ -500,14 +501,27 @@ export function Chat({
                             const prev = timeline[turnIndex - 1];
                             const next = timeline[turnIndex + 1];
                             return (
-                              <MessageItem
-                                message={t.message}
-                                botChat={!!botId}
-                                pending={t.pending}
-                                pendingImages={t.pendingImages}
-                                previous={!t.pending && prev?.type === "user" && !prev.pending}
-                                next={!t.pending && next?.type === "user" && !next.pending}
-                              />
+                              <>
+                                {t.agentSwitch && <AgentSwitch {...t.agentSwitch} divider />}
+                                <MessageItem
+                                  message={t.message}
+                                  botChat={!!botId}
+                                  pending={t.pending}
+                                  pendingImages={t.pendingImages}
+                                  previous={
+                                    !t.agentSwitch &&
+                                    !t.pending &&
+                                    prev?.type === "user" &&
+                                    !prev.pending
+                                  }
+                                  next={
+                                    !t.pending &&
+                                    next?.type === "user" &&
+                                    !next.agentSwitch &&
+                                    !next.pending
+                                  }
+                                />
+                              </>
                             );
                           })
                           .with({ type: "assistant" }, (t) => (

@@ -6,11 +6,12 @@ import { botTools } from "./bots";
 
 export function sessionTools(sessionId: string) {
   const bots = botTools(sessionId);
-  const operator = operatorTools(joinSources(boardSource(sessionId), bots.source), bots.botChat);
+  const board = boardSource(sessionId);
+  const operator = operatorTools(joinSources(board, bots.source), bots.botChat);
   return {
     instructions: operator.instructions ?? "",
+    namesItself: !!board,
     botInstructions: bots.instructions,
-    botChat: bots.botChat,
     ...(bots.directories && { directories: bots.directories }),
     compose(base: HostToolSource): HostToolSource {
       // The operator's words reach the agent through the turn's instructions, not the server's.

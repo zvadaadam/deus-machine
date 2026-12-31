@@ -1,11 +1,11 @@
 // backend/src/services/operator/index.ts
 // The operator tools this computer offers (`@zvada/agent-server/operator`,
 // LLP 0019): the package's session tools over this computer's chats
-// (./host.ts), and Deus's workspace changes, queue controls, project cloning and feedback.
+// (./host.ts), and Deus's changes, pull requests, queues, project cloning and feedback.
 //
 // Two kinds of caller reach them. Outside callers (an assistant, a paired
-// device, this computer's window) through MCP (`answerMcp`, the `agentMcp`
-// operation): the list is the same for everyone, and the host's `authorize`
+// device, this computer's window or a local app) through MCP (`answerMcp`):
+// the list is the same for everyone, and the host's `authorize`
 // reads an assistant's access per call. Every chat on this computer, as its
 // own tools (`sessionTools`): the engine delivers them with the Deus
 // tools in one source, and the session's agent is the caller.
@@ -55,18 +55,23 @@ import {
   mayTouch,
   queueView,
   refusing,
+  renameOwnChat,
   whereSentence,
   type DeusHost,
   type Who,
 } from "./host";
+import { workspacePullRequests } from "./pull-request";
 
-export { clip, closingWords, closingWordsOf } from "./closing-words";
+export { clip } from "../../lib/message-text";
+export { closingWords, closingWordsOf } from "./closing-words";
 export { limitNote } from "./host";
 
 /** One answer shows this much of a file's diff, in whole lines, and names the call that reads on. */
 const DIFF_LIMIT = 20_000;
 /** Files listed by `read_changes` before it says how many more there are. */
 const FILES_LIMIT = 100;
+/** Tool calls per assistant client in the minute from its first call. */
+const ASSISTANT_CALLS_PER_MINUTE = 120;
 /** The version of the tools this server offers, not of the app. */
 const SERVER_VERSION = "2.0.0";
 
@@ -90,12 +95,21 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
     name: "rename",
     title: "Rename",
     description:
-      "Rename a chat or a workspace. This is the name the person sees in Deus. Give exactly one of session or workspace. You may rename yourself and your own workspace, for example to show where your work stands. Rename another chat or workspace only if you started it or were asked to. A reference does not change: workspace:N stays the same after a rename.",
+      "Rename a chat or a workspace. This is the name the person sees in Deus. Give exactly one of session or workspace. A chat may give neither: with only name it renames itself, and names its workspace while that has no name. You may rename yourself and your own workspace, for example to show where your work stands. Rename another chat or workspace only if you started it or were asked to. A reference does not change: workspace:N stays the same after a rename.",
     input: renameInput,
     effect: "write",
     run: ({ session, workspace, name }, caller) =>
       refusing(async () => {
         const ref = session ?? workspace;
+        const answer = (target: string, previousTitle: string | null) =>
+          previousTitle
+            ? `Renamed ${target}: ${quoted(previousTitle)} → ${quoted(name)}.`
+            : `Named ${target}: ${quoted(name)}.`;
+        if (!ref && caller.kind === "session") {
+          const { previousTitle, namedWorkspace } = renameOwnChat(caller, name);
+          const chat = answer("this chat", previousTitle);
+          return namedWorkspace ? `${chat} Its workspace is now named ${quoted(name)} too.` : chat;
+        }
         if (!ref || (session && workspace))
           throw refuse.invalidInput(
             "rename",
@@ -120,11 +134,11 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
           throw error;
         });
         const target = workspace ? `workspace ${quoted(entry.workspace.name)}` : quoted(ref);
-        return previousTitle
-          ? `Renamed ${target}: ${quoted(previousTitle)} → ${quoted(name)}.`
-          : `Named ${target}: ${quoted(name)}.`;
+        return answer(target, previousTitle);
       }),
   });
+  // Only here would stripping a misspelled target turn the call into a write to the caller.
+  rename.input = rename.input.strict();
 
   async function otherQueue(caller: Who, session: string) {
     const { id } = await operator().find(caller, session);
@@ -234,6 +248,24 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
           return `Waiting behind the chat's ${outcome}.`;
         return `Waiting at position ${index + 1}.`;
       }),
+  });
+  const pullRequestInput = {
+    sessions: z
+      .array(words)
+      .min(1)
+      .max(20)
+      .describe("1 to 20 sessions, as list_sessions prints them"),
+  };
+  const readPullRequests = tool<typeof pullRequestInput, Caller>({
+    name: "read_pull_requests",
+    title: "Read pull requests",
+    description:
+      "Check GitHub now for the pull request link and state (open, merged or closed). Open pull requests also show draft status, review, conflicts and checks. For an overview, pass one session per workspace together in one call. Each workspace appears once, in request order.",
+    input: pullRequestInput,
+    effect: "read",
+    openWorld: true,
+    run: ({ sessions }, caller, call) =>
+      workspacePullRequests(sessions, (ref) => operator().find(caller, ref), call),
   });
   const readChanges = tool<
     {
@@ -392,6 +424,7 @@ function deusTools(host: DeusHost, operator: () => Operator<Caller>) {
 
   return [
     readChanges,
+    readPullRequests,
     readQueueTool,
     manageQueueTool,
     rename,
@@ -426,15 +459,20 @@ export function operatorHost(): DeusHost {
   return deusHost!;
 }
 
+function assistantId(caller: Extract<Caller, { admittedAs: string }>) {
+  return caller.kind === "local-app" ? "local-app" : `assistant:${caller.clientId}`;
+}
+
 /** An outside caller as the package knows it: an assistant speaks as itself, a device or the window as the person. */
 function external({ caller, signal }: Ctx): ExternalCaller<Caller> {
-  if (caller.kind === "assistant") {
+  if ("admittedAs" in caller) {
+    const local = caller.kind === "local-app";
     return {
       kind: "external",
-      id: `assistant:${caller.clientId}`,
+      id: assistantId(caller),
       speaksAs: "assistant",
-      name: storedAssistant(caller)?.name ?? caller.clientId,
-      endsAt: caller.endsAt,
+      name: local ? "Local app" : (storedAssistant(caller)?.name ?? caller.clientId),
+      ...(!local && { endsAt: caller.endsAt }),
       signal,
       auth: caller,
     };
@@ -446,6 +484,28 @@ function external({ caller, signal }: Ctx): ExternalCaller<Caller> {
     signal,
     auth: caller,
   };
+}
+
+const assistantCalls = new Map<string, { resetsAt: number; count: number }>();
+
+/** Count each tools/call in a batch before looking up the assistant or running the tool. */
+function countAssistantCall(clientId: string) {
+  const now = performance.now();
+  const calls = assistantCalls.get(clientId);
+  if (!calls || now >= calls.resetsAt) {
+    for (const [id, entry] of assistantCalls) if (now >= entry.resetsAt) assistantCalls.delete(id);
+    assistantCalls.set(clientId, { resetsAt: now + 60_000, count: 1 });
+    return;
+  }
+  if (calls.count >= ASSISTANT_CALLS_PER_MINUTE) {
+    const retryAfter = Math.ceil((calls.resetsAt - now) / 1000);
+    throw new OperatorError(
+      "limit_rate",
+      `You made ${ASSISTANT_CALLS_PER_MINUTE} calls in the last minute (the limit). Nothing was done. Try again in ${retryAfter}s.`,
+      { retryAfter }
+    );
+  }
+  calls.count++;
 }
 
 let handler: McpHandler<Ctx> | null = null;
@@ -460,7 +520,10 @@ export function answerMcp(message: unknown, ctx: Ctx): Promise<unknown> {
   handler ??= createMcpHandler<Ctx>(
     {
       tools: () => theOperator().tools(),
-      call: (name, args, from) => theOperator().call(name, args, external(from)),
+      call: (name, args, from) => {
+        if ("admittedAs" in from.caller) countAssistantCall(assistantId(from.caller));
+        return theOperator().call(name, args, external(from));
+      },
     },
     {
       name: "deus",
@@ -493,6 +556,7 @@ export function _resetOperator(): void {
   operator = null;
   deusHost = null;
   handler = null;
+  assistantCalls.clear();
 }
 
 /**

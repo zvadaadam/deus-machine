@@ -119,7 +119,6 @@ function trial() {
   const active = new Map<string, { turnId: string; account: string }>();
   setHost({
     request: vi.fn(),
-    title: vi.fn(),
     async credentials(request) {
       if (request.purpose === "models") return;
       const turn = active.get(request.sessionId);
@@ -286,7 +285,6 @@ it.runIf("authLimits" in AgentServerClient.prototype)(
     });
     setHost({
       request: vi.fn(),
-      title: vi.fn(),
       credentials: choose as unknown as CredentialSource,
     });
     const runtime = new AgentRuntime(

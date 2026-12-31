@@ -11,6 +11,7 @@ import type { ThinkingLevel } from "@/shared/agents";
 import { HomeView, type Repository } from "@/features/repository";
 import { useWorkspacePanelMode } from "@/features/workspace";
 import { useFileWatcher } from "@/features/file-browser/hooks/useFileWatcher";
+import { useAgentDevice } from "@/features/device/useAgentDevice";
 import { useDeviceSupport } from "@/features/device/useDeviceSupport";
 import { useWorkspaceLayoutStore, workspaceLayoutActions } from "@/features/workspace/store";
 import { sessionComposerActions } from "@/features/session/store/sessionComposerStore";
@@ -144,6 +145,12 @@ export function MainContent({
     anyContentTabVisible(tabVisibility) && !(selectedWorkspace && failedToStart(selectedWorkspace));
   const view = contentPaneAvailable ? panelMode : "chat";
 
+  const isLocal = !!workspaceKind && workspaceKind !== "cloud";
+  // On a phone the tab would cover the chat.
+  useAgentDevice(
+    isLocal && deviceAvailable && contentPaneAvailable && !isMobile ? selectedWorkspaceId : null
+  );
+
   const connectionState = useConnectionState().state;
   const isDisconnected = connectionState === "disconnected";
 
@@ -212,12 +219,14 @@ export function MainContent({
     if (sid) sessionComposerActions.appendDraft(sid, REVIEW_CODE);
   }, [selectedWorkspaceId]);
 
+  const onSendAgentMessage = sendAgentMessageHandler ? handleSendAgentMessage : undefined;
+
   // A pull request needs a branch, and a branch needs the checkout.
   const prActions = selectedWorkspace && hasCheckout(selectedWorkspace) && (
     <PRActions
       state={prState}
       onCreatePR={createPRHandler ? handleCreatePR : undefined}
-      onSendAgentMessage={sendAgentMessageHandler ? handleSendAgentMessage : undefined}
+      onSendAgentMessage={onSendAgentMessage}
       onArchive={onArchive}
       targetBranch={selectedTargetBranch}
       onTargetBranchChange={setSelectedTargetBranch}
@@ -315,9 +324,7 @@ export function MainContent({
                       setupStatus={selectedWorkspace.setup_status}
                       setupError={selectedWorkspace.error_message}
                       setupErrorDetail={selectedWorkspace.error_detail}
-                      onSendAgentMessage={
-                        sendAgentMessageHandler ? handleSendAgentMessage : undefined
-                      }
+                      onSendAgentMessage={onSendAgentMessage}
                       workspaceStatus={selectedWorkspace.status}
                       onStatusChange={
                         webDirect
@@ -393,6 +400,7 @@ export function MainContent({
                       onOpenTool={openTool}
                       isWatched={isWatched}
                       onReview={handleInsertReviewPrompt}
+                      onSendAgentMessage={onSendAgentMessage}
                       environmentTasks={environmentTasks}
                       onRunTask={handleRunTask}
                       prActions={prActions}

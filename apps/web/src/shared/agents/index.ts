@@ -1,10 +1,6 @@
 // What the composer knows about a chat's harness and model without a list.
 // The models themselves come from the engine (useModelLists); a picker value
 // is `harness:model`, so the harness and the model id are read from it.
-//
-// Harness lock: once a session has messages its harness is fixed (the engine
-// binds a session to one runtime on its first turn). Models within the harness
-// can change; another harness needs a new chat.
 
 import {
   DEFAULT_AGENT_HARNESS,

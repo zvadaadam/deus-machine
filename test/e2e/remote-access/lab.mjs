@@ -60,6 +60,45 @@ export function gitEnv(directory) {
   };
 }
 
+const BOARD_ENTRY = "test/e2e/remote-access/board-agent.mjs";
+
+function loopbackHostEnv(directory, extra = {}) {
+  return {
+    ...extra,
+    ...gitEnv(directory),
+    NODE_OPTIONS: `--import=${new URL("./loopback-only.mjs", import.meta.url)}`,
+  };
+}
+
+/** Only the fixture Mac with the board: no Docker, no AGNT, no relay, no Deus Cloud. */
+export async function startBoardHost({ root, directory, name = "Studio Mac" }) {
+  const stack = createStack({ root, directory });
+  const hostDb = await stack.hostDatabase(name, "Before restart");
+  try {
+    const host = await stack.host({
+      name,
+      entry: BOARD_ENTRY,
+      ...hostDb,
+      env: loopbackHostEnv(directory, { DEUS_LOCAL_APPS_PORT: "0" }),
+    });
+    const boardChatId = await seedBoard(host, hostDb);
+    return {
+      host,
+      hostDb,
+      boardChatId,
+      serverName: name,
+      async close() {
+        await stack.close();
+        const outbound = path.join(directory, "outbound.log");
+        if (existsSync(outbound)) throw new Error(readFileSync(outbound, "utf8"));
+      },
+    };
+  } catch (error) {
+    await stack.close().catch(() => {});
+    throw error;
+  }
+}
+
 export function createLab({ root, agnt, directory, standin }) {
   if (!standin && !agnt) throw new Error("Set AGNT_WORKSPACE to the local AGNT checkout.");
   const processes = createStack({ root, agnt, directory });
@@ -77,13 +116,11 @@ export function createLab({ root, agnt, directory, standin }) {
     host: (options) =>
       processes.host({
         ...options,
-        env: {
+        env: loopbackHostEnv(directory, {
           ...options.env,
-          ...gitEnv(directory),
-          NODE_OPTIONS: `--import=${new URL("./loopback-only.mjs", import.meta.url)}`,
           // The credential handoff also refreshes the platform's organization list.
           DEUS_CLOUD_AGNT_URL: cloudUrl,
-        },
+        }),
       }),
   };
   const lab = {
@@ -119,7 +156,7 @@ export function createLab({ root, agnt, directory, standin }) {
       }
       lab.hostDb = await stack.hostDatabase("Studio Mac", "Before restart");
       seed?.(lab.hostDb);
-      if (host === "board") hostEntry = "test/e2e/remote-access/board-agent.mjs";
+      if (host === "board") hostEntry = BOARD_ENTRY;
       await lab.startHost();
       if (host === "board") {
         lab.boardChatId = await seedBoard(lab.host, lab.hostDb);

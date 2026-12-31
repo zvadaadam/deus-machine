@@ -1,17 +1,9 @@
-// A turn's closing words as the session tools read them, and the clip every quote of them uses.
+// A turn's closing words as the session tools read them.
 // Shared by the coordinator's wake and the bots' answers.
 import type { ViewMessage } from "@zvada/agent-server/operator";
-import { withSentText } from "@shared/agent-message";
-import { attachParts, type MessageRow, type MessageRowWithParts } from "../../db";
+import { attachParts, type MessageRow } from "../../db";
 import { getDatabase } from "../../lib/database";
-
-/** A stored message as the session tools' readers see it. */
-export const viewMessage = (m: MessageRowWithParts): ViewMessage => ({
-  role: m.role,
-  parts: withSentText(m.parts ?? []),
-  ...(m.parent_tool_call_id ? { nested: true } : {}),
-  ...(m.origin && m.origin.kind !== "person" ? { origin: m.origin } : {}),
-});
+import { viewMessage } from "../../lib/message-text";
 
 /**
  * The turn's last top-level reply since its last user message: the words a wait
@@ -46,7 +38,3 @@ export function closingWordsOf(sessionId: string, turnId: string) {
     .reverse();
   return closingWords(attachParts(db, rows).map(viewMessage));
 }
-
-/** At most `limit` characters, an ellipsis marking the cut, which never leaves half an emoji. */
-export const clip = (text: string, limit = 800) =>
-  text.length > limit ? text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "") + "…" : text;

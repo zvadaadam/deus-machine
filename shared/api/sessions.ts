@@ -72,6 +72,8 @@ export const sendMessage = write({
     /** The bare model id (`opus`), not the picker's `claude-code:opus`: the harness is `agentHarness`. */
     model: z.string().min(1),
     agentHarness: AgentHarnessSchema,
+    /** Explicitly switch an idle local chat from this agent on Send. */
+    switchFrom: AgentHarnessSchema.optional(),
     gatewayRevision: z.string().uuid().optional(),
     /** The subscription this turn runs on (`subscriptions`). Without one, the chat's own, else the agent's default. */
     subscriptionId: z.string().min(1).optional(),
@@ -128,7 +130,7 @@ export type SteerMessageOutcome = "steered" | "sent" | "queued" | "unconfirmed";
 
 export const steerMessage = write({
   name: "steerMessage",
-  input: sendMessage.input.extend(steerTarget),
+  input: sendMessage.input.omit({ switchFrom: true }).extend(steerTarget),
   output: out<{ outcome: SteerMessageOutcome }>(),
 });
 

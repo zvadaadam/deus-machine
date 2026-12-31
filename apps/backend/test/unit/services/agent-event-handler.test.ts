@@ -28,7 +28,6 @@ const {
   mockPersistChanges,
   mockPersistTurn,
   mockPersistSessionError,
-  mockPersistSessionTitle,
   mockPersistSessionWorking,
   mockInvalidate,
   mockPublish,
@@ -46,7 +45,6 @@ const {
     ok: true,
     value: undefined,
   })),
-  mockPersistSessionTitle: vi.fn(() => ({ ok: true, value: undefined })),
   mockPersistSessionWorking: vi.fn<(...args: unknown[]) => { ok: boolean; value: undefined }>(
     () => ({
       ok: true,
@@ -70,7 +68,6 @@ vi.mock("../../../src/services/agent/persistence", () => ({
     status === "working" && message === undefined
       ? mockPersistSessionWorking(id)
       : mockPersistSessionError(id, message, category, ...(status === "working" ? [status] : [])),
-  persistSessionTitle: mockPersistSessionTitle,
 }));
 
 vi.mock("../../../src/services/query-engine", () => ({ invalidate: mockInvalidate }));
@@ -138,7 +135,6 @@ import {
 } from "../../../src/services/agent/chat-turn";
 import { wireTestTurnNotices } from "../../fixtures/turn-notices";
 import { createAgentEventHandler } from "../../../src/services/agent/event-handler";
-import * as cloud from "../../../src/services/agent/cloud/driver";
 import { cloudSaveFailures, sessionEvents } from "@shared/api/sessions";
 import { published } from "../../helpers";
 
@@ -1425,23 +1421,6 @@ describe("agent event handler (canonical lifecycle stream)", () => {
       // A fresh entry means the old one is gone: beginTurn only refuses when a
       // live turn is still registered.
       expect(claimTurn(SESSION, "turn-3")).toBe(true);
-    });
-  });
-
-  // ==========================================================================
-  // Side channel
-  // ==========================================================================
-
-  describe("handleTitle", () => {
-    it("persists the title and invalidates the session resources", () => {
-      const push = vi.spyOn(cloud, "pushCloudSessionFacts");
-      handler.handleTitle(SESSION, "Fix the login bug");
-
-      expect(mockPersistSessionTitle).toHaveBeenCalledWith(SESSION, "Fix the login bug");
-      expect(mockInvalidate).toHaveBeenCalledWith(["workspaces", "sessions", "session"], {
-        sessionIds: [SESSION],
-      });
-      expect(push).not.toHaveBeenCalled();
     });
   });
 });

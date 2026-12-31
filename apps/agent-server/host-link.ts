@@ -17,13 +17,6 @@ import type {
   ArtifactRpcResponse,
 } from "./rpc-schemas";
 
-/** A session's title, from Claude's own summary. */
-export interface SessionTitle {
-  sessionId: string;
-  agentHarness: string;
-  title: string;
-}
-
 /** What the backend answers for the engine. */
 export interface DeusHost {
   credentials?: CredentialSource;
@@ -33,8 +26,6 @@ export interface DeusHost {
   sessionTools?(sessionId: string, own: HostToolSource): HostToolSource;
   /** A deus MCP tool's request (getDiff, automation/update, …). */
   request(method: string, params: Record<string, unknown>): Promise<unknown>;
-  /** A session's title, to name the session and an untitled workspace. */
-  title(payload: SessionTitle): void;
 }
 
 /** Timeout for data-fetching requests that should resolve quickly. */
@@ -83,13 +74,6 @@ function requestHost<T>(method: string, params: unknown, timeoutMs: number): Pro
   });
 }
 
-/** A session's title for the backend; false when none is registered (the next turn end retries). */
-export function notifyTitle(payload: SessionTitle): boolean {
-  if (!host) return false;
-  host.title(payload);
-  return true;
-}
-
 /** What the Deus tools ask their host. */
 export const HostRpc = {
   hasAgentMessages(sessionId: string): boolean {
@@ -107,6 +91,20 @@ export const HostRpc = {
   /** The agent-device session a chat's workspace drives, and its Device tab's device. */
   requestAgentDevice(r: { sessionId: string }): Promise<{ session: string; udid: string | null }> {
     return requestHost("agentDevice", r, DATA_QUERY_TIMEOUT_MS);
+  },
+  requestDeviceOpen(r: {
+    sessionId: string;
+    model?: string;
+    signal?: AbortSignal;
+  }): Promise<string> {
+    // Xcode may need to create a copy, shut another down, then boot.
+    const ms = 7 * 60_000;
+    const deadline = AbortSignal.timeout(ms);
+    return requestHost(
+      "deviceOpen",
+      { ...r, signal: r.signal ? AbortSignal.any([r.signal, deadline]) : deadline },
+      ms
+    );
   },
   requestAutomationUpdate(r: AutomationUpdateRequest): Promise<AutomationUpdateResponse> {
     // Cloud round-trips: a create may lazily provision the repo's platform

@@ -30,8 +30,8 @@ export function useChatRoute({
   const subscription = chatSubscription(all, {
     harness,
     picked: pickedSubscription,
-    stored: storedSubscription,
-    started,
+    // A switch starts the other agent anew, on its default or the one picked for it.
+    ...(!selection.switchFrom && { stored: storedSubscription, started }),
   });
   return {
     selection: { ...selection, unavailable: selection.unavailable ?? subscription.unavailable },

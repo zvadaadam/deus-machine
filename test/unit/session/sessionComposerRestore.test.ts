@@ -1,16 +1,23 @@
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { CATALOG_MODEL_LISTS, defaultModelId } from "@shared/models";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionComposer } from "@/features/session/ui/SessionComposer";
+import {
+  emptyComposer,
+  sessionComposerActions as actions,
+} from "@/features/session/store/sessionComposerStore";
 import type { WorkspaceKind } from "@shared/enums";
 import type { SessionTurn } from "@shared/types/session";
 
 const state = vi.hoisted(() => ({
   hasSession: true,
+  harness: "codex-app-server",
   optimistic: false,
+  queued: false,
   turns: undefined as SessionTurn[] | undefined,
   error: null as Error | null,
   input: vi.fn(),
@@ -33,8 +40,16 @@ vi.mock("@/shared/hooks/useGateways", () => ({
   }),
 }));
 vi.mock("@/features/session/api/session.queries", () => ({
+  useQueuedMessages: () => ({ data: { items: state.queued ? [{ id: "waiting" }] : [] } }),
   useSessionWithMessages: () => ({
-    session: state.hasSession ? { id: "session", agent_harness: "codex-app-server" } : undefined,
+    session: state.hasSession
+      ? {
+          id: "session",
+          agent_harness: state.harness,
+          message_count: state.turns?.length,
+          subscription_id: `added:${state.harness}`,
+        }
+      : undefined,
     messages: state.optimistic ? [{ seq: 0, role: "user", turn_id: "pending" }] : [],
     sessionStatus: "idle",
     loading: false,
@@ -46,6 +61,19 @@ vi.mock("@/features/session/api/session.queries", () => ({
 vi.mock("@/features/workspace/api/workspace.queries", () => ({
   useProjectEnvironment: () => ({ isSuccess: false }),
 }));
+vi.mock("@/features/subscriptions/api", () => ({
+  useSubscriptions: () =>
+    (["claude-code", "codex-app-server"] as const).flatMap((harness) =>
+      [`cli:${harness}`, `added:${harness}`].map((id, index) => ({
+        id,
+        harness,
+        name: id,
+        state: "ready",
+        isDefault: index === 0,
+        limits: [],
+      }))
+    ),
+}));
 vi.mock("@/features/settings/api", () => ({ useDefaultThinkingLevel: () => "high" }));
 vi.mock("@/features/session/hooks", () => ({ useSessionActions: state.actions }));
 vi.mock("@/features/session/ui/MessageInput", () => ({
@@ -56,14 +84,14 @@ vi.mock("@/features/session/ui/MessageInput", () => ({
 }));
 
 const client = new QueryClient();
-const render = (initialModel?: string, workspaceKind?: WorkspaceKind) =>
-  renderToStaticMarkup(
-    createElement(
-      QueryClientProvider,
-      { client },
-      createElement(SessionComposer, { sessionId: "session", initialModel, workspaceKind })
-    )
+const composer = (initialModel?: string, workspaceKind?: WorkspaceKind) =>
+  createElement(
+    QueryClientProvider,
+    { client },
+    createElement(SessionComposer, { sessionId: "session", initialModel, workspaceKind })
   );
+const render = (initialModel?: string, workspaceKind?: WorkspaceKind) =>
+  renderToStaticMarkup(composer(initialModel, workspaceKind));
 const history: SessionTurn[] = [
   {
     turnId: "turn",
@@ -74,7 +102,9 @@ const history: SessionTurn[] = [
 
 beforeEach(() => {
   state.hasSession = true;
+  state.harness = "codex-app-server";
   state.optimistic = false;
+  state.queued = false;
   state.turns = undefined;
   state.error = null;
   client.clear();
@@ -82,6 +112,57 @@ beforeEach(() => {
 });
 
 describe("composer history restoration", () => {
+  it("allows undo while queued and retires a pick accepted in another window", () => {
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { HTMLIFrameElement: class {} }));
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const root = createRoot(Object.assign(new EventTarget(), { nodeType: 9 }) as Document);
+    const show = () => act(() => root.render(composer(undefined, "worktree")));
+    try {
+      state.turns = history;
+      state.queued = true;
+      client.setQueryData([...queryKeys.settings.agentModels, null], {
+        lists: CATALOG_MODEL_LISTS,
+      });
+      const from = "codex-app-server:gpt-5.6-sol";
+      actions.seedIfAbsent("session", emptyComposer(from, "high"));
+      actions.pickModel("session", "claude-code:opus", "medium", from);
+      show();
+      expect(state.input.mock.lastCall?.[0]).toMatchObject({
+        switchable: true,
+        sendDisabledReason: expect.stringContaining("queued messages"),
+        selection: { switchFrom: "codex-app-server" },
+        // The other agent starts anew, on its own default and free to take another.
+        subscription: { current: { id: "cli:claude-code" }, fixed: false },
+      });
+      state.queued = false;
+      state.harness = "claude-code";
+      show();
+      state.harness = "codex-app-server";
+      show();
+      expect(state.input.mock.lastCall?.[0].selection).toMatchObject({
+        model: from,
+        switchFrom: undefined,
+      });
+      expect(state.input.mock.lastCall?.[0].subscription.current.id).toBe("added:codex-app-server");
+    } finally {
+      act(() => root.unmount());
+      actions.discard("session");
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("allows a switch in a started local chat only when the queue is empty", () => {
+    state.turns = history;
+    state.queued = true;
+    render(undefined, "worktree");
+    expect(state.input.mock.lastCall?.[0].switchable).toBe(false);
+    state.queued = false;
+    render(undefined, "worktree");
+    expect(state.input.mock.lastCall?.[0].switchable).toBe(true);
+    render(undefined, "cloud");
+    expect(state.input.mock.lastCall?.[0].switchable).toBe(false);
+  });
+
   it("does not seed a default on failed history, then restores the model when history arrives", () => {
     state.error = new Error("offline");
     expect(render()).toContain("Couldn’t load this conversation.");

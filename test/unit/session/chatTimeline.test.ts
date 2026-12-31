@@ -240,6 +240,48 @@ describe("buildChatTimeline", () => {
   });
   const reply = withText({ id: "a-1", turn_id: "turn-1", sent_at: "2026-08-14T10:00:05.000Z" });
 
+  it("marks the first message after an agent switch, once per change even with steers", () => {
+    const claude = "claude-code";
+    const codex = "codex-app-server";
+    const records = [claude, codex, codex, claude].map((harness, index) => ({
+      turnId: `turn-${index + 1}`,
+      execution: { harness },
+      endedAt: index + 1,
+    }));
+    const rows = [
+      prompt,
+      reply,
+      ...[2, 2, 3, 4].map((n, i) =>
+        withText({ id: `next-${i}`, turn_id: `turn-${n}`, role: "user" })
+      ),
+    ];
+    const { items } = buildChatTimeline(rows, [], false, [], records);
+    expect(items.flatMap((item) => (item.type === "user" ? [item.agentSwitch] : []))).toEqual([
+      undefined,
+      { from: claude, to: codex },
+      undefined,
+      undefined,
+      { from: codex, to: claude },
+    ]);
+  });
+
+  it("leaves room for a switch divider after an unanswered message", () => {
+    const unanswered = withText({ id: "u-2", turn_id: "missing", role: "user" });
+    const next = withText({ id: "u-3", turn_id: "turn-3", role: "user" });
+    const { items, spacings } = buildChatTimeline(
+      [prompt, reply, unanswered, next],
+      [],
+      false,
+      [],
+      [
+        { turnId: "turn-1", execution: { harness: "claude-code" }, endedAt: 1 },
+        { turnId: "turn-3", execution: { harness: "codex-app-server" }, endedAt: 3 },
+      ]
+    );
+    expect(items[3]).toMatchObject({ type: "user", agentSwitch: { to: "codex-app-server" } });
+    expect(spacings[2]).toContain("pb-8");
+  });
+
   it("keeps the original clock and places the footer after a steer with no further reply", () => {
     const steer = withText({
       id: "steer",

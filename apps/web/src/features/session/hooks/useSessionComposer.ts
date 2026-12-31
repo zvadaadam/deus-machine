@@ -75,7 +75,8 @@ export function useSessionComposer(
   const draftActions = useDraftActions(target, state);
   const setters = useMemo(
     () => ({
-      pickModel: (model: string, level: ThinkingLevel) => actions.pickModel(target, model, level),
+      pickModel: (model: string, level: ThinkingLevel, fromModel?: string) =>
+        actions.pickModel(target, model, level, fromModel),
       setModel: (v: string, levels: readonly ThinkingLevel[] | undefined) =>
         actions.setModel(target, v, levels, defaultThinking),
       setThinkingLevel: (level: ThinkingLevel) => actions.setThinkingLevel(target, level),
