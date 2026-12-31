@@ -1,49 +1,78 @@
-// Bind a chat step to the same live account and action as Settings or Customize.
-// A click arranges one follow-up for this chat. Reading a card never sends one.
+// A card shows the live account. Only a click lets the backend resume this chat.
+// Reserve a browser tab during the gesture, before the backend checks the account.
 import { useState } from "react";
-import type { PersonStep } from "@shared/person-step";
+import { toast } from "sonner";
+import { api } from "@shared/api";
+import { getErrorMessage } from "@shared/lib/errors";
+import { appStepAction, type PersonStep } from "@shared/person-step";
 import { HARNESSES } from "@shared/harnesses";
 import { catalogApp } from "@shared/integrations/compose";
 import type { AppView } from "@shared/integrations/types";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { useIntegrations, useInstall } from "@/features/customize/api/integrations.queries";
+import { useIntegrations } from "@/features/customize/api/integrations.queries";
 import { signInNeedsThisComputer, useConnectFlow } from "@/features/customize/lib/useConnectFlow";
-import { AccountSection, AppSwitch } from "@/features/customize/ui/AppDetail";
 import { useAgentAuth } from "@/features/settings/api/settings.queries";
 import {
   installLocalAgent,
-  localSignIn,
   readLocalAgent,
   signInLocalAgent,
 } from "@/features/settings/lib/local-agent-login";
+import { chatLogin } from "@/features/settings/ui/sections/LoginCodeForm";
 import { useGhSignIn } from "@/features/workspace/api";
-import { openExternal } from "@/platform/native/window";
+import { openExternalPending, type PendingExternalWindow } from "@/platform/native/window";
+import { call } from "@/platform/ws";
 import { needsRemoteAuth } from "@/platform/ws/device-auth";
+import { useExperimentalFeature } from "@/shared/hooks/useExperimentalFeature";
 import { uiActions } from "@/shared/stores/uiStore";
 import { useSession } from "../context";
-import { useStartStep, useCheckOnReturn } from "../hooks/StepDelivery";
 import { PersonStepCard, type PersonStepState } from "./PersonStepCard";
 
-type Start = ReturnType<typeof useStartStep>;
-type StepOf<K> = Extract<PersonStep, { step: K }>;
+type Props<K extends PersonStep["step"] = PersonStep["step"]> = {
+  step: Extract<PersonStep, { step: K }>;
+  partId: string;
+};
 
-export function Step({ step, partId }: { step: PersonStep; partId: string }) {
+function useClick({ step, partId }: Props, refresh: () => unknown) {
   const { sessionId } = useSession();
-  const start = useStartStep(sessionId, partId, step);
+  const [busy, setBusy] = useState(false);
+  async function run(action?: () => unknown, tab?: PendingExternalWindow) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const { done } = await call(api.awaitStep, { sessionId, partId, step });
+      if (done || !action) {
+        tab?.cancel();
+        await refresh();
+      } else await action();
+    } catch (error) {
+      tab?.cancel();
+      toast.error(getErrorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function open(action: (tab: PendingExternalWindow) => unknown) {
+    if (busy) return;
+    const tab = openExternalPending();
+    void run(() => action(tab), tab);
+  }
+  return { busy, run, open };
+}
+
+export function Step({ step, partId }: Props) {
   switch (step.step) {
     case "github":
-      return <GitHubStep start={start} />;
+      return <GitHubStep step={step} partId={partId} />;
     case "agent":
-      return <AgentStep step={step} start={start} />;
+      return <AgentStep step={step} partId={partId} />;
     case "app":
-      return <AppStep step={step} start={start} />;
+      return <AppStep step={step} partId={partId} />;
   }
 }
 
-function GitHubStep({ start }: { start: Start }) {
+function GitHubStep(props: Props<"github">) {
   const login = useGhSignIn(undefined, { quiet: true });
   const status = login.ghStatus;
-  useCheckOnReturn(status.refetch);
+  const click = useClick(props, status.refetch);
   const gh = status.data;
   function read(): PersonStepState {
     if (status.isError && !status.isFetching) return { status: "unknown" };
@@ -51,31 +80,24 @@ function GitHubStep({ start }: { start: Start }) {
     if (gh.isAuthenticated) return { status: "done", as: gh.login ? `@${gh.login}` : undefined };
     if (!gh.isInstalled) return { status: "unavailable", why: "missing" };
     if (login.page) return { status: "doing", code: login.page.code };
-    return { status: "todo", busy: login.isPending };
+    return { status: "todo", busy: click.busy || login.isPending };
   }
-  const state = read();
   function act() {
-    if (state.status === "unknown") return void status.refetch();
-    if (login.page) {
-      login.openPage();
-      return;
-    }
-    if (login.isPending) return;
-    const cancel = start();
-    void login.mutateAsync().catch(cancel);
+    if (status.isError) return void click.run();
+    const page = login.page;
+    click.open(page ? (tab) => tab.open(page.url) : login.mutate);
   }
-  return <PersonStepCard step={{ step: "github" }} name="GitHub" state={state} onAction={act} />;
+  return <PersonStepCard step={props.step} name="GitHub" state={read()} onAction={act} />;
 }
 
-function AgentStep({ step, start }: { step: StepOf<"agent">; start: Start }) {
-  const { agent } = step;
+function AgentStep(props: Props<"agent">) {
+  const { agent } = props.step;
   const auth = useAgentAuth();
-  useCheckOnReturn(auth.refetch);
-  const [busy, setBusy] = useState(false);
+  const click = useClick(props, auth.refetch);
   const local = readLocalAgent(auth, agent);
-  const login = localSignIn(local);
-  const page = local.status === "signed-out" ? local.login?.url : undefined;
-
+  const login = chatLogin(local, click.run);
+  const page =
+    local.status === "signed-out" ? (local.login?.url ?? local.login?.codeUrl) : undefined;
   function read(): PersonStepState {
     switch (local.status) {
       case "checking":
@@ -86,118 +108,104 @@ function AgentStep({ step, start }: { step: StepOf<"agent">; start: Start }) {
         return { status: "done", as: local.auth.email };
       case "first-turn":
       case "install-failed":
-        return { status: "todo", way: "install", busy };
+        return { status: "todo", way: "install", busy: click.busy };
       case "installing":
         return { status: "doing", install: { percent: local.percent } };
       case "not-installed":
         return { status: "unavailable", why: "missing" };
       case "signed-out":
         if (!page)
-          return { status: "todo", way: login?.kind === "start" ? undefined : "setup", busy };
-        if (!local.login?.userCode && needsRemoteAuth())
+          return { status: "todo", way: login.auth ? undefined : "setup", busy: click.busy };
+        if (!local.login?.userCode && !login.form && needsRemoteAuth())
           return { status: "unavailable", why: "other-computer" };
         return { status: "doing", code: local.login?.userCode };
     }
   }
   const state = read();
-  async function act() {
-    if (state.status === "unknown") return void auth.refetch();
-    if (busy) return;
-    const cancel = start();
-    setBusy(true);
-    try {
-      if (page) await openExternal(page);
-      else if (state.status === "todo" && state.way === "install")
-        await installLocalAgent(agent, cancel);
-      else if (login?.kind === "start") {
-        await signInLocalAgent(agent, login.auth, {
-          preferDeviceCode: needsRemoteAuth(),
-          onError: cancel,
-        });
-        void auth.refetch();
-      } else uiActions.showAISettings("local");
-    } finally {
-      setBusy(false);
-    }
-  }
-  return <PersonStepCard step={step} name={HARNESSES[agent].label} state={state} onAction={act} />;
-}
-
-function AppStep({ step, start }: { step: StepOf<"app">; start: Start }) {
-  const { data, error, refetch, isLoading } = useIntegrations();
-  const view = data && catalogApp(data, step.app);
-  if (!view) {
-    if (!isLoading && !error) return null;
-    return (
-      <PersonStepCard
-        step={step}
-        name="App"
-        state={{ status: isLoading ? "checking" : "unknown" }}
-        onAction={refetch}
-      />
-    );
-  }
-  if (view.readiness === "ready")
-    return (
-      <PersonStepCard
-        step={step}
-        name={view.app.name}
-        icon={view.app.icon}
-        state={{ status: "done", as: view.connection?.label ?? undefined }}
-        onAction={refetch}
-      />
-    );
-  return <Connect step={step} start={start} view={view} />;
-}
-
-function Connect({ step, view, start }: { step: StepOf<"app">; start: Start; view: AppView }) {
-  const flow = useConnectFlow({ quiet: true });
-  const install = useInstall();
-  const [cancelSetup, setCancelSetup] = useState<() => void>();
-  const { app, readiness, unavailable } = view;
-  const setupNeeded =
-    readiness === "disabled" ||
-    unavailable === "account" ||
-    app.auth.kind === "bearer" ||
-    app.auth.kind === "env" ||
-    app.auth.kind === "header";
-  function read(): PersonStepState {
-    if (unavailable === "soon") return { status: "unavailable", why: "soon" };
-    if (signInNeedsThisComputer(view)) return { status: "unavailable", why: "other-computer" };
-    if (setupNeeded) return { status: "todo", way: "setup" };
-    if (flow.redirected) return { status: "doing" };
-    if (app.auth.kind === "none")
-      return { status: "todo", way: "install", busy: install.isPending };
-    return {
-      status: "todo",
-      way: readiness === "needs_reauth" ? "again" : undefined,
-      busy: flow.pending,
-    };
-  }
   function act() {
-    const cancel = start();
-    if (setupNeeded) setCancelSetup(() => cancel);
-    else if (app.auth.kind === "none")
-      void install.mutateAsync({ kind: "app", id: app.id }).catch(cancel);
-    else flow.start(view, undefined, cancel);
+    if (state.status === "unknown") return void click.run();
+    if (page) return click.open((tab) => tab.open(page));
+    if (state.status === "todo" && state.way === "install")
+      return void click.run(() => installLocalAgent(agent));
+    const method = login.auth;
+    if (method)
+      return click.open((tab) =>
+        signInLocalAgent(agent, method, { preferDeviceCode: needsRemoteAuth(), tab })
+      );
+    void click.run(() => uiActions.showAISettings("local"));
   }
   return (
     <>
-      <PersonStepCard step={step} name={app.name} icon={app.icon} state={read()} onAction={act} />
-      <Dialog
-        open={!!cancelSetup}
-        onOpenChange={(open) => {
-          if (!open) {
-            cancelSetup?.();
-            setCancelSetup(undefined);
-          }
-        }}
-      >
-        <DialogContent aria-describedby={undefined}>
-          <DialogTitle>{app.name}</DialogTitle>
-          {readiness === "disabled" ? <AppSwitch view={view} /> : <AccountSection view={view} />}
-        </DialogContent>
-      </Dialog>
+      <PersonStepCard
+        step={props.step}
+        name={HARNESSES[agent].label}
+        state={state}
+        onAction={act}
+      />
+      {login.form}
     </>
+  );
+}
+
+function AppStep(props: Props<"app">) {
+  const enabled = useExperimentalFeature("experimental_customize");
+  const { data, error, refetch, isLoading } = useIntegrations();
+  const click = useClick(props, refetch);
+  const view = data && catalogApp(data, props.step.app);
+  if (!view && !error && !isLoading) return null;
+  const action = view && appStepAction(view);
+  if (enabled && !error && view && action === "connect")
+    return <Connect step={props.step} view={view} click={click} />;
+  function read(): PersonStepState {
+    if (!enabled) return { status: "unavailable", why: "customize-off" };
+    if (error) return { status: "unknown" };
+    if (!view || action === "checking") return { status: "checking" };
+    if (action === "unavailable") return { status: "unavailable", why: "soon" };
+    if (action === "done") return { status: "done", as: view.connection?.label ?? undefined };
+    return {
+      status: "todo",
+      way: view.readiness === "disabled" ? "off" : view.readiness === "ready" ? "check" : "setup",
+      busy: click.busy,
+    };
+  }
+  return (
+    <PersonStepCard
+      step={props.step}
+      name={view?.app.name ?? "App"}
+      icon={view?.app.icon}
+      state={read()}
+      onAction={() => click.run(error ? undefined : () => uiActions.openCustomize(props.step.app))}
+    />
+  );
+}
+
+function Connect({
+  step,
+  view,
+  click,
+}: {
+  step: Props<"app">["step"];
+  view: AppView;
+  click: ReturnType<typeof useClick>;
+}) {
+  const flow = useConnectFlow({ quiet: true });
+  const url = flow.redirectUrl;
+  const state: PersonStepState = signInNeedsThisComputer(view)
+    ? { status: "unavailable", why: "other-computer" }
+    : url
+      ? { status: "doing" }
+      : {
+          status: "todo",
+          way: view.readiness === "needs_reauth" ? "again" : undefined,
+          busy: click.busy || flow.pending,
+        };
+  return (
+    <PersonStepCard
+      step={step}
+      name={view.app.name}
+      icon={view.app.icon}
+      state={state}
+      onAction={() => click.open((tab) => (url ? tab.open(url) : flow.start(view, undefined, tab)))}
+    />
   );
 }

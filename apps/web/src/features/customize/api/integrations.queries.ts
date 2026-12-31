@@ -67,8 +67,8 @@ export function useIntegrations({ enabled: wanted = true }: { enabled?: boolean 
     isLoading: !data && (state.isFetching || catalog.isFetching),
     error: state.error ?? catalog.error,
     refetch: () => {
-      if (state.error) void state.refetch();
-      else void catalog.refetch();
+      if (catalog.error) void catalog.refetch();
+      else void state.refetch();
     },
   };
 }

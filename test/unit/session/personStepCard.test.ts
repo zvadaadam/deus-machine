@@ -2,9 +2,21 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { PersonStep } from "@shared/person-step";
+import { Step } from "@/features/session/ui/Step";
+import { composeSnapshot } from "@shared/integrations/compose";
+import { CATALOG } from "@shared/integrations/catalog";
 import { PersonStepCard, type PersonStepState } from "@/features/session/ui/PersonStepCard";
 
 vi.mock("@/assets/agents", () => ({ getAgentLogo: () => "i" }));
+
+const data = vi.hoisted(() => ({ customize: true, state: vi.fn(), auth: vi.fn() }));
+vi.mock("@/features/session/context", () => ({ useSession: () => ({ sessionId: "chat" }) }));
+vi.mock("@/shared/hooks/useExperimentalFeature", () => ({
+  useExperimentalFeature: () => data.customize,
+}));
+vi.mock("@/features/customize/api/integrations.queries", () => ({ useIntegrations: data.state }));
+vi.mock("@/features/settings/api/settings.queries", () => ({ useAgentAuth: data.auth }));
+vi.mock("@/features/workspace/api", () => ({ useGhSignIn: vi.fn() }));
 
 const github: PersonStep = { step: "github" };
 const codex: PersonStep = { step: "agent", agent: "codex-app-server" };
@@ -24,8 +36,9 @@ describe("the step card", () => {
     ["a sign-in", github, { status: "todo" }, "Sign in"],
     ["an app", linear, { status: "todo" }, "Connect"],
     ["an app signed out", linear, { status: "todo", way: "again" }, "Sign in again"],
-    ["an app with a key", linear, { status: "todo", way: "setup" }, "Set up"],
-    ["an app with no account", linear, { status: "todo", way: "install" }, "Add"],
+    ["an app with a key", linear, { status: "todo", way: "setup" }, "Open Customize"],
+    ["a disabled app", linear, { status: "todo", way: "off" }, "Open Customize"],
+    ["a failed account check", linear, { status: "todo", way: "check" }, "Open Customize"],
     ["an agent not installed", codex, { status: "todo", way: "install" }, "Install"],
     ["an agent set up elsewhere", codex, { status: "todo", way: "setup" }, "Open AI Providers"],
     ["a sign-in page closed too early", linear, { status: "doing" }, "Open again"],
@@ -54,4 +67,41 @@ describe("the step card", () => {
     expect(html).toContain('aria-label="Copy code WDJB-MJHT"');
     expect(buttons(html)).toEqual(["WDJB-MJHT", "Open GitHub"]);
   });
+});
+
+const renderStep = (step: PersonStep) =>
+  renderToStaticMarkup(createElement(Step, { step, partId: "p" }));
+
+it("offers no app action when Customize is off and routes local commands and keys to Customize", () => {
+  const snapshot = composeSnapshot(CATALOG, {
+    catalogVersion: CATALOG.version,
+    apps: [],
+    skills: [],
+    plugins: [],
+    brokered: {},
+    unavailable: {},
+    cloudTurns: false,
+  });
+  data.state.mockReturnValue({ data: snapshot });
+  data.customize = false;
+  const blocked = renderStep(linear);
+  expect(blocked).toContain("Customize is off");
+  expect(buttons(blocked)).toEqual([]);
+  data.customize = true;
+  for (const app of ["playwright", "render"])
+    expect(buttons(renderStep({ step: "app", app }))).toEqual(["Open Customize"]);
+});
+
+it("a manual sign-in stays in chat with its code form and the original page", () => {
+  const harness = "gemini";
+  data.auth.mockReturnValue({
+    data: {
+      clis: [{ harness, state: "ready" }],
+      auth: [{ harness, state: "signed_out", methods: [] }],
+      logins: [{ harness, loginId: "test", codeUrl: "https://example.org/login" }],
+    },
+  });
+  const html = renderStep({ step: "agent", agent: harness });
+  expect(html).toContain("Paste the code the sign-in page shows");
+  expect(buttons(html)).toEqual(["Open again", "Continue"]);
 });

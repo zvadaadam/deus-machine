@@ -1,10 +1,24 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { finishLocalSignIn } from "../../lib/local-agent-login";
+import { finishLocalSignIn, localSignIn, type LocalAgentState } from "../../lib/local-agent-login";
 
-/** A sign-in that finishes with the code its page shows (Claude's, from another device). */
-export function LoginCodeForm({ loginId }: { loginId: string }) {
+type Submit = (finish: () => Promise<void>) => Promise<void>;
+
+/** Chat errors and explicit steps offer the same sign-in or the same code form. */
+export function chatLogin(state: LocalAgentState, submit?: Submit) {
+  const login = localSignIn(state);
+  return {
+    auth: login?.kind === "start" ? login.auth : undefined,
+    form:
+      login?.kind === "code" ? (
+        <LoginCodeForm key={login.loginId} loginId={login.loginId} submit={submit} />
+      ) : null,
+  };
+}
+
+/** A sign-in that finishes with the code its page shows. */
+export function LoginCodeForm({ loginId, submit }: { loginId: string; submit?: Submit }) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   return (
@@ -14,7 +28,8 @@ export function LoginCodeForm({ loginId }: { loginId: string }) {
         event.preventDefault();
         if (!code.trim()) return;
         setBusy(true);
-        void finishLocalSignIn(loginId, code.trim()).finally(() => setBusy(false));
+        const finish = () => finishLocalSignIn(loginId, code.trim());
+        void (submit ? submit(finish) : finish()).finally(() => setBusy(false));
       }}
     >
       <Input

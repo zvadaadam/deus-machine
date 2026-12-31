@@ -77,12 +77,14 @@ const CATEGORY_ORDER: IntegrationCategory[] = [
   "documents",
 ];
 
-export function CustomizePage() {
+export function CustomizePage({ initialApp }: { initialApp?: string }) {
   const { data, isLoading, error } = useIntegrations();
   const [tab, setTab] = useState<Tab>("apps");
   const [query, setQuery] = useState("");
   const [installedOnly, setInstalledOnly] = useState(false);
-  const [selection, setSelection] = useState<Selection>(null);
+  const [selection, setSelection] = useState<Selection>(
+    initialApp ? { kind: "app", id: initialApp } : null
+  );
   const [addMode, setAddMode] = useState<AddCustomMode | null>(null);
 
   const localSkills = useLocalSkills(tab === "skills");

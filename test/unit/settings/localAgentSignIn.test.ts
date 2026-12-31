@@ -131,9 +131,7 @@ describe("signInLocalAgent", () => {
 
   it("closes the tab and says why when the sign-in does not start", async () => {
     call.mockRejectedValue(new Error("Agent server is disconnected"));
-    const cancel = vi.fn();
-    await signInLocalAgent("claude-code", signedOut, { onError: cancel });
-    expect(cancel).toHaveBeenCalledOnce();
+    await signInLocalAgent("claude-code", signedOut);
     expect(page.cancel).toHaveBeenCalledOnce();
     expect(page.open).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith("Agent server is disconnected");

@@ -35,16 +35,9 @@ interface ConnectRequest {
   values?: Record<string, string>;
   tab: PendingExternalWindow | null;
   quiet: boolean;
-  onError?: () => void;
 }
 
-async function connect({
-  view,
-  values,
-  tab,
-  quiet,
-  onError,
-}: ConnectRequest): Promise<ConnectAppResult> {
+async function connect({ view, values, tab, quiet }: ConnectRequest): Promise<ConnectAppResult> {
   try {
     const result = await call(api.connectApp, {
       appId: view.app.id,
@@ -59,7 +52,6 @@ async function connect({
     }
     return result;
   } catch (error) {
-    onError?.();
     tab?.cancel();
     toast.error(getErrorMessage(error));
     throw error;
@@ -69,7 +61,11 @@ async function connect({
 export function useConnectFlow({ quiet = false } = {}) {
   const mutation = useMutation({ mutationFn: connect });
 
-  const start = (view: AppView, values?: Record<string, string>, onError?: () => void) => {
+  const start = (
+    view: AppView,
+    values?: Record<string, string>,
+    reserved?: PendingExternalWindow
+  ) => {
     if (signInNeedsThisComputer(view)) {
       toast(`Connect ${view.app.name} from the computer Deus runs on`);
       return;
@@ -80,14 +76,13 @@ export function useConnectFlow({ quiet = false } = {}) {
       view,
       values,
       quiet,
-      onError,
-      tab: opensBrowser ? openExternalPending() : null,
+      tab: reserved ?? (opensBrowser ? openExternalPending() : null),
     });
   };
 
   return {
     start,
     pending: mutation.isPending,
-    redirected: mutation.data?.status === "redirect",
+    redirectUrl: mutation.data?.status === "redirect" ? mutation.data.url : undefined,
   };
 }

@@ -15,7 +15,7 @@ import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { cn } from "@/shared/lib/utils";
 
 /** Why no button here can do the step. */
-export type PersonStepBlock = "other-computer" | "soon" | "missing";
+export type PersonStepBlock = "other-computer" | "soon" | "missing" | "customize-off";
 
 export type PersonStepState =
   | { status: "checking" }
@@ -23,8 +23,8 @@ export type PersonStepState =
    * `again`: a sign-in that stopped working. `setup`: the button opens the page where it is set up.
    * `busy`: the button was pressed and nothing has answered yet.
    */
-  | { status: "todo"; way?: "install" | "again" | "setup"; busy?: boolean }
-  /** Under way. A sign-in's button opens its page again; GitHub's page asks for `code`. */
+  | { status: "todo"; way?: "install" | "again" | "setup" | "off" | "check"; busy?: boolean }
+  /** Under way. A sign-in's button opens its page again; a device login asks for `code`. */
   | { status: "doing"; code?: string; install?: { percent?: number } }
   | { status: "done"; as?: string }
   /** The status could not be read. The button reads it again. */
@@ -44,6 +44,7 @@ const BLOCKED: Record<PersonStepBlock, string> = {
   "other-computer": "Sign in on the computer running Deus",
   soon: "Not available in Deus yet",
   missing: "Not available on this computer",
+  "customize-off": "Customize is off",
 };
 
 interface Reading {
@@ -57,14 +58,16 @@ function readTodo(step: PersonStep, way: Extract<PersonStepState, { status: "tod
   const app = step.step === "app";
   switch (way) {
     case "install":
-      return app
-        ? { status: "Not added", action: "Add" }
-        : { status: "Not installed", action: "Install" };
+      return { status: "Not installed", action: "Install" };
+    case "off":
+      return { status: "Off", action: "Open Customize" };
+    case "check":
+      return { status: "Couldn’t check", action: "Open Customize" };
     case "again":
       return { status: "Signed out", action: "Sign in again" };
     case "setup":
       return app
-        ? { status: "Not connected", action: "Set up" }
+        ? { status: "Not connected", action: "Open Customize" }
         : { status: "Not signed in", action: "Open AI Providers" };
     case undefined:
       return app
@@ -122,7 +125,7 @@ function StepMark({ step, name, icon }: Pick<PersonStepCardProps, "step" | "name
   }
 }
 
-/** GitHub's one-time code. The whole chip copies it, for a page open on this device. */
+/** A one-time device code. The whole chip copies it, for a page open on this device. */
 function DeviceCode({ code }: { code: string }) {
   const { copy, copied } = useCopyToClipboard();
   return (

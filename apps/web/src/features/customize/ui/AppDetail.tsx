@@ -80,6 +80,7 @@ export function AppDetail({
   const { app } = view;
   const install = useInstall();
   const uninstall = useUninstall();
+  const setEnabled = useSetEnabled();
   const check = useCheckApp();
   const flow = useConnectFlow();
   const toolList = useAppTools(app.id, view.checkedAt, view.installed && view.toolCount !== null);
@@ -107,7 +108,14 @@ export function AppDetail({
     ) : null
   ) : (
     <>
-      <AppSwitch view={view} />
+      <label className="text-text-secondary flex items-center gap-2 text-xs">
+        <Switch
+          checked={view.enabled}
+          aria-label="Agents can use it"
+          onCheckedChange={(enabled) => setEnabled.mutate({ kind: "app", id: app.id, enabled })}
+        />
+        {view.enabled ? "On" : "Off"}
+      </label>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="icon-sm" aria-label={`More for ${app.name}`}>
@@ -318,22 +326,8 @@ function ToolGroups({ tools }: { tools: AppTool[] }) {
   );
 }
 
-export function AppSwitch({ view }: { view: AppView }) {
-  const setEnabled = useSetEnabled();
-  return (
-    <label className="text-text-secondary flex items-center gap-2 text-xs">
-      <Switch
-        checked={view.enabled}
-        aria-label="Agents can use it"
-        onCheckedChange={(enabled) => setEnabled.mutate({ kind: "app", id: view.app.id, enabled })}
-      />
-      {view.enabled ? "On" : "Off"}
-    </label>
-  );
-}
-
 /** The app's account: connected, signing in, or the form for its key. */
-export function AccountSection({ view }: { view: AppView }) {
+function AccountSection({ view }: { view: AppView }) {
   const { app, connection, readiness } = view;
   const auth = app.auth;
   const flow = useConnectFlow();

@@ -16,7 +16,6 @@ import { Outlet, useParams } from "@tanstack/react-router";
 import { Toaster } from "@/components/ui/sonner";
 import { initNotifications } from "@/platform/notifications";
 import { useGlobalSessionNotifications } from "@/features/session/hooks/useGlobalSessionNotifications";
-import { StepDelivery } from "@/features/session/hooks/StepDelivery";
 import { useAgentEvents } from "@/features/session/hooks/useAgentEvents";
 import { useQueryProtocol } from "@/shared/hooks/useQueryProtocol";
 import { useBackendRestart } from "@/shared/hooks/useBackendRestart";
@@ -158,7 +157,6 @@ function ServerContent() {
 
   return (
     <>
-      <StepDelivery />
       <Outlet />
       <Toaster />
     </>

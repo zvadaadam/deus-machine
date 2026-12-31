@@ -50,7 +50,7 @@ interface UIState {
   automationsFocusId: string | null;
 
   // Customize view: Apps, Recommended Plugins and Skills (full-page, keeps the app sidebar)
-  customizeOpen: boolean;
+  customizeOpen: boolean | { app: string };
 
   /** MainLayout creates a workspace and sends the setup instructions as turn one. */
   pendingEnvSetup: EnvironmentSetupRequest | null;
@@ -86,7 +86,7 @@ interface UIState {
   clearAutomationsFocus: () => void;
 
   // Actions - Customize view
-  openCustomize: () => void;
+  openCustomize: (app?: string) => void;
   closeCustomize: () => void;
 
   closeAllModals: () => void;
@@ -185,9 +185,9 @@ export const useUIStore = create<UIState>()(
         set({ automationsFocusId: null }, false, "ui/clearAutomationsFocus"),
 
       // Customize view actions
-      openCustomize: () =>
+      openCustomize: (app) =>
         set(
-          { customizeOpen: true, settingsOpen: false, automationsOpen: false },
+          { customizeOpen: app ? { app } : true, settingsOpen: false, automationsOpen: false },
           false,
           "ui/openCustomize"
         ),
@@ -264,7 +264,7 @@ export const uiActions = {
   closeSettings: () => useUIStore.getState().closeSettings(),
   openAutomations: (automationId?: string) => useUIStore.getState().openAutomations(automationId),
   closeAutomations: () => useUIStore.getState().closeAutomations(),
-  openCustomize: () => useUIStore.getState().openCustomize(),
+  openCustomize: (app?: string) => useUIStore.getState().openCustomize(app),
   closeCustomize: () => useUIStore.getState().closeCustomize(),
   openCommandPalette: () => useUIStore.getState().openCommandPalette(),
   closeCommandPalette: () => useUIStore.getState().closeCommandPalette(),

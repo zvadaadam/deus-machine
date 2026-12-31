@@ -186,10 +186,9 @@ export function useFileChanges(workspace: Workspace | null, isWatched = false) {
  * Cached with 5-minute staleTime — rarely changes during a session.
  * Gates usePRStatus to avoid wasted GitHub calls when unavailable or unauthenticated.
  */
-export function useGhStatus(enabled = true) {
+export function useGhStatus() {
   return useQuery({
     queryKey: queryKeys.github.ghStatus,
-    enabled,
     queryFn: () => call(api.ghStatus),
     staleTime: 5 * 60 * 1000, // 5 minutes
     refetchOnWindowFocus: false,
@@ -234,8 +233,7 @@ export function useGhSignIn(onSignedIn?: () => unknown, { quiet = false } = {}) 
     openPage: () => {
       if (page) void openExternal(page.url);
     },
-    mutate: () => mutation.mutate(openExternalPending()),
-    mutateAsync: () => mutation.mutateAsync(openExternalPending()),
+    mutate: (tab = openExternalPending()) => mutation.mutate(tab),
   };
 }
 

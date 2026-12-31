@@ -4,7 +4,7 @@ import { agentReadiness } from "@shared/agent-readiness";
 import type { AgentHarness } from "@shared/enums";
 import { harnessInfo } from "@shared/harnesses";
 import { api } from "@shared/api";
-import { openExternalPending } from "@/platform/native/window";
+import { openExternalPending, type PendingExternalWindow } from "@/platform/native/window";
 import { queryClient } from "@/shared/api/queryClient";
 import { call } from "@/platform/ws";
 import { needsRemoteAuth } from "@/platform/ws/device-auth";
@@ -102,15 +102,11 @@ export function installLabel(state: LocalAgentState) {
 }
 
 /** Install the selected agent's CLI. */
-export async function installLocalAgent(
-  harness: AgentHarness,
-  onError?: () => void
-): Promise<void> {
+export async function installLocalAgent(harness: AgentHarness): Promise<void> {
   const finish = requestAgentInstall(queryClient, harness);
   try {
     await call(api.agentPrepareClis, { harness });
   } catch (error) {
-    onError?.();
     finish(reasonOf(error, "Couldn’t start the install"));
   }
 }
@@ -132,20 +128,20 @@ export function localSignIn(state: LocalAgentState) {
 /**
  * Sign this computer's agent in. A login it already has of that kind (a
  * terminal's, another app's) is picked up and nothing opens; otherwise the
- * CLI's own sign-in opens in the browser, and its end arrives as
- * The `agentAuthChanges` stream.
+ * CLI's own sign-in opens in the browser, and its end arrives on
+ * the `agentAuthChanges` stream.
  */
 export async function signInLocalAgent(
   harness: AgentHarness,
   auth: HarnessAuth,
-  { preferDeviceCode, onError }: { preferDeviceCode?: boolean; onError?: () => void } = {}
+  { preferDeviceCode, tab }: { preferDeviceCode?: boolean; tab?: PendingExternalWindow } = {}
 ): Promise<void> {
   const device = preferDeviceCode && subscriptionMethod(auth, "device_code");
   const method = device || subscriptionMethod(auth, "browser");
   if (!method) return;
   // A browser opens a tab only while it handles the click: take it now, blank,
   // and send it to the sign-in page once the backend answers.
-  const page = openExternalPending();
+  const page = tab ?? openExternalPending();
   try {
     const answer = await call(
       api.agentSignIn,
@@ -162,7 +158,6 @@ export async function signInLocalAgent(
     if (url) await page.open(url);
     else page.cancel();
   } catch (error) {
-    onError?.();
     page.cancel();
     toast.error(reasonOf(error, "Couldn’t start the sign-in"));
   }

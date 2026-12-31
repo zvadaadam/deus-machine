@@ -539,7 +539,9 @@ export function MainLayout() {
       ) : showAutomations ? (
         <AutomationsPage />
       ) : showCustomize ? (
-        <CustomizePage />
+        <CustomizePage
+          initialApp={typeof customizeOpen === "object" ? customizeOpen.app : undefined}
+        />
       ) : creatingBoard ? null : board && !boardForm ? (
         <BoardPage key={board.boardId} address={board} profile={sidebarProfile} />
       ) : (
