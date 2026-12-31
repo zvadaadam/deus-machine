@@ -17,11 +17,11 @@ or a cleanup throws. It checks a stuck agent and its child are gone at backend e
 ### A step in a local chat
 
 `node --import tsx test/e2e/person-step.browser.mjs` opens the same chat in
-two headless windows, one phone-wide. A scripted agent asks for GitHub
-and Codex. A failed Linear call gets a button from the app's account.
-A stub GitHub CLI, a loopback OAuth provider and a stand-in for Codex
-let both windows see the steps finish. The runner checks one follow-up
-per step, a reload during sign-in, a draft and an outside sign-in.
+two headless windows, one phone-wide. A scripted agent asks for GitHub,
+Linear and Gemini. GitHub finishes while both windows are gone. Linear
+uses a loopback OAuth provider. One window starts Gemini’s sign-in and
+the other submits the code. The runner checks one reply per step, a
+preserved draft and a stale button after a sign-in outside Deus.
 
 ### Transcript scrolling
 

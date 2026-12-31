@@ -429,33 +429,26 @@ last send, else the last passage), a card still waiting, `PersonStep`, `BrowserS
 recordings. A turn with no words keeps its last card. Each stretch of a turn
 split by a steer is its own list. Nested sub-agents read as the full run.
 
-`PersonStep` offers a button in a local chat, including in Plan mode.
-The call names the computer's GitHub sign-in, a local agent to install or
-sign in to, or an app from the catalog to connect (`shared/person-step.ts`).
-It gives no words or address. It checks the account and answers at once.
-The completed call's input identifies the card even when the agent gives
-no result text. Under a failed app call the same button appears when the
-catalog app's account needs a connection or another sign-in. A second
-request for that app in the same reply gets no second button.
-`session/ui/Step.tsx` reads the live account and uses the actions from
-Settings or Customize. `PersonStepCard.tsx` owns the words and the display.
-A new reason the step cannot be done goes in `PersonStepBlock`.
-On another device the card asks for a device code if the agent offers one.
-For a login with both an automatic callback and a page that gives a code
-to paste into Deus, that device opens the code page and AI Providers takes
-the code. A page that returns only to the CLI stays on its computer.
+`PersonStep` asks for the computer’s GitHub sign-in, a local agent or
+a catalog app. Only a top-level call in a local chat draws a card, even
+in Plan mode. Bots have no such tool. The completed input identifies
+the step (`shared/person-step.ts`), and Deus supplies the words and page.
+`session/ui/Step.tsx` shows the account from Settings or Customize and
+starts installs and sign-ins. Gemini and, on another device, Claude take
+a pasted code in the chat. An app needs Customize on. OAuth and accounts
+held by Deus Cloud can connect in place. For keys, variables, switches,
+local commands and a missing Deus login, the button opens the app in Customize.
 
-Only a window where the person used the card follows it to send a reply
-(`session/hooks/StepDelivery.tsx`). Its pending sends live in that tab's
-session storage for ten minutes, across a reload. A change in another
-window reaches it through the GitHub and agent login streams and the apps
-subscription. It checks the CLIs again on return, since a terminal login
-has no event. The reply names no account and leaves the draft alone.
-`continueAfterStep` skips a closed chat or one the person has since
-answered. Two windows using the same card send the same turn id, so the
-queue accepts one message, in the chat's mode. That id also identifies the
-failed app call that showed a button when the chat opens again. An outside
-sign-in alone changes the cards and sends nothing.
+A click calls `awaitStep`. The backend checks once and watches for a change
+for fifteen minutes or until it stops (`services/agent/step-waits.ts`).
+A cancelled sign-in, failed start or closed window leaves the wait in place,
+so signing in another way during that time can still continue the chat.
+The tool and wait use the same check. An app must be ready and its current
+account must have passed its check. A terminal sign-in has no event, so a
+card can be stale until a click, which finds it done and skips sign-in.
+`continueAfterStep` sends one reply per part in the chat’s mode, without
+touching the draft, unless the chat closed or the person has sent or queued
+a message since the request.
 
 `tell_user` (setting `agent_messages`, on by default) lets a local chat's
 agent send the person a message while it works. The call stores nothing: the

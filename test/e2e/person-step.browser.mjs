@@ -1,11 +1,12 @@
-// A local chat needs GitHub, Linear and Codex. Two windows see each step,
+// A local chat needs GitHub, Linear and Gemini. Two windows see each step,
 // and the scripted agent gets exactly one reply from each sign-in.
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
 import { once } from "node:events";
 import { mock } from "node:test";
-import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { AgentServerClient } from "@zvada/agent-server/client";
 import { chromium } from "playwright";
 import { createServer } from "vite";
 import { LOOPBACK_WEB_ORIGINS } from "../../shared/web-origins.ts";
@@ -15,10 +16,10 @@ import { connectBackend } from "./lib/operations.mjs";
 import { freePort, until } from "./remote-access/stack.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
-const prompt = "Publish this branch, check the issue tracker and get Codex ready for a review.";
+const prompt = "Publish this branch, check the issue tracker and get Gemini ready for a review.";
 const github = "I signed in to GitHub. Carry on.";
 const linear = "I connected Linear. Carry on.";
-const codex = "Codex is ready. Carry on.";
+const gemini = "Gemini is ready. Carry on.";
 
 if (process.send) await backend();
 else await run();
@@ -32,31 +33,35 @@ async function backend() {
   const request = (args) => ({
     call: { server: DEUS_TOOLS_SERVER, tool: "PersonStep", arguments: args },
   });
+  standInForGemini();
+  let published = false;
   await installScriptedChat(async function* ({ input }) {
     if (input === prompt) {
       const result = yield request({ step: "github" });
       assert.match(result.output, /button/);
       yield { say: "Sign in to GitHub so I can publish the branch." };
-    } else if (input === github) {
-      const result = yield request({ step: "github" });
-      assert.match(result.output, /already signed in/);
-      // The failure has no sign-in words. Only the app's account can supply the step.
+    } else if (input === github && !published) {
+      published = true;
+      // The failed call alone cannot add a card.
       yield {
         tool: "mcp__linear__list_issues",
         mcp: { server: "linear", tool: "list_issues" },
         error: "Request failed",
       };
+      yield request({ step: "app", app: "linear" });
       yield { say: "The branch is up. I need Linear to check the issues." };
     } else if (input === linear) {
       const result = yield { call: { server: "linear", tool: "list_issues" } };
       assert.equal(result.output, "[]");
-      yield request({ step: "agent", agent: "codex-app-server" });
-      yield { say: "Linear has no open issues. Sign in to Codex for the review." };
-    } else {
-      assert.equal(input, codex);
-      const result = yield request({ step: "agent", agent: "codex-app-server" });
+      yield request({ step: "agent", agent: "gemini" });
+      yield { say: "Linear has no open issues. Sign in to Gemini for the review." };
+    } else if (input === gemini) {
+      const result = yield request({ step: "github" });
       assert.match(result.output, /already signed in/);
-      yield { say: "Codex is signed in and ready for the review." };
+      yield { say: "Gemini is signed in and ready for the review." };
+    } else {
+      assert.equal(input, github);
+      yield { say: "GitHub is ready again." };
     }
     yield { end: true };
   });
@@ -67,40 +72,36 @@ async function backend() {
     await import("../../apps/backend/src/services/integrations/store.ts");
   const connection = createConnection({ appId: "linear", kind: "oauth", status: "needs_reauth" });
   upsertInstallation({ kind: "app", itemId: "linear", connectionId: connection.id });
-  await standInForCodex();
   process.send(getServerPort());
 }
 
-// Substitute only the CLI's status and sign-in. Every client uses the usual socket and actions.
-async function standInForCodex() {
-  const { getLocalAgents } = await import("../../apps/backend/src/services/agent/service.ts");
-  const { publish } = await import("../../apps/backend/src/services/streams.ts");
-  const { agentAuthChanges } = await import("../../shared/api/settings.ts");
-  const agents = getLocalAgents();
-  const status = agents.status.bind(agents);
-  const harness = "codex-app-server";
+// The engine reports a sign-in with a code. LocalAgents handles it as in the app.
+function standInForGemini() {
+  const client = AgentServerClient.prototype;
+  const harness = "gemini";
   const method = { id: "web", label: "Web", kind: "browser", credential: "subscription" };
   let auth = { harness, state: "signed_out", methods: [method] };
-  let login;
-  mock.method(agents, "status", async () => {
-    const current = await status("claude-code");
-    return {
-      auth: [...current.auth, auth],
-      clis: [...current.clis, { harness, state: "ready" }],
-      logins: login ? [login] : [],
-    };
+  let update;
+  mock.method(client, "onAuthUpdated", (listener) => {
+    update = listener;
+    return () => {};
   });
-  mock.method(agents, "signIn", async (id, choice) => {
+  mock.method(client, "authStatus", async () => [auth]);
+  mock.method(client, "listClis", async () => [{ harness, state: "ready" }]);
+  mock.method(client, "login", async (id, choice) => {
     assert.equal(id, harness);
     assert.equal(choice, method.id);
-    login = { harness, loginId: "test", url: "https://example.org/login" };
-    publish(agentAuthChanges, {}, { started: login });
-    return { login };
-  });
-  process.once("message", () => {
-    login = undefined;
-    auth = { ...auth, state: "signed_in", email: "river@example.org" };
-    publish(agentAuthChanges, {}, { auth });
+    const { promise, resolve } = Promise.withResolvers();
+    return {
+      harness, loginId: "test", codeUrl: "https://example.org/login", done: promise,
+      async complete(code) {
+        assert.equal(code, "fixture");
+        auth = { ...auth, state: "signed_in", email: "river@example.org" };
+        update({ auth, login: { loginId: "test", outcome: "succeeded" } });
+        resolve(auth);
+        return auth;
+      },
+    };
   });
 }
 
@@ -126,6 +127,7 @@ async function run() {
     path.join(dir, "preferences.json"),
     JSON.stringify({
       onboarding_completed: true,
+      experimental_customize: true,
       remote_access_enabled: false,
       chat_view: "bubbles",
     })
@@ -136,13 +138,13 @@ async function run() {
     path.join(bin, "gh"),
     `#!/bin/sh
 case "$1 $2" in
-  "--version "*) echo 'gh version 2.0';;
   "auth login")
+    echo start >> "$HOME/login-count"
     echo "! First copy your one-time code: AB12-CD34" >&2
     echo "Open this URL to continue in your web browser: https://github.com/login/device" >&2
     while ! test -f "$HOME/signed-in"; do sleep 0.1; done;;
   "auth status")
-    test -f "$HOME/signed-in" || exit 1
+    test -f "$HOME/signed-in" || { echo '{"hosts":{}}'; exit 0; }
     echo '{"hosts":{"github.com":[{"active":true,"login":"river","state":"success"}]}}';;
   "api user") echo '{"login":"river"}';;
   *) exit 1;;
@@ -248,58 +250,54 @@ esac
     await first.close();
     await card(desktop, "GitHub").getByRole("button", { name: "Open GitHub" }).click();
     await shot("code");
-    // The click survives a reload, and a following phone has no send to replay.
-    await desktop.reload();
-    await signIn(desktop).waitFor();
+    // Neither window can send the reply. Wait for it before reopening either one.
+    await Promise.all(pages.map((page) => page.goto("about:blank")));
     await writeFile(path.join(dir, "signed-in"), "yes");
+    const replies = async () => (await client.read("messages", { sessionId })).messages
+      .filter((m) => m.role === "user").map((m) => m.parts[0].text);
+    await until(async () => (await replies()).includes(github), 20_000, "reply with both windows gone");
     for (const page of pages) {
+      await page.goto(url);
       await page.getByText("The branch is up. I need Linear to check the issues.").waitFor();
-      await until(
-        async () => (await card(page, "GitHub").getByText("Signed in as @river").count()) === 2,
-        15_000,
-        "both GitHub cards"
-      );
+      await card(page, "GitHub").getByText("Signed in as @river").waitFor();
       await card(page, "Linear").getByRole("button", { name: "Sign in again" }).waitFor();
     }
     assert.equal(await composer.inputValue(), "Keep this draft");
     await shot("linear");
     await card(desktop, "Linear").getByRole("button", { name: "Sign in again" }).click();
     for (const page of pages) {
-      await page.getByText("Linear has no open issues. Sign in to Codex for the review.").waitFor();
+      await page.getByText("Linear has no open issues. Sign in to Gemini for the review.").waitFor();
       await card(page, "Linear").getByText("Connected", { exact: true }).waitFor();
     }
-    await shot("codex");
-    await card(phone, "Codex").getByRole("button", { name: "Sign in", exact: true }).tap();
+    await shot("gemini");
+    await card(phone, "Gemini").getByRole("button", { name: "Sign in", exact: true }).tap();
     for (const page of pages)
-      await card(page, "Codex").getByRole("button", { name: "Open again" }).waitFor();
+      await card(page, "Gemini").getByRole("button", { name: "Open again" }).waitFor();
     await shot("waiting");
     // This time both windows acted on the same card.
     const reopened = desktop.context().waitForEvent("page");
-    await card(desktop, "Codex").getByRole("button", { name: "Open again" }).click();
+    await card(desktop, "Gemini").getByRole("button", { name: "Open again" }).click();
     await (await reopened).waitForURL("https://example.org/login");
-    child.send("finish");
+    const code = desktop.getByPlaceholder("Paste the code the sign-in page shows");
+    await code.fill("fixture");
+    await desktop.locator("form").filter({ has: code }).getByRole("button", { name: "Continue" }).click();
     for (const page of pages) {
-      await page.getByText("Codex is signed in and ready for the review.").waitFor();
-      assert.equal(
-        await card(page, "Codex").getByText("Signed in as river@example.org").count(),
-        2
-      );
+      await page.getByText("Gemini is signed in and ready for the review.").waitFor();
+      await card(page, "Gemini").getByText("Signed in as river@example.org").waitFor();
     }
     await shot("done");
-    // The CLI signs out and back in elsewhere. Old cards change on return without a new message.
+    // The last card is stale when clicked. Only the backend knows the terminal signed back in.
     const last = card(phone, "GitHub").last();
     await rm(path.join(dir, "signed-in"));
     await phone.reload();
-    await last.getByRole("button", { name: "Sign in", exact: true }).waitFor();
+    const stale = last.getByRole("button", { name: "Sign in", exact: true });
+    await stale.waitFor();
     await writeFile(path.join(dir, "signed-in"), "yes");
-    await phone.reload();
+    await stale.tap();
+    await phone.getByText("GitHub is ready again.").waitFor();
     await last.getByText("Signed in as @river").waitFor();
-    await card(phone, "Linear").getByText("Connected", { exact: true }).waitFor();
-    const { messages } = await client.read("messages", { sessionId });
-    assert.deepEqual(
-      messages.filter((m) => m.role === "user").map((m) => m.parts[0].text),
-      [prompt, github, linear, codex]
-    );
+    assert.equal(await readFile(path.join(dir, "login-count"), "utf8"), "start\n");
+    assert.deepEqual(await replies(), [prompt, github, linear, gemini, github]);
     passed = true;
     console.log("Person step journey passed");
   } finally {
