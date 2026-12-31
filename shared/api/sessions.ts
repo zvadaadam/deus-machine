@@ -1,6 +1,7 @@
 /** Sessions: the chats in a workspace, their transcripts, and sending to them. */
 
 import { z } from "zod";
+import { PersonStepSchema } from "../person-step";
 import { AgentHarnessSchema } from "../enums";
 import { TitleSchema } from "../title";
 import type { PaginatedMessages, Session } from "../types/session";
@@ -82,6 +83,17 @@ export const sendMessage = write({
     thinkingLevel: z.string().optional(),
   }),
   output: out<{ turnId: string; queued?: true }>(),
+});
+
+/** Tell the asking chat that the step the person started here is done. */
+export const continueAfterStep = write({
+  name: "continueAfterStep",
+  input: sessionId.extend({
+    partId: z.string().min(1),
+    step: PersonStepSchema,
+    after: z.string().optional(),
+  }),
+  output: out<void>(),
 });
 
 export type QueuedMessages = {

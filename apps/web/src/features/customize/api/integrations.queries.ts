@@ -38,6 +38,7 @@ export function useIntegrations({ enabled: wanted = true }: { enabled?: boolean 
   data: IntegrationsSnapshot | undefined;
   isLoading: boolean;
   error: Error | null;
+  refetch: () => void;
 } {
   // Installs live on the Mac backend; web-direct has none to read.
   const enabled = wanted && !isCloudDirectWebMode();
@@ -64,6 +65,10 @@ export function useIntegrations({ enabled: wanted = true }: { enabled?: boolean 
     data,
     isLoading: state.isLoading || catalog.isLoading,
     error: state.error ?? catalog.error,
+    refetch: () => {
+      if (state.error) void state.refetch();
+      else void catalog.refetch();
+    },
   };
 }
 

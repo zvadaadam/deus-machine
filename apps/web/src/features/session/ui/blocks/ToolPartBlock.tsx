@@ -11,6 +11,8 @@ import type { ToolUseBlock, ToolResultBlock } from "../tools/types";
 import { toolRegistry } from "../tools/ToolRegistry";
 import { DefaultToolRenderer } from "../tools/renderers/DefaultToolRenderer";
 import { SubagentGroupBlock } from "./SubagentGroupBlock";
+import { requestedStep } from "../../lib/personStep";
+import { Step } from "../Step";
 import { useSession } from "../../context";
 
 import "../tools/registerTools";
@@ -168,12 +170,15 @@ function ToolRendererBridge({
 }
 
 export const ToolPartBlock = memo(function ToolPartBlock({ part }: ToolPartBlockProps) {
-  const { subagentMessages, insideSubagent } = useSession();
+  const { subagentMessages, insideSubagent, cloud } = useSession();
 
   const toolUses = useMemo(() => toToolUseBlocks(part), [part]);
   const toolUse = toolUses[0]!;
   const toolResult = useMemo(() => toToolResultBlock(part), [part]);
   const isLoading = part.state.status === "pending" || part.state.status === "in_progress";
+
+  const request = !cloud && requestedStep(part);
+  if (request) return <Step step={request} partId={part.id} />;
 
   const isAgentTool = !toolUse.inputOnly && (part.kind === "task" || !!part.subagent);
   if (isAgentTool && !insideSubagent && subagentMessages.has(part.toolCallId)) {

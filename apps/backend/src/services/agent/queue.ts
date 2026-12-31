@@ -307,6 +307,25 @@ export function isSendPending(sessionId: string, turnId: string) {
   );
 }
 
+/** Two windows acting on one card name the same send, including while it is queued. */
+export async function continueAfterStep(
+  sessionId: string,
+  partId: string,
+  content: string,
+  after?: string
+) {
+  const chat = localChat(sessionId);
+  // The person may already have replied in this chat, here or in another window.
+  if (!chat || (after && chat.last_user_message_at !== after)) return;
+  await sendOrQueue({
+    ...continuedSettings(sessionId),
+    sessionId,
+    content,
+    turnId: `step-${partId}`,
+    ownTurn: true,
+  });
+}
+
 export async function sendOrQueue(input: LocalSend) {
   const { sessionId } = input;
   let chat = localChat(sessionId);

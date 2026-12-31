@@ -1,7 +1,10 @@
-import { memo, useMemo, type ReactElement } from "react";
+import { memo, useMemo, useState, type ReactElement } from "react";
 import type { BotAskRow } from "@shared/api/bots";
 import type { Message, SessionTurn } from "@/shared/types";
 import type { ChatView } from "@/features/settings/lib/chatView";
+import { useIntegrations } from "@/features/customize/api/integrations.queries";
+import { useSession } from "../context";
+import { failedApp, failedServer } from "../lib/personStep";
 import { getTurnFooterData } from "./utils";
 import { turnStopNotice } from "../lib/chatTimeline";
 import { assistantTurnContent, staysAtEnd, turnFold } from "../lib/assistantTurnContent";
@@ -32,10 +35,42 @@ interface AssistantTurnProps {
   asks?: readonly BotAskRow[];
 }
 
-export const AssistantTurn = memo(function AssistantTurn({
+type TurnProps = AssistantTurnProps & { parts: NonNullable<Message["parts"]> };
+
+export const AssistantTurn = memo(function AssistantTurn(props: AssistantTurnProps) {
+  const { messages } = props;
+  const parts = useMemo(() => messages.flatMap((message) => message.parts ?? []), [messages]);
+  // Keep the catalog out of the streaming path unless a server actually failed.
+  if (parts.some((part) => part.type === "tool" && failedServer(part)))
+    return <FailedCallTurn {...props} parts={parts} />;
+  return <Turn {...props} parts={parts} />;
+});
+
+function FailedCallTurn(props: TurnProps) {
+  const { cloud } = useSession();
+  const { data } = useIntegrations({ enabled: !cloud });
+  // Keep a step this turn showed after the account becomes ready. Its state stays live.
+  const [shown, setShown] = useState(new Map<string, string>());
+  let appSteps = shown;
+  if (!cloud && data)
+    for (const part of props.parts) {
+      if (part.type !== "tool" || shown.has(part.id)) continue;
+      const server = failedServer(part);
+      const view = server && failedApp(data.apps, server, props.turn?.execution?.harness);
+      if (view) {
+        if (appSteps === shown) appSteps = new Map(shown);
+        appSteps.set(part.id, view.app.id);
+      }
+    }
+  if (appSteps !== shown) setShown(appSteps);
+  return <Turn {...props} appSteps={appSteps} />;
+}
+
+function Turn({
   rowId,
   onOpenWorked,
-  messages,
+  parts,
+  appSteps,
   view,
   turn,
   footerGroups,
@@ -46,8 +81,7 @@ export const AssistantTurn = memo(function AssistantTurn({
   startedAt,
   failure,
   asks,
-}: AssistantTurnProps) {
-  const parts = useMemo(() => messages.flatMap((message) => message.parts ?? []), [messages]);
+}: TurnProps & { appSteps?: ReadonlyMap<string, string> }) {
   const footer = useMemo(
     () => footerGroups && getTurnFooterData(footerGroups, startedAt, turn),
     [footerGroups, startedAt, turn]
@@ -55,10 +89,13 @@ export const AssistantTurn = memo(function AssistantTurn({
   const bubbles = view === "bubbles";
   const condensed = bubbles && !ended && !!agentMessages;
   const rows = useMemo(
-    () => assistantTurnContent(parts, { condensed, asks: bubbles }),
-    [parts, condensed, bubbles]
+    () => assistantTurnContent(parts, { condensed, asks: bubbles, appSteps }),
+    [parts, condensed, bubbles, appSteps]
   );
-  const stays = useMemo(() => (ended ? staysAtEnd(parts) : null), [parts, ended]);
+  const stays = useMemo(
+    () => (ended ? staysAtEnd(parts, appSteps) : null),
+    [parts, ended, appSteps]
+  );
   const fold = bubbles ? turnFold(parts, rows, stays) : undefined;
   const hasWorkedLine = fold === "worked";
   // A turn that only asked bots folds under its "Asked" line, its footer included.
@@ -113,4 +150,4 @@ export const AssistantTurn = memo(function AssistantTurn({
         : progressSlot}
     </div>
   );
-});
+}

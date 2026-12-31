@@ -5,6 +5,7 @@ import { extractChatResources } from "../../lib/chatResources";
 import { useSession } from "../../context";
 import { useTranscriptFold } from "../../lib/openChat";
 import { ActivityButton, TurnStatsHeader } from "../TurnStatsHeader";
+import { Step } from "../Step";
 import { PartBlock } from "./PartBlock";
 import { ChatResourceCards } from "./ChatResourceCards";
 import { AskLine } from "@/features/bots/BotLines";
@@ -136,6 +137,11 @@ export const PartsRenderer = memo(function PartsRenderer({
                   ) : (
                     <AskLine parts={row.parts} asks={asks} />
                   )
+                ) : row.type === "app-failure" ? (
+                  <>
+                    <PartBlock part={row.part} />
+                    <Step step={{ step: "app", app: row.app }} partId={row.id} />
+                  </>
                 ) : row.type === "activity" ? (
                   <TurnStatsHeader rowId={row.id} parts={row.parts} streaming={ended === false} />
                 ) : (

@@ -34,9 +34,10 @@ interface ConnectRequest {
   view: AppView;
   values?: Record<string, string>;
   tab: PendingExternalWindow | null;
+  quiet: boolean;
 }
 
-async function connect({ view, values, tab }: ConnectRequest): Promise<ConnectAppResult> {
+async function connect({ view, values, tab, quiet }: ConnectRequest): Promise<ConnectAppResult> {
   try {
     const result = await call(api.connectApp, {
       appId: view.app.id,
@@ -44,10 +45,10 @@ async function connect({ view, values, tab }: ConnectRequest): Promise<ConnectAp
     });
     if (result.status === "redirect") {
       await tab?.open(result.url);
-      toast(`Finish signing in to ${view.app.name} in your browser`);
+      if (!quiet) toast(`Finish signing in to ${view.app.name} in your browser`);
     } else {
       tab?.cancel();
-      toast.success(`${view.app.name} is connected`);
+      if (!quiet) toast.success(`${view.app.name} is connected`);
     }
     return result;
   } catch (error) {
@@ -57,18 +58,25 @@ async function connect({ view, values, tab }: ConnectRequest): Promise<ConnectAp
   }
 }
 
-export function useConnectFlow() {
+export function useConnectFlow({ quiet = false } = {}) {
   const mutation = useMutation({ mutationFn: connect });
 
-  const start = (view: AppView, values?: Record<string, string>) => {
+  const start = (view: AppView, values?: Record<string, string>, onError?: () => void) => {
     if (signInNeedsThisComputer(view)) {
       toast(`Connect ${view.app.name} from the computer Deus runs on`);
       return;
     }
     const opensBrowser = view.app.auth.kind === "oauth" || view.app.auth.kind === "managed";
     // Reserved now, during the click; `connect` sends it to the sign-in page.
-    mutation.mutate({ view, values, tab: opensBrowser ? openExternalPending() : null });
+    mutation.mutate(
+      { view, values, quiet, tab: opensBrowser ? openExternalPending() : null },
+      { onError }
+    );
   };
 
-  return { start, pending: mutation.isPending };
+  return {
+    start,
+    pending: mutation.isPending,
+    redirected: mutation.data?.status === "redirect",
+  };
 }

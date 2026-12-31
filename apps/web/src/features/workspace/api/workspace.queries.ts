@@ -16,7 +16,11 @@ import { api } from "@shared/api";
 import type { InputOf } from "@shared/api/op";
 import { toast } from "sonner";
 import { getErrorMessage } from "@shared/lib/errors";
-import { native } from "@/platform";
+import {
+  openExternal,
+  openExternalPending,
+  type PendingExternalWindow,
+} from "@/platform/native/window";
 import { call, getRuntimeClient, runtimeForQueryClient } from "@/platform/ws";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { useQuerySubscription } from "@/shared/hooks/useQuerySubscription";
@@ -182,9 +186,10 @@ export function useFileChanges(workspace: Workspace | null, isWatched = false) {
  * Cached with 5-minute staleTime — rarely changes during a session.
  * Gates usePRStatus to avoid wasted GitHub calls when unavailable or unauthenticated.
  */
-export function useGhStatus() {
+export function useGhStatus(enabled = true) {
   return useQuery({
     queryKey: queryKeys.github.ghStatus,
+    enabled,
     queryFn: () => call(api.ghStatus),
     staleTime: 5 * 60 * 1000, // 5 minutes
     refetchOnWindowFocus: false,
@@ -197,29 +202,41 @@ export function useGhStatus() {
  * until gh is done, for the surface to show. Then `ghStatus` is read again;
  * `onSignedIn` runs once it shows the account.
  */
-export function useGhSignIn(onSignedIn?: () => unknown) {
+export function useGhSignIn(onSignedIn?: () => unknown, { quiet = false } = {}) {
   const ghStatus = useGhStatus();
   const [page, setPage] = useState<{ code: string; url: string } | null>(null);
+  const runtime = runtimeForQueryClient(useQueryClient()) ?? getRuntimeClient();
   const mutation = useMutation({
-    mutationFn: async () => {
-      const started = await call(api.ghLogin);
+    mutationFn: async (tab: PendingExternalWindow) => {
+      const started = await runtime.call(api.ghLogin).catch((error) => {
+        tab.cancel();
+        throw error;
+      });
       setPage(started);
-      void native.window.openExternal(started.url);
       try {
-        await call(api.ghLoginDone, undefined, { timeoutMs: 11 * 60_000 });
+        await tab.open(started.url);
+        await runtime.call(api.ghLoginDone, undefined, { timeoutMs: 11 * 60_000 });
       } finally {
         setPage(null);
       }
       if (!(await ghStatus.refetch()).data?.isAuthenticated) {
         throw new Error("GitHub sign-in finished, but Deus could not verify it yet");
       }
-      toast.success("GitHub connected");
+      if (!quiet) toast.success("GitHub connected");
       await onSignedIn?.();
     },
     onError: (error) => toast.error(getErrorMessage(error)),
   });
-  const openPage = () => page && void native.window.openExternal(page.url);
-  return { ...mutation, page, openPage };
+  return {
+    isPending: mutation.isPending,
+    ghStatus,
+    page,
+    openPage: () => {
+      if (page) void openExternal(page.url);
+    },
+    mutate: () => mutation.mutate(openExternalPending()),
+    mutateAsync: () => mutation.mutateAsync(openExternalPending()),
+  };
 }
 
 /**

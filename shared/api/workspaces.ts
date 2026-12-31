@@ -82,6 +82,9 @@ export const prStatus = read({
 /** Whether GitHub is installed and signed in on this computer, and as whom. */
 export const ghStatus = read({ name: "ghStatus", output: out<GhCliStatus>() });
 
+/** A GitHub login ended or the person signed out. Each window reads the CLI again. */
+export const ghAuthChanges = stream({ name: "ghAuthChanges", event: out<null>() });
+
 /**
  * Sign this computer's GitHub CLI in. Answers with GitHub's one-time code and
  * the page to enter it on; `ghLoginDone` answers when the sign-in ends.

@@ -2,6 +2,7 @@ import { sentText } from "@shared/agent-message";
 import { hasArtifactEmbeds } from "@shared/artifacts";
 import { toolCardName } from "@shared/mcp-servers";
 import type { Part, TextPart, ToolPart, UnknownPart } from "@shared/protocol-types";
+import { requestedStep } from "./personStep";
 import { recordingVideo } from "./recordingHelpers";
 
 const QUESTION_AND_PLAN = new Set(["AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "plan"]);
@@ -17,6 +18,7 @@ function card(part: Part): "keep" | "card" | undefined {
     (part.state.status === "completed" && part.state.content?.some((item) => item.type === "image"))
   )
     return "keep";
+  if (requestedStep(part)) return "keep";
   if (name === "BrowserShow" && part.state.status === "completed") return "keep";
   if (name === "PublishArtifact") return "card";
   if (name === "recording_stop" || name === "recording_status") {
@@ -44,6 +46,7 @@ const isAsk = (part: Part): part is ToolPart =>
 
 export type TurnBlock =
   | Part
+  | { type: "app-failure"; id: string; part: ToolPart; app: string }
   | { type: "asks"; id: string; parts: ToolPart[] }
   | { type: "activity"; id: string; parts: Part[] }
   | { type: "typing"; id: string };
@@ -55,7 +58,11 @@ type Parts = readonly (Part | UnknownPart)[];
  */
 export function assistantTurnContent(
   parts: Parts,
-  { condensed = false, asks = false }: { condensed?: boolean; asks?: boolean } = {}
+  {
+    condensed = false,
+    asks = false,
+    appSteps,
+  }: { condensed?: boolean; asks?: boolean; appSteps?: ReadonlyMap<string, string> } = {}
 ): TurnBlock[] {
   const rows: TurnBlock[] = [];
   let run: Extract<TurnBlock, { type: "asks" }> | undefined;
@@ -89,7 +96,11 @@ export function assistantTurnContent(
       else if (part.state === "streaming") work.push(part);
       continue;
     }
-    if (part.type === "text" ? send || !condensed : card(part)) {
+    const app = appSteps?.get(part.id);
+    if (app && part.type === "tool") {
+      finishWork();
+      rows.push({ type: "app-failure", id: part.id, part, app });
+    } else if (part.type === "text" ? send || !condensed : card(part)) {
       finishWork();
       rows.push(part);
     } else work.push(part);
@@ -174,7 +185,7 @@ export function turnFold(
   return rows.some((row) => !stays.has(row.id)) ? "worked" : undefined;
 }
 
-export function staysAtEnd(parts: Parts): Set<string> {
+export function staysAtEnd(parts: Parts, appSteps?: ReadonlyMap<string, string>): Set<string> {
   // Folded under its "Asked" line, which is drawn from its asks row: nothing stays.
   if (onlyAskedBots(parts)) return new Set();
   const words = answerParts(parts);
@@ -185,7 +196,7 @@ export function staysAtEnd(parts: Parts): Set<string> {
     const effective = sentText(part) ?? part;
     const kind = card(effective);
     if (kind) lastCard = part;
-    if (kind === "keep" || isAsk(part)) stays.add(part.id);
+    if (kind === "keep" || appSteps?.has(part.id) || isAsk(part)) stays.add(part.id);
     if (effective.type === "text" && hasArtifactEmbeds(effective.text)) stays.add(part.id);
   }
   if (!words.length && lastCard) stays.add(lastCard.id);

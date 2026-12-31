@@ -4,8 +4,9 @@ import { agentReadiness } from "@shared/agent-readiness";
 import { HARNESSES } from "@shared/harnesses";
 import { CATALOG } from "@shared/integrations/catalog";
 import { composeSnapshot } from "@shared/integrations/compose";
-import { PersonStepSchema } from "@shared/person-step";
-import { getGhIdentity } from "../gh-identity.service";
+import { ValidationError } from "../../lib/errors";
+import { PersonStepSchema, type PersonStep } from "@shared/person-step";
+import { ghSignInStatus } from "../gh-identity.service";
 import { getState } from "../integrations";
 import type { LocalAgents } from "./local-agents";
 
@@ -25,7 +26,7 @@ export async function personStep(input: unknown, agents: LocalAgents) {
   const step = PersonStepSchema.parse(input);
   switch (step.step) {
     case "github": {
-      const gh = await getGhIdentity();
+      const gh = await ghSignInStatus();
       if (gh.isAuthenticated)
         return { text: `GitHub is already signed in${gh.login ? ` as @${gh.login}` : ""}. Go on.` };
       return gh.isInstalled ? shown("sign in to GitHub") : unavailable("GitHub");
@@ -52,8 +53,23 @@ export async function personStep(input: unknown, agents: LocalAgents) {
         return {
           text: `${app.name} is already connected. If its tools are missing, check again next turn.`,
         };
-      if (!view.available || readiness === "disabled") return unavailable(app.name);
+      if (view.unavailable === "soon") return unavailable(app.name);
       return shown(`connect ${app.name}`);
+    }
+  }
+}
+
+/** The completion is the person's message. No account details go into the transcript. */
+export function stepMessage(step: PersonStep) {
+  switch (step.step) {
+    case "github":
+      return "I signed in to GitHub. Carry on.";
+    case "agent":
+      return `${HARNESSES[step.agent].label} is ready. Carry on.`;
+    case "app": {
+      const app = CATALOG.apps.find(({ id }) => id === step.app);
+      if (!app) throw new ValidationError("That app is no longer in the catalog.");
+      return `I connected ${app.name}. Carry on.`;
     }
   }
 }
