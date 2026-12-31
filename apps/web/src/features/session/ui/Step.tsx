@@ -153,7 +153,7 @@ function AgentStep(props: Props<"agent">) {
 
 function AppStep(props: Props<"app">) {
   const enabled = useExperimentalFeature("experimental_customize");
-  const { data, error, refetch, isLoading } = useIntegrations();
+  const { data, error, refetch, isLoading, isFetching } = useIntegrations();
   const click = useClick(props, refetch);
   const view = data && catalogApp(data, props.step.app);
   const action = view && appStepAction(view);
@@ -161,7 +161,7 @@ function AppStep(props: Props<"app">) {
   if (!view && !error && !isLoading) return null;
   function read(): PersonStepState {
     if (!enabled) return { status: "unavailable", why: "customize-off" };
-    if (error) return { status: "unknown" };
+    if (error) return isFetching ? { status: "checking" } : { status: "unknown" };
     if (!view) return { status: "checking" };
     if (action === "unavailable") return { status: "unavailable", why: "soon" };
     if (action === "done") return { status: "done", as: view.connection?.label ?? undefined };

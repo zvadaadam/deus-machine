@@ -122,6 +122,19 @@ it("offers a fresh read when the GitHub check failed", () => {
   expect(data.call).not.toHaveBeenCalled();
 });
 
+it("shows the app read in progress without arming a wait", () => {
+  const refetch = vi.fn();
+  const error = new Error("Disconnected");
+  data.call.mockClear();
+  data.state.mockReturnValueOnce({ error, refetch });
+  expect(buttons(renderStep(linear))).toEqual(["Check again"]);
+  data.button.mock.lastCall![0]();
+  expect(refetch).toHaveBeenCalledOnce();
+  expect(data.call).not.toHaveBeenCalled();
+  data.state.mockReturnValueOnce({ error, refetch, isFetching: true });
+  expect(renderStep(linear)).toContain("Checking…");
+});
+
 it("starts sign-in even if the chat moved on and rereads after a failed send", async () => {
   const refetch = vi.fn();
   const mutate = vi.fn();
