@@ -1,3 +1,5 @@
+import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
+import { accountChanged } from "../../../src/services/agent/step-waits";
 import { sessionTools } from "../../../src/services/session-tools";
 import {
   _heldNews,
@@ -970,18 +972,52 @@ describe("stopping the current turn", () => {
       });
     });
 
+    const card = async (ready = true) => {
+      const harness = "claude-code";
+      const step = { step: "agent", agent: harness } as const;
+      const status = vi.spyOn(agent.getLocalAgents(), "status");
+      const login = (signedIn: boolean) =>
+        status.mockResolvedValue({
+          clis: [{ harness, state: "ready" }],
+          auth: [{ harness, state: signedIn ? "signed_in" : "signed_out", methods: [] }],
+          logins: [],
+        });
+      login(ready);
+      await sendIn("A", "plan");
+      const stamp = { sessionId, turnId: "A", messageId: "ask", outputIndex: 1, timestamp: seq };
+      emit({ type: "message.started", ...stamp, role: "assistant" });
+      emit({
+        type: "message.part",
+        ...stamp,
+        partIndex: 0,
+        part: {
+          type: "tool",
+          id: "auth",
+          sessionId,
+          messageId: "ask",
+          toolCallId: "call",
+          toolName: "PersonStep",
+          mcp: { server: DEUS_TOOLS_SERVER, tool: "PersonStep" },
+          kind: "other",
+          state: { status: "completed", input: step, output: "", time: { start: 1, end: 2 } },
+        },
+      });
+      emit({ type: "message.ended", ...stamp });
+      return {
+        click: () => run(api.awaitStep, { sessionId, partId: "auth", step }),
+        finish: () => {
+          login(true);
+          accountChanged(harness);
+        },
+      };
+    };
+
     it.each([true, false])(
       "continues one card once in Plan mode across two windows (queued: %s)",
       async (queued) => {
-        await sendIn("A", "plan");
+        const { click } = await card();
         if (!queued) endIn("A", "plan");
-        const complete = () =>
-          run(api.continueAfterStep, {
-            sessionId,
-            partId: "auth",
-            step: { step: "agent", agent: "claude-code" },
-          });
-        await Promise.all([complete(), complete()]);
+        expect(await Promise.all([click(), click()])).toEqual([{ done: true }, { done: true }]);
         if (queued) {
           expect(await ids()).toEqual(["step-auth"]);
           endIn("A", "plan");
@@ -990,22 +1026,49 @@ describe("stopping the current turn", () => {
         expect(lastStart()).toEqual(["Claude Code is ready. Carry on.", "plan"]);
         expect(engine.steerTurn).not.toHaveBeenCalled();
         endIn("step-auth", "plan");
-        await complete();
+        await click();
         expect(starts()).toEqual(["A", "step-auth"]);
       }
     );
 
-    it("does not speak for a step once the person has already replied", async () => {
-      await sendIn("A");
-      endIn("A", "bypass_permissions");
-      await run(api.continueAfterStep, {
-        sessionId,
-        partId: "auth",
-        step: { step: "github" },
-        after: "older",
-      });
-      expect(starts()).toEqual(["A"]);
+    it("a queued instruction during the wait takes precedence over the completion", async () => {
+      const { click, finish } = await card(false);
+      expect(await click()).toEqual({ done: false });
+      expect(await send("B")).toMatchObject({ queued: true });
+      finish();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(await ids()).toEqual(["B"]);
+      endIn("A", "plan");
+      await vi.waitFor(() => expect(starts()).toEqual(["A", "B"]));
+      end("B");
+      await click();
+      expect(starts()).toEqual(["A", "B"]);
       expect(await ids()).toEqual([]);
+    });
+
+    it("a steer read after the request supersedes the card in the same turn", async () => {
+      const { click } = await card();
+      await steer("stop");
+      echo("A", lastSteerId(), "stop");
+      expect(await ids()).toEqual([]);
+      await click();
+      expect(await ids()).toEqual([]);
+      endIn("A", "plan");
+      expect(starts()).toEqual(["A"]);
+    });
+
+    it("drops an expired wait, but a second click can find the account ready", async () => {
+      const { click, finish } = await card(false);
+      endIn("A", "plan");
+      vi.useFakeTimers();
+      await click();
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.useRealTimers();
+      expect(starts()).toEqual(["A"]);
+      await click();
+      expect(starts()).toEqual(["A", "step-auth"]);
     });
 
     it("starts a new turn in Plan mode after a Plan turn", async () => {

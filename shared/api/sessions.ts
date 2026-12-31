@@ -85,15 +85,14 @@ export const sendMessage = write({
   output: out<{ turnId: string; queued?: true }>(),
 });
 
-/** Tell the asking chat that the step the person started here is done. */
-export const continueAfterStep = write({
-  name: "continueAfterStep",
+/** The person clicked a card. Only the backend can confirm the step and continue the chat. */
+export const awaitStep = write({
+  name: "awaitStep",
   input: sessionId.extend({
     partId: z.string().min(1),
     step: PersonStepSchema,
-    after: z.string().optional(),
   }),
-  output: out<void>(),
+  output: out<{ done: boolean }>(),
 });
 
 export type QueuedMessages = {

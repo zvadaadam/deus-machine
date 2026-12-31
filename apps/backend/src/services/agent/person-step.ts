@@ -4,8 +4,8 @@ import { agentReadiness } from "@shared/agent-readiness";
 import { HARNESSES } from "@shared/harnesses";
 import { CATALOG } from "@shared/integrations/catalog";
 import { catalogApp, composeSnapshot } from "@shared/integrations/compose";
-import { PersonStepSchema, type PersonStep } from "@shared/person-step";
-import { ValidationError } from "../../lib/errors";
+import { appStepAction, PersonStepSchema } from "@shared/person-step";
+import { getSetting } from "../settings.service";
 import { ghSignInStatus } from "../gh-identity.service";
 import { getState } from "../integrations";
 import type { LocalAgents } from "./local-agents";
@@ -22,24 +22,45 @@ function unavailable(name: string) {
   };
 }
 
-export async function personStep(input: unknown, agents: Pick<LocalAgents, "status">) {
+function unknown(name: string) {
+  return {
+    text: `Deus could not check ${name}. The person can check again in this chat. End your turn if you need their help.`,
+  };
+}
+
+/** Only a confirmed account supplies a reply. It never includes account details. */
+export async function personStep(
+  input: unknown,
+  agents: Pick<LocalAgents, "status">
+): Promise<{ text: string; isError?: true; reply?: string }> {
   const step = PersonStepSchema.parse(input);
   switch (step.step) {
     case "github": {
-      const gh = await ghSignInStatus();
+      const gh = await ghSignInStatus().catch(() => undefined);
+      if (!gh) return unknown("GitHub");
       if (gh.isAuthenticated)
-        return { text: `GitHub is already signed in${gh.login ? ` as @${gh.login}` : ""}. Go on.` };
+        return {
+          text: `GitHub is already signed in${gh.login ? ` as @${gh.login}` : ""}. Go on.`,
+          reply: "I signed in to GitHub. Carry on.",
+        };
       return gh.isInstalled ? shown("sign in to GitHub") : unavailable("GitHub");
     }
     case "agent": {
       const name = HARNESSES[step.agent].label;
-      const agent = agentReadiness(await agents.status(step.agent), step.agent);
-      if (agent.state === "ready") return { text: `${name} is already signed in. Go on.` };
+      const status = await agents.status(step.agent).catch(() => undefined);
+      if (!status || status.error) return unknown(name);
+      const agent = agentReadiness(status, step.agent);
+      if (agent.state === "ready")
+        return {
+          text: `${name} is already signed in. Go on.`,
+          reply: `${name} is ready. Carry on.`,
+        };
       if (agent.state === "signed_out") return shown(`sign in to ${name}`);
       if (agent.state === "not_installed") return unavailable(name);
-      if (agent.status === "failed")
+      if (agent.status === "failed") return unknown(name);
+      if (agent.status === "installing")
         return {
-          text: `Deus could not check ${name}. The person can check again in this chat. End your turn if you need their help.`,
+          text: `Deus is installing ${name}. This chat shows progress. If you need it, end your turn and ask the person to reply when it is ready.`,
         };
       return shown(`install ${name}`);
     }
@@ -50,28 +71,24 @@ export async function personStep(input: unknown, agents: Pick<LocalAgents, "stat
           isError: true,
           text: `Unknown app. Nothing was shown. Use one of these ids in app: ${CATALOG.apps.map((app) => app.id).join(", ")}.`,
         };
-      const { app, readiness } = view;
-      if (readiness === "ready")
-        return {
-          text: `${app.name} is already connected. If its tools are missing, check again next turn.`,
-        };
-      if (view.unavailable === "soon") return unavailable(app.name);
-      return shown(`connect ${app.name}`);
-    }
-  }
-}
-
-/** The completion is the person's message. No account details go into the transcript. */
-export function stepMessage(step: PersonStep) {
-  switch (step.step) {
-    case "github":
-      return "I signed in to GitHub. Carry on.";
-    case "agent":
-      return `${HARNESSES[step.agent].label} is ready. Carry on.`;
-    case "app": {
-      const app = CATALOG.apps.find(({ id }) => id === step.app);
-      if (!app) throw new ValidationError("That app is no longer in the catalog.");
-      return `I connected ${app.name}. Carry on.`;
+      const name = view.app.name;
+      if (getSetting("experimental_customize") !== true) return unavailable(name);
+      switch (appStepAction(view)) {
+        case "done":
+          return {
+            text: `${name} is already connected. If its tools are missing, check again next turn.`,
+            reply: `I connected ${name}. Carry on.`,
+          };
+        case "unavailable":
+          return unavailable(name);
+        case "checking":
+          return {
+            text: `Deus is checking ${name}. If you need it, end your turn and ask the person to reply when it is ready.`,
+          };
+        case "setup":
+        case "connect":
+          return shown(`connect ${name}`);
+      }
     }
   }
 }

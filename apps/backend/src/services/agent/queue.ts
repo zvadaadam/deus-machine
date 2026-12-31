@@ -1,6 +1,6 @@
 import { canRetryInNewChat, canRetry, chatHasStarted } from "@shared/session";
 import { modelValue } from "@shared/models";
-import { stepTurnId } from "@shared/person-step";
+import { stepTurnId, stillWaiting } from "./step-waits";
 import { workspaceLink } from "@shared/workspace-link";
 import { knownHarness } from "@shared/harnesses";
 import { inputToText, type Origin } from "@zvada/agent-server/protocol";
@@ -65,7 +65,6 @@ type LocalChat = Pick<
   | "status"
   | "agent_harness"
   | "message_count"
-  | "last_user_message_at"
   | "gateway_revision"
   | "error_category"
   | "agent_session_id"
@@ -92,7 +91,7 @@ const OPEN_LOCAL = `FROM sessions s JOIN workspaces w ON w.id = s.workspace_id
   WHERE w.kind = 'worktree' AND w.state != 'archived' AND s.is_hidden = 0`;
 
 function localChat(id: string) {
-  const sql = `SELECT s.status, s.agent_harness, s.message_count, s.last_user_message_at,
+  const sql = `SELECT s.status, s.agent_harness, s.message_count,
     s.gateway_revision, s.error_category, s.agent_session_id ${OPEN_LOCAL} AND s.id = ?`;
   return getDatabase().prepare<[string], LocalChat>(sql).get(id);
 }
@@ -310,14 +309,11 @@ export function isSendPending(sessionId: string, turnId: string) {
 
 /** Two windows acting on one card name the same send, including while it is queued. */
 export async function continueAfterStep(
-  sessionId: string,
-  partId: string,
-  content: string,
-  after?: string
+  click: ParsedInputOf<typeof api.awaitStep>,
+  content: string
 ) {
-  const chat = localChat(sessionId);
-  // The person may already have replied in this chat, here or in another window.
-  if (!chat || (after && chat.last_user_message_at !== after)) return;
+  const { sessionId, partId } = click;
+  if (!localChat(sessionId) || !stillWaiting(click, queuedMessages(sessionId))) return;
   await sendOrQueue({
     ...continuedSettings(sessionId),
     sessionId,

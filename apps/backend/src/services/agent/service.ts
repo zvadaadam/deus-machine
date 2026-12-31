@@ -46,6 +46,7 @@ import {
 } from "./chat-turn";
 import { onTurnNotice, recoverSteers, resetQueues, userEcho } from "./queue";
 import { AgentLink } from "./client";
+import { forgetStepWaits } from "./step-waits";
 import { personStep } from "./person-step";
 import { LocalAgents } from "./local-agents";
 import { initCloudDriver, shutdownCloudDriver } from "./cloud/driver";
@@ -238,6 +239,7 @@ function prepareUsedClis(agents: LocalAgents): void {
 /** Stop the engine: turns under way are cancelled, the agent CLIs stopped. */
 export async function shutdown(): Promise<void> {
   shutdownCloudDriver();
+  forgetStepWaits();
   localAgents?.dispose();
   localAgents = null;
   const closing = link;

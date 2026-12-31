@@ -3,11 +3,15 @@
 import { expect, it, vi } from "vitest";
 import type { AgentAuthAnswer } from "@shared/agent-auth";
 import type { IntegrationsState } from "@shared/integrations/types";
-import { personStep, stepMessage } from "../../../src/services/agent/person-step";
+import { getSetting } from "../../../src/services/settings.service";
+import { waitForStep } from "../../../src/services/agent/step-waits";
+import { invalidate } from "../../../src/services/query-engine";
+import { personStep } from "../../../src/services/agent/person-step";
 import { ghSignInStatus } from "../../../src/services/gh-identity.service";
 import { getState } from "../../../src/services/integrations";
 
 vi.mock("../../../src/services/gh-identity.service", () => ({ ghSignInStatus: vi.fn() }));
+vi.mock("../../../src/services/settings.service", () => ({ getSetting: vi.fn(() => true) }));
 vi.mock("../../../src/services/integrations", () => ({ getState: vi.fn() }));
 
 const agents = { status: vi.fn<() => Promise<AgentAuthAnswer>>() };
@@ -21,8 +25,14 @@ it("checks the local CLI without passing account details into the follow-up", as
     .mockResolvedValueOnce({ isInstalled: true, isAuthenticated: true, login: "river" });
   expect((await personStep(step, agents)).text).toMatch(/cannot connect/);
   expect((await personStep(step, agents)).text).toMatch(/button.*End your turn/);
-  expect((await personStep(step, agents)).text).toMatch(/already signed in.*Go on/);
-  expect(stepMessage(step)).toBe("I signed in to GitHub. Carry on.");
+  expect(await personStep(step, agents)).toMatchObject({
+    text: expect.stringMatching(/already signed in.*Go on/),
+    reply: "I signed in to GitHub. Carry on.",
+  });
+  vi.mocked(ghSignInStatus).mockRejectedValueOnce(new Error("timeout"));
+  expect(await personStep(step, agents)).toEqual({
+    text: expect.stringContaining("could not check GitHub"),
+  });
 });
 
 it("distinguishes installation, a missing login and an installed agent ready to run", async () => {
@@ -46,8 +56,19 @@ it("distinguishes installation, a missing login and an installed agent ready to 
     });
   expect((await personStep(step, agents)).text).toContain("install Codex");
   expect((await personStep(step, agents)).text).toContain("sign in to Codex");
-  expect((await personStep(step, agents)).text).toBe("Codex is already signed in. Go on.");
-  expect(stepMessage(step)).toBe("Codex is ready. Carry on.");
+  expect(await personStep(step, agents)).toEqual({
+    text: "Codex is already signed in. Go on.",
+    reply: "Codex is ready. Carry on.",
+  });
+  agents.status.mockResolvedValueOnce({
+    clis: [{ harness, state: "installing" }],
+    auth: [],
+    logins: [],
+  });
+  const progress = await personStep(step, agents);
+  expect(progress.text).toContain("installing Codex");
+  expect(progress.text).not.toMatch(/button|message arrives/);
+  expect(progress.reply).toBeUndefined();
 });
 
 it("offers only catalog apps and follows availability even before an install", async () => {
@@ -63,7 +84,8 @@ it("offers only catalog apps and follows availability even before an install", a
   vi.mocked(getState).mockReturnValue(state);
   const step = { step: "app", app: "linear" } as const;
   expect((await personStep(step, agents)).text).toContain("connect Linear");
-  expect(stepMessage(step)).toBe("I connected Linear. Carry on.");
+  vi.mocked(getSetting).mockReturnValueOnce(false);
+  expect((await personStep(step, agents)).text).toContain("cannot connect Linear");
   state.unavailable.linear = "soon";
   expect((await personStep(step, agents)).text).toContain("cannot connect Linear");
   const unknown = { step: "app", app: "my-custom-server" } as const;
@@ -71,5 +93,51 @@ it("offers only catalog apps and follows availability even before an install", a
     isError: true,
     text: expect.stringMatching(/Nothing was shown.*linear/),
   });
-  expect(() => stepMessage(unknown)).toThrow(/catalog/);
+});
+
+it("a saved or rejected key sends nothing, a checked correction sends once without a window", async () => {
+  const step = { step: "app", app: "render" } as const;
+  const app: IntegrationsState["apps"][number] = {
+    id: step.app,
+    enabled: true,
+    connection: null,
+    checkedAt: null,
+    checkError: null,
+    toolCount: null,
+  };
+  vi.mocked(getState).mockReturnValue({
+    catalogVersion: "test",
+    apps: [app],
+    skills: [],
+    plugins: [],
+    unavailable: {},
+    brokered: {},
+    cloudTurns: false,
+  });
+  const send = vi.fn(async (_message: string) => {});
+  const confirm = () => personStep(step, agents);
+  expect(await waitForStep({ sessionId: "s", partId: "p", step }, confirm, send)).toEqual({
+    done: false,
+  });
+  const changed = async () => {
+    invalidate(["integrations"]);
+    await Promise.resolve();
+  };
+  app.connection = { kind: "secret", status: "active", label: null, lastError: null };
+  await changed();
+  expect((await confirm()).text).toContain("checking Render");
+  app.checkedAt = "first";
+  app.checkError = "bad key";
+  await changed();
+  app.connection.status = "needs_reauth";
+  await changed();
+  app.connection.status = "active";
+  app.checkedAt = null;
+  app.checkError = null;
+  await changed();
+  expect(send).not.toHaveBeenCalled();
+  app.checkedAt = "second";
+  await changed();
+  await changed();
+  expect(send).toHaveBeenCalledExactlyOnceWith("I connected Render. Carry on.");
 });

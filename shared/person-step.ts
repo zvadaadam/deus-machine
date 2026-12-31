@@ -2,6 +2,7 @@
 // Names, actions and sign-in pages all come from Deus.
 import { z } from "zod";
 import { DEUS_TOOLS_SERVER, toolCardInput } from "./mcp-servers";
+import type { AppView } from "./integrations/types";
 import type { ToolPart } from "./protocol-types";
 import { AgentHarnessSchema } from "./enums";
 
@@ -25,7 +26,14 @@ export function requestedStep(part: ToolPart): PersonStep | undefined {
   return undefined;
 }
 
-/** Both windows send the same turn. Its id also identifies the call it answered in history. */
-export function stepTurnId(partId: string) {
-  return `step-${partId}`;
+/** Customize handles setup. A saved account only counts after its server answers. */
+export function appStepAction({ app, readiness, unavailable, checkedAt, checkError }: AppView) {
+  if (unavailable === "soon") return "unavailable";
+  if (readiness === "ready") {
+    if (!checkedAt) return "checking";
+    return checkError === null ? "done" : "setup";
+  }
+  if (readiness === "disabled" || unavailable || app.local || app.transport.type === "stdio")
+    return "setup";
+  return app.auth.kind === "oauth" || app.auth.kind === "managed" ? "connect" : "setup";
 }

@@ -416,7 +416,7 @@ export function getPartsByMessageIds(db: Database.Database, messageIds: string[]
  * everything after it. Fall back to the parsed value — exactly what this read
  * path returned before it decoded anything.
  */
-function decodeStoredPart(row: PartRow): Part | UnknownPart | undefined {
+export function decodeStoredPart(row: PartRow): Part | UnknownPart | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(row.data);
