@@ -4,7 +4,7 @@ import type { GhCliStatus } from "@shared/types/github";
 import { spawn } from "node:child_process";
 import os from "node:os";
 import { ghAuthChanges } from "@shared/api/workspaces";
-import { accountChanged } from "./agent/step-waits";
+import { accountChanged, GITHUB_REPLY } from "./agent/step-waits";
 import { publish } from "./streams";
 import { AppError } from "../lib/errors";
 import { trackProcessGroup } from "@shared/lib/process-groups";
@@ -27,26 +27,33 @@ function parseGhApiUser(stdout: string): GhApiUser | null {
   }
 }
 
-/** Check just the CLI's sign-in. Only a missing executable means it isn't installed. */
+/** Keep the installation and sign-in answers even when a check fails. */
 export async function ghSignInStatus(): Promise<GhCliStatus> {
+  const cwd = os.homedir();
+  const version = await runGh(["--version"], { cwd, timeoutMs: 2000 });
+  if (!version.success)
+    return {
+      isInstalled: false,
+      isAuthenticated: false,
+      ...(version.error !== "gh_not_installed" && { checkFailed: true }),
+    };
   const result = await runGh(
     ["auth", "status", "--hostname", "github.com", "--active", "--json", "hosts"],
-    { cwd: os.homedir(), timeoutMs: 5000 }
+    { cwd, timeoutMs: 5000 }
   );
-  if (!result.success) {
-    if (result.error === "gh_not_installed") return { isInstalled: false, isAuthenticated: false };
-    if (result.error === "gh_not_authenticated")
-      return { isInstalled: true, isAuthenticated: false };
-    throw new AppError(502, "Deus couldn’t check the GitHub sign-in. Try again.");
-  }
-  const account = parseGhAuthStatus(result.stdout);
-  return { isInstalled: true, isAuthenticated: account.authenticated, login: account.login };
+  if (result.success) return parseGhAuthStatus(result.stdout);
+  return {
+    isInstalled: true,
+    isAuthenticated: false,
+    ...(result.error !== "gh_not_authenticated" && { checkFailed: true }),
+  };
 }
 
 /** The profile is optional. Offline, the login from auth status still stands. */
 export async function getGhIdentity(): Promise<GhCliStatus> {
   const account = await ghSignInStatus();
   if (!account.isAuthenticated) return account;
+  accountChanged("github", GITHUB_REPLY);
   const cwd = os.homedir();
   const apiResult = await runGh(["api", "user"], { cwd, timeoutMs: 5000 });
   const user = apiResult.success ? parseGhApiUser(apiResult.stdout) : null;

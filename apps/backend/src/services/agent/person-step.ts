@@ -10,6 +10,7 @@ import { checkApp } from "../integrations/checks";
 import { getAllSettings } from "../settings.service";
 import { ghSignInStatus } from "../gh-identity.service";
 import { getState } from "../integrations";
+import { GITHUB_REPLY } from "./step-waits";
 import type { LocalAgents } from "./local-agents";
 
 function shown(action: string) {
@@ -39,12 +40,12 @@ export async function personStep(
   const step = PersonStepSchema.parse(input);
   switch (step.step) {
     case "github": {
-      const gh = await ghSignInStatus().catch(() => undefined);
-      if (!gh) return unknown("GitHub");
+      const gh = await ghSignInStatus();
+      if (gh.checkFailed) return unknown("GitHub");
       if (gh.isAuthenticated)
         return {
           text: `GitHub is already signed in${gh.login ? ` as @${gh.login}` : ""}. Go on.`,
-          reply: "I signed in to GitHub. Carry on.",
+          reply: GITHUB_REPLY,
         };
       return gh.isInstalled ? shown("sign in to GitHub") : unavailable("GitHub");
     }

@@ -32,7 +32,11 @@ it("checks the local CLI without passing account details into the follow-up", as
     text: expect.stringMatching(/already signed in.*Go on/),
     reply: "I signed in to GitHub. Carry on.",
   });
-  vi.mocked(ghSignInStatus).mockRejectedValueOnce(new Error("timeout"));
+  vi.mocked(ghSignInStatus).mockResolvedValueOnce({
+    isInstalled: true,
+    isAuthenticated: false,
+    checkFailed: true,
+  });
   expect(await personStep(step, agents)).toEqual({
     text: expect.stringContaining("could not check GitHub"),
   });

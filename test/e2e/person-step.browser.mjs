@@ -141,6 +141,7 @@ async function run() {
     path.join(bin, "gh"),
     `#!/bin/sh
 case "$1 $2" in
+  "--version ") exit 0;;
   "auth login")
     echo start >> "$HOME/login-count"
     echo "! First copy your one-time code: AB12-CD34" >&2

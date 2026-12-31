@@ -11,14 +11,14 @@ import { PersonStepCard, type PersonStepState } from "@/features/session/ui/Pers
 
 vi.mock("@/assets/agents", () => ({ getAgentLogo: () => "i" }));
 
-const data = vi.hoisted(() => ({ customize: true, state: vi.fn(), auth: vi.fn() }));
+const data = vi.hoisted(() => ({ customize: true, state: vi.fn(), auth: vi.fn(), gh: vi.fn() }));
 vi.mock("@/features/session/context", () => ({ useSession: () => ({ sessionId: "chat" }) }));
 vi.mock("@/shared/hooks/useExperimentalFeature", () => ({
   useExperimentalFeature: () => data.customize,
 }));
 vi.mock("@/features/customize/api/integrations.queries", () => ({ useIntegrations: data.state }));
 vi.mock("@/features/settings/api/settings.queries", () => ({ useAgentAuth: data.auth }));
-vi.mock("@/features/workspace/api", () => ({ useGhSignIn: vi.fn() }));
+vi.mock("@/features/workspace/api", () => ({ useGhSignIn: data.gh }));
 
 const github: PersonStep = { step: "github" };
 const codex: PersonStep = { step: "agent", agent: "codex-app-server" };
@@ -73,6 +73,15 @@ describe("the step card", () => {
 
 const renderStep = (step: PersonStep) =>
   renderToStaticMarkup(createElement(Step, { step, partId: "p" }));
+
+it("offers a fresh read when the GitHub check failed", () => {
+  data.gh.mockReturnValue({
+    ghStatus: { data: { isInstalled: true, isAuthenticated: false, checkFailed: true } },
+  });
+  const html = renderStep(github);
+  expect(html).toContain("Couldn’t check");
+  expect(buttons(html)).toEqual(["Check again"]);
+});
 
 it("offers no app action when Customize is off and routes local commands and keys to Customize", () => {
   const snapshot = composeSnapshot(CATALOG, {

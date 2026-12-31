@@ -9,10 +9,13 @@ import { getDatabase } from "../../lib/database";
 import { onInvalidate } from "../query-engine";
 
 type Click = ParsedInputOf<typeof awaitStep>;
+export const GITHUB_REPLY = "I signed in to GitHub. Carry on.";
+type Reading = Promise<{ reply?: string }>;
 type Wait = {
   sessionId: string;
   target: string;
-  check: () => Promise<{ done: boolean }>;
+  read: () => Reading;
+  check: (result?: Reading) => Promise<{ done: boolean }>;
   stop: () => void;
 };
 const waits = new Map<string, Wait>();
@@ -47,7 +50,7 @@ export function matchesRequest({ sessionId, partId, step }: Click, queue: Queued
 export function waitForStep(
   { partId, step, sessionId }: Click,
   isOpen: () => boolean,
-  read: (since: string) => Promise<{ reply?: string }>,
+  read: (since: string) => Reading,
   send: (message: string) => Promise<void>
 ) {
   waits.get(partId)?.stop();
@@ -73,16 +76,16 @@ export function waitForStep(
     unwatch();
     waits.delete(partId);
   }
-  async function check() {
+  async function check(result = read(since)) {
     const current = ++reading;
-    const { reply } = await read(since);
+    const { reply } = await result;
     if (reply && current === reading && waits.get(partId)?.check === check) {
       stop();
       await send(reply);
     }
     return { done: !!reply };
   }
-  waits.set(partId, { sessionId, target, check, stop });
+  waits.set(partId, { sessionId, target, read: () => read(since), check, stop });
   return check().then(({ done }) => ({ armed: true, done }));
 }
 
@@ -90,9 +93,14 @@ function reportFailure(error: unknown) {
   console.warn("[PersonStep] Could not continue the chat:", error);
 }
 
-export function accountChanged(target: string) {
-  for (const wait of waits.values())
-    if (wait.target === target) void wait.check().catch(reportFailure);
+/** A window may already have confirmed GitHub. Otherwise read the account once per change. */
+export function accountChanged(target: string, reply?: string) {
+  let reading: Reading | undefined = reply ? Promise.resolve({ reply }) : undefined;
+  for (const wait of waits.values()) {
+    if (wait.target !== target) continue;
+    reading ??= wait.read();
+    void wait.check(reading).catch(reportFailure);
+  }
 }
 
 export function forgetStepWaits(sessionId?: string) {

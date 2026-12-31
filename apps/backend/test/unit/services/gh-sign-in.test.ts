@@ -7,10 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stopProcessGroups } from "@shared/lib/process-groups";
 import {
   ghSignInStatus,
+  getGhIdentity,
   ghLoginDone,
   logoutGh,
   startGhLogin,
 } from "../../../src/services/gh-identity.service";
+
+import { waitForStep } from "../../../src/services/agent/step-waits";
 
 let dir: string;
 const calls = () => readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n");
@@ -67,12 +70,54 @@ sleep 0.2`);
     await expect(ghLoginDone()).rejects.toThrow("did not complete");
   });
 
-  it("keeps an unknown status distinct from a sign-out", async () => {
+  it("keeps the usual installation and sign-in answers on a failed check", async () => {
     const gh = path.join(dir, "gh");
+    const stub = (status: string) =>
+      writeFileSync(
+        gh,
+        `#!/bin/sh
+[ "$1" = "--version" ] && exit 0
+${status}
+`,
+        { mode: 0o755 }
+      );
     writeFileSync(gh, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    await expect(ghSignInStatus()).rejects.toThrow("check the GitHub sign-in");
-    writeFileSync(gh, "#!/bin/sh\nexit 4\n");
-    await expect(ghSignInStatus()).resolves.toEqual({ isInstalled: true, isAuthenticated: false });
+    expect(await getGhIdentity()).toEqual({
+      isInstalled: false,
+      isAuthenticated: false,
+      checkFailed: true,
+    });
+    stub("exit 1");
+    expect(await getGhIdentity()).toEqual({
+      isInstalled: true,
+      isAuthenticated: false,
+      checkFailed: true,
+    });
+    stub("echo malformed");
+    expect(await getGhIdentity()).toEqual({
+      isInstalled: true,
+      isAuthenticated: false,
+      checkFailed: true,
+    });
+    stub("exit 4");
+    expect(await ghSignInStatus()).toEqual({ isInstalled: true, isAuthenticated: false });
+    stub(`echo '{"hosts":{"github.com":[{"active":true,"login":"octo","state":"error"}]}}'`);
+    expect(await getGhIdentity()).toEqual({ isInstalled: true, isAuthenticated: false });
+  });
+
+  it("a confirmed window read completes the wait without a second check", async () => {
+    stubGh("true");
+    const send = vi.fn(async (_message: string) => {});
+    const read = vi.fn(async () => ({}));
+    await waitForStep(
+      { sessionId: "chat", partId: "gh", step: { step: "github" } },
+      () => true,
+      read,
+      send
+    );
+    expect((await getGhIdentity()).login).toBe("octo");
+    expect(send).toHaveBeenCalledExactlyOnceWith("I signed in to GitHub. Carry on.");
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it("signs out the active account", async () => {

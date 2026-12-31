@@ -77,16 +77,17 @@ function GitHubStep(props: Props<"github">) {
   const status = login.ghStatus;
   const click = useClick(props, status.refetch);
   const gh = status.data;
+  const failed = status.isError || gh?.checkFailed;
   function read(): PersonStepState {
-    if (status.isError && !status.isFetching) return { status: "unknown" };
-    if (!gh || status.isError) return { status: "checking" };
+    if (failed && !status.isFetching) return { status: "unknown" };
+    if (!gh || failed) return { status: "checking" };
     if (gh.isAuthenticated) return { status: "done", as: gh.login ? `@${gh.login}` : undefined };
     if (!gh.isInstalled) return { status: "unavailable", why: "missing" };
     if (login.page) return { status: "doing", code: login.page.code };
     return { status: "todo", busy: click.busy || login.isPending };
   }
   function act() {
-    if (status.isError) return void click.run();
+    if (failed) return void status.refetch();
     const page = login.page;
     click.open(page ? (tab) => tab.open(page.url) : login.mutate);
   }
