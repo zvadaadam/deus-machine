@@ -17,7 +17,7 @@ import { registeredClient } from "./auth/clients";
 import { cloudServer } from "./auth/cloud-accounts";
 import { oauthAccessToken } from "./auth/mcp-oauth";
 import { integrationsChanged } from "./events";
-import { readCredential, updateConnection, type ConnectionRow } from "./store";
+import { readCredential, updateConnection, upsertInstallation, type ConnectionRow } from "./store";
 import { initVault, vaultProblem } from "./vault";
 
 /** What the vault holds for a `secret` connection: a pasted key, or a local server's variables. */
@@ -171,10 +171,11 @@ export async function refreshCliLogin(): Promise<boolean> {
   return !!(await cliToken("gh", true));
 }
 
-/** Whether a CLI-backed account that needed the user has its login back; marks it active. */
+/** The CLI may have come back on another login. Clear the previous login's check. */
 export async function cliRecovered(connection: ConnectionRow): Promise<boolean> {
   if (!(await refreshCliLogin())) return false;
-  updateConnection(connection.id, { status: "active", lastError: null });
+  if (!updateConnection(connection.id, { status: "active", lastError: null })) return false;
+  upsertInstallation({ kind: "app", itemId: connection.appId, connectionId: connection.id });
   integrationsChanged();
   return true;
 }
