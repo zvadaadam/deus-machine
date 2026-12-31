@@ -174,7 +174,7 @@ function mentionedTemplates(input: AgentInput): string {
 }
 
 /** Each item's text by key. */
-type Told = Record<string, string>;
+type Told = Partial<Record<string, string>>;
 interface Chat {
   /** What the agent was last told. Absent when this process does not know. */
   told?: Told;
@@ -236,12 +236,13 @@ export function withTurnContext(
     const say = text || gone;
     if (isNews && say) sections.push(say);
   }
+  // A handoff only replaces the old agent's history once the new agent speaks.
+  if (facts.previousMessages) sections.push(facts.previousMessages);
   if (sections.length > 0) chat.carried = { turnId, told };
   // Nothing to say: the agent already holds this.
   else chat.told = told;
 
   const mentioned = mentionedTemplates(input);
-  if (facts.previousMessages) sections.push(facts.previousMessages);
   if (mentioned) sections.push(mentioned);
   if (sections.length === 0) return input;
   const parts = typeof input === "string" ? [{ type: "text" as const, text: input }] : input;

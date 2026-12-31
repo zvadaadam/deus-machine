@@ -25,6 +25,8 @@ import {
 import * as deviceHub from "../../../src/services/device-hub";
 import { configureBrowserLink } from "../../../src/services/agent-browser";
 import { readMachineLoad, type MachineLoad } from "../../../src/services/machine-load";
+import { sendOrQueue } from "../../../src/services/agent/queue";
+import { stopSession } from "../../../src/services/agent/turns";
 import { forgetTurnContext, withTurnContext } from "../../../src/services/agent/turn-context";
 import { closeAllBrowserSessions } from "../../../../agent-server";
 import * as environment from "../../../src/services/project-environment.service";
@@ -55,6 +57,7 @@ vi.mock("../../../src/services/pr-snapshot.service", () => ({
 const CHAT = "chat";
 let canComplete = false;
 const startTurn = vi.fn<(params: TurnStartParams & { turnId: string }) => Promise<unknown>>();
+const closeSession = vi.fn();
 let seq = 0;
 let turns = 0;
 /** The agent's own conversation, once the engine announced it. */
@@ -158,6 +161,10 @@ beforeEach(async () => {
   open.mockReturnValue({
     startTurn,
     engine: {
+      closeSession,
+      authStatus: async () => [
+        { harness: "codex-app-server", state: "signed_in", source: "login" },
+      ],
       onAuthUpdated: () => () => {},
       onCliProgress: () => () => {},
       prepareClis: async () => [],
@@ -237,6 +244,35 @@ it("starts quiet when a new chat has no reading and its first reading is calm", 
   expect(await noteWith(calm)).toBe("");
 });
 
+it("tells the original agent to work at its usual pace after a stopped history-only handoff", async () => {
+  canComplete = true;
+  db.exec("UPDATE sessions SET title = 'Named'");
+  for (const { id } of listArtifactTemplatesSync()) await setArtifactTemplateEnabled(id, false);
+  expect(await noteWith(severe)).toContain("under severe load");
+
+  const closing = Promise.withResolvers<void>();
+  closeSession.mockReturnValueOnce(closing.promise);
+  startTurn.mockClear();
+  vi.mocked(readMachineLoad).mockResolvedValueOnce(calm);
+  const sending = sendOrQueue({
+    sessionId: CHAT,
+    switchFrom: "claude-code",
+    agentHarness: "codex-app-server",
+    model: "gpt-6.3-astra",
+    content: "Continue",
+  });
+  await vi.waitFor(() => expect(closeSession).toHaveBeenCalledWith(CHAT));
+  const stopping = stopSession({ sessionId: CHAT });
+  closing.resolve();
+  await expect(sending).rejects.toThrow("Stopped before it started.");
+  await stopping;
+  expect(startTurn).not.toHaveBeenCalled();
+
+  expect(await noteWith(calm)).toContain(usual);
+  expect(startTurn.mock.lastCall![0].config.resumeSessionId).toBe("native");
+  expect(await noteWith(calm)).toBe("");
+});
+
 it("waits for its own reading after a long pause, but keeps the last advice if the next read is late", async () => {
   vi.useFakeTimers();
   const read = vi.mocked(readMachineLoad).mockClear();
@@ -254,7 +290,7 @@ it("waits for its own reading after a long pause, but keeps the last advice if t
   const slow = Promise.withResolvers<MachineLoad>();
   read.mockReturnValueOnce(slow.promise);
   const late = turn();
-  await vi.advanceTimersByTimeAsync(300);
+  await vi.advanceTimersByTimeAsync(200);
   expect((await late).note).toBe("");
   slow.resolve(calm);
   expect(await noteWith(severe)).toBe("");
@@ -271,6 +307,7 @@ it("lets Stop end setup while the load reading is still pending", async () => {
   });
   controller.abort();
   await expect(sending).rejects.toBe(controller.signal.reason);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("tells a local chat with the desktop bridge how Browser tabs work, once", async () => {
