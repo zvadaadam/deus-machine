@@ -109,6 +109,11 @@ vi.mock("../../../src/lib/database", () => ({
 vi.mock("../../../src/services/integrations", () => ({
   resolveTurnApps: vi.fn(async () => ({ servers: {}, skipped: [] })),
 }));
+// The queue's simulated clock cannot advance a real CPU sample.
+vi.mock(import("../../../src/services/machine-load"), async (original) => ({
+  ...(await original()),
+  readMachineLoad: async () => ({}),
+}));
 vi.mock("../../../src/services/pr-snapshot.service", () => ({
   refreshPrSnapshotForSession: () => {},
 }));
