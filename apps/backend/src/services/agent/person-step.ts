@@ -3,7 +3,7 @@
 import { agentReadiness } from "@shared/agent-readiness";
 import { HARNESSES } from "@shared/harnesses";
 import { CATALOG } from "@shared/integrations/catalog";
-import { composeSnapshot } from "@shared/integrations/compose";
+import { catalogApp, composeSnapshot } from "@shared/integrations/compose";
 import { PersonStepSchema, type PersonStep } from "@shared/person-step";
 import { ValidationError } from "../../lib/errors";
 import { ghSignInStatus } from "../gh-identity.service";
@@ -44,9 +44,7 @@ export async function personStep(input: unknown, agents: Pick<LocalAgents, "stat
       return shown(`install ${name}`);
     }
     case "app": {
-      const view = composeSnapshot(CATALOG, getState()).apps.find(
-        ({ source, app }) => source === "catalog" && app.id === step.app
-      );
+      const view = catalogApp(composeSnapshot(CATALOG, getState()), step.app);
       if (!view)
         return {
           isError: true,

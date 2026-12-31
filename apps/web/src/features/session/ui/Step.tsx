@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { PersonStep } from "@shared/person-step";
 import { HARNESSES } from "@shared/harnesses";
+import { catalogApp } from "@shared/integrations/compose";
 import type { AppView } from "@shared/integrations/types";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useIntegrations, useInstall } from "@/features/customize/api/integrations.queries";
@@ -117,7 +118,7 @@ function AgentStep({ step, start }: { step: StepOf<"agent">; start: Start }) {
 
 function AppStep({ step, start }: { step: StepOf<"app">; start: Start }) {
   const { data, error, refetch, isLoading } = useIntegrations();
-  const view = data?.apps.find((v) => v.source === "catalog" && v.app.id === step.app);
+  const view = data && catalogApp(data, step.app);
   if (!view) {
     if (!isLoading && !error) return null;
     return (
@@ -158,11 +159,12 @@ function Connect({ step, view, start }: { step: StepOf<"app">; start: Start; vie
     if (signInNeedsThisComputer(view)) return { status: "unavailable", why: "other-computer" };
     if (setupNeeded) return { status: "todo", way: "setup" };
     if (flow.redirected) return { status: "doing" };
+    if (app.auth.kind === "none")
+      return { status: "todo", way: "install", busy: install.isPending };
     return {
       status: "todo",
-      way:
-        app.auth.kind === "none" ? "install" : readiness === "needs_reauth" ? "again" : undefined,
-      busy: flow.pending || install.isPending,
+      way: readiness === "needs_reauth" ? "again" : undefined,
+      busy: flow.pending,
     };
   }
   function act() {

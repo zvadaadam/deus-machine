@@ -8,12 +8,13 @@ import { toast } from "sonner";
 import { api } from "@shared/api";
 import { PersonStepSchema, type PersonStep } from "@shared/person-step";
 import { getErrorMessage } from "@shared/lib/errors";
-import { agentReadiness } from "@shared/agent-readiness";
+import { catalogApp } from "@shared/integrations/compose";
 import type { Session } from "@shared/types/session";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { runtimeForQueryClient } from "@/platform/ws/runtime-client";
 import { onFocus } from "@/platform/native/window";
 import { useAgentAuth } from "@/features/settings/api/settings.queries";
+import { readLocalAgent } from "@/features/settings/lib/local-agent-login";
 import { useGhStatus } from "@/features/workspace/api";
 import { useIntegrations } from "@/features/customize/api/integrations.queries";
 
@@ -89,29 +90,27 @@ export function StepDelivery() {
   return rows.map((row) => <Follow key={row.partId} row={row} />);
 }
 
-function Follow({ row }: { row: Click }) {
-  const client = useQueryClient();
-  const { step, sessionId, partId, after } = row;
+function useStepDone(step: PersonStep) {
   const gh = useGhStatus(step.step === "github");
   const auth = useAgentAuth(step.step === "agent");
   const apps = useIntegrations({ enabled: step.step === "app" });
-  useCheckOnReturn(
-    step.step === "github" ? gh.refetch : step.step === "agent" ? auth.refetch : undefined
-  );
-  const done =
-    step.step === "github"
-      ? gh.data?.isAuthenticated && !gh.isError
-      : step.step === "agent"
-        ? auth.data &&
-          !auth.data.error &&
-          !auth.isError &&
-          agentReadiness(auth.data, step.agent).state === "ready"
-        : apps.data?.apps.some(
-            (view) =>
-              view.source === "catalog" && view.app.id === step.app && view.readiness === "ready"
-          );
+  useCheckOnReturn(step.step === "github" ? gh.refetch : undefined);
+  useCheckOnReturn(step.step === "agent" ? auth.refetch : undefined);
+  switch (step.step) {
+    case "github":
+      return gh.data?.isAuthenticated && !gh.isError;
+    case "agent":
+      return readLocalAgent(auth, step.agent).status === "signed-in";
+    case "app":
+      return apps.data && !apps.error && catalogApp(apps.data, step.app)?.readiness === "ready";
+  }
+}
 
+function Follow({ row }: { row: Click }) {
+  const client = useQueryClient();
+  const done = useStepDone(row.step);
   useEffect(() => {
+    const { step, sessionId, partId, after } = row;
     const store = pendingFor(client);
     const runtime = runtimeForQueryClient(client);
     const forget = () => store.setState((rows) => rows.filter((r) => r !== row), true);
@@ -128,6 +127,6 @@ function Follow({ row }: { row: Click }) {
         .call(api.continueAfterStep, { sessionId, partId, step, after })
         .catch((error) => toast.error(getErrorMessage(error)));
     return undefined;
-  }, [client, row, done, sessionId, partId, step, after]);
+  }, [client, row, done]);
   return null;
 }

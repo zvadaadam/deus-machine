@@ -20,6 +20,11 @@ import type {
   SkillView,
 } from "./types";
 
+/** A chat can name only an app supplied by Deus, never a custom server. */
+export function catalogApp(snapshot: IntegrationsSnapshot, id: string) {
+  return snapshot.apps.find((view) => view.source === "catalog" && view.app.id === id);
+}
+
 function appReadiness(
   app: CatalogApp,
   state: AppState | undefined,

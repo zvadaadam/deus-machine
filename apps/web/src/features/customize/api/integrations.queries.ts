@@ -58,12 +58,13 @@ export function useIntegrations({ enabled: wanted = true }: { enabled?: boolean 
     enabled: enabled && version !== undefined,
   });
   const data = useMemo(
-    () => (catalog.data && state.data ? composeSnapshot(catalog.data, state.data) : undefined),
-    [catalog.data, state.data]
+    () =>
+      enabled && catalog.data && state.data ? composeSnapshot(catalog.data, state.data) : undefined,
+    [enabled, catalog.data, state.data]
   );
   return {
     data,
-    isLoading: state.isLoading || catalog.isLoading,
+    isLoading: !data && (state.isFetching || catalog.isFetching),
     error: state.error ?? catalog.error,
     refetch: () => {
       if (state.error) void state.refetch();
