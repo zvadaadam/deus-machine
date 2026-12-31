@@ -60,6 +60,7 @@ import {
 import { toolRequests } from "@shared/api/sessions";
 import { cancelSessionRelays, isPrompt, pendingFor, relay } from "./tool-relay";
 import { usesWindowBrowser } from "../agent-browser";
+import { loadForTurn, readMachineLoad } from "../machine-load";
 import { resolveTurnApps } from "../integrations";
 import {
   persistSessionNeedsPlanResponse,
@@ -179,8 +180,11 @@ export async function init({
       const { event, sessionId } = envelope;
       const known = !isUnknownEvent(event);
       // Withdraw this turn's cards before publishing its end and admitting its successor.
-      if (known && event.type === "turn.ended")
+      if (known && event.type === "turn.ended") {
+        // A reply or a queued message can start the next turn at once.
+        void readMachineLoad();
         cancelSessionRelays(sessionId, "turn ended", event.turnId);
+      }
       handler.handle(envelope);
       if (!known) return;
       if (event.type === "message.started" && event.role === "user" && event.steerId !== undefined)
@@ -314,6 +318,7 @@ export async function startTurn(
     botInstructions: tools?.botInstructions,
     additionalDirectories: tools?.directories,
     askToRename: !row.bot_id && !(completion && agents.usesOwnLogin(agentHarness)),
+    load: loadForTurn(),
     setup: setupForTurn(sessionId),
     windowBrowser: usesWindowBrowser(sessionId),
     agentDeviceSession: device.session,

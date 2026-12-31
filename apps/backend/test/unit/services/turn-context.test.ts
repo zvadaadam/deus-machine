@@ -24,6 +24,7 @@ import {
 } from "../../../src/services/artifacts/templates";
 import * as deviceHub from "../../../src/services/device-hub";
 import { configureBrowserLink } from "../../../src/services/agent-browser";
+import { loadForTurn, type MachineLoad } from "../../../src/services/machine-load";
 import { withTurnContext } from "../../../src/services/agent/turn-context";
 import { closeAllBrowserSessions } from "../../../../agent-server";
 import * as environment from "../../../src/services/project-environment.service";
@@ -34,6 +35,10 @@ import { noteText, personText } from "../../fixtures/turn-input";
 const open = vi.hoisted(() => vi.fn<(options: AgentLinkOptions) => unknown>());
 const data = vi.hoisted(() => ({ dir: "" }));
 let db: Database.Database;
+vi.mock("../../../src/services/machine-load", () => ({
+  loadForTurn: vi.fn(() => ({})),
+  readMachineLoad: () => new Promise(() => {}),
+}));
 vi.mock("../../../src/services/agent/client", () => ({ AgentLink: { open } }));
 vi.mock("../../../src/lib/database", () => ({
   getDatabase: () => db,
@@ -179,6 +184,34 @@ const TABS_IN_DEUS = "opens tabs in the person's Browser in Deus";
 const SIGNED_IN = "signed in to the person's accounts";
 const ASK_IN_CHAT = "say in chat what you need and on which page, then end your turn";
 const NO_PASSWORD = "Never ask for a password in chat.";
+
+it("warns once per pressure change and only clears when the reading confirms it", async () => {
+  const calm: MachineLoad = {
+    cpu: { grade: "none", perCore: 0.5, idle: 0.7 },
+    memory: { grade: "none", level: 1 },
+    disk: { grade: "none", free: 50 * 1024 ** 3, total: 500 * 1024 ** 3 },
+  };
+  const note = async (load: MachineLoad) => {
+    vi.mocked(loadForTurn).mockReturnValueOnce(load);
+    return (await turn()).note;
+  };
+  expect(await note(calm)).not.toContain("pressure");
+  const busy = { ...calm, memory: { grade: "elevated", level: 2 } } as const;
+  expect(await note(busy)).toContain("memory elevated");
+  expect(await note({ ...busy, cpu: { grade: "none", perCore: 1, idle: 0.5 } })).toBe("");
+  const severe = { grade: "severe", perCore: 3.8, idle: 0.02 } as const;
+  const warning = await note({ ...busy, cpu: severe });
+  expect(warning).toContain("CPU severe, memory elevated");
+  expect(warning).toContain("one at a time");
+  expect(warning).toContain("rerun it by itself");
+  expect(await note({ ...busy, cpu: { ...severe, perCore: 4.5 } })).toBe("");
+  expect(await note({ ...calm, disk: { grade: "severe", free: 0, total: 500 } })).toContain(
+    "disk severe"
+  );
+  expect(await note({ ...calm, disk: undefined })).toBe("");
+  expect(await note(calm)).toContain("has cleared");
+  expect(await note(calm)).toBe("");
+});
 
 it("tells a local chat with the desktop bridge how Browser tabs work, once", async () => {
   configureBrowserLink({ port: 45123, token: "spawn-token" });

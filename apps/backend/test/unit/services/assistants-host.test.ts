@@ -48,6 +48,14 @@ const state = vi.hoisted(() => ({
   created: 0,
 }));
 
+vi.mock("../../../src/services/machine-load", async (original) => ({
+  ...(await original<typeof import("../../../src/services/machine-load")>()),
+  readMachineLoad: async () => ({
+    cpu: { grade: "severe", perCore: 3.4, idle: 0.03 },
+    memory: { grade: "elevated", level: 2 },
+    disk: { grade: "none", free: 100 * 1024 ** 3, total: 500 * 1024 ** 3 },
+  }),
+}));
 vi.mock("../../../src/lib/database", () => ({
   getDatabase: () => state.db,
   canonicalDatabaseFile: () => ":memory:",
@@ -1935,7 +1943,27 @@ describe("through MCP and as a chat's own tools", () => {
     );
     state.stored.claude = "read";
     const who = await call(assistantCaller("read"), "whoami", {});
-    expect(who.text.split("\n").slice(1)).toEqual([`note: access: read. ${where}`]);
+    expect(who.text.split("\n").slice(1)).toEqual([
+      `note: access: read. ${where} This computer: 0 local chats working, CPU severe (3.40 load per core, 3% idle), memory elevated (macOS pressure level 2), disk none (100.0 of 500.0 GiB free).`,
+    ]);
+  });
+
+  it("counts only working local chats, as list_sessions does", async () => {
+    insertWorkspace("remote", "remote");
+    state.db.exec("UPDATE workspaces SET kind = 'cloud' WHERE id = 'remote'");
+    insertChat("cloud", "remote");
+    insertChat("waiting", "w-lead");
+    for (const id of ["cloud", "waiting", "s-lead"]) state.live.set(id, "turn");
+    state.pending.push({
+      sessionId: "waiting",
+      requestId: "plan",
+      method: "exitPlanMode",
+      params: {},
+    });
+    const read = async () => (await call(LOCAL_CALLER, "whoami", {})).text;
+    expect(await read()).toContain("1 local chat working");
+    state.pending = [];
+    expect(await read()).toContain("2 local chats working");
   });
 
   it("changes no SQLite row for any read-only tool called by a read-only assistant", async () => {
@@ -2000,6 +2028,7 @@ describe("through MCP and as a chat's own tools", () => {
     boards.recordDelivery(id, 1, caller.sessionId, null);
     const who = await source.call("whoami", {}, caller, signal);
     expect(JSON.stringify(who.content)).toContain("Release");
+    expect(JSON.stringify(who.content)).toContain("CPU severe");
     expect(JSON.stringify(who.content)).toContain(model);
     const start = { project: "demo-shop", message: "Check the release", wait: 0 };
     const refused = await source.call(
