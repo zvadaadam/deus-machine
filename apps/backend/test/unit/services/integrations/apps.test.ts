@@ -137,6 +137,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   forgetStepWaits();
+  vi.useRealTimers();
   await settleChecks();
   await settleSkillJobs();
   state.db?.close();
@@ -222,14 +223,20 @@ describe("apps", () => {
   });
 
   it.each([null, "second"])(
-    "switching GitHub back on checks the CLI login now (%s)",
+    "switching GitHub back on checks the CLI login despite a pass while off (%s)",
     async (login) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
       await connectApp({ appId: "github", values: { fromCli: "gh" } });
       await settleChecks();
       setAppEnabled("github", false);
-      recordAppCheck("github", { error: null, at: new Date(Date.now() - 1000).toISOString() });
-      state.ghToken = login;
       const send = await clickFor("github");
+      vi.advanceTimersByTime(1000);
+      const checkedAt = new Date().toISOString();
+      const check = checkApp("github");
+      vi.advanceTimersByTime(1000);
+      await check;
+      expect(app("github")).toMatchObject({ readiness: "disabled", checkedAt, checkError: null });
+      state.ghToken = login;
       const probe = login ? acceptOnlyFirstLogin() : vi.mocked(probeServer).mockClear();
       setAppEnabled("github", true);
       await Promise.resolve(); // The switch notifies the wait in a microtask.
@@ -237,6 +244,26 @@ describe("apps", () => {
       expect(send).not.toHaveBeenCalled();
       expect(app("github").readiness).toBe("needs_reauth");
       expect(probe).toHaveBeenCalledTimes(login ? 2 : 0);
+    }
+  );
+
+  it.each(["off", "ready", "needs sign-in"])(
+    "one fresh check confirms GitHub once when the app starts %s",
+    async (initial) => {
+      const connect = () => connectApp({ appId: "github", values: { fromCli: "gh" } });
+      await connect();
+      await settleChecks();
+      recordAppCheck("github", { error: null, at: "2000-01-01T00:00:00.000Z" });
+      if (initial === "off") setAppEnabled("github", false);
+      if (initial === "needs sign-in") disconnectApp("github");
+      const probe = vi.mocked(probeServer).mockClear();
+      const send = await clickFor("github");
+      if (initial === "needs sign-in") await connect();
+      if (initial === "off") setAppEnabled("github", true);
+      await Promise.resolve();
+      await settleChecks();
+      expect(probe).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledExactlyOnceWith("I connected GitHub. Carry on.");
     }
   );
 

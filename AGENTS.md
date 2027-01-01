@@ -446,8 +446,9 @@ Confirmation attempts one reply in the chat’s mode, behind any running turn.
 A reply the chat refuses is not sent again. One the queue accepts waits there
 like any message. Hidden chats and archived workspaces refuse new turns.
 Restoring the workspace before confirmation lets the reply through.
-An app must be ready and pass a check begun at or after the click. A sign-in
-retires any earlier check, even when it reuses the account.
+An app must be ready and pass a check begun at or after both the click and the
+last time the wait saw it not ready. Attaching an account clears the saved check
+and tools even when it reuses the row. A returning CLI login keeps both.
 
 `tell_user` (setting `agent_messages`, on by default) lets a local chat's
 agent send the person a message while it works. The call stores nothing: the

@@ -125,9 +125,10 @@ export default [
   }),
   // A client's send is the person's: no origin comes from the operation's input.
   handle(api.sendMessage, queue.sendOrQueue),
-  handle(api.awaitStep, (click) =>
-    queue.awaitStep(click, (since) => personStep(click.step, getLocalAgents(), since))
-  ),
+  handle(api.awaitStep, (click) => {
+    const agents = getLocalAgents();
+    return queue.awaitStep(click, (since) => personStep(click.step, agents, since));
+  }),
   handle(api.queuedMessages, ({ sessionId }) => queue.queuedMessages(sessionId)),
   handle(api.queuedMessage, ({ sessionId, id }) => queue.queuedMessage(sessionId, id)),
   handle(api.steerMessage, (input) => queue.steerMessage(input)),

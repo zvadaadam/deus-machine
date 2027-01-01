@@ -1,4 +1,5 @@
 import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
+import type { PersonStep } from "@shared/person-step";
 import { accountChanged } from "../../../src/services/agent/step-waits";
 import { sessionTools } from "../../../src/services/session-tools";
 import {
@@ -981,7 +982,6 @@ describe("stopping the current turn", () => {
 
     const card = async (ready = true, queueBeforeRequest?: string) => {
       const harness = "claude-code";
-      const step = { step: "agent", agent: harness } as const;
       const status = vi.spyOn(agent.getLocalAgents(), "status");
       const login = (signedIn: boolean) =>
         status.mockResolvedValue({
@@ -992,6 +992,16 @@ describe("stopping the current turn", () => {
       login(ready);
       await sendIn("A", "plan");
       if (queueBeforeRequest) await send(queueBeforeRequest);
+      return {
+        click: requestStep({ step: "agent", agent: harness }),
+        finish: () => {
+          login(true);
+          accountChanged(harness);
+        },
+      };
+    };
+
+    function requestStep(step: PersonStep) {
       const stamp = { sessionId, turnId: "A", messageId: "ask", outputIndex: 1, timestamp: seq };
       emit({ type: "message.started", ...stamp, role: "assistant" });
       emit({
@@ -1011,14 +1021,20 @@ describe("stopping the current turn", () => {
         },
       });
       emit({ type: "message.ended", ...stamp });
-      return {
-        click: () => run(api.awaitStep, { sessionId, partId: "auth", step }),
-        finish: () => {
-          login(true);
-          accountChanged(harness);
-        },
-      };
-    };
+      return () => run(api.awaitStep, { sessionId, partId: "auth", step });
+    }
+
+    it("a saved GitHub card leaves no wait when the engine is absent", async () => {
+      await sendIn("A", "plan");
+      const click = requestStep({ step: "github" });
+      endIn("A", "plan");
+      await agent.shutdown();
+      await agent.init({ agentless: true });
+      vi.useFakeTimers();
+      await expect(click()).rejects.toThrow(AgentServerDisconnectedError);
+      expect(() => accountChanged("github")).not.toThrow();
+      expect(vi.getTimerCount()).toBe(0);
+    });
 
     it.each([true, false])(
       "continues one card once in Plan mode across two windows (queued: %s)",

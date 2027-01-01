@@ -311,7 +311,7 @@ export function isSendPending(sessionId: string, turnId: string) {
 
 export async function awaitStep(
   click: ParsedInputOf<typeof api.awaitStep>,
-  read: (since: string) => Promise<{ reply?: string }>
+  read: Parameters<typeof waitForStep>[1]
 ) {
   const { sessionId, partId } = click;
   if (!localChat(sessionId) || !matchesRequest(click, queuedMessages(sessionId)))

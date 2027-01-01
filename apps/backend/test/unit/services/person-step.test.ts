@@ -1,6 +1,6 @@
 // The chat's tool answers from the computer's own accounts. It can neither
 // take a step nor let a tool argument choose the words of a completion.
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { AgentAuthAnswer } from "@shared/agent-auth";
 import type { IntegrationsState } from "@shared/integrations/types";
 import { getAllSettings } from "../../../src/services/settings.service";
@@ -9,6 +9,7 @@ import { invalidate } from "../../../src/services/query-engine";
 import { personStep } from "../../../src/services/agent/person-step";
 import { ghSignInStatus } from "../../../src/services/gh-identity.service";
 import { getState } from "../../../src/services/integrations";
+import { checkApp } from "../../../src/services/integrations/checks";
 
 vi.mock("../../../src/services/gh-identity.service", () => ({
   ghSignInStatus: vi.fn(),
@@ -106,6 +107,10 @@ it("offers only catalog apps and follows availability even before an install", a
 });
 
 it("a saved or rejected key sends nothing, a checked correction sends once without a window", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const step = { step: "app", app: "render" } as const;
   const app: IntegrationsState["apps"][number] = {
     id: step.app,
@@ -139,7 +144,11 @@ it("a saved or rejected key sends nothing, a checked correction sends once witho
   expect((await confirm()).text).toContain("checking Render");
   app.checkedAt = new Date().toISOString();
   app.checkError = "bad key";
+  vi.mocked(checkApp).mockClear();
+  vi.advanceTimersByTime(1000);
   await changed();
+  await changed();
+  expect(checkApp).not.toHaveBeenCalled();
   app.connection.status = "needs_reauth";
   await changed();
   app.connection.status = "active";
@@ -148,11 +157,17 @@ it("a saved or rejected key sends nothing, a checked correction sends once witho
   await changed();
   expect(send).not.toHaveBeenCalled();
   app.checkedAt = new Date().toISOString();
+  vi.advanceTimersByTime(1000);
   vi.mocked(getAllSettings).mockReturnValueOnce({ experimental_customize: false });
   await changed();
   expect(send).not.toHaveBeenCalled();
+  vi.mocked(checkApp).mockClear();
   invalidate(["settings"]);
   await Promise.resolve();
+  expect(checkApp).toHaveBeenCalledExactlyOnceWith("render");
+  expect(send).not.toHaveBeenCalled();
+  app.checkedAt = new Date().toISOString();
+  await changed();
   expect(send).toHaveBeenCalledOnce();
   await changed();
   expect(send).toHaveBeenCalledExactlyOnceWith("I connected Render. Carry on.");

@@ -35,7 +35,7 @@ export async function personStep(
   input: unknown,
   agents: Pick<LocalAgents, "status">,
   since?: string
-): Promise<{ text: string; isError?: true; reply?: string }> {
+): Promise<{ text: string; isError?: true; reply?: string; notReadyAt?: string }> {
   const step = PersonStepSchema.parse(input);
   switch (step.step) {
     case "github": {
@@ -76,24 +76,28 @@ export async function personStep(
           text: `Unknown app. Nothing was shown. Use one of these ids in app: ${CATALOG.apps.map((app) => app.id).join(", ")}.`,
         };
       const name = view.app.name;
-      if (!isExperimentalFeatureEnabled(getAllSettings(), "experimental_customize"))
-        return unavailable(name);
-      switch (appStepAction(view, since)) {
+      const action = isExperimentalFeatureEnabled(getAllSettings(), "experimental_customize")
+        ? appStepAction(view, since)
+        : "unavailable";
+      switch (action) {
         case "done":
           return {
             text: `${name} is already connected. If its tools are missing, check again next turn.`,
             reply: `I connected ${name}. Carry on.`,
           };
-        case "unavailable":
-          return unavailable(name);
         case "checking":
           void checkApp(step.app);
           return {
             text: `Deus is checking ${name}. If you need it, end your turn and ask the person to reply when it is ready.`,
           };
+        case "unavailable":
         case "setup":
-        case "connect":
-          return shown(`connect ${name}`);
+        case "connect": {
+          const answer = action === "unavailable" ? unavailable(name) : shown(`connect ${name}`);
+          if (since && (action === "unavailable" || view.readiness !== "ready"))
+            return { ...answer, notReadyAt: new Date().toISOString() };
+          return answer;
+        }
       }
     }
   }

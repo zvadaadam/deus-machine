@@ -9,9 +9,10 @@ import { decodeStoredPart, sameOrigin, type PartRow } from "../../db";
 import { getDatabase } from "../../lib/database";
 import { onInvalidate } from "../query-engine";
 import { holdingTurn } from "./chat-turn";
+import type { personStep } from "./person-step";
 
 type Click = ParsedInputOf<typeof awaitStep>;
-type Reading = Promise<{ reply?: string }>;
+type Reading = ReturnType<typeof personStep>;
 type Wait = {
   sessionId: string;
   target: string;
@@ -62,7 +63,7 @@ export function waitForStep(
   send: (message: string) => Promise<void>
 ) {
   waits.get(partId)?.stop();
-  const since = new Date().toISOString();
+  let since = new Date().toISOString();
   const target = step.step === "agent" ? step.agent : step.step;
   const timer = setTimeout(stop, 15 * 60_000).unref();
   const unwatch =
@@ -80,7 +81,8 @@ export function waitForStep(
   }
   async function check(result = read(since)) {
     const current = ++reading;
-    const { reply } = await result;
+    const { reply, notReadyAt } = await result;
+    if (notReadyAt && notReadyAt > since) since = notReadyAt;
     if (reply && current === reading && waits.get(partId)?.check === check) {
       stop();
       await send(reply);
