@@ -1,5 +1,5 @@
 // What an agent is told that can change inside its conversation: the workspace's setup, the Device
-// tab, the Browser, titles, templates, folders and bot rules. `config.systemPromptAppend`
+// tab, the Browser, machine load, titles, templates, folders and bot rules. `config.systemPromptAppend`
 // must stay the same for a whole conversation, so these go into a turn's input as one note, and only
 // what is new or changed.
 //
@@ -26,6 +26,7 @@ import {
   getEnabledArtifactTemplateBriefSync,
   listArtifactTemplatesSync,
 } from "../artifacts/templates";
+import type { LoadGrade } from "../machine-load";
 import {
   deviceInstructions,
   directoryInstructions,
@@ -41,6 +42,7 @@ export interface TurnFacts {
   /** The displayed device, or the workspace's own simulator when none is shown. */
   device?: WorkspaceDevice | null;
   setup?: WorkspaceSetup | null;
+  load?: LoadGrade;
   /** This chat's `agent-browser` opens tabs in Deus's Browser (`usesWindowBrowser`). */
   windowBrowser?: boolean;
   /** The chat names itself with `rename` because Deus cannot ask its agent for a title (`titleCompletion`). */
@@ -92,8 +94,8 @@ export function recentChatText(sessionId: string) {
 
 interface ContextItem {
   key: string;
-  /** What holds now; empty when nothing does. */
-  text: string;
+  /** Empty means cleared. Unknown leaves the last word in place. */
+  text: string | undefined;
   /** Said in its place once it no longer holds. */
   gone?: string;
 }
@@ -106,6 +108,19 @@ const WINDOW_BROWSER =
   "For a step on a web page only the person can do (a sign-in there, a 2FA code, a captcha you could not clear), say in chat what you need and on which page, then end your turn; they do it in that tab and reply. " +
   "Never ask for a password in chat.";
 
+function pressureAdvice(grade: LoadGrade) {
+  if (grade === "none") return "";
+  const starts =
+    grade === "severe"
+      ? "If you start workers, start one at a time and wait for it to finish before starting the next."
+      : "If you start workers, start at most two at a time and wait for each batch to finish.";
+  return (
+    `This computer is under ${grade} load. ${starts} ` +
+    "Give commands longer to finish. Run only one heavy job at a time. " +
+    "If a check fails, rerun it by itself before changing anything or reporting a failure."
+  );
+}
+
 const contextItems = (facts: TurnFacts): ContextItem[] => [
   {
     key: "setup",
@@ -116,6 +131,11 @@ const contextItems = (facts: TurnFacts): ContextItem[] => [
     key: "device",
     text: deviceInstructions(facts.device),
     gone: "This workspace's Device tab shows no device. No workspace simulator is assigned.",
+  },
+  {
+    key: "load",
+    text: facts.load && pressureAdvice(facts.load),
+    gone: "This computer is not under load. Work at your usual pace, starting workers in parallel when appropriate.",
   },
   { key: "browser", text: facts.windowBrowser ? WINDOW_BROWSER : "" },
   { key: "rename", text: facts.askToRename ? RENAME_GUIDANCE : "" },
@@ -154,7 +174,7 @@ function mentionedTemplates(input: AgentInput): string {
 }
 
 /** Each item's text by key. */
-type Told = Record<string, string>;
+type Told = Partial<Record<string, string>>;
 interface Chat {
   /** What the agent was last told. Absent when this process does not know. */
   told?: Told;
@@ -206,22 +226,23 @@ export function withTurnContext(
   const chat = chatOf(sessionId);
   if (chat.carried) delete chat.told;
   delete chat.carried;
-  // Undefined when the history is unknown: then everything is news.
-  const known = resumed ? chat.told : {};
-  const told: Told = {};
+  const told: Told = resumed ? { ...chat.told } : {};
   const sections: string[] = [];
   for (const { key, text, gone } of contextItems(facts)) {
-    told[key] = text;
-    const isNews = known ? text !== (known[key] ?? "") : true;
+    // A new chat starts quiet. On resume a missing key still needs its first known value.
+    if (text === undefined && resumed) continue;
+    const isNews = resumed ? text !== told[key] : !!text;
+    told[key] = text ?? "";
     const say = text || gone;
     if (isNews && say) sections.push(say);
   }
+  // A handoff only replaces the old agent's history once the new agent speaks.
+  if (facts.previousMessages) sections.push(facts.previousMessages);
   if (sections.length > 0) chat.carried = { turnId, told };
   // Nothing to say: the agent already holds this.
   else chat.told = told;
 
   const mentioned = mentionedTemplates(input);
-  if (facts.previousMessages) sections.push(facts.previousMessages);
   if (mentioned) sections.push(mentioned);
   if (sections.length === 0) return input;
   const parts = typeof input === "string" ? [{ type: "text" as const, text: input }] : input;

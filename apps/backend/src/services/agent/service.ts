@@ -62,6 +62,7 @@ import {
 import { toolRequests } from "@shared/api/sessions";
 import { cancelSessionRelays, isPrompt, pendingFor, relay } from "./tool-relay";
 import { usesWindowBrowser } from "../agent-browser";
+import { pressureOf, readMachineLoad } from "../machine-load";
 import { resolveTurnApps } from "../integrations";
 import {
   persistSessionNeedsPlanResponse,
@@ -276,14 +277,21 @@ export async function startTurn(
   const gateway = holder?.turnId === turnId ? holder.gateway : undefined;
   const switching = holder?.turnId === turnId && !!holder.requested?.switchFrom;
   const agents = getLocalAgents();
-  const [apps] = await Promise.race([
+  // A slow probe can finish for other callers after this turn has gone ahead.
+  const late = Promise.withResolvers<undefined>();
+  const timer = setTimeout(late.resolve, 200);
+  const [apps, load] = await Promise.race([
     Promise.all([
       turnApps(agentHarness),
+      Promise.race([readMachineLoad({ includeDisk: false }), late.promise]),
       gateway && prepareGatewayTurn(gateway, run.thinkingLevel, signal),
       switching && agents.prepareSwitch(agentHarness, signal),
     ]),
     stopped.promise,
-  ]).finally(() => signal?.removeEventListener("abort", onAbort));
+  ]).finally(() => {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  });
   // Stop can arrive after the apps resolve and before this turn is registered.
   signal?.throwIfAborted();
   const row = getSessionById(getDatabase(), sessionId);
@@ -317,6 +325,7 @@ export async function startTurn(
     botInstructions: tools?.botInstructions,
     additionalDirectories: tools?.directories,
     askToRename: !row.bot_id && !(completion && agents.usesOwnLogin(agentHarness)),
+    load: load && pressureOf(load),
     setup: setupForTurn(sessionId),
     windowBrowser: usesWindowBrowser(sessionId),
     agentDeviceSession: device.session,

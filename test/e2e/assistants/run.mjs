@@ -541,11 +541,14 @@ try {
 
   // ---- 5. Read only ----
   await mac.write("setAssistantAccess", { clientId: chatgpt.clientId, access: "read" });
-  const who = ok(await chatgpt.call("whoami"));
-  assert.equal(
-    who,
-    `you are the assistant "${chatgpt.clientId}" (id "assistant:${chatgpt.clientId}")\nnote: access: read. ${WHERE}`
-  );
+  const whoami = async (access) => {
+    const text = ok(await chatgpt.call("whoami"));
+    const identity = `you are the assistant "${chatgpt.clientId}" (id "assistant:${chatgpt.clientId}")\nnote: access: ${access}. ${WHERE} `;
+    assert.equal(text.slice(0, identity.length), identity);
+    assert.match(text.slice(identity.length), /^This computer: 0 local chats working(?:, .+)?\.$/);
+    return text;
+  };
+  const who = await whoami("read");
   const list = ok(await chatgpt.call("list_sessions"));
   // Every local chat not archived; the cloud one is not among them.
   assert.match(list, /^11 session\(s\)\nproject "Remote test"\n/);
@@ -775,7 +778,7 @@ try {
   }
 
   // ---- 6. Operate ----
-  assert.equal(ok(await chatgpt.call("whoami")).split("\n")[1], `note: access: operate. ${WHERE}`);
+  await whoami("operate");
   const archived = ok(await chatgpt.call("archive", { workspaces: ["harbor"] }));
   assert.equal(archived, '- workspace "harbor": archived. Its branch and changes are kept.');
   await until(

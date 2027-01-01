@@ -110,6 +110,7 @@ import { answer as answerToolRequest, pendingFor } from "../agent/tool-relay";
 import { continuedSettings, startSettings, type TurnSettings } from "../agent/turn-settings";
 import { sendMessage, stopSession } from "../agent/turns";
 import { invalidate, onInvalidate, runAsThisComputer as run } from "../query-engine";
+import { describeLoad, readMachineLoad } from "../machine-load";
 import { getServerName } from "../server-name";
 import { assertMayWrite, refusalFor, storedAssistant } from "../assistants";
 import { homeRelative } from "./home-relative";
@@ -454,6 +455,14 @@ export function mayReachBotChat(caller: Who, sessionId: string, botId?: string |
       "unsupported",
       "That is a bot's chat. Ask the bot with ask_bot. Nothing was done."
     );
+}
+
+function callerNote(caller: Who) {
+  if (caller.kind === "session") return coordinatorNote(caller);
+  if (caller.auth.kind === "local-app")
+    return `access: ${refusalFor(caller.auth, "operate") ? "read" : "operate"}. ${whereSentence()}`;
+  if (caller.auth.kind !== "assistant") return whereSentence();
+  return `access: ${storedAssistant(caller.auth)?.access ?? "none"}. ${whereSentence()}`;
 }
 
 export function createDeusHost(): DeusHost {
@@ -1141,11 +1150,9 @@ export function createDeusHost(): DeusHost {
 
     // whoami adds only the context the caller can act on.
     async describe(caller) {
-      if (caller.kind === "session") return coordinatorNote(caller);
-      if (caller.auth.kind === "local-app")
-        return `access: ${refusalFor(caller.auth, "operate") ? "read" : "operate"}. ${whereSentence()}`;
-      if (caller.auth.kind !== "assistant") return whereSentence();
-      return `access: ${storedAssistant(caller.auth)?.access ?? "none"}. ${whereSentence()}`;
+      const load = await readMachineLoad({ includeDisk: true });
+      const working = rows().filter((row) => statusOf(row, false) === "working").length;
+      return [callerNote(caller), describeLoad(load, working)].filter(Boolean).join(" ");
     },
 
     async outcome(caller, entry) {
