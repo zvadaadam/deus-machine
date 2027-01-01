@@ -78,7 +78,20 @@ Backend ⊃ Agent engine (apps/agent-server/) — in process, the standard wire 
 
 **Agent engine** (`apps/agent-server/`) — Stateless. `@zvada/agent-server` with deus's seams: the Deus tools (one source, `deusTools`, with the session tools the backend adds beside them (`chatTools`), handed to the engine as `hostTools`: the engine gives them to every harness as the MCP server `deus_chat_tools`, in process for Claude and at its own loopback for Codex and Gemini, and each call names the session, the turn and its mode), the tool policy and checkpoint hooks. No DB access, no direct frontend communication; the tools reach the backend through `host-link.ts`, which the backend registers (`startEngine`). Keep blocking work off it: it shares the backend's event loop. A turn does not survive the process (the engine keeps turns in memory), so at engine start every local chat the database still shows working or waiting is settled as an error saying Deus quit mid-turn (`settleInterruptedSessions` in `services/agent/persistence.ts`; cloud chats are the platform's to settle).
 
-**What an agent is told.** `config.systemPromptAppend` (`services/agent/system-prompt.ts` with the session tools' words) holds only what is true for the whole conversation, so it is the same on every turn. What can change goes in the turn's input as one marked `<deus-context>` note before the person's message: setup, the Device tab's device, handing the browser to the person, renaming (only where Deus cannot name the chat itself), artifact templates, a bot's folder and the bot rules. `services/agent/turn-context.ts` owns the list and says an item only when it is new or changed, and everything again after a compaction, a restart or a note whose turn ended before the agent spoke. An `@template` brief goes with its own message. `fromEngine` drops the note where events come in, so it is never stored or shown. To tell an agent something that can change, add an item there.
+**What an agent is told.** `config.systemPromptAppend` (`services/agent/system-prompt.ts` with the session tools' words) holds only what is true for the whole conversation, so it is the same on every turn. What can change goes in the turn's input as one marked `<deus-context>` note before the person's message: setup, the Device tab's device, handing the browser to the person, load on this computer, renaming (only where Deus cannot name the chat itself), artifact templates, a bot's folder and the bot rules. `services/agent/turn-context.ts` owns the list and says an item only when it is new or changed, and everything again after a compaction, a restart or a note whose turn ended before the agent spoke. An `@template` brief goes with its own message. `fromEngine` drops the note where events come in, so it is never stored or shown. To tell an agent something that can change, add an item there.
+
+**Load on this computer.** `services/machine-load.ts` reads the Mac's load per
+core, idle CPU time and memory pressure on demand. Callers share readings for
+five seconds. Only `whoami` asks about free space on the home volume. It gives
+the readings it got, each graded `none`, `elevated` or `severe`, and the count of
+local chats `list_sessions` calls working. Other systems get the count alone.
+
+A local turn waits up to 200 ms during setup. Its note takes the higher of
+CPU and memory. If either is missing, the last advice stands. Under load the
+note asks for workers in pairs at most (one at a time if severe), longer waits,
+one heavy job at a time and a retry alone. When load clears it says to work at
+the usual pace. A resumed chat whose history Deus does not know hears that line
+once on a calm Mac, even one that was never under load. The advice never prevents a start.
 
 **A chat's name.** When a local chat with no title has a turn accepted, Deus asks that chat's own agent, on its fast model, for 3 to 6 words through the engine's one-off `complete` (`nameChat` in `services/agent/titles.ts`). The request runs beside the turn and never holds a send. The answer names the chat and, while that has no name, its workspace, by the write that fills only an empty title (`setInitialTitles`), so a rename made meanwhile stands. The namer reads the first 2,000 characters of the message's text, without the turn's note, pictures or pasted text cards. A greeting is answered `NONE` and the next message asks again, three times at most per chat while Deus runs. A failure is logged once and shows nothing. The request and the turn's note use `titleCompletion` to select local chats that run through no gateway and whose agent offers `complete`. It excludes a bot's chat and a chat with the board tools (`namesItself` in `services/session-tools.ts`). Deus asks only when the agent runs on its CLI's own sign-in. The one-off request runs on that sign-in alone, so where an agent's turns take their credential from the environment or from the agent's settings (the engine's status has a `source` other than `login`), the request could reach another account and Deus sends nothing. `nameChat` reads the status before each request (`confirmOwnLogin`). It also sends nothing while a sign-in to that agent is under way, or when one started or ended or the login changed since the turn was sent: the turn ran on the login from before. `LocalAgents` remembers the last definite status for the turn's note, which assumes the CLI's login until one is read, so a chat on such an agent may be told to rename a turn late. A local chat Deus does not name, a bot's excepted, is told in its turn's note to call `rename` with only a `name`: one whose agent runs on another credential, a board's coordinator chat (its messages are posts in Deus's words), Gemini (its agent offers no `complete`) and a chat through a gateway. One gap is the engine's to close, since the one-off request is not tied to the turn's own credential: a project's own Claude settings can route that project's turns elsewhere while the status still says `login`, and a key replaced outside Deus reads as the same login.
 
@@ -1442,10 +1455,10 @@ The backend unit tests run the checkout on Node. The desktop ships a Bun backend
 with `bun:sqlite` behind `apps/backend/src/lib/sqlite.ts` and Bun's own terminal
 behind `openPty` in `services/pty.service.ts`. `bun run test:bun` runs
 `sql-schema-check.test.ts`, `sqlite-parity.test.ts`, `pty-parity.test.ts`,
-`terminal-screen.test.ts`, `fs-watcher-parity.test.ts`, `ws-parity.test.ts` and
-`local-apps-parity.test.ts` on that runtime. The same files run on Node inside
-`test:backend`. Add a case there when the backend starts using another SQLite,
-terminal or listener call.
+`terminal-screen.test.ts`, `fs-watcher-parity.test.ts`, `ws-parity.test.ts`,
+`local-apps-parity.test.ts` and `machine-load-parity.test.ts` on that runtime.
+The same files run on Node inside `test:backend`. Add a case there when the
+backend starts using another SQLite, terminal, listener or load reading call.
 
 `bun run smoke:cli-package` packs the npm CLI, installs the
 tarball into an empty folder and runs `deus --version` and `deus start`. It
