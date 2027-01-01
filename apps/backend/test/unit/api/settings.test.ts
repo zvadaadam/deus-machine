@@ -1,7 +1,9 @@
-import { vi, describe, it, expect, beforeEach } from "vitest";
+import { vi, describe, it, expect, afterEach, beforeEach } from "vitest";
 import * as api from "@shared/api/settings";
 import { ConnectionClosedError } from "@zvada/agent-server/client";
 import { AgentServerDisconnectedError } from "../../../src/lib/errors";
+import { personStep } from "../../../src/services/agent/person-step";
+import { forgetStepWaits, waitForStep } from "../../../src/services/agent/step-waits";
 import { operations } from "../../helpers";
 
 vi.mock("../../../src/services/settings.service", () => ({
@@ -359,6 +361,56 @@ describe("agentAuth", () => {
     const answer = { auth: [], clis: [], logins: [] };
     agents.status.mockResolvedValue(answer);
     expect(await run(api.agentAuth)).toBe(answer);
+  });
+
+  const harness = "claude-code";
+  const step = { step: "agent", agent: harness } as const;
+  const clis = [{ harness, state: "ready" }];
+  const signedIn = { harness, state: "signed_in", methods: [] };
+  const signedOut = { harness, state: "signed_out", methods: [] };
+
+  afterEach(() => forgetStepWaits());
+
+  it("only a ready agent wakes the waits, which share one fresh read", async () => {
+    const send = vi.fn(async (_message: string) => {});
+    const read = vi.fn((since: string) => personStep(step, agents, since));
+    agents.status.mockResolvedValue({ clis, auth: [signedOut], logins: [] });
+    for (const partId of ["a", "b"])
+      await waitForStep({ sessionId: "chat", partId, step }, read, send);
+    agents.status.mockResolvedValueOnce({
+      clis: [{ harness, state: "installing" }],
+      auth: [signedIn],
+      logins: [],
+    });
+    await run(api.agentAuth);
+    expect(read).toHaveBeenCalledTimes(2);
+    agents.status.mockResolvedValue({ clis, auth: [signedIn], logins: [] });
+    await run(api.agentAuth);
+    await read.mock.results.at(-1)?.value;
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledWith("Claude Code is ready. Carry on.");
+    await run(api.agentAuth);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it("an all-agent read started before logout cannot confirm a later click", async () => {
+    const batch = Promise.withResolvers<unknown>();
+    agents.status.mockReturnValueOnce(batch.promise);
+    const window = run(api.agentAuth);
+    agents.logout.mockResolvedValueOnce(signedOut);
+    await run(api.agentLogout, { harness });
+    agents.status.mockResolvedValue({ clis, auth: [signedOut], logins: [] });
+    const read = vi.fn((since: string) => personStep(step, agents, since));
+    const send = vi.fn(async (_message: string) => {});
+    const click = await waitForStep({ sessionId: "chat", partId: "part", step }, read, send);
+    expect(click.done).toBe(false);
+    batch.resolve({ clis, auth: [signedIn], logins: [] });
+    await window;
+    await read.mock.results.at(-1)?.value;
+    expect(send).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(agents.status).toHaveBeenLastCalledWith(harness);
   });
 
   it("answers why the engine could not be asked, rather than failing the read", async () => {

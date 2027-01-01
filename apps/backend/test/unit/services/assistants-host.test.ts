@@ -86,6 +86,7 @@ vi.mock(import("../../../src/services/agent/chat-turn"), async (original) => ({
 }));
 vi.mock("../../../src/services/agent/service", () => ({
   isConnected: () => false,
+  getLocalAgents: () => ({ status: () => state.ops.localStatus?.({}) }),
   ownSettings: () => undefined,
 }));
 vi.mock("../../../src/services/agent/tool-relay", () => ({
@@ -328,6 +329,15 @@ describe("local agent readiness", () => {
       { harness: "gemini", ...gemini },
     ]);
     expect(read).toHaveBeenCalledExactlyOnceWith({});
+    const local = await createDeusHost().agents!({
+      ...LEAD,
+      turnId: "lead-turn",
+      harness: "claude-code",
+      permissionMode: "bypass_permissions",
+    });
+    expect(local.find((row) => row.harness === "codex-app-server")?.detail).toContain(
+      'Call PersonStep with {"step":"agent","agent":"codex-app-server"}'
+    );
   });
 
   it("throws when Settings could not read the agents", async () => {
@@ -449,12 +459,23 @@ describe("sending and starting", () => {
     }));
     state.ops.agentModels = read;
     const sessionsBefore = state.db.prepare("SELECT id FROM sessions").all();
+    state.ops.localStatus = () => ({
+      clis: [{ harness: "codex-app-server", state: "ready" }],
+      auth: [{ harness: "codex-app-server", state: "signed_in", methods: [] }],
+      logins: [],
+    });
     await expect(
       host.start!(LEAD as never, startInput({ harness: "Codex" }))
     ).rejects.toMatchObject({
       code: "unsupported",
+      message: expect.not.stringContaining("PersonStep"),
     });
     expect(state.created).toBe(0);
+    state.ops.localStatus = () => ({
+      clis: [{ harness: "codex-app-server", state: "missing", version: "1.0" }],
+      auth: [],
+      logins: [],
+    });
     await expect(
       host.start!(
         LEAD as never,
@@ -463,7 +484,7 @@ describe("sending and starting", () => {
     ).rejects.toMatchObject({
       code: "unsupported",
       message: expect.stringContaining(
-        `no models are available to choose for Codex ("${why}"). Ask the person to check the agent in Settings → AI Providers. Nothing was started.`
+        `no models are available to choose for Codex ("${why}"). Call PersonStep with {"step":"agent","agent":"codex-app-server"}`
       ),
     });
     expect(state.db.prepare("SELECT id FROM sessions").all()).toEqual(sessionsBefore);

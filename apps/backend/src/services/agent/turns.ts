@@ -300,9 +300,10 @@ async function sendMessageOnce(
   const db = getDatabase();
   const session = getSessionRaw(db, sessionId);
 
-  if (session?.is_hidden) throw new ConflictError("That chat is archived; it takes no messages.");
   // The workspace decides the transport and local cwd before a send changes the chat.
   const workspace = session ? getWorkspaceForMiddleware(db, session.workspace_id) : undefined;
+  if (session?.is_hidden || workspace?.state === "archived")
+    throw new ConflictError("That chat is archived; it takes no messages.");
   const isCloud = workspace?.kind === "cloud";
   const { switchFrom } = input;
   if (switchFrom) {
@@ -418,6 +419,7 @@ async function sendMessageOnce(
       sentAt,
       gateway,
       {
+        origin,
         harness: agentHarness,
         switchFrom,
         model,

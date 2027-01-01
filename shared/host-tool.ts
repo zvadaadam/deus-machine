@@ -6,6 +6,11 @@ export interface DeusTool<Context extends unknown[] = []> extends HostTool {
   run(args: Record<string, unknown>, ...context: Context): Promise<HostToolResult>;
 }
 
+export function toolInputSchema(schema: z.ZodObject) {
+  const { $schema: _draft, ...input } = z.toJSONSchema(schema, { io: "input" });
+  return input;
+}
+
 /**
  * A tool from its arguments' zod shape: the agent is shown its JSON Schema,
  * and a call's arguments are checked against it before the handler runs.
@@ -19,11 +24,10 @@ export function tool<Shape extends z.ZodRawShape, Context extends unknown[] = []
   annotations?: HostTool["annotations"]
 ): DeusTool<Context> {
   const schema = z.object(shape);
-  const { $schema: _draft, ...inputSchema } = z.toJSONSchema(schema, { io: "input" });
   return {
     name,
     description,
-    inputSchema,
+    inputSchema: toolInputSchema(schema),
     annotations,
     run: async (args, ...context) =>
       (await handler(schema.parse(args), ...context)) as HostToolResult,

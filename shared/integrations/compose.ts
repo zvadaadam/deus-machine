@@ -6,6 +6,7 @@
  */
 
 import type {
+  AppAuth,
   AppReadiness,
   AppState,
   AppView,
@@ -19,6 +20,15 @@ import type {
   SkillState,
   SkillView,
 } from "./types";
+
+/** A chat can name only an app supplied by Deus, never a custom server. */
+export function catalogApp(snapshot: IntegrationsSnapshot, id: string) {
+  return snapshot.apps.find((view) => view.source === "catalog" && view.app.id === id);
+}
+
+export function opensSignInPage(auth: AppAuth) {
+  return auth.kind === "oauth" || auth.kind === "managed";
+}
 
 function appReadiness(
   app: CatalogApp,
@@ -34,6 +44,10 @@ function appReadiness(
   return state.connection.status === "active" ? "ready" : "needs_connection";
 }
 
+export function runsOnThisComputer(app: CatalogApp) {
+  return app.local || app.transport.type === "stdio";
+}
+
 /**
  * Whether an installed app reaches cloud turns: one Deus Cloud holds an
  * account for, or a public remote server that needs none. An account held on
@@ -45,7 +59,7 @@ export function appReachesCloud(
   app: CatalogApp,
   connection: Pick<ConnectionView, "kind" | "status"> | null
 ): boolean {
-  if (app.local || app.transport.type === "stdio") return false;
+  if (runsOnThisComputer(app)) return false;
   if (connection?.kind === "managed") return connection.status === "active";
   return app.auth.kind === "none" && app.transport.type === "http";
 }

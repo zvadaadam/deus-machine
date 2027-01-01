@@ -21,7 +21,6 @@ import {
   startCloudSignIn,
 } from "./auth/cloud-accounts";
 import { findApp } from "./catalog";
-import { checkApp } from "./checks";
 import { integrationsChanged, markNeedsReauth } from "./events";
 import { signInRoute, type SignInRoute } from "./sign-in-route";
 import {
@@ -123,7 +122,6 @@ function cloudAccountLanded(connection: ConnectionRow): void {
   forgetCloudAttempts(connection.id);
   updateConnection(connection.id, { status: "active", lastError: null });
   attachConnection(connection.appId, connection.id);
-  void checkApp(connection.appId);
 }
 
 /** A sign-in page can send the browser back a moment before the account reads as connected. */

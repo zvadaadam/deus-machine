@@ -275,7 +275,7 @@ browser. The chat's turn note tells it where it browses (`windowBrowser` in
   the page's site, and what acts on the whole jar is refused, so `agent-browser cookies clear`
   cannot sign the person out everywhere. Browser tabs keep Electron's own user agent: do not set a
   Chrome-looking one (another Electron app measured Google's sign-in refusing it).
-- **A step only the person can do** (a sign-in, a 2FA code, a captcha) has no tool and no card. The
+- **A step on a web page only the person can do** (a sign-in there, a 2FA code, a captcha) stays on that page. The
   note tells the agent to say in chat what it needs and on which page and to end its turn; the
   person does it in that tab and replies. It never asks for a password in chat.
 - **The link.** Electron main listens on a loopback port from startup (`agent-browser-bridge.ts`)
@@ -438,9 +438,30 @@ A turn is one list of rows in recorded order: words, runs of work and cards
 bubbles, the default, or the full run) draw that list, and a row keeps its key
 and place while the turn runs and when it ends. In bubbles, an ended turn
 closes its rows under one "Worked" line, except its closing words (else the
-last send, else the last passage), a card still waiting, `BrowserShow`, pictures and
+last send, else the last passage), a card still waiting, `PersonStep`, `BrowserShow`, pictures and
 recordings. A turn with no words keeps its last card. Each stretch of a turn
 split by a steer is its own list. Nested sub-agents read as the full run.
+
+`PersonStep` gives a local chat a button for GitHub, a local agent or a catalog app,
+even in Plan mode. Only a completed top-level call draws it. Bots lack the tool.
+Deus supplies the page. Gemini and, on another device, Claude take a code in chat.
+Apps require Customize. Connect asks again. The card keeps no sign-in page for
+an app. Keys, variables, switches, local commands and a missing Deus login
+open the app in Customize.
+
+A click arms `awaitStep` in the backend unless a message from the person is
+queued or they sent one after the request. A scheduled Continue counts as the
+person's message for a click made after it. Check again only reads. The person's
+next send, queue, steer, Retry, Continue or Resume in that chat ends the wait.
+So do any Stop, fifteen minutes or quitting Deus. A scheduled Continue, a failed
+sign-in or a closed window leaves an existing wait armed. Another click replaces it.
+Confirmation attempts one reply in the chat’s mode, behind any running turn.
+A reply the chat refuses is not sent again. One the queue accepts waits there
+like any message. Hidden chats and archived workspaces refuse new turns.
+Restoring the workspace before confirmation lets the reply through.
+An app must be ready and pass a check begun at or after both the click and the
+last time the wait saw it not ready. Attaching an account clears the saved check
+and tools even when it reuses the row. A returning CLI login keeps both.
 
 `tell_user` (setting `agent_messages`, on by default) lets a local chat's
 agent send the person a message while it works. The call stores nothing: the
@@ -1018,9 +1039,11 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   A session is one chat of one of this computer's
   own workspaces (`workspace:N`, numbered by creation; cloud workspaces are
   not listed); a workspace being set up is its first chat under the id minted
-  with it (`first_session_id`). A tool that reads changes no row
+  with it (`first_session_id`). A tool that reads changes no row itself
   (`assistants-host.test.ts` holds every read-only tool to SQLite's change
-  count). `read_pull_requests` asks GitHub now for up to 20 session references,
+  count). When a status read finds an agent ready, a step the person armed
+  can check again and confirm.
+  `read_pull_requests` asks GitHub now for up to 20 session references,
   three lookups at a time. It answers once per workspace it resolves, in the
   order asked, and changes no row. If time runs out while finding the sessions,
   the last line counts unread session references. When it cannot check a workspace,
@@ -1324,6 +1347,8 @@ the catalog can move to a package the day Deus Cloud reads it too.
   that expires mid-turn is refreshed on the call that needs it, and no agent
   process or config file (Codex writes its MCP servers to disk) holds a
   provider's token. Never put an account's token in a turn's `mcpServers`.
+  When a catalog account needs another sign-in, the proxy tells the agent
+  to call `PersonStep` if available and retry after confirmation.
   Local (stdio) servers and servers with no account are named directly.
   Gemini uses plain app ids. Claude reserves `computer` and `deus`. Codex uses
   `deus_<id>` (`shared/mcp-servers.ts`), since the engine refuses a Codex turn

@@ -4,6 +4,7 @@ import {
   staysAtEnd,
   turnFold,
 } from "@/features/session/lib/assistantTurnContent";
+import { requestedStep } from "@shared/person-step";
 import { TELL_USER } from "@shared/agent-message";
 import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
 import { getTurnFooterData } from "@/features/session/ui/utils/getTurnFooterData";
@@ -492,4 +493,46 @@ it("keeps text parts containing an embedded artifact visible outside Worked at t
   const stayed = staysAtEnd([w, withArtifact, b, a]);
   expect(stayed.has(withArtifact.id)).toBe(true);
   expect(stayed.has(a.id)).toBe(true);
+});
+
+it("keeps each harness's step outside Worked even without result text", () => {
+  const mcp = { server: DEUS_TOOLS_SERVER, tool: "PersonStep" };
+  const target = { step: "app", app: "linear" };
+  for (const [toolName, input] of [
+    [`mcp__${mcp.server}__PersonStep`, target],
+    [`${mcp.server}.PersonStep`, { arguments: target }],
+    ["call_mcp_tool", { ServerName: mcp.server, ToolName: mcp.tool, Arguments: target }],
+  ] as const) {
+    const part = tool("step", { toolName, mcp, state: { ...done, input } });
+    expect(requestedStep(part)).toEqual(target);
+    expect(shape(assistantTurnContent([w, part, a], { asks: true }))).toEqual([
+      ["work"],
+      "step",
+      "answer",
+    ]);
+    expect(staysAtEnd([w, part, a])).toContain("step");
+    expect(requestedStep({ ...part, mcp: { ...mcp, server: "external" } })).toBeUndefined();
+    expect(
+      requestedStep({ ...part, state: { status: "failed", time, input, error: "Signed in" } })
+    ).toBeUndefined();
+  }
+  const invalid = tool("invalid", {
+    mcp,
+    state: { ...done, input: { ...target, url: "https://example.org" }, output: "Shown" },
+  });
+  expect(requestedStep(invalid)).toBeUndefined();
+});
+
+it("shows only explicit steps after a failed call, one per request", () => {
+  const failure = tool("failed", {
+    mcp: { server: "deus_linear", tool: "list_issues" },
+    state: { status: "failed", input: {}, time, error: "Request failed" },
+  });
+  const request = tool("step", {
+    mcp: { server: DEUS_TOOLS_SERVER, tool: "PersonStep" },
+    state: { ...done, input: { step: "app", app: "linear" } },
+  });
+  const parts = [failure, request, { ...request, id: "another" }, a];
+  expect(shape(assistantTurnContent(parts))).toEqual([["failed"], "step", "another", "answer"]);
+  expect(staysAtEnd(parts)).not.toContain(failure.id);
 });

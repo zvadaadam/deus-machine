@@ -54,7 +54,7 @@ import {
   type ViewTurn,
 } from "@zvada/agent-server/operator";
 import type { Origin } from "@zvada/agent-server/protocol";
-import { agentReadiness, signedOutStart } from "@shared/agent-readiness";
+import { agentReadiness, agentStepHint, signedOutStart } from "@shared/agent-readiness";
 import type { AnyOp, InputOf, OutputOf } from "@shared/api/op";
 import * as sessions from "@shared/api/sessions";
 import { agentAuth, agentModels } from "@shared/api/settings";
@@ -103,6 +103,7 @@ import { computeWorkspacePath } from "../../middleware/workspace-loader";
 import { holdingTurn, setupStop } from "../agent/chat-turn";
 import { persistUndeliveredFirstTask } from "../agent/persistence";
 import { getLocalAgents } from "../agent/service";
+import { forgetStepWaits } from "../agent/step-waits";
 import { titlesChanged } from "../agent/titles";
 import { QueueLimitError, queuedMessages, enqueueMessage, steerMessage } from "../agent/queue";
 import { answer as answerToolRequest, pendingFor } from "../agent/tool-relay";
@@ -800,6 +801,7 @@ export function createDeusHost(): DeusHost {
         tool: "send_message",
       });
       mayTouch(caller, sessionId);
+      if (origin.kind === "person") forgetStepWaits(sessionId);
       try {
         return await write({ sessionId, content: message, turnId, ...settings }, origin);
       } catch (error) {
@@ -981,11 +983,12 @@ export function createDeusHost(): DeusHost {
           Promise.resolve().then(() => getLocalAgents().status(harness)),
           delay(3_000, undefined, { ref: false }),
         ]).catch(() => undefined);
-        const refusal = status && signedOutStart(status, harness);
+        const refusal = status && signedOutStart(status, harness, caller.kind === "session");
         if (refusal) throw new OperatorError("unsupported", refusal);
         const settings = await startSettings(
           harness,
-          worker ? { ...input, model: worker.model } : input
+          worker ? { ...input, model: worker.model } : input,
+          caller.kind === "session" ? status : undefined
         );
         if (input.workspace) {
           const workspaceId = input.workspace.id;
@@ -1102,11 +1105,15 @@ export function createDeusHost(): DeusHost {
         return { note: "The chat is put away; its workspace stays." };
       }),
 
-    async agents(): Promise<AgentEntry[]> {
+    async agents(caller): Promise<AgentEntry[]> {
       const answer = await run(agentAuth, {});
       if (answer.error !== undefined) throw new Error(answer.error);
+      const canAsk =
+        caller.kind === "session" && !getSessionRaw(getDatabase(), caller.sessionId)?.bot_id;
       return LOCAL_HARNESSES.map((harness) => {
         const { state, detail } = agentReadiness(answer, harness);
+        if (canAsk && state === "signed_out")
+          return { harness, state, detail: agentStepHint(harness) };
         return { harness, state, ...(detail && { detail }) };
       });
     },

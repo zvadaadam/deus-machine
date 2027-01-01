@@ -2,6 +2,7 @@ import { sentText } from "@shared/agent-message";
 import { hasArtifactEmbeds } from "@shared/artifacts";
 import { toolCardName } from "@shared/mcp-servers";
 import type { Part, TextPart, ToolPart, UnknownPart } from "@shared/protocol-types";
+import { requestedStep } from "@shared/person-step";
 import { recordingVideo } from "./recordingHelpers";
 
 const QUESTION_AND_PLAN = new Set(["AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "plan"]);
@@ -17,6 +18,7 @@ function card(part: Part): "keep" | "card" | undefined {
     (part.state.status === "completed" && part.state.content?.some((item) => item.type === "image"))
   )
     return "keep";
+  if (requestedStep(part)) return "keep";
   if (name === "BrowserShow" && part.state.status === "completed") return "keep";
   if (name === "PublishArtifact") return "card";
   if (name === "recording_stop" || name === "recording_status") {

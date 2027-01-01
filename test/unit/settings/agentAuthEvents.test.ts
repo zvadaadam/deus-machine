@@ -49,12 +49,23 @@ function failInstall(harness: string, error: string) {
   cli![2]({ harness, phase: "failed", version: "", receivedBytes: 0, error });
 }
 
-it("does not follow either computer stream in the hosted direct lane", () => {
+it("does not follow computer streams in the hosted direct lane", () => {
   observe(true);
   expect(vi.mocked(useStream).mock.calls.map(([stream, filter]) => [stream.name, filter])).toEqual([
     [api.agentCliProgress.name, null],
     [api.agentAuthChanges.name, null],
+    [api.ghAuthChanges.name, null],
   ]);
+});
+
+it("refreshes GitHub alone when a login ends in another window", async () => {
+  const client = observe();
+  const key = queryKeys.github.ghStatus;
+  client.setQueryData(key, { isAuthenticated: false });
+  const subscription = vi.mocked(useStream).mock.calls.find(([s]) => s === api.ghAuthChanges)!;
+  subscription[2](null);
+  await vi.waitFor(() => expect(client.getQueryState(key)?.isInvalidated).toBe(true));
+  expect(client.getQueryState(models)?.isInvalidated).toBe(false);
 });
 
 it.each([api.agentCliProgress, api.agentAuthChanges])(

@@ -30,6 +30,7 @@ import { agentAuthChanges, agentCliProgress } from "@shared/api/settings";
 import { getErrorMessage } from "@shared/lib/errors";
 import { ConflictError, ValidationError } from "../../lib/errors";
 import { publish } from "../streams";
+import { accountChanged } from "./step-waits";
 import { recordInstallFailure } from "./chat-turn";
 
 /** What a sign-in's start answered, without the handle's functions. */
@@ -61,6 +62,7 @@ export class LocalAgents {
         // An ended sign-in leaves the list before the windows read it again.
         if (update.login) this.handles.delete(update.login.loginId);
         publish(agentAuthChanges, {}, update);
+        accountChanged(update.auth.harness);
       }),
       client.onCliProgress((progress) => {
         if (progress.phase === "failed") recordInstallFailure(progress.harness);
@@ -193,6 +195,7 @@ export class LocalAgents {
       this.cliFailures.set(progress.harness, (this.cliFailures.get(progress.harness) ?? 0) + 1);
     }
     publish(agentCliProgress, {}, progress);
+    if (progress.phase === "ready") accountChanged(progress.harness);
   }
 
   /** Start this agent's install. The engine reports progress on `agentCliProgress`. */
@@ -229,7 +232,10 @@ export class LocalAgents {
     if (!apiKey) {
       const [auth] = await this.readAuth([harness]);
       const chosen = auth?.methods.find((candidate) => candidate.id === method);
-      if (auth && chosen && signedInBy(auth, chosen)) return { already: auth };
+      if (auth && chosen && signedInBy(auth, chosen)) {
+        accountChanged(harness);
+        return { already: auth };
+      }
     }
     const events = this.countLoginEvent(harness);
     let handle: LoginHandle;

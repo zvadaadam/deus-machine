@@ -1,6 +1,7 @@
 import type { AgentAuthAnswer, HarnessAuth } from "./agent-auth";
 import type { AgentHarness } from "./enums";
 import { HARNESSES } from "./harnesses";
+import { PERSON_STEP } from "./person-step";
 
 type AgentReadiness =
   | { state: "ready"; auth: HarnessAuth; detail?: never }
@@ -51,10 +52,19 @@ export function agentReadiness(
   return { state: "unknown", status: "failed", detail: auth?.error || "Status unavailable" };
 }
 
-export function signedOutStart(answer: AgentAuthAnswer, harness: AgentHarness): string | undefined {
+/** Only a local chat has this tool. External assistants get instructions for the person. */
+export function agentStepHint(harness: AgentHarness) {
+  return `Call ${PERSON_STEP} with {"step":"agent","agent":"${harness}"} to give the person a button in this chat. If shown, end your turn.`;
+}
+
+export function signedOutStart(
+  answer: AgentAuthAnswer,
+  harness: AgentHarness,
+  inChat = false
+): string | undefined {
   if (answer.error !== undefined) return undefined;
   const agent = agentReadiness(answer, harness);
-  if (agent.state === "signed_out")
-    return `start_session: ${HARNESSES[harness].label} is signed out on this computer. Ask the person to ${agent.detail}. Nothing was started. Use list_models to see which agents are ready.`;
-  return undefined;
+  if (agent.state !== "signed_out") return undefined;
+  const next = inChat ? agentStepHint(harness) : `Ask the person to ${agent.detail}.`;
+  return `start_session: ${HARNESSES[harness].label} is signed out on this computer. ${next} Nothing was started. Use list_models to see which agents are ready.`;
 }

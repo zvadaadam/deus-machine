@@ -3,6 +3,7 @@
 // process: the backend registers itself once (`setHost`, from `startEngine`),
 // and each tool's request is a call into it, bounded by the tool's deadline.
 
+import type { PersonStep } from "@shared/person-step";
 import type { CredentialSource, HostToolSource } from "@zvada/agent-server/core";
 import type {
   GetDiffRequest,
@@ -78,6 +79,9 @@ function requestHost<T>(method: string, params: unknown, timeoutMs: number): Pro
 export const HostRpc = {
   hasAgentMessages(sessionId: string): boolean {
     return host?.hasAgentMessages?.(sessionId) ?? false;
+  },
+  personStep(step: PersonStep): Promise<{ text: string; isError?: boolean }> {
+    return requestHost("personStep", step, DATA_QUERY_TIMEOUT_MS);
   },
   requestGetDiff(r: GetDiffRequest): Promise<GetDiffResponse> {
     return requestHost("getDiff", r, DATA_QUERY_TIMEOUT_MS);

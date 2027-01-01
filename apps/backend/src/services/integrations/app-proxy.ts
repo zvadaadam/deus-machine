@@ -19,6 +19,7 @@
 
 import crypto from "crypto";
 import type { McpServerConfig } from "@zvada/agent-server/protocol";
+import { PERSON_STEP } from "@shared/person-step";
 import type { CatalogApp } from "@shared/integrations/types";
 import { getErrorMessage } from "@shared/lib/errors";
 import { findApp } from "./catalog";
@@ -93,10 +94,6 @@ function unavailable(body: ArrayBuffer | undefined, message: string): Response {
   return new Response(message, { status: 503, headers: { "content-type": "text/plain" } });
 }
 
-function signInMessage(app: CatalogApp, reason: string): string {
-  return `${app.name} is not connected (${reason}). Ask the user to open Deus → Customize → ${app.name} and connect it.`;
-}
-
 /**
  * Forward one MCP request to `appId`'s server with its account's credential.
  * The caller has already checked the app proxy key.
@@ -106,9 +103,17 @@ export async function proxyMcp(appId: string, request: Request): Promise<Respons
     request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
   const app = findApp(appId);
   const row = app ? getInstallation("app", app.id) : null;
-  if (!app || !row || !row.enabled || !usesAppProxy(app)) {
+  if (app && row && !row.enabled) return unavailable(body, `${app.name} is off in Deus`);
+  if (!app || !row || !usesAppProxy(app)) {
     return unavailable(body, `${app?.name ?? appId} is not installed in Deus`);
   }
+
+  const signInMessage = (reason: string) => {
+    const problem = `${app.name} is not connected (${reason}).`;
+    if (row.source === "custom")
+      return `${problem} Ask the user to open Deus → Customize → ${app.name} and connect it.`;
+    return `${problem} Call ${PERSON_STEP} with {"step":"app","app":"${app.id}"} if available. Otherwise report the need. If a button is shown, end your turn. After a message confirms the connection, try this call again.`;
+  };
 
   const headers = new Headers();
   for (const name of REQUEST_HEADERS) {
@@ -127,14 +132,14 @@ export async function proxyMcp(appId: string, request: Request): Promise<Respons
       return unavailable(
         body,
         credentials.reauth
-          ? signInMessage(app, credentials.reason)
+          ? signInMessage(credentials.reason)
           : `${app.name} could not be reached: ${credentials.reason}`
       );
     }
     // Deus Cloud when it holds the account, else the app's own server.
     const { cloud } = credentials;
     const url = cloud?.url ?? (app.transport.type === "http" ? app.transport.url : null);
-    if (!url) return unavailable(body, signInMessage(app, "Not connected"));
+    if (!url) return unavailable(body, signInMessage("Not connected"));
     for (const [name, value] of Object.entries({ ...cloud?.headers, ...credentials.headers })) {
       headers.set(name, value);
     }
@@ -173,7 +178,7 @@ export async function proxyMcp(appId: string, request: Request): Promise<Respons
     if (fresh) {
       const reason = "its server refused the saved sign-in";
       if (connection) markNeedsReauth(connection.id, reason);
-      return unavailable(body, signInMessage(app, reason));
+      return unavailable(body, signInMessage(reason));
     }
   }
   return unavailable(body, `${app.name} could not be reached`);

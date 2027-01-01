@@ -6,7 +6,7 @@ const state = vi.hoisted(() => ({
   db: null as Database.Database | null,
   dir: "",
   invalidations: 0,
-  ghToken: "gho_cli_token" as string | null,
+  ghToken: "gho_cli_token" as string | null | Promise<string | null>,
   ghCalls: 0,
   failFetch: null as string | null,
 }));
@@ -17,16 +17,16 @@ vi.mock("../../../../src/lib/database", () => ({
     return `${state.dir}/deus.db`;
   },
 }));
-vi.mock("../../../../src/services/query-engine", () => ({
-  invalidate: () => {
-    state.invalidations += 1;
-  },
+vi.mock("../../../../src/services/settings.service", async (original) => ({
+  ...(await original<typeof import("../../../../src/services/settings.service")>()),
+  getAllSettings: () => ({ experimental_customize: true }),
 }));
 vi.mock("../../../../src/services/gh.service", () => ({
   runGh: async () => {
     state.ghCalls += 1;
-    return state.ghToken
-      ? { success: true, stdout: state.ghToken }
+    const token = await state.ghToken;
+    return token
+      ? { success: true, stdout: token }
       : { success: false, error: "gh_not_authenticated", message: "not signed in" };
   },
 }));
@@ -36,12 +36,12 @@ vi.mock("@shared/integrations/catalog", async () => {
 });
 // Probing would reach the network: answer for the server instead.
 vi.mock("../../../../src/services/integrations/probe", () => ({
-  probeServer: async () => ({
+  probeServer: vi.fn(async () => ({
     ok: true,
     tools: [{ name: "list_issues", description: "List issues", readOnly: true }],
     unauthorized: false,
     error: null,
-  }),
+  })),
 }));
 // Skill downloads are covered in skills.test.ts.
 vi.mock("../../../../src/services/integrations/skill-files", async (importOriginal) => {
@@ -69,6 +69,9 @@ vi.mock("../../../../src/services/integrations/skill-files", async (importOrigin
   };
 });
 
+import { onInvalidate } from "../../../../src/services/query-engine";
+import { personStep } from "../../../../src/services/agent/person-step";
+import { forgetStepWaits, waitForStep } from "../../../../src/services/agent/step-waits";
 import { composeSnapshot } from "@shared/integrations/compose";
 import {
   getState,
@@ -98,12 +101,15 @@ import {
   uninstallSkill,
 } from "../../../../src/services/integrations/skills";
 import { credentialsFor } from "../../../../src/services/integrations/credentials";
+import { probeServer, type ProbeResult } from "../../../../src/services/integrations/probe";
+import { attachConnection } from "../../../../src/services/integrations/accounts";
 import { checkApp, settleChecks } from "../../../../src/services/integrations/checks";
 import { markNeedsReauth } from "../../../../src/services/integrations/events";
 import {
   getConnection,
   getInstallation,
   readAppTools,
+  recordAppCheck,
   upsertInstallation,
 } from "../../../../src/services/integrations/store";
 import * as vault from "../../../../src/services/integrations/vault";
@@ -124,9 +130,14 @@ beforeEach(() => {
   vault.__resetVaultKeyForTests();
   __resetCredentialCacheForTests();
   startIntegrations(PORT);
+  return onInvalidate(() => {
+    state.invalidations++;
+  });
 });
 
 afterEach(async () => {
+  forgetStepWaits();
+  vi.useRealTimers();
   await settleChecks();
   await settleSkillJobs();
   state.db?.close();
@@ -143,7 +154,233 @@ const appProxy = (id: string) => ({
   required: false,
 });
 
+async function clickFor(app: string) {
+  const step = { step: "app", app } as const;
+  const send = vi.fn(async (_message: string) => {});
+  await waitForStep(
+    { step, partId: "card", sessionId: "chat" },
+    (since) => personStep(step, { status: vi.fn() }, since),
+    send
+  );
+  return send;
+}
+
 describe("apps", () => {
+  it("switching an app back on needs a successful check started after the click", async () => {
+    await connectApp({ appId: "sentry", values: { token: "first" } });
+    await settleChecks();
+    const held = Promise.withResolvers<ProbeResult>();
+    const current = Promise.withResolvers<ProbeResult>();
+    const probe = vi
+      .mocked(probeServer)
+      .mockClear()
+      .mockReturnValueOnce(held.promise)
+      .mockReturnValueOnce(current.promise);
+    const old = checkApp("sentry");
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
+    setAppEnabled("sentry", false);
+    const send = await clickFor("sentry");
+    setAppEnabled("sentry", true);
+    await Promise.resolve();
+    held.resolve({ ok: true, tools: [], error: null, unauthorized: false });
+    await old;
+    await Promise.resolve();
+    const before = send.mock.calls.length;
+    current.resolve({ ok: true, tools: [], error: null, unauthorized: false });
+    await settleChecks();
+    expect(before).toBe(0);
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledExactlyOnceWith("I connected Sentry. Carry on.");
+  });
+
+  function acceptOnlyFirstLogin() {
+    const probe = vi.mocked(probeServer).mockClear();
+    const acceptFirstLogin: typeof probeServer = async (server) => {
+      const ok =
+        server.type !== "stdio" && server.headers?.Authorization === "Bearer gho_cli_token";
+      return { ok, tools: [], unauthorized: !ok, error: ok ? null : "Refused" };
+    };
+    probe.mockImplementationOnce(acceptFirstLogin).mockImplementationOnce(acceptFirstLogin);
+    return probe;
+  }
+
+  it("checks a new CLI login even while the previous login is cached", async () => {
+    const connect = () => connectApp({ appId: "github", values: { fromCli: "gh" } });
+    await connect();
+    await settleChecks();
+    disconnectApp("github");
+    const send = await clickFor("github");
+    state.ghToken = "second";
+    const probe = acceptOnlyFirstLogin();
+    await connect();
+    await settleChecks();
+    expect(send).not.toHaveBeenCalled();
+    expect(app("github").readiness).toBe("needs_reauth");
+    expect(state.ghCalls).toBe(5); // Each connect and its check, then one retry after refusal.
+    expect(probe).toHaveBeenCalledTimes(2);
+    for (const [server] of probe.mock.calls)
+      expect(server).toMatchObject({ headers: { Authorization: "Bearer second" } });
+  });
+
+  it.each([null, "second"])(
+    "switching GitHub back on checks the CLI login despite a pass while off (%s)",
+    async (login) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      await connectApp({ appId: "github", values: { fromCli: "gh" } });
+      await settleChecks();
+      setAppEnabled("github", false);
+      const send = await clickFor("github");
+      vi.advanceTimersByTime(1000);
+      const checkedAt = new Date().toISOString();
+      const check = checkApp("github");
+      vi.advanceTimersByTime(1000);
+      await check;
+      expect(app("github")).toMatchObject({ readiness: "disabled", checkedAt, checkError: null });
+      state.ghToken = login;
+      const probe = login ? acceptOnlyFirstLogin() : vi.mocked(probeServer).mockClear();
+      setAppEnabled("github", true);
+      await Promise.resolve(); // The switch notifies the wait in a microtask.
+      await settleChecks();
+      expect(send).not.toHaveBeenCalled();
+      expect(app("github").readiness).toBe("needs_reauth");
+      expect(probe).toHaveBeenCalledTimes(login ? 2 : 0);
+    }
+  );
+
+  it.each(["off", "ready", "needs sign-in"])(
+    "one fresh check confirms GitHub once when the app starts %s",
+    async (initial) => {
+      const connect = () => connectApp({ appId: "github", values: { fromCli: "gh" } });
+      await connect();
+      await settleChecks();
+      recordAppCheck("github", { error: null, at: "2000-01-01T00:00:00.000Z" });
+      if (initial === "off") setAppEnabled("github", false);
+      if (initial === "needs sign-in") disconnectApp("github");
+      const probe = vi.mocked(probeServer).mockClear();
+      const send = await clickFor("github");
+      if (initial === "needs sign-in") await connect();
+      if (initial === "off") setAppEnabled("github", true);
+      await Promise.resolve();
+      await settleChecks();
+      expect(probe).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledExactlyOnceWith("I connected GitHub. Carry on.");
+    }
+  );
+
+  it.each(["first", null])(
+    "a retired check's late CLI result (%s) cannot change the proxy login",
+    async (login) => {
+      const connect = () => connectApp({ appId: "github", values: { fromCli: "gh" } });
+      await connect();
+      await settleChecks();
+      const older = Promise.withResolvers<string | null>();
+      state.ghToken = older.promise;
+      const oldCheck = checkApp("github");
+      disconnectApp("github");
+      state.ghToken = "second";
+      await connect();
+      await settleChecks();
+      older.resolve(login);
+      await oldCheck;
+
+      const reads = state.ghCalls;
+      const current = getConnection(getInstallation("app", "github")!.connectionId!);
+      expect(await credentialsFor(app("github").app, current)).toMatchObject({
+        headers: { Authorization: "Bearer second" },
+      });
+      expect(state.ghCalls).toBe(reads);
+    }
+  );
+
+  it("CLI recovery cannot reattach an account disconnected while reading the login", async () => {
+    await connectApp({ appId: "github", values: { fromCli: "gh" } });
+    await settleChecks();
+    markNeedsReauth(getInstallation("app", "github")!.connectionId!, "Sign in again");
+    const login = Promise.withResolvers<string>();
+    state.ghToken = login.promise;
+    const turn = resolveTurnApps();
+    disconnectApp("github");
+    login.resolve("first");
+    expect((await turn).servers.github).toBeUndefined();
+    expect(getInstallation("app", "github")!.connectionId).toBeNull();
+  });
+
+  it("a present CLI token that the server refuses never completes the step", async () => {
+    await connectApp({ appId: "github", values: { fromCli: "gh" } });
+    await settleChecks();
+    markNeedsReauth(getInstallation("app", "github")!.connectionId!, "Sign in again");
+    const refused = { ok: false, unauthorized: true, tools: [], error: "Rejected" };
+    vi.mocked(probeServer).mockResolvedValueOnce(refused).mockResolvedValueOnce(refused);
+    recordAppCheck("github", { error: null, at: "2000-01-01T00:00:00.000Z" });
+    const send = await clickFor("github");
+    await resolveTurnApps();
+    await settleChecks();
+    expect(app("github").readiness).toBe("needs_reauth");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("the tool starts a missing check and a second call shares it", async () => {
+    upsertInstallation({ kind: "app", itemId: "context7", explicit: true });
+    const probe = vi.mocked(probeServer).mockClear();
+    const ask = () => personStep({ step: "app", app: "context7" }, { status: vi.fn() });
+    expect((await ask()).text).toContain("Deus is checking");
+    await ask();
+    await settleChecks();
+    expect(probe).toHaveBeenCalledOnce();
+    expect((await ask()).reply).toBeDefined();
+  });
+
+  it("a replacement account waits for its own check", async () => {
+    await connectApp({ appId: "sentry", values: { token: "first" } });
+    await settleChecks();
+    expect(app("sentry").toolCount).toBe(1);
+    const check = Promise.withResolvers<ProbeResult>();
+    vi.mocked(probeServer).mockReturnValueOnce(check.promise);
+    await connectApp({ appId: "sentry", values: { token: "replacement" } });
+    const before = app("sentry");
+    check.resolve({ ok: true, tools: [], unauthorized: false, error: null });
+    await settleChecks();
+    expect(before).toMatchObject({ toolCount: null, checkedAt: null, checkError: null });
+    expect(app("sentry").toolCount).toBe(0);
+  });
+
+  it("checks a replacement immediately and ignores the old account's late result", async () => {
+    const old = Promise.withResolvers<ProbeResult>();
+    const probe = vi.mocked(probeServer).mockClear().mockReturnValueOnce(old.promise);
+    await connectApp({ appId: "sentry", values: { token: "first" } });
+    const earlier = checkApp("sentry");
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
+    await connectApp({ appId: "sentry", values: { token: "replacement" } });
+    const current = checkApp("sentry");
+    try {
+      expect(current).not.toBe(earlier);
+      await current;
+      expect(app("sentry").toolCount).toBe(1);
+    } finally {
+      old.resolve({ ok: false, tools: [], unauthorized: false, error: "old failure" });
+      await earlier;
+    }
+    expect(app("sentry")).toMatchObject({ toolCount: 1, checkError: null });
+  });
+
+  it("a retired retry cannot mark the reused account for sign-in", async () => {
+    const held = Promise.withResolvers<ProbeResult>();
+    const refused = { ok: false, unauthorized: true, error: "Rejected", tools: [] };
+    const probe = vi
+      .mocked(probeServer)
+      .mockClear()
+      .mockResolvedValueOnce(refused)
+      .mockReturnValueOnce(held.promise);
+    await connectApp({ appId: "sentry", values: { token: "first" } });
+    const old = checkApp("sentry");
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
+    attachConnection("sentry", getInstallation("app", "sentry")!.connectionId!);
+    held.resolve(refused);
+    await old;
+    await settleChecks();
+    expect(app("sentry")).toMatchObject({ readiness: "ready", toolCount: 1, checkError: null });
+  });
+
   it("checks a pasted credential another backend saved after this backend started empty", async () => {
     vi.resetModules();
     const writer = await import("../../../../src/services/integrations/apps");

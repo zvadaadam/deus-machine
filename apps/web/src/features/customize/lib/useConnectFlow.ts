@@ -14,7 +14,8 @@
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@shared/api";
-import type { AppView, ConnectAppResult } from "@shared/integrations/types";
+import type { AppView } from "@shared/integrations/types";
+import { opensSignInPage } from "@shared/integrations/compose";
 import { getErrorMessage } from "@shared/lib/errors";
 import { openExternalPending, type PendingExternalWindow } from "@/platform/native/window";
 import { call } from "@/platform/ws";
@@ -27,16 +28,17 @@ import { needsRemoteAuth } from "@/platform/ws/device-auth";
  * machine.
  */
 export function signInNeedsThisComputer(view: AppView): boolean {
-  return (view.app.auth.kind === "oauth" || view.app.auth.kind === "managed") && needsRemoteAuth();
+  return opensSignInPage(view.app.auth) && needsRemoteAuth();
 }
 
 interface ConnectRequest {
   view: AppView;
   values?: Record<string, string>;
   tab: PendingExternalWindow | null;
+  quiet: boolean;
 }
 
-async function connect({ view, values, tab }: ConnectRequest): Promise<ConnectAppResult> {
+async function connect({ view, values, tab, quiet }: ConnectRequest) {
   try {
     const result = await call(api.connectApp, {
       appId: view.app.id,
@@ -44,12 +46,11 @@ async function connect({ view, values, tab }: ConnectRequest): Promise<ConnectAp
     });
     if (result.status === "redirect") {
       await tab?.open(result.url);
-      toast(`Finish signing in to ${view.app.name} in your browser`);
+      if (!quiet) toast(`Finish signing in to ${view.app.name} in your browser`);
     } else {
       tab?.cancel();
-      toast.success(`${view.app.name} is connected`);
+      if (!quiet) toast.success(`${view.app.name} is connected`);
     }
-    return result;
   } catch (error) {
     tab?.cancel();
     toast.error(getErrorMessage(error));
@@ -57,17 +58,26 @@ async function connect({ view, values, tab }: ConnectRequest): Promise<ConnectAp
   }
 }
 
-export function useConnectFlow() {
+export function useConnectFlow({ quiet = false } = {}) {
   const mutation = useMutation({ mutationFn: connect });
 
-  const start = (view: AppView, values?: Record<string, string>) => {
+  const start = (
+    view: AppView,
+    values?: Record<string, string>,
+    reserved?: PendingExternalWindow
+  ) => {
     if (signInNeedsThisComputer(view)) {
       toast(`Connect ${view.app.name} from the computer Deus runs on`);
       return;
     }
-    const opensBrowser = view.app.auth.kind === "oauth" || view.app.auth.kind === "managed";
+    const opensBrowser = opensSignInPage(view.app.auth);
     // Reserved now, during the click; `connect` sends it to the sign-in page.
-    mutation.mutate({ view, values, tab: opensBrowser ? openExternalPending() : null });
+    mutation.mutate({
+      view,
+      values,
+      quiet,
+      tab: reserved ?? (opensBrowser ? openExternalPending() : null),
+    });
   };
 
   return { start, pending: mutation.isPending };

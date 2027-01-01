@@ -1,8 +1,11 @@
 import { resolveCliExecutable } from "@shared/lib/cli-path";
-import { parseGhAuthStatus, type GhAuthAccount } from "@shared/lib/github";
+import { parseGhAuthStatus } from "@shared/lib/github";
 import type { GhCliStatus } from "@shared/types/github";
 import { spawn } from "node:child_process";
 import os from "node:os";
+import { ghAuthChanges } from "@shared/api/workspaces";
+import { accountChanged } from "./agent/step-waits";
+import { publish } from "./streams";
 import { AppError } from "../lib/errors";
 import { trackProcessGroup } from "@shared/lib/process-groups";
 import { ghChildEnv, runGh } from "./gh.service";
@@ -24,30 +27,38 @@ function parseGhApiUser(stdout: string): GhApiUser | null {
   }
 }
 
-/** The active github.com account of this computer's GitHub CLI. */
-async function activeGhAccount(): Promise<GhAuthAccount> {
-  const result = await runGh(
-    ["auth", "status", "--hostname", "github.com", "--active", "--json", "hosts"],
-    { cwd: os.homedir(), timeoutMs: 5000 }
-  );
-  return result.success ? parseGhAuthStatus(result.stdout) : { authenticated: false, login: null };
+export function publishGhAuthChange() {
+  publish(ghAuthChanges, {}, null);
 }
 
-/**
- * Resolve the active gh CLI account: install state, auth state, login,
- * display name, and avatar. Runs `gh --version`, `gh auth status`, and
- * `gh api user` in two stages — auth is checked before hitting the GitHub
- * API. Tolerates `gh api user` failures (e.g. offline) by returning the
- * login from auth status alone.
- */
-export async function getGhIdentity(): Promise<GhCliStatus> {
+/** Keep the installation and sign-in answers even when a check fails. */
+export async function ghSignInStatus(): Promise<GhCliStatus> {
   const cwd = os.homedir();
-  const versionResult = await runGh(["--version"], { cwd, timeoutMs: 2000 });
-  if (!versionResult.success) return { isInstalled: false, isAuthenticated: false };
+  const version = await runGh(["--version"], { cwd, timeoutMs: 2000 });
+  if (!version.success)
+    return {
+      isInstalled: false,
+      isAuthenticated: false,
+      ...(version.error !== "gh_not_installed" && { checkFailed: true }),
+    };
+  const result = await runGh(
+    ["auth", "status", "--hostname", "github.com", "--active", "--json", "hosts"],
+    { cwd, timeoutMs: 5000 }
+  );
+  if (result.success) return parseGhAuthStatus(result.stdout);
+  return {
+    isInstalled: true,
+    isAuthenticated: false,
+    ...(result.error !== "gh_not_authenticated" && { checkFailed: true }),
+  };
+}
 
-  const account = await activeGhAccount();
-  if (!account.authenticated) return { isInstalled: true, isAuthenticated: false };
-
+/** The profile is optional. Offline, the login from auth status still stands. */
+export async function getGhIdentity(): Promise<GhCliStatus> {
+  const account = await ghSignInStatus();
+  if (!account.isAuthenticated) return account;
+  accountChanged("github");
+  const cwd = os.homedir();
   const apiResult = await runGh(["api", "user"], { cwd, timeoutMs: 5000 });
   const user = apiResult.success ? parseGhApiUser(apiResult.stdout) : null;
 
@@ -120,6 +131,8 @@ export function startGhLogin(): Promise<{ code: string; url: string }> {
       );
       child.on("close", (status) => {
         entry.finished = true;
+        publishGhAuthChange();
+        accountChanged("github");
         untrack();
         const last = output.trim().split("\n").pop();
         if (status !== 0) {
@@ -162,8 +175,8 @@ export function ghLoginDone(): Promise<void> {
 
 /** Sign the active github.com account out of this computer's GitHub CLI. */
 export async function logoutGh(): Promise<void> {
-  const account = await activeGhAccount();
-  if (!account.authenticated || !account.login) {
+  const account = await ghSignInStatus();
+  if (!account.isAuthenticated || !account.login) {
     throw new AppError(409, "No active GitHub CLI account found");
   }
   const result = await runGh(
@@ -178,4 +191,5 @@ export async function logoutGh(): Promise<void> {
         : `GitHub sign-out did not complete: ${result.message}`
     );
   }
+  publishGhAuthChange();
 }

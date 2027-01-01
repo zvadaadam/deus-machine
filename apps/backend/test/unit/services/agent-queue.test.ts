@@ -1,3 +1,6 @@
+import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
+import type { PersonStep } from "@shared/person-step";
+import { accountChanged } from "../../../src/services/agent/step-waits";
 import { sessionTools } from "../../../src/services/session-tools";
 import {
   _heldNews,
@@ -31,6 +34,7 @@ import {
 import * as api from "@shared/api/sessions";
 import { findConversationMessage } from "@shared/conversation-rows";
 import { SCHEMA_SQL } from "@shared/schema";
+import { hideChat } from "../../../src/db";
 import * as chatTurns from "../../../src/services/agent/chat-turn";
 import * as gatewayTurn from "../../../src/services/gateways/turn";
 import * as gateways from "../../../src/services/gateways/connections";
@@ -78,7 +82,9 @@ import { createDeusHost, queueView } from "../../../src/services/operator/host";
 import * as workspaceInit from "../../../src/services/workspace-init.service";
 import {
   archiveRepoWorkspaces,
+  archiveWorkspace,
   reviewRepoRemoval,
+  unarchiveWorkspace,
 } from "../../../src/services/workspace-archive.service";
 import { answerMcp, operatorHost } from "../../../src/services/operator";
 import * as account from "../../../src/services/account-session";
@@ -95,12 +101,16 @@ const engine = vi.hoisted(() => ({
     vi.fn<(params: TurnStartParams & { turnId: string }) => Promise<TurnStartResult | void>>(),
   steerTurn: vi.fn<(params: TurnSteerParams) => Promise<TurnSteerResult>>(),
   cancelTurn: vi.fn<(sessionId: string, turnId?: string) => Promise<TurnCancelResult>>(),
+  closeBrowserSession: vi.fn<() => Promise<void>>(),
   respondElicitation: vi.fn(),
   respondPermission: vi.fn(),
   images: true,
 }));
 
-vi.mock("../../../src/services/agent/client", () => ({ AgentLink: { open: engine.open } }));
+vi.mock("../../../src/services/agent/client", () => ({
+  AgentLink: { open: engine.open },
+  closeBrowserSession: engine.closeBrowserSession,
+}));
 vi.mock("../../../src/lib/database", () => ({
   getDatabase: () => db,
   DB_PATH: ":memory:",
@@ -973,6 +983,329 @@ describe("stopping the current turn", () => {
         emit({ type: "turn.started", sessionId, turnId, timestamp: seq, execution });
         echo(turnId, undefined, input, origin);
       });
+    });
+
+    const card = async (ready = true, queueBeforeRequest?: string) => {
+      const harness = "claude-code";
+      const status = vi.spyOn(agent.getLocalAgents(), "status");
+      const login = (signedIn: boolean) =>
+        status.mockResolvedValue({
+          clis: [{ harness, state: "ready" }],
+          auth: [{ harness, state: signedIn ? "signed_in" : "signed_out", methods: [] }],
+          logins: [],
+        });
+      login(ready);
+      await sendIn("A", "plan");
+      if (queueBeforeRequest) await send(queueBeforeRequest);
+      return {
+        click: requestStep({ step: "agent", agent: harness }),
+        finish: () => {
+          login(true);
+          accountChanged(harness);
+        },
+      };
+    };
+
+    function requestStep(step: PersonStep) {
+      const stamp = { sessionId, turnId: "A", messageId: "ask", outputIndex: 1, timestamp: seq };
+      emit({ type: "message.started", ...stamp, role: "assistant" });
+      emit({
+        type: "message.part",
+        ...stamp,
+        partIndex: 0,
+        part: {
+          type: "tool",
+          id: "auth",
+          sessionId,
+          messageId: "ask",
+          toolCallId: "call",
+          toolName: "PersonStep",
+          mcp: { server: DEUS_TOOLS_SERVER, tool: "PersonStep" },
+          kind: "other",
+          state: { status: "completed", input: step, output: "", time: { start: 1, end: 2 } },
+        },
+      });
+      emit({ type: "message.ended", ...stamp });
+      return () => run(api.awaitStep, { sessionId, partId: "auth", step });
+    }
+
+    it("a saved GitHub card leaves no wait when the engine is absent", async () => {
+      await sendIn("A", "plan");
+      const click = requestStep({ step: "github" });
+      endIn("A", "plan");
+      await agent.shutdown();
+      await agent.init({ agentless: true });
+      vi.useFakeTimers();
+      await expect(click()).rejects.toThrow(AgentServerDisconnectedError);
+      expect(() => accountChanged("github")).not.toThrow();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each([true, false])(
+      "continues one card once in Plan mode across two windows (queued: %s)",
+      async (queued) => {
+        const { click } = await card();
+        if (!queued) endIn("A", "plan");
+        expect(await Promise.all([click(), click()])).toEqual([
+          { armed: true, done: true },
+          { armed: true, done: true },
+        ]);
+        if (queued) {
+          expect(await ids()).toEqual(["step-auth"]);
+          endIn("A", "plan");
+        }
+        await vi.waitFor(() => expect(starts()).toEqual(["A", "step-auth"]));
+        expect(lastStart()).toEqual(["Claude Code is ready. Carry on.", "plan"]);
+        expect(engine.steerTurn).not.toHaveBeenCalled();
+        endIn("step-auth", "plan");
+        await click();
+        expect(starts()).toEqual(["A", "step-auth"]);
+      }
+    );
+
+    it("a message queued after the step reply keeps the last word", async () => {
+      const { click } = await card();
+      await click();
+      await send("B");
+      expect(await ids()).toEqual(["step-auth", "B"]);
+      endIn("A", "plan");
+      await vi.waitFor(() => expect(starts()).toEqual(["A", "step-auth"]));
+      endIn("step-auth", "plan");
+      await vi.waitFor(() => expect(starts()).toEqual(["A", "step-auth", "B"]));
+      end("B");
+    });
+
+    it("reserves the turn ids of step replies at the wire", () => {
+      const input = { ...message("B"), turnId: "step-B" };
+      expect(api.sendMessage.input.safeParse(input).success).toBe(false);
+      expect(api.steerMessage.input.safeParse(input).success).toBe(true);
+    });
+
+    it("only arms the completed top-level request in its own chat", async () => {
+      const { click } = await card(false);
+      const refused = { armed: false, done: false };
+      expect(
+        await run(api.awaitStep, { sessionId, partId: "auth", step: { step: "github" } })
+      ).toEqual(refused);
+      db.exec("UPDATE parts SET parent_tool_call_id = 'sub' WHERE id = 'auth'");
+      expect(await click()).toEqual(refused);
+      db.exec("UPDATE parts SET parent_tool_call_id = NULL WHERE id = 'auth'");
+      db.exec("UPDATE messages SET parent_tool_call_id = 'sub' WHERE id = 'ask'");
+      expect(await click()).toEqual(refused);
+      db.exec("UPDATE messages SET parent_tool_call_id = NULL WHERE id = 'ask'");
+      db.exec("UPDATE sessions SET is_hidden = 1");
+      expect(await click()).toEqual(refused);
+      db.exec("UPDATE sessions SET is_hidden = 0");
+      expect(await click()).toEqual({ armed: true, done: false });
+    });
+
+    it.each(["hide", "archive"])("refuses a reply during %s before cleanup", async (act) => {
+      const { click, finish } = await card(false);
+      endIn("A", "plan");
+      expect(await click()).toMatchObject({ armed: true });
+      const cleanup = Promise.withResolvers<void>();
+      engine.closeBrowserSession.mockReturnValueOnce(cleanup.promise);
+      const archive = act === "archive" ? archiveWorkspace("w") : undefined;
+      try {
+        if (archive) await vi.waitFor(() => expect(engine.closeBrowserSession).toHaveBeenCalled());
+        else hideChat(db, sessionId);
+        finish();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(starts()).toEqual(["A"]);
+        expect(await ids()).toEqual([]);
+        await expect(send("late")).rejects.toThrow(/archived/);
+      } finally {
+        cleanup.resolve();
+        await archive;
+      }
+    });
+
+    it("can resume a workspace restored before confirmation", async () => {
+      const { click, finish } = await card(false);
+      endIn("A", "plan");
+      await click();
+      await archiveWorkspace("w");
+      await unarchiveWorkspace("w");
+      finish();
+      await vi.waitFor(() => expect(starts()).toEqual(["A", "step-auth"]));
+    });
+
+    it.each([fromPerson, fromChat])("Stop by $kind ends the wait", async (by) => {
+      const { click, finish } = await card(false);
+      await click();
+      await stopped("A", by.kind === "person" ? undefined : by);
+      end("A", "cancelled");
+      finish();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(starts()).toEqual(["A"]);
+      expect(await ids()).toEqual([]);
+    });
+
+    it.each(["send", "steer", "remove to edit"])("%s ends the wait", async (act) => {
+      const { click, finish } = await card(false);
+      await click();
+      if (act === "send") {
+        endIn("A", "plan");
+        await send("B");
+        end("B");
+      } else if (act === "steer") {
+        await steer("B");
+        echo("A", lastSteerId(), "B");
+      } else {
+        await send("B");
+        await remove("B");
+      }
+      finish();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(starts()).toEqual(act === "send" ? ["A", "B"] : ["A"]);
+      expect(await ids()).toEqual([]);
+    });
+
+    it.each([fromPerson, fromAssistant])(
+      "send now by $kind ends the wait only when the person asked",
+      async (by) => {
+        const { click, finish } = await card(false);
+        await click();
+        await enqueueMessage({ ...message("B"), turnId: "B" }, fromAssistant);
+        await steerQueuedMessage(sessionId, "B", "A", "in_place", by);
+        finish();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect((await ids()).includes("step-auth")).toBe(by.kind !== "person");
+      }
+    );
+
+    it("respects a message sent through the window's operator to an idle chat", async () => {
+      const { click, finish } = await card(false);
+      endIn("A", "plan");
+      expect(await click()).toMatchObject({ armed: true });
+      await callQueueMcp(LOCAL_CALLER, "send_message", { message: "Stop here", wait: 0 });
+      expect(lastStart()[0]).toBe("Stop here");
+      finish();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(starts()).toHaveLength(2);
+      expect(await ids()).toEqual([]);
+    });
+
+    function reachLimit() {
+      const stamp = { sessionId, turnId: "A", timestamp: seq };
+      const windows = [{ id: "primary", usedPercent: 100, resetsAt: Date.now() + 60_000 }];
+      emit({ type: "session.limits", ...stamp, windows, status: "limited" });
+      const error = { category: "usage_limit", message: "Limit" };
+      emit({ type: "error", ...stamp, ...error, recoverable: false });
+      emit({ type: "turn.ended", ...stamp, stopReason: "error", error });
+    }
+
+    it("queues confirmation behind an automatic Continue", async () => {
+      vi.useFakeTimers();
+      const { click, finish } = await card(false);
+      await click();
+      const preference = vi
+        .spyOn(settings, "getSetting")
+        .mockImplementation((key) => key === "continue_after_usage_limit");
+      reachLimit();
+      preference.mockRestore();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(lastStart()[0]).toBe("Continue.");
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await ids()).toEqual(["step-auth"]);
+    });
+
+    it.each(["Resume", "Continue"])("%s ends a pending wait", async (action) => {
+      const { click, finish } = await card(false);
+      await click();
+      if (action === "Resume") await resumeInWindow();
+      else {
+        reachLimit();
+        await run(api.continueAfterLimit, { sessionId, on: true });
+      }
+      finish();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(starts()).toEqual(["A"]);
+      expect(await ids()).toEqual([]);
+    });
+
+    it.each([fromAssistant, fromChat])(
+      "a $kind turn leaves the reply queued behind it, before and after its echo",
+      async (origin) => {
+        const { click, finish } = await card(false);
+        endIn("A", "plan");
+        await click();
+        const release = holdAppSetup();
+        const other = sendMessage({ ...message("B"), turnId: "B" }, origin);
+        await vi.waitFor(() => expect(holdingTurn(sessionId)?.phase).toBe("preparing"));
+        expect(await click()).toMatchObject({ armed: true });
+        finish();
+        await vi.waitFor(async () => expect(await ids()).toEqual(["step-auth"]));
+        release();
+        await other;
+        expect(await click()).toEqual({ armed: true, done: true });
+        expect(await ids()).toEqual(["step-auth"]);
+        end("B");
+        await vi.waitFor(() => expect(starts()).toEqual(["A", "B", "step-auth"]));
+      }
+    );
+
+    it("does not arm when the person queued a message before the request", async () => {
+      const { click } = await card(false, "B");
+      expect(await ids()).toEqual(["B"]);
+      expect(await click()).toEqual({ armed: false, done: false });
+      endIn("A", "plan");
+      await vi.waitFor(() => expect(starts()).toEqual(["A", "B"]));
+    });
+
+    it("a queued instruction during the wait takes precedence over the completion", async () => {
+      const { click, finish } = await card(false);
+      expect(await click()).toEqual({ armed: true, done: false });
+      expect(await send("B")).toMatchObject({ queued: true });
+      finish();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(await ids()).toEqual(["B"]);
+      expect(await click()).toMatchObject({ armed: false });
+      endIn("A", "plan");
+      await vi.waitFor(() => expect(starts()).toEqual(["A", "B"]));
+      end("B");
+      expect(await click()).toMatchObject({ armed: false });
+      expect(starts()).toEqual(["A", "B"]);
+      expect(await ids()).toEqual([]);
+    });
+
+    it("a new message still being prepared takes precedence before its echo arrives", async () => {
+      const { click } = await card();
+      endIn("A", "plan");
+      const release = holdAppSetup();
+      const writing = send("B");
+      await vi.waitFor(() => expect(holdingTurn(sessionId)?.phase).toBe("preparing"));
+      expect(await click()).toMatchObject({ armed: false });
+      release();
+      await writing;
+      expect(await ids()).toEqual([]);
+      end("B");
+    });
+
+    it("a steer read after the request supersedes the card in the same turn", async () => {
+      const { click } = await card();
+      await steer("stop");
+      echo("A", lastSteerId(), "stop");
+      expect(await ids()).toEqual([]);
+      await click();
+      expect(await ids()).toEqual([]);
+      endIn("A", "plan");
+      expect(starts()).toEqual(["A"]);
+    });
+
+    it("drops an expired wait, but a second click can find the account ready", async () => {
+      const { click, finish } = await card(false);
+      endIn("A", "plan");
+      vi.useFakeTimers();
+      await click();
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.useRealTimers();
+      expect(starts()).toEqual(["A"]);
+      await click();
+      expect(starts()).toEqual(["A", "step-auth"]);
     });
 
     it("starts a new turn in Plan mode after a Plan turn", async () => {

@@ -64,12 +64,14 @@ function parsePartialInput(partialInput: string): Record<string, unknown> {
   }
 }
 
-/** Codex wraps an MCP tool's input in `{ arguments }`. Older Codex parts identify Deus by name alone. */
+/** Codex wraps arguments in `arguments`, Gemini in a named MCP request. */
 export function toolCardInput(part: ToolPart): Record<string, unknown> {
   const input =
     part.state.status === "pending"
       ? parsePartialInput(part.state.partialInput)
       : coerceToolInput(part.state.input);
+  if (part.mcp && input.ServerName === part.mcp.server && input.ToolName === part.mcp.tool)
+    return coerceToolInput(input.Arguments);
   const wrapped = part.mcp
     ? part.toolName === `${part.mcp.server}.${part.mcp.tool}`
     : part.toolName.startsWith(`${DEUS_TOOLS_SERVER}.`);

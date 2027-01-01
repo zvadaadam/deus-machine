@@ -16,12 +16,15 @@ const { call, page, openExternalPending, toast } = vi.hoisted(() => {
 });
 vi.mock("@/assets/agents", () => ({ getAgentLogo: () => null }));
 vi.mock("@/platform/ws", () => ({ call }));
+vi.mock("@/platform/ws/device-auth", () => ({ needsRemoteAuth: vi.fn(() => false) }));
 vi.mock("@/platform/native/window", () => ({ openExternalPending }));
 vi.mock("sonner", () => ({ toast }));
 
 import { LocalAgentRow } from "@/features/settings/ui/sections/LocalAgentRow";
+import { needsRemoteAuth } from "@/platform/ws/device-auth";
 import {
   installLocalAgent,
+  localSignIn,
   readLocalAgent,
   signInLocalAgent,
 } from "@/features/settings/lib/local-agent-login";
@@ -132,6 +135,45 @@ describe("signInLocalAgent", () => {
     expect(page.cancel).toHaveBeenCalledOnce();
     expect(page.open).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith("Agent server is disconnected");
+  });
+
+  it("uses the offered device code when the chat can show it on a phone", async () => {
+    const harness = "codex-app-server";
+    const device = { ...browser, id: "chatgpt_device_code", kind: "device_code" };
+    const auth = { ...signedOut, harness, methods: [{ ...browser, id: "chatgpt" }, device] };
+    const url = "https://example.test/device";
+    call.mockResolvedValue({ login: { url, userCode: "ABCD-1234" } });
+    await signInLocalAgent(harness, auth, { preferDeviceCode: true });
+    expect(call).toHaveBeenCalledExactlyOnceWith(
+      api.agentSignIn,
+      { harness, method: device.id },
+      { timeoutMs: 60_000 }
+    );
+    expect(page.open).toHaveBeenCalledWith(url);
+  });
+
+  it("opens the manual page and offers the code form on another device", async () => {
+    const harness = "claude-code";
+    const login = {
+      loginId: "manual",
+      harness,
+      method: browser.id,
+      expiresAt: 1000,
+      url: "https://example.test/automatic",
+      codeUrl: "https://example.test/manual",
+    };
+    call.mockResolvedValue({ login });
+    vi.mocked(needsRemoteAuth).mockReturnValue(true);
+    try {
+      await signInLocalAgent(harness, signedOut, { preferDeviceCode: true });
+      expect(page.open).toHaveBeenCalledWith(login.codeUrl);
+      const data = { auth: [signedOut], clis: [{ ...installed, harness }], logins: [login] };
+      const state = readLocalAgent({ data, isFetching: false, isError: false }, harness);
+      expect(localSignIn(state)).toEqual({ kind: "code", loginId: login.loginId });
+      expect(login.url).toBe("https://example.test/automatic");
+    } finally {
+      vi.mocked(needsRemoteAuth).mockReturnValue(false);
+    }
   });
 });
 

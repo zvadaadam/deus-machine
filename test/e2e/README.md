@@ -14,6 +14,15 @@ this checkout; start a backend yourself for a runner (`dev:web` below) with
 `node --import tsx test/e2e/database-owner.runtime.mjs` reopens a Node 22 backend after its desktop pipes close
 or a cleanup throws. It checks a stuck agent and its child are gone at backend exit.
 
+### A step in a local chat
+
+`node --import tsx test/e2e/person-step.browser.mjs` opens the same chat in
+two headless windows, one phone-wide. A scripted agent asks for GitHub,
+Linear and Gemini. GitHub finishes while both windows are gone. Linear
+uses a loopback OAuth provider. One window starts Gemini’s sign-in and
+the other submits the code. The runner checks one reply per step, a
+preserved draft and a stale button after a sign-in outside Deus.
+
 ### Transcript scrolling
 
 `chat-scroll.browser.mjs` bundles the transcript and styles in memory and drives

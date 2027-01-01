@@ -37,7 +37,9 @@ const ON_DEMAND = { staleTime: Infinity, refetchOnWindowFocus: false } as const;
 export function useIntegrations({ enabled: wanted = true }: { enabled?: boolean } = {}): {
   data: IntegrationsSnapshot | undefined;
   isLoading: boolean;
+  isFetching: boolean;
   error: Error | null;
+  refetch: () => Promise<unknown>;
 } {
   // Installs live on the Mac backend; web-direct has none to read.
   const enabled = wanted && !isCloudDirectWebMode();
@@ -63,7 +65,9 @@ export function useIntegrations({ enabled: wanted = true }: { enabled?: boolean 
   return {
     data,
     isLoading: state.isLoading || catalog.isLoading,
+    isFetching: state.isFetching || catalog.isFetching,
     error: state.error ?? catalog.error,
+    refetch: catalog.error ? catalog.refetch : state.refetch,
   };
 }
 

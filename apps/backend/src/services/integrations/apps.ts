@@ -14,7 +14,6 @@ import {
   type ConnectAppResult,
   type CustomAppInput,
 } from "@shared/integrations/types";
-import { runGh } from "../gh.service";
 import { attachConnection, forgetAccounts } from "./accounts";
 import { signInReturnUrl } from "./auth/callback";
 import { registeredClient } from "./auth/clients";
@@ -22,7 +21,7 @@ import { abandonOAuth, attemptFor, beginOAuth, completeOAuth } from "./auth/mcp-
 import { findApp } from "./catalog";
 import { checkApp } from "./checks";
 import { connectThroughCloud } from "./cloud-apps";
-import type { SecretCredential } from "./credentials";
+import { refreshCliLogin, type SecretCredential } from "./credentials";
 import { integrationsChanged } from "./events";
 import { signInRoute } from "./sign-in-route";
 import {
@@ -135,8 +134,7 @@ export async function connectApp(input: ConnectAppInput): Promise<ConnectAppResu
 
   // A signed-in CLI: nothing is stored, the CLI supplies the token at each use.
   if (fromCli) {
-    const token = await runGh(["auth", "token"], { timeoutMs: 5_000 });
-    if (!token.success || !token.stdout) {
+    if (!(await refreshCliLogin())) {
       throw new ValidationError(
         "The GitHub CLI is not signed in. Run `gh auth login`, or paste a token."
       );
@@ -148,7 +146,6 @@ export async function connectApp(input: ConnectAppInput): Promise<ConnectAppResu
       status: "active",
     });
     attachConnection(app.id, connection.id);
-    void checkApp(app.id);
     return { status: "connected" };
   }
 
@@ -179,7 +176,6 @@ export async function connectApp(input: ConnectAppInput): Promise<ConnectAppResu
     credential,
   });
   attachConnection(app.id, connection.id);
-  void checkApp(app.id);
   return { status: "connected" };
 }
 
@@ -220,7 +216,6 @@ export async function completeOAuthCallback(params: URLSearchParams): Promise<st
     throw err;
   }
   attachConnection(app.id, connection.id);
-  void checkApp(app.id);
   return app.name;
 }
 

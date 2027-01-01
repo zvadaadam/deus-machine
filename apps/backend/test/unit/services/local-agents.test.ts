@@ -20,6 +20,8 @@ import type {
 const mockPublish = vi.hoisted(() => vi.fn());
 vi.mock("../../../src/services/streams", () => ({ publish: mockPublish }));
 
+import { personStep } from "../../../src/services/agent/person-step";
+import { waitForStep } from "../../../src/services/agent/step-waits";
 import { LocalAgents } from "../../../src/services/agent/local-agents";
 import { agentAuthChanges, agentCliProgress } from "@shared/api/settings";
 import { LOCAL_HARNESSES } from "@shared/harnesses";
@@ -247,6 +249,22 @@ describe("LocalAgents", () => {
     const { logins, client } = engine(signedIn);
     await expect(logins.signIn("claude-code", "claudeai")).resolves.toEqual({ already: signedIn });
     expect(client.login).not.toHaveBeenCalled();
+  });
+
+  it("wakes the waiting chat when sign-in finds a terminal login", async () => {
+    const { logins, client } = engine(signedOut);
+    const step = { step: "agent", agent: "claude-code" } as const;
+    const send = vi.fn(async (_message: string) => {});
+    await waitForStep(
+      { sessionId: "chat", partId: "part", step },
+      () => personStep(step, logins),
+      send
+    );
+    client.authStatus.mockResolvedValue([signedIn]);
+    expect(await logins.signIn(step.agent, "claudeai")).toEqual({ already: signedIn });
+    await vi.waitFor(() =>
+      expect(send).toHaveBeenCalledExactlyOnceWith("Claude Code is ready. Carry on.")
+    );
   });
 
   it("runs the CLI's sign-in, shows it while under way, and takes the code from another device", async () => {

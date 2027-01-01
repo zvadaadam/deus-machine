@@ -97,7 +97,7 @@ export function useDefaultThinkingLevel(): ThinkingLevel {
 }
 
 /**
- * Follows the local agents: a CLI installing (its progress, then the agent's
+ * Follows the GitHub CLI and the local agents: a CLI installing (its progress, then the agent's
  * login once it is ready), a login changing, a sign-in ending (and how one
  * failed).
  */
@@ -149,6 +149,8 @@ export function useAgentAuthEvents(): void {
     },
     readLoginAndModels
   );
+  const readGitHub = () => void readAgain(queryKeys.github.ghStatus);
+  useStream(api.ghAuthChanges, filter, readGitHub, readGitHub);
 }
 
 type SettingWrite = InputOf<typeof api.saveSetting> & { key: keyof Settings };

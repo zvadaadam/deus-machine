@@ -59,6 +59,8 @@ export interface GithubAppState {
 }
 
 export interface GhCliStatus {
+  /** The CLI could not confirm whether this computer is signed in. */
+  checkFailed?: true;
   isInstalled: boolean;
   isAuthenticated: boolean;
   /** GitHub login (e.g. "octocat"). Null when unauthenticated. */

@@ -6,8 +6,8 @@
 //
 // Nothing here is cached beyond what its source allows: an OAuth token is
 // refreshed when it is about to expire (single-flight, in auth/mcp-oauth.ts);
-// a CLI's token is read from the CLI, kept a minute; a pasted key is opened
-// from the vault. `fresh` asks again after the server refused what we sent.
+// checks ask the CLI for its login and the proxy reuses it for a minute.
+// A pasted key is opened from the vault. A refusal gets one fresh attempt.
 
 import type { McpServerConfig } from "@zvada/agent-server/protocol";
 import { match } from "ts-pattern";
@@ -50,13 +50,16 @@ const CLI_TOKEN_TTL_MS = 60_000;
 const CREDENTIAL_TIMEOUT_MS = 20_000;
 
 let ghToken: { value: string; at: number } | null = null;
+let latestRead = 0;
 
 async function cliToken(cli: "gh", fresh: boolean): Promise<string | null> {
   if (cli !== "gh") return null;
   if (!fresh && ghToken && Date.now() - ghToken.at < CLI_TOKEN_TTL_MS) return ghToken.value;
+  const read = ++latestRead;
   const result = await runGh(["auth", "token"], { timeoutMs: 5_000 });
-  ghToken = result.success && result.stdout ? { value: result.stdout, at: Date.now() } : null;
-  return ghToken?.value ?? null;
+  const value = (result.success && result.stdout) || null;
+  if (read === latestRead) ghToken = value ? { value, at: Date.now() } : null;
+  return value;
 }
 
 function timeout<T>(promise: Promise<T>, what: string): Promise<T> {
@@ -125,7 +128,7 @@ export async function credentialsFor(
         const token = await cliToken(auth.cliToken, options.fresh === true);
         return token
           ? { ok: true, headers: { Authorization: `Bearer ${token}` }, env: {} }
-          : { ok: false, reason: "The GitHub CLI is not signed in (gh auth login)", reauth: true };
+          : { ok: false, reason: "The GitHub CLI is not signed in", reauth: true };
       })
       .with("secret", async (): Promise<Credentials> => {
         await initVault("read");
@@ -163,10 +166,15 @@ export async function credentialsFor(
   }
 }
 
-/** Whether a CLI-backed account that needed the user has its login back; marks it active. */
+/** A new connection must use the login the CLI reports now, even within the cache minute. */
+export async function refreshCliLogin(): Promise<boolean> {
+  return !!(await cliToken("gh", true));
+}
+
+/** Mark a CLI account active if its login is back and the account still exists. */
 export async function cliRecovered(connection: ConnectionRow): Promise<boolean> {
-  if (!(await cliToken("gh", true))) return false;
-  updateConnection(connection.id, { status: "active", lastError: null });
+  if (!(await refreshCliLogin())) return false;
+  if (!updateConnection(connection.id, { status: "active", lastError: null })) return false;
   integrationsChanged();
   return true;
 }

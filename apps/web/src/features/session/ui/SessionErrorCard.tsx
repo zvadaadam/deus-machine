@@ -17,12 +17,8 @@ import { PROVIDER_ACCOUNT_CATEGORY } from "@shared/lib/send-refusal";
 import type { AgentHarness } from "@shared/enums";
 import { knownHarness } from "@shared/harnesses";
 import { useAgentAuth } from "@/features/settings/api/settings.queries";
-import {
-  localSignIn,
-  readLocalAgent,
-  signInLocalAgent,
-} from "@/features/settings/lib/local-agent-login";
-import { LoginCodeForm } from "@/features/settings/ui/sections/LoginCodeForm";
+import { readLocalAgent, signInLocalAgent } from "@/features/settings/lib/local-agent-login";
+import { chatLogin } from "@/features/settings/ui/sections/LoginCodeForm";
 import { useQueuedMessages } from "../api/session.queries";
 import { errorTitle } from "../lib/errorTitle";
 import { openChat } from "../lib/openChat";
@@ -215,9 +211,8 @@ export function SessionErrorCard({
 function LoginAction({ harness }: { harness: AgentHarness }) {
   const auth = useAgentAuth();
   const [busy, setBusy] = useState(false);
-  const signIn = localSignIn(readLocalAgent(auth, harness));
-  if (!signIn) return <AIProvidersButton scope="local" />;
-  if (signIn.kind === "code") return <LoginCodeForm loginId={signIn.loginId} />;
+  const { auth: signIn, form } = chatLogin(readLocalAgent(auth, harness));
+  if (!signIn) return form ?? <AIProvidersButton scope="local" />;
   return (
     <Button
       variant="outline"
@@ -225,7 +220,7 @@ function LoginAction({ harness }: { harness: AgentHarness }) {
       disabled={busy}
       onClick={() => {
         setBusy(true);
-        void signInLocalAgent(harness, signIn.auth).finally(() => setBusy(false));
+        void signInLocalAgent(harness, signIn).finally(() => setBusy(false));
       }}
     >
       <LogIn className="size-3" />

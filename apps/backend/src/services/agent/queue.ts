@@ -1,5 +1,7 @@
 import { canRetryInNewChat, canRetry, chatHasStarted } from "@shared/session";
 import { modelValue } from "@shared/models";
+import { STEP_TURN_PREFIX } from "@shared/person-step";
+import { forgetStepWaits, matchesRequest, waitForStep } from "./step-waits";
 import { workspaceLink } from "@shared/workspace-link";
 import { knownHarness } from "@shared/harnesses";
 import { inputToText, type Origin } from "@zvada/agent-server/protocol";
@@ -307,7 +309,32 @@ export function isSendPending(sessionId: string, turnId: string) {
   );
 }
 
-export async function sendOrQueue(input: LocalSend) {
+export async function awaitStep(
+  click: ParsedInputOf<typeof api.awaitStep>,
+  read: Parameters<typeof waitForStep>[1]
+) {
+  const { sessionId, partId } = click;
+  if (!localChat(sessionId) || !matchesRequest(click, queuedMessages(sessionId)))
+    return { armed: false, done: false };
+
+  // Two windows acting on one card name the same send, including while it is queued.
+  return waitForStep(click, read, async (content) => {
+    await send({
+      ...continuedSettings(sessionId),
+      sessionId,
+      content,
+      turnId: STEP_TURN_PREFIX + partId,
+      ownTurn: true,
+    });
+  });
+}
+
+export function sendOrQueue(input: LocalSend) {
+  forgetStepWaits(input.sessionId);
+  return send(input);
+}
+
+async function send(input: LocalSend) {
   const { sessionId } = input;
   let chat = localChat(sessionId);
   // Never queue a change of agent or strand messages addressed to the previous one.
@@ -440,6 +467,7 @@ export async function steerMessage(
   steerId?: string
 ): Promise<SteerResult> {
   const { sessionId } = input;
+  if (!origin) forgetStepWaits(sessionId);
   const chat = localChat(sessionId);
   const message = { ...input, turnId: steerId ?? uuidv7() };
   if (steerId !== undefined) {
@@ -485,8 +513,10 @@ export async function steerQueuedMessage(
   sessionId: string,
   id: string,
   turnId: string | undefined,
-  fallback: Placement
+  fallback: Placement,
+  by?: Origin
 ) {
+  if (!by || by.kind === "person") forgetStepWaits(sessionId);
   const q = queues.get(sessionId);
   const item = q?.row(id);
   if (!q || !item || item.phase.state === "sending") return "gone";
@@ -599,6 +629,7 @@ async function continueLimited(q: ChatQueue, turnId: string) {
 }
 
 export async function resumeQueuedMessages(sessionId: string, by?: Origin) {
+  if (!by || by.kind === "person") forgetStepWaits(sessionId);
   const q = queues.get(sessionId);
   if (!q) return { outcome: "open" } as const;
   return match(q.checkResume(by, Date.now()))
@@ -631,6 +662,7 @@ export async function resumeOrRetry(sessionId: string) {
  * cannot start waits there with its reason.
  */
 export function retryInNewChat(sessionId: string) {
+  forgetStepWaits(sessionId);
   const db = getDatabase();
   const failed = localChat(sessionId) && getSessionRaw(db, sessionId);
   const [latest] = recentTurns(db, sessionId, 1);
@@ -665,6 +697,7 @@ export function continueAfterLimit(sessionId: string, on: boolean) {
   const hold = q?.currentHold;
   if (!q || hold?.reason !== "limit" || hold.limit.resetsAt === undefined)
     throw new ConflictError("This chat has no reported reset time.");
+  if (on) forgetStepWaits(sessionId);
   if (on && hold.limit.resetsAt <= Date.now())
     return continueLimited(q, hold.turnId).then(() => ({}));
   q.setLimitContinues(on);
@@ -696,6 +729,7 @@ export function recoverSteers(id: string, turnId: string, missingHead = false) {
 
 /** A live turn can still echo. Once it is gone, return its unread steers to the queue. */
 export function onTurnNotice(id: string, event: TurnNotice) {
+  if (event.type === "stop") forgetStepWaits(id);
   if (event.type === "engine_idle") return void drain(queues.get(id), true);
   if (event.type === "deduplicated") {
     const q = queues.get(id);

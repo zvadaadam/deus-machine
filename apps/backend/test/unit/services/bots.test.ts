@@ -12,6 +12,7 @@ import {
   type LifecycleEvent,
   type TurnStartParams,
 } from "@zvada/agent-server/protocol";
+import { personStep } from "../../../../agent-server/agents/deus-tools/person-step";
 import * as botsApi from "@shared/api/bots";
 import * as sessionsApi from "@shared/api/sessions";
 import { SCHEMA_SQL } from "@shared/schema";
@@ -1396,8 +1397,9 @@ describe("a bot's chat", () => {
     await ask("Reviewer");
     const botChat = botChatOf("reviewer");
     await botTurn("reviewer");
-    const base = { name: "deus", tools: [], call: vi.fn() };
+    const base = { name: "deus", tools: [personStep], call: vi.fn() };
     const tools = sessionTools(botChat).compose(base).tools;
+    expect(tools).not.toContain(personStep);
     expect(tools.filter((tool) => !tool.annotations?.readOnly).map((tool) => tool.name)).toEqual([
       "send_feedback",
     ]);
@@ -1412,6 +1414,7 @@ describe("a bot's chat", () => {
     expect(sessionTools(botChat).instructions).not.toContain(OPERATOR_GUIDANCE);
     const [started] = startsOf(botChat);
     expect(started!.config.systemPromptAppend).not.toContain(OPERATOR_GUIDANCE);
+    expect(started!.config.systemPromptAppend).not.toContain("PersonStep");
     const note = noteText(started!.input);
     expect(note).toContain("You are Reviewer, a bot the person keeps.");
     expect(note).not.toContain("call `rename` with only a `name`");
@@ -1422,7 +1425,9 @@ describe("a bot's chat", () => {
       sessionTools(ASKER)
         .compose(base)
         .tools.map((tool) => tool.name)
-    ).toEqual(expect.arrayContaining(["send_message", "start_session", "rename", "ask_bot"]));
+    ).toEqual(
+      expect.arrayContaining(["send_message", "start_session", "rename", "ask_bot", "PersonStep"])
+    );
     await run(sessionsApi.sendMessage, {
       sessionId: ASKER,
       content: "Hi.",
@@ -1432,6 +1437,7 @@ describe("a bot's chat", () => {
     });
     const [own] = startsOf(ASKER);
     expect(own!.config.systemPromptAppend).toContain(OPERATOR_GUIDANCE);
+    expect(own!.config.systemPromptAppend).toContain("PersonStep");
     expect(noteText(own!.input)).toContain("call `rename` with only a `name`");
     expect(noteText(own!.input)).not.toContain("you may also edit files in");
   });

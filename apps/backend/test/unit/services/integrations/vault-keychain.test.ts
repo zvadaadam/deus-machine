@@ -37,7 +37,10 @@ vi.mock("@shared/integrations/catalog", () => ({
     return testCatalog();
   },
 }));
-vi.mock("../../../../src/services/integrations/checks", () => ({ checkApp: vi.fn() }));
+vi.mock("../../../../src/services/integrations/checks", () => ({
+  checkApp: vi.fn(),
+  retireAppCheck: vi.fn(),
+}));
 
 import { startIntegrations } from "../../../../src/services/integrations";
 import { addCustomApp, connectApp, uninstallApp } from "../../../../src/services/integrations/apps";
