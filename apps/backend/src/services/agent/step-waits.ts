@@ -9,10 +9,9 @@ import { decodeStoredPart, sameOrigin, type PartRow } from "../../db";
 import { getDatabase } from "../../lib/database";
 import { onInvalidate } from "../query-engine";
 import { holdingTurn } from "./chat-turn";
-import type { personStep } from "./person-step";
 
 type Click = ParsedInputOf<typeof awaitStep>;
-type Reading = ReturnType<typeof personStep>;
+type Reading = Promise<{ reply?: string; notReadyAt?: string }>;
 type Wait = {
   sessionId: string;
   target: string;
