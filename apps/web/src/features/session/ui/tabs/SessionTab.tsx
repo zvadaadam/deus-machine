@@ -1,4 +1,4 @@
-import { createElement, useRef, type KeyboardEvent, type RefCallback } from "react";
+import { createElement, type KeyboardEvent, type RefCallback } from "react";
 import { Link, MessageSquare, Pencil, X } from "lucide-react";
 import { getAgentLogo } from "@/assets/agents";
 import { ContextMenu, ContextMenuItem } from "@/components/ui/context-menu";
@@ -60,7 +60,6 @@ export function SessionTab({
   onKeyDown,
   tabRef,
 }: SessionTabProps) {
-  const openingDialogRef = useRef(false);
   const sessionId = getChatTabSessionId(tab);
   const label = chatTabLabel(tab);
   const canRename = !isCloudDirectWebMode() && !!onRename;
@@ -86,19 +85,7 @@ export function SessionTab({
   );
   if (!sessionId) return pill;
   return (
-    <ContextMenu
-      touchDrag
-      onOpenChange={(open) => {
-        if (open) openingDialogRef.current = false;
-      }}
-      onCloseAutoFocus={(event) => {
-        if (openingDialogRef.current) {
-          openingDialogRef.current = false;
-          event.preventDefault();
-        }
-      }}
-      trigger={<div>{pill}</div>}
-    >
+    <ContextMenu touchDrag trigger={<div>{pill}</div>}>
       {!isActive && (
         <ContextMenuItem onSelect={onSelect}>
           <MessageSquare />
@@ -106,12 +93,7 @@ export function SessionTab({
         </ContextMenuItem>
       )}
       {canRename && (
-        <ContextMenuItem
-          onSelect={() => {
-            openingDialogRef.current = true;
-            onRename();
-          }}
-        >
+        <ContextMenuItem onSelect={onRename}>
           <Pencil />
           Rename
         </ContextMenuItem>

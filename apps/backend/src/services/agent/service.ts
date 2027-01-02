@@ -99,6 +99,8 @@ type SessionTools = (sessionId: string) => {
   namesItself: boolean;
   /** A bot's brief and rules, or how to ask one: these can change inside a conversation. */
   botInstructions?: string;
+  /** What the person wants of the coordinator, in a board's chat: this can change too. */
+  boardInstructions?: string;
   /** Folders beside the workspace the chat's agent may also edit. */
   directories?: string[];
   compose(base: HostToolSource): HostToolSource;
@@ -323,6 +325,7 @@ export async function startTurn(
     agentMessages: hasAgentMessages(sessionId),
     toolInstructions: tools?.instructions,
     botInstructions: tools?.botInstructions,
+    boardInstructions: tools?.boardInstructions,
     additionalDirectories: tools?.directories,
     askToRename: !row.bot_id && !(completion && agents.usesOwnLogin(agentHarness)),
     load: load && pressureOf(load),

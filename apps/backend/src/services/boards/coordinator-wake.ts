@@ -21,7 +21,9 @@ import { enqueueMessage, limitHoldOf } from "../agent/queue";
 import { agentDelivery, type NextAgentMessage } from "../agent/agent-delivery";
 import { onInvalidate } from "../query-engine";
 import { clip, closingWords, closingWordsOf, limitNote, operatorHost } from "../operator";
+import { schedulePrRefresh } from "../pr-snapshot.service";
 import { coordinatorState } from "./coordinator";
+import { inReview } from "./store";
 import { coordinatorTeam } from "./team";
 
 type News = { turnId: string; asked: boolean; restored?: true } & Omit<Released, "ended">;
@@ -125,6 +127,8 @@ export const turnWatch: TurnWatch = {
       const stored = facts.failed && !facts.error && getSessionRaw(getDatabase(), sessionId);
       const error = facts.error ?? (stored ? (stored.error_message ?? undefined) : undefined);
       hold(sessionId, { turnId, asked: false, ...facts, ...(error && { error }) }, facts.stoppedBy);
+      // A coordinator can merge its workers' pull requests, and then no turn of theirs ends.
+      for (const id of inReview(sessionId)) schedulePrRefresh(id);
     }
     // Any release is when held news goes, a refused delivery's included.
     for (const coordinator of held.keys()) schedule(coordinator);

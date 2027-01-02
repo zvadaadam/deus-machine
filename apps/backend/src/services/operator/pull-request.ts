@@ -4,7 +4,7 @@ import { quoted, type CallScope, type Entry } from "@zvada/agent-server/operator
 import type { PRStatus } from "@shared/types/github";
 import { getWorkspaceRaw } from "../../db";
 import { getDatabase } from "../../lib/database";
-import { getPrStatus } from "../gh.service";
+import { getPrStatus, withLookupPlace } from "../gh.service";
 import { epochMs } from "./host";
 
 const problems = {
@@ -76,14 +76,12 @@ function savedPullRequest(workspaceId: string) {
 }
 
 const OUT_OF_TIME = "this call ran out of time";
-let available = 3;
-const waiting = new Set<() => void>();
 
 // A read must not persist a snapshot or advance this workspace's workflow status.
-// Only the lookup gives back its slot, even if the caller has already gone.
 async function lookup(root: string, stopped: () => boolean) {
+  // The caller can be gone before this has a place.
+  if (stopped()) return OUT_OF_TIME;
   try {
-    if (stopped()) return OUT_OF_TIME;
     // A local workspace is a linked worktree, so its .git is a file.
     // Without that file, Git can answer for the enclosing project.
     if (!statSync(join(root, ".git"), { throwIfNoEntry: false })?.isFile())
@@ -91,12 +89,6 @@ async function lookup(root: string, stopped: () => boolean) {
     return await getPrStatus(root);
   } catch {
     return undefined;
-  } finally {
-    const [next] = waiting;
-    if (next) {
-      waiting.delete(next);
-      next();
-    } else available++;
   }
 }
 
@@ -117,20 +109,10 @@ export async function workspacePullRequests(
   call.signal?.addEventListener("abort", stop);
   if (call.signal?.aborted) stop();
 
-  async function check(root?: string) {
-    if (!root) return "no local checkout";
-    const slot = Promise.withResolvers<void>();
-    if (available) {
-      available--;
-      slot.resolve();
-    } else waiting.add(slot.resolve);
-    try {
-      const live = slot.promise.then(() => lookup(root, stopped));
-      return await Promise.race([live, end.promise]);
-    } finally {
-      waiting.delete(slot.resolve);
-    }
-  }
+  const check = (root?: string) =>
+    root
+      ? Promise.race([withLookupPlace(() => lookup(root, stopped)), end.promise])
+      : "no local checkout";
 
   try {
     // Each find lists all sessions. Resolve distinct references in sequence before any lookup.

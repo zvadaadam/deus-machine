@@ -1,9 +1,36 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type KeyboardEvent,
+} from "react";
 import { Glide } from "@/components/ui/glide";
 import { findMentionTrigger } from "@/features/session/hooks/useFileMention";
 import { isImeComposing } from "@/shared/lib/keyboard";
 import { filterChoices, insertInto, mentionKey, type MentionChoice } from "./mentions";
-import { BoardWorkspaceRow } from "./WorkspaceChip";
+import { useWorkspaceMark } from "./WorkspaceChip";
+import { useBoardWorkspace } from "./workspaces";
+
+/** A workspace to mention, with how it stands now. */
+function MentionRow({ choice, ...props }: { choice: MentionChoice } & ComponentProps<"button">) {
+  const { icon, label } = useWorkspaceMark(useBoardWorkspace(choice.id));
+  return (
+    <button
+      type="button"
+      role="option"
+      tabIndex={-1}
+      {...props}
+      className="control-interaction flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm pointer-coarse:min-h-11 [&>svg]:size-3.5 [&>svg]:shrink-0"
+    >
+      {icon}
+      <span className="min-w-0 truncate">{choice.name}</span>
+      <span className="text-text-muted ml-auto shrink-0 text-xs">{label}</span>
+    </button>
+  );
+}
 
 /** `@` in the board's box: the trigger, the filtered workspaces, the keyboard and the inserted `@name`. */
 export function useWorkspaceMention(
@@ -137,16 +164,11 @@ export function WorkspaceMentionList({
             className="bg-accent dark:bg-control-surface-pressed rounded-lg"
           />
           {results.map((choice, i) => (
-            <BoardWorkspaceRow
+            <MentionRow
               key={choice.id}
-              workspaceId={choice.id}
-              name={choice.name}
-              archived={false}
+              choice={choice}
               id={optionId(choice.id)}
-              role="option"
-              tabIndex={-1}
               aria-selected={i === index}
-              className="px-3 py-2"
               onPointerMove={(event) => {
                 if (event.pointerType !== "touch" && i !== index) {
                   pointerRow.current = event.currentTarget;

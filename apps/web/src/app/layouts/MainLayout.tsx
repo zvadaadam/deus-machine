@@ -259,22 +259,15 @@ export function MainLayout() {
 
   const repos = reposQuery.data || [];
 
-  // GitHub integration status — gates PR polling and feeds the sidebar profile
-  const ghStatusQuery = useGhStatus();
-  const ghIdentity = ghStatusQuery.data;
+  // GitHub integration status — feeds the sidebar profile and the pull request button
+  const ghIdentity = useGhStatus().data;
   const sidebarProfile = {
     login: ghIdentity?.login ?? null,
     displayName: ghIdentity?.displayName ?? null,
     avatarUrl: ghIdentity?.avatarUrl ?? null,
   };
 
-  const prWorkspaceId =
-    selectedWorkspace && hasCheckout(selectedWorkspace) ? selectedWorkspace.id : null;
-  const prStatusQuery = usePRStatus(prWorkspaceId, {
-    ghInstalled: ghStatusQuery.data?.isInstalled,
-    ghAuthenticated: ghStatusQuery.data?.isAuthenticated,
-    workspace: selectedWorkspace,
-  });
+  const prStatusQuery = usePRStatus(selectedWorkspace);
 
   // --- Extracted hooks ---
 
@@ -433,9 +426,7 @@ export function MainLayout() {
   useKeyboardShortcuts({
     onRefresh: async () => {
       workspacesQuery.refetch();
-      if (prWorkspaceId) {
-        prStatusQuery.refetch();
-      }
+      if (selectedWorkspace && hasCheckout(selectedWorkspace)) prStatusQuery.refetch();
     },
     onOpenInApp: canOpenInApp ? openInLastApp : undefined,
     onSwitchPlace: places.chooseIndex,

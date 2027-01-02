@@ -12,7 +12,7 @@ export const TitleSchema = z
     "Remove control characters and lone surrogates"
   )
   .trim()
-  .min(1, "Give the chat or workspace a name")
+  .min(1, "Give it a name")
   .refine(
     (text) => [...text].length <= TITLE_MAX_LENGTH,
     `Use at most ${TITLE_MAX_LENGTH} characters`

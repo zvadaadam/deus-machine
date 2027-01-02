@@ -89,7 +89,7 @@ export const PENDING_STATUSES = new Set([
   "REQUESTED",
 ]);
 
-export interface GhStatusCheck {
+interface GhStatusCheck {
   __typename?: string;
   name?: string;
   context?: string;
@@ -138,6 +138,23 @@ export function classifyCheck(check: GhStatusCheck): "passing" | "failing" | "pe
 
 /** What a PR lookup answers: the shape clients read (shared/types/github.ts). */
 export type PrStatusResponse = PRStatus;
+
+// Each lookup is a chain of git and gh processes.
+let freeLookups = 3;
+const waitingLookups: (() => void)[] = [];
+
+/** Looks up a workspace's PR when one of three places is free, whoever asks. It keeps the place until it settles. */
+export async function withLookupPlace<T>(lookup: () => Promise<T>): Promise<T> {
+  if (freeLookups) freeLookups--;
+  else await new Promise<void>((resolve) => waitingLookups.push(resolve));
+  try {
+    return await lookup();
+  } finally {
+    const next = waitingLookups.shift();
+    if (next) next();
+    else freeLookups++;
+  }
+}
 
 /**
  * Resolve the PR status for a workspace by inspecting HEAD branch

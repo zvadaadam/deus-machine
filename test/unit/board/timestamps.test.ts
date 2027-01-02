@@ -1,9 +1,9 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { BoardDetail, BoardRow, BoardThread } from "@shared/boards";
 import { BoardRows } from "@/features/board/BoardMessage";
 import { formatClock, lastReplyLabel, localDate } from "@/features/board/timestamps";
+import { makeBoard, makeThread } from "./fixtures";
 
 vi.stubGlobal("window", { location: new URL("http://localhost:1420/s/local/b/board-1") });
 vi.mock("@/features/board/BoardReceipt", () => ({ BoardReceipt: () => null }));
@@ -47,46 +47,7 @@ describe("lastReplyLabel", () => {
   });
 });
 
-const board: BoardDetail = {
-  id: "board-1",
-  name: "Release desk",
-  workspace_id: "lead",
-  coordinator_name: "Lead",
-  last_seq: 4,
-  waiting: 0,
-  delivery_session_id: "chat-1",
-  delivery_title: "Release room",
-  delivery_chat: 1,
-  delivery_harness: "claude-code",
-  read_only: null,
-  coordinator_model: "claude-code:sonnet",
-  worker_models: ["claude-code:sonnet"],
-  workspaces: {},
-};
-
-function makeThread(overrides: Partial<BoardRow<BoardThread>> = {}): BoardRow<BoardThread> {
-  return {
-    id: "p1",
-    seq: 1,
-    thread_seq: null,
-    author_kind: "bot",
-    about_workspace_id: null,
-    body: "Release checklist",
-    reactions: [],
-    created_at: "2026-12-01 10:00:00",
-    reply_count: 2,
-    last_seq: 3,
-    last_line: "Ready to go",
-    last_reply_at: "2026-12-01 12:30:00",
-    delivery_session_id: "chat-1",
-    delivery_refusal: null,
-    delivery_title: "Release room",
-    delivery_chat: 1,
-    delivery_harness: "claude-code",
-    delivery_hidden: 0,
-    ...overrides,
-  };
-}
+const board = makeBoard();
 
 describe("BoardRows last reply time", () => {
   it("renders a <time> element beside the reply count when reply_count > 0 and last_reply_at is set", () => {

@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   pause: vi.fn(),
   wake: vi.fn(),
   run: vi.fn(),
-  status: vi.fn(),
   closeBrowser: vi.fn(),
   closeTerminals: vi.fn(),
 }));
@@ -36,9 +35,6 @@ vi.mock("../../../src/services/cloud-workspace-init.service", () => ({
 vi.mock("../../../src/services/query-engine", () => ({ invalidate: vi.fn() }));
 vi.mock("../../../src/services/terminals.service", () => ({
   closeWorkspaceTerminals: mocks.closeTerminals,
-}));
-vi.mock("../../../src/services/workspace-status.service", () => ({
-  autoProgressStatus: mocks.status,
 }));
 
 beforeEach(() => {
@@ -72,16 +68,26 @@ describe("workspace archive", () => {
     expect(mocks.closeTerminals).not.toHaveBeenCalled();
     resume();
     await archiving;
-    expect(mocks.run).toHaveBeenCalledWith(null, "workspace");
+    expect(mocks.run).toHaveBeenCalledExactlyOnceWith(null, "workspace");
     expect(mocks.closeTerminals).toHaveBeenCalledExactlyOnceWith("workspace");
-    expect(mocks.status).toHaveBeenCalledWith("workspace", "done", { force: true });
   });
 
   it("leaves archive incomplete and surfaces a failed cloud pause", async () => {
     mocks.pause.mockRejectedValue(new Error("provider unavailable"));
     await expect(archiveWorkspace("workspace")).rejects.toThrow("provider unavailable");
-    for (const effect of [mocks.run, mocks.status, mocks.closeTerminals])
-      expect(effect).not.toHaveBeenCalled();
+    for (const effect of [mocks.run, mocks.closeTerminals]) expect(effect).not.toHaveBeenCalled();
+  });
+
+  it("pauses no computer for an archive that is refused, and archives none refused since the pause", async () => {
+    const check = vi.fn(() => {
+      throw new Error("A chat is active");
+    });
+    await expect(archiveWorkspace("workspace", check)).rejects.toThrow("A chat is active");
+    expect(mocks.pause).not.toHaveBeenCalled();
+    check.mockImplementationOnce(() => undefined as never);
+    await expect(archiveWorkspace("workspace", check)).rejects.toThrow("A chat is active");
+    expect(mocks.pause).toHaveBeenCalledOnce();
+    expect(mocks.run).not.toHaveBeenCalled();
   });
 
   it("skips the pause and local effects for an already archived computer", async () => {
@@ -92,7 +98,7 @@ describe("workspace archive", () => {
       state: "archived",
     });
     await archiveWorkspace("workspace");
-    for (const effect of [mocks.pause, mocks.run, mocks.status, mocks.closeTerminals])
+    for (const effect of [mocks.pause, mocks.run, mocks.closeTerminals])
       expect(effect).not.toHaveBeenCalled();
   });
 

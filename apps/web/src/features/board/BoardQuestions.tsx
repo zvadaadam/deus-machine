@@ -33,7 +33,7 @@ export function BoardQuestions({
 }) {
   const selected = useRef<BoardQuestion>();
   const questions = board.questions;
-  if (board.read_only || !questions?.length) return null;
+  if (board.read_only || !questions.length) return null;
   const single = questions.length === 1;
   const label = single ? "question" : "questions";
   const ActionIcon = single ? ArrowRight : ChevronDown;

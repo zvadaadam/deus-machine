@@ -5,6 +5,7 @@ import { beforeEach, it, expect, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { BoardSidebarWorkspaces } from "@/features/board/BoardSidebarWorkspaces";
+import { BoardWorkspaceProvider } from "@/features/board/workspaces";
 import { WorkspaceActionsProvider } from "@/features/sidebar/ui/WorkspaceActions";
 import { SIDEBAR_WORKSPACE_STATE } from "@/features/workspace/api";
 import { useWorkspaceStore } from "@/features/workspace/store";
@@ -13,13 +14,12 @@ import { ClosedSessionsPopover } from "@/features/session/ui/tabs/ClosedSessions
 import { SessionTab } from "@/features/session/ui/tabs/SessionTab";
 import type { ChatTab } from "@/features/session/ui/tabs/types";
 import { api } from "@shared/api";
-import type { BoardListItem } from "@shared/boards";
 import type { Workspace } from "@shared/types/workspace";
+import { listedBoard } from "../board/fixtures";
 
-const { direct, call, board, openChat, sidebar, items } = vi.hoisted(() => ({
+const { direct, call, openChat, sidebar, items } = vi.hoisted(() => ({
   direct: vi.fn(),
   call: vi.fn(),
-  board: vi.fn(),
   openChat: vi.fn(),
   sidebar: { isMobile: true, setOpenMobile: vi.fn() },
   items: [] as { text: string; select?: () => void }[],
@@ -28,14 +28,12 @@ vi.mock("@/platform/ws", async (original) => ({
   ...(await original<typeof import("@/platform/ws")>()),
   call,
 }));
+vi.mock("@/platform/ws/useRuntimeClient", () => ({ useRuntimeClient: () => ({ call }) }));
 vi.mock("@/features/workspace/lib/workspaceAddress", async (original) => ({
   ...(await original<typeof import("@/features/workspace/lib/workspaceAddress")>()),
   linkToWorkspace: () => "",
 }));
 vi.mock("@/features/session/lib/openChat", () => ({ openChat }));
-vi.mock("@/features/board/queries", () => ({
-  useBoardChannel: () => ({ data: { board: board() } }),
-}));
 vi.mock("@/components/ui/sidebar", async (original) => ({
   ...(await original<typeof import("@/components/ui/sidebar")>()),
   useSidebar: () => sidebar,
@@ -163,14 +161,6 @@ it("gives a board's rows the menu a project's row has, for the coordinator's wor
   client.setQueryData(queryKeys.workspaces.byRepo(SIDEBAR_WORKSPACE_STATE), [
     { repo_id: "repo", workspaces: [workspace("lead"), workspace("worker")] },
   ]);
-  board.mockReturnValue({
-    id: "b",
-    workspace_id: "lead",
-    delivery_session_id: "delivery",
-    // The last one is on the board but not in the workspaces read.
-    workspaces: { worker: { name: "Worker" }, unread: { name: "Unread" } },
-    open_questions: [],
-  });
   const draw = (row: ReactNode) => {
     items.length = 0;
     const html = renderToStaticMarkup(
@@ -198,20 +188,25 @@ it("gives a board's rows the menu a project's row has, for the coordinator's wor
     "Archive workspace",
   ]);
   const onOpen = vi.fn();
-  const listed = { id: "b", workspace_ids: ["worker", "unread"] } as BoardListItem;
+  const board = {
+    ...listedBoard("b", "lead", "worker", "archived"),
+    delivery_session_id: "delivery",
+  };
   const { html, names } = draw(
-    createElement(BoardSidebarWorkspaces, {
-      listed,
-      selectedWorkspaceId: null,
-      onOpen,
-    })
+    createElement(
+      BoardWorkspaceProvider,
+      null,
+      createElement(BoardSidebarWorkspaces, { board, selectedWorkspaceId: null, onOpen })
+    )
   );
   expect(names).toEqual([...project, ...project]);
-  expect(html.match(/<button[^>]*title="[^"]*"/g)).toHaveLength(3);
+  expect(html.match(/<button[^>]*title="[^"]*"/g)).toHaveLength(2);
 
   // The Coordinator row comes first, so the first item of each name is its own.
   const choose = (name: string) => items.find(({ text }) => text === name)!.select!();
   call.mockResolvedValue({});
+  const pullRequest = queryKeys.workspaces.prStatus("worker");
+  client.setQueryData(pullRequest, { has_pr: true });
   choose("Open workspace");
   expect(openChat).toHaveBeenCalledWith("lead", "delivery");
   expect(onOpen).toHaveBeenCalledOnce();
@@ -222,6 +217,9 @@ it("gives a board's rows the menu a project's row has, for the coordinator's wor
       status: "done",
     })
   );
+  // A status says nothing about a pull request, so GitHub is not asked again.
+  await vi.waitFor(() => expect(client.isMutating()).toBe(0));
+  expect(client.getQueryState(pullRequest)!.isInvalidated).toBe(false);
 
   // Archiving hides the row at once, so nothing after the click may depend on it.
   useWorkspaceStore.getState().selectWorkspace("lead");

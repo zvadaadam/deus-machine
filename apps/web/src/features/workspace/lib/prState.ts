@@ -54,10 +54,12 @@ export function derivePRActionState(
   else if (workspace?.pr_number && lookup.data?.conclusive === false && !lookup.data.has_pr)
     failure ??= "unknown";
 
-  // The row keeps the last known lifecycle, or the link a PR workspace started with.
+  // The row keeps the last known lifecycle, or the link a PR workspace started with. Another lookup can
+  // see a pull request end first, and every lookup writes the row, so an end there is the newer word.
+  const ended = workspace?.pr_state === "merged" || workspace?.pr_state === "closed";
   let prStatus = failure ? undefined : lookup.data;
   if (
-    failure &&
+    (failure || ended) &&
     workspace?.pr_number &&
     workspace.pr_url &&
     (workspace.pr_state || !workspace.pr_checked_at)

@@ -25,9 +25,6 @@ vi.mock("../../../src/services/cloud-workspace-init.service", () => ({
   pauseCloudWorkspace: vi.fn(),
   wakeCloudWorkspaceWithFeedback: vi.fn(),
 }));
-vi.mock("../../../src/services/workspace-status.service", () => ({
-  autoProgressStatus: vi.fn(),
-}));
 
 import {
   fetchIssue,
@@ -175,7 +172,6 @@ describe("starting a workspace", () => {
     expect(page().board).toMatchObject({
       last_seq: 0,
       delivery_session_id: firstSessionId,
-      delivery_harness: "codex-app-server",
       coordinator_model: board.coordinatorModel,
       worker_models: board.workerModels,
     });

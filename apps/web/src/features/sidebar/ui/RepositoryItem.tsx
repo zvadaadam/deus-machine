@@ -159,13 +159,7 @@ export function RepositoryItem({
     <Collapsible open={!isCollapsed} onOpenChange={() => onToggleCollapse()}>
       {canManageProject && repository.removal ? (
         <Dialog open={removalOpen} onOpenChange={setRemovalOpen}>
-          <ContextMenu
-            trigger={header}
-            touchDrag
-            onCloseAutoFocus={(event) => {
-              if (removalOpen) event.preventDefault();
-            }}
-          >
+          <ContextMenu trigger={header} touchDrag>
             <ContextMenuItem onSelect={() => onNewWorkspace(repository.repo_id)}>
               <Plus />
               New workspace

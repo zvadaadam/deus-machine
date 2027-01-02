@@ -9,8 +9,9 @@ internal CSS.
 
 `components/ui/button.tsx` owns action variants and sizes. Prefer `Button` for
 ordinary actions, including menu triggers and links through `asChild`.
-`TabPill` owns session, browser and terminal tabs. Radix owns menu, select and tab
-keyboard behavior.
+`TabPill` owns session, browser and terminal tabs. `SegmentedControl` owns a short row of
+choices, as tabs or as toggle buttons: pills with a soft fill under the chosen one and no
+track behind them. Radix owns menu, select and tab keyboard behavior.
 
 Controls that need their own markup use `control-interaction` from `global.css`.
 It gives color, background, border, shadow and opacity the fast tempo, adds a 2px

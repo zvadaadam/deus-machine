@@ -1,7 +1,7 @@
 // What an agent is told that can change inside its conversation: the workspace's setup, the Device
-// tab, the Browser, machine load, titles, templates, folders and bot rules. `config.systemPromptAppend`
-// must stay the same for a whole conversation, so these go into a turn's input as one note, and only
-// what is new or changed.
+// tab, the Browser, machine load, titles, templates, folders, bot rules and a board's instructions.
+// `config.systemPromptAppend` must stay the same for a whole conversation, so these go into a turn's
+// input as one note, and only what is new or changed.
 //
 // The note is the first part of the input. Claude Code reads a `/command` and an `@file` only in the
 // last text part, so the person's words come after it. The part is marked, the engine's echo keeps
@@ -51,6 +51,8 @@ export interface TurnFacts {
   additionalDirectories?: string[];
   /** Who a bot is and its rules, in its chat; how to ask bots, in a chat that can. */
   botInstructions?: string;
+  /** What the person wants of a board's coordinator. Undefined in a chat without a board. */
+  boardInstructions?: string;
 }
 
 /** Give the new agent recent words, never tool results, private reasoning or image data. */
@@ -146,6 +148,11 @@ const contextItems = (facts: TurnFacts): ContextItem[] => [
     gone: "No folder outside this worktree is yours to edit.",
   },
   { key: "bots", text: facts.botInstructions ?? "", gone: "No bot rules apply in this chat." },
+  {
+    key: "board",
+    text: facts.boardInstructions,
+    gone: "The person has set no instructions for your board.",
+  },
 ];
 
 function templateList(): string {

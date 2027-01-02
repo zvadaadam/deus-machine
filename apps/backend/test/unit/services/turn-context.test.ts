@@ -27,12 +27,14 @@ import { configureBrowserLink } from "../../../src/services/agent-browser";
 import { readMachineLoad, type MachineLoad } from "../../../src/services/machine-load";
 import { sendOrQueue } from "../../../src/services/agent/queue";
 import { stopSession } from "../../../src/services/agent/turns";
+import { setBoardInstructions } from "../../../src/services/boards/store";
 import { forgetTurnContext, withTurnContext } from "../../../src/services/agent/turn-context";
 import { closeAllBrowserSessions } from "../../../../agent-server";
 import * as environment from "../../../src/services/project-environment.service";
 import { sessionTools } from "../../../src/services/session-tools";
 import * as streams from "../../../src/services/streams";
 import { noteText, personText } from "../../fixtures/turn-input";
+import { insertBoard } from "../../helpers";
 
 const open = vi.hoisted(() => vi.fn<(options: AgentLinkOptions) => unknown>());
 const data = vi.hoisted(() => ({ dir: "" }));
@@ -457,6 +459,25 @@ it("tracks empty rename guidance silently and says it again only when it returns
   expect((await turn()).input).toBe("Hello");
 });
 
+it.each(LOCAL_HARNESSES)("tells %s what the person wants of its board, once", async (harness) => {
+  db.prepare("UPDATE sessions SET agent_harness = ?").run(harness);
+  db.exec("UPDATE workspaces SET role = 'coordinator'");
+  const { id: boardId } = insertBoard(db, CHAT, "Release");
+  setBoardInstructions({ boardId, instructions: "Ask me before you merge." });
+  const first = await turn({ harness });
+  expect(first.note).toContain("The person's instructions for your board.");
+  expect(first.note).toContain("\nAsk me before you merge.");
+  expect(first.config.systemPromptAppend).not.toContain("Ask me before you merge.");
+  expect((await turn({ harness })).input).toBe("Hello");
+  setBoardInstructions({ boardId, instructions: "Merge when the checks pass." });
+  const { note } = await turn({ harness });
+  expect(note).toContain("\nMerge when the checks pass.");
+  expect(note).not.toContain("Ask me before you merge.");
+  setBoardInstructions({ boardId, instructions: "" });
+  expect((await turn({ harness })).note).toContain("The person has set no instructions");
+  expect((await turn({ harness })).input).toBe("Hello");
+});
+
 it("sends a mentioned template's brief with its message only, and the person's words last", async () => {
   await turn();
   const command = "/review the @diagram";
@@ -549,6 +570,8 @@ it.each<[string, (turnId: string) => void]>([
   const next = await turn();
   expect(next.note).toContain("call `rename` with only a `name`");
   expect(next.note).toContain("Device tab shows no device.");
+  // Only a coordinator has a board to hear of.
+  expect(next.note).not.toContain("your board");
   expect(personText(next.input)).toBe("Hello");
   expect((await turn()).input).toBe("Hello");
 });

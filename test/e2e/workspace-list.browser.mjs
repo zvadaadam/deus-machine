@@ -531,6 +531,14 @@ test("remove a project from its header and review the archived workspaces before
   const archive = dialog.getByRole("button", { name: "Archive workspaces" });
   const remove = dialog.getByRole("button", { name: "Remove", exact: true });
 
+  // What an item opens keeps the keyboard. The closing menu does not take it back to the row.
+  await header.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "New workspace" }).click();
+  await item.waitFor({ state: "detached" });
+  await page.keyboard.type("Plant apples");
+  const composer = page.getByLabel("Message to start a new workspace");
+  assert.equal(await composer.inputValue(), "Plant apples");
+
   await header.click({ button: "right" });
   await item.click();
   await archive.waitFor();

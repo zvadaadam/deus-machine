@@ -30,6 +30,7 @@ import { freePort, until } from "./remote-access/stack.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const prompt = "Open the release board";
+const workOn = "Work until you are stopped";
 const screenshotFile = path.join(root, "assets/run-deus-on-mac-mini.png");
 const question = "Who should review the checklist?";
 const answer = "@you The release captain can review it today.";
@@ -73,23 +74,29 @@ async function backendProcess() {
     if (command === "finish-review") finishReview.resolve();
   });
   const call = (tool, args) => ({ call: { server: DEUS_TOOLS_SERVER, tool, arguments: args } });
-  async function* turn({ input, config }) {
+  async function* turn({ input, config, note }) {
     if (typeof input === "string" && input.endsWith("Check the export presets.")) {
       assert.equal(config.model, "fable");
       const who = yield call("whoami", {});
       assert.match(who.output, /studio-export/);
       assert.match(who.output, /sonnet/);
-      const worker = yield call("start_session", {
-        project: "Workbench",
-        title: "Check export presets",
-        message: "Verify the presets.",
-        agent: "Claude",
-        model: "sonnet",
-        wait: 0,
-      });
-      assert.ifError(worker.error);
-      yield call("post_to_board", { body: "I started the preset check." });
+      for (const [what, model] of [
+        ["export", "sonnet"],
+        ["import", "haiku"],
+      ]) {
+        const worker = yield call("start_session", {
+          project: "Workbench",
+          title: `Check ${what} presets`,
+          message: `Verify the ${what} presets.`,
+          agent: "Claude",
+          model,
+          wait: 0,
+        });
+        assert.ifError(worker.error);
+      }
+      yield call("post_to_board", { body: "I started the preset checks." });
     } else if (typeof input === "string" && input.endsWith("Which model is coordinating?")) {
+      assert.match(note, /instructions for your board[^\n]*\nAsk me before you merge\.$/m);
       yield call("post_to_board", { body: "Coordinating with " + config.model });
     } else if (input === prompt) {
       const { own } = await startPosts.promise;
@@ -159,6 +166,8 @@ async function backendProcess() {
       });
     } else if (input === "Check the release candidate") {
       await finishReview.promise;
+    } else if (input === workOn) {
+      await new Promise(() => {});
     } else if (typeof input === "string" && input.startsWith("Archive chat ")) {
       yield call("archive", { sessions: [input.slice("Archive chat ".length)] });
     } else if (input === planPrompt) {
@@ -227,8 +236,11 @@ async function dismiss(client, layer) {
   await layer.waitFor({ state: "detached" });
 }
 
-/** Start with the board. A channel request drives real start_session and a threaded response. */
-async function checkDirectBoard(page, host) {
+/**
+ * Start with the board. A channel request drives real start_session and a threaded response.
+ * `saves` is what the page sent of the instructions, and can refuse the next.
+ */
+async function checkDirectBoard(page, host, saves) {
   await page.setViewportSize({ width: 1600, height: 980 });
   const screenshot = async (name) => {
     if (process.env.DEUS_BOARD_SCREENSHOTS)
@@ -249,7 +261,7 @@ async function checkDirectBoard(page, host) {
   assert.ok(await name.evaluate((field) => document.activeElement === field));
   await name.fill("studio-export");
   await button("Coordinator model, Fable 5.2").waitFor();
-  const workers = page.getByRole("group", { name: "Worker models" });
+  const workers = page.getByRole("group", { name: /^Worker/ });
   const removes = workers.getByRole("button", { name: /^Remove / });
   const add = workers.getByRole("button", { name: "Add model" });
   const focused = (locator) => () => locator.evaluate((el) => el === document.activeElement);
@@ -297,69 +309,60 @@ async function checkDirectBoard(page, host) {
   assert.equal(workspace.role, "coordinator");
   assert.ok(board.delivery_session_id);
   assert.equal(workspace.current_session_id, board.delivery_session_id);
+  // The panel is there with the board, on its workspaces.
+  const panel = page.getByRole("complementary", { name: "Board panel" });
+  const tab = (name) => panel.getByRole("tab", { name });
+  await panel.getByText("No workspaces yet. The coordinator starts one for each task.").waitFor();
   await screenshot("empty-board");
   await channel.fill("Check the export presets.");
   await until(() => button("Send message").isEnabled(), 5000, "Send on a ready board");
   await channel.press("Enter");
   const group = page.getByRole("group", { name: "Board workspaces" });
-  await group.getByRole("button", { name: "Check export presets" }).waitFor();
-  await button("Hide workspaces in studio-export").click();
-  await group.waitFor({ state: "hidden" });
-  await button("Show workspaces in studio-export").click();
-  await group.getByRole("button", { name: "Coordinator" }).waitFor();
   const menu = page.getByRole("menu");
-  const openMenu = async (name) => {
-    const row = group.getByRole("button", { name });
+  const openMenu = async (row, items) => {
     await row.click({ button: "right" });
-    // Archive joins the open menu once a workspace still starting is ready.
-    for (const item of ["Rename", "Copy link", "Set status", "Archive workspace"])
-      await menu.getByRole("menuitem", { name: item, exact: true }).waitFor();
-    return row;
+    for (const name of items) await menu.getByRole("menuitem", { name, exact: true }).waitFor();
   };
-  const renamed = await openMenu("Check export presets");
-  await menu.getByRole("menuitem", { name: "Rename" }).click();
-  await dismiss(page, page.getByRole("dialog", { name: "Rename workspace" }));
-  const refocused = () => renamed.evaluate((row) => row === document.activeElement);
-  await until(refocused, 5000, "focus back on the renamed row");
-  await openMenu("Coordinator");
+  // Archive joins the open menu once a workspace still starting is ready.
+  const actions = ["Rename", "Copy link", "Set status", "Archive workspace"];
+  const boards = page.getByRole("region", { name: "Boards" });
+  for (const [what, row, items] of [
+    ["workspace", group.getByRole("button", { name: "Check export presets" }), actions],
+    ["workspace", panel.getByRole("button", { name: /^Check export presets/ }), actions],
+    ["board", boards.getByRole("button", { name: /^studio-export/ }), ["Rename"]],
+  ]) {
+    await openMenu(row, items);
+    await menu.getByRole("menuitem", { name: "Rename" }).click();
+    await dismiss(page, page.getByRole("dialog", { name: "Rename " + what }));
+    await until(focused(row), 5000, "focus back on the row");
+  }
+  await openMenu(group.getByRole("button", { name: "Coordinator" }), actions);
   await dismiss(page, menu);
   const feed = page.getByRole("region", { name: "Channel messages" });
   await feed.getByRole("button", { name: /1 reply/ }).click();
   const thread = page.getByRole("complementary", { name: "Thread" });
-  await thread.getByText("I started the preset check.").waitFor();
+  await thread.getByText("I started the preset checks.").waitFor();
   const reply = thread.getByRole("textbox", { name: "Reply…" });
   await reply.fill("Which model is coordinating?");
-  // A caret inside the text, so coming back to it is told apart from focusing the box afresh.
-  await reply.evaluate((el) => el.setSelectionRange(5, 5));
-  const writing = () =>
-    reply.evaluate((el) => el === document.activeElement && [el.value, el.selectionStart]);
-  const kept = ["Which model is coordinating?", 5];
   const box = (locator) => locator.evaluate((el) => el.getBoundingClientRect().toJSON());
-  // The column eases open. Measure it once its transition has ended.
-  await page
-    .locator("[data-slot=resizable-panel]")
-    .evaluateAll((panels) =>
-      Promise.allSettled(panels.flatMap((el) => el.getAnimations()).map(({ finished }) => finished))
-    );
-  const [threadBox, feedBefore] = await Promise.all([box(thread), box(feed)]);
-  const about = page.getByRole("complementary", { name: "About this board" });
-  const boardName = page.getByTitle("About #studio-export");
-  const sharesColumn = () =>
-    until(
-      async () => {
-        const { x, width } = await box(about);
-        return Math.abs(x - threadBox.x) <= 1 && Math.abs(width - threadBox.width) <= 1;
-      },
+  const column = page.locator("[data-slot=resizable-panel]").last();
+  const shape = async (pane) => {
+    // A thread slides in. Measure it where it stops.
+    await until(
+      async () => (await box(pane)).left === (await box(column)).left,
       5000,
-      "the panel in the thread's column"
+      "the pane at the column's edge"
     );
-  await boardName.click();
-  await about.waitFor();
-  await sharesColumn();
-  assert.deepEqual(await box(feed), feedBefore, "opening the panel leaves the channel in place");
-  assert.ok(await reply.evaluate((el) => !!el.closest("[inert]")), "the covered thread is inert");
-  await screenshot("board-about-thread");
+    return [await box(pane), await box(feed)];
+  };
+  // The panel and a thread are one column: neither the line nor a message moves between them.
+  const withThread = await shape(thread);
+  await button("Show panel").click();
+  await thread.waitFor({ state: "detached" });
+  assert.deepEqual(await shape(panel), withThread);
+
   const saved = async () => (await host.read("boardChannel", { boardId })).board;
+  await tab("Models").click();
   const removeSonnet = workers.getByRole("button", { name: "Remove Sonnet" });
   // Each change is saved as it is made. The order they were added in changes nothing.
   await removeSonnet.click();
@@ -369,12 +372,11 @@ async function checkDirectBoard(page, host) {
   assert.deepEqual((await saved()).worker_models, ["claude-code:sonnet", "claude-code:haiku"]);
   await removeSonnet.click();
   await removeSonnet.waitFor({ state: "detached" });
-  await about.getByRole("button", { name: "Coordinator model, Fable 5.2" }).click();
-  await page
-    .getByRole("dialog", { name: "Coordinator model" })
-    .getByRole("option", { name: "Haiku", exact: true })
-    .click();
-  await about.getByRole("button", { name: "Coordinator model, Haiku" }).waitFor();
+  await panel.getByRole("button", { name: "Coordinator model, Fable 5.2" }).click();
+  const models = page.getByRole("dialog", { name: "Coordinator model" });
+  await models.getByRole("option", { name: "Haiku", exact: true }).click();
+  const haiku = panel.getByRole("button", { name: "Coordinator model, Haiku" });
+  await haiku.waitFor();
   await until(
     async () => {
       const { coordinator_model, worker_models } = await saved();
@@ -387,70 +389,153 @@ async function checkDirectBoard(page, host) {
   );
   await workers.getByText("Haiku", { exact: true }).waitFor();
   assert.equal(await removes.count(), 0, "the last worker stays");
-  await screenshot("board-about-applied");
-  await button("Back to thread").click();
-  await about.waitFor({ state: "detached" });
-  await until(async () => (await writing()) !== false, 5000, "focus back in the reply");
-  assert.deepEqual(await writing(), kept);
-  await boardName.click();
-  await workers.getByText("Haiku", { exact: true }).waitFor();
-  await sharesColumn();
+  await screenshot("board-panel-models");
 
-  // Escape peels one layer at a time, even with focus in the channel.
-  await about.getByRole("button", { name: "Coordinator model, Haiku" }).click();
-  await dismiss(page, page.getByRole("dialog", { name: "Coordinator model" }));
-  await about.waitFor();
-  await channel.focus();
-  await page.keyboard.press("Escape");
-  await about.waitFor({ state: "detached" });
+  // Settings save when the person leaves a field. What cannot be saved stays as typed and says why, also after
+  // a look at another part of the panel.
+  await tab("Settings").click();
+  const rename = panel.getByRole("textbox", { name: "Name" });
+  const instructions = panel.getByRole("textbox", { name: "Instructions" });
+  await rename.fill(" ");
+  await rename.press("Enter");
+  await instructions.fill("a".repeat(8001));
+  await tab("Models").click();
+  await tab("Settings").click();
+  await panel.getByText("Give it a name").waitFor();
+  await panel.getByText("Too long by 1 character, so it is not saved.").waitFor();
+  assert.equal(await rename.inputValue(), " ");
+  assert.deepEqual(saves.sent, []);
+  await rename.fill("Studio export");
+  await rename.press("Enter");
+  await until(async () => (await saved()).name === "Studio export", 5000, "the new name");
+  // Refused words stay too, and go again when the person comes back to them, not by themselves.
+  const words = "Ask me before you merge.";
+  const refused = panel.getByText("Not saved.");
+  saves.refusal = "The board is busy.";
+  await instructions.fill(words + "\n");
+  await tab("Models").click();
+  await page.getByText("The board is busy.").waitFor();
+  await tab("Settings").click();
+  await refused.waitFor();
+  assert.equal(await instructions.inputValue(), words);
+  await instructions.focus();
+  await refused.waitFor({ state: "detached" });
+  await tab("Settings").click();
+  await until(async () => (await saved()).instructions === words, 5000, "the second try");
+  assert.deepEqual(saves.sent, [words, words], "one edit is one write, and so is one return");
+  // A shortcut that leaves the board leaves the field.
+  await instructions.fill("Ask me first.");
+  await screenshot("board-panel-settings");
+  // Past the thread and this board's first address, the page before the board.
+  await page.evaluate(() => window.history.go(-3));
+  await instructions.waitFor({ state: "detached" });
+  await until(
+    async () => (await saved()).instructions === "Ask me first.",
+    5000,
+    "what was typed when the board was left"
+  );
+  await page.evaluate(() => window.history.go(3));
+  await tab("Settings").click();
+  assert.equal(saves.sent.length, 3);
+  // What another device saves shows here.
+  await host.write("setBoardInstructions", { boardId, instructions: words });
+  await until(
+    async () => (await instructions.inputValue()) === words,
+    5000,
+    "the other device's words"
+  );
+
+  // The reply waits in its thread, and a thread closes onto the part of the panel it covered.
+  await tab("Models").click();
+  await feed.getByRole("button", { name: /1 reply/ }).click();
   await thread.waitFor();
-  await until(async () => (await writing()) !== false, 5000, "focus back in the reply");
-
+  assert.ok(await haiku.evaluate((el) => !!el.closest("[inert]")), "the covered panel is inert");
+  assert.equal(await reply.inputValue(), "Which model is coordinating?");
   await reply.press("Enter");
   await thread.getByText("Coordinating with haiku").waitFor();
+  // Escape closes one layer at a time, even with focus in the channel.
+  await channel.focus();
+  await page.keyboard.press("Escape");
+  await thread.waitFor({ state: "detached" });
+  await haiku.click();
+  await dismiss(page, models);
+  await haiku.waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await panel.count(), 1, "the panel beside the channel is not a layer");
 
-  // Asking for the thread underneath shows it too.
-  await boardName.click();
-  await about.waitFor();
-  await feed.getByRole("button", { expanded: true }).click();
-  await about.waitFor({ state: "detached" });
-  await thread.getByText("Coordinating with haiku").waitFor();
-
-  // Another thread comes to the front. Closing it does not bring the panel back.
-  await channel.fill("Note for later");
-  await channel.press("Enter");
-  const other = feed.locator("article[data-seq]").filter({ hasText: "Note for later" });
-  await other.waitFor();
-  await boardName.click();
-  await about.waitFor();
-  await other.getByRole("button", { name: "Reply in thread" }).click();
-  await about.waitFor({ state: "detached" });
-  await thread.getByText("Note for later").waitFor();
+  // Hidden, the panel stays away: after a thread closes, and after a reload. So does a fold.
+  await button("Hide panel").click();
+  await panel.waitFor({ state: "detached" });
+  await feed.getByRole("button", { name: /2 replies|3 replies/ }).click();
+  await thread.waitFor();
   await button("Close thread").click();
   await thread.waitFor({ state: "detached" });
-  assert.equal(await about.count(), 0);
-
-  // With no thread open it takes the same column. Its own Rename gives focus back, and so does closing it.
-  await boardName.focus();
-  await page.keyboard.press("Enter");
-  await about.getByRole("button", { name: "Coordinator model, Haiku" }).waitFor();
-  await sharesColumn();
-  await about.getByText("Your messages go to").waitFor();
-  const rename = about.getByRole("button", { name: "Rename" });
-  await rename.click();
-  await dismiss(page, page.getByRole("dialog", { name: "Rename board" }));
-  await until(focused(rename), 5000, "focus back on Rename");
-  await about.getByRole("button", { name: "Close" }).click();
-  await about.waitFor({ state: "detached" });
-  await until(focused(boardName), 5000, "focus back on the board's name");
-  await feed.getByRole("button", { name: /2 replies|3 replies/ }).click();
+  assert.equal(await panel.count(), 0);
+  await button("Hide workspaces in studio-export").click();
+  await group.waitFor({ state: "hidden" });
   await page.reload();
+  await feed.getByRole("button", { name: /2 replies|3 replies/ }).click();
   await thread.getByText("Coordinating with haiku").waitFor();
+  assert.equal(await panel.count(), 0);
+  assert.equal(await group.count(), 0);
+  await button("Show workspaces in studio-export").click();
+  await group.getByRole("button", { name: "Coordinator" }).waitFor();
+  await button("Show panel").click();
+  await panel.getByRole("button", { name: /^Check export presets/ }).waitFor();
   const { board: after } = await host.read("boardChannel", { boardId });
   assert.equal(after.delivery_session_id, board.delivery_session_id);
   assert.deepEqual(after.worker_models, ["claude-code:haiku"]);
-  const [started] = Object.values(after.workspaces);
-  assert.equal(started.model, "claude-code:sonnet");
+  // Newest first.
+  const started = Object.entries(after.workspaces);
+  assert.deepEqual(
+    started.map(([, { name }]) => name),
+    ["Check import presets", "Check export presets"]
+  );
+
+  // Finished work leaves the sidebar. One press puts it all away, and one Undo brings it back as it was.
+  for (const [workspaceId] of started)
+    await host.write("updateWorkspaceStatus", { workspaceId, status: "done" });
+  const both = (rows) => async () => (await rows.getByText(/^Check .* presets$/).count()) === 2;
+  const stand = () =>
+    Promise.all(
+      started.map(async ([workspaceId]) => {
+        const { state, status } = await host.read("workspace", { workspaceId });
+        return state + ", " + status;
+      })
+    );
+  const done = panel.getByRole("region", { name: "Done" });
+  await until(both(done), 5000, "both in Done");
+  await group
+    .getByText(/^Check .* presets$/)
+    .first()
+    .waitFor({ state: "detached" });
+  await done.getByRole("button", { name: "Archive all" }).click();
+  await page.getByText("2 workspaces archived", { exact: true }).waitFor();
+  await done.waitFor({ state: "detached" });
+  assert.deepEqual(await stand(), ["archived, done", "archived, done"]);
+  await panel.getByRole("button", { name: /^Archived/ }).click();
+  assert.ok(await both(panel.getByRole("region", { name: "Archived" }))());
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await until(both(done), 20000, "both back in Done");
+  assert.deepEqual(await stand(), ["ready, done", "ready, done"]);
+  assert.equal(await both(group)(), false);
+  // One that works again is not put away with the others, and Deus says which.
+  const { current_session_id: sessionId } = await host.read("workspace", {
+    workspaceId: started[1][0],
+  });
+  await host.write("sendMessage", {
+    sessionId,
+    turnId: crypto.randomUUID(),
+    content: workOn,
+    agentHarness: "claude-code",
+    model: "sonnet",
+  });
+  await done.getByRole("button", { name: "Archive all" }).click();
+  await page.getByText(/^A chat in “Check export presets” is still active/).waitFor();
+  await page.getByText("Workspace archived", { exact: true }).waitFor();
+  assert.deepEqual(await stand(), ["archived, done", "ready, done"]);
+  await done.getByText("Check export presets").waitFor();
+  await host.write("stopSession", { sessionId });
 }
 
 async function run() {
@@ -538,6 +623,19 @@ async function run() {
     await desktop.addInitScript(desktopBridge);
     const page = await desktop.newPage();
     page.setDefaultTimeout(18000);
+    const saves = { sent: [], refusal: undefined };
+    await page.routeWebSocket(/\/ws$/, (socket) => {
+      const server = socket.connectToServer();
+      socket.onMessage((raw) => {
+        const { action, id, params } = JSON.parse(String(raw));
+        if (action !== "setBoardInstructions") return server.send(raw);
+        saves.sent.push(params.instructions);
+        const { refusal: error } = saves;
+        saves.refusal = undefined;
+        if (!error) return server.send(raw);
+        socket.send(JSON.stringify({ type: "q:mutate_result", id, success: false, error }));
+      });
+    });
     await page.goto(base);
     const newBoard = page.getByRole("button", { name: "New board", exact: true });
     for (const name of ["Start new project", "Clone from GitHub", "Open local project"])
@@ -1006,17 +1104,12 @@ async function run() {
     await mobileSheet.getByRole("button", { name: "Close", exact: true }).click();
     await mobileSheet.waitFor({ state: "detached" });
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.locator('[data-panel-group-direction="horizontal"]').waitFor();
-    await until(
-      async () =>
-        (await page
-          .locator("main")
-          .filter({ has: feed })
-          .last()
-          .evaluate((el) => Math.round(el.getBoundingClientRect().width))) === 880,
-      4000,
-      "desktop layout restored after mobile sheet check"
-    );
+    // Alone, the channel stops at a width that reads well. Beside the panel it has its share.
+    const channelWidth = () => feed.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    const panel = page.getByRole("complementary", { name: "Board panel" });
+    await panel.waitFor();
+    await page.getByRole("button", { name: "Hide panel" }).click();
+    await until(async () => (await channelWidth()) === 880, 4000, "the channel on its own");
 
     if (process.env.DEUS_BOARD_SCREENSHOTS) {
       for (const colorScheme of ["dark", "light"]) {
@@ -1033,16 +1126,8 @@ async function run() {
       }
       await page.emulateMedia({ colorScheme: "dark" });
     }
-    const place = workspace.title ?? workspace.slug;
     assert.equal(await rootRow.getByRole("link").count(), 0);
     await feed.getByText("Today", { exact: true }).waitFor();
-    const channelWidth = () =>
-      page
-        .locator("main")
-        .filter({ has: feed })
-        .last()
-        .evaluate((el) => Math.round(el.getBoundingClientRect().width));
-    assert.equal(await channelWidth(), 880);
     const boardType = await rootRow
       .locator(".markdown-content p")
       .first()
@@ -1266,23 +1351,25 @@ async function run() {
     await thread.getByRole("button", { name: "moved.md" }).click();
     await desktopFile.getByText("This file isn't in Mobile verification any more.").waitFor();
     await desktopFile.getByRole("button", { name: "Close", exact: true }).click();
-    // The board's name opens all about it; a workspace there opens it.
-    const boardName = page.getByRole("heading", { level: 1 }).getByRole("button");
-    await boardName.click();
-    const about = page.getByRole("complementary", { name: "About this board" });
-    await about.getByRole("button", { name: place }).waitFor();
-    const deliveryChat = about.getByRole("link", { name: "Release room", exact: true });
-    assert.ok((await deliveryChat.getAttribute("href")).includes(sid));
-    await about.getByRole("button", { name: /^Mobile verification/ }).click();
-    await until(
-      () =>
-        page.evaluate(async (id) => {
-          const { useWorkspaceStore } = await import("/src/features/workspace/store/index.ts");
-          return useWorkspaceStore.getState().selectedWorkspaceId === id;
-        }, subject.id),
-      5000,
-      "open the named workspace"
-    );
+    // The panel's rows open what they name: the chat the board's messages go to, and a workspace.
+    const opened = (id) =>
+      until(
+        () =>
+          page.evaluate(async (id) => {
+            const { useWorkspaceStore } = await import("/src/features/workspace/store/index.ts");
+            return useWorkspaceStore.getState().selectedWorkspaceId === id;
+          }, id),
+        5000,
+        "open the named workspace"
+      );
+    const showPanel = page.getByRole("button", { name: "Show panel" });
+    await showPanel.click();
+    await panel.getByRole("button", { name: /^Coordinator/ }).click();
+    await opened(board.workspace_id);
+    await page.getByRole("tab", { name: /Release room/, selected: true }).waitFor();
+    await page.goBack();
+    await panel.getByRole("button", { name: /^Mobile verification/ }).click();
+    await opened(subject.id);
     await page.goto(base + "b/" + board.id + "?thread=1");
     assert.equal(
       (await host.read("boardThread", { boardId: board.id, thread: 1 })).replies.length,
@@ -1588,16 +1675,29 @@ async function run() {
         animations: "disabled",
       });
     }
-    // On a phone the name takes 44px of touch without moving anything, and opens the same panel.
-    const phoneTitle = phone.getByRole("heading", { level: 1 }).getByRole("button");
-    assert.equal(await phoneTitle.evaluate((el) => getComputedStyle(el, "::after").height), "44px");
-    await phoneTitle.tap();
-    const phoneAbout = phone.getByRole("complementary", { name: "About this board" });
-    await phoneAbout
-      .getByRole("button", { name: /Mobile verification.*1 question waiting/ })
-      .waitFor();
-    await phoneAbout.getByRole("button", { name: "Back to channel" }).tap();
-    await phoneAbout.waitFor({ state: "detached" });
+    // On a phone the panel waits for its button, which takes 44px of touch, and slides over the channel.
+    const phonePanel = phone.getByRole("complementary", { name: "Board panel" });
+    assert.equal(await phonePanel.count(), 0);
+    const phoneButton = phone.getByRole("button", { name: "Show panel" });
+    assert.equal((await phoneButton.boundingBox()).height, 44);
+    await phoneButton.tap();
+    await phonePanel.getByRole("button", { name: /^Mobile verification.*1 question/ }).waitFor();
+    await phonePanel.getByRole("button", { name: "Back to channel" }).tap();
+    await phonePanel.waitFor({ state: "detached" });
+    // A thread reached by Back puts the open panel away, so its own Back shows the channel.
+    await phone.getByRole("button", { name: /2 replies/ }).click();
+    await panes.waitFor();
+    await phone.getByRole("button", { name: "Back to channel" }).click();
+    await panes.waitFor({ state: "detached" });
+    await phoneButton.tap();
+    await phonePanel.waitFor();
+    await phone.goBack();
+    await panes.waitFor();
+    await phonePanel.waitFor({ state: "detached" });
+    await phone.getByRole("button", { name: "Back to channel" }).click();
+    await panes.waitFor({ state: "detached" });
+    await phone.getByRole("region", { name: "Channel messages" }).waitFor();
+    assert.equal(await phonePanel.count(), 0);
     // This phone has never selected a workspace in the fixture's cloud organization.
     await phone.evaluate(async () => {
       const { queryClient } = await import("/src/shared/api/queryClient.ts");
@@ -1693,22 +1793,22 @@ async function run() {
       emoji: "✅",
       active: true,
     });
-    await host.write("archiveWorkspace", { workspaceId: board.workspace_id });
+    await panel.getByRole("tab", { name: "Settings" }).click();
+    await panel.getByRole("button", { name: "Archive board", exact: true }).click();
     await boardRow.waitFor({ state: "hidden" });
     await page.reload();
     await page.getByText("The coordinator workspace is archived.", { exact: true }).waitFor();
-    // Its name still opens what the board is about, with nothing to change.
-    await boardName.click();
-    await about
-      .getByRole("button", { name: /Archived$/ })
-      .first()
-      .waitFor();
-    assert.equal(await about.getByRole("button", { name: "Rename" }).count(), 0);
-    // The saved models can still be read, by a screen reader too, and nothing changes them.
-    const savedModel = about.getByRole("button", { name: "Coordinator model, Sonnet" });
-    const savedWorkers = about.getByRole("group", { name: "Worker models" });
+    // Its panel can still be read, by a screen reader too, and nothing in it changes.
+    assert.ok(await panel.getByRole("button", { name: /^Coordinator/ }).isDisabled());
+    await panel.getByRole("tab", { name: "Settings" }).click();
+    for (const name of ["Name", "Instructions"])
+      assert.ok(await panel.getByRole("textbox", { name }).isDisabled());
+    assert.equal(await panel.getByRole("button", { name: "Archive board" }).count(), 0);
+    await panel.getByRole("tab", { name: "Models" }).click();
+    const savedModel = panel.getByRole("button", { name: "Coordinator model, Sonnet" });
+    const savedWorkers = panel.getByRole("group", { name: "Workers" });
     await savedWorkers.getByText("Sonnet", { exact: true }).waitFor();
-    assert.equal(await about.locator("[inert]").count(), 0);
+    assert.equal(await panel.locator("[inert]").count(), 0);
     for (const control of [savedModel, savedWorkers.getByRole("button", { name: "Add model" })]) {
       assert.ok(await control.isDisabled());
       const { x, y, width, height } = await control.boundingBox();
@@ -1721,10 +1821,9 @@ async function run() {
     if (process.env.DEUS_BOARD_SCREENSHOTS)
       await page.screenshot({
         style: ".tsqd-parent-container{visibility:hidden!important}",
-        path: path.join(process.env.DEUS_BOARD_SCREENSHOTS, "about-archived.png"),
+        path: path.join(process.env.DEUS_BOARD_SCREENSHOTS, "panel-archived.png"),
         animations: "disabled",
       });
-    await about.getByRole("button", { name: "Close" }).click();
     await feed.getByText("Final checklist update", { exact: true }).waitFor();
     assert.equal(await page.getByRole("form", { name: "Channel message" }).count(), 0);
     assert.equal(await sendResults.count(), 0);
@@ -1777,32 +1876,15 @@ async function run() {
     await pick.waitFor();
     assert.equal(await decision.locator("button a, button button").count(), 0);
     const nameBox = () => waitingRow.getByText("release-handoff", { exact: true }).boundingBox();
-    // Enter on the name opens the panel, and Escape gives the name focus back.
-    const closeAbout = async () => {
-      await page.keyboard.press("Escape");
-      await about.waitFor({ state: "detached" });
-    };
-    await boardName.focus();
-    await page.keyboard.press("Enter");
-    await about
-      .getByRole("button", { name: /Mobile verification.*1 question waiting.*Working/ })
+    await panel
+      .getByRole("button", { name: /^Mobile verification.*1 question.*Working/ })
       .waitFor();
-    await about.getByText("Your messages go to", { exact: true }).waitFor();
-    await closeAbout();
-    await until(
-      () => boardName.evaluate((el) => el === document.activeElement),
-      5000,
-      "focus back on the board's name"
-    );
     await decision.hover();
     await decision.getByRole("button", { name: "Reply in thread" }).click();
     // Both actions stay accessible in the smallest resizable channel.
     await page.setViewportSize({ width: 1216, height: 900 });
     await divider.press("Home");
     await until(async () => (await channelWidth()) < 250, 4000, "narrow board channel");
-    await boardName.click();
-    await about.getByRole("button", { name: /Mobile verification/ }).waitFor();
-    await closeAbout();
     await page.getByRole("button", { name: "1 question", exact: true }).click();
     await thread.locator("article[data-seq='1']:focus").waitFor();
     // The Boards section re-expands after the coordinator's restore above; measure once it has settled.
@@ -1822,10 +1904,8 @@ async function run() {
     await decision.getByRole("list").waitFor();
     assert.equal(await pick.count(), 0);
     await thread.getByRole("list").first().waitFor();
-    await boardName.click();
-    await about.getByRole("button", { name: /Mobile verification Working/ }).waitFor();
-    await closeAbout();
     await thread.getByRole("button", { name: "Close thread" }).click();
+    await panel.getByRole("button", { name: /^Mobile verification Working$/ }).waitFor();
     assert.deepEqual(await nameBox(), beforeAnswer);
     await page.setViewportSize({ width: 1440, height: 900 });
     const decisionThread = await host.read("boardThread", { boardId: handoffBoard.id, thread: 1 });
@@ -1901,6 +1981,7 @@ async function run() {
     await page.getByText("Attach PNG, JPEG, GIF, or WebP images.", { exact: true }).waitFor();
     await thread.getByRole("button", { name: "Preview image handoff.png" }).waitFor();
     await thread.getByRole("button", { name: "Close thread" }).click();
+    await thread.waitFor({ state: "detached" });
     await switched
       .locator("xpath=ancestor::article")
       .getByRole("button", { name: "1 reply" })
@@ -1914,7 +1995,7 @@ async function run() {
       .getByRole("link", { name: "Sent to Coordinator · Release follow-up" })
       .waitFor();
 
-    await checkDirectBoard(page, host);
+    await checkDirectBoard(page, host, saves);
     passed = true;
     console.log("Board journey passed");
   } catch (error) {

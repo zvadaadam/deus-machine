@@ -4,10 +4,13 @@ import { useMutation } from "@tanstack/react-query";
 import { api } from "@shared/api";
 import { getErrorMessage } from "@shared/lib/errors";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { openChat } from "@/features/session/lib/openChat";
+import { chatTabLabel } from "@/features/session/ui/tabs/types";
+import { linkToWorkspace } from "@/features/workspace/lib/workspaceAddress";
 import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
 import { cn } from "@/shared/lib/utils";
 import { BoardAvatar } from "./BoardAvatar";
-import { boardChatTarget, openChatOnPlainClick } from "./chatLink";
+import { onPlainClick } from "./chatLink";
 
 function HeaderReceipt({ board, post }: { board: Board; post: BoardRow }) {
   if (!post.delivery) return null;
@@ -30,24 +33,27 @@ function HeaderReceipt({ board, post }: { board: Board; post: BoardRow }) {
     );
   }
   const waiting = post.delivery === "waiting";
-  const { label, chat, href } = boardChatTarget(
-    board,
-    post,
-    `${waiting ? "Queued for" : "Sent to"} Coordinator · `
-  );
+  const name = chatTabLabel({
+    title: post.delivery_title,
+    sequence: post.delivery_chat ?? undefined,
+    agentHarness: post.delivery_harness ?? "",
+  });
+  const label = `${waiting ? "Queued for" : "Sent to"} Coordinator · ${name}`;
+  // A hidden chat has no tab to open.
+  const chat = !post.delivery_hidden && !board.read_only && post.delivery_session_id;
   const icon = waiting ? <Check size={13} aria-hidden /> : <CheckCheck size={14} aria-hidden />;
   return (
     <Tooltip key={`${post.delivery}-${chat ? "link" : "status"}`}>
       <TooltipTrigger asChild>
-        {chat && href ? (
+        {chat ? (
           <a
-            href={href}
+            href={linkToWorkspace({ workspaceId: board.workspace_id, sessionId: chat })}
             aria-label={label}
             className={cn(
               "control-interaction hover:bg-control-hover hover:text-foreground focus-visible:text-foreground relative inline-flex size-5 items-center justify-center rounded-sm pointer-coarse:after:absolute pointer-coarse:after:-inset-2",
               waiting ? "text-text-muted/80" : "text-text-muted"
             )}
-            onClick={(event) => openChatOnPlainClick(event, board.workspace_id, chat)}
+            onClick={onPlainClick(() => openChat(board.workspace_id, chat))}
           >
             {icon}
           </a>

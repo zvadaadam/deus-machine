@@ -8,9 +8,10 @@ import {
   boardAttachmentText as boardAttachmentTextOp,
   createBoard as createBoardOp,
   renameBoard as renameBoardOp,
+  setBoardInstructions as setBoardInstructionsOp,
   updateBoardModels as updateBoardModelsOp,
 } from "@shared/api/boards";
-import { BOARD_HTML_MAX_BYTES } from "@shared/boards";
+import { BOARD_BODY_LIMIT, BOARD_HTML_MAX_BYTES } from "@shared/boards";
 import { SCHEMA_SQL } from "@shared/schema";
 import boardsApi from "../../../src/api/boards";
 import { createChat } from "../../../src/db";
@@ -95,14 +96,21 @@ it("finds the workspaces a channel names without reading every post", () => {
 it("lists under a board only the workspaces its coordinator started, and names every one in the channel", () => {
   const { id } = insertBoard(db, "s", "Release");
   db.exec(`INSERT INTO workspaces(id, repository_id, slug, state)
-    VALUES ('assigned', 'r', 'assigned', 'ready'), ('persons', 'r', 'persons', 'ready')`);
-  store.assignWorker(id, "assigned", "claude-code:sonnet");
+    VALUES ('1-assigned', 'r', 'assigned', 'ready'), ('2-newer', 'r', 'newer', 'ready'), ('persons', 'r', 'persons', 'ready')`);
+  for (const worker of ["1-assigned", "2-newer"])
+    store.assignWorker(id, worker, "claude-code:sonnet");
   store.savePost(id, { body: "News" }, { kind: "bot", aboutWorkspaceId: "persons" });
-  expect(store.listBoards()[0]!.workspace_ids).toEqual(["assigned"]);
-  expect(store.channelPage(id)!.board.workspaces).toEqual({
-    assigned: { name: "assigned", archived: false, model: "claude-code:sonnet" },
+  const url = "https://github.com/a/b/pull/7";
+  db.prepare("UPDATE workspaces SET pr_number = 7, pr_url = ? WHERE id = '1-assigned'").run(url);
+  expect(store.listBoards()[0]!.workspace_ids).toEqual(["2-newer", "1-assigned"]);
+  const { workspaces } = store.channelPage(id)!.board;
+  expect(workspaces).toEqual({
+    "2-newer": { name: "newer", archived: false },
+    "1-assigned": { name: "assigned", archived: false, pr: { number: 7, url } },
     persons: { name: "persons", archived: false },
   });
+  // Newest first, as the list has them.
+  expect(Object.keys(workspaces)).toEqual(["persons", "2-newer", "1-assigned"]);
 });
 
 it("keeps a single writer for the board tables", () => {
@@ -163,7 +171,7 @@ it.each([
   });
 });
 
-it("makes and changes a board with models no list names, reading none, and lands two saves made at once", async () => {
+it("makes and changes a board with models no list names, reading none, and keeps what two windows change at once", async () => {
   const lists = [vi.spyOn(agents, "getLocalAgents"), vi.spyOn(queryEngine, "runAsThisComputer")];
   vi.spyOn(workspaceInit, "createLocalWorkspace").mockImplementationOnce(async (_, options) => {
     options!.onInsert!("w");
@@ -176,15 +184,14 @@ it("makes and changes a board with models no list names, reading none, and lands
     coordinatorModel: "claude-code:retired",
     workerModels: ["claude-code:gone"],
   });
-  const save = (coordinatorModel: string, workerModels: string[]) =>
-    run(updateBoardModelsOp, { boardId, coordinatorModel, workerModels });
+  const workerModels = ["claude-code:gone", "codex-app-server:also-gone"];
   await Promise.all([
-    save("claude-code:retired", ["claude-code:gone"]),
-    save("claude-code:retired", ["claude-code:gone", "codex-app-server:also-gone"]),
+    run(updateBoardModelsOp, { boardId, coordinatorModel: "claude-code:retired-too" }),
+    run(updateBoardModelsOp, { boardId, workerModels }),
   ]);
   expect(store.channelPage(boardId)!.board).toMatchObject({
-    coordinator_model: "claude-code:retired",
-    worker_models: ["claude-code:gone", "codex-app-server:also-gone"],
+    coordinator_model: "claude-code:retired-too",
+    worker_models: workerModels,
   });
   for (const read of lists) expect(read).not.toHaveBeenCalled();
   vi.restoreAllMocks();
@@ -241,10 +248,12 @@ it("keeps the coordinator chat within a provider and starts a fresh one when the
   update("claude-code:fable");
   expect(deliver(id).chat).toBe("s");
   store.savePost(id, { body: "Build" }, { kind: "person", postId: "original" });
+  const agentOf = (chat: string | null) =>
+    db.prepare("SELECT agent_harness FROM sessions WHERE id = ?").pluck().get(chat);
   update("codex-app-server:gpt-5");
-  const board = store.getBoard(id);
-  expect(board.delivery_harness).toBe("codex-app-server");
-  expect(deliver(id).chat).toBe(board.delivery_session_id);
+  const second = store.getBoard(id).delivery_session_id;
+  expect(agentOf(second)).toBe("codex-app-server");
+  expect(deliver(id).chat).toBe(second);
   expect(store.getPost(id, 1).delivery_session_id).toBe("s");
   // The first chat still holds that post's receipt.
   expect(store.boardsOfChats(["s"])).toEqual([id]);
@@ -256,11 +265,11 @@ it("keeps the coordinator chat within a provider and starts a fresh one when the
   expect(chats()).toBe(2);
   // A first message typed in the chat itself can move it to another agent.
   db.exec("UPDATE sessions SET agent_harness = 'gemini' WHERE workspace_id = 'w'");
+  store.updateBoardModels({ boardId: id, workerModels: ["claude-code:haiku"] });
+  expect(chats()).toBe(2);
   const opened = deliver(id).chat;
-  expect(store.getBoard(id)).toMatchObject({
-    delivery_session_id: opened,
-    delivery_harness: "claude-code",
-  });
+  expect(store.getBoard(id).delivery_session_id).toBe(opened);
+  expect(agentOf(opened)).toBe("claude-code");
   expect(chats()).toBe(3);
 });
 
@@ -298,22 +307,12 @@ it("pages roots by sequence and agents by last activity, with atomic root summar
 
 it("keeps the board and subject when the chat is archived and selects its newest eligible chat for delivery", () => {
   const { id } = insertBoard(db, "s", "Release");
-  db.exec("UPDATE sessions SET title = 'Release room' WHERE id = 's'");
-  expect(store.getBoard(id)).toMatchObject({
-    delivery_session_id: "s",
-    delivery_title: "Release room",
-    delivery_chat: 1,
-    delivery_harness: "claude-code",
-  });
+  expect(store.getBoard(id).delivery_session_id).toBe("s");
   store.savePost(id, { body: "Started" }, { kind: "bot", aboutWorkspaceId: "w" });
   store.savePost(id, { body: "Which checks?" }, { kind: "person", postId: "p" });
   db.exec(`INSERT INTO sessions(id, workspace_id) VALUES ('next', 'w');
     UPDATE sessions SET is_hidden = 1 WHERE id = 's'`);
-  expect(store.getBoard(id)).toMatchObject({
-    workspace_id: "w",
-    delivery_session_id: "next",
-    delivery_title: null,
-  });
+  expect(store.getBoard(id)).toMatchObject({ workspace_id: "w", delivery_session_id: "next" });
   expect(store.boardForChat("next")?.id).toBe(id);
   store.savePost(id, { body: "All green", thread: 1 }, { kind: "bot" });
   expect(store.beginDelivery(id, 4).chat).toBe("next");
@@ -570,7 +569,7 @@ it("keeps each question open through comments and preserves the old count for le
   const { id } = insertBoard(db, "s", "Release");
   const bot = { kind: "bot" } as const;
   const post = (body: string, thread?: number) =>
-    store.savePost(id, { body, thread }, bot).post.seq;
+    store.savePost(id, { body, thread }, { ...bot, aboutWorkspaceId: "w" }).post.seq;
   const reply = (thread: number) =>
     store.savePost(id, { body: "Answer", thread }, { kind: "person", postId: crypto.randomUUID() });
   const root = post("Choose, @You.");
@@ -580,9 +579,11 @@ it("keeps each question open through comments and preserves the old count for le
   const check = (expected: number[]) => {
     const page = store.channelPage(id)!;
     expect(
-      Object.fromEntries(store.listBoards().map((board) => [board.id, board.waiting]))
-    ).toEqual({ [id]: expected.length, [other]: 1 });
-    expect(page.board.waiting).toBe(expected.length);
+      Object.fromEntries(
+        store.listBoards().map((b) => [b.id, [b.waiting, b.waiting_workspace_ids]])
+      )
+    ).toEqual({ [id]: [expected.length, expected.length ? ["w"] : []], [other]: [1, []] });
+    expect(page.questions.map(({ seq }) => seq)).toEqual(expected);
     for (const row of page.posts) {
       const thread = store.threadPage(id, row.seq);
       expect(row.awaiting).toBe(thread.root.awaiting);
@@ -735,38 +736,37 @@ it("keeps one durable copy across retries and removes uncommitted or deleted att
   }
 });
 
-it("renames writable boards through the store and API and refuses one in an archived workspace", async () => {
-  const runBoardOp = operations(boardsApi);
-  const first = insertBoard(db, "s", "Release");
-  store.savePost(first.id, { body: "@you ship it?" }, { kind: "bot" });
-
-  // Store rename updates name and preserves waiting count
-  expect(store.renameBoard(first.id, "Release desk")).toMatchObject({
-    id: first.id,
-    name: "Release desk",
-    waiting: 1,
-  });
-  expect(() => store.renameBoard("missing", "Nope")).toThrow(/does not exist/);
-
-  // API operation validates with TitleSchema and trims
-  await expect(runBoardOp(renameBoardOp, { boardId: first.id, name: "   " })).rejects.toMatchObject(
-    { statusCode: 400 }
-  );
-  await expect(
-    runBoardOp(renameBoardOp, { boardId: first.id, name: "Two\nlines" })
-  ).rejects.toMatchObject({ statusCode: 400 });
-  await expect(
-    runBoardOp(renameBoardOp, { boardId: first.id, name: "  Shipping lane  " })
-  ).resolves.toMatchObject({ id: first.id, name: "Shipping lane", waiting: 1 });
-
-  // Archived workspace refuses both API and store renames
+it("renames a board to one trimmed line, and refuses a missing one or an archived workspace", async () => {
+  const { id } = insertBoard(db, "s", "Release");
+  const rename = (name: string, boardId = id) =>
+    operations(boardsApi)(renameBoardOp, { boardId, name });
+  await rename("  Shipping lane  ");
+  for (const name of ["   ", "Two\nlines"])
+    await expect(rename(name)).rejects.toMatchObject({ statusCode: 400 });
+  await expect(rename("Nope", "missing")).rejects.toMatchObject({ statusCode: 404 });
   db.exec("UPDATE workspaces SET state = 'archived' WHERE id = 'w'");
-  expect(() => store.renameBoard(first.id, "After archive")).toThrow(
-    "The coordinator workspace is archived."
-  );
-  await expect(
-    runBoardOp(renameBoardOp, { boardId: first.id, name: "After archive" })
-  ).rejects.toMatchObject({ statusCode: 409 });
+  await expect(rename("After archive")).rejects.toThrow("The coordinator workspace is archived.");
+  expect(store.getBoard(id).name).toBe("Shipping lane");
+});
+
+it("keeps the person's instructions as one trimmed text, and refuses a long one or an archived workspace", async () => {
+  const runBoardOp = operations(boardsApi);
+  const { id: boardId } = insertBoard(db, "s", "Release");
+  const kept = () => store.channelPage(boardId)!.board.instructions;
+  const invalidate = vi.spyOn(queryEngine, "invalidate");
+  expect(kept()).toBe("");
+  const write = (instructions: string) =>
+    runBoardOp(setBoardInstructionsOp, { boardId, instructions });
+  await write("  Ask me before you merge.\nRun three workers at most.\n");
+  expect(kept()).toBe("Ask me before you merge.\nRun three workers at most.");
+  expect(invalidate.mock.calls).toEqual([[["boardChannel"], { boardIds: [boardId] }]]);
+  await expect(write("a".repeat(BOARD_BODY_LIMIT + 1))).rejects.toMatchObject({ statusCode: 400 });
+  db.exec("UPDATE workspaces SET state = 'archived' WHERE id = 'w'");
+  await expect(write("")).rejects.toMatchObject({ statusCode: 409 });
+  expect(kept()).toContain("Ask me before you merge.");
+  db.exec("UPDATE workspaces SET state = 'ready' WHERE id = 'w'");
+  await write("  ");
+  expect(kept()).toBe("");
 });
 
 it("stages standalone HTML artifacts, validates safety limits, skips them in image delivery, and serves them via boardAttachmentText", async () => {

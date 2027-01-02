@@ -1,40 +1,18 @@
 import type { MouseEvent } from "react";
-import type { Board, BoardPost } from "@shared/boards";
+import type { Board } from "@shared/boards";
 import { openChat } from "@/features/session/lib/openChat";
-import { chatTabLabel } from "@/features/session/ui/tabs/types";
-import { linkToWorkspace } from "@/features/workspace/lib/workspaceAddress";
+import { showWorkspace } from "@/features/workspace/lib/openWorkspace";
 
-export type BoardChatRecipient = Pick<
-  BoardPost,
-  "delivery_session_id" | "delivery_title" | "delivery_chat" | "delivery_harness"
-> &
-  Partial<Pick<BoardPost, "delivery_hidden">>;
-
-export function boardChatTarget(board: Board, recipient: BoardChatRecipient, prefix = "") {
-  const label =
-    prefix +
-    chatTabLabel({
-      title: recipient.delivery_title,
-      sequence: recipient.delivery_chat ?? undefined,
-      agentHarness: recipient.delivery_harness ?? "",
-    });
-  const chat = recipient.delivery_session_id;
-  if (!chat || recipient.delivery_hidden || board.read_only) {
-    return { label, chat: null, href: null };
-  }
-  return {
-    label,
-    chat,
-    href: linkToWorkspace({ workspaceId: board.workspace_id, sessionId: chat }),
-  };
+/** The chat the board's posts go to, which its workspace may not have on screen. Without one, the workspace. */
+export function openCoordinator(board: Board) {
+  const chat = board.delivery_session_id;
+  if (chat && !board.read_only) openChat(board.workspace_id, chat);
+  else showWorkspace(board.workspace_id);
 }
 
-export function openChatOnPlainClick(
-  event: MouseEvent<HTMLAnchorElement>,
-  workspaceId: string,
-  chatId: string
-) {
+/** For a link that opens inside Deus. A click with a modifier or another button stays the browser's. */
+export const onPlainClick = (open: () => void) => (event: MouseEvent<HTMLAnchorElement>) => {
   if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
   event.preventDefault();
-  openChat(workspaceId, chatId);
-}
+  open();
+};

@@ -1,9 +1,9 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { BoardDetail, BoardRow } from "@shared/boards";
 import { BoardRows } from "@/features/board/BoardMessage";
 import { shouldOpenThreadOnClick, type RowClickEvent } from "@/features/board/threadClick";
+import { makeBoard, makePost } from "./fixtures";
 
 vi.stubGlobal("window", { location: new URL("http://localhost:1420/s/local/b/board-1") });
 vi.mock("@/features/board/BoardReceipt", () => ({ BoardReceipt: () => null }));
@@ -87,41 +87,8 @@ describe("shouldOpenThreadOnClick", () => {
   });
 });
 
-const board: BoardDetail = {
-  id: "board-1",
-  name: "Release desk",
-  workspace_id: "lead",
-  coordinator_name: "Lead",
-  last_seq: 1,
-  waiting: 0,
-  delivery_session_id: "chat-1",
-  delivery_title: "Release room",
-  delivery_chat: 1,
-  delivery_harness: "claude-code",
-  read_only: null,
-  coordinator_model: "claude-code:sonnet",
-  worker_models: ["claude-code:sonnet"],
-  workspaces: {},
-};
-
-const post: BoardRow = {
-  id: "p1",
-  seq: 1,
-  thread_seq: null,
-  author_kind: "person",
-  about_workspace_id: null,
-  body: "Ship it?",
-  reactions: [],
-  created_at: "2026-12-01 10:00:00",
-  reply_count: 3,
-  delivery: "delivered",
-  delivery_session_id: "chat-1",
-  delivery_refusal: null,
-  delivery_title: "Release room",
-  delivery_chat: 1,
-  delivery_harness: "claude-code",
-  delivery_hidden: 0,
-};
+const board = makeBoard();
+const post = makePost({ reply_count: 3 });
 
 describe("BoardRows presentation", () => {
   it("adds cursor-pointer, subtle hover, and right-chevron reply button on channel rows only", () => {

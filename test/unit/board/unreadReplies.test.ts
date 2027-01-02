@@ -13,6 +13,7 @@ import {
   migrateUnreadStore,
   useUnreadStore,
 } from "@/features/session/store/unreadStore";
+import { makeBoard, makeThread } from "./fixtures";
 
 const mocks = vi.hoisted(() => ({
   runtimeCall: vi.fn(),
@@ -55,47 +56,7 @@ vi.mock("@/features/session/store/unreadStore", async (importOriginal) => {
 });
 
 const scope = '["local",null]:';
-
-const board: BoardDetail = {
-  id: "board-1",
-  name: "Release desk",
-  workspace_id: "lead",
-  coordinator_name: "Lead",
-  last_seq: 5,
-  waiting: 0,
-  delivery_session_id: "chat-1",
-  delivery_title: "Release room",
-  delivery_chat: 1,
-  delivery_harness: "claude-code",
-  read_only: null,
-  coordinator_model: "claude-code:sonnet",
-  worker_models: ["claude-code:sonnet"],
-  workspaces: {},
-};
-
-function makeThread(overrides: Partial<BoardRow<BoardThread>> = {}): BoardRow<BoardThread> {
-  return {
-    id: "p1",
-    seq: 1,
-    thread_seq: null,
-    author_kind: "bot",
-    about_workspace_id: null,
-    body: "Release checklist",
-    reactions: [],
-    created_at: "2026-12-01 10:00:00",
-    reply_count: 2,
-    last_seq: 3,
-    last_line: "Ready to go",
-    last_reply_at: "2026-12-01 12:30:00",
-    delivery_session_id: "chat-1",
-    delivery_refusal: null,
-    delivery_title: "Release room",
-    delivery_chat: 1,
-    delivery_harness: "claude-code",
-    delivery_hidden: 0,
-    ...overrides,
-  };
-}
+const board = makeBoard();
 
 function renderChannel(
   post: BoardRow<BoardThread>,
@@ -103,7 +64,7 @@ function renderChannel(
 ) {
   return renderToStaticMarkup(
     createElement(BoardRows, {
-      board: { ...board, ...options.boardChanges },
+      board: makeBoard(options.boardChanges),
       profile: { displayName: "Ada" },
       posts: [post],
       channel: true,

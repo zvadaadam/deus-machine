@@ -17,6 +17,8 @@ import {
   RemoveProjectDialog,
 } from "@/features/sidebar/ui/RemoveProjectDialog";
 
+vi.mock("@/platform/ws/useRuntimeClient", () => ({ useRuntimeClient: () => ({}) }));
+
 const touch = { open: false, button: new EventTarget() };
 function show(open: boolean) {
   touch.open = open;

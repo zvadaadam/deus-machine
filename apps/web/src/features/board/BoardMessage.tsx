@@ -192,16 +192,9 @@ function BoardMessage({
   const subject = post.about_workspace_id && board.workspaces[post.about_workspace_id];
   const answerTo = post.answer_to;
   const question =
-    post.awaiting && !board.read_only
-      ? board.questions?.find((q) => q.seq === post.seq)
-      : undefined;
+    post.awaiting && !board.read_only ? board.questions.find((q) => q.seq === post.seq) : undefined;
   // Either live read can arrive first. Never offer a second answer while they catch up.
-  // Older hosts have only the post's awaiting flag.
-  const canAnswer =
-    post.awaiting &&
-    !board.read_only &&
-    post.answer_preview == null &&
-    (board.questions === undefined || (question && !question.answer));
+  const canAnswer = question && !question.answer && post.answer_preview == null;
   const isQuestion = !!question || post.answer_preview != null;
   // The selected thread already shows this receipt. Wait for both live reads before
   // treating a preview with no delivery status as a confirmed answer.

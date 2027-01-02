@@ -22,7 +22,6 @@ vi.mock("react", async (importOriginal) => ({
   useCallback: (fn: unknown) => fn,
 }));
 vi.mock("@/features/workspace/api/workspace.queries", () => ({
-  useArchiveWorkspace: () => ({ mutate: vi.fn() }),
   useProjectEnvironment: () => ({ data: undefined }),
 }));
 vi.mock("@/platform/ws/useRuntimeClient", () => ({ useRuntimeClient: () => ({}) }));

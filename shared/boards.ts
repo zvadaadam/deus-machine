@@ -21,16 +21,16 @@ export interface Board {
   workspace_id: string;
   coordinator_name: string;
   delivery_session_id: string | null;
-  delivery_title: string | null;
-  delivery_chat: number | null;
-  delivery_harness: string | null;
   read_only: keyof typeof boardReadOnlyReason | null;
   last_seq: number;
-  waiting: number;
 }
 
-/** A row of the board list, with the workspaces its coordinator started, in the order of `BoardDetail.workspaces`. */
+/** A row of the board list: all the sidebar draws of a board. */
 export interface BoardListItem extends Board {
+  /** How many questions wait on the person, and the workspaces they are about. */
+  waiting: number;
+  waiting_workspace_ids: string[];
+  /** The workspaces its coordinator started, in the order of `BoardDetail.workspaces`. */
   workspace_ids: string[];
 }
 
@@ -39,8 +39,14 @@ export interface BoardDetail extends Board {
   /** Local modelValue strings. */
   coordinator_model: string;
   worker_models: string[];
-  workspaces: Record<string, { name: string; archived: boolean; model?: string }>;
-  questions?: BoardQuestion[];
+  /** What the person wants of the coordinator on every task, in their words. */
+  instructions: string;
+  /** What its coordinator started or posted about, newest first. */
+  workspaces: Record<
+    string,
+    { name: string; archived: boolean; pr?: { number: number; url: string } }
+  >;
+  questions: BoardQuestion[];
 }
 
 export interface BoardQuestion {
@@ -72,7 +78,7 @@ export interface BoardAttachmentText {
 export const BOARD_HTML_MAX_BYTES = 2 * 1024 * 1024;
 export const BOARD_TEXT_MAX_BYTES = 2 * 1024 * 1024;
 
-export const SANDBOXED_HTML_CSP =
+const SANDBOXED_HTML_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none';";
 
 export const SANDBOXED_HTML_HTTP_CSP = `sandbox allow-scripts; ${SANDBOXED_HTML_CSP}`;
@@ -134,25 +140,17 @@ const BOARD_IMAGE_BYTES = 6 * 1024 * 1024;
 const BOARD_POST_IMAGE_BYTES = 12 * 1024 * 1024;
 const BOARD_POST_TEXT_BYTES = 6 * 1024 * 1024;
 
-export function boardImageIssue(sizes: number[]) {
-  if (sizes.length > BOARD_ATTACHMENT_LIMIT) return "Attach up to 8 images per post.";
-  if (sizes.some((size) => size > BOARD_IMAGE_BYTES))
-    return "Each board image must be 6 MiB or smaller.";
-  if (sizes.reduce((total, size) => total + size, 0) > BOARD_POST_IMAGE_BYTES)
-    return "Attach up to 12 MiB of images per post.";
-  return undefined;
-}
-
 export function boardAttachmentIssue(imageSizes: number[], textSizes: number[]) {
   if (imageSizes.length + textSizes.length > BOARD_ATTACHMENT_LIMIT)
     return `Attach up to ${BOARD_ATTACHMENT_LIMIT} items per post.`;
-  const imageIssue = boardImageIssue(imageSizes);
-  if (imageIssue) return imageIssue;
+  if (imageSizes.some((size) => size > BOARD_IMAGE_BYTES))
+    return "Each board image must be 6 MiB or smaller.";
+  const totalImages = imageSizes.reduce((total, size) => total + size, 0);
+  if (totalImages > BOARD_POST_IMAGE_BYTES) return "Attach up to 12 MiB of images per post.";
   if (textSizes.some((size) => size > BOARD_TEXT_MAX_BYTES))
     return "Each pasted text must be 2 MiB or smaller.";
   const totalText = textSizes.reduce((total, size) => total + size, 0);
   if (totalText > BOARD_POST_TEXT_BYTES) return "Attach up to 6 MiB of pasted text per post.";
-  const totalImages = imageSizes.reduce((total, size) => total + size, 0);
   if (totalImages + totalText > BOARD_POST_IMAGE_BYTES)
     return "Attachments cannot exceed 12 MiB per post.";
   return undefined;

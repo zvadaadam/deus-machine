@@ -138,7 +138,7 @@ export function BoardComposer({
     : thread
       ? "Reply…"
       : "Message #" + channelName(board.name);
-  const commenting = !answerTo && board.questions?.some((q) => q.thread === thread);
+  const commenting = !answerTo && board.questions.some((q) => q.thread === thread);
   const hasContent = !!draft.trim() || imageAttachments.length > 0 || pastedTexts.length > 0;
   const imageSizes = imageAttachments.map((image) => image.file.size);
   const textSizes = pastedTexts.map((paste) => utf8ByteLength(paste.content));
