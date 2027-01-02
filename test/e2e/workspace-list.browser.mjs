@@ -10,6 +10,7 @@ import Database from "better-sqlite3";
 import { chromium } from "playwright";
 import { createServer } from "vite";
 import { queryKeys } from "../../apps/web/src/shared/api/queryKeys.ts";
+import { dismiss } from "./lib/dismiss.mjs";
 import { connectBackend } from "./lib/operations.mjs";
 import { createStack, freePort, until } from "./remote-access/stack.mjs";
 
@@ -1130,8 +1131,7 @@ for (const mode of ["web", "desktop"]) {
     const menu = page.getByRole("menu");
     await menu.getByRole("menuitem", { name: /^blue, cloud\b/ }).waitFor();
     await menu.getByRole("menuitem", { name: /^green, cloud\b/ }).waitFor();
-    await page.keyboard.press("Escape");
-    await menu.waitFor({ state: "detached" });
+    await dismiss(page, menu);
     await page.keyboard.press("Control+2");
     await group.getByRole("button", { name: "Archived (1)", exact: true }).waitFor();
     await group.getByRole("button", { name: "Restore on-another-computer" }).waitFor();

@@ -1,4 +1,4 @@
-/* global window, document, getComputedStyle, requestAnimationFrame, requestIdleCallback, DataTransfer, ClipboardEvent, DragEvent */
+/* global window, document, getComputedStyle, requestAnimationFrame, DataTransfer, ClipboardEvent, DragEvent */
 // A person works with boards and their coordinators. The engine’s scripted harness calls its actual host tools.
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { openBoardReport } from "./lib/board-file.mjs";
 import { checkPhoneChatFile, reportReply } from "./lib/chat-file-link.mjs";
+import { dismiss } from "./lib/dismiss.mjs";
 import { installScriptedChat } from "./lib/scripted-chat.mjs";
 import Database from "better-sqlite3";
 import { chromium } from "playwright";
@@ -220,20 +221,6 @@ async function checkComposerFocus(textarea) {
   await textarea.focus();
   // The composer is the page's focus; its caret is its focus state, so the surface does not change.
   assert.equal(await ring(), resting, "Focusing the composer leaves its surface unchanged");
-}
-
-// Radix makes a newly opened layer the top one in a render after it mounts, and ignores Escape
-// until then. Press it once the page is idle: after two frames, about one press in four was
-// ignored. Every Escape pressed right after its layer opens goes through here.
-async function dismiss(client, layer) {
-  await client.evaluate(
-    () =>
-      new Promise((resolve) =>
-        requestAnimationFrame(() => requestIdleCallback(resolve, { timeout: 1000 }))
-      )
-  );
-  await client.keyboard.press("Escape");
-  await layer.waitFor({ state: "detached" });
 }
 
 /**
@@ -1147,8 +1134,7 @@ async function run() {
       .locator("#sandbox-check")
       .filter({ hasText: "fetch-blocked:ok" })
       .waitFor();
-    await page.keyboard.press("Escape");
-    await threadArtifactDialog.waitFor({ state: "detached" });
+    await dismiss(page, threadArtifactDialog);
     assert.equal(await thread.count(), 1, "Escape on artifact modal keeps ThreadPane open");
     const reply = thread.getByRole("textbox", { name: "Reply…" });
     await checkComposerFocus(reply);
