@@ -205,7 +205,7 @@ it("gives a board's rows the menu a project's row has, for the coordinator's wor
   // The Coordinator row comes first, so the first item of each name is its own.
   const choose = (name: string) => items.find(({ text }) => text === name)!.select!();
   call.mockResolvedValue({});
-  const pullRequest = queryKeys.workspaces.prStatus("worker");
+  const pullRequest = queryKeys.workspaces.prStatus("lead");
   client.setQueryData(pullRequest, { has_pr: true });
   choose("Open workspace");
   expect(openChat).toHaveBeenCalledWith("lead", "delivery");
