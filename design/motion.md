@@ -78,6 +78,7 @@ Who picks the active row?
 ├─ Radix menu or select → follow="data-highlighted".
 ├─ cmdk → follow="data-selected". Its true marker identifies what Enter will choose.
 ├─ Composer slash list → follow="aria-selected". Enter uses the same option.
+├─ SegmentedControl → follow="aria-selected" in tabs, "aria-pressed" in a group. Hover is a second fill with rows.
 └─ App-owned pointer list → pass rows with the row selector. Keep keyboard focus visible on the row.
 ```
 
@@ -96,9 +97,9 @@ Copy the matching call. The first two reuse the menu fill. Settings supplies its
 - Mount one fill inside each scrolling, clipping list or column so it follows the rows as they scroll. Give a custom host `relative isolate` so the fill paints above its background and below the labels. The model picker gives each column a fill. cmdk uses `contain-paint` on its inner list sizer so filtered rows cannot hold the list scrolled down. [ModelPicker](../apps/web/src/features/session/ui/model-picker/ModelPicker.tsx) · [CommandList](../apps/web/src/components/ui/command.tsx)
 - Pass the list's own fill and radius in `className`. The workspace sidebar uses `bg-foreground/[0.04] rounded-lg`. Remove the row's old hover fill so the two paints cannot overlap. [AppSidebar](../apps/web/src/features/sidebar/ui/AppSidebar.tsx)
 - Use `selected` for rows that already paint their own fill, such as an active navigation row or an open submenu. Destructive menu rows also own their focus tint. Reuse `SelectItem` for checked options. It reserves a slot for the tick and leaves the row eligible. Excluding checked rows once made a Select open with nothing lit on the option Enter would choose. [DropdownMenuGlide](../apps/web/src/components/ui/dropdown-menu.tsx) · [SelectItem](../apps/web/src/components/ui/select.tsx)
-- In `follow` mode, show the library's marked row whenever one exists, on every device and wherever the pointer is. Keyboard and touch snap to the marker so the visible row matches Enter. Only pointer travel glides. [Glide](../apps/web/src/components/ui/glide.tsx#L28)
-- In `rows` mode, keep the host only as tall as its rows. Settings uses `flex-initial`. The narrow seam between rows holds the last highlight. Moving into open space clears it. Touch has no hover in this mode. [SettingsSidebar](../apps/web/src/features/settings/ui/SettingsSidebar.tsx#L65) · [Glide](../apps/web/src/components/ui/glide.tsx#L83)
-- Fade in place on first entry and final exit. Once the fill reaches zero opacity, clear its position and size so a removed row adds nothing to the scroll range. Under reduced motion, keep the fade and set travel to zero. [Glide](../apps/web/src/components/ui/glide.tsx#L23)
+- In `follow` mode, show the library's marked row whenever one exists, on every device and wherever the pointer is. Keyboard and touch snap to the marker so the visible row matches Enter. Only pointer travel glides. A `SegmentedControl` marks the choice made, which moves in place, so its fill travels on `moderate` with `ease-move` as the tab strip does. [Glide](../apps/web/src/components/ui/glide.tsx#L31)
+- In `rows` mode, keep the host only as tall as its rows. Settings uses `flex-initial`. The narrow seam between rows holds the last highlight. Moving into open space clears it. Touch has no hover in this mode. [SettingsSidebar](../apps/web/src/features/settings/ui/SettingsSidebar.tsx#L65) · [Glide](../apps/web/src/components/ui/glide.tsx#L88)
+- Fade in place on first entry and final exit. Once the fill reaches zero opacity, clear its position and size so a removed row adds nothing to the scroll range. Under reduced motion, keep the fade and set travel to zero. [Glide](../apps/web/src/components/ui/glide.tsx#L27)
 - Never key `:has()` or `group-has-*` on highlight, hover or focus. The dropdown's old `group-has-[[data-variant=destructive][data-highlighted]]/menu:bg-destructive-tint` restyled a median 2,256 elements in 19.6ms per pointer change. Use `data-[variant=destructive]:focus:bg-destructive-tint` on the row. It restyled 14 in 1.4ms. [Destructive menu row](../apps/web/src/components/ui/dropdown-menu.tsx)
 
 ## Nothing jumps

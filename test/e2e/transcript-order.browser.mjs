@@ -16,6 +16,7 @@ import { SCHEMA_SQL } from "../../shared/schema.ts";
 import { LOOPBACK_WEB_ORIGINS } from "../../shared/web-origins.ts";
 import { freePort } from "./remote-access/stack.mjs";
 import { scriptedTurn, startPlatform, until } from "./cloud/platform.mjs";
+import { dismiss } from "./lib/dismiss.mjs";
 import { connectBackend } from "./lib/operations.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -555,7 +556,7 @@ async function run() {
         assert.equal(footerText, duration);
         assert.equal(tokens, "1.0k tok");
         assert.equal(cost, "$0.03");
-        await page.keyboard.press("Escape");
+        await dismiss(page, list);
         await page.waitForFunction(
           (el) => el === globalThis.document.activeElement,
           await details.elementHandle()

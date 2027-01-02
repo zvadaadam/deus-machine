@@ -25,6 +25,7 @@ import { fallbackArtifactTheme } from "../../shared/artifacts/theme.ts";
 import { DEUS_TOOLS_SERVER } from "../../shared/mcp-servers.ts";
 import { SCHEMA_SQL } from "../../shared/schema.ts";
 import { LOOPBACK_WEB_ORIGINS } from "../../shared/web-origins.ts";
+import { dismiss } from "./lib/dismiss.mjs";
 import { installScriptedChat } from "./lib/scripted-chat.mjs";
 import { freePort, until } from "./remote-access/stack.mjs";
 
@@ -454,15 +455,13 @@ async function run() {
     // First Escape while focus is on the parent modal controls exits Comment Mode without closing the modal;
     // second Escape closes the modal cleanly.
     await modal.getByRole("button", { name: /^Comment/ }).focus();
-    await page.keyboard.press("Escape");
-    await toolbar.waitFor({ state: "detached" });
+    await dismiss(page, toolbar);
     assert.equal(
       await modal.isVisible(),
       true,
       "First Escape should exit Comment Mode, not close modal"
     );
-    await page.keyboard.press("Escape");
-    await modal.waitFor({ state: "detached" });
+    await dismiss(page, modal);
 
     // Composer shows structured #1 chip while textarea remains empty
     assert.equal(await composer.inputValue(), "", "Composer textarea should stay clean");
@@ -480,11 +479,8 @@ async function run() {
     const pillModal = page.getByRole("dialog");
     await pillModal.getByText("Comment #1").waitFor();
     const pillToolbar = pillModal.getByRole("toolbar", { name: "Add comments" });
-    await pillToolbar.waitFor();
-    await page.keyboard.press("Escape");
-    await pillToolbar.waitFor({ state: "detached" });
-    await page.keyboard.press("Escape");
-    await pillModal.waitFor({ state: "detached" });
+    await dismiss(page, pillToolbar);
+    await dismiss(page, pillModal);
 
     // 6. Outdated v1 embed's "v2 available" button opens the modal directly on v2
     const outdatedCard = page.locator('[data-no-thread-open="true"]').filter({
@@ -497,8 +493,7 @@ async function run() {
       .frameLocator('iframe[sandbox="allow-scripts"]')
       .frameLocator("#deus-artifact");
     await latestInner.locator("#heading").filter({ hasText: "Release Metrics v2" }).waitFor();
-    await page.keyboard.press("Escape");
-    await latestModal.waitFor({ state: "detached" });
+    await dismiss(page, latestModal);
 
     // 7. The broken page reports its error to its card and in ArtifactsTabView; Fix puts it in the chat's draft
     const brokenCard = page.locator('[data-no-thread-open="true"]').filter({
@@ -668,8 +663,7 @@ async function run() {
       const answer = target.getByRole("textbox", { name: "Your answer…" });
       await writeAnswer.click();
       await answer.fill("Answer draft");
-      await target.keyboard.press("Escape");
-      await answer.waitFor({ state: "detached" });
+      await dismiss(target, answer);
       await thread.getByRole("button", { name: "Broken Chart", exact: true }).click();
       const viewer = target.getByRole("dialog");
       await viewer.getByRole("button", { name: "Fix 1 error" }).click();

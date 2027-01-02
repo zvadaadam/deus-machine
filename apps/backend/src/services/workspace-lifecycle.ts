@@ -257,6 +257,11 @@ export function deleteFailedWorkspace(workspaceId: string): void {
 
 type HoldingTurn = (sessionId: string) => { turnId: string } | undefined;
 type ArchiveTarget = Pick<WorkspaceRow, "id" | "kind" | "provider_workspace_id">;
+type SetupState = Pick<WorkspaceRow, "state" | "setup_status">;
+
+/** Its checkout is being made or its setup script runs. Archiving it would stop that. */
+export const isSettingUp = ({ state, setup_status }: SetupState) =>
+  state === "initializing" || setup_status === "running";
 
 export function repoRemoval(repoId: string, holdingTurn: HoldingTurn, includeOpen = false) {
   const db = getDatabase();
@@ -296,15 +301,14 @@ export function repoRemoval(repoId: string, holdingTurn: HoldingTurn, includeOpe
   // Removal always requires a fresh confirmation after the separate archive step.
   const open = remaining
     ? db
-        .prepare<[string], ArchiveTarget & { starting: number; recoverable: number }>(
-          `SELECT id, kind, provider_workspace_id,
-                  (state = 'initializing' OR setup_status = 'running') AS starting,
+        .prepare<[string], ArchiveTarget & SetupState & { recoverable: number }>(
+          `SELECT id, kind, provider_workspace_id, state, setup_status,
                   (${START_RECOVERABLE("workspaces")}) AS recoverable
              FROM workspaces WHERE repository_id = ? AND state != 'archived' ORDER BY id`
         )
         .all(repoId)
     : [];
-  if (open.some((w) => w.starting)) {
+  if (open.some(isSettingUp)) {
     throw new ConflictError("Wait for workspace setup to finish before removing this project.");
   }
   if (open.some((w) => w.recoverable)) {
@@ -655,7 +659,7 @@ export function markArchived(workspace: ArchiveTarget, archivedBy: string | null
   return write.changes > 0;
 }
 
-/** unarchiveWorkspace publishes after the workflow update. A failed wake publishes through rollbackCloudRestore. */
+/** unarchiveWorkspace publishes it. A failed wake publishes through rollbackCloudRestore. */
 export function markRestored(workspaceId: string, hasLocalCheckout: boolean) {
   const db = getDatabase();
   const row = getWorkspaceRaw(db, workspaceId);

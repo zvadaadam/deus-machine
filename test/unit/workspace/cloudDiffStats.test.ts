@@ -9,7 +9,7 @@ import type { Workspace } from "@/shared/types";
 import type { CloudPresence } from "@/features/workspace/lib/cloudPresence";
 
 vi.mock("@/platform/ws", () => ({ call: vi.fn() }));
-const query = vi.hoisted(() => vi.fn());
+const query = vi.hoisted(() => vi.fn().mockReturnValue({}));
 vi.mock("@tanstack/react-query", async (original) => ({
   ...(await original<typeof import("@tanstack/react-query")>()),
   useQuery: query,
@@ -80,11 +80,33 @@ it("polls the workspace's files and pull request while a background chat works",
     expect(query.mock.lastCall![0].refetchInterval).toBe(status === "working" ? 5000 : false);
     useFileChanges(workspace, true);
     expect(query.mock.lastCall![0].refetchInterval).toBe(false);
-    usePRStatus(workspace.id, { workspace });
-    expect(query.mock.lastCall![0].refetchInterval({ state: {} })).toBe(
-      status === "working" ? 30_000 : false
-    );
+    usePRStatus(workspace);
+    expect(query.mock.lastCall![0].refetchInterval).toBe(status === "working" ? 30_000 : false);
   }
+});
+
+it("polls a pull request while it is open: its checks can end and anyone can merge it", () => {
+  const every = (pr_state: Workspace["pr_state"]) => {
+    usePRStatus({ ...row("workspace", "worktree"), pr_state, pr_ci_status: "passing" });
+    return query.mock.lastCall![0].refetchInterval;
+  };
+  expect(every("open")).toBe(60_000);
+  for (const state of ["merged", "closed", null] as const) expect(every(state)).toBe(false);
+});
+
+it("asks for a pull request where there is a checkout, unless gh is known to be missing or signed out", () => {
+  const asks = (workspace: Workspace | null, github?: object) => {
+    query.mockReturnValue({ data: github });
+    usePRStatus(workspace);
+    return query.mock.lastCall![0].enabled;
+  };
+  const workspace = row("workspace", "worktree");
+  expect(asks(workspace)).toBe(true);
+  expect(asks(workspace, { isInstalled: true, isAuthenticated: true })).toBe(true);
+  expect(asks(workspace, { isInstalled: true, isAuthenticated: false })).toBe(false);
+  expect(asks(workspace, { isInstalled: false, isAuthenticated: false })).toBe(false);
+  expect(asks({ ...workspace, current_session_id: null })).toBe(false);
+  expect(asks(null)).toBe(false);
 });
 
 describe("when the open cloud workspace's computer wakes", () => {

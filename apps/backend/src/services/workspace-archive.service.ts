@@ -1,6 +1,8 @@
 import { stat } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { Origin } from "@zvada/agent-server/protocol";
+import type { WorkspaceStatus } from "@shared/enums";
+import { getWorkspaceDisplayName } from "@shared/lib/workspace-name";
 import {
   encodeOrigin,
   getSessionsByWorkspaceId,
@@ -22,6 +24,7 @@ import { deviceHub } from "./device-hub";
 import { shutDownArchivedSimulators } from "./device-hub/devices";
 import {
   changeWorkspaceState,
+  isSettingUp,
   markArchived,
   markRestored,
   repoRemoval,
@@ -31,59 +34,72 @@ import {
 import { stopWorkspaceSetup } from "./project-environment.service";
 import { invalidate } from "./query-engine";
 import { closeWorkspaceTerminals } from "./terminals.service";
-import { autoProgressStatus } from "./workspace-status.service";
 
 /**
  * Every caller archives the same way. Cloud archive preserves its recovery
- * data. `check`, when given, runs in the queue right before the update, with
- * no await between, and may refuse it (the operator's host re-reads its
- * archive eligibility there).
+ * data. `check`, when given, may refuse the workspace as it stands: before
+ * anything is done to it, and again right before the update, with no await
+ * between (the operator's host re-reads its archive eligibility there).
  */
 export function archiveWorkspace(
   workspaceId: string,
-  check?: () => void,
+  check?: (workspace: WorkspaceRow) => void,
   by?: Origin | null
 ): Promise<void> {
-  return changeWorkspaceState(workspaceId, async () => {
+  const read = () => {
     const workspace = getWorkspaceRaw(getDatabase(), workspaceId);
     if (!workspace) throw new NotFoundError("Workspace not found");
-    if (workspace.state === "archived") {
-      check?.();
-      return;
-    }
+    check?.(workspace);
+    return workspace;
+  };
+  return changeWorkspaceState(workspaceId, async () => {
+    let workspace = read();
+    if (workspace.state === "archived") return;
     if (workspace.kind === "cloud" && workspace.provider_workspace_id) {
       // Confirm suspension before advertising the workspace as closed.
       await pauseCloudWorkspace({
         ...workspace,
         provider_workspace_id: workspace.provider_workspace_id,
       });
+      workspace = read();
     }
-
-    check?.();
     if (!markArchived(workspace, encodeOrigin(by))) return;
-    // The individual archive has committed even if the workflow update fails.
-    try {
-      autoProgressStatus(workspaceId, "done", { force: true });
-    } finally {
-      await finishArchive([workspace]);
-    }
+    await finishArchive([workspace]);
   });
+}
+
+/** An idle chat can still have a paused send. Archiving discards its queue. */
+function requireEmptyQueues(chats: readonly { id: string }[], place: string) {
+  for (const { id } of chats) {
+    const queue = queuedMessages(id);
+    if (queue.items.length)
+      throw new ConflictError(`Send or remove the queued messages in ${place} before archiving.`);
+    if (queue.limit?.continues)
+      throw new ConflictError(
+        `A chat in ${place} is scheduled to continue. Cancel it or wait for it to finish.`
+      );
+  }
+}
+
+/**
+ * The `check` for a workspace archived with others because it is finished. Nobody looks at it on its own,
+ * so it must still have the status they were listed under, and nothing in it may be lost.
+ */
+export function requireFinished(workspace: WorkspaceRow, status: WorkspaceStatus) {
+  const name = `“${getWorkspaceDisplayName(workspace)}”`;
+  if (workspace.state === "archived" || workspace.status !== status)
+    throw new ConflictError(`${name} moved to another group before it could be archived.`);
+  if (isSettingUp(workspace))
+    throw new ConflictError(`Wait for setup in ${name} to finish before archiving.`);
+  const chats = getSessionsByWorkspaceId(getDatabase(), workspace.id);
+  if (chats.some(({ id }) => holdingTurn(id)))
+    throw new ConflictError(`A chat in ${name} is still active. Stop it or wait for it to finish.`);
+  requireEmptyQueues(chats, name);
 }
 
 export function reviewRepoRemoval(repoId: string, includeOpen = false) {
   const review = repoRemoval(repoId, holdingTurn, includeOpen);
-  // An idle chat can still have a paused send. Archiving discards its queue.
-  for (const { id } of review.chats) {
-    const queue = queuedMessages(id);
-    if (queue.items.length)
-      throw new ConflictError(
-        "Send or remove the queued messages in this project before archiving."
-      );
-    if (queue.limit?.continues)
-      throw new ConflictError(
-        "A chat is scheduled to continue. Cancel it or wait for it to finish."
-      );
-  }
+  requireEmptyQueues(review.chats, "this project");
   return review;
 }
 
@@ -97,10 +113,7 @@ export function archiveRepoWorkspaces(repoId: string, workspaceIds: string[]): P
         if (!isDeepStrictEqual(currentIds, workspaceIds)) {
           throw new ConflictError("The open workspaces changed. Review the project again.");
         }
-        for (const workspace of open) {
-          markArchived(workspace, null);
-          autoProgressStatus(workspace.id, "done", { force: true });
-        }
+        for (const workspace of open) markArchived(workspace, null);
         return open;
       })
       .immediate();
@@ -193,12 +206,6 @@ export function unarchiveWorkspace(workspaceId: string): Promise<void> {
         throw err;
       }
     }
-    try {
-      if (getWorkspaceRaw(getDatabase(), workspaceId)?.status === "done") {
-        autoProgressStatus(workspaceId, "in-progress", { force: true });
-      }
-    } finally {
-      invalidate(["workspaces", "sessions"]);
-    }
+    invalidate(["workspaces", "sessions"]);
   });
 }

@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import type {
   ProviderAccount,
   ProviderAuthMethod,
@@ -27,7 +28,6 @@ import {
   waitForProviderAccountLogin,
   type ProviderAccountTransport,
 } from "../../api/provider-accounts.service";
-import { SegmentedControl } from "./SegmentedControl";
 
 type ConnectionState =
   | { stage: "idle" }
@@ -89,7 +89,6 @@ export function ProviderAccountDialog({
   const readsSecret = method === "api_key" || Boolean(tokenSetup);
   const secretLabel = method === "api_key" ? "API key" : "subscription token";
   const saving = connection.stage === "saving";
-  const busy = saving || connection.stage === "starting" || connection.stage === "waiting";
 
   const cancelPending = async () => {
     const current = pending.current;
@@ -370,10 +369,8 @@ export function ProviderAccountDialog({
                   {!replacingAccount && provider.authMethods.length > 1 && (
                     <SegmentedControl
                       mode="group"
-                      size="sm"
                       label={`${provider.name} connection method`}
                       value={method}
-                      disabled={busy}
                       onValueChange={(next) => {
                         setMethod(next);
                         setSecret("");
@@ -399,7 +396,6 @@ export function ProviderAccountDialog({
                         maxLength={80}
                         value={label}
                         onChange={(event) => setLabel(event.target.value)}
-                        disabled={busy}
                       />
                     </div>
                   )}
@@ -457,7 +453,6 @@ export function ProviderAccountDialog({
                         placeholder={`Paste ${secretLabel}`}
                         value={secret}
                         onChange={(event) => setSecret(event.target.value)}
-                        disabled={busy}
                       />
                       <p className="text-text-muted text-xs">
                         {method === "api_key"
@@ -476,9 +471,7 @@ export function ProviderAccountDialog({
                       size="sm"
                       type="submit"
                       disabled={
-                        busy ||
-                        !provider.authMethods.includes(method) ||
-                        (readsSecret && !secret.trim())
+                        !provider.authMethods.includes(method) || (readsSecret && !secret.trim())
                       }
                     >
                       {submitLabel}

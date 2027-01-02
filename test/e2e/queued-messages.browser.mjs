@@ -19,6 +19,7 @@ import { createServer } from "vite";
 import { SCHEMA_SQL } from "../../shared/schema.ts";
 import { LOOPBACK_WEB_ORIGINS } from "../../shared/web-origins.ts";
 import { personText } from "../../apps/backend/test/fixtures/turn-input.ts";
+import { dismiss } from "./lib/dismiss.mjs";
 import { connectBackend } from "./lib/operations.mjs";
 import { assertSidebarGestures, seedSidebarGestures } from "./lib/sidebar-gestures.mjs";
 import { freePort, until } from "./remote-access/stack.mjs";
@@ -650,7 +651,7 @@ async function run() {
       await copy.waitFor();
     };
     await openByKeyboard(row);
-    await page.keyboard.press("Escape");
+    await dismiss(page, page.getByRole("menu"));
     const focused = (target) => target.evaluate((el) => el === globalThis.document.activeElement);
     await until(() => focused(row), 8000, "focus on the workspace after Escape");
     const activate = async (name, key) => {
@@ -761,7 +762,7 @@ async function run() {
     await clipboardIs(url + "?session=" + sessionId);
     assert.equal(await tab.getAttribute("aria-selected"), "false");
     await openByKeyboard(tab, "ContextMenu");
-    await page.keyboard.press("Escape");
+    await dismiss(page, page.getByRole("menu"));
     await until(() => focused(tab), 8000, "focus on the inactive chat after Escape");
     await openByKeyboard(tab);
     await activate("Copy link", "Space");

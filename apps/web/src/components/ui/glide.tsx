@@ -3,7 +3,10 @@ import { cn } from "@/shared/lib/utils";
 
 type GlideProps = { className: string; selected?: string } & (
   | { rows: string; follow?: never }
-  | { rows?: never; follow: "data-highlighted" | "data-selected" | "aria-selected" }
+  | {
+      rows?: never;
+      follow: "data-highlighted" | "data-selected" | "aria-selected" | "aria-pressed";
+    }
 );
 
 /** Place inside a relative, isolated list. The caller supplies the row fill and radius. */
@@ -109,7 +112,14 @@ export function Glide({ rows, follow, selected, className }: GlideProps) {
         "hidden",
         ...(follow ? [follow] : []),
         ...(selected
-          ? ["aria-current", "aria-selected", "aria-checked", "data-active", "data-state"]
+          ? [
+              "aria-current",
+              "aria-selected",
+              "aria-pressed",
+              "aria-checked",
+              "data-active",
+              "data-state",
+            ]
           : []),
       ],
     });

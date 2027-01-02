@@ -3,7 +3,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { BoardDetail } from "@shared/boards";
 import { api } from "@shared/api";
 import { BoardComposer } from "@/features/board/BoardComposer";
 import { useWorkspaceMention } from "@/features/board/WorkspaceMention";
@@ -12,6 +11,7 @@ import {
   sessionComposerActions,
 } from "@/features/session/store/sessionComposerStore";
 import { isImeComposing } from "@/shared/lib/keyboard";
+import { makeBoard } from "./fixtures";
 
 const calls = vi.hoisted(() => ({
   textareaProps: null as ComponentProps<"textarea"> | null,
@@ -39,25 +39,7 @@ vi.mock("react", async (importOriginal) => {
   return { ...react, useLayoutEffect: react.useEffect };
 });
 
-const board: BoardDetail = {
-  id: "board-ime",
-  name: "Release",
-  workspace_id: "lead",
-  coordinator_name: "Lead",
-  project_name: "Studio",
-  last_seq: 1,
-  waiting: 0,
-  delivery_session_id: "chat-1",
-  delivery_title: null,
-  delivery_chat: 1,
-  delivery_harness: "claude-code",
-  read_only: null,
-  coordinator_model: "claude-code:sonnet",
-  worker_models: ["claude-code:sonnet"],
-  workspaces: {
-    mobile: { name: "Mobile", archived: false },
-  },
-};
+const board = makeBoard();
 
 function makeKeyEvent(
   nativeEvent: Partial<Pick<globalThis.KeyboardEvent, "isComposing" | "keyCode">>

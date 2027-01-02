@@ -165,9 +165,9 @@ it("removes a project with no workspaces or folder, and reports a missing projec
 it("offers only this project's open local workspaces for archive and still requires a new confirmation", async () => {
   db.exec(`
     INSERT INTO repositories (id, name) VALUES ('r', 'Project'), ('other', 'Other');
-    INSERT INTO workspaces (id, repository_id, slug, state) VALUES
-      ('a', 'r', 'one', 'error'), ('b', 'r', 'two', 'ready'),
-      ('c', 'r', 'old', 'archived'), ('d', 'other', 'other', 'ready');
+    INSERT INTO workspaces (id, repository_id, slug, state, status) VALUES
+      ('a', 'r', 'one', 'error', 'in-progress'), ('b', 'r', 'two', 'ready', 'in-review'),
+      ('c', 'r', 'old', 'archived', 'done'), ('d', 'other', 'other', 'ready', 'in-progress');
     INSERT INTO sessions (id, workspace_id) VALUES ('chat', 'a');
   `);
   expect(await review("r")).toEqual({ step: "archive", workspaceIds: ["a", "b"] });
@@ -175,12 +175,10 @@ it("offers only this project's open local workspaces for archive and still requi
   await archive("r", ["a", "b"]);
   expect(closeBrowserSession).toHaveBeenCalledExactlyOnceWith("chat");
   expect(invalidate).toHaveBeenCalledExactlyOnceWith(["workspaces"]);
+  // Archiving says nothing about how far the work got.
   expect(
-    db
-      .prepare("SELECT id FROM workspaces WHERE state='archived' AND status='done' ORDER BY id")
-      .pluck()
-      .all()
-  ).toEqual(["a", "b"]);
+    db.prepare("SELECT status FROM workspaces WHERE state='archived' ORDER BY id").pluck().all()
+  ).toEqual(["in-progress", "in-review", "done"]);
   const after = await preview("r");
   expect(after.counts).toEqual({ archivedWorkspaces: 3, chats: 1, automations: 0, artifacts: 0 });
   await remove("r", after);
@@ -204,7 +202,7 @@ it("rechecks the whole group after earlier workspace operations and rolls back a
   await previous;
   finishTurn("chat");
   invalidate.mockClear();
-  db.exec(`CREATE TRIGGER fail_second BEFORE UPDATE OF status ON workspaces
+  db.exec(`CREATE TRIGGER fail_second BEFORE UPDATE OF state ON workspaces
     WHEN NEW.id = 'b' BEGIN SELECT RAISE(ABORT, 'second archive failed'); END;`);
   await expect(archive("r", ["a", "b"])).rejects.toThrow("second archive failed");
   expect(await review("r")).toEqual({ step: "archive", workspaceIds: ["a", "b"] });

@@ -382,7 +382,7 @@ describe("updateWorkspace", () => {
     }
   );
 
-  it("restores an archived workspace, returning a done workspace to in-progress", async () => {
+  it("restores an archived workspace with the status it had", async () => {
     mockStmt.get.mockReturnValue({ ...MOCK_CREATED_WORKSPACE, state: "archived", status: "done" });
 
     await run(api.updateWorkspace, { workspaceId: "ws-test-uuid", state: "ready" });
@@ -391,8 +391,7 @@ describe("updateWorkspace", () => {
     expect(mockDb.prepare).toHaveBeenCalledWith(
       "UPDATE workspaces SET state = CASE WHEN current_session_id IS NULL THEN 'error' ELSE 'ready' END WHERE id = ?"
     );
-    expect(mockStmt.run).toHaveBeenCalledWith("ws-test-uuid");
-    expect(mockStmt.run).toHaveBeenCalledWith("in-progress", "ws-test-uuid");
+    expect(mockStmt.run.mock.calls).toEqual([["ws-test-uuid"]]);
     expect(mockInvalidate).toHaveBeenCalledWith(["workspaces", "sessions"]);
   });
 

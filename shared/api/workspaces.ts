@@ -126,7 +126,9 @@ export const updateWorkspace = write({
 
 export const archiveWorkspace = write({
   name: "archiveWorkspace",
-  input: workspaceId,
+  // `expectedStatus` archives it as one of a finished group: only while it still has that status and archiving
+  // would cut nothing short, be it setup, an active chat or a waiting message.
+  input: workspaceId.extend({ expectedStatus: WorkspaceStatusSchema.optional() }),
   output: out<void>(),
 });
 

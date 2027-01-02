@@ -1,4 +1,4 @@
-import { useRef, type ReactElement, type RefObject } from "react";
+import type { ReactElement, RefObject } from "react";
 import { Archive, FolderOpen, Link, Pencil } from "lucide-react";
 import { ContextMenu, ContextMenuItem, ContextMenuSub } from "@/components/ui/context-menu";
 import { canArchive } from "@/features/workspace/lib/startState";
@@ -25,21 +25,8 @@ export function WorkspaceMenu({
   onOpenChange?: (open: boolean) => void;
 }) {
   const actions = useWorkspaceRowActions();
-  const openingDialogRef = useRef(false);
   return (
-    <ContextMenu
-      trigger={trigger}
-      onOpenChange={(open) => {
-        onOpenChange?.(open);
-        if (open) openingDialogRef.current = false;
-      }}
-      onCloseAutoFocus={(event) => {
-        if (openingDialogRef.current) {
-          openingDialogRef.current = false;
-          event.preventDefault();
-        }
-      }}
-    >
+    <ContextMenu trigger={trigger} onOpenChange={onOpenChange}>
       {!isActive && (
         <ContextMenuItem onSelect={onOpenWorkspace}>
           <FolderOpen />
@@ -47,12 +34,7 @@ export function WorkspaceMenu({
         </ContextMenuItem>
       )}
       {actions && workspace.state !== "archived" && (
-        <ContextMenuItem
-          onSelect={() => {
-            openingDialogRef.current = true;
-            actions.rename(workspace, rowRef.current);
-          }}
-        >
+        <ContextMenuItem onSelect={() => actions.rename(workspace, rowRef.current)}>
           <Pencil />
           Rename
         </ContextMenuItem>

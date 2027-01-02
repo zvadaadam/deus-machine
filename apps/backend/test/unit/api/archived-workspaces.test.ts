@@ -88,6 +88,26 @@ it("keeps the original archive time and actor when a stale device archives again
   expect(sendFrame).not.toHaveBeenCalled();
 });
 
+it("archives one of a finished group only while it has the group's status and no setup runs", async () => {
+  const withTheDone = () =>
+    call("archiveWorkspace", "write", { workspaceId: "w", expectedStatus: "done" });
+  const moved = /^“.+” moved to another group before it could be archived\.$/;
+  await expect(withTheDone()).rejects.toThrow(moved);
+  // Archiving would stop the script, and Undo cannot resume it.
+  db.exec("UPDATE workspaces SET status='done', setup_status='running' WHERE id='w'");
+  await expect(withTheDone()).rejects.toThrow(
+    /^Wait for setup in “.+” to finish before archiving\.$/
+  );
+  expect(db.prepare("SELECT state, setup_status FROM workspaces WHERE id='w'").get()).toEqual({
+    state: "ready",
+    setup_status: "running",
+  });
+  db.exec("UPDATE workspaces SET setup_status='completed' WHERE id='w'");
+  await withTheDone();
+  // Another window can still list it, and its Undo would bring back what this one put away.
+  await expect(withTheDone()).rejects.toThrow(moved);
+});
+
 it("reads one project's archived rows newest first with parsed origins and legacy times", async () => {
   expect(registry.find("archivedWorkspaces")).toBe(api.archivedWorkspaces);
   expect(registry.find("archivedWorkspaces")).toMatchObject({ kind: "read" });

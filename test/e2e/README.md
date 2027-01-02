@@ -9,6 +9,9 @@ run's folder, so git never climbs out of a test folder under `.context/` into
 this checkout; start a backend yourself for a runner (`dev:web` below) with
 `DEUS_VAULT_NO_KEYCHAIN=1` too.
 
+Close a dialog, menu or popover with `dismiss` (`lib/dismiss.mjs`). A script's bare Escape can land
+in the few milliseconds when Radix has no top layer, and then closes nothing.
+
 ## Test Files
 
 `node --import tsx test/e2e/database-owner.runtime.mjs` reopens a Node 22 backend after its desktop pipes close

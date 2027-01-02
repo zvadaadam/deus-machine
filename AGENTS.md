@@ -78,7 +78,7 @@ Backend ⊃ Agent engine (apps/agent-server/) — in process, the standard wire 
 
 **Agent engine** (`apps/agent-server/`) — Stateless. `@zvada/agent-server` with deus's seams: the Deus tools (one source, `deusTools`, with the session tools the backend adds beside them (`chatTools`), handed to the engine as `hostTools`: the engine gives them to every harness as the MCP server `deus_chat_tools`, in process for Claude and at its own loopback for Codex and Gemini, and each call names the session, the turn and its mode), the tool policy and checkpoint hooks. No DB access, no direct frontend communication; the tools reach the backend through `host-link.ts`, which the backend registers (`startEngine`). Keep blocking work off it: it shares the backend's event loop. A turn does not survive the process (the engine keeps turns in memory), so at engine start every local chat the database still shows working or waiting is settled as an error saying Deus quit mid-turn (`settleInterruptedSessions` in `services/agent/persistence.ts`; cloud chats are the platform's to settle).
 
-**What an agent is told.** `config.systemPromptAppend` (`services/agent/system-prompt.ts` with the session tools' words) holds only what is true for the whole conversation, so it is the same on every turn. What can change goes in the turn's input as one marked `<deus-context>` note before the person's message: setup, the Device tab's device, handing the browser to the person, load on this computer, renaming (only where Deus cannot name the chat itself), artifact templates, a bot's folder and the bot rules. `services/agent/turn-context.ts` owns the list and says an item only when it is new or changed, and everything again after a compaction, a restart or a note whose turn ended before the agent spoke. An `@template` brief goes with its own message. `fromEngine` drops the note where events come in, so it is never stored or shown. To tell an agent something that can change, add an item there.
+**What an agent is told.** `config.systemPromptAppend` (`services/agent/system-prompt.ts` with the session tools' words) holds only what is true for the whole conversation, so it is the same on every turn. What can change goes in the turn's input as one marked `<deus-context>` note before the person's message: setup, the Device tab's device, handing the browser to the person, load on this computer, renaming (only where Deus cannot name the chat itself), artifact templates, a bot's folder and the bot rules, and a board's instructions for its coordinator. `services/agent/turn-context.ts` owns the list and says an item only when it is new or changed, and everything again after a compaction, a restart or a note whose turn ended before the agent spoke. An `@template` brief goes with its own message. `fromEngine` drops the note where events come in, so it is never stored or shown. To tell an agent something that can change, add an item there.
 
 **Load on this computer.** `services/machine-load.ts` reads the Mac's load per
 core, idle CPU time and memory pressure on demand. Callers share readings for
@@ -636,6 +636,7 @@ It starts the local job in `workspace-checkout.ts`. The lifecycle owner
 and writes `state`,
 `init_stage`, `setup_status`, `init_fetch_issue`, `error_message` and `error_detail`.
 The owner also records `archived_at` and `archived_by` when a workspace is archived.
+Archiving and restoring leave its status (In Progress, In Review, Done) as it was.
 A rename is refused on an archived chat or workspace. A title Deus gives, at a start or from a message, names only an unnamed chat or workspace, archived or not, so a rename always stands.
 `workspace-lifecycle-fence.test.ts` checks the owner's imports and checks backend
 SQL and the integration CLI for lifecycle writes. Each local start has an
@@ -777,12 +778,22 @@ New board, in the sidebar or the command palette, is the only way to make a boar
 Its form (`/b/new`) asks for a name, a local project, a coordinator model and one or more worker models.
 `createBoard` reserves the board and its workspace in one transaction. The empty channel opens
 immediately and accepts posts when the checkout and first chat are ready. A retry keeps the first
-chat’s reserved id and harness. Clicking the board’s name opens About this board in the thread’s column, over
-an open thread, which keeps its reply and scroll underneath. It shows the coordinator, the chat your messages
-go to, each workspace with its state, and the board’s models. Rename is there, and each model change saves at once.
-The sidebar lists the workspaces a board’s coordinator started under it and nowhere else. One the person started
-stays in its project even when a post is about it. `boardOf` in `features/board/sidebar.ts` decides which
-board opens and which workspaces leave their project.
+chat’s reserved id and harness.
+A board opens with its panel (`BoardPanel.tsx`) beside the channel. The panel and a thread share one column, so
+both have the width the person gave it, and a thread slides over the panel. On a phone either covers the channel.
+Hiding the panel holds for every board and is remembered on the device (`view.ts`).
+Workspaces lists what the coordinator started or posted about, by status, newest first. Archive all puts away what is
+done or canceled, with one Undo for all. One that moved on, is being set up, has an active chat or a waiting
+message stays (`requireFinished`), and Deus says why. Each change in Models saves at once. Settings has the name, the
+person’s instructions and Archive board. Both fields save when the person leaves them, and hold what was typed
+until the board has it, wherever the person goes meanwhile (`savedWords.ts`).
+The coordinator reads `boards.instructions` in its turn’s note, so a change reaches its next turn and never its workers.
+Checks end and pull requests merge while no chat works, so the panel asks GitHub about what is in review, and so
+does the backend after each turn in the coordinator’s workspace (`turnWatch` in `services/boards/coordinator-wake.ts`).
+The sidebar lists the workspaces a board’s coordinator started under it and nowhere else: the Coordinator and
+what is not finished, while the board or one of them is on screen. Its chevron folds that list, remembered per board.
+One the person started stays in its project even when a post is about it. `boardOf` in
+`features/board/sidebar.ts` decides which board opens and which workspaces leave their project.
 Its Coordinator row opens the chat the board delivers to.
 The page shows “The coordinator is working…” while that chat works.
 
@@ -794,7 +805,7 @@ model that has left the lists. `start_session` refuses it for a worker. Posts an
 agent, which may refuse it. A change applies to later sends and new workers.
 A board delivers to a chat on its model’s agent in its workspace: its current chat while it fits,
 else the newest that does. The reads show that chat by the same rule (`boardTables` in
-`services/boards/store.ts`). With none, a delivery or a changed model opens one (`coordinatorChat`), and a read
+`services/boards/store.ts`). With none, a delivery or a changed coordinator model opens one (`coordinatorChat`), and a read
 shows none. They also pass over a chat on its first turn through a gateway, which a read shows until its row
 names the gateway. Earlier receipts stay on the chats that received them, and a worker still reports to the chat
 that started it. A post runs its board’s model. Worker news does too while the chat runs its agent
@@ -807,8 +818,9 @@ The board tools name no board: it is the one of the chat’s workspace (`boardFo
 A coordinator picks from its board’s worker models for every chat it starts, in an existing workspace too.
 For a new workspace the host records the choice in `board_workers`, so the sidebar can show the worker before
 its first report. A worker’s chat with no recorded model
-runs that choice (`assignedModel`), as after a failed start. The `boards` read carries each board’s
-`workspace_ids`, the workspaces its coordinator started (`board_workers`), by name.
+runs that choice (`assignedModel`), as after a failed start. The `boards` read carries all the sidebar draws of a
+board: how many questions wait and which workspaces they are about, and `workspace_ids`, those its coordinator
+started (`board_workers`), newest first.
 
 Each chat pins whether it has the board tools in `sessions.board_tools` before its agent conversation starts.
 A fresh chat in a coordinator workspace gets `read_board`, `post_to_board` and `react_to_board`
@@ -822,7 +834,7 @@ The person and the coordinator can react to any message on a writable board. Rea
 The host counts coordinator posts that mention `@you` in prose. The board header jumps to the exact post, offering a menu when several are waiting.
 An answer links back to one question (`answer_to`) and closes it when the coordinator receives it. New comments (`0`) leave questions open. Older replies (`NULL`) keep their original thread-wide behavior.
 On a writable board, the last valid consecutive run of single-line numbered options (preferring one after `@you`) on a waiting post lets the person answer in one tap.
-Workspace chips carry the sidebar’s live status marks. In About this board, each workspace row counts its own questions by the post's explicit subject.
+Workspace chips carry the sidebar’s live status marks. In the panel, each workspace row counts its own questions by the post's explicit subject.
 A file chip opens the working file in the post’s subject workspace, or in the board’s workspace when the post has no subject.
 A pasted image or a coordinator's `post_to_board.attachments` file gets a snapshot in `<database>.board-media/`.
 The post holds its ID in `board_attachments`. Include the directory when copying the database. Board delivery reads the saved image into the coordinator's turn, including on retry.
@@ -1043,9 +1055,10 @@ Remote access is bound to the Deus account, like Conductor's and ChatGPT's:
   (`assistants-host.test.ts` holds every read-only tool to SQLite's change
   count). When a status read finds an agent ready, a step the person armed
   can check again and confirm.
-  `read_pull_requests` asks GitHub now for up to 20 session references,
-  three lookups at a time. It answers once per workspace it resolves, in the
-  order asked, and changes no row. If time runs out while finding the sessions,
+  `read_pull_requests` asks GitHub now for up to 20 session references. Every
+  lookup of a workspace's pull request, the app's own included, waits for one of the same three
+  places (`withLookupPlace` in `services/gh.service.ts`). It answers once per
+  workspace it resolves, in the order asked, and changes no row. If time runs out while finding the sessions,
   the last line counts unread session references. When it cannot check a workspace,
   it says why if known, including when there is no local checkout or the call
   ran out of time. It marks any saved state "not checked now" and says how
@@ -1524,7 +1537,7 @@ A state change must leave its neighbours in place. Reserve space for a heavier l
 - Never edit outside your worktree directory
 - Never start the app outside your worktree directory
 - Never use npm or yarn
-- Use WebSocket push except for git diffs on working sessions, file changes when a visible local workspace cannot be watched, and device recovery. Because `simctl` sends no reboot event, the hub waits 2.5 s between sweeps of the shown iOS simulators, and the panel polls inventory every 2.5 s only while recovering a device, for at most 30 s.
+- Use WebSocket push except for git diffs on working sessions, file changes when a visible local workspace cannot be watched, pull requests (GitHub cannot push to this computer), and device recovery. Because `simctl` sends no reboot event, the hub waits 2.5 s between sweeps of the shown iOS simulators, and the panel polls inventory every 2.5 s only while recovering a device, for at most 30 s.
 - All colors via CSS variables/tokens, never hardcoded
 
 ## Feedback to Deus

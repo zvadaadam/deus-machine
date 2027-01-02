@@ -1,7 +1,7 @@
 import { Cloud, Laptop } from "lucide-react";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import type { AISettingsScope } from "@/shared/stores/uiStore";
 import { MetaPill } from "./ProviderRow";
-import { SegmentedControl } from "./SegmentedControl";
 
 function countLabel(count: number) {
   return `${count} ${count === 1 ? "issue" : "issues"}`;
@@ -53,14 +53,13 @@ export function ScopeTabs({
       <SegmentedControl
         mode="tabs"
         label="Provider environment"
-        value={scope}
         options={[
           {
             value: "local",
             label: (
               <>
                 <Laptop aria-hidden className="size-3.5" />
-                <span>This computer</span>
+                <span data-medium-label="This computer">This computer</span>
                 {localBadge}
               </>
             ),
@@ -70,7 +69,7 @@ export function ScopeTabs({
             label: (
               <>
                 <Cloud aria-hidden className="size-3.5" />
-                <span>Deus Cloud</span>
+                <span data-medium-label="Deus Cloud">Deus Cloud</span>
                 {cloudBadge}
               </>
             ),

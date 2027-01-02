@@ -30,13 +30,10 @@ export function useRepos() {
  * Add repository mutation
  */
 export function useAddRepo() {
-  const queryClient = useQueryClient();
-
   return useMutation({
     mutationFn: (rootPath: string) => call(api.addRepo, { root_path: rootPath }),
     onSuccess: (_data, rootPath) => {
       track("repo_added", { repo_name: rootPath.split("/").pop() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.workspaces.all });
     },
   });
 }
@@ -76,7 +73,6 @@ export function useAddCloudRepo() {
       call(api.addCloudRepo, input),
     onSuccess: (repo) => {
       track("repo_added", { repo_name: repo.name });
-      queryClient.invalidateQueries({ queryKey: queryKeys.workspaces.all });
       queryClient.invalidateQueries({ queryKey: ["cloudRepositories"] });
     },
   });

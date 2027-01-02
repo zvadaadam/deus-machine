@@ -57,7 +57,11 @@ export const ADDITIVE_COLUMNS: Record<string, Record<string, string>> = {
   },
   turns: { cancelled_by: "TEXT", end_seq: "INTEGER", requested_turn_id: "TEXT" },
   messages: { origin: "TEXT", steer_id: "TEXT" },
-  boards: { coordinator_model: "TEXT", worker_models: "TEXT" },
+  boards: {
+    coordinator_model: "TEXT",
+    worker_models: "TEXT",
+    instructions: "TEXT NOT NULL DEFAULT ''",
+  },
   board_messages: { answer_to: "INTEGER" },
   board_attachments: { size_bytes: "INTEGER", line_count: "INTEGER", text_kind: "TEXT" },
 };
@@ -201,6 +205,8 @@ export const SCHEMA_SQL = `
     -- Local picker values, always written. Nullable because SQLite cannot add NOT NULL to a table that exists.
     coordinator_model TEXT,
     worker_models TEXT,
+    -- What the person wants of the coordinator on every task, in their words.
+    instructions TEXT NOT NULL DEFAULT '',
     -- The sequence counter and the newest post on the board.
     last_seq INTEGER NOT NULL DEFAULT 0
   );

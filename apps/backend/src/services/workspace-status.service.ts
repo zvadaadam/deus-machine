@@ -6,30 +6,21 @@ import { getWorkspaceRaw } from "../db";
  * Auto-progress a workspace's workflow status.
  *
  * Rules:
- * - Sticky states (backlog, canceled) resist auto-progression unless forced
+ * - Sticky states (backlog, canceled) resist auto-progression
  * - Won't regress (in-review won't go back to in-progress)
- * - Force mode (used by archive) overrides both guards
  *
  * IMPORTANT: Does NOT call invalidate(). The caller is responsible for
  * invalidation after its own DB writes. This prevents double WS pushes.
  */
-export function autoProgressStatus(
-  workspaceId: string,
-  target: WorkspaceStatus,
-  opts: { force?: boolean } = {}
-): boolean {
+export function autoProgressStatus(workspaceId: string, target: WorkspaceStatus): boolean {
   const db = getDatabase();
   const ws = getWorkspaceRaw(db, workspaceId);
   if (!ws) return false;
 
   const current = ws.status as WorkspaceStatus;
 
-  if (!opts.force) {
-    // Sticky states resist auto-progression (backlog, canceled)
-    if (STICKY_STATUSES.has(current)) return false;
-    // Don't regress (in-review → in-progress is wrong)
-    if (STATUS_RANK[target] <= STATUS_RANK[current]) return false;
-  }
+  if (STICKY_STATUSES.has(current)) return false;
+  if (STATUS_RANK[target] <= STATUS_RANK[current]) return false;
 
   db.prepare("UPDATE workspaces SET status = ? WHERE id = ?").run(target, workspaceId);
   return true;

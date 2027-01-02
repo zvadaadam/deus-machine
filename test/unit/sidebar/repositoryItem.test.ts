@@ -8,6 +8,7 @@ import { getCleanRepoName, getRepoDisplayTitle } from "@/features/sidebar/lib/ut
 import { RepositoryItem } from "@/features/sidebar/ui/RepositoryItem";
 import type { BoardListItem } from "@shared/boards";
 import type { RepoGroup } from "@shared/types/workspace";
+import { listedBoard } from "../board/fixtures";
 
 vi.mock("@/components/ui/sidebar", async (original) => ({
   ...(await original<typeof import("@/components/ui/sidebar")>()),
@@ -137,20 +138,19 @@ describe("RepositoryItem", () => {
       session("3", "acme/demo"),
     ] as never);
     const [mine, worker, lead] = group!.workspaces;
-    const board = { id: "b", name: "Live playback", workspace_id: lead!.id };
-    const render = (listed?: object[], isCollapsed = false) => {
-      const html = renderRepository(group!, { boards: listed as BoardListItem[], isCollapsed });
+    const render = (boards?: BoardListItem[], isCollapsed = false) => {
+      const html = renderRepository(group!, { boards, isCollapsed });
       return [
         ...[mine, worker, lead].map((w) => html.includes(`data-workspace-id="${w!.id}"`)),
         html.match(/tabular-nums[^>]*>(\d+)</)?.[1],
         html.includes(">New workspace<"),
       ];
     };
-    const boards = [{ ...board, workspace_ids: [worker!.id] }];
+    const boards = [listedBoard("b", lead!.id, worker!.id)];
     expect(render(boards)).toEqual([true, false, false, "1", false]);
     expect(render(boards, true)[3]).toBe("1");
     // All on the board: the project is empty, and offers a workspace of its own.
-    const all = [{ ...board, workspace_ids: [worker!.id, mine!.id] }];
+    const all = [listedBoard("b", lead!.id, worker!.id, mine!.id)];
     expect(render(all)).toEqual([false, false, false, undefined, true]);
     // No Boards section here, or the board is not on its list.
     for (const listed of [undefined, []])

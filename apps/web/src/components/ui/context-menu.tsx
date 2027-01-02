@@ -32,12 +32,10 @@ function keepTouchForDrag(event: SyntheticEvent) {
 export function ContextMenu({
   trigger,
   children,
-  onCloseAutoFocus,
   touchDrag,
   ...props
 }: ComponentProps<typeof Menu.Root> & {
   trigger: ReactElement;
-  onCloseAutoFocus?: ComponentProps<typeof Menu.Content>["onCloseAutoFocus"];
   touchDrag?: boolean;
 }) {
   return (
@@ -51,7 +49,13 @@ export function ContextMenu({
         {trigger}
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Content className={contentClass} onCloseAutoFocus={onCloseAutoFocus}>
+        <Menu.Content
+          className={contentClass}
+          onCloseAutoFocus={(event) => {
+            // The row gets the focus back unless the chosen item put it somewhere: a dialog, a composer.
+            if (document.activeElement !== document.body) event.preventDefault();
+          }}
+        >
           <DropdownMenuGlide />
           {children}
         </Menu.Content>

@@ -33,6 +33,7 @@ import {
 import { invalidate } from "../services/query-engine";
 import {
   archiveWorkspace,
+  requireFinished,
   unarchiveWorkspace,
   wakeWorkspace,
 } from "../services/workspace-archive.service";
@@ -93,12 +94,7 @@ export default [
     const { ok: _ok, ...diff } = outcome;
     return diff;
   }),
-  handle(api.prStatus, ({ workspaceId }) => {
-    const { workspace, workspacePath } = loadWorkspace(workspaceId);
-    // Guarded by epoch and shared with background refreshes, so an older
-    // lookup that finishes late never overwrites a newer snapshot.
-    return fetchAndApplyPrStatus(workspace.id, workspacePath);
-  }),
+  handle(api.prStatus, ({ workspaceId }) => fetchAndApplyPrStatus(workspaceId)),
   handle(api.ghStatus, () => getGhIdentity()),
   handle(api.ghLogin, startGhLogin),
   handle(api.ghLoginDone, ghLoginDone),
@@ -106,7 +102,12 @@ export default [
 
   handle(api.createWorkspace, createWorkspace),
   handle(api.updateWorkspace, ({ workspaceId }) => unarchiveWorkspace(workspaceId)),
-  handle(api.archiveWorkspace, ({ workspaceId }) => archiveWorkspace(workspaceId)),
+  handle(api.archiveWorkspace, ({ workspaceId, expectedStatus }) =>
+    archiveWorkspace(
+      workspaceId,
+      expectedStatus && ((workspace) => requireFinished(workspace, expectedStatus))
+    )
+  ),
   handle(api.updateWorkspaceTitle, ({ workspaceId, title }) => {
     const db = getDatabase();
     const workspace = getWorkspaceRaw(db, workspaceId);

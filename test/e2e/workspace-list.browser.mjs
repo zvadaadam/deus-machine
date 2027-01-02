@@ -10,6 +10,7 @@ import Database from "better-sqlite3";
 import { chromium } from "playwright";
 import { createServer } from "vite";
 import { queryKeys } from "../../apps/web/src/shared/api/queryKeys.ts";
+import { dismiss } from "./lib/dismiss.mjs";
 import { connectBackend } from "./lib/operations.mjs";
 import { createStack, freePort, until } from "./remote-access/stack.mjs";
 
@@ -530,6 +531,14 @@ test("remove a project from its header and review the archived workspaces before
   const dialog = page.getByRole("dialog", { name: "Remove orchard from Deus?" });
   const archive = dialog.getByRole("button", { name: "Archive workspaces" });
   const remove = dialog.getByRole("button", { name: "Remove", exact: true });
+
+  // What an item opens keeps the keyboard. The closing menu does not take it back to the row.
+  await header.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "New workspace" }).click();
+  await item.waitFor({ state: "detached" });
+  await page.keyboard.type("Plant apples");
+  const composer = page.getByLabel("Message to start a new workspace");
+  assert.equal(await composer.inputValue(), "Plant apples");
 
   await header.click({ button: "right" });
   await item.click();
@@ -1122,8 +1131,7 @@ for (const mode of ["web", "desktop"]) {
     const menu = page.getByRole("menu");
     await menu.getByRole("menuitem", { name: /^blue, cloud\b/ }).waitFor();
     await menu.getByRole("menuitem", { name: /^green, cloud\b/ }).waitFor();
-    await page.keyboard.press("Escape");
-    await menu.waitFor({ state: "detached" });
+    await dismiss(page, menu);
     await page.keyboard.press("Control+2");
     await group.getByRole("button", { name: "Archived (1)", exact: true }).waitFor();
     await group.getByRole("button", { name: "Restore on-another-computer" }).waitFor();

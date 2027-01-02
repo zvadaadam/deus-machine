@@ -5,11 +5,11 @@ import {
   ScriptedAgent,
   createScriptedTransformer,
 } from "@zvada/agent-server/core";
-import { personInput } from "../../../apps/backend/test/fixtures/turn-input.ts";
+import { noteText, personInput } from "../../../apps/backend/test/fixtures/turn-input.ts";
 
 /**
  * Run the production tool and event paths with a deterministic local agent. `turn` reads the input as
- * the person sent it, without the note Deus puts before it.
+ * the person sent it, and apart from it the `note` Deus puts before it.
  */
 export async function installScriptedChat(turn, extraModels = []) {
   const { AgentLink } = await import("../../../apps/backend/src/services/agent/client.ts");
@@ -37,7 +37,8 @@ export async function installScriptedChat(turn, extraModels = []) {
     }
   }
   const agent = new LocalFixture({
-    turn: (request) => turn({ ...request, input: personInput(request.input) }),
+    turn: (request) =>
+      turn({ ...request, input: personInput(request.input), note: noteText(request.input) }),
     hostTools: ({ sessionId }) => chatTools(sessionId, deusTools(sessionId)),
   });
   const runtime = new AgentRuntime(new AgentRegistry().register(agent, createScriptedTransformer));

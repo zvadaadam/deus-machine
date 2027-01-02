@@ -17,7 +17,7 @@ import { cn } from "@/shared/lib/utils";
 import { WorkflowStatusIcon } from "./WorkflowStatusIcon";
 
 /** Where the workspace is in its git journey — drives the icon glyph and color. */
-export type GitLifecycle =
+type GitLifecycle =
   | "merged"
   | "closed"
   | "conflicts"
@@ -31,7 +31,7 @@ export type GitLifecycle =
   | "manual";
 
 /** PR-only lifecycle — ignores the manual workflow override. */
-export type PrLifecycle = Exclude<GitLifecycle, "manual">;
+type PrLifecycle = Exclude<GitLifecycle, "manual">;
 
 export function derivePrLifecycle(workspace: Workspace): PrLifecycle {
   if (workspace.pr_state === "merged") return "merged";
@@ -151,7 +151,10 @@ export function gitLifecycleLabel(workspace: Workspace, lifecycle = deriveGitLif
     .with("ci_failing", () => "Checks failing")
     .with("ci_pending", () => "Checks running")
     .with("changes_requested", () => "Changes requested")
-    .with("open", () => (workspace.pr_review_status === "approved" ? "Approved" : "Open"))
+    .with("open", () => {
+      if (workspace.pr_review_status === "approved") return "Approved";
+      return workspace.pr_ci_status === "passing" ? "Checks passed" : "Open";
+    })
     .with("linked", () => "PR")
     .with("local", () => null)
     .exhaustive();

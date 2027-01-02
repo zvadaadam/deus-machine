@@ -129,6 +129,14 @@ it("shows a picked PR until a conclusive lookup rules it out", () => {
   ).toEqual({ type: "create_pr" });
 });
 
+it.each(["merged", "closed"] as const)("says %s when another lookup saw it first", (pr_state) => {
+  const lookup = { ...settled, data: readyPR };
+  expect(derivePRActionState(lookup, undefined, { ...saved, pr_state: "open" }).type).toBe(
+    "ready_to_merge"
+  );
+  expect(derivePRActionState(lookup, undefined, { ...saved, pr_state }).type).toBe(pr_state);
+});
+
 it("keeps a saved review requirement through a failed lookup", () => {
   const lookup = { ...settled, data: { has_pr: false, error: "timeout" } } as const;
   const workspace = { ...saved, pr_state: "open", pr_review_status: "review_required" } as const;

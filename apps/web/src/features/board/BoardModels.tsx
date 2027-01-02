@@ -1,10 +1,18 @@
-import { createElement, useRef, useState, type ReactNode } from "react";
+import { createElement, useId, useRef, useState, type ReactNode } from "react";
+import { useMutation, useMutationState } from "@tanstack/react-query";
 import { Check, ChevronsUpDown, Plus, X } from "lucide-react";
+import { toast } from "sonner";
+import { api } from "@shared/api";
+import type { InputOf } from "@shared/api/op";
+import type { BoardDetail } from "@shared/boards";
 import { HARNESSES } from "@shared/harnesses";
+import { getErrorMessage } from "@shared/lib/errors";
 import { getAgentLogo } from "@/assets/agents";
 import { Button } from "@/components/ui/button";
 import * as Cmd from "@/components/ui/command";
+import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
 import {
   emptyModelList,
   filterModel,
@@ -50,18 +58,19 @@ export function inPickerOrder(lists: Lists, picks: readonly string[]) {
   ];
 }
 
-/** `noted` ends the row with the model's agent, or with why it cannot run. */
-function ModelName({ lists, value, noted }: { lists: Lists; value: string; noted?: boolean }) {
+/** A model's row, which ends with its agent, or with why it cannot run. */
+function ModelName({ lists, value }: { lists: Lists; value: string }) {
   const model = boardModel(lists, value);
-  const note = isGone(lists, value) ? GONE : model && HARNESSES[model.agentHarness].label;
   return (
     <>
       {createElement(getAgentLogo(model?.agentHarness) ?? "span", {
         "aria-hidden": true,
         className: "size-3.5 shrink-0",
       })}
-      <span className="min-w-0 truncate">{modelName(lists, value)}</span>
-      {noted && <span className="text-text-muted ml-auto shrink-0 text-xs">{note}</span>}
+      <span className="min-w-0 truncate">{model?.label ?? value}</span>
+      <span className="text-text-muted ml-auto shrink-0 text-xs">
+        {isGone(lists, value) ? GONE : model && HARNESSES[model.agentHarness].label}
+      </span>
     </>
   );
 }
@@ -182,7 +191,7 @@ export function CoordinatorModelField({
         className="border-input bg-input-tint w-full justify-start px-3 pointer-coarse:h-11"
       >
         {value ? (
-          <ModelName lists={lists} value={value} noted />
+          <ModelName lists={lists} value={value} />
         ) : (
           <span className="text-text-muted mr-auto">{placeholder}</span>
         )}
@@ -228,7 +237,7 @@ export function WorkerModels({
           key={value}
           className="box-content flex h-9 items-center gap-2 px-3 pointer-coarse:h-11"
         >
-          <ModelName lists={lists} value={value} noted />
+          <ModelName lists={lists} value={value} />
           {/* Its box is wider than the coordinator's chevron and takes only the chevron's room. */}
           <button
             type="button"
@@ -271,6 +280,72 @@ export function WorkerModels({
           </Button>
         </ModelPopover>
       )}
+    </div>
+  );
+}
+
+type Models = Omit<InputOf<typeof api.updateBoardModels>, "boardId">;
+
+/** The board's models with the changes on their way, and how to change them. */
+export function useBoardModels(board: BoardDetail) {
+  const runtime = useRuntimeClient();
+  const mutationKey = [api.updateBoardModels.name, board.id];
+  const { mutate: save } = useMutation({
+    mutationKey,
+    mutationFn: (change: Models) =>
+      runtime.call(api.updateBoardModels, { boardId: board.id, ...change }),
+    onError: (error) => toast.error(getErrorMessage(error), { id: mutationKey.join(":") }),
+  });
+  const onTheirWay = useMutationState({
+    filters: { mutationKey, status: "pending" },
+    select: ({ state }) => state.variables as Models,
+  });
+  const saved = { coordinatorModel: board.coordinator_model, workerModels: board.worker_models };
+  const models = onTheirWay.reduce<typeof saved>((all, change) => ({ ...all, ...change }), saved);
+  return { ...models, save };
+}
+
+/** What the board runs on. Each change saves at once. */
+export function BoardModels({ board }: { board: BoardDetail }) {
+  const id = useId();
+  const lists = useBoardModelLists(board.workspace_id);
+  const { coordinatorModel, workerModels, save } = useBoardModels(board);
+  // A board that takes no writes shows its models and changes none. Its buttons dim with it, not twice.
+  const group = {
+    disabled: !!board.read_only,
+    className: "flex min-w-0 flex-col gap-2 disabled:opacity-60 [&_:disabled]:opacity-100",
+  };
+  return (
+    <div className="flex flex-col gap-6 p-4">
+      <fieldset {...group}>
+        <Label htmlFor={id}>Coordinator</Label>
+        <CoordinatorModelField
+          id={id}
+          lists={lists}
+          value={coordinatorModel}
+          onChange={(value) => save({ coordinatorModel: value })}
+        />
+        {!board.read_only && (
+          <p className="text-text-muted text-xs">Used from your next message.</p>
+        )}
+      </fieldset>
+      <fieldset {...group}>
+        <p id={id + "workers"} className="text-sm leading-none font-medium">
+          Workers
+        </p>
+        <WorkerModels
+          labelledBy={id + "workers"}
+          keepOne
+          lists={lists}
+          selected={workerModels}
+          onChange={(models) => save({ workerModels: models })}
+        />
+        {!board.read_only && (
+          <p className="text-text-muted text-xs">
+            The coordinator picks one for each new worker. Existing workers keep theirs.
+          </p>
+        )}
+      </fieldset>
     </div>
   );
 }

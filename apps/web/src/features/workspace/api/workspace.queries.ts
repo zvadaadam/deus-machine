@@ -21,7 +21,7 @@ import {
   openExternalPending,
   type PendingExternalWindow,
 } from "@/platform/native/window";
-import { call, getRuntimeClient, runtimeForQueryClient } from "@/platform/ws";
+import { call } from "@/platform/ws";
 import { useRuntimeClient } from "@/platform/ws/useRuntimeClient";
 import { queryKeys } from "@/shared/api/queryKeys";
 import { useQuerySubscription } from "@/shared/hooks/useQuerySubscription";
@@ -29,6 +29,7 @@ import type { RepoGroup, DiffStats, Workspace } from "../types";
 import type { WorkspaceStatus } from "@shared/enums";
 import { mergeWorkspaceDelta } from "../lib/workspace.utils";
 import { diffStatsToAsk, isWorkspaceWorking } from "../lib/diffStats";
+import { hasCheckout } from "../lib/startState";
 import { track } from "@/platform/analytics";
 import { tempo } from "@/shared/lib/tempo";
 import { isCloudDirectWebMode } from "@/shared/config/webDirectMode";
@@ -185,7 +186,6 @@ export function useFileChanges(workspace: Workspace | null, isWatched = false) {
 /**
  * Check GitHub integration availability and auth status.
  * Cached with 5-minute staleTime — rarely changes during a session.
- * Gates usePRStatus to avoid wasted GitHub calls when unavailable or unauthenticated.
  */
 export function useGhStatus() {
   return useQuery({
@@ -272,28 +272,20 @@ export function useRepoBranches(repoId: string | null, organizationId?: string |
   });
 }
 
-export function usePRStatus(
-  workspaceId: string | null,
-  options?: { ghInstalled?: boolean; ghAuthenticated?: boolean; workspace?: Workspace | null }
-) {
-  const { ghInstalled = true, ghAuthenticated = true, workspace } = options ?? {};
+/** How a workspace's pull request stands on GitHub. Not asked while this computer's gh is missing or signed out. */
+export function usePRStatus(workspace: Workspace | null) {
+  const github = useGhStatus().data;
+  const workspaceId = workspace && hasCheckout(workspace) ? workspace.id : null;
   return useQuery({
     queryKey: queryKeys.workspaces.prStatus(workspaceId || ""),
     queryFn: () => call(api.prStatus, { workspaceId: workspaceId! }),
-    enabled: !!workspaceId && ghInstalled && ghAuthenticated,
+    enabled: !!workspaceId && (!github || (github.isInstalled && github.isAuthenticated)),
     staleTime: 10_000,
-    refetchInterval: (query) => {
-      // A working turn can create a PR.
-      if (isWorkspaceWorking(workspace)) return 30_000;
-
-      // After agent stops: CI checks typically run 2-15min. Poll every 60s
-      // while CI is pending so the user sees updates without manual refresh.
-      const data = query.state.data;
-      if (data?.has_pr && data?.ci_status === "pending") return 60_000;
-
-      // No PR or CI resolved: stop polling. Window focus refetch handles edge cases.
-      return false;
-    },
+    // A working turn can open one. While one is open its checks can end and anyone can merge it. Focus asks
+    // about the rest.
+    refetchInterval: isWorkspaceWorking(workspace)
+      ? 30_000
+      : workspace?.pr_state === "open" && 60_000,
     refetchOnWindowFocus: true,
   });
 }
@@ -339,8 +331,6 @@ type CreateWorkspaceParams =
  * real row is in the sidebar within a frame or two: nothing is faked here.
  */
 export function useCreateWorkspace() {
-  const queryClient = useQueryClient();
-
   return useMutation({
     mutationFn: async (params: CreateWorkspaceParams) => {
       const { repositoryId, ...options } =
@@ -357,19 +347,19 @@ export function useCreateWorkspace() {
       const repositoryId = typeof params === "string" ? params : params.repositoryId;
       track("workspace_created", { repository_id: repositoryId });
     },
-
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.workspaces.all });
-    },
   });
 }
 
-function useRemoveWorkspace(action: typeof api.archiveWorkspace | typeof api.deleteWorkspace) {
+function useRemoveWorkspace(
+  action: typeof api.archiveWorkspace | typeof api.deleteWorkspace,
+  options?: { expectedStatus?: WorkspaceStatus }
+) {
   const queryClient = useQueryClient();
+  const runtime = useRuntimeClient();
 
   return useMutation({
     mutationKey: removeWorkspaceKey,
-    mutationFn: (workspaceId: string) => call(action, { workspaceId }),
+    mutationFn: (workspaceId: string) => runtime.call(action, { workspaceId, ...options }),
     retry: false,
     onSuccess: (_data, workspaceId) => {
       if (action === api.archiveWorkspace) {
@@ -380,31 +370,40 @@ function useRemoveWorkspace(action: typeof api.archiveWorkspace | typeof api.del
   });
 }
 
-/** Archive and tell the person: progress only when it is slow, then Undo. Its row may be gone by then. */
-export function useArchiveWorkspace() {
-  const { mutateAsync: archive } = useRemoveWorkspace(api.archiveWorkspace);
+/**
+ * Archive one or several and tell the person once: progress only when it is slow, then Undo. Their rows
+ * may be gone by then. With `expectedStatus` they go as a finished group: the host leaves one that has
+ * moved on or is not at rest, and says why.
+ */
+export function useArchiveWorkspace(expectedStatus?: WorkspaceStatus) {
+  const { mutateAsync: archive } = useRemoveWorkspace(api.archiveWorkspace, { expectedStatus });
   const { mutate: restore } = useUnarchiveWorkspace();
   return useCallback(
-    async (workspaceId: string) => {
+    async (...workspaceIds: string[]) => {
       let toastId: ReturnType<typeof toast.loading> | undefined;
       // A local archive usually finishes before a progress message can be read.
       const pending = setTimeout(() => {
         toastId = toast.loading("Archiving…");
       }, tempo.moderate.duration * 1000);
-      try {
-        await archive(workspaceId);
-        const { selectedWorkspaceId, selectWorkspace } = useWorkspaceStore.getState();
-        if (selectedWorkspaceId === workspaceId) selectWorkspace(null);
-        toast.success("Workspace archived", {
-          id: toastId,
-          duration: 5000,
-          action: { label: "Undo", onClick: () => restore(workspaceId) },
-        });
-      } catch (error) {
-        toast.error(getErrorMessage(error), { id: toastId });
-      } finally {
-        clearTimeout(pending);
-      }
+      const results = await Promise.allSettled(workspaceIds.map((id) => archive(id)));
+      clearTimeout(pending);
+      const archived = workspaceIds.filter((_, index) => results[index]!.status === "fulfilled");
+      const refusals = new Set(
+        results.flatMap((r) => (r.status === "rejected" ? getErrorMessage(r.reason) : []))
+      );
+      const { selectedWorkspaceId, selectWorkspace } = useWorkspaceStore.getState();
+      if (selectedWorkspaceId && archived.includes(selectedWorkspaceId)) selectWorkspace(null);
+      if (archived.length)
+        toast.success(
+          archived.length === 1 ? "Workspace archived" : `${archived.length} workspaces archived`,
+          {
+            id: toastId,
+            duration: 5000,
+            action: { label: "Undo", onClick: () => archived.forEach((id) => restore(id)) },
+          }
+        );
+      if (refusals.size)
+        toast.error([...refusals].join(" "), { id: archived.length ? undefined : toastId });
     },
     [archive, restore]
   );
@@ -412,14 +411,13 @@ export function useArchiveWorkspace() {
 
 export function useArchiveRepoWorkspaces(repoId: string) {
   const cache = useQueryClient();
-  const runtime = runtimeForQueryClient(cache);
+  const runtime = useRuntimeClient();
   return useMutation({
     mutationKey: removeWorkspaceKey,
     mutationFn: (workspaceIds: string[]) =>
-      (runtime ?? { call }).call(api.archiveRepoWorkspaces, { repoId, workspaceIds }),
+      runtime.call(api.archiveRepoWorkspaces, { repoId, workspaceIds }),
     retry: false,
     onSuccess: (_, ids) => {
-      if (runtime && runtime !== getRuntimeClient()) return;
       const { selectedWorkspaceId, selectWorkspace } = useWorkspaceStore.getState();
       if (selectedWorkspaceId && ids.includes(selectedWorkspaceId)) selectWorkspace(null);
       for (const id of ids) track("workspace_archived", { workspace_id: id });
@@ -501,7 +499,7 @@ export function useUpdateWorkspaceStatus() {
     },
 
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.workspaces.all });
+      void queryClient.invalidateQueries({ queryKey });
     },
   });
 }
@@ -523,9 +521,11 @@ export function useArchivedWorkspaces(
 /** Restore from the sidebar or Undo. The live workspace row tells us what opened. */
 export function useUnarchiveWorkspace() {
   const queryClient = useQueryClient();
+  const runtime = useRuntimeClient();
 
   return useMutation({
-    mutationFn: (workspaceId: string) => call(api.updateWorkspace, { workspaceId, state: "ready" }),
+    mutationFn: (workspaceId: string) =>
+      runtime.call(api.updateWorkspace, { workspaceId, state: "ready" }),
     onSuccess: (_data, workspaceId) => {
       track("workspace_unarchived", { workspace_id: workspaceId });
       void queryClient.invalidateQueries({ queryKey: queryKeys.workspaces.archived.all });

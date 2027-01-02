@@ -17,10 +17,10 @@ interface WorkspaceActions {
 
 const Actions = createContext<WorkspaceActions | null>(null);
 
-/** What any workspace row in the sidebar can do to its workspace. Null where the browser has no host to ask. */
+/** What a workspace's row can do to its workspace. Null where the browser has no host to ask. */
 export const useWorkspaceRowActions = () => useContext(Actions);
 
-/** Around the whole sidebar: a rename stays open when the pointer leaves and the rows fold away. */
+/** Around everything that lists workspaces: a rename stays open when the pointer leaves and the rows fold away. */
 export function WorkspaceActionsProvider({ children }: { children: ReactNode }) {
   const { isMobile, setOpenMobile } = useSidebar();
   const archive = useArchiveWorkspace();

@@ -2103,8 +2103,11 @@ describe("through MCP and as a chat's own tools", () => {
     saveWorkers(["codex-app-server:" + model]);
     const result = await source.call("start_session", start, caller, signal);
     expect(result.isError).toBeFalsy();
-    expect(Object.values(boards.channelPage(id)!.board.workspaces)).toMatchObject([
-      { name: "new1", model: "codex-app-server:" + model },
+    expect(Object.values(boards.channelPage(id)!.board.workspaces)).toEqual([
+      { name: "new1", archived: false },
+    ]);
+    expect(state.db.prepare("SELECT model FROM board_workers").pluck().all()).toEqual([
+      "codex-app-server:" + model,
     ]);
   });
 

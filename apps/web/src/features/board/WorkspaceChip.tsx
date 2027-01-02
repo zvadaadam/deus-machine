@@ -1,6 +1,4 @@
-import { useMemo, type ComponentProps, type ReactNode } from "react";
-import { useWorkspacesByRepo } from "@/features/workspace/api/workspace.queries";
-import { BoardWorkspaces, useBoardWorkspace } from "./workspaces";
+import { useBoardWorkspace } from "./workspaces";
 import { useUnreadStore } from "@/features/session/store/unreadStore";
 import { workspaceRowStatus } from "@/features/sidebar/lib/status";
 import {
@@ -8,23 +6,15 @@ import {
   WorkspaceGitIcon,
   WorkspaceAttention,
 } from "@/features/sidebar/ui/WorkspaceGitIcon";
-import { GitBranch, MessageCircleQuestion } from "lucide-react";
+import { GitBranch } from "lucide-react";
 import { LabelPill } from "@/components/ui/label-pill";
 import { linkToWorkspace } from "@/features/workspace/lib/workspaceAddress";
 import { showWorkspace } from "@/features/workspace/lib/openWorkspace";
-import { cn } from "@/shared/lib/utils";
+import type { Workspace } from "@/features/workspace/types";
+import { onPlainClick } from "./chatLink";
 
-export function BoardWorkspaceProvider({ children }: { children: ReactNode }) {
-  const { data } = useWorkspacesByRepo();
-  const workspaces = useMemo(
-    () => new Map(data?.flatMap((group) => group.workspaces.map((w) => [w.id, w] as const))),
-    [data]
-  );
-  return <BoardWorkspaces.Provider value={workspaces}>{children}</BoardWorkspaces.Provider>;
-}
-
-export function useWorkspaceMark(id: string | null) {
-  const workspace = useBoardWorkspace(id);
+/** How a workspace stands, as the sidebar marks it. One that is archived has only a branch. */
+export function useWorkspaceMark(workspace: Workspace | undefined) {
   const unread = useUnreadStore((s) => s.unreadSessionIds);
   if (!workspace) return { icon: <GitBranch aria-hidden />, label: undefined };
   const { status, working, attention, description } = workspaceRowStatus(workspace, unread);
@@ -44,50 +34,6 @@ export function useWorkspaceMark(id: string | null) {
   return { icon, label };
 }
 
-/** A workspace with its live state. It opens the workspace unless the caller gives it another action. */
-export function BoardWorkspaceRow({
-  workspaceId,
-  name,
-  archived,
-  questions,
-  className,
-  ...props
-}: {
-  workspaceId: string;
-  name: string;
-  archived: boolean;
-  questions?: number;
-} & ComponentProps<"button">) {
-  const { icon, label } = useWorkspaceMark(archived ? null : workspaceId);
-  return (
-    <button
-      type="button"
-      disabled={archived}
-      onClick={() => showWorkspace(workspaceId)}
-      {...props}
-      className={cn(
-        "control-interaction flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm pointer-coarse:min-h-11 [&>svg]:size-3.5 [&>svg]:shrink-0",
-        className
-      )}
-    >
-      {icon}
-      <span className="min-w-0 truncate">{name}</span>
-      {questions && (
-        <span
-          role="img"
-          aria-label={`${questions} ${questions === 1 ? "question" : "questions"} waiting`}
-          className="text-warning inline-flex shrink-0 items-center gap-1 text-xs tabular-nums"
-        >
-          <MessageCircleQuestion aria-hidden size={13} /> {questions}
-        </span>
-      )}
-      <span className="text-text-muted ml-auto shrink-0 text-xs">
-        {archived ? "Archived" : label}
-      </span>
-    </button>
-  );
-}
-
 export function WorkspaceChip({
   id,
   name,
@@ -97,7 +43,7 @@ export function WorkspaceChip({
   name: string;
   archived?: boolean;
 }) {
-  const { icon, label } = useWorkspaceMark(archived ? null : id);
+  const { icon, label } = useWorkspaceMark(useBoardWorkspace(id));
   const title = label ? `${name}, ${label}` : name;
   const content = (
     <>
@@ -117,12 +63,7 @@ export function WorkspaceChip({
         href={linkToWorkspace({ workspaceId: id })}
         aria-label={`Open workspace, ${title}`}
         title={title}
-        onClick={(event) => {
-          if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
-            return;
-          event.preventDefault();
-          showWorkspace(id);
-        }}
+        onClick={onPlainClick(() => showWorkspace(id))}
       >
         {content}
       </a>

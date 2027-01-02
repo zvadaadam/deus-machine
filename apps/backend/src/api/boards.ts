@@ -1,4 +1,5 @@
 import * as api from "@shared/api/boards";
+import type { BoardQuestion } from "@shared/boards";
 import { uuidv7 } from "@shared/lib/uuid";
 import { parseModelValue } from "@shared/models";
 import { toTitle } from "@shared/title";
@@ -30,11 +31,11 @@ export default [
     return { id };
   }),
   handle(api.updateBoardModels, store.updateBoardModels),
+  handle(api.setBoardInstructions, store.setBoardInstructions),
   handle(api.boardChannel, ({ boardId, before }) => {
     const page = store.channelPage(boardId, before);
     if (!page) return null;
-    const { board, posts, questions } = page;
-    board.questions = questions.map(({ answer, ...question }) => {
+    const questions = page.questions.map(({ answer, ...question }): BoardQuestion => {
       if (!answer) return question;
       const { seq, delivery_refusal } = answer;
       return {
@@ -42,7 +43,7 @@ export default [
         answer: { seq, delivery_refusal, delivery: undeliveredStatus(answer) },
       };
     });
-    return { board, posts: withReceipts(posts) };
+    return { board: { ...page.board, questions }, posts: withReceipts(page.posts) };
   }),
   handle(api.boardThread, ({ boardId, thread, before }) => {
     const page = store.threadPage(boardId, thread, before);
@@ -58,7 +59,7 @@ export default [
     store.setReaction(boardId, seq, { emoji, author_kind: "person" }, active)
   ),
   handle(api.retryBoardMessage, ({ boardId, seq }) => retryBoardMessage(boardId, seq)),
-  handle(api.renameBoard, ({ boardId, name }) => store.renameBoard(boardId, name)),
+  handle(api.renameBoard, store.renameBoard),
   handle(api.boardAttachmentText, ({ boardId, attachmentId }) =>
     readBoardAttachmentText(boardId, attachmentId)
   ),

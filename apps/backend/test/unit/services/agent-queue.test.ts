@@ -83,6 +83,7 @@ import * as workspaceInit from "../../../src/services/workspace-init.service";
 import {
   archiveRepoWorkspaces,
   archiveWorkspace,
+  requireFinished,
   reviewRepoRemoval,
   unarchiveWorkspace,
 } from "../../../src/services/workspace-archive.service";
@@ -124,8 +125,10 @@ vi.mock(import("../../../src/services/machine-load"), async (original) => ({
   ...(await original()),
   readMachineLoad: async () => ({}),
 }));
+const { schedulePrRefresh } = vi.hoisted(() => ({ schedulePrRefresh: vi.fn() }));
 vi.mock("../../../src/services/pr-snapshot.service", () => ({
   refreshPrSnapshotForSession: () => {},
+  schedulePrRefresh,
 }));
 
 const { answer, clearAll, pendingFor } = toolRelay;
@@ -4122,18 +4125,18 @@ describe("messages held for a local chat", () => {
       expect(sent().map((frame) => frame.id)).toEqual(["list", board, board + ":1"]);
     });
 
-    it("shows a new name of its chat before the first post, and of a workspace it lists", async () => {
-      db.exec(`UPDATE boards SET delivery_session_id = NULL;
-        INSERT INTO workspaces(id, repository_id, slug, state) VALUES ('piece','r','mars','ready');
+    it("shows a new name of its chat on the receipts, and of a workspace it lists", async () => {
+      db.exec(`INSERT INTO workspaces(id, repository_id, slug, state) VALUES ('piece','r','mars','ready');
         INSERT INTO sessions(id, workspace_id) VALUES ('worker','piece')`);
       boardStore.assignWorker(board, "piece", codex + ":gpt-b");
+      boardStore.savePost(board, { body: "Build it" }, { kind: "person", postId: "asked" });
       const sent = follow(board);
       const latest = () =>
         sent()
           .filter((frame) => frame.id === board)
-          .at(-1).data.board;
+          .at(-1).data;
       await run(api.updateSessionTitle, { sessionId, title: "Release room" });
-      expect(latest()).toMatchObject({ delivery_title: "Release room" });
+      expect(latest().posts).toMatchObject([{ id: "asked", delivery_title: "Release room" }]);
       await nameChat(
         { complete: async () => ({ text: "Ready to ship" }) },
         { confirmOwnLogin: async () => true },
@@ -4142,13 +4145,13 @@ describe("messages held for a local chat", () => {
         "Release",
         { loginVersion: 0 }
       );
-      expect(latest()).toMatchObject({ workspaces: { piece: { name: "Ready to ship" } } });
+      expect(latest().board).toMatchObject({ workspaces: { piece: { name: "Ready to ship" } } });
     });
 
-    it("pushes the list with its workers, as they come, change name and go", async () => {
+    it("pushes the list with its workers as they come and go, newest first", () => {
       db.exec(`INSERT INTO workspaces(id, repository_id, slug, state)
-          VALUES ('one','r','mars','ready'), ('two','r','Apollo','ready');
-        INSERT INTO sessions(id, workspace_id) VALUES ('chat-one','one'), ('chat-two','two')`);
+          VALUES ('first','r','mars','ready'), ('second','r','Apollo','ready');
+        INSERT INTO sessions(id, workspace_id) VALUES ('one','first'), ('two','second')`);
       const sent = follow();
       const listed = () => {
         const row = sent()
@@ -4163,27 +4166,18 @@ describe("messages held for a local chat", () => {
         boardStore.assignWorker(board, id, codex + ":gpt-b");
         invalidate(["workspaces"]); // as making the workspace does
       };
-      start("one");
-      expect(listed()).toEqual(["one"]);
-      start("two");
-      expect(listed()).toEqual(["two", "one"]);
+      start("first");
+      expect(listed()).toEqual(["first"]);
+      start("second");
+      expect(listed()).toEqual(["second", "first"]);
       // The coordinator's own workspace is not one it lists.
       boardStore.savePost(board, { body: "Here" }, { kind: "bot", aboutWorkspaceId: "w" });
-      expect(listed()).toEqual(["two", "one"]);
-      await nameChat(
-        { complete: async () => ({ text: "Zeppelin" }) },
-        { confirmOwnLogin: async () => true },
-        "chat-two",
-        codex,
-        "Release",
-        { loginVersion: 0 }
-      );
-      expect(listed()).toEqual(["one", "two"]);
+      expect(listed()).toEqual(["second", "first"]);
       db.exec(
-        "DELETE FROM sessions WHERE workspace_id = 'one'; DELETE FROM workspaces WHERE id = 'one'"
+        "DELETE FROM sessions WHERE workspace_id = 'first'; DELETE FROM workspaces WHERE id = 'first'"
       );
       invalidate(["workspaces"]); // as removing it does
-      expect(listed()).toEqual(["two"]);
+      expect(listed()).toEqual(["second"]);
     });
   });
 
@@ -4206,13 +4200,13 @@ describe("messages held for a local chat", () => {
       id
     );
     expect(status()).toBe("waiting");
-    expect(boardStore.channelPage(board)!.board.waiting).toBe(1);
+    expect(boardStore.listBoards()[0]!.waiting).toBe(1);
     const part = { id: id + "-text", type: "text", text: "Checking setup" };
     db.prepare(
       "INSERT INTO parts (id,message_id,session_id,type,data) VALUES (?,?,?,'text',?)"
     ).run(part.id, echoMessageId(id), sessionId, JSON.stringify(part));
     expect(status()).toBe("delivered");
-    expect(boardStore.channelPage(board)!.board.waiting).toBe(0);
+    expect(boardStore.listBoards()[0]!.waiting).toBe(0);
     release();
     await vi.waitFor(() => expect(starts()).toContain(id));
   });
@@ -4564,15 +4558,23 @@ describe("messages held for a local chat", () => {
     expect(await ids()).toEqual(["person"]);
   });
 
-  it("protects a paused message when a project archive was already offered", async () => {
+  it("protects an active chat and a paused message when workspaces are archived together", async () => {
     expect(reviewRepoRemoval("r", true).open).toHaveLength(1);
     await sendInOrder("working", "unsent");
+    db.exec("UPDATE workspaces SET status = 'done' WHERE id = 'w'");
+    const together = () => archiveWorkspace("w", (workspace) => requireFinished(workspace, "done"));
+    await expect(together()).rejects.toThrow(/^A chat in “.+” is still active/);
     await stopped("working");
     end("working", "cancelled");
-    expect(() => reviewRepoRemoval("r", true)).toThrow("queued messages");
+    expect(() => reviewRepoRemoval("r", true)).toThrow("queued messages in this project");
     await expect(archiveRepoWorkspaces("r", ["w"])).rejects.toThrow("queued messages");
+    await expect(together()).rejects.toThrow(/queued messages in “.+”/);
     expect(await ids()).toEqual(["unsent"]);
-    expect(db.prepare("SELECT state FROM workspaces WHERE id = 'w'").pluck().get()).toBe("ready");
+    const state = () => db.prepare("SELECT state FROM workspaces WHERE id = 'w'").pluck().get();
+    expect(state()).toBe("ready");
+    await run(api.removeQueuedMessage, { sessionId, id: "unsent" });
+    await together();
+    expect(state()).toBe("archived");
   });
 
   it.each(["archive", "hide", "delete"])(
@@ -4847,6 +4849,24 @@ describe("a coordinator hears from the workspaces it started", () => {
     await vi.waitFor(() => expect(leadStarts()).toHaveLength(2));
     expect(leadStarts()[0]!.config).toMatchObject({ model: "model-L1" });
     expect(leadStarts()[1]!.config).toMatchObject({ model: "gpt-new" });
+  });
+
+  it("asks GitHub about what its board has in review when a turn of its own ends", async () => {
+    const { id: boardId } = insertBoard(db, lead, "Release");
+    const started = db.prepare(
+      "INSERT INTO board_workers (board_id, workspace_id, model) VALUES (?, ?, 'codex-app-server:gpt-b')"
+    );
+    for (const id of ["w-p1", "w-p2", "w-p3"]) started.run(boardId, id);
+    // One goes on, one is archived, and one the board did not start.
+    db.exec(`UPDATE workspaces SET status = 'in-review' WHERE id IN ('w-p1', 'w-p3', 'w-p4');
+      UPDATE workspaces SET state = 'archived' WHERE id = 'w-p3'`);
+    schedulePrRefresh.mockClear();
+    await busyLead("L1");
+    await brief("p2", "W1");
+    as("p2", () => end("W1"));
+    expect(schedulePrRefresh).not.toHaveBeenCalled();
+    endLead("L1");
+    expect(schedulePrRefresh.mock.calls).toEqual([["w-p1"]]);
   });
 
   it("gives six ends in one tick one message with six entries, the first worker as its sender", async () => {

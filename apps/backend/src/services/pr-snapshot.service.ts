@@ -4,20 +4,27 @@
  * workspace without one gh call per row.
  *
  * Refresh points:
- *   - GET /workspaces/:id/pr-status (frontend polls the open workspace)
+ *   - the `prStatus` read (a window asks about the open workspace, and about
+ *     what an open board has in review)
  *   - session.idle / session.error / session.cancelled (turn ended — the
  *     agent may have created or updated a PR before finishing or failing)
+ *   - a coordinator's turn ended (boards/coordinator-wake.ts)
  *
  * Background refreshes are throttled per workspace (cooldown + coalesced
- * trailing refresh so a skipped event is deferred, never dropped) and bounded
- * globally so N agents finishing together can't spawn N gh chains at once.
+ * trailing refresh so a skipped event is deferred, never dropped). Every lookup
+ * waits for a place (gh.service.ts), so N agents finishing together can't spawn
+ * N gh chains at once.
  */
 import { getDatabase } from "../lib/database";
-import { getPrStatus, getPrStatusForRemoteBranch, type PrStatusResponse } from "./gh.service";
+import {
+  getPrStatus,
+  getPrStatusForRemoteBranch,
+  withLookupPlace,
+  type PrStatusResponse,
+} from "./gh.service";
 import { httpsOrigin } from "@shared/git-origin";
-import { getRepositoryById } from "../db";
-import { getSessionById, getWorkspaceById } from "../db/queries";
-import { computeWorkspacePath } from "../middleware/workspace-loader";
+import { getSessionById } from "../db/queries";
+import { loadWorkspace } from "../middleware/workspace-loader";
 import { autoProgressStatus } from "./workspace-status.service";
 import { invalidate } from "./query-engine";
 
@@ -116,51 +123,41 @@ export function applyPrStatusSideEffects(workspaceId: string, result: PrStatusRe
 // ── Refresh orchestration ────────────────────────────────────────────────
 
 const REFRESH_COOLDOWN_MS = 60_000;
-/** Wait before re-checking when a workspace is busy or capacity is full. */
+/** Wait before re-checking a workspace whose lookup is still running. */
 const BUSY_RETRY_MS = 5_000;
-/** Global bound: N agents finishing together must not spawn N gh chains. */
-const MAX_CONCURRENT_REFRESHES = 3;
 
-let activeRefreshes = 0;
 const lastRefreshAt = new Map<string, number>();
 const trailingTimers = new Map<string, ReturnType<typeof setTimeout>>();
-/** Cloud workspaces have no local checkout — query gh by repo + branch name
- *  from the DB instead of a worktree. Local workspaces keep the path-based
- *  lookup (fork detection needs the remotes). */
-async function lookupPrStatus(
-  workspaceId: string,
-  workspacePath: string
-): Promise<PrStatusResponse> {
-  const db = getDatabase();
-  const workspace = getWorkspaceById(db, workspaceId);
-  if (workspace?.kind === "cloud") {
-    const repo = getRepositoryById(db, workspace.repository_id);
-    if (!repo?.git_origin_url || !workspace.git_branch) {
-      return { has_pr: false, conclusive: false, error: null };
-    }
-    return getPrStatusForRemoteBranch(httpsOrigin(repo.git_origin_url), workspace.git_branch);
-  }
-  return getPrStatus(workspacePath);
+
+/**
+ * Reads the workspace when its place comes: one archived while it waited is not asked about. A cloud
+ * workspace is asked for by repository and branch, since it has no checkout here. A local one's checkout
+ * says which remotes to ask, which a fork's pull request needs.
+ */
+async function lookupPrStatus(workspaceId: string): Promise<PrStatusResponse> {
+  const { workspace, workspacePath } = loadWorkspace(workspaceId);
+  const { state, kind, git_origin_url, git_branch } = workspace;
+  const unknown = { has_pr: false, conclusive: false, error: null };
+  if (state === "archived") return unknown;
+  if (kind !== "cloud") return getPrStatus(workspacePath);
+  if (!git_origin_url || !git_branch) return unknown;
+  return getPrStatusForRemoteBranch(httpsOrigin(git_origin_url), git_branch);
 }
 
 /** One gh lookup per workspace at a time — concurrent callers share it. */
 const inFlightFetch = new Map<string, Promise<PrStatusResponse>>();
 
 /**
- * Fetch + persist in one step, coalesced per workspace: concurrent callers
- * (route poll + terminal-turn refresh) share a single gh lookup, so ordering
- * races can't happen and every caller receives the result that was actually
- * persisted. Both the route and the background path go through here.
+ * Fetch + persist in one step, coalesced per workspace: concurrent callers (a
+ * window's read, a turn that ended) share a single gh lookup, so ordering races
+ * can't happen and every caller receives the result that was actually persisted.
  */
-export function fetchAndApplyPrStatus(
-  workspaceId: string,
-  workspacePath: string
-): Promise<PrStatusResponse> {
+export function fetchAndApplyPrStatus(workspaceId: string): Promise<PrStatusResponse> {
   const existing = inFlightFetch.get(workspaceId);
   if (existing) return existing;
 
   const fetch = (async () => {
-    const result = await lookupPrStatus(workspaceId, workspacePath);
+    const result = await withLookupPlace(() => lookupPrStatus(workspaceId));
     lastRefreshAt.set(workspaceId, Date.now());
     applyPrStatusSideEffects(workspaceId, result);
     return result;
@@ -178,7 +175,7 @@ export function refreshPrSnapshotForSession(sessionId: string): void {
   try {
     const session = getSessionById(getDatabase(), sessionId);
     if (!session) return;
-    scheduleWorkspaceRefresh(session.workspace_id);
+    schedulePrRefresh(session.workspace_id);
   } catch (error) {
     // Best-effort background refresh — never let it break the event pipeline.
     console.error(`[PrSnapshot] Refresh scheduling failed for session ${sessionId}:`, error);
@@ -190,40 +187,24 @@ export function refreshPrSnapshotForSession(sessionId: string): void {
  * refresh is deferred via a coalesced trailing timer — repeated events
  * collapse into one pending refresh, and none are silently dropped.
  */
-function scheduleWorkspaceRefresh(workspaceId: string): void {
+export function schedulePrRefresh(workspaceId: string): void {
   if (trailingTimers.has(workspaceId)) return;
 
   const last = lastRefreshAt.get(workspaceId) ?? 0;
   const cooldownWait = Math.max(0, last + REFRESH_COOLDOWN_MS - Date.now());
-  const busy = inFlightFetch.has(workspaceId) || activeRefreshes >= MAX_CONCURRENT_REFRESHES;
-  const wait = Math.max(cooldownWait, busy ? BUSY_RETRY_MS : 0);
+  const wait = Math.max(cooldownWait, inFlightFetch.has(workspaceId) ? BUSY_RETRY_MS : 0);
 
   if (wait > 0) {
     const timer = setTimeout(() => {
       trailingTimers.delete(workspaceId);
-      scheduleWorkspaceRefresh(workspaceId);
+      schedulePrRefresh(workspaceId);
     }, wait);
     timer.unref?.();
     trailingTimers.set(workspaceId, timer);
     return;
   }
 
-  void runWorkspaceRefresh(workspaceId);
-}
-
-async function runWorkspaceRefresh(workspaceId: string): Promise<void> {
-  const workspace = getWorkspaceById(getDatabase(), workspaceId);
-  if (!workspace || workspace.state === "archived") return;
-
-  const workspacePath = computeWorkspacePath(workspace);
-  if (!workspacePath && workspace.kind !== "cloud") return;
-
-  activeRefreshes++;
-  try {
-    await fetchAndApplyPrStatus(workspaceId, workspacePath);
-  } catch (error) {
-    console.error(`[PrSnapshot] Refresh failed for workspace ${workspaceId}:`, error);
-  } finally {
-    activeRefreshes--;
-  }
+  fetchAndApplyPrStatus(workspaceId).catch((error) =>
+    console.error(`[PrSnapshot] Refresh failed for workspace ${workspaceId}:`, error)
+  );
 }

@@ -1,10 +1,10 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import type { BoardDetail, BoardRow } from "@shared/boards";
 import { BoardRows } from "@/features/board/BoardMessage";
 import { filterChoices, insertInto, mentionKey } from "@/features/board/mentions";
 import { findMentionTrigger } from "@/features/session/hooks/useFileMention";
+import { makeBoard, makePost } from "./fixtures";
 
 vi.stubGlobal("window", { location: new URL("http://localhost:1420/s/local/b/board-1") });
 vi.mock("@/features/board/BoardReceipt", () => ({ BoardReceipt: () => null }));
@@ -65,45 +65,17 @@ it("inserts a pick only when the message stays within its limit", () => {
   expect(insertInto("x".repeat(7990), 7990, 7990, "@abcdefghi", 8000)).toHaveLength(8000);
 });
 
-const board: BoardDetail = {
-  id: "board-1",
-  name: "Release desk",
-  workspace_id: "lead",
-  coordinator_name: "Lead",
-  last_seq: 1,
-  waiting: 0,
-  delivery_session_id: "chat-1",
-  delivery_title: null,
-  delivery_chat: 1,
-  delivery_harness: "claude-code",
-  read_only: null,
-  coordinator_model: "claude-code:sonnet",
-  worker_models: ["claude-code:sonnet"],
+const board = makeBoard({
   workspaces: {
     mobile: { name: "Mobile", archived: false },
     verify: { name: "Mobile verification", archived: false },
     cafe: { name: "Cafe", archived: true },
   },
-};
+});
 
 function render(body: string, author_kind: "person" | "bot" = "person") {
-  const post: BoardRow = {
-    id: "p1",
-    seq: 1,
-    thread_seq: null,
-    author_kind,
-    about_workspace_id: author_kind === "bot" ? "verify" : null,
-    body,
-    reactions: [],
-    created_at: "2026-11-29 10:00:00",
-    reply_count: 0,
-    delivery_session_id: "chat-1",
-    delivery_refusal: null,
-    delivery_title: null,
-    delivery_chat: 1,
-    delivery_harness: "claude-code",
-    delivery_hidden: 0,
-  };
+  const about_workspace_id = author_kind === "bot" ? "verify" : null;
+  const post = makePost({ author_kind, about_workspace_id, body });
   return renderToStaticMarkup(
     createElement(BoardRows, { board, profile: { displayName: "Ada" }, posts: [post] })
   );

@@ -67,7 +67,7 @@ export const WorkspaceStatusSchema = z.enum([
 export type WorkspaceStatus = z.infer<typeof WorkspaceStatusSchema>;
 export const WORKFLOW_STATUSES = WorkspaceStatusSchema.options;
 
-/** Sticky states resist auto-progression. Only user action (or archive) can exit. */
+/** Backlog and Canceled stay put until the person changes the status. */
 export const STICKY_STATUSES: ReadonlySet<WorkspaceStatus> = new Set(["backlog", "canceled"]);
 
 /** Numeric rank for progression comparison. canceled is -1 (side-exit, not in flow). */

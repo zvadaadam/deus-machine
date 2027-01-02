@@ -30,6 +30,15 @@ export function coordinatorNote(caller: SessionCaller) {
   return `You coordinate board ${JSON.stringify(team.board.name)}. For each start_session choose one pair from ${choices(team)}.`;
 }
 
+/** What the person wants of this chat's coordinator, for its turn's note. Undefined without a board. */
+export function boardInstructions(sessionId: string) {
+  const words = boardForChat(sessionId)?.instructions;
+  return (
+    words &&
+    `The person's instructions for your board. Follow them on every task, over your coordinator rules where the two differ.\n${words}`
+  );
+}
+
 /** An omitted choice uses the first matching pair. Never substitute for an explicit choice. */
 export function workerModel(team: Team | undefined, input: StartInput) {
   if (!team) return;

@@ -17,6 +17,7 @@ import { createServer } from "vite";
 import { chromium } from "playwright";
 import { SCHEMA_SQL } from "../../shared/schema.ts";
 import { LOOPBACK_WEB_ORIGINS } from "../../shared/web-origins.ts";
+import { dismiss } from "./lib/dismiss.mjs";
 import { connectBackend } from "./lib/operations.mjs";
 import { seedToolTurn, checkSetupWarning, holdSetupRetry } from "./lib/setup-warning.mjs";
 import { freePort } from "./remote-access/stack.mjs";
@@ -826,8 +827,7 @@ try {
   await retriedLog.focus();
   await retriedLog.press("End");
   await until("the log to scroll", () => retriedLog.evaluate((el) => el.scrollTop > 0));
-  await a.keyboard.press("Escape");
-  await a.getByRole("dialog", { name: "Setup log" }).waitFor({ state: "detached" });
+  await dismiss(a, a.getByRole("dialog", { name: "Setup log" }));
   await writeFile(
     recipe,
     JSON.stringify({

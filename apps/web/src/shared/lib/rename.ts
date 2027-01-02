@@ -19,12 +19,7 @@ type RenameCheck =
 
 export function checkRename(rawValue: string, currentTitle?: string | null): RenameCheck {
   const parsed = TitleSchema.safeParse(rawValue);
-  if (!parsed.success) {
-    return {
-      status: "invalid",
-      error: parsed.error.issues[0]?.message ?? "Give the chat or workspace a name",
-    };
-  }
+  if (!parsed.success) return { status: "invalid", error: parsed.error.issues[0]!.message };
   const title = parsed.data;
   if (currentTitle != null && title === currentTitle.trim()) {
     return { status: "unchanged" };
@@ -42,21 +37,4 @@ export async function saveRename(caller: RenameCaller, target: RenameTarget, tit
     )
     .with({ kind: "board" }, ({ id }) => caller.call(api.renameBoard, { boardId: id, name: title }))
     .exhaustive();
-}
-
-/** Validate and persist a workspace or chat rename via the supplied host caller. */
-export async function applyRename(
-  caller: RenameCaller,
-  target: RenameTarget,
-  rawValue: string,
-  currentTitle?: string | null
-): Promise<
-  | { status: "invalid"; error: string }
-  | { status: "unchanged" }
-  | { status: "renamed"; title: string }
-> {
-  const checked = checkRename(rawValue, currentTitle);
-  if (checked.status !== "valid") return checked;
-  await saveRename(caller, target, checked.title);
-  return { status: "renamed", title: checked.title };
 }

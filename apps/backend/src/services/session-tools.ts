@@ -2,6 +2,7 @@ import type { HostToolSource } from "@zvada/agent-server/core";
 import { PERSON_STEP } from "@shared/person-step";
 import { DEUS_TOOLS_SERVER } from "@shared/mcp-servers";
 import { operatorTools } from "./operator";
+import { boardInstructions } from "./boards/team";
 import { boardSource } from "./boards/tools";
 import { botTools } from "./bots";
 
@@ -16,6 +17,7 @@ export function sessionTools(sessionId: string) {
     instructions: (bots.botChat ? "" : STEP_INSTRUCTION) + (operator.instructions ?? ""),
     namesItself: !!board,
     botInstructions: bots.instructions,
+    boardInstructions: board && boardInstructions(sessionId),
     ...(bots.directories && { directories: bots.directories }),
     compose(base: HostToolSource): HostToolSource {
       // The operator's words reach the agent through the turn's instructions, not the server's.

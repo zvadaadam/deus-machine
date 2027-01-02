@@ -1,12 +1,12 @@
 import { z } from "zod";
 import {
   boardAttachmentIssue,
+  BOARD_BODY_LIMIT,
   boardEmoji,
   boardPostFields,
   boardImageUpload,
   boardTextUpload,
   BOARD_ATTACHMENT_LIMIT,
-  type Board,
   type BoardAttachmentText,
   type BoardChannelPage,
   type BoardListItem,
@@ -45,10 +45,21 @@ export const createBoard = write({
   input: boardModels.extend({ repoId: z.string().min(1), name: TitleSchema }),
   output: out<{ id: string }>(),
 });
+/** What is left out stays as it is, so two windows can each change one. */
 export const updateBoardModels = write({
   name: "updateBoardModels",
-  input: boardModels.extend(board.shape),
-  output: out<{ id: string }>(),
+  input: boardModels.partial().extend(board.shape),
+  output: out<void>(),
+});
+export const setBoardInstructions = write({
+  name: "setBoardInstructions",
+  input: board.extend({
+    instructions: z
+      .string()
+      .trim()
+      .max(BOARD_BODY_LIMIT, `Keep the instructions to ${BOARD_BODY_LIMIT} characters.`),
+  }),
+  output: out<void>(),
 });
 export const boardChannel = live({
   name: "boardChannel",
@@ -66,7 +77,7 @@ export const postBoardMessage = write({
     .extend({
       ...boardPostFields.shape,
       answerTo: sequence.optional(),
-      body: z.string().trim().max(8000),
+      body: z.string().trim().max(BOARD_BODY_LIMIT),
       postId: z.uuid(),
       images: z.array(boardImageUpload).max(BOARD_ATTACHMENT_LIMIT).optional(),
       texts: z.array(boardTextUpload).max(BOARD_ATTACHMENT_LIMIT).optional(),
@@ -101,7 +112,7 @@ export const retryBoardMessage = write({
 export const renameBoard = write({
   name: "renameBoard",
   input: board.extend({ name: TitleSchema }),
-  output: out<Board>(),
+  output: out<void>(),
 });
 export const boardAttachmentText = read({
   name: "boardAttachmentText",

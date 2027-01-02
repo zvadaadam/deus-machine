@@ -2,7 +2,6 @@ import { createElement, Fragment, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { CoordinatorModelField, inPickerOrder, WorkerModels } from "@/features/board/BoardModels";
-import { fewWorkers } from "@/features/board/sidebar";
 
 vi.mock("@/assets/agents", () => ({ getAgentLogo: () => null }));
 // Renders the open list. The board journey opens it for real.
@@ -87,15 +86,6 @@ it("keeps the last worker only where one must stay", () => {
   expect(workers(["claude-code:sonnet", "claude-code:retired"], { keepOne: true }).removable).toBe(
     2
   );
-});
-
-it("keeps the workspace on screen and the waiting ones among the sidebar's three, in place", () => {
-  const few = (...pinned: string[]) =>
-    fewWorkers([..."abcdef"], (id) => pinned.includes(id)).join("");
-  expect(few()).toBe("abc");
-  expect(few("b")).toBe("abc");
-  expect(few("f")).toBe("abf");
-  expect(few("c", "d", "e", "f")).toBe("cdef");
 });
 
 it("sends the workers in the picker's order, one it no longer lists last", () => {

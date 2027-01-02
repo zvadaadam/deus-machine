@@ -23,6 +23,7 @@ vi.mock("@/features/session/store/unreadStore", () => ({
     selector({ unreadSessionIds: unreadState.current }),
 }));
 
+vi.mock("@/platform/ws/useRuntimeClient", () => ({ useRuntimeClient: () => ({}) }));
 vi.mock("@/features/automations", () => ({ useAutomationForWorkspace: () => undefined }));
 vi.mock("@/components/ui/context-menu", () => ({
   ContextMenu: ({ trigger, children }: { trigger: ReactNode; children: ReactNode }) =>
@@ -91,6 +92,14 @@ describe("derivePrLifecycle, deriveGitLifecycle, gitLifecycleLabel & WorkspaceGi
       "open",
       "Open",
       "PR #42 · Open",
+      "text-accent-green",
+    ],
+    [
+      "open PR whose checks passed",
+      { pr_state: "open", pr_number: 42, pr_ci_status: "passing" },
+      "open",
+      "Checks passed",
+      "PR #42 · Checks passed",
       "text-accent-green",
     ],
     [
